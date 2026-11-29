@@ -78,9 +78,9 @@ export function decide(tool: AcpToolCall, context: PermissionContext): Decision 
   }
   const edits = tool.kind === "edit" || tool.kind === "delete" || tool.kind === "move";
   if (edits) {
+    const board = context.board && boardPathsRefusal(context.board, tool.paths, context.cwd);
+    if (board) return deny(board);
     for (const path of tool.paths) {
-      const board = context.board && boardPathsRefusal(context.board, [path], context.cwd);
-      if (board) return deny(board);
       const intoClone = clonePathRefusal(path, context.cwd, context.clones);
       if (intoClone) return deny(intoClone);
     }

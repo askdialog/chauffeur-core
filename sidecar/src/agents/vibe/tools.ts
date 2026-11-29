@@ -37,13 +37,12 @@ import type { ServedTool } from "../acp/tools-server.ts";
 
 export const ANSWER_WITHIN_MS = 45_000;
 
-const NO_INPUT: JsonValue = { type: "object", properties: {}, additionalProperties: false };
-
 /**
  * `update_board`'s operations as JSON Schema, for the model's API: `anyOf` where zod writes
  * `oneOf` (the same here, each operation having its own `op`), as Vibe's own tools' schemas do.
+ * Cast: zod types its output's members as `unknown`, though it is JSON.
  */
-const { $schema: _draft, ...UPDATE_BOARD_SCHEMA } = z.toJSONSchema(z.object({ ops: UPDATE_BOARD_OPS }), {
+const { $schema: _draft, ...updateBoardSchema } = z.toJSONSchema(z.object({ ops: UPDATE_BOARD_OPS }), {
   io: "input",
   override: ({ jsonSchema }) => {
     if (!jsonSchema.oneOf) return;
@@ -51,6 +50,7 @@ const { $schema: _draft, ...UPDATE_BOARD_SCHEMA } = z.toJSONSchema(z.object({ op
     delete jsonSchema.oneOf;
   },
 });
+const UPDATE_BOARD_SCHEMA = updateBoardSchema as JsonValue;
 
 export interface VibeToolsOptions {
   delegate: boolean;
@@ -82,8 +82,9 @@ export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost & BoardToo
         };
       },
     },
-    { name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: NO_INPUT, run: () => readBoard(host) },
-    { name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_SCHEMA as JsonValue, run: (input) => updateBoard(host, input) },
+    // No input, as list_repos.
+    { name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: LIST_REPOS_SCHEMA, run: () => readBoard(host) },
+    { name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_SCHEMA, run: (input) => updateBoard(host, input) },
   ];
   if (options.delegate) {
     tools.push({

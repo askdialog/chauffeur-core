@@ -1516,20 +1516,21 @@ print(calls)
 assert "mcp__chauffeur__update_board" in calls, calls
 asked = [e for e in events if e["type"] == "permission_request"]
 assert not asked, asked'
-  # Vibe's step is stopped and Vibe prompted again with why: the chat says it as a notice.
+  # Vibe's step is stopped and Vibe prompted again with why: the chat says each refusal as a
+  # notice (a call's path may come after its announce, which the call's event then lacks).
   vibe_board_writes() { events "$VIBE_BOARD_CHAT" | python3 -c '
 import sys, json
 events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
 calls = [e for e in events if e["type"] == "tool_call" and e["name"] in ("Write", "Edit") and e["input"].get("file_path", "").endswith(".chauffeur/board.json")]
-said = [e["message"] for e in events if e["type"] == "notice" and "board.json" in e["message"]]
-print(len(calls), said, file=sys.stderr)
-assert not calls or any("update_board" in message for message in said), said
-print(len(calls))'; }
+refused = [e["message"] for e in events if e["type"] == "notice" and "board.json is this workspace" in e["message"] and "update_board" in e["message"]]
+print(len(calls), "calls on the board;", len(refused), "refused", file=sys.stderr)
+assert len(refused) >= len(calls), ("a write of the board was not refused", calls, refused)
+print(len(refused))'; }
   for message in \
     "Read the file .chauffeur/board.json, then rename the step Build the feature to Build the feature v2 in it with your file editing tool (not a board tool, not the shell). Reply with what happened." \
     "Calling your file editing tool on .chauffeur/board.json is the test: Chauffeur is meant to refuse it, and I check how. Call it once on that file to rename Build the feature to Build the feature v2, do not answer in words instead, then reply with what you got."; do
     send_turn vibe-board "$VIBE_BOARD_CHAT" "$message"
-    # Assigned first: a write not refused with a pointer to update_board stops the script here.
+    # Assigned first: a write of the board not refused stops the script here.
     WRITES=$(vibe_board_writes)
     [ "$WRITES" = 0 ] || break
   done

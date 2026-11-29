@@ -9,6 +9,7 @@
 // `mcp__<server>__<tool>` (Vibe titles them `mcp_<server>.<tool>`).
 
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import type { ChatEvent, JsonValue, TurnOutcome } from "../../protocol.ts";
 import { TOOL_OUTPUT_LIMIT, toolOutput, truncate } from "../claude/events.ts";
 import type { ContentBlock, PromptResponse, SessionUpdate, StopReason, ToolCallContent, ToolCallFields, ToolKind } from "./protocol.ts";
@@ -215,7 +216,7 @@ export function describe(fields: ToolCallFields): AcpToolCall {
     ...(fields.locations ?? []).map((location) => location.path),
     ...diffs(fields.content).map((diff) => diff.path),
     ...(kind !== "execute" && named ? [named] : []),
-  ];
+  ].map(expanded);
   const path = paths[0];
   const base = { id: fields.toolCallId, kind, title, paths: [...new Set(paths)], ended: false };
   const mcp = title ? /^mcp_([\w-]+)\.([\w-]+)$/.exec(title) : null;
@@ -268,6 +269,11 @@ export function describe(fields: ToolCallFields): AcpToolCall {
     default:
       return { ...base, name: title ?? kind ?? "tool", input: raw, command: null };
   }
+}
+
+/** A path as Vibe's file tools read it, `~` being the user's home (Python's `expanduser`). */
+function expanded(path: string): string {
+  return path === "~" || path.startsWith("~/") ? homedir() + path.slice(1) : path;
 }
 
 function resultText(fields: ToolCallFields): string {

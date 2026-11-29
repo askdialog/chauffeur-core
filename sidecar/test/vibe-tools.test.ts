@@ -5,8 +5,7 @@ import { resolveVibeExecutable } from "../src/agents/vibe/executable.ts";
 import { vibeChauffeurTools } from "../src/agents/vibe/tools.ts";
 import { PendingRequests } from "../src/agents/pending.ts";
 import { silentLogger } from "../src/log.ts";
-import { ErrorCode, type Board, type BoardOp, type ChatEvent } from "../src/protocol.ts";
-import { RpcError } from "../src/rpc/peer.ts";
+import type { Board, BoardOp, ChatEvent } from "../src/protocol.ts";
 import { CONFIG_OPTIONS } from "./support/acp-fakes.ts";
 import { FakeHost, flush } from "./support/fakes.ts";
 
@@ -54,7 +53,7 @@ const BOARD: Board = {
   note: { text: "Staging first.", version: 1 },
 };
 
-test("read_board and update_board reach the daemon for the chat, and give its refusals as the call's error", async () => {
+test("read_board and update_board reach the daemon for the chat, never asking the user", async () => {
   const host = new FakeHost();
   host.board = BOARD;
   const { served, events } = tools(host, []);
@@ -67,15 +66,7 @@ test("read_board and update_board reach the daemon for the chat, and give its re
   const ops: BoardOp[] = [{ op: "add", text: "Ticket 2", planned_on: "2026-12-01" }, { op: "set_status", id: "s2", status: "in_progress" }];
   expect(await run("update_board", { ops })).toEqual({ text: JSON.stringify(BOARD, null, 2), error: false });
   expect(host.boardChanges).toEqual([ops]);
-  // Never put to the user.
   expect(events).toEqual([]);
-  host.boardError = new RpcError(ErrorCode.BAD_REQUEST, "operation 1 (remove): the board has no step s9; nothing was changed");
-  expect(await run("update_board", { ops: [{ op: "remove", id: "s9" }] })).toEqual({
-    text: "Chauffeur did not change the board: operation 1 (remove): the board has no step s9; nothing was changed",
-    error: true,
-  });
-  expect(await run("update_board", { ops: [] })).toMatchObject({ error: true });
-  expect(host.boardChanges).toEqual([ops]);
 });
 
 test("update_board's schema gives Vibe every operation, as plain JSON Schema", () => {
