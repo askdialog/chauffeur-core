@@ -2,7 +2,8 @@
 // (`chauffeur-sidecar codex-hook pre-tool-use`) as a PreToolUse hook on Bash and `apply_patch`, so
 // Codex gets the same `git worktree add` and `chauffeur add-repo` guards as Claude, the same clone
 // guard (the workspace's source clones given as `--clones <base64 JSON>`), the same board guard
-// (the board given as `--board <path>`: a patch naming it is refused), and in an exploration
+// (the board given as `--board <path>`: a patch naming it is refused, through `apply_patch` or a
+// shell command carrying it), and in an exploration
 // (`… pre-tool-use read-only`) or a design chat (`… pre-tool-use design`) the same read-only guard.
 // Codex sends the Claude-compatible hook payload on stdin (`tool_input.command`: the shell command,
 // or the patch's text for `apply_patch`) and honours a `permissionDecision: "deny"` answer in every
@@ -12,7 +13,7 @@ import { DESIGN_READ_ONLY_DENIAL, READ_ONLY_DENIAL, writesOutsideTheCheckout } f
 import { ADD_REPO_DENIAL, runsChauffeurAddRepo, runsGitWorktreeAdd, WORKTREE_ADD_DENIAL } from "../../guard/worktree-guard.ts";
 import { boardPatchRefusal } from "../../guard/board-guard.ts";
 import { cloneCommandRefusal, withRealPaths } from "../../guard/clone-guard.ts";
-import { dirname, isAbsolute } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import type { SourceClone } from "../../protocol.ts";
 import { shellScript } from "./events.ts";
 
@@ -48,13 +49,12 @@ export function preToolUseAnswer(payload: string, { guard, clones, board }: Hook
   }
   if (typeof parsed !== "object" || parsed === null) return undefined;
   const input: { tool_name?: unknown; tool_input?: { command?: unknown }; cwd?: unknown } = parsed;
-  // A patch is no shell command: only the board guard reads it (the sandbox bounds where it
-  // writes). A shell command that writes the board is not checked.
+  // Paths are relative to the session's folder (the payload's `cwd`), else the workspace's.
+  const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : board ? dirname(dirname(board)) : "/";
+  // A patch is no shell command: only the board guard reads it (the sandbox bounds where it writes).
   if (input.tool_name === APPLY_PATCH) {
     const patch = input.tool_input?.command;
     if (typeof patch !== "string" || !board) return undefined;
-    // Its paths are relative to the session's folder (the payload's `cwd`), else the workspace's.
-    const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : dirname(dirname(board));
     return denial(boardPatchRefusal(board, patch, cwd));
   }
   const command = commandText(input.tool_input?.command);
@@ -65,8 +65,25 @@ export function preToolUseAnswer(payload: string, { guard, clones, board }: Hook
       ? ADD_REPO_DENIAL
       : guard && writesOutsideTheCheckout(command)
         ? READ_ONLY_DENIALS[guard]
-        : intoClone(command, input.cwd, clones);
+        : (intoClone(command, input.cwd, clones) ?? shellPatchRefusal(command, cwd, board));
   return denial(reason);
+}
+
+/** Where a patch begins: Codex applies a shell command carrying one (`apply_patch <<'EOF'`) itself. */
+const BEGIN_PATCH = /^\s*\*\*\* Begin Patch\s*$/m;
+/** The folder such a command first goes to (`cd <dir> && apply_patch …`), which its paths are relative to. */
+const CD_FIRST = /^\s*cd\s+(?:'([^']*)'|"([^"]*)"|([^\s;&|]+))\s*&&/;
+
+/**
+ * The board guard's refusal of a shell command carrying a patch, read from both the session's
+ * folder and the one the command goes to first. Any other shell write of the board is not checked.
+ */
+function shellPatchRefusal(command: string, cwd: string, board: string | undefined): string | undefined {
+  if (!board || !BEGIN_PATCH.test(command)) return undefined;
+  const cd = CD_FIRST.exec(command);
+  const into = cd ? (cd[1] ?? cd[2] ?? cd[3]) : undefined;
+  const folders = into === undefined ? [cwd] : [cwd, resolve(cwd, into)];
+  return folders.map((folder) => boardPatchRefusal(board, command, folder)).find((refusal) => refusal !== undefined);
 }
 
 function denial(reason: string | undefined): string | undefined {

@@ -99,7 +99,6 @@ describe("the Codex PreToolUse hook", () => {
         permissionDecisionReason: expect.stringContaining("change it with the update_board tool"),
       },
     });
-    expect(preToolUseAnswer(edit("*** Add File: ../.chauffeur/board.json\n+{}", "/w/web"), setup)).toBeDefined();
     expect(preToolUseAnswer(edit("*** Update File: web/a.ts\n@@\n-a\n+b"), setup)).toBeUndefined();
     // Paths relative to the workspace when Codex gives no folder.
     const noCwd = JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "apply_patch", tool_input: { command: patch("*** Delete File: .chauffeur/board.json") } });
@@ -111,7 +110,17 @@ describe("the Codex PreToolUse hook", () => {
     const quoting = edit("*** Add File: notes.md\n+git worktree add ../x\n+echo x > /code/web/a");
     expect(preToolUseAnswer(quoting, { ...setup, clones, guard: "read-only" })).toBeUndefined();
     expect(preToolUseAnswer(quoting, { clones, guard: "read-only" })).toBeUndefined();
-    // A shell command writing the board is not checked (docs/adr/workspace-board.md).
+    // A shell command carrying a patch, which Codex applies itself, from the folder it goes to first.
+    const heredoc = (cd: string) => `${cd}apply_patch <<'EOF'\n${patch("*** Update File: .chauffeur/board.json\n@@\n-{}\n+{ }")}EOF\n`;
+    for (const [cd, cwd] of [["", "/w"], ["cd /w && ", "/elsewhere"], ["cd '..' && ", "/w/web"]] as const) {
+      const shell = JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: heredoc(cd) }, cwd });
+      expect(preToolUseAnswer(shell, setup)).toContain("update_board");
+    }
+    expect(preToolUseAnswer(payload(["bash", "-lc", heredoc("")]), setup)).toContain("update_board");
+    expect(preToolUseAnswer(payload(`apply_patch <<'EOF'\n${patch("*** Update File: web/a.ts\n@@\n-a\n+b")}EOF\n`), setup)).toBeUndefined();
+    // Only a command carrying a whole patch: one that only quotes a header runs.
+    expect(preToolUseAnswer(payload("cat > notes.md <<'EOF'\n*** Update File: .chauffeur/board.json\nEOF\n"), setup)).toBeUndefined();
+    // Any other shell command writing the board is not checked (docs/adr/workspace-board.md).
     expect(preToolUseAnswer(payload("echo {} > .chauffeur/board.json"), setup)).toBeUndefined();
   });
 

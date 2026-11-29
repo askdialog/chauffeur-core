@@ -38,7 +38,7 @@ import type { AgentSession, SessionChanges, SessionHost } from "../agent.ts";
 import { McpTracker } from "../mcp.ts";
 import { type CodexConfigRead, type CodexDeclaration, codexDeclaration, codexDeclaredIn, codexMissingEnv, unsetVariables } from "../mcp-env.ts";
 import { notice } from "../claude/events.ts";
-import { boardDenial, isBoard } from "../../guard/board-guard.ts";
+import { boardPathsRefusal } from "../../guard/board-guard.ts";
 import { PendingRequests, type Outcome } from "../pending.ts";
 import { askMcpElicitation } from "./elicitation.ts";
 import { CodexAlwaysAllowed, commandRules, fileRules } from "./always.ts";
@@ -50,7 +50,7 @@ import { readSessionMeta, readThreadHistory } from "./history.ts";
 import { compactCodexHistory, compactionSummary, type JevAsker, jevAsker, removedTokens } from "./jev.ts";
 import { mergeRepoLayers, readRepoLayers, type RepoLayer, threadOverrides, withRepoLayers } from "./repo-config.ts";
 import { DELEGATE } from "../delegate-tool.ts";
-import { codexChauffeurTools, codexToolCall, type FinishedToolCall, heldBackDelegate, keepsBoard } from "./repo-tools.ts";
+import { codexChauffeurTools, codexToolCall, type FinishedToolCall, hasBoardTools, heldBackDelegate } from "./repo-tools.ts";
 import { codexSkills, repoSkillRoots, skillInput } from "./skills.ts";
 import {
   appServerArgs,
@@ -540,7 +540,7 @@ export class CodexSession implements AgentSession {
     this.threadSettings = { ...common, ...instructions(!design), dynamicTools: design ? [] : codexChauffeurTools(tools) };
     const resumed = this.params.resume_session_id;
     const response = resumed
-      ? await this.resumeThread(server, resumed, { ...common, ...instructions(!design && (await this.keepsBoard(server, resumed))) })
+      ? await this.resumeThread(server, resumed, { ...common, ...instructions(!design && (await this.hasBoardTools(server, resumed))) })
       : await server.request("thread/start", this.threadSettings);
     this.threadId = response.thread.id;
     await this.loadSkills(server);
@@ -553,11 +553,11 @@ export class CodexSession implements AgentSession {
    * Chauffeur gave them has none. Unknown is no: the tools' descriptions still say when to keep
    * the board.
    */
-  private async keepsBoard(server: AppServer, threadId: string): Promise<boolean> {
+  private async hasBoardTools(server: AppServer, threadId: string): Promise<boolean> {
     try {
       const { thread } = await server.request("thread/read", { threadId, includeTurns: false });
       const meta = thread.path ? await readSessionMeta(thread.path) : undefined;
-      return keepsBoard(meta?.dynamic_tools);
+      return hasBoardTools(meta?.dynamic_tools);
     } catch (error) {
       this.host.log.debug(`the tools of thread ${threadId} are unknown: ${errorMessage(error)}`);
       return false;
@@ -1120,7 +1120,7 @@ export class CodexSession implements AgentSession {
     const board = this.params.board_file;
     if (!board) return undefined;
     const paths = changes.flatMap((change) => (change.kind.type === "update" && change.kind.move_path ? [change.path, change.kind.move_path] : [change.path]));
-    return paths.some((path) => isBoard(board, path, this.params.cwd)) ? boardDenial(board) : undefined;
+    return boardPathsRefusal(board, paths, this.params.cwd);
   }
 
   /**

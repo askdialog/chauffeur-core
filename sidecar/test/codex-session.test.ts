@@ -317,8 +317,6 @@ describe("starting", () => {
       };
       // Started since, with the board's tools: the paragraph goes with them.
       expect(await resumed(rollout(codexChauffeurTools()))).toBe(`Ticket XYZ-1\n\n${BOARD_NOTE}\n\n${SANDBOX_NOTE}`);
-      // Codex's older flat form of the same tools.
-      expect(await resumed(rollout([{ namespace: "chauffeur", name: "update_board", description: "", inputSchema: {} }]))).toContain(BOARD_NOTE);
       // Started before: the repo tools alone, or none; or a rollout that cannot be read.
       const before = [
         { type: "namespace", name: "chauffeur", description: "", tools: [{ type: "function", name: "list_repos", description: "", inputSchema: {} }] },

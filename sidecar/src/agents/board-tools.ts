@@ -78,6 +78,8 @@ export const READ_BOARD_SCHEMA: JsonValue = { type: "object", properties: {}, ad
 /** `update_board`'s input as a JSON schema (Codex's dynamic tools), from the same definition as Claude's. */
 export const UPDATE_BOARD_SCHEMA: JsonValue = (() => {
   const { $schema: _, ...schema } = z.toJSONSchema(UPDATE_BOARD_INPUT);
+  // zod types its JSON Schema with optional fields, which JsonValue's index signature refuses: the
+  // value is plain JSON all the same.
   return schema as JsonValue;
 })();
 

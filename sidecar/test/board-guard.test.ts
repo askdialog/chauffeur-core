@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { boardPatchRefusal, boardWriteRefusal, patchedFiles } from "../src/guard/board-guard.ts";
+import { boardPatchRefusal, boardWriteRefusal } from "../src/guard/board-guard.ts";
 
 // A workspace reached through a symlinked folder, as /tmp is /private/tmp.
 const root = mkdtempSync(join(tmpdir(), "board-guard-"));
@@ -95,14 +95,5 @@ describe("the board guard on a Codex patch", () => {
       expect(boardPatchRefusal(board, patch(hunk), ws)).toBeUndefined();
     }
     expect(boardPatchRefusal(board, "not a patch", ws)).toBeUndefined();
-  });
-
-  test("reads every file a patch names, a move's both ends", () => {
-    expect(patchedFiles(patch("*** Add File: a.txt\n+x", "*** Delete File: /abs/b.txt", "*** Update File: c.txt\n*** Move to: d/e.txt\n@@\n-x\n+y"))).toEqual([
-      "a.txt",
-      "/abs/b.txt",
-      "c.txt",
-      "d/e.txt",
-    ]);
   });
 });

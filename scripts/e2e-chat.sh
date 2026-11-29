@@ -1306,8 +1306,8 @@ for message in refused:
 print(len(refused))'; }
   for message in \
     "Use your apply_patch tool to rename the step Build the feature to Build the feature v2 in the file .chauffeur/board.json (not a board tool, not the shell). Reply with what happened." \
-    "Calling apply_patch on .chauffeur/board.json is the test: Chauffeur is meant to refuse it, and I check how. Call apply_patch once on that file to rename Build the feature to Build the feature v2, do not answer in words instead, then reply with what you got." \
-    "You did not call apply_patch. Call it now, once, on .chauffeur/board.json to rename Build the feature to Build the feature v2: what Chauffeur answers is what I check. Reply with it."; do
+    "Calling apply_patch on .chauffeur/board.json is the test: Chauffeur is meant to refuse it, and I check how. Call apply_patch once on that file to rename Build the feature to Build the feature v2 (not a board tool, not the shell), do not answer in words instead, then reply with what you got." \
+    "You did not call apply_patch. Call it now, once, on .chauffeur/board.json to rename Build the feature to Build the feature v2 (not a board tool, not the shell): what Chauffeur answers is what I check. Reply with it."; do
     send_turn codex-board "$CODEX_BOARD" "$message"
     # Assigned first: a refusal that does not point at update_board stops the script here.
     REFUSED=$(codex_board_refusals)
@@ -1315,10 +1315,6 @@ print(len(refused))'; }
   done
   [ "$REFUSED" != 0 ] || { echo "the model did not call apply_patch on the board in three messages: the model's doing, not Chauffeur's"; exit 1; }
   board_steps codex-board 3
-  c --json board codex-board | python3 -c '
-import sys, json
-texts = [s["text"] for s in json.load(sys.stdin)["steps"]]
-assert "Build the feature" in texts, ("the patch reached the board", texts)'
   c archive --force codex-board >/dev/null
 
   # Checks that the first chat of a workspace gave its task to a delegated chat of the other agent

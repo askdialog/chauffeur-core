@@ -60,21 +60,16 @@ export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure
 }
 
 /**
- * Whether a thread's dynamic tools, as its rollout's `session_meta` keeps them (`dynamic_tools`),
- * include the board's: a thread keeps the tools it started with, so one started before Chauffeur
- * had them has none, and its instructions must not mention them. Read in Codex's form (a
- * `chauffeur` namespace of functions) and in its older flat one (`{namespace, name}`).
+ * Whether a thread's dynamic tools, as its rollout's `session_meta` keeps them (`dynamic_tools`, in
+ * Codex's spec format), include the board's: a thread keeps the tools it started with, so one
+ * started before Chauffeur gave them has none, and its instructions must not mention them.
  */
-export function keepsBoard(dynamicTools: unknown): boolean {
+export function hasBoardTools(dynamicTools: unknown): boolean {
   if (!Array.isArray(dynamicTools)) return false;
-  const named = (tool: unknown, name: string) => typeof tool === "object" && tool !== null && Reflect.get(tool, "name") === name;
+  const named = (spec: unknown, name: string): spec is object => typeof spec === "object" && spec !== null && Reflect.get(spec, "name") === name;
   return dynamicTools.some((spec: unknown) => {
-    if (typeof spec !== "object" || spec === null) return false;
-    if (Reflect.get(spec, "type") === "namespace") {
-      const tools: unknown = Reflect.get(spec, "tools");
-      return named(spec, CHAUFFEUR_TOOLS) && Array.isArray(tools) && tools.some((tool) => named(tool, UPDATE_BOARD));
-    }
-    return Reflect.get(spec, "namespace") === CHAUFFEUR_TOOLS && named(spec, UPDATE_BOARD);
+    const tools: unknown = named(spec, CHAUFFEUR_TOOLS) ? Reflect.get(spec, "tools") : undefined;
+    return Array.isArray(tools) && tools.some((tool) => named(tool, UPDATE_BOARD));
   });
 }
 
