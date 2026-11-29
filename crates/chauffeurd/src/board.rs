@@ -47,6 +47,14 @@ struct Stored {
 
 pub fn get(daemon: &Daemon, workspace: &str) -> Result<Board> {
     let row = daemon.workspaces.row(workspace)?;
+    // A moved workspace's call reaches here only when its machine could not be reached: the
+    // copy here is the one it left, not its board. While a transfer only stops it, it is.
+    if let Some(machine) = crate::cloud_transfer_driver::moved_to(daemon, &row.id) {
+        return Err(Error::Conflict(format!(
+            "{} moved to another machine ({machine}): its board is there, read it once that machine answers",
+            row.slug
+        )));
+    }
     let file = daemon.workspaces.notes_dir(&row).join(FILE);
     Ok(read(&file)?.board)
 }

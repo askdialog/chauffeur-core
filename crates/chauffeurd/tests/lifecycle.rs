@@ -18960,6 +18960,29 @@ async fn a_committed_transfer_runs_the_workspace_on_its_destination_and_retires_
         .unwrap()
         .to_string();
     assert!(refused.contains("moved to another machine"), "{refused}");
+    // Its board is the destination's: the copy left here is neither read nor changed.
+    for (method, params) in [
+        (
+            "board.get",
+            serde_json::json!({ "workspace": workspace.id }),
+        ),
+        (
+            "board.update",
+            serde_json::json!({ "workspace": workspace.id, "ops": [{ "op": "add", "text": "x" }] }),
+        ),
+    ] {
+        let call: chauffeur_protocol::client::ClientCall =
+            serde_json::from_value(serde_json::json!({ "method": method, "params": params }))
+                .unwrap();
+        let refused = Box::pin(chauffeurd::rpc::handle(src, call))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("moved to another machine"),
+            "{method}: {refused}"
+        );
+    }
     let mut cancelled = committed.clone();
     cancelled.revision += 1;
     cancelled.transfer.as_mut().unwrap().phase = Phase::Cancelled;
