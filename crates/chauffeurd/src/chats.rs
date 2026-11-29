@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use anyhow::Context;
+use chauffeur_protocol::board::{Board, BoardOp, BoardUpdateParams};
 use chauffeur_protocol::client::{
     CommentAuthor, ConfigureChatParams, ContextDetail, ContextUsageResult, CreateChatParams,
     LoginSessionEnsureParams, LoginSessionInfo, QueueItem, ShellResult, SubagentMessagesParams,
@@ -1234,6 +1235,13 @@ impl ChatManager {
                 clones.extend(crate::claudecode::resume::guarded(&d, &chat, &clones));
                 clones
             },
+            board_file: design_dir.is_none().then(|| {
+                std::path::Path::new(&workspace.path)
+                    .join(crate::paths::NOTES_DIR)
+                    .join(crate::board::FILE)
+                    .to_string_lossy()
+                    .into_owned()
+            }),
             resume_session_id: chat.agent_session_id.clone(),
             env,
             append_system_prompt: system_prompt(
@@ -1242,8 +1250,10 @@ impl ChatManager {
                 design_dir.as_deref().map(|dir| (dir, chat.agent)),
                 brands.as_ref(),
                 self.subagent_notice(&chat).as_deref(),
-                // Codex and Vibe keep their plan natively; Claude, with Chauffeur's tool.
-                (chat.agent == AgentKind::Claude && design_dir.is_none()).then_some(PLAN_NOTICE),
+                // Codex and Vibe keep their plan natively; Claude, with Chauffeur's tool. The
+                // board's tools are Claude's only so far.
+                (chat.agent == AgentKind::Claude && design_dir.is_none())
+                    .then_some([PLAN_NOTICE, BOARD_NOTICE].as_slice()),
                 &settings,
             ),
             design_dir,
@@ -3955,6 +3965,32 @@ impl ChatManager {
         })
     }
 
+    /// The agent's `read_board` tool: the board of the chat's workspace. Refused in a design
+    /// chat, which has no such tool.
+    pub fn tool_read_board(&self, chat_id: &str) -> Result<Board> {
+        let chat = self.board_keeper(chat_id)?;
+        crate::board::get(&self.d(), &chat.workspace_id)
+    }
+
+    /// The agent's `update_board` tool: the operations applied to the board of the chat's
+    /// workspace, as the user's `board.update` applies them. Refused in a design chat.
+    pub fn tool_update_board(&self, chat_id: &str, ops: Vec<BoardOp>) -> Result<Board> {
+        let chat = self.board_keeper(chat_id)?;
+        let params = BoardUpdateParams {
+            workspace: chat.workspace_id,
+            ops,
+        };
+        crate::board::update(&self.d(), &params)
+    }
+
+    fn board_keeper(&self, chat_id: &str) -> Result<ChatInfo> {
+        let chat = self.current(chat_id)?;
+        if chat.kind == ChatKind::Design {
+            return Err(Error::Conflict("a design chat keeps no board".into()));
+        }
+        Ok(chat)
+    }
+
     /// An exploration's `session_ensure` tool (docs/adr/session-ensure-tool-in-explorations.md):
     /// `session.ensure` for the chat's workspace, its request asked in this chat. Refused in a
     /// design chat, which has no such tool.
@@ -5040,7 +5076,7 @@ fn system_prompt(
     design: Option<(&str, AgentKind)>,
     brands: Option<&crate::brands::ChatBrands>,
     subagent: Option<&str>,
-    plan: Option<&str>,
+    tool_notices: Option<&[&str]>,
     settings: &crate::settings::UserSettings,
 ) -> Option<String> {
     let notice = match design {
@@ -5073,7 +5109,7 @@ fn system_prompt(
         (!workspace.explore && design.is_none()).then(|| ACTIVITY_NOTICE.to_string()),
         brands.map(crate::brands::notice),
         subagent.map(str::to_string),
-        plan.map(str::to_string),
+        tool_notices.map(|notices| notices.join("\n\n")),
         ticket_briefing(&workspace.path),
     ]
     .into_iter()
@@ -5179,6 +5215,9 @@ const ACTIVITY_NOTICE: &str = "When the user asks for a recap of their own work 
 /// Claude's plan, counted into the chat's progress (plan_progress.rs), which the user follows in
 /// the Office.
 const PLAN_NOTICE: &str = "When a task takes several steps (three or more), keep your plan with the update_plan tool: call it with every step and its status once you have planned, then again each time a step starts or is done. The user follows your progress from it. Skip it for a quick answer or a single change.";
+
+/// The workspace's board (docs/adr/workspace-board.md), kept by its chats' agents across turns.
+const BOARD_NOTICE: &str = "This Chauffeur workspace has a board, shared by all its chats and shown to the user beside them: keep it with the read_board and update_board tools. When the work spans several turns (several tickets, a deployment to test, a step waiting on someone), put its steps on the board, mark each one in_progress as it starts and done as it ends (blocked while it waits on someone), and add the steps that appear on the way, with their planned day when you know it. Keep what is not a step (context, decisions, links) in the board's note. Read the board when you start or take up work here: other chats and the user change it too. The board is no file of the repos: keep it in an exploration and in plan mode too. Not for a task of one turn: update_plan and TodoWrite stay that turn's checklist.";
 
 const EXPLORE_NOTICE: &str = "This Chauffeur workspace is an exploration: each repo is a detached checkout of its base branch (e.g. origin/staging), as just fetched. Read, search, run read-only commands and explain; do not edit files, commit, push, open pull requests or create worktrees, which are refused here. The one file you may write is your plan, in the workspace's .chauffeur/plans/ folder. When the user wants code changed, tell them to create a Chauffeur workspace for it.";
 

@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use crate::store::now;
 use crate::{Daemon, Error, Result};
 
-const FILE: &str = "board.json";
+/// In the workspace's notes folder.
+pub(crate) const FILE: &str = "board.json";
 const MAX_STEPS: usize = 200;
 const MAX_STEP_CHARS: usize = 500;
 const MAX_NOTE_BYTES: usize = 100 * 1024;
