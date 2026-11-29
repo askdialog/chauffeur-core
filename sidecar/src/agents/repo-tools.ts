@@ -18,7 +18,7 @@ export const ADD_REPO_TOOL = `mcp__${CHAUFFEUR_TOOLS}__${ADD_REPO}`;
 /** Claude's plan tool (plan-tool.ts), as the chat shows it. */
 export const UPDATE_PLAN_TOOL = `mcp__${CHAUFFEUR_TOOLS}__update_plan`;
 
-export const TOOLS_DESCRIPTION = "Chauffeur's tools for this workspace: its repos, its board, and delegated chats of other agents.";
+export const TOOLS_DESCRIPTION = "Chauffeur's tools for this workspace: its repos, and delegated chats of other agents.";
 
 export const LIST_REPOS_DESCRIPTION =
   "List the repos that this Chauffeur workspace can include: each one's name (`owner/name` outside the main " +

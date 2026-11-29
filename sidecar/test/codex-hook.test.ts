@@ -112,7 +112,16 @@ describe("the Codex PreToolUse hook", () => {
     expect(preToolUseAnswer(quoting, { clones, guard: "read-only" })).toBeUndefined();
     // A shell command carrying a patch, which Codex applies itself, from the folder it goes to first.
     const heredoc = (cd: string) => `${cd}apply_patch <<'EOF'\n${patch("*** Update File: .chauffeur/board.json\n@@\n-{}\n+{ }")}EOF\n`;
-    for (const [cd, cwd] of [["", "/w"], ["cd /w && ", "/elsewhere"], ["cd '..' && ", "/w/web"]] as const) {
+    for (const [cd, cwd] of [
+      ["", "/w"],
+      ["cd /w && ", "/elsewhere"],
+      ["cd '..' && ", "/w/web"],
+      ["cd /w; ", "/elsewhere"],
+      ["(cd /tmp && cd /w) && ", "/elsewhere"],
+      ["pushd /w >/dev/null; ", "/elsewhere"],
+      ["cd /tmp && cd ../w && ", "/elsewhere/x"],
+      ["(cd /tmp) && cd w && ", "/"],
+    ] as const) {
       const shell = JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: heredoc(cd) }, cwd });
       expect(preToolUseAnswer(shell, setup)).toContain("update_board");
     }

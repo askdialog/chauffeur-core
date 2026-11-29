@@ -71,18 +71,23 @@ export function preToolUseAnswer(payload: string, { guard, clones, board }: Hook
 
 /** Where a patch begins: Codex applies a shell command carrying one (`apply_patch <<'EOF'`) itself. */
 const BEGIN_PATCH = /^\s*\*\*\* Begin Patch\s*$/m;
-/** The folder such a command first goes to (`cd <dir> && apply_patch …`), which its paths are relative to. */
-const CD_FIRST = /^\s*cd\s+(?:'([^']*)'|"([^"]*)"|([^\s;&|]+))\s*&&/;
+/** A change of folder (`cd <dir>`, `pushd <dir>`), wherever it stands in the command. */
+const CD = /(?:^|[\s;&|(])(?:cd|pushd)\s+(?:'([^']*)'|"([^"]*)"|([^\s;&|()]+))/g;
 
 /**
- * The board guard's refusal of a shell command carrying a patch, read from both the session's
- * folder and the one the command goes to first. Any other shell write of the board is not checked.
+ * The board guard's refusal of a shell command carrying a patch, its paths read from the session's
+ * folder and from every folder the command may go to (each `cd`, from there and from the session's
+ * folder): stricter than the shell, never looser. Any other shell write of the board is not checked.
  */
 function shellPatchRefusal(command: string, cwd: string, board: string | undefined): string | undefined {
   if (!board || !BEGIN_PATCH.test(command)) return undefined;
-  const cd = CD_FIRST.exec(command);
-  const into = cd ? (cd[1] ?? cd[2] ?? cd[3]) : undefined;
-  const folders = into === undefined ? [cwd] : [cwd, resolve(cwd, into)];
+  const folders = [cwd];
+  let current = cwd;
+  for (const cd of command.matchAll(CD)) {
+    const into = cd[1] ?? cd[2] ?? cd[3] ?? "";
+    current = resolve(current, into);
+    folders.push(current, resolve(cwd, into));
+  }
   return folders.map((folder) => boardPatchRefusal(board, command, folder)).find((refusal) => refusal !== undefined);
 }
 
