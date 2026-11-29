@@ -2867,11 +2867,14 @@ while IFS= read -r line; do
       fi ;;
     *'"method":"agent.subagent_messages"'*)
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"agent_id":null,"found":false,"events":[]}}}}\n' "$id" ;;
+    *'"method":"memory.folders"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"folders":["{root}/memory-of/workspace",null,"{root}/memory-of/clone"]}}}}\n' "$id" ;;
     *) [ -n "$id" ] && printf '{{"jsonrpc":"2.0","id":%s,"result":{{"closed":true}}}}\n' "$id" ;;
   esac
 done
 "#,
-            log.display()
+            log.display(),
+            root = root.display()
         ),
     )
     .unwrap();
@@ -3031,6 +3034,69 @@ async fn both_agents_receive_chauffeur_reply_and_design_instructions() {
             }
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_a_claude_chat_saves_reaches_the_memory_of_the_repo_it_names_once_its_turn_ends() {
+    let f = fixture(49970);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            repos: vec!["repo-a".into(), "repo-b".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_chat(d, &ws.id).await;
+    // The fake sidecar names the workspace's memory, none for repo-a, a folder for repo-b.
+    let source = f.root.join("memory-of/workspace");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(
+        source.join("project_ci.md"),
+        "---\nname: ci\ndescription: slow\nmetadata:\n  type: project\n---\n\nrepo-b's CI takes 20 minutes.\n",
+    )
+    .unwrap();
+    d.chats.on_event(
+        &chat.id,
+        ChatEvent::TurnEnded {
+            outcome: chauffeur_protocol::model::TurnOutcome::Success,
+            duration_ms: None,
+            cost_usd: None,
+            estimated_cost_usd: None,
+            session_tokens: None,
+            tokens: None,
+            context_tokens: None,
+            error: None,
+            fork_point: None,
+            remedy: None,
+        },
+    );
+    let copy = f.root.join("memory-of/clone/project_ci.md");
+    for _ in 0..100 {
+        if copy.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let copy = std::fs::read_to_string(&copy).expect("the note was copied");
+    assert!(copy.contains("written_by: Chauffeur"), "{copy}");
+    assert!(copy.contains(&format!("chat: {}", chat.id)), "{copy}");
+    assert!(copy.contains(&format!("workspace: {}", ws.slug)), "{copy}");
+    let folders = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|call| call["method"] == "memory.folders")
+        .unwrap();
+    let clone = |repo: &str| d.settings.get().repos[repo].path.clone().unwrap();
+    assert_eq!(
+        folders["params"]["dirs"],
+        serde_json::json!([ws.path, clone("repo-a"), clone("repo-b")])
+    );
 }
 
 /// The `session.start` the fake sidecar logged for `chat`.

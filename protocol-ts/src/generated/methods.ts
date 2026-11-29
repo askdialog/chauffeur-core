@@ -208,6 +208,8 @@ import type { LoginSessionParams } from "./LoginSessionParams";
 import type { LoginSessionsResult } from "./LoginSessionsResult";
 import type { McpConnectParams } from "./McpConnectParams";
 import type { McpConnectResult } from "./McpConnectResult";
+import type { MemoryFoldersParams } from "./MemoryFoldersParams";
+import type { MemoryFoldersResult } from "./MemoryFoldersResult";
 import type { MentionSeenParams } from "./MentionSeenParams";
 import type { MentionsResult } from "./MentionsResult";
 import type { MergePrsParams } from "./MergePrsParams";
@@ -818,6 +820,7 @@ export type SidecarMethods = {
   "context.capture": [ContextCaptureParams, ContextCaptureResult];
   "context.restore": [ContextRestoreParams, ContextRestoreResult];
   "context.copy": [ContextCopyParams, ContextRestoreResult];
+  "memory.folders": [MemoryFoldersParams, MemoryFoldersResult];
   "package.seal": [PackageCryptParams, PackageCryptResult];
   "package.open": [PackageCryptParams, PackageCryptResult];
   "sidecar.ping": [PingParams, PingResult];

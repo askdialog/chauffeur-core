@@ -437,6 +437,13 @@ const TEMPLATE: &str = r#"# Chauffeur's settings. The app's Settings (⌘,) chan
 # read.
 # clone_claude_memory = true
 
+# A note a Claude chat saves in its workspace's memory about one of the workspace's repos (a fact
+# or a pointer, not a preference) is copied within minutes to that repo's Claude Code memory,
+# saying Chauffeur wrote it and that it is not checked yet. Chauffeur never touches a note it did
+# not write, nor writes again one you deleted. false: Chauffeur writes no clone's memory; reading
+# stays as clone_claude_memory says.
+# clone_claude_memory_writes = true
+
 # Daily session review at 18:00 local time. Model unset: the usual default.
 # [daily_review]
 # enabled = true
@@ -492,12 +499,14 @@ const TEMPLATE: &str = r#"# Chauffeur's settings. The app's Settings (⌘,) chan
 # zone = "europe-west9-a"
 
 # A clone outside the clone folders, or another default branch, for one repo; and whether its
-# clone's .claude/settings.local.json and Claude memory are read, over the settings above:
+# clone's .claude/settings.local.json and Claude memory are read, and its memory written, over the
+# settings above:
 # [repos.my-app]
 # path = "~/code/my-app"
 # default_branch = "main"
 # clone_local_claude_settings = false
 # clone_claude_memory = false
+# clone_claude_memory_writes = false
 "#;
 
 /// Writes `settings.toml` from the template when it does not exist.
@@ -1143,6 +1152,14 @@ default_branch = "develop"
         ))
         .unwrap();
         assert!(!off.clone_claude_memory);
+        assert!(settings.clone_claude_memory_writes);
+        let off: crate::settings::UserSettings = toml::from_str(&TEMPLATE.replace(
+            "# clone_claude_memory_writes = true",
+            "clone_claude_memory_writes = false",
+        ))
+        .unwrap();
+        assert!(!off.clone_claude_memory_writes);
+        assert!(off.clone_claude_memory);
     }
 
     #[test]

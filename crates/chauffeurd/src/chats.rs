@@ -24,12 +24,13 @@ use chauffeur_protocol::model::{
 use chauffeur_protocol::sidecar::{
     AgentBriefParams, AgentBriefResult, AgentCommandsParams, AgentCommandsResult, AgentForkParams,
     AgentForkResult, AgentRetitleParams, AgentSubagentMessagesParams, AgentSubagentMessagesResult,
-    AgentTitleParams, AgentTitleResult, DelegateTier, McpConnectResult, SessionConfigureParams,
-    SessionContextUsageParams, SessionContextUsageResult, SessionMcpParams, SessionParams,
-    SessionRespondParams, SessionSendParams, SessionStartParams, SessionStartResult,
-    SessionTaskParams, SessionWithdrawParams, SessionWithdrawResult, SidecarCall,
-    ToolAddRepoResult, ToolDelegateChildParams, ToolDelegateParams, ToolDelegateResult,
-    ToolDelegateStarted, ToolListReposResult, ToolRepo,
+    AgentTitleParams, AgentTitleResult, DelegateTier, McpConnectResult, MemoryFoldersParams,
+    MemoryFoldersResult, SessionConfigureParams, SessionContextUsageParams,
+    SessionContextUsageResult, SessionMcpParams, SessionParams, SessionRespondParams,
+    SessionSendParams, SessionStartParams, SessionStartResult, SessionTaskParams,
+    SessionWithdrawParams, SessionWithdrawResult, SidecarCall, ToolAddRepoResult,
+    ToolDelegateChildParams, ToolDelegateParams, ToolDelegateResult, ToolDelegateStarted,
+    ToolListReposResult, ToolRepo,
 };
 
 use crate::events::Activity;
@@ -2044,6 +2045,9 @@ impl ChatManager {
         if crate::relay::machine_of(&d, &workspace.id).is_some() {
             return;
         }
+        if chat.agent == AgentKind::Claude {
+            Self::copy_memory_notes(&d, chat, &workspace);
+        }
         let answer = self.last_text(&chat.id).ok().flatten();
         let asked = self.turn_messages(&chat.id);
         let chat = chat.clone();
@@ -2060,6 +2064,82 @@ impl ChatManager {
             {
                 tracing::warn!(%error, chat = chat.id, "could not answer the slide comments");
             }
+        });
+    }
+
+    /// Copies the notes the workspace's Claude chats saved in its memory to their repos' memories,
+    /// in the background (docs/adr/memory-in-the-agents-own-files.md, "Within minutes"): a turn
+    /// that ends is when a note may have been saved, so no watcher is needed.
+    fn copy_memory_notes(d: &Arc<Daemon>, chat: &ChatInfo, workspace: &WorkspaceRow) {
+        let settings = d.settings.get();
+        let Ok(entries) = d.workspaces.config_repos(&workspace.id) else {
+            return;
+        };
+        if !entries
+            .iter()
+            .any(|entry| settings.clone_claude_memory_writes_of(&entry.repo))
+        {
+            return;
+        }
+        let (d, chat_id) = (d.clone(), chat.id.clone());
+        let (slug, path) = (workspace.slug.clone(), workspace.path.clone());
+        tokio::spawn(async move {
+            let dirs = std::iter::once(path)
+                .chain(entries.iter().map(|entry| {
+                    entry
+                        .clone_path
+                        .as_ref()
+                        .map(|clone| clone.display().to_string())
+                        .unwrap_or_default()
+                }))
+                .collect();
+            let folders = match d
+                .chats
+                .sidecar
+                .call(SidecarCall::MemoryFolders(MemoryFoldersParams { dirs }))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|value| Ok(serde_json::from_value::<MemoryFoldersResult>(value)?))
+            {
+                Ok(result) => result.folders,
+                Err(error) => {
+                    tracing::warn!(%error, chat = chat_id, "could not locate the memory folders to copy notes to");
+                    return;
+                }
+            };
+            let Some((Some(source), clones)) = folders.split_first() else {
+                return;
+            };
+            let repos: Vec<crate::memory_notes::Repo> = entries
+                .into_iter()
+                .zip(clones)
+                .map(|(entry, memory)| crate::memory_notes::Repo {
+                    writes: settings.clone_claude_memory_writes_of(&entry.repo),
+                    name: entry.repo,
+                    worktree: entry.path,
+                    memory: memory.as_ref().map(std::path::PathBuf::from),
+                })
+                .collect();
+            let source = std::path::PathBuf::from(source);
+            let _ = tokio::task::spawn_blocking(move || {
+                let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+                let origin = crate::memory_notes::Origin {
+                    workspace: &slug,
+                    chat: &chat_id,
+                    date: &date,
+                };
+                for (repo, file) in
+                    crate::memory_notes::copy_notes(&source, &repos, &origin, &d.store)
+                {
+                    tracing::info!(
+                        repo,
+                        file,
+                        chat = chat_id,
+                        "copied a memory note to its repo's memory"
+                    );
+                }
+            })
+            .await;
         });
     }
 

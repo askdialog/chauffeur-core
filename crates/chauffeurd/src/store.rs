@@ -266,6 +266,13 @@ CREATE TABLE IF NOT EXISTS memory_given (
     at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS memory_given_by_date ON memory_given(at);
+CREATE TABLE IF NOT EXISTS memory_notes_written (
+    repo TEXT NOT NULL,
+    file TEXT NOT NULL,
+    source TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (repo, file)
+);
 CREATE INDEX IF NOT EXISTS events_by_date ON events(ts);
 CREATE TABLE IF NOT EXISTS news_read (
     id TEXT PRIMARY KEY,
@@ -2949,6 +2956,32 @@ impl Store {
             c.execute(
                 "INSERT INTO memory_given (chat_id, agent, repo, chars, cut, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![chat_id, agent.as_str(), repo, chars, cut, now()],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The note of the workspace's memory a repo's memory note was copied from; none for a note
+    /// Chauffeur never wrote. A note recorded here and gone from disk was deleted by the user
+    /// (docs/adr/memory-in-the-agents-own-files.md).
+    pub fn memory_note_source(&self, repo: &str, file: &str) -> Result<Option<String>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT source FROM memory_notes_written WHERE repo = ?1 AND file = ?2",
+                params![repo, file],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+    }
+
+    /// Records that Chauffeur wrote `file` in `repo`'s memory, copied from `source`.
+    pub fn record_memory_note(&self, repo: &str, file: &str, source: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO memory_notes_written (repo, file, source, at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (repo, file) DO UPDATE SET at = excluded.at",
+                params![repo, file, source, now()],
             )
         })?;
         Ok(())

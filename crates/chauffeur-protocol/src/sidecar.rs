@@ -123,6 +123,11 @@ methods! {
         /// Code. Returns what it added.
         #[serde(rename = "context.copy")]
         ContextCopy(ContextCopyParams) -> ContextRestoreResult,
+        /// The memory folder Claude Code keeps for each folder, keyed as Claude Code keys its real
+        /// path, under the sidecar's `CLAUDE_CONFIG_DIR` (or `~/.claude`); none for a folder that
+        /// does not exist. Reads and writes nothing.
+        #[serde(rename = "memory.folders")]
+        MemoryFolders(MemoryFoldersParams) -> MemoryFoldersResult,
         /// Endpoint-only encryption/decryption of a package; keys never enter argv or artifacts.
         #[serde(rename = "package.seal")]
         PackageSeal(PackageCryptParams) -> PackageCryptResult,
@@ -392,6 +397,19 @@ pub struct AgentForkParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub up_to: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct MemoryFoldersParams {
+    pub dirs: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct MemoryFoldersResult {
+    /// One per folder asked, in their order.
+    pub folders: Vec<Option<String>>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

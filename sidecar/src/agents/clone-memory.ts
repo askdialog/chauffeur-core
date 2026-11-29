@@ -1,11 +1,12 @@
 // The Claude Code auto memory of the workspace's repos, read from their clones and given to a
 // session of any agent (docs/adr/memory-in-the-agents-own-files.md): a session started in the
 // workspace folder, not a repo, would never see what was learned in a clone. Every repo's index
-// is loaded, within one size shared between them. Read only: nothing here writes to them.
+// is loaded, within one size shared between them. Read only: nothing here writes to them (the
+// daemon writes the notes it copies there, in the folders `memoryFolder` names).
 
 import { open, realpath } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentKind, MemoryGiven } from "../protocol.ts";
+import type { AgentKind, MemoryFoldersResult, MemoryGiven } from "../protocol.ts";
 import { claudeProjectKey } from "./claude/context-bundle.ts";
 import { nativeHome } from "./context-capture.ts";
 
@@ -53,13 +54,23 @@ function wholeLines(text: string, chars: number): string {
  */
 export async function readCloneMemory(clone: string, env: Record<string, string | undefined>): Promise<CloneMemory | undefined> {
   try {
-    const key = await claudeProjectKey(await realpath(clone));
-    const dir = join(nativeHome("claude", env), "projects", key, "memory");
+    const dir = await memoryFolder(clone, env);
     const { head, cut } = indexHead(await readHead(join(dir, "MEMORY.md")));
     return head ? { clone, dir, index: head, cut } : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** The memory folder Claude Code keeps for `folder`, whether it exists or not; throws without `folder`. */
+export async function memoryFolder(folder: string, env: Record<string, string | undefined>): Promise<string> {
+  const key = await claudeProjectKey(await realpath(folder));
+  return join(nativeHome("claude", env), "projects", key, "memory");
+}
+
+/** `memory.folders`: each folder's memory folder, none for a folder that does not exist. */
+export async function memoryFolders(dirs: string[], env: Record<string, string | undefined>): Promise<MemoryFoldersResult> {
+  return { folders: await Promise.all(dirs.map((dir) => memoryFolder(dir, env).catch(() => null))) };
 }
 
 async function readHead(path: string): Promise<string> {

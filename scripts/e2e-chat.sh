@@ -202,6 +202,30 @@ c --json wait chat-one --timeout 180 | python3 -c 'import sys,json; t=json.load(
 echo "== 1-mem. a chat starts with the memory of its repos' clones, and its size is recorded"
 check_clone_memory memory-claude claude "$MODEL"
 
+echo "== 1-mem-note. a note a Claude chat saves about one of its repos reaches that repo's memory, not checked yet"
+# Two repos: the note names alpha, so it goes to alpha's clone memory, merged with its index.
+c new --name memory-note --model "$MODEL" --permission-mode bypass-permissions --prompt \
+  "Save a memory of type project about repo alpha: the e2e deploy word of repo alpha is QUOKKA. Write it in your auto memory as your memory instructions say: its own file, then its line in MEMORY.md. Then reply with the single word saved." >/dev/null
+c --json wait memory-note --timeout 180 >/dev/null
+# The copy is made in the background once the turn has ended.
+note=
+for _ in $(seq 1 50); do
+  for file in "$ALPHA_MEMORY/memory/"*.md; do
+    if [ "$(basename "$file")" != MEMORY.md ] && grep -q QUOKKA "$file" 2>/dev/null; then note=$file; fi
+  done
+  [ -n "$note" ] && break
+  sleep 0.2
+done
+[ -n "$note" ] || { echo "the note did not reach alpha's memory"; ls -la "$ALPHA_MEMORY/memory"; exit 1; }
+cat "$note"
+grep -q '^  written_by: Chauffeur$' "$note"
+grep -q '^  workspace: memory-note$' "$note"
+grep -q '^  checked: false$' "$note"
+cat "$ALPHA_MEMORY/memory/MEMORY.md"
+grep -q ZEBRAFISH "$ALPHA_MEMORY/memory/MEMORY.md"
+has "($(basename "$note")).*(not checked yet)\$" < "$ALPHA_MEMORY/memory/MEMORY.md"
+c archive memory-note --force >/dev/null
+
 echo "== 1-ctx. after a turn, the chat's context is read: from its session, by category, exactly on demand"
 c --json context chat-one --full | python3 -c '
 import sys, json

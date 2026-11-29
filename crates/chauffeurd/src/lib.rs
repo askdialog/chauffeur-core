@@ -69,6 +69,7 @@ pub mod jev;
 pub mod linear;
 pub mod linked_files;
 pub mod login;
+pub mod memory_notes;
 pub mod mentions;
 pub mod mobile;
 pub mod models;

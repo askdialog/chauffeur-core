@@ -21,6 +21,7 @@ import {
 import { RpcError } from "./rpc/peer.ts";
 import { restoreContexts } from "./agents/context-restore.ts";
 import { captureContext } from "./agents/context-capture.ts";
+import { memoryFolders } from "./agents/clone-memory.ts";
 import { copyClaudeSession } from "./agents/claude/session-copy.ts";
 import { openPackage, sealPackage } from "./package-crypto.ts";
 import type { SessionManager } from "./sessions.ts";
@@ -198,6 +199,7 @@ export function createDispatcher(
         cwd: string(p, "cwd"), env: stringMap(p.env ?? {}), output: string(p, "output"), live,
       }, environment);
     },
+    "memory.folders": (params) => memoryFolders(strings(object(params).dirs, "dirs"), environment),
     "sidecar.ping": (): PingResult => ({ sidecar_version: SIDECAR_VERSION, agents: sessions.versions() }),
     "sidecar.set_env": (params) => {
       replaceEnvironment(environment, stringMap(object(params).env));
