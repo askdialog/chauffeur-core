@@ -1,4 +1,5 @@
-// Chauffeur's tools for a Vibe session: `list_repos`, `add_repo` and, but in a delegated chat,
+// Chauffeur's tools for a Vibe session: `list_repos`, `add_repo`, the board's `read_board` and
+// `update_board` (quick local writes, well within Vibe's cap) and, but in a delegated chat,
 // `delegate`, served by the sidecar's MCP server (acp/tools-server.ts). Vibe cancels a tool a
 // program of its code mode calls after 60 s, whatever the server's timeout, so the tools that wait
 // (for the user's answer, for a delegated chat) answer within ANSWER_WITHIN_MS: `delegate` leaves
@@ -6,6 +7,17 @@
 // answered), and `add_repo` says the user has not answered yet, their answer coming as a message
 // the session sends (`followUp`).
 
+import {
+  type BoardToolsHost,
+  READ_BOARD,
+  READ_BOARD_DESCRIPTION,
+  READ_BOARD_SCHEMA,
+  readBoard,
+  UPDATE_BOARD,
+  UPDATE_BOARD_ANY_OF_SCHEMA,
+  UPDATE_BOARD_DESCRIPTION,
+  updateBoard,
+} from "../board-tools.ts";
 import { DELEGATE, DELEGATE_DESCRIPTION, DELEGATE_SCHEMA, delegate, type DelegateHost } from "../delegate-tool.ts";
 import type { PendingRequests } from "../pending.ts";
 import {
@@ -33,7 +45,7 @@ export interface VibeToolsOptions {
   answerWithinMs?: number;
 }
 
-export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost, requests: PendingRequests, options: VibeToolsOptions): ServedTool[] {
+export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost & BoardToolsHost, requests: PendingRequests, options: VibeToolsOptions): ServedTool[] {
   const within = options.answerWithinMs ?? ANSWER_WITHIN_MS;
   const tools: ServedTool[] = [
     { name: LIST_REPOS, description: LIST_REPOS_DESCRIPTION, inputSchema: LIST_REPOS_SCHEMA, run: () => listRepos(host) },
@@ -54,6 +66,8 @@ export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost, requests:
         };
       },
     },
+    { name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: READ_BOARD_SCHEMA, run: () => readBoard(host) },
+    { name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_ANY_OF_SCHEMA, run: (input) => updateBoard(host, input) },
   ];
   if (options.delegate) {
     tools.push({

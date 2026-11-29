@@ -6,9 +6,10 @@
 // alone runs them without asking.
 //
 // - Chauffeur's own tools always run: `add_repo` puts its question to the user itself.
-// - Always refused: `git worktree add` and `chauffeur add-repo` (worktree-guard.ts), and an edit
+// - Always refused: `git worktree add` and `chauffeur add-repo` (worktree-guard.ts), an edit
 //   or a shell command writing into one of the workspace's source clones (clone-guard.ts), naming
-//   the worktree to use instead.
+//   the worktree to use instead, and an edit of the workspace's board, which `update_board` changes
+//   (board-guard.ts; a shell command writing it is not checked).
 // - An exploration: no edit; shell commands that write git history or refs, or GitHub, refused, the
 //   others asked.
 // - A design chat: edits inside its design folder only; shell commands as in an exploration.
@@ -19,6 +20,7 @@
 
 import { resolve, sep } from "node:path";
 import type { PermissionMode } from "../../protocol.ts";
+import { boardPathsRefusal } from "../../guard/board-guard.ts";
 import { clonePathRefusal, cloneCommandRefusal, type GuardedClone } from "../../guard/clone-guard.ts";
 import { designGuardDenial, planPathRefusal } from "../../guard/plan-guard.ts";
 import { DESIGN_READ_ONLY_DENIAL, READ_ONLY_DENIAL, writesOutsideTheCheckout } from "../../guard/read-only-guard.ts";
@@ -37,6 +39,8 @@ export interface PermissionContext {
   roots: string[];
   /** The workspace's source clones, the user's: never written. */
   clones: GuardedClone[];
+  /** The workspace's board, which the agent's edits never write (none in a design chat). */
+  board?: string | undefined;
 }
 
 const EXPLORATION_EDIT_DENIAL =
@@ -74,6 +78,8 @@ export function decide(tool: AcpToolCall, context: PermissionContext): Decision 
   }
   const edits = tool.kind === "edit" || tool.kind === "delete" || tool.kind === "move";
   if (edits) {
+    const board = context.board && boardPathsRefusal(context.board, tool.paths, context.cwd);
+    if (board) return deny(board);
     for (const path of tool.paths) {
       const intoClone = clonePathRefusal(path, context.cwd, context.clones);
       if (intoClone) return deny(intoClone);

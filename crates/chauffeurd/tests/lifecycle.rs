@@ -24154,3 +24154,61 @@ async fn a_chats_agent_keeps_its_own_workspaces_board_through_its_tools() {
         "is archived",
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vibe_chat_is_told_to_keep_the_board_beside_its_own_plan_but_a_design_chat_is_not() {
+    use chauffeur_protocol::model::ChatKind;
+    let f = fixture(49790);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    for explore in [false, true] {
+        let ws = d
+            .workspaces
+            .create(CreateWorkspaceParams {
+                repos: vec!["repo-a".into()],
+                explore,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .workspace;
+        for kind in [ChatKind::Chat, ChatKind::Design] {
+            let chat = d
+                .chats
+                .create(CreateChatParams {
+                    workspace: ws.id.clone(),
+                    agent: Some(AgentKind::Vibe),
+                    kind: Some(kind),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            d.chats.send(&chat.id, "Where do we stand?").await.unwrap();
+            let start = session_start(&log, &chat.id);
+            let prompt = start["params"]["append_system_prompt"].as_str().unwrap();
+            if kind == ChatKind::Design {
+                assert!(!prompt.contains("board"), "{start}");
+                assert!(start["params"].get("board_file").is_none(), "{start}");
+                continue;
+            }
+            // Its tools, and Vibe's own plan named as the turn's checklist, not Claude's tools.
+            assert!(
+                prompt.contains("keep it with the read_board and update_board tools"),
+                "{start}"
+            );
+            assert!(
+                prompt.contains("your own todo list stays that turn's checklist"),
+                "{start}"
+            );
+            assert!(!prompt.contains("TodoWrite"), "{start}");
+            assert!(!prompt.contains("update_plan"), "{start}");
+            let board = PathBuf::from(&ws.path).join(".chauffeur/board.json");
+            assert_eq!(
+                start["params"]["board_file"],
+                board.to_string_lossy().as_ref(),
+                "{start}"
+            );
+        }
+    }
+}

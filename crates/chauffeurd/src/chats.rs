@@ -1248,11 +1248,7 @@ impl ChatManager {
                 design_dir.as_deref().map(|dir| (dir, chat.agent)),
                 brands.as_ref(),
                 self.subagent_notice(&chat).as_deref(),
-                // Codex and Vibe keep their plan natively; Claude, with Chauffeur's tool. Codex's
-                // board paragraph is the sidecar's, which knows whether the thread it resumes has
-                // the board's tools (a thread keeps those it started with); Vibe's tools come later.
-                (chat.agent == AgentKind::Claude && design_dir.is_none())
-                    .then_some([PLAN_NOTICE, BOARD_NOTICE].as_slice()),
+                tool_notices(chat.agent).filter(|_| design_dir.is_none()),
                 &settings,
             ),
             design_dir,
@@ -5215,8 +5211,34 @@ const ACTIVITY_NOTICE: &str = "When the user asks for a recap of their own work 
 /// the Office.
 const PLAN_NOTICE: &str = "When a task takes several steps (three or more), keep your plan with the update_plan tool: call it with every step and its status once you have planned, then again each time a step starts or is done. The user follows your progress from it. Skip it for a quick answer or a single change.";
 
-/// The workspace's board (docs/adr/workspace-board.md), kept by its chats' agents across turns.
-const BOARD_NOTICE: &str = "This Chauffeur workspace has a board, shared by all its chats and shown to the user beside them: keep it with the read_board and update_board tools. When the work spans several turns (several tickets, a deployment to test, a step waiting on someone), put its steps on the board, mark each one in_progress as it starts and done as it ends (blocked while it waits on someone), and add the steps that appear on the way, with their planned day when you know it. Keep what is not a step (context, decisions, links) in the board's note. Read the board when you start or take up work here: other chats and the user change it too. The board is no file of the repos: keep it in an exploration and in plan mode too. Not for a task of one turn: update_plan and TodoWrite stay that turn's checklist.";
+/// The notices of the tools Chauffeur gives a chat's agent, but in a design chat. Codex and Vibe
+/// keep their plan natively; Claude, with Chauffeur's tool. Codex's board paragraph is the
+/// sidecar's, which knows whether the thread it resumes has the board's tools (a thread keeps
+/// those it started with).
+fn tool_notices(agent: AgentKind) -> Option<&'static [&'static str]> {
+    match agent {
+        AgentKind::Claude => Some(&[PLAN_NOTICE, BOARD_NOTICE]),
+        AgentKind::Vibe => Some(&[VIBE_BOARD_NOTICE]),
+        AgentKind::Codex => None,
+    }
+}
+
+/// The workspace's board (docs/adr/workspace-board.md), kept by its chats' agents across turns,
+/// the turn's own checklist (`$checklist`) left as it is.
+macro_rules! board_notice {
+    ($checklist:literal) => {
+        concat!(
+            "This Chauffeur workspace has a board, shared by all its chats and shown to the user beside them: keep it with the read_board and update_board tools. When the work spans several turns (several tickets, a deployment to test, a step waiting on someone), put its steps on the board, mark each one in_progress as it starts and done as it ends (blocked while it waits on someone), and add the steps that appear on the way, with their planned day when you know it. Keep what is not a step (context, decisions, links) in the board's note. Read the board when you start or take up work here: other chats and the user change it too. The board is no file of the repos: keep it in an exploration and in plan mode too. Not for a task of one turn: ",
+            $checklist,
+            " that turn's checklist."
+        )
+    };
+}
+
+const BOARD_NOTICE: &str = board_notice!("update_plan and TodoWrite stay");
+
+/// Vibe's own plan (its todo tool, ACP's `plan`) stays the turn's checklist.
+const VIBE_BOARD_NOTICE: &str = board_notice!("your own todo list stays");
 
 const EXPLORE_NOTICE: &str = "This Chauffeur workspace is an exploration: each repo is a detached checkout of its base branch (e.g. origin/staging), as just fetched. Read, search, run read-only commands and explain; do not edit files, commit, push, open pull requests or create worktrees, which are refused here. The one file you may write is your plan, in the workspace's .chauffeur/plans/ folder. When the user wants code changed, tell them to create a Chauffeur workspace for it.";
 
