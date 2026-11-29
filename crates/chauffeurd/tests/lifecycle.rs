@@ -23832,13 +23832,18 @@ async fn a_workspace_board_is_kept_by_the_daemon_in_its_notes_folder() {
 
     // A broken file is named, never overwritten.
     let kept = std::fs::read(&file).unwrap();
-    std::fs::write(&file, "not json").unwrap();
-    refused(get().await, "board.json");
-    refused(
-        update(json!([{ "op": "add", "text": "x" }])).await,
-        "board.json",
-    );
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
+    for broken in [
+        "not json",
+        r#"{"steps": 3, "note": {"text": "", "version": 0}}"#,
+    ] {
+        std::fs::write(&file, broken).unwrap();
+        refused(get().await, "board.json");
+        refused(
+            update(json!([{ "op": "add", "text": "x" }])).await,
+            "board.json",
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    }
     std::fs::write(&file, kept).unwrap();
 
     // Archived: the board is read from the archived notes, and no longer changed.
