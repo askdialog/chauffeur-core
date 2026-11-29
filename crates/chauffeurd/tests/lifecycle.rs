@@ -2868,6 +2868,8 @@ while IFS= read -r line; do
     *'"method":"agent.subagent_messages"'*)
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"agent_id":null,"found":false,"events":[]}}}}\n' "$id" ;;
     *'"method":"memory.folders"'*)
+      [ -e '{root}/memory-silent' ] && continue
+      [ -e '{root}/memory-slow' ] && sleep 1
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"folders":["{root}/memory-of/workspace",null,"{root}/memory-of/clone"]}}}}\n' "$id" ;;
     *) [ -n "$id" ] && printf '{{"jsonrpc":"2.0","id":%s,"result":{{"closed":true}}}}\n' "$id" ;;
   esac
@@ -3036,12 +3038,18 @@ async fn both_agents_receive_chauffeur_reply_and_design_instructions() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_note_a_claude_chat_saves_reaches_the_memory_of_the_repo_it_names_once_its_turn_ends() {
-    let f = fixture(49970);
+/// A two-repo workspace whose Claude chat saved a project note naming repo-b in its memory, as
+/// the fake sidecar names the folders: the workspace's, none for repo-a, one for repo-b.
+async fn workspace_with_a_note(
+    f: &Fixture,
+    log: &Path,
+) -> (
+    chauffeur_protocol::model::WorkspaceInfo,
+    chauffeur_protocol::model::ChatInfo,
+    PathBuf,
+) {
     let d = &f.daemon;
-    let log = f.root.join("sidecar.log");
-    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, log));
     let ws = d
         .workspaces
         .create(CreateWorkspaceParams {
@@ -3052,16 +3060,19 @@ async fn a_note_a_claude_chat_saves_reaches_the_memory_of_the_repo_it_names_once
         .unwrap()
         .workspace;
     let chat = new_chat(d, &ws.id).await;
-    // The fake sidecar names the workspace's memory, none for repo-a, a folder for repo-b.
     let source = f.root.join("memory-of/workspace");
     std::fs::create_dir_all(&source).unwrap();
     std::fs::write(
         source.join("project_ci.md"),
-        "---\nname: ci\ndescription: slow\nmetadata:\n  type: project\n---\n\nrepo-b's CI takes 20 minutes.\n",
+        "---\nname: ci\ndescription: slow\nmetadata:\n  type: project\n---\n\nThe repo-b CI takes 20 minutes.\n",
     )
     .unwrap();
+    (ws, chat, f.root.join("memory-of/clone/project_ci.md"))
+}
+
+fn end_turn(d: &Daemon, chat: &str) {
     d.chats.on_event(
-        &chat.id,
+        chat,
         ChatEvent::TurnEnded {
             outcome: chauffeur_protocol::model::TurnOutcome::Success,
             duration_ms: None,
@@ -3075,14 +3086,27 @@ async fn a_note_a_claude_chat_saves_reaches_the_memory_of_the_repo_it_names_once
             remedy: None,
         },
     );
-    let copy = f.root.join("memory-of/clone/project_ci.md");
-    for _ in 0..100 {
-        if copy.exists() {
-            break;
+}
+
+async fn appears(path: &Path) -> bool {
+    for _ in 0..60 {
+        if path.exists() {
+            return true;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let copy = std::fs::read_to_string(&copy).expect("the note was copied");
+    false
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_a_claude_chat_saves_reaches_the_memory_of_the_repo_it_names_once_its_turn_ends() {
+    let f = fixture(49970);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    let (ws, chat, copy) = workspace_with_a_note(&f, &log).await;
+    end_turn(d, &chat.id);
+    assert!(appears(&copy).await, "the note was not copied");
+    let copy = std::fs::read_to_string(&copy).unwrap();
     assert!(copy.contains("written_by: Chauffeur"), "{copy}");
     assert!(copy.contains(&format!("chat: {}", chat.id)), "{copy}");
     assert!(copy.contains(&format!("workspace: {}", ws.slug)), "{copy}");
@@ -3097,6 +3121,46 @@ async fn a_note_a_claude_chat_saves_reaches_the_memory_of_the_repo_it_names_once
         folders["params"]["dirs"],
         serde_json::json!([ws.path, clone("repo-a"), clone("repo-b")])
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writes_turned_off_while_a_pass_waits_for_the_sidecar_write_nothing() {
+    let f = fixture(49975);
+    let d = &f.daemon;
+    let (_, chat, copy) = workspace_with_a_note(&f, &f.root.join("sidecar.log")).await;
+    let writes = |on: bool| {
+        d.settings
+            .update(|doc| doc["clone_claude_memory_writes"] = toml_edit::value(on))
+            .unwrap()
+    };
+    std::fs::write(f.root.join("memory-slow"), "").unwrap();
+    end_turn(d, &chat.id);
+    writes(false);
+    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    assert!(!copy.exists(), "written after the writes were turned off");
+
+    // On again, the next turn copies it: the pass did wait, and did run.
+    writes(true);
+    end_turn(d, &chat.id);
+    assert!(
+        appears(&copy).await,
+        "the note was not copied once on again"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sidecar_that_does_not_name_the_folders_holds_nothing_up_and_nothing_is_written() {
+    let f = fixture(49980);
+    let d = &f.daemon;
+    let (_, chat, copy) = workspace_with_a_note(&f, &f.root.join("sidecar.log")).await;
+    std::fs::write(f.root.join("memory-silent"), "").unwrap();
+    end_turn(d, &chat.id);
+    assert_eq!(
+        d.chats.resolve(&chat.id).unwrap().status,
+        chauffeur_protocol::model::ChatStatus::Idle
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!copy.exists());
 }
 
 /// The `session.start` the fake sidecar logged for `chat`.

@@ -40,6 +40,9 @@ use crate::{Daemon, Error, Result, attachments, design};
 
 /// How long a workspace waits for its title before keeping its generated name.
 const TITLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+/// How long a look at the memory waits for the sidecar to name its folders: the next turn looks
+/// again.
+const MEMORY_FOLDERS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A workspace Chauffeur named is named again from its conversation at its 3rd message from the
 /// user, then every 10 (SPEC, "Disk").
@@ -2093,34 +2096,39 @@ impl ChatManager {
                         .unwrap_or_default()
                 }))
                 .collect();
-            let folders = match d
+            let call = d
                 .chats
                 .sidecar
-                .call(SidecarCall::MemoryFolders(MemoryFoldersParams { dirs }))
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|value| Ok(serde_json::from_value::<MemoryFoldersResult>(value)?))
-            {
-                Ok(result) => result.folders,
+                .call(SidecarCall::MemoryFolders(MemoryFoldersParams { dirs }));
+            let folders = match tokio::time::timeout(MEMORY_FOLDERS_TIMEOUT, call).await {
+                Ok(Ok(value)) => serde_json::from_value::<MemoryFoldersResult>(value)
+                    .map(|result| result.folders)
+                    .map_err(anyhow::Error::from),
+                Ok(Err(error)) => Err(error.into()),
+                Err(_) => Err(anyhow::anyhow!("the sidecar did not answer in time")),
+            };
+            let folders = match folders {
+                Ok(folders) => folders,
                 Err(error) => {
-                    tracing::warn!(%error, chat = chat_id, "could not locate the memory folders to copy notes to");
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        chat = chat_id,
+                        "could not locate the memory folders to copy notes to"
+                    );
                     return;
                 }
             };
-            let Some((Some(source), clones)) = folders.split_first() else {
+            let repos = entries
+                .into_iter()
+                .map(|entry| (entry.repo, entry.path))
+                .collect();
+            let Some((source, repos)) = crate::memory_notes::with_folders(repos, folders) else {
+                tracing::warn!(
+                    chat = chat_id,
+                    "the sidecar did not name every memory folder: no note copied"
+                );
                 return;
             };
-            let repos: Vec<crate::memory_notes::Repo> = entries
-                .into_iter()
-                .zip(clones)
-                .map(|(entry, memory)| crate::memory_notes::Repo {
-                    writes: settings.clone_claude_memory_writes_of(&entry.repo),
-                    name: entry.repo,
-                    worktree: entry.path,
-                    memory: memory.as_ref().map(std::path::PathBuf::from),
-                })
-                .collect();
-            let source = std::path::PathBuf::from(source);
             let _ = tokio::task::spawn_blocking(move || {
                 let date = chrono::Local::now().format("%Y-%m-%d").to_string();
                 let origin = crate::memory_notes::Origin {
@@ -2128,8 +2136,10 @@ impl ChatManager {
                     chat: &chat_id,
                     date: &date,
                 };
+                // Read at each write: the user may turn them off while a pass waits.
+                let writes_on = |repo: &str| d.settings.get().clone_claude_memory_writes_of(repo);
                 for (repo, file) in
-                    crate::memory_notes::copy_notes(&source, &repos, &origin, &d.store)
+                    crate::memory_notes::copy_notes(&source, &repos, &origin, &d.store, &writes_on)
                 {
                     tracing::info!(
                         repo,

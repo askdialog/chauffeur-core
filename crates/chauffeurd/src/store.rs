@@ -270,6 +270,7 @@ CREATE TABLE IF NOT EXISTS memory_notes_written (
     repo TEXT NOT NULL,
     file TEXT NOT NULL,
     source TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,
     at TEXT NOT NULL,
     PRIMARY KEY (repo, file)
 );
@@ -2961,27 +2962,40 @@ impl Store {
         Ok(())
     }
 
-    /// The note of the workspace's memory a repo's memory note was copied from; none for a note
-    /// Chauffeur never wrote. A note recorded here and gone from disk was deleted by the user
-    /// (docs/adr/memory-in-the-agents-own-files.md).
-    pub fn memory_note_source(&self, repo: &str, file: &str) -> Result<Option<String>> {
+    /// The note of the workspace's memory a repo's memory note was copied from, and whether its
+    /// writing was done; none for a note Chauffeur never wrote. A note done and gone from disk
+    /// was deleted by the user (docs/adr/memory-in-the-agents-own-files.md).
+    pub fn memory_note(&self, repo: &str, file: &str) -> Result<Option<(String, bool)>> {
         self.with(|c| {
             c.query_row(
-                "SELECT source FROM memory_notes_written WHERE repo = ?1 AND file = ?2",
+                "SELECT source, done FROM memory_notes_written WHERE repo = ?1 AND file = ?2",
                 params![repo, file],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
         })
     }
 
-    /// Records that Chauffeur wrote `file` in `repo`'s memory, copied from `source`.
-    pub fn record_memory_note(&self, repo: &str, file: &str, source: &str) -> Result<()> {
+    /// Records that Chauffeur is writing `file` in `repo`'s memory, copied from `source`, before
+    /// it does: a daemon stopped in the middle finishes it at the next look, rather than taking
+    /// the file it never wrote for one the user deleted.
+    pub fn begin_memory_note(&self, repo: &str, file: &str, source: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO memory_notes_written (repo, file, source, at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (repo, file) DO UPDATE SET at = excluded.at",
+                "INSERT INTO memory_notes_written (repo, file, source, done, at) VALUES (?1, ?2, ?3, 0, ?4)
+                 ON CONFLICT (repo, file) DO UPDATE SET done = 0, at = excluded.at",
                 params![repo, file, source, now()],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Records that the note and its index line are written.
+    pub fn finish_memory_note(&self, repo: &str, file: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE memory_notes_written SET done = 1, at = ?3 WHERE repo = ?1 AND file = ?2",
+                params![repo, file, now()],
             )
         })?;
         Ok(())

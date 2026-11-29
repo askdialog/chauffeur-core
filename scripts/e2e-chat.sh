@@ -27,9 +27,12 @@ NO_AUTO_MODEL=${NO_AUTO_MODEL:-claude-haiku-4-5-20251001}
 # The memory Claude Code would keep for the clone of alpha, where it keeps one: beside the
 # transcripts, in a folder named after the clone, which no session ever runs in.
 ALPHA_MEMORY="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf %s "$T/clones/alpha" | sed 's/[^A-Za-z0-9]/-/g')"
+# Run on any exit, an interrupted run's (INT, TERM, HUP) included; only a SIGKILL skips it.
 cleanup() {
+  # The daemon first: a note it is copying would land after the folder is gone.
   "$BIN/chauffeur" daemon stop >/dev/null 2>&1 || true
-  # Only the folder made below for this run's clone, whatever KEEP says: it holds no conversation.
+  # Only the folder made below for this run's clone, whatever KEEP says: it holds no conversation,
+  # and the notes Chauffeur copies there (step 1-mem-note) go with it.
   case "$ALPHA_MEMORY" in */projects/-*-clones-alpha) rm -rf "$ALPHA_MEMORY" ;; esac
   [ -n "${KEEP:-}" ] || { "$ROOT/scripts/forget-transcripts.sh" "$T" >/dev/null || true; rm -rf "$T"; }
 }
@@ -74,8 +77,13 @@ linear_enabled = false
 daily_review = { enabled = false }
 # The developer's own Ollama is never started for search.
 search = { semantic = false }
+# Chauffeur writes notes into the real Claude config's folders: alpha's clone alone, whose folder
+# the cleanup removes, so that no run leaves a clone memory of its own behind.
+clone_claude_memory_writes = false
 [office]
 url = ""
+[repos.alpha]
+clone_claude_memory_writes = true
 TOML
 c() { "$BIN/chauffeur" "$@"; }
 source scripts/e2e-lib.sh
