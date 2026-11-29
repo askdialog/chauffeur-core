@@ -1,7 +1,7 @@
 # Chats read the Claude memory of their repo
 
 - **Date:** 2026-11-16
-- **Status:** accepted
+- **Status:** accepted; its limits on writing and on the first repo alone are superseded by [memory-in-the-agents-own-files](memory-in-the-agents-own-files.md)
 
 ## Context
 

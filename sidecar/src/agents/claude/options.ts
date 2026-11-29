@@ -16,7 +16,7 @@ import { RpcError } from "../../rpc/peer.ts";
 import { SIDECAR_VERSION } from "../../version.ts";
 import type { Hooks } from "./hooks.ts";
 import { USER_JEV_PLUGIN } from "./jev.ts";
-import { type CloneMemories, memoriesPrompt, memoryDirs } from "./memory.ts";
+import { type CloneMemory, memoriesPrompt, memoryDirs } from "../clone-memory.ts";
 import { DELEGATE_TOOL } from "../delegate-tool.ts";
 import { DESIGN_BROWSER, designBrowserCommand } from "../design-browser.ts";
 import { ADD_REPO_TOOL, CHAUFFEUR_TOOLS, LIST_REPOS_TOOL, UPDATE_PLAN_TOOL } from "../repo-tools.ts";
@@ -179,7 +179,7 @@ export interface OptionDeps {
   /** Chauffeur's own tools (the repo tools, `delegate`), for every chat but a design chat's. */
   repoTools?: McpSdkServerConfigWithInstance;
   /** The user's memories of the workspace's repos, read from their clones for this session. */
-  memories?: CloneMemories;
+  memories?: CloneMemory[];
 }
 
 /**
@@ -291,7 +291,7 @@ export function buildClaudeOptions(params: SessionStartParams, deps: OptionDeps)
   }
   if (Object.keys(settings).length > 0) options.settings = settings;
   if (params.resume_session_id) options.resume = params.resume_session_id;
-  const append = [params.append_system_prompt, deps.memories && memoriesPrompt(deps.memories)].filter(Boolean).join("\n\n");
+  const append = [params.append_system_prompt, deps.memories && memoriesPrompt(deps.memories, "claude")].filter(Boolean).join("\n\n");
   if (append) options.systemPrompt = { type: "preset", preset: "claude_code", append };
   if (deps.executable) options.pathToClaudeCodeExecutable = deps.executable;
   return options;

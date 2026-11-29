@@ -432,9 +432,9 @@ const TEMPLATE: &str = r#"# Chauffeur's settings. The app's Settings (⌘,) chan
 # apply in workspaces too, but for the allow rules naming the clone. false: never read.
 # clone_local_claude_settings = true
 
-# A Claude chat starts with the Claude Code memory of its workspace's first repo, read from the
-# repo's clone (what you taught Claude there), and is told where the other repos' are; all
-# read-only. false: no clone's memory is read.
+# A chat of any agent starts with the Claude Code memory of each of its workspace's repos, read
+# from the repo's clone (what was learned there); all read-only. false: no clone's memory is
+# read.
 # clone_claude_memory = true
 
 # Daily session review at 18:00 local time. Model unset: the usual default.

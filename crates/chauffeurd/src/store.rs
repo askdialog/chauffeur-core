@@ -257,6 +257,15 @@ CREATE TABLE IF NOT EXISTS review_followups (
     recorded_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS review_followups_by_experiment ON review_followups(experiment_id, recorded_at);
+CREATE TABLE IF NOT EXISTS memory_given (
+    chat_id TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    chars INTEGER NOT NULL,
+    cut INTEGER NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memory_given_by_date ON memory_given(at);
 CREATE INDEX IF NOT EXISTS events_by_date ON events(ts);
 CREATE TABLE IF NOT EXISTS news_read (
     id TEXT PRIMARY KEY,
@@ -2921,6 +2930,25 @@ impl Store {
             c.execute(
                 "INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)",
                 params![key, value],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// What a session was given of a repo's memory at its start, kept to follow what the memory
+    /// adds to a chat (docs/adr/memory-in-the-agents-own-files.md).
+    pub fn record_memory_given(
+        &self,
+        chat_id: &str,
+        agent: AgentKind,
+        repo: &str,
+        chars: u32,
+        cut: bool,
+    ) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO memory_given (chat_id, agent, repo, chars, cut, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![chat_id, agent.as_str(), repo, chars, cut, now()],
             )
         })?;
         Ok(())

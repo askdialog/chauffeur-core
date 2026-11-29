@@ -47,8 +47,9 @@ notes_dir?: string,
 brands_dir?: string, 
 /**
  * The clones of the workspace's repos whose Claude memory the user did not turn off, the first
- * asked first, given to a Claude chat: its session starts with the first one's Claude Code
- * memory and is pointed at the others', all read-only (docs/adr/claude-memory-per-repo.md).
+ * asked first: a session of any agent starts with the index of each one's Claude Code memory,
+ * within one size shared between them, all read-only
+ * (docs/adr/memory-in-the-agents-own-files.md).
  */
 memory_clones?: Array<string>, 
 /**

@@ -342,6 +342,7 @@ export type { McpConnectParams } from "./McpConnectParams";
 export type { McpConnectResult } from "./McpConnectResult";
 export type { McpServer } from "./McpServer";
 export type { McpStatus } from "./McpStatus";
+export type { MemoryGiven } from "./MemoryGiven";
 export type { Mention } from "./Mention";
 export type { MentionPlace } from "./MentionPlace";
 export type { MentionSeenParams } from "./MentionSeenParams";

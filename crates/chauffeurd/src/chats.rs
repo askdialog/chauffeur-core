@@ -26,10 +26,10 @@ use chauffeur_protocol::sidecar::{
     AgentForkResult, AgentRetitleParams, AgentSubagentMessagesParams, AgentSubagentMessagesResult,
     AgentTitleParams, AgentTitleResult, DelegateTier, McpConnectResult, SessionConfigureParams,
     SessionContextUsageParams, SessionContextUsageResult, SessionMcpParams, SessionParams,
-    SessionRespondParams, SessionSendParams, SessionStartParams, SessionTaskParams,
-    SessionWithdrawParams, SessionWithdrawResult, SidecarCall, ToolAddRepoResult,
-    ToolDelegateChildParams, ToolDelegateParams, ToolDelegateResult, ToolDelegateStarted,
-    ToolListReposResult, ToolRepo,
+    SessionRespondParams, SessionSendParams, SessionStartParams, SessionStartResult,
+    SessionTaskParams, SessionWithdrawParams, SessionWithdrawResult, SidecarCall,
+    ToolAddRepoResult, ToolDelegateChildParams, ToolDelegateParams, ToolDelegateResult,
+    ToolDelegateStarted, ToolListReposResult, ToolRepo,
 };
 
 use crate::events::Activity;
@@ -1184,8 +1184,8 @@ impl ChatManager {
         crate::ollama::codex_env(&d.paths.home, chat.agent, chat.model.as_deref(), &mut env)?;
         let brands = crate::brands::of_chat(&d, &chat);
         let settings = d.settings.get();
-        // The workspace's repos: their clones are guarded in every chat; their clone memories and
-        // local allow rules are a Claude session's only.
+        // The workspace's repos: their clones are guarded and their memories given in every chat;
+        // their local allow rules are a Claude session's only.
         let workspace_repos = d.workspaces.config_repos(&workspace.id)?;
         let config_repos: &[crate::genconfig::RepoEntry] = match chat.agent {
             AgentKind::Claude => &workspace_repos,
@@ -1214,8 +1214,8 @@ impl ChatManager {
                     .into_owned()
             }),
             brands_dir: brands.as_ref().map(|b| b.root.clone()),
-            // A repo turned off is left out: the first repo left is the one loaded.
-            memory_clones: config_repos
+            // A repo whose memory the user turned off is left out.
+            memory_clones: workspace_repos
                 .iter()
                 .filter(|repo| settings.clone_claude_memory_of(&repo.repo))
                 .filter_map(|repo| repo.clone_path.as_ref())
@@ -1270,7 +1270,8 @@ impl ChatManager {
             .call(SidecarCall::SessionStart(Box::new(params)))
             .await
         {
-            Ok(_) => {
+            Ok(started) => {
+                self.record_memory_given(&chat, &workspace_repos, started);
                 self.live.lock().unwrap().insert(chat.id.clone());
                 // The first turn's `turn_started` moves the status on; without a prompt the
                 // session simply waits.
@@ -1291,6 +1292,38 @@ impl ChatManager {
                 );
                 self.set_status(&chat, ChatStatus::Error);
                 Err(error)
+            }
+        }
+    }
+
+    /// Records what the session said it was given of each repo's memory. A session that says
+    /// nothing, or names a clone the workspace does not hold, records nothing: the chat starts
+    /// all the same.
+    fn record_memory_given(
+        &self,
+        chat: &ChatInfo,
+        repos: &[crate::genconfig::RepoEntry],
+        started: serde_json::Value,
+    ) {
+        let Ok(started) = serde_json::from_value::<SessionStartResult>(started) else {
+            return;
+        };
+        for given in started.memory {
+            let Some(repo) = repos.iter().find(|repo| {
+                repo.clone_path
+                    .as_ref()
+                    .is_some_and(|clone| clone.display().to_string() == given.clone)
+            }) else {
+                continue;
+            };
+            if let Err(error) = self.d().store.record_memory_given(
+                &chat.id,
+                chat.agent,
+                &repo.repo,
+                given.chars,
+                given.cut,
+            ) {
+                tracing::warn!(%error, chat = chat.id.as_str(), "could not record the memory given to the session");
             }
         }
     }

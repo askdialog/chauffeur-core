@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Settings } from "@anthropic-ai/claude-agent-sdk";
-import { indexHead, readCloneMemories, readCloneMemory } from "../src/agents/claude/memory.ts";
+import { indexHead, memoriesGiven, memoriesPrompt, readCloneMemories, readCloneMemory, withinBudget } from "../src/agents/clone-memory.ts";
 import { buildClaudeOptions } from "../src/agents/claude/options.ts";
 import { appended, memoryDir, optionDeps as deps, startParams as start } from "./support/claude-options.ts";
 
@@ -77,8 +77,8 @@ describe("a clone's memory", () => {
   });
 });
 
-describe("the other repos' memories", () => {
-  test("are read where Claude Code keeps them, a clone without one left out", async () => {
+describe("the memories of a workspace's repos", () => {
+  test("are read where Claude Code keeps them, in the repos' order, a clone without one left out", async () => {
     const config = folder();
     const [web, api, docs] = [folder(), folder(), folder()];
     for (const clone of [web, api]) {
@@ -86,60 +86,78 @@ describe("the other repos' memories", () => {
       writeFileSync(join(memoryDir(config, clone), "MEMORY.md"), "- a note\n");
     }
     const memories = await readCloneMemories([web, api, docs], { CLAUDE_CONFIG_DIR: config });
-    expect(memories.first?.dir).toBe(memoryDir(config, web));
-    expect(memories.others.map((m) => m.dir)).toEqual([memoryDir(config, api)]);
+    expect(memories.map((memory) => memory.dir)).toEqual([memoryDir(config, web), memoryDir(config, api)]);
+    expect(memories.map((memory) => memory.index)).toEqual(["- a note", "- a note"]);
+    expect(await readCloneMemories([], { CLAUDE_CONFIG_DIR: config })).toEqual([]);
+  });
+
+  test("share one size: a short index is whole, and the long ones split what it leaves, cut at a line's end", () => {
+    const lines = (count: number) => Array.from({ length: count }, (_, i) => `- note ${String(i).padStart(3, "0")}`).join("\n");
+    const memory = (clone: string, index: string) => ({ clone, dir: `/memory${clone}`, index, cut: false });
+    const [short, long, longer] = [memory("/short", lines(2)), memory("/long", lines(100)), memory("/longer", lines(200))];
+
+    expect(withinBudget([long, short], 10_000)).toEqual([long, short]);
+
+    const [first, second, third] = withinBudget([longer, short, long], 600);
+    expect(second).toEqual(short);
+    for (const [cut, whole] of [[first, longer], [third, long]] as const) {
+      expect(cut?.cut).toBe(true);
+      expect(whole.index.startsWith(`${cut?.index}\n`)).toBe(true);
+    }
+    const given = [first, second, third].reduce((sum, m) => sum + (m?.index.length ?? 0), 0);
+    expect(given).toBeLessThanOrEqual(600);
+    // What the short one leaves goes to the two long ones, in equal parts.
+    expect(first?.index.length).toBe(third?.index.length);
+    expect(first?.index.length ?? 0).toBeGreaterThan(200);
+  });
+
+  test("are reported to the daemon by their size", () => {
+    const memories = [
+      { clone: "/code/web", dir: "/m/web", index: "- staging first", cut: false },
+      { clone: "/code/api", dir: "/m/api", index: "- a note", cut: true },
+    ];
+    expect(memoriesGiven(memories)).toEqual([
+      { clone: "/code/web", chars: 15, cut: false },
+      { clone: "/code/api", chars: 8, cut: true },
+    ]);
   });
 });
 
-describe("a session pointed at the other repos' memories", () => {
+describe("a session given its repos' memories", () => {
+  const web = { clone: "/code/web", dir: "/home/me/.claude/projects/-code-web/memory", index: "- Deploy <b>staging</b> first", cut: true };
   const api = { clone: "/code/api", dir: "/home/me/.claude/projects/-code-api/memory", index: "- a note", cut: false };
 
-  test("is told where they are, read-only, after the first repo's, and may read them but not write them", () => {
-    const first = { clone: "/code/web", dir: "/home/me/.claude/projects/-code-web/memory", index: "- staging first", cut: false };
-    const options = buildClaudeOptions(start({ append_system_prompt: "Reply in Chauffeur." }), { ...deps, memories: { first, others: [api] } });
-    const append = appended(options);
-    const pointer = append.indexOf(`- \`/code/api\`: \`${api.dir}\``);
-    expect(pointer).toBeGreaterThan(append.indexOf("</user-memory>"));
-    expect(append).not.toContain("<user-memory path=\"/home/me/.claude/projects/-code-api");
-    const permissions = (options.settings as Settings).permissions;
-    expect(permissions?.allow).toContain(`Read(/${api.dir}/**)`);
-    expect(permissions?.deny).toContain(`Edit(/${api.dir}/**)`);
-
-    // The first repo's clone without a memory: the others' still pointed at.
-    expect(appended(buildClaudeOptions(start({}), { ...deps, memories: { others: [api] } }))).toContain(`- \`/code/api\`: \`${api.dir}\``);
-    expect(appended(buildClaudeOptions(start({}), deps))).toBe("");
-    // Clones none of which has a memory: nothing said, nothing granted.
-    const empty = buildClaudeOptions(start({}), { ...deps, memories: { others: [] } });
-    expect(appended(empty)).toBe("");
-    expect(JSON.stringify(empty.settings ?? {})).not.toContain("Edit(");
-  });
-});
-
-describe("a session given its clone's memory", () => {
-  const memory = {
-    clone: "/code/web",
-    dir: "/home/me/.claude/projects/-code-web/memory",
-    index: "- Deploy <b>staging</b> first",
-    cut: true,
-  };
-
-  test("is told it after Chauffeur's own instructions, and may read its folder but not write it", () => {
-    const options = buildClaudeOptions(start({ append_system_prompt: "Reply in Chauffeur." }), { ...deps, memories: { first: memory, others: [] } });
+  test("is told each one after Chauffeur's own instructions, and may read their folders but not write them", () => {
+    const options = buildClaudeOptions(start({ append_system_prompt: "Reply in Chauffeur." }), { ...deps, memories: [web, api] });
     const append = appended(options);
     expect(append.startsWith("Reply in Chauffeur.\n\n")).toBe(true);
-    expect(append).toContain("`/code/web`");
-    expect(append).toContain("read the file for the rest");
-    expect(append).toContain(`<user-memory path="${memory.dir}/MEMORY.md">\n- Deploy &lt;b>staging&lt;/b> first\n</user-memory>`);
+    expect(append).toContain(`<user-memory path="${web.dir}/MEMORY.md">\n- Deploy &lt;b>staging&lt;/b> first\n</user-memory>`);
+    expect(append).toContain(`<user-memory path="${api.dir}/MEMORY.md">\n- a note\n</user-memory>`);
+    expect(append.indexOf("`/code/web`")).toBeLessThan(append.indexOf("`/code/api`"));
+    // Only the index that was cut says so.
+    expect(append.split("read the file for the rest").length).toBe(2);
     const permissions = (options.settings as Settings).permissions;
-    expect(permissions?.allow).toContain(`Read(/${memory.dir}/**)`);
-    expect(permissions?.deny).toContain(`Edit(/${memory.dir}/**)`);
+    for (const memory of [web, api]) {
+      expect(permissions?.allow).toContain(`Read(/${memory.dir}/**)`);
+      expect(permissions?.deny).toContain(`Edit(/${memory.dir}/**)`);
+    }
+  });
 
-    const whole = appended(buildClaudeOptions(start({}), { ...deps, memories: { first: { ...memory, cut: false }, others: [] } }));
-    expect(whole).toContain("<user-memory");
-    expect(whole).not.toContain("read the file for the rest");
+  test("is told nothing, and granted nothing, when no clone has a memory", () => {
+    for (const none of [buildClaudeOptions(start({ append_system_prompt: "Reply in Chauffeur." }), deps), buildClaudeOptions(start({ append_system_prompt: "Reply in Chauffeur." }), { ...deps, memories: [] })]) {
+      expect(appended(none)).toBe("Reply in Chauffeur.");
+      expect(JSON.stringify(none.settings ?? {})).not.toContain("memory");
+    }
+  });
 
-    const none = buildClaudeOptions(start({ append_system_prompt: "Reply in Chauffeur." }), deps);
-    expect(appended(none)).toBe("Reply in Chauffeur.");
-    expect(JSON.stringify(none.settings ?? {})).not.toContain("memory");
+  test("of another agent than Claude is told the same, but for a memory of its own to save to", () => {
+    expect(memoriesPrompt([web], "claude")).toContain("goes to your own memory");
+    for (const agent of ["codex", "vibe"] as const) {
+      const told = memoriesPrompt([web, api], agent) ?? "";
+      expect(told).toContain("never write to these folders");
+      expect(told).not.toContain("your own memory");
+      expect(told).toContain(`<user-memory path="${api.dir}/MEMORY.md">`);
+    }
+    expect(memoriesPrompt([], "codex")).toBeUndefined();
   });
 });
