@@ -151,6 +151,22 @@ impl WorkspaceManager {
             .ok_or_else(|| Error::not_found(format!("workspace {key}")))
     }
 
+    /// The workspace's notes folder: in its folder while it lives, moved to the archive's once it
+    /// is archived (or being archived, or its cleanup failed after the move).
+    pub(crate) fn notes_dir(&self, row: &WorkspaceRow) -> PathBuf {
+        let live = Path::new(&row.path).join(NOTES_DIR);
+        let archived = self.d().paths.archive_dir.join(&row.slug);
+        let archived_source = matches!(
+            row.state,
+            WorkspaceState::Archived | WorkspaceState::CleanupFailed | WorkspaceState::Archiving
+        );
+        if archived_source && archived.exists() {
+            archived
+        } else {
+            live
+        }
+    }
+
     pub fn info(&self, row: &WorkspaceRow) -> Result<WorkspaceInfo> {
         let d = self.d();
         let worktrees = d

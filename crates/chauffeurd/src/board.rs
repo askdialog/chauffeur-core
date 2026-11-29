@@ -1,0 +1,273 @@
+//! A workspace's board (docs/adr/workspace-board.md): the steps of work that spans several turns
+//! and a markdown note, kept in the workspace's `.chauffeur/board.json`, which only the daemon
+//! writes. Being in the notes folder, it is kept on archive and carried by transfers and shares.
+
+use std::io::Write;
+use std::path::Path;
+use std::sync::Mutex;
+
+use chauffeur_protocol::board::{Board, BoardOp, BoardStep, BoardStepStatus, BoardUpdateParams};
+use chauffeur_protocol::events::WorkspaceEvent;
+use chauffeur_protocol::model::WorkspaceState;
+use serde::{Deserialize, Serialize};
+
+use crate::store::now;
+use crate::{Daemon, Error, Result};
+
+const FILE: &str = "board.json";
+const MAX_STEPS: usize = 200;
+const MAX_STEP_CHARS: usize = 500;
+const MAX_NOTE_BYTES: usize = 100 * 1024;
+/// Past this, the file is no board the daemon wrote: the limits above keep one well under it.
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
+
+/// One writer of a board at a time: two chats, or a chat and the user, may change it at once.
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// The file: the board, and the last id given, so that a removed step's id is never given again.
+#[derive(Serialize, Deserialize, Default)]
+struct Stored {
+    last_id: u64,
+    #[serde(flatten)]
+    board: Board,
+}
+
+pub fn get(daemon: &Daemon, workspace: &str) -> Result<Board> {
+    let row = daemon.workspaces.row(workspace)?;
+    let file = daemon.workspaces.notes_dir(&row).join(FILE);
+    Ok(read(&file)?.board)
+}
+
+/// Applies every operation, or none, writes the board and tells the workspace's subscribers.
+pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
+    let row = daemon.workspaces.row(&params.workspace)?;
+    if matches!(
+        row.state,
+        WorkspaceState::Archived | WorkspaceState::Archiving
+    ) {
+        return Err(Error::Conflict(format!(
+            "{} is archived: its board is kept as it was",
+            row.slug
+        )));
+    }
+    let notes = daemon.workspaces.notes_dir(&row);
+    let _writing = WRITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut stored = read(&notes.join(FILE))?;
+    if params.ops.is_empty() {
+        return Ok(stored.board);
+    }
+    let at = now();
+    for (n, op) in params.ops.iter().enumerate() {
+        apply(&mut stored, op, &at).map_err(|error| in_operation(n + 1, op, error))?;
+    }
+    write(&notes, &stored)?;
+    daemon.events.workspace(
+        &row.id,
+        WorkspaceEvent::BoardUpdated {
+            board: stored.board.clone(),
+        },
+    );
+    Ok(stored.board)
+}
+
+fn read(file: &Path) -> Result<Stored> {
+    let metadata = match std::fs::symlink_metadata(file) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Stored::default()),
+        Err(error) => return Err(unreadable(file, error)),
+    };
+    if !metadata.is_file() {
+        return Err(unreadable(file, "not a plain file"));
+    }
+    if metadata.len() > MAX_FILE_BYTES {
+        return Err(unreadable(file, "larger than 1 MB"));
+    }
+    let text = std::fs::read_to_string(file).map_err(|error| unreadable(file, error))?;
+    serde_json::from_str(&text).map_err(|error| unreadable(file, error))
+}
+
+fn unreadable(file: &Path, why: impl std::fmt::Display) -> Error {
+    Error::Internal(anyhow::anyhow!(
+        "{} is not a board Chauffeur can read ({why}): fix or remove it",
+        file.display()
+    ))
+}
+
+/// Through a temporary file of a name nobody can plant ahead, then a rename over the board.
+fn write(notes: &Path, stored: &Stored) -> Result<()> {
+    std::fs::create_dir_all(notes)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".board.")
+        .suffix(".tmp")
+        .tempfile_in(notes)?;
+    let text = serde_json::to_string_pretty(stored).map_err(anyhow::Error::from)?;
+    tmp.write_all(text.as_bytes())?;
+    tmp.persist(notes.join(FILE))
+        .map_err(|error| Error::from(error.error))?;
+    Ok(())
+}
+
+fn apply(stored: &mut Stored, op: &BoardOp, at: &str) -> Result<()> {
+    let steps = &mut stored.board.steps;
+    match op {
+        BoardOp::Add {
+            text,
+            position,
+            planned_on,
+        } => {
+            if steps.len() >= MAX_STEPS {
+                return Err(bad(format!("a board holds at most {MAX_STEPS} steps")));
+            }
+            let text = step_text(text)?;
+            let planned_on = planned_on
+                .as_deref()
+                .map(planned_day)
+                .transpose()?
+                .flatten();
+            let index = match position {
+                Some(position) => within(*position, steps.len() + 1)?,
+                None => steps.len(),
+            };
+            stored.last_id += 1;
+            steps.insert(
+                index,
+                BoardStep {
+                    id: format!("s{}", stored.last_id),
+                    text,
+                    status: BoardStepStatus::Pending,
+                    created_at: at.to_string(),
+                    started_at: None,
+                    done_at: None,
+                    planned_on,
+                },
+            );
+        }
+        BoardOp::Edit {
+            id,
+            text,
+            planned_on,
+        } => {
+            let index = index_of(steps, id)?;
+            let step = &mut steps[index];
+            if let Some(text) = text {
+                step.text = step_text(text)?;
+            }
+            if let Some(day) = planned_on {
+                step.planned_on = planned_day(day)?;
+            }
+        }
+        BoardOp::SetStatus { id, status } => {
+            let index = index_of(steps, id)?;
+            let step = &mut steps[index];
+            step.status = *status;
+            if *status == BoardStepStatus::InProgress && step.started_at.is_none() {
+                step.started_at = Some(at.to_string());
+            }
+            step.done_at = match status {
+                BoardStepStatus::Done => step.done_at.take().or_else(|| Some(at.to_string())),
+                _ => None,
+            };
+        }
+        BoardOp::Move { id, position } => {
+            let from = index_of(steps, id)?;
+            let to = within(*position, steps.len())?;
+            let step = steps.remove(from);
+            steps.insert(to, step);
+        }
+        BoardOp::Remove { id } => {
+            let index = index_of(steps, id)?;
+            steps.remove(index);
+        }
+        BoardOp::SetNote { text, version } => {
+            let note = &mut stored.board.note;
+            if *version != note.version {
+                return Err(Error::ConflictWith(
+                    format!(
+                        "the note changed since version {version}: it is at version {}, read it again",
+                        note.version
+                    ),
+                    serde_json::json!({ "note": note }),
+                ));
+            }
+            if text.len() > MAX_NOTE_BYTES {
+                return Err(bad("a note holds at most 100 KB".into()));
+            }
+            note.text = text.clone();
+            note.version += 1;
+        }
+    }
+    Ok(())
+}
+
+/// The error of the `n`th operation, saying which.
+fn in_operation(n: usize, op: &BoardOp, error: Error) -> Error {
+    let name = match op {
+        BoardOp::Add { .. } => "add",
+        BoardOp::Edit { .. } => "edit",
+        BoardOp::SetStatus { .. } => "set_status",
+        BoardOp::Move { .. } => "move",
+        BoardOp::Remove { .. } => "remove",
+        BoardOp::SetNote { .. } => "set_note",
+    };
+    let say = |message: String| format!("operation {n} ({name}): {message}; nothing was changed");
+    match error {
+        Error::BadRequest(message) => Error::BadRequest(say(message)),
+        Error::ConflictWith(message, data) => Error::ConflictWith(say(message), data),
+        other => other,
+    }
+}
+
+fn bad(message: String) -> Error {
+    Error::BadRequest(message)
+}
+
+fn step_text(text: &str) -> Result<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(bad("a step's text is empty".into()));
+    }
+    if text.contains(['\n', '\r']) {
+        return Err(bad("a step's text is one line, without line breaks".into()));
+    }
+    if text.chars().count() > MAX_STEP_CHARS {
+        return Err(bad(format!(
+            "a step's text holds at most {MAX_STEP_CHARS} characters"
+        )));
+    }
+    Ok(text.to_string())
+}
+
+/// A planned day as `YYYY-MM-DD`; empty clears it.
+fn planned_day(day: &str) -> Result<Option<String>> {
+    if day.is_empty() {
+        return Ok(None);
+    }
+    match chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d") {
+        Ok(date) if date.format("%Y-%m-%d").to_string() == day => Ok(Some(day.to_string())),
+        _ => Err(bad(format!(
+            "{day} is not a day written YYYY-MM-DD, such as 2026-12-02"
+        ))),
+    }
+}
+
+fn index_of(steps: &[BoardStep], id: &str) -> Result<usize> {
+    steps
+        .iter()
+        .position(|step| step.id == id)
+        .ok_or_else(|| bad(format!("the board has no step {id}")))
+}
+
+/// `position` if it is below `count`, the number of places there are.
+fn within(position: u32, count: usize) -> Result<usize> {
+    let index = position as usize;
+    if index < count {
+        Ok(index)
+    } else {
+        Err(bad(format!(
+            "position {position} is past the end: positions go from 0 to {}",
+            count - 1
+        )))
+    }
+}

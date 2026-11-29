@@ -23568,3 +23568,259 @@ async fn saved_prompts_are_files_of_the_prompts_folder_that_the_user_names_and_e
         "{unreadable:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_board_is_kept_by_the_daemon_in_its_notes_folder() {
+    use chauffeur_protocol::board::{Board, BoardStepStatus};
+    use chauffeurd::Error;
+    use serde_json::{Value, json};
+    let f = fixture(49720);
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("board".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let file = PathBuf::from(&ws.path).join(".chauffeur/board.json");
+    let call = |method: &str, params: Value| {
+        let call: chauffeur_protocol::client::ClientCall =
+            serde_json::from_value(json!({ "method": method, "params": params })).unwrap();
+        let daemon = f.daemon.clone();
+        // Boxed: each call's future would otherwise sit in this test's frame.
+        async move { Box::pin(chauffeurd::rpc::handle(&daemon, call)).await }
+    };
+    let slug = ws.slug.clone();
+    let get = || call("board.get", json!({ "workspace": slug }));
+    let update = |ops: Value| call("board.update", json!({ "workspace": slug, "ops": ops }));
+    let board = |value: Value| serde_json::from_value::<Board>(value).unwrap();
+    let texts = |b: &Board| b.steps.iter().map(|s| s.text.clone()).collect::<Vec<_>>();
+    let ids = |b: &Board| b.steps.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+    let refused = |result: Result<Value, Error>, part: &str| {
+        let error = result.unwrap_err();
+        assert!(
+            error.to_string().contains(part),
+            "{part:?} not in {error:?}"
+        );
+        error
+    };
+
+    // No file: an empty board, nothing written.
+    assert_eq!(board(get().await.unwrap()), Board::default());
+    assert!(!file.exists());
+
+    // Steps added last unless placed; ids and creation times are the daemon's.
+    let mut live = d.events.subscribe();
+    let b = board(
+        update(json!([
+            { "op": "add", "text": "Ticket 1" },
+            { "op": "add", "text": "Ticket 2", "planned_on": "2026-12-02" },
+            { "op": "add", "text": "Read the code", "position": 0 },
+        ]))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(texts(&b), ["Read the code", "Ticket 1", "Ticket 2"]);
+    assert_eq!(ids(&b), ["s3", "s1", "s2"]);
+    assert!(b.steps.iter().all(|s| s.status == BoardStepStatus::Pending
+        && !s.created_at.is_empty()
+        && s.started_at.is_none()
+        && s.done_at.is_none()));
+    assert_eq!(b.steps[2].planned_on.as_deref(), Some("2026-12-02"));
+    // Written to the notes folder, read back the same.
+    assert!(file.is_file());
+    assert_eq!(board(get().await.unwrap()), b);
+    // Told to the workspace's subscribers.
+    let told = loop {
+        let envelope = live.recv().await.unwrap();
+        if let Event::Workspace {
+            workspace_id,
+            event: WorkspaceEvent::BoardUpdated { board },
+        } = &envelope.event
+        {
+            assert_eq!(workspace_id, &ws.id);
+            break board.clone();
+        }
+    };
+    assert_eq!(told, b);
+
+    // `started_at` is the first start, kept; `done_at` is set when done, cleared when it leaves.
+    let step = |b: &Board, id: &str| b.steps.iter().find(|s| s.id == id).unwrap().clone();
+    let set = |id: &str, status: &str| {
+        update(json!([{ "op": "set_status", "id": id, "status": status }]))
+    };
+    let started = step(&board(set("s1", "in_progress").await.unwrap()), "s1");
+    let first_start = started.started_at.clone().expect("started");
+    assert!(started.done_at.is_none());
+    let done = step(&board(set("s1", "done").await.unwrap()), "s1");
+    assert_eq!(done.status, BoardStepStatus::Done);
+    assert!(done.done_at.is_some());
+    assert_eq!(done.started_at.as_deref(), Some(first_start.as_str()));
+    let reopened = step(&board(set("s1", "pending").await.unwrap()), "s1");
+    assert!(reopened.done_at.is_none());
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let again = step(&board(set("s1", "in_progress").await.unwrap()), "s1");
+    assert_eq!(again.started_at.as_deref(), Some(first_start.as_str()));
+    let blocked = step(&board(set("s2", "blocked").await.unwrap()), "s2");
+    assert_eq!(blocked.status, BoardStepStatus::Blocked);
+    assert!(blocked.started_at.is_none() && blocked.done_at.is_none());
+
+    // Edit what is given; an empty planned day clears it.
+    let b = board(
+        update(json!([
+            { "op": "edit", "id": "s1", "text": "Ticket 1: export" },
+            { "op": "edit", "id": "s2", "planned_on": "" },
+            { "op": "edit", "id": "s3", "planned_on": "2026-12-01" },
+        ]))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(step(&b, "s1").text, "Ticket 1: export");
+    assert_eq!(step(&b, "s1").planned_on, None);
+    assert_eq!(step(&b, "s2").text, "Ticket 2");
+    assert_eq!(step(&b, "s2").planned_on, None);
+    assert_eq!(step(&b, "s3").planned_on.as_deref(), Some("2026-12-01"));
+
+    // Move to a position; a removed step's id is never given again.
+    let b = board(
+        update(json!([{ "op": "move", "id": "s2", "position": 0 }]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(ids(&b), ["s2", "s3", "s1"]);
+    let b = board(
+        update(json!([{ "op": "move", "id": "s2", "position": 2 }]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(ids(&b), ["s3", "s1", "s2"]);
+    let b = board(
+        update(json!([{ "op": "remove", "id": "s2" }, { "op": "add", "text": "Test on staging" }]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(ids(&b), ["s3", "s1", "s4"]);
+
+    // All or none: one refused operation leaves the file as it was, and says which and why.
+    let before = std::fs::read(&file).unwrap();
+    for (ops, part) in [
+        (
+            json!([{ "op": "set_status", "id": "s4", "status": "done" }, { "op": "remove", "id": "s99" }]),
+            "s99",
+        ),
+        (json!([{ "op": "edit", "id": "s98", "text": "x" }]), "s98"),
+        (
+            json!([{ "op": "add", "text": "x", "position": 4 }]),
+            "position 4",
+        ),
+        (
+            json!([{ "op": "move", "id": "s4", "position": 3 }]),
+            "position 3",
+        ),
+        (
+            json!([{ "op": "add", "text": "x", "planned_on": "2026-13-01" }]),
+            "2026-13-01",
+        ),
+        (
+            json!([{ "op": "add", "text": "x", "planned_on": "tomorrow" }]),
+            "tomorrow",
+        ),
+        (
+            json!([{ "op": "edit", "id": "s4", "planned_on": "2026-02-30" }]),
+            "2026-02-30",
+        ),
+        (
+            json!([{ "op": "add", "text": "x".repeat(501) }]),
+            "500 characters",
+        ),
+        (json!([{ "op": "add", "text": "two\nlines" }]), "one line"),
+        (json!([{ "op": "edit", "id": "s4", "text": "  " }]), "empty"),
+        (
+            json!([{ "op": "set_note", "text": "x".repeat(100 * 1024 + 1), "version": 0 }]),
+            "100 KB",
+        ),
+    ] {
+        let error = refused(update(ops.clone()).await, part);
+        assert!(matches!(error, Error::BadRequest(_)), "{ops}: {error:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "{ops} wrote");
+    }
+    // A step of exactly 500 characters is taken.
+    let long = "é".repeat(500);
+    let b = board(
+        update(json!([{ "op": "edit", "id": "s4", "text": long }]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(step(&b, "s4").text.chars().count(), 500);
+
+    // At most 200 steps.
+    let to_200: Vec<Value> = (b.steps.len()..200)
+        .map(|n| json!({ "op": "add", "text": format!("step {n}") }))
+        .collect();
+    let b = board(update(Value::Array(to_200)).await.unwrap());
+    assert_eq!(b.steps.len(), 200);
+    let before = std::fs::read(&file).unwrap();
+    refused(
+        update(json!([{ "op": "add", "text": "one too many" }])).await,
+        "200 steps",
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let removals: Vec<Value> = b.steps[3..]
+        .iter()
+        .map(|s| json!({ "op": "remove", "id": s.id }))
+        .collect();
+    let b = board(update(Value::Array(removals)).await.unwrap());
+    assert_eq!(ids(&b), ["s3", "s1", "s4"]);
+
+    // The note: replaced whole at its version, refused with the current note at another.
+    let b = board(
+        update(json!([{ "op": "set_note", "text": "# Context\n\nStaging first.", "version": 0 }]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(b.note.text, "# Context\n\nStaging first.");
+    assert_eq!(b.note.version, 1);
+    let stale = refused(
+        update(json!([{ "op": "set_note", "text": "mine", "version": 0 }])).await,
+        "version",
+    );
+    match stale {
+        Error::ConflictWith(_, data) => {
+            assert_eq!(data["note"]["text"], "# Context\n\nStaging first.");
+            assert_eq!(data["note"]["version"], 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    let b = board(
+        update(json!([{ "op": "set_note", "text": "", "version": 1 }]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!((b.note.text.as_str(), b.note.version), ("", 2));
+
+    // A broken file is named, never overwritten.
+    let kept = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "not json").unwrap();
+    refused(get().await, "board.json");
+    refused(
+        update(json!([{ "op": "add", "text": "x" }])).await,
+        "board.json",
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
+    std::fs::write(&file, kept).unwrap();
+
+    // Archived: the board is read from the archived notes, and no longer changed.
+    d.workspaces.archive(&ws.slug, true).await.unwrap();
+    assert!(!file.exists());
+    let archived = board(get().await.unwrap());
+    assert_eq!(ids(&archived), ["s3", "s1", "s4"]);
+    let error = refused(
+        update(json!([{ "op": "add", "text": "x" }])).await,
+        "archived",
+    );
+    assert!(matches!(error, Error::Conflict(_)), "{error:?}");
+    assert_eq!(board(get().await.unwrap()), archived);
+}

@@ -12,6 +12,7 @@
 //! - [`conductor`]: the import from Conductor.
 //! - [`routines`]: prompts the daemon runs by itself at set times.
 //! - [`prompts`]: the user's saved prompts.
+//! - [`board`]: a workspace's board of steps and its note.
 //! - [`rpc`]: the JSON-RPC 2.0 envelopes.
 //! - [`methods`]: how a method enum is declared; [`access`]: who may call a client method and
 //!   whether it is relayed; [`generate`]: the method maps written to TypeScript.
@@ -24,6 +25,7 @@ pub mod methods;
 
 pub mod access;
 pub mod activity;
+pub mod board;
 pub mod claudecode;
 pub mod client;
 pub mod cloud_archive;
@@ -53,7 +55,7 @@ pub mod workspace_share;
 /// The client protocol's version (`ClientCall`), sent by clients in `hello`. Bumped whenever its
 /// methods or their params' fields change: `protocol.lock` keeps the fingerprint of each version,
 /// and a test fails when the methods no longer match it.
-pub const PROTOCOL_VERSION: u32 = 28;
+pub const PROTOCOL_VERSION: u32 = 29;
 
 /// The oldest client protocol the daemon still serves: clients of an older Chauffeur keep working
 /// against a newer daemon. Raised only when a method they rely on goes.

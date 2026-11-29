@@ -165,6 +165,8 @@ pub fn is_ephemeral(event: &Event) -> bool {
                 | WorkspaceEvent::Transfer { .. }
                 | WorkspaceEvent::Share { .. }
                 | WorkspaceEvent::FileShare { .. }
+                // Whole each time; `board.get` reads it.
+                | WorkspaceEvent::BoardUpdated { .. }
                 | WorkspaceEvent::Relay { .. }
                 | WorkspaceEvent::Replayed,
             ..

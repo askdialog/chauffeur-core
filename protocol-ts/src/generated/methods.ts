@@ -34,6 +34,8 @@ import type { BackupRecoverParams } from "./BackupRecoverParams";
 import type { BackupRecovered } from "./BackupRecovered";
 import type { BackupRecoveryPlan } from "./BackupRecoveryPlan";
 import type { BackupStatus } from "./BackupStatus";
+import type { Board } from "./Board";
+import type { BoardUpdateParams } from "./BoardUpdateParams";
 import type { BrandCreateParams } from "./BrandCreateParams";
 import type { BrandDefaultParams } from "./BrandDefaultParams";
 import type { BrandParams } from "./BrandParams";
@@ -408,7 +410,7 @@ import type { WorktreeCreateResult } from "./WorktreeCreateResult";
 import type { WorktreeObservedParams } from "./WorktreeObservedParams";
 import type { WorktreeRemoveParams } from "./WorktreeRemoveParams";
 
-export const PROTOCOL_VERSION = 28;
+export const PROTOCOL_VERSION = 29;
 export const MIN_PROTOCOL_VERSION = 1;
 export const PEER_PROTOCOL_VERSION = 4;
 
@@ -631,6 +633,8 @@ export type ClientMethods = {
   "prompts.list": [EmptyParams, Array<Prompt>];
   "prompts.save": [PromptSaveParams, Array<Prompt>];
   "prompts.delete": [PromptParams, Array<Prompt>];
+  "board.get": [WorkspaceParams, Board];
+  "board.update": [BoardUpdateParams, Board];
   "chat.set_brand": [ChatBrandParams, ChatInfo];
   "files.share_state": [FileCommentsParams, DesignShareState];
   "files.linked": [FileCommentsParams, FilesLinkedResult];
@@ -1058,6 +1062,8 @@ export const METHOD_NAMES = [
   "prompts.list",
   "prompts.save",
   "prompts.delete",
+  "board.get",
+  "board.update",
   "chat.set_brand",
   "files.share_state",
   "files.linked",

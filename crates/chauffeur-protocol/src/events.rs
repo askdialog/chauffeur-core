@@ -260,6 +260,11 @@ pub enum WorkspaceEvent {
     Share {
         state: Box<crate::client::WorkspaceShareState>,
     },
+    /// The workspace's board changed (docs/adr/workspace-board.md): the board as it now is.
+    /// Ephemeral: `board.get` reads it.
+    BoardUpdated {
+        board: crate::board::Board,
+    },
     /// A markdown file's share changed (story 57): connected, reviewers, who is looking, a
     /// reviewer's comment. Ephemeral.
     FileShare {

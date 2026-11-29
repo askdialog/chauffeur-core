@@ -1124,6 +1124,18 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         PromptsDelete(crate::prompts::PromptParams) -> Vec<crate::prompts::Prompt>,
+        /// A workspace's board (docs/adr/workspace-board.md): empty while it has none. Read where
+        /// the workspace runs, its notes folder being there.
+        #[serde(rename = "board.get")]
+        #[access(Any)]
+        #[relay(Read)]
+        BoardGet(WorkspaceParams) -> crate::board::Board,
+        /// Changes a workspace's board, all the operations or none, and returns it. The user's:
+        /// agents change it through their own tools, which the sidecar serves.
+        #[serde(rename = "board.update")]
+        #[access(User)]
+        #[relay(Act)]
+        BoardUpdate(crate::board::BoardUpdateParams) -> crate::board::Board,
         /// The brand a chat builds with, from its next session.
         #[serde(rename = "chat.set_brand")]
         #[access(Any)]
