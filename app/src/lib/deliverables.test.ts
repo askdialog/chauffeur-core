@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DOCUMENT_WIDTH, deliverableDownloadUrl, fitScale, fittedUrl, parseDeliverable, versionPath, zoomReport } from "./deliverables";
+import { deliverableDownloadUrl, fittedUrl, fittedZoom, parseDeliverable, versionPath, zoomReport } from "./deliverables";
 
 const path = ".chauffeur/artifacts/data-loop/index.html";
 test("a document keeps its source identity and only distinct exports", () => {
@@ -36,14 +36,6 @@ test("an earlier version lies in its deliverable folder's .versions", () => {
   expect(versionPath(".chauffeur/artifacts/alone.html", 1)).toBeNull();
 });
 
-test("an HTML document in a narrow pane is laid out at a laptop's width and scaled down, never up", () => {
-  expect(fitScale(640, true)).toBe(640 / DOCUMENT_WIDTH);
-  expect(fitScale(DOCUMENT_WIDTH, true)).toBe(1);
-  expect(fitScale(1600, true)).toBe(1);
-  expect(fitScale(640, false)).toBe(1);
-  expect(fitScale(0, true)).toBe(1);
-});
-
 test("an HTML document is framed with the daemon's fitting script", () => {
   expect(fittedUrl("http://127.0.0.1:1/files/s/w/a.html")).toBe("http://127.0.0.1:1/files/s/w/a.html?fit=1");
   expect(fittedUrl("http://127.0.0.1:1/files/s/w/a.html?x=1")).toBe("http://127.0.0.1:1/files/s/w/a.html?x=1&fit=1");
@@ -55,4 +47,10 @@ test("only a well-formed zoom report from the framed document is taken", () => {
   expect(zoomReport({ type: "chauffeur:zoomed", zoom: 0, scale: 1 })).toBeNull();
   expect(zoomReport({ type: "other", zoom: 1, scale: 1 })).toBeNull();
   expect(zoomReport(null)).toBeNull();
+});
+
+test("a zoom pinched back near the fit counts as fitted", () => {
+  expect(fittedZoom(1)).toBe(true);
+  expect(fittedZoom(1.004)).toBe(true);
+  expect(fittedZoom(1.25)).toBe(false);
 });
