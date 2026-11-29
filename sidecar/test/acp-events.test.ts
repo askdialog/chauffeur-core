@@ -1,6 +1,6 @@
 import { describe as group, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpEventMapper, type AcpToolCall, describe } from "../src/agents/acp/events.ts";
 import { decide, type PermissionContext } from "../src/agents/acp/permissions.ts";
@@ -85,6 +85,25 @@ group("decide", () => {
     // Reads of the clone, and writes in the worktree, as before.
     expect(decide(shell("cat /code/web/README.md"), { ...guarded, mode: "bypass_permissions" }).type).toBe("allow");
     expect(decide(edit("/w/web/src/app.ts"), guarded).type).toBe("allow");
+  });
+
+  test("an edit of the board is refused in every mode and in an exploration, the rest of the notes folder as before", () => {
+    const board = "/w/.chauffeur/board.json";
+    const kept: PermissionContext = { ...context, board };
+    const byPath = (rawInput: Record<string, unknown>) => describe({ toolCallId: "r", kind: "edit", title: "Writing", rawInput: rawInput as never });
+    for (const mode of ["default", "plan", "accept_edits", "auto", "bypass_permissions"] as const) {
+      for (const readOnly of [false, true]) {
+        for (const call of [edit(board), byPath({ path: ".chauffeur/board.json", content: "{}" }), byPath({ file_path: "web/../.chauffeur/board.json" })]) {
+          expect(decide(call, { ...kept, mode, readOnly })).toEqual({ type: "deny", reason: expect.stringContaining("change it with the update_board tool") });
+        }
+      }
+    }
+    for (const path of ["/w/.chauffeur/plans/plan.md", "/w/.chauffeur/board.json.bak"]) {
+      expect(decide(edit(path), { ...kept, mode: "accept_edits" }).type).toBe("allow");
+    }
+    // Vibe's file tools read `~` as the user's home.
+    const home = { ...kept, board: join(homedir(), "chauffeur", "ws", ".chauffeur", "board.json"), roots: [join(homedir(), "chauffeur", "ws")] };
+    expect(decide(byPath({ file_path: "~/chauffeur/ws/.chauffeur/board.json" }), { ...home, mode: "bypass_permissions" }).type).toBe("deny");
   });
 
   test("a process's own folder and variables, and what is written to one, count for the clone guard", () => {

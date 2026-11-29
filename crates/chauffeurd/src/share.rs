@@ -337,24 +337,6 @@ impl Shares {
         );
     }
 
-    pub(crate) fn notes_dir(&self, workspace: &str) -> Result<PathBuf> {
-        let d = self.d();
-        let row = d.workspaces.row(workspace)?;
-        let live = Path::new(&row.path).join(crate::paths::NOTES_DIR);
-        let archived = d.paths.archive_dir.join(&row.slug);
-        let archived_source = matches!(
-            row.state,
-            chauffeur_protocol::model::WorkspaceState::Archived
-                | chauffeur_protocol::model::WorkspaceState::CleanupFailed
-                | chauffeur_protocol::model::WorkspaceState::Archiving
-        );
-        Ok(if archived_source && archived.exists() {
-            archived
-        } else {
-            live
-        })
-    }
-
     /// Inventory from persisted owner rows, independent of the open workspace/chat tabs.
     pub fn list(&self) -> Result<Vec<chauffeur_protocol::client::OutgoingShare>> {
         use chauffeur_protocol::client::{OutgoingShare, OutgoingShareSource};
@@ -728,9 +710,9 @@ impl Shares {
         }
         let chat = d.store.chat(key).ok()??;
         let workspace = d.workspaces.row(&chat.workspace_id).ok()?;
-        let dir = self
-            .notes_dir(&workspace.id)
-            .ok()?
+        let dir = d
+            .workspaces
+            .notes_dir(&workspace)
             .join(crate::paths::DESIGNS_DIR)
             .join(&chat.id);
         Some((chat.workspace_id, Source::Design { dir }))

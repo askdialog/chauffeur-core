@@ -227,6 +227,8 @@ function apply(state: WorkspaceLive, envelope: EventEnvelope): WorkspaceLive {
     case "terminal_activity":
     case "share":
     case "file_share":
+    // Nothing in the app shows the board yet.
+    case "board_updated":
       return state;
   }
 }

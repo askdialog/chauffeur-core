@@ -62,6 +62,8 @@ fn refuse_internal(daemon: &Daemon, call: &ClientCall) -> Result<()> {
         ClientCall::WorkspaceShareStart(p) | ClientCall::WorkspaceShareUpdate(p) => &p.workspace,
         ClientCall::CloudTransferStart(p) => &p.workspace,
         ClientCall::ChatCreate(p) => &p.workspace,
+        ClientCall::BoardGet(p) => &p.workspace,
+        ClientCall::BoardUpdate(p) => &p.workspace,
         _ => return Ok(()),
     };
     match daemon.store.find_workspace(key)? {
@@ -118,6 +120,8 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::IdentityState(_) => to_value(crate::identity::state(daemon)?),
         ClientCall::IdentitySignIn(_) => to_value(crate::identity::sign_in(daemon).await?),
         ClientCall::IdentitySignOut(_) => to_value(crate::identity::sign_out(daemon)?),
+        ClientCall::BoardGet(p) => to_value(crate::board::get(daemon, &p.workspace)?),
+        ClientCall::BoardUpdate(p) => to_value(crate::board::update(daemon, &p)?),
         ClientCall::PromptsList(_) => to_value(crate::prompts::list(daemon)?),
         ClientCall::PromptsSave(p) => to_value(crate::prompts::save(daemon, &p)?),
         ClientCall::PromptsDelete(p) => to_value(crate::prompts::delete(daemon, &p.name)?),

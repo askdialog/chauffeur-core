@@ -428,6 +428,14 @@ async fn handle_hook_call(daemon: &Arc<Daemon>, call: SidecarToDaemon) -> Result
                 .tool_session_ensure(&params.chat_id, &params.name)
                 .await?,
         )?),
+        SidecarToDaemon::ToolReadBoard(params) => Ok(serde_json::to_value(
+            daemon.chats.tool_read_board(&params.chat_id)?,
+        )?),
+        SidecarToDaemon::ToolUpdateBoard(params) => Ok(serde_json::to_value(
+            daemon
+                .chats
+                .tool_update_board(&params.chat_id, params.ops)?,
+        )?),
         SidecarToDaemon::ToolDelegate(params) => Ok(serde_json::to_value(
             daemon.chats.tool_delegate(params).await?,
         )?),

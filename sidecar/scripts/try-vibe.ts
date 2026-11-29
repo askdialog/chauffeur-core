@@ -43,6 +43,12 @@ const host: SessionHost = {
   sessionEnsure: async () => {
     throw new Error("declared sessions require the Chauffeur daemon");
   },
+  readBoard: async () => {
+    throw new Error("the board requires the Chauffeur daemon");
+  },
+  updateBoard: async () => {
+    throw new Error("the board requires the Chauffeur daemon");
+  },
   addRepo: async () => {
     throw new Error("not in this script");
   },

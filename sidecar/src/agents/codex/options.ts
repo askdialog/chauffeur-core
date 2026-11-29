@@ -5,6 +5,7 @@ import type { Attachment, JsonValue, PermissionMode } from "../../protocol.ts";
 import { attachmentNote, isImage } from "../attachments.ts";
 import { readOnlyAllowedDomains } from "../../guard/read-only-guard.ts";
 import { DESIGN_BROWSER, designBrowserCommand } from "../design-browser.ts";
+import { HOOK_MATCHER } from "./hook.ts";
 import type { ApprovalsReviewer, AskForApproval, SandboxMode, SandboxPolicy, UserInput } from "./protocol.ts";
 
 /**
@@ -66,6 +67,15 @@ const DESIGN: ModeSettings = { approvalPolicy: "never", sandbox: "workspace-writ
  */
 export const SANDBOX_NOTE =
   "When a command fails because the sandbox blocks it (for example `git commit` in a worktree, whose git directory is outside the sandbox), run it again with escalated permissions instead of giving up. Do the same for a `chauffeur` command that says a sandbox blocked its connection to the Chauffeur daemon.";
+
+/**
+ * Added to the developer instructions of a thread given the board's tools (all but design chats'),
+ * as Claude's instructions carry the daemon's paragraph: a thread started before has no such tools
+ * (a thread keeps the dynamic tools it started with), and its instructions do not mention them.
+ * Codex's own plan stays the turn's checklist.
+ */
+export const BOARD_NOTE =
+  "This Chauffeur workspace has a board, shared by all its chats and shown to the user beside them: keep it with the read_board and update_board tools. When the work spans several turns (several tickets, a deployment to test, a step waiting on someone), put its steps on the board, mark each one in_progress as it starts and done as it ends (blocked while it waits on someone), and add the steps that appear on the way, with their planned day when you know it. Keep what is not a step (context, decisions, links) in the board's note. Read the board when you start or take up work here: other chats and the user change it too. The board is no file of the repos: keep it in an exploration and in plan mode too. Not for a task of one turn: your plan (update_plan) stays that turn's checklist.";
 
 /** The approval policy and sandbox of a session, an exploration's or a design chat's whatever its mode. */
 export function modeSettings(mode: PermissionMode, readOnly: boolean, design = false): ModeSettings {
@@ -205,13 +215,13 @@ export function threadConfig(
 }
 
 /**
- * `codex app-server` arguments: Chauffeur's PreToolUse hook, as a session flag (config override),
- * which the sidecar then trusts per thread (see CodexSession).
+ * `codex app-server` arguments: Chauffeur's PreToolUse hook on shell commands and `apply_patch`, as
+ * a session flag (config override), which the sidecar then trusts per thread (see CodexSession).
  */
 export function appServerArgs(hookCommand: string | undefined): string[] {
   if (!hookCommand) return [];
   const hook = `{type="command", command=${JSON.stringify(hookCommand)}}`;
-  return ["-c", `hooks.PreToolUse=[{matcher="Bash", hooks=[${hook}]}]`];
+  return ["-c", `hooks.PreToolUse=[{matcher=${JSON.stringify(HOOK_MATCHER)}, hooks=[${hook}]}]`];
 }
 
 /** A chat's model that Ollama serves (story 52) is `ollama/<name>`. */

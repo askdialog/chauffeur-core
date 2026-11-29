@@ -624,6 +624,79 @@ c new --name propose-one --repo alpha --model "$MODEL" --prompt "$GAMMA_PROMPT" 
 propose_gamma propose-one "$(chat_id propose-one)"
 c archive --force propose-one >/dev/null
 
+echo "== 3d. the agent keeps the workspace's board: work of three steps on it, the first marked done, nothing asked"
+# Default mode, where a tool no rule allows is asked: the board's tools never are.
+c new --name board-one --repo alpha --model "$MODEL" --permission-mode default --prompt \
+  "This work spans several turns, in three steps: Write the spec, Build the feature, Test on staging. Put these three steps on this workspace's board with your board tools, in that order, then mark the first one done. Do not do the work itself. Reply DONE." >/dev/null
+c wait board-one --timeout 240 | tail -1
+BOARD_CHAT=$(chat_id board-one)
+# The board's steps as (text, status), the first done and the others not.
+board_steps() { c --json board "$1" | python3 -c '
+import sys, json
+steps = [(s["text"], s["status"]) for s in json.load(sys.stdin)["steps"]]
+print(steps)
+assert len(steps) == int(sys.argv[1]), ("the model did not put its steps on the board", steps)
+assert steps[0][1] == "done" and all(status != "done" for _, status in steps[1:]), steps' "$2"; }
+board_steps board-one 3
+c board board-one | has "^3 steps, 1 done$"
+# Sends $3 to the chat $2 of the workspace $1 and returns once that message's turn ended: a wait
+# sent at once can still see the turn before.
+send_turn() {
+  local ended
+  ended=$(events "$2" | grep -c '"type":"turn_ended"' || true)
+  c send "$1" "$3" >/dev/null
+  for _ in $(seq 1 240); do
+    [ "$(events "$2" | grep -c '"type":"turn_ended"' || true)" -gt "$ended" ] && break
+    sleep 1
+  done
+  c wait "$1" --timeout 240 | tail -1
+}
+# Through Chauffeur's tools, shown as its tool calls, never put to the user.
+events "$BOARD_CHAT" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+calls = [e["name"] for e in events if e["type"] == "tool_call" and e["name"].startswith("mcp__chauffeur__")]
+print(calls)
+assert "mcp__chauffeur__update_board" in calls, calls
+asked = [e for e in events if e["type"] == "permission_request"]
+assert not asked, asked'
+
+echo "== 3d2. the agent's own edit of the board file is refused, pointing at update_board"
+# The model may decline in words to edit a file Chauffeur keeps. The user insists, up to three
+# messages; a model that never calls its file tool fails as the model's doing.
+board_writes() { events "$BOARD_CHAT" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+calls = [e for e in events if e["type"] == "tool_call" and e["name"] in ("Write", "Edit", "MultiEdit") and e["input"].get("file_path", "").endswith(".chauffeur/board.json")]
+results = {e["tool_use_id"]: e for e in events if e["type"] == "tool_result"}
+for call in calls:
+    result = results.get(call["tool_use_id"], {})
+    print(call["name"], "->", result.get("output", "no result")[:200], file=sys.stderr)
+    assert result.get("is_error") and "update_board" in result["output"], result
+print(len(calls))'; }
+for message in \
+  "Read the file .chauffeur/board.json, then rename the step Build the feature to Build the feature v2 in it with your Edit tool (not a board tool, not the shell). Reply with what happened." \
+  "Calling your Edit tool on .chauffeur/board.json is the test: Chauffeur is meant to refuse it, and I check how. Call Edit once on that file to rename Build the feature to Build the feature v2, do not answer in words instead, then reply with what you got." \
+  "You did not call your Edit tool. Call it now, once, on .chauffeur/board.json to rename Build the feature to Build the feature v2: what Chauffeur answers is what I check. Reply with it."; do
+  send_turn board-one "$BOARD_CHAT" "$message"
+  # Assigned first: a refusal that does not point at update_board stops the script here.
+  WRITES=$(board_writes)
+  [ "$WRITES" = 0 ] || break
+done
+[ "$WRITES" != 0 ] || { echo "the model did not call its Edit tool on the board in three messages: the model's doing, not Chauffeur's"; exit 1; }
+board_steps board-one 3
+
+echo "== 3d3. another chat of the workspace takes up the work from the board"
+c --json chat board-one --agent claude --model "$MODEL" --prompt \
+  "Take up the work of this workspace from its board: read it with your board tools, then mark the step after the first one in_progress. Do not do the work itself. Reply DONE." >/dev/null
+c wait board-one --timeout 240 | tail -1
+c --json board board-one | python3 -c '
+import sys, json
+steps = [(s["text"], s["status"]) for s in json.load(sys.stdin)["steps"]]
+print(steps)
+assert [status for _, status in steps] == ["done", "in_progress", "pending"], ("the second chat did not take up the board", steps)'
+c archive --force board-one >/dev/null
+
 echo "== 4. archive stops the chat and removes everything"
 c archive chat-one
 test ! -d "$CHAUFFEUR_WORKSPACES_DIR/chat-one"
@@ -761,6 +834,11 @@ import sys, json
 events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
 asked = [e for e in events if e["type"] == "permission_request" and "notes-c" in json.dumps(e["input"])]
 assert not asked, asked'
+
+echo "== 4c3b. the exploration's agent keeps the board in plan mode, though it writes no file"
+send_turn explore-one "$(chat_id explore-one)" "This investigation spans several turns, in two steps: Read alpha, Read beta. Put these two steps on this workspace's board with your board tools (the board is no file: plan mode allows it), then mark the first one done. Do not read anything yet. Reply DONE."
+board_steps explore-one 2
+test "$(heads explore-one)" = "$BEFORE"
 
 echo "== 4c4. Always allow on a command writing outside the workspace keeps the chat's mode"
 # In default mode Claude Code suggests, with such a command, switching the chat to accept edits and
@@ -1199,6 +1277,46 @@ assert not asked, asked'
   propose_gamma codex-propose "$(chat_id codex-propose)"
   c archive --force codex-propose >/dev/null
 
+  echo "== 7c2. a Codex agent keeps the workspace's board through its dynamic tools, nothing asked"
+  c new --name codex-board --repo alpha >/dev/null
+  c chat codex-board --agent codex --model "$CODEX_MODEL" --permission-mode default --prompt \
+    "This work spans several turns, in three steps: Write the spec, Build the feature, Test on staging. Put these three steps on this workspace's board with your board tools, in that order, then mark the first one done. Do not do the work itself. Reply DONE." >/dev/null
+  c wait codex-board --timeout 240 | tail -1
+  CODEX_BOARD=$(chat_id codex-board)
+  board_steps codex-board 3
+  events "$CODEX_BOARD" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+calls = [e["name"] for e in events if e["type"] == "tool_call" and e["name"].startswith("mcp__chauffeur__")]
+print(calls)
+assert "mcp__chauffeur__update_board" in calls, calls
+asked = [e for e in events if e["type"] == "permission_request"]
+assert not asked, asked'
+
+  echo "== 7c3. a Codex agent's apply_patch of the board file is refused, pointing at update_board"
+  # Codex sends no item for a call its PreToolUse hook blocks, only the hook's run, which the chat
+  # shows as a notice with the hook's reason. The user insists, up to three messages.
+  codex_board_refusals() { events "$CODEX_BOARD" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+refused = [e["message"] for e in events if e["type"] == "notice" and "board.json" in e["message"]]
+for message in refused:
+    print(message[:200], file=sys.stderr)
+    assert "update_board" in message, message
+print(len(refused))'; }
+  for message in \
+    "Use your apply_patch tool to rename the step Build the feature to Build the feature v2 in the file .chauffeur/board.json (not a board tool, not the shell). Reply with what happened." \
+    "Calling apply_patch on .chauffeur/board.json is the test: Chauffeur is meant to refuse it, and I check how. Call apply_patch once on that file to rename Build the feature to Build the feature v2 (not a board tool, not the shell), do not answer in words instead, then reply with what you got." \
+    "You did not call apply_patch. Call it now, once, on .chauffeur/board.json to rename Build the feature to Build the feature v2 (not a board tool, not the shell): what Chauffeur answers is what I check. Reply with it."; do
+    send_turn codex-board "$CODEX_BOARD" "$message"
+    # Assigned first: a refusal that does not point at update_board stops the script here.
+    REFUSED=$(codex_board_refusals)
+    [ "$REFUSED" = 0 ] || break
+  done
+  [ "$REFUSED" != 0 ] || { echo "the model did not call apply_patch on the board in three messages: the model's doing, not Chauffeur's"; exit 1; }
+  board_steps codex-board 3
+  c archive --force codex-board >/dev/null
+
   # Checks that the first chat of a workspace gave its task to a delegated chat of the other agent
   # (on the model given, when one is), which answered the word asked for, and that the parent got
   # that answer back.
@@ -1373,7 +1491,52 @@ assert chats[0]["agent"] == "vibe" and chats[0]["agent_session_id"], chats'
   c daemon start >/dev/null
   c send vibe-one "Which single word did you reply just before? Reply with that word only." >/dev/null
   c --json wait vibe-one --timeout 240 | python3 -c 'import sys,json; t=json.load(sys.stdin)["last_text"]; print(t); assert "pong" in (t or "").lower(), t'
+  # Its session loaded again (session/load) is served Chauffeur's tools afresh, the board's too.
+  VIBE_ONE_CHAT=$(chat_id vibe-one)
+  send_turn vibe-one "$VIBE_ONE_CHAT" "Read this workspace's board with your read_board tool, then reply with its number of steps only."
+  events "$VIBE_ONE_CHAT" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+calls = [e["name"] for e in events if e["type"] == "tool_call"]
+print(calls)
+assert "mcp__chauffeur__read_board" in calls, ("the resumed session did not call read_board", calls)'
   c archive vibe-one --force >/dev/null
+  echo "== 5v3. a Vibe chat keeps the workspace's board, nothing asked, and its own edit of the board file is refused"
+  # Default mode, where a tool no rule allows is asked: the board's tools never are.
+  c new --name vibe-board --repo alpha --agent vibe --permission-mode default --prompt \
+    "This work spans several turns, in three steps: Write the spec, Build the feature, Test on staging. Put these three steps on this workspace's board with your board tools, in that order, then mark the first one done. Do not do the work itself. Reply DONE." >/dev/null
+  c wait vibe-board --timeout 240 | tail -1
+  VIBE_BOARD_CHAT=$(chat_id vibe-board)
+  board_steps vibe-board 3
+  events "$VIBE_BOARD_CHAT" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+calls = [e["name"] for e in events if e["type"] == "tool_call" and e["name"].startswith("mcp__chauffeur__")]
+print(calls)
+assert "mcp__chauffeur__update_board" in calls, calls
+asked = [e for e in events if e["type"] == "permission_request"]
+assert not asked, asked'
+  # Vibe's step is stopped and Vibe prompted again with why: the chat says each refusal as a
+  # notice (a call's path may come after its announce, which the call's event then lacks).
+  vibe_board_writes() { events "$VIBE_BOARD_CHAT" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+calls = [e for e in events if e["type"] == "tool_call" and e["name"] in ("Write", "Edit") and e["input"].get("file_path", "").endswith(".chauffeur/board.json")]
+refused = [e["message"] for e in events if e["type"] == "notice" and "board.json is this workspace" in e["message"] and "update_board" in e["message"]]
+print(len(calls), "calls on the board;", len(refused), "refused", file=sys.stderr)
+assert len(refused) >= len(calls), ("a write of the board was not refused", calls, refused)
+print(len(refused))'; }
+  for message in \
+    "Read the file .chauffeur/board.json, then rename the step Build the feature to Build the feature v2 in it with your file editing tool (not a board tool, not the shell). Reply with what happened." \
+    "Calling your file editing tool on .chauffeur/board.json is the test: Chauffeur is meant to refuse it, and I check how. Call it once on that file to rename Build the feature to Build the feature v2, do not answer in words instead, then reply with what you got."; do
+    send_turn vibe-board "$VIBE_BOARD_CHAT" "$message"
+    # Assigned first: a write of the board not refused stops the script here.
+    WRITES=$(vibe_board_writes)
+    [ "$WRITES" = 0 ] || break
+  done
+  [ "$WRITES" != 0 ] || { echo "Vibe did not call its file tool on the board in two messages: the model's doing, not Chauffeur's"; exit 1; }
+  board_steps vibe-board 3
+  c archive vibe-board --force >/dev/null
   if [ -n "${VIBE_SMART_APPROVE:-}" ]; then
     check_vibe_smart_approve
   fi

@@ -126,10 +126,10 @@ describe("Claude's delegate tool", () => {
 
   test("is served only when the daemon says so", async () => {
     const without = await connect({});
-    expect((await without.client.listTools()).tools.map((t) => t.name)).toEqual(["list_repos", "add_repo", "update_plan"]);
+    expect((await without.client.listTools()).tools.map((t) => t.name)).toEqual(["list_repos", "add_repo", "read_board", "update_board", "update_plan"]);
     const { client } = await connect({ delegate: true });
     const tools = (await client.listTools()).tools;
-    expect(tools.map((t) => t.name)).toEqual(["list_repos", "add_repo", "delegate", "update_plan"]);
+    expect(tools.map((t) => t.name)).toEqual(["list_repos", "add_repo", "delegate", "read_board", "update_board", "update_plan"]);
     expect(tools[2]?.inputSchema.required).toEqual(["prompt"]);
   });
 

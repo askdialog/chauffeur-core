@@ -265,6 +265,26 @@ mod tests {
     }
 
     #[test]
+    fn agents_read_a_board_and_only_the_user_changes_it_where_the_workspace_runs() {
+        assert_eq!(ClientMethod::BoardGet.scope(), Scope::Any);
+        assert_eq!(ClientMethod::BoardGet.relay(), Relay::Read);
+        assert_eq!(ClientMethod::BoardUpdate.scope(), Scope::User);
+        assert_eq!(ClientMethod::BoardUpdate.relay(), Relay::Act);
+        let update: ClientCall = serde_json::from_value(json!({
+            "method": "board.update",
+            "params": { "workspace": "w", "ops": [{ "op": "remove", "id": "s1" }] },
+        }))
+        .unwrap();
+        assert!(check(Access::Agent, &update).is_err());
+        assert!(check(Access::Token, &update).is_ok());
+        assert!(check(Access::Private, &update).is_ok());
+        for method in [ClientMethod::BoardGet, ClientMethod::BoardUpdate] {
+            assert!(!method.phone(), "{method:?}");
+            assert!(!method.office(), "{method:?}");
+        }
+    }
+
+    #[test]
     fn saved_prompts_are_never_relayed_nor_offered_to_the_phone() {
         for method in [
             ClientMethod::PromptsList,

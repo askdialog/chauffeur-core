@@ -2986,6 +2986,19 @@ async fn both_agents_receive_chauffeur_reply_and_design_instructions() {
             assert!(prompt.contains("tables and summaries"), "{start}");
             assert!(prompt.contains("never guess the repository"), "{start}");
             assert!(prompt.contains("never emit a visualize marker"), "{start}");
+            // Every agent's file tools are kept off the board. The daemon tells Claude of its
+            // tools; Codex is told by the sidecar, with the thread's tools.
+            let board = PathBuf::from(&ws.path).join(".chauffeur/board.json");
+            assert_eq!(
+                start["params"]["board_file"],
+                board.to_string_lossy().as_ref(),
+                "{start}"
+            );
+            assert_eq!(
+                prompt.contains("keep it with the read_board and update_board tools"),
+                agent == AgentKind::Claude,
+                "{start}"
+            );
             if explore {
                 assert!(start["params"]["read_only"].as_bool().unwrap(), "{start}");
                 assert!(prompt.contains("Design from this chat"), "{start}");
@@ -8196,6 +8209,9 @@ async fn a_design_chat_starts_from_a_brief_and_writes_its_own_folder_only() {
     assert!(prompt.contains("design chat"), "{params}");
     assert!(prompt.contains("never emit a visualize marker"), "{params}");
     assert!(!prompt.contains("chauffeur --json chat"), "{params}");
+    // No board: neither its tools, its instructions, nor a file to guard.
+    assert!(!prompt.contains("board"), "{params}");
+    assert!(params.get("board_file").is_none(), "{params}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -18960,6 +18976,29 @@ async fn a_committed_transfer_runs_the_workspace_on_its_destination_and_retires_
         .unwrap()
         .to_string();
     assert!(refused.contains("moved to another machine"), "{refused}");
+    // Its board is the destination's: the copy left here is neither read nor changed.
+    for (method, params) in [
+        (
+            "board.get",
+            serde_json::json!({ "workspace": workspace.id }),
+        ),
+        (
+            "board.update",
+            serde_json::json!({ "workspace": workspace.id, "ops": [{ "op": "add", "text": "x" }] }),
+        ),
+    ] {
+        let call: chauffeur_protocol::client::ClientCall =
+            serde_json::from_value(serde_json::json!({ "method": method, "params": params }))
+                .unwrap();
+        let refused = Box::pin(chauffeurd::rpc::handle(src, call))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("moved to another machine"),
+            "{method}: {refused}"
+        );
+    }
     let mut cancelled = committed.clone();
     cancelled.revision += 1;
     cancelled.transfer.as_mut().unwrap().phase = Phase::Cancelled;
@@ -22634,6 +22673,26 @@ async fn brands_are_made_in_a_workspace_the_user_never_sees() {
     }))
     .unwrap();
     assert!(chauffeurd::rpc::handle(&f.daemon, chat).await.is_err());
+    // Nor read or write its board.
+    for (method, params) in [
+        (
+            "board.get",
+            serde_json::json!({ "workspace": acme.workspace_id }),
+        ),
+        (
+            "board.update",
+            serde_json::json!({ "workspace": acme.workspace_id, "ops": [{ "op": "add", "text": "x" }] }),
+        ),
+    ] {
+        let call: chauffeur_protocol::client::ClientCall =
+            serde_json::from_value(serde_json::json!({ "method": method, "params": params }))
+                .unwrap();
+        let refused = chauffeurd::rpc::handle(&f.daemon, call).await.unwrap_err();
+        assert!(
+            refused.to_string().contains("not found"),
+            "{method}: {refused}"
+        );
+    }
     // Editing a brand opens its own chat again.
     let edited = chauffeurd::brands::edit(&f.daemon, "acme").await.unwrap();
     assert_eq!(edited.id, acme.id);
@@ -23567,4 +23626,589 @@ async fn saved_prompts_are_files_of_the_prompts_folder_that_the_user_names_and_e
         matches!(&unreadable, Err(Error::Internal(e)) if e.to_string().contains("prompts folder")),
         "{unreadable:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_board_is_kept_by_the_daemon_in_its_notes_folder() {
+    use chauffeur_protocol::board::{Board, BoardStepStatus};
+    use chauffeurd::Error;
+    use serde_json::{Value, json};
+    let f = fixture(49720);
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("board".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let file = PathBuf::from(&ws.path).join(".chauffeur/board.json");
+    let call = |method: &str, params: Value| {
+        let call: chauffeur_protocol::client::ClientCall =
+            serde_json::from_value(json!({ "method": method, "params": params })).unwrap();
+        let daemon = f.daemon.clone();
+        // Boxed: each call's future would otherwise sit in this test's frame.
+        async move { Box::pin(chauffeurd::rpc::handle(&daemon, call)).await }
+    };
+    let slug = ws.slug.clone();
+    let get = || call("board.get", json!({ "workspace": slug }));
+    let update = |ops: Value| call("board.update", json!({ "workspace": slug, "ops": ops }));
+    let board = |value: Value| serde_json::from_value::<Board>(value).unwrap();
+    let texts = |b: &Board| b.steps.iter().map(|s| s.text.clone()).collect::<Vec<_>>();
+    let ids = |b: &Board| b.steps.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+    let refused = |result: Result<Value, Error>, part: &str| {
+        let error = result.unwrap_err();
+        assert!(
+            error.to_string().contains(part),
+            "{part:?} not in {error:?}"
+        );
+        error
+    };
+
+    // No file: an empty board, nothing written.
+    assert_eq!(board(get().await.unwrap()), Board::default());
+    assert!(!file.exists());
+
+    // Steps added last unless placed; ids and creation times are the daemon's.
+    let mut live = d.events.subscribe();
+    let b = board(
+        update(json!([
+            { "op": "add", "text": "Ticket 1" },
+            { "op": "add", "text": "Ticket 2", "planned_on": "2026-12-02" },
+            { "op": "add", "text": "Read the code", "position": 0 },
+        ]))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(texts(&b), ["Read the code", "Ticket 1", "Ticket 2"]);
+    assert_eq!(ids(&b), ["s3", "s1", "s2"]);
+    assert!(b.steps.iter().all(|s| s.status == BoardStepStatus::Pending
+        && !s.created_at.is_empty()
+        && s.started_at.is_none()
+        && s.done_at.is_none()));
+    assert_eq!(b.steps[2].planned_on.as_deref(), Some("2026-12-02"));
+    // Written to the notes folder, read back the same.
+    assert!(file.is_file());
+    assert_eq!(board(get().await.unwrap()), b);
+    // Told to the workspace's subscribers.
+    let told = loop {
+        let envelope = live.recv().await.unwrap();
+        if let Event::Workspace {
+            workspace_id,
+            event: WorkspaceEvent::BoardUpdated { board },
+        } = &envelope.event
+        {
+            assert_eq!(workspace_id, &ws.id);
+            break board.clone();
+        }
+    };
+    assert_eq!(told, b);
+
+    // `started_at` is the first start, kept; `done_at` is set when done, cleared when it leaves.
+    let step = |b: &Board, id: &str| b.steps.iter().find(|s| s.id == id).unwrap().clone();
+    let set = |id: &str, status: &str| {
+        update(json!([{ "op": "set_status", "id": id, "status": status }]))
+    };
+    let started = step(&board(set("s1", "in_progress").await.unwrap()), "s1");
+    let first_start = started.started_at.clone().expect("started");
+    assert!(started.done_at.is_none());
+    let done = step(&board(set("s1", "done").await.unwrap()), "s1");
+    assert_eq!(done.status, BoardStepStatus::Done);
+    assert!(done.done_at.is_some());
+    assert_eq!(done.started_at.as_deref(), Some(first_start.as_str()));
+    let reopened = step(&board(set("s1", "pending").await.unwrap()), "s1");
+    assert!(reopened.done_at.is_none());
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let again = step(&board(set("s1", "in_progress").await.unwrap()), "s1");
+    assert_eq!(again.started_at.as_deref(), Some(first_start.as_str()));
+    let blocked = step(&board(set("s2", "blocked").await.unwrap()), "s2");
+    assert_eq!(blocked.status, BoardStepStatus::Blocked);
+    assert!(blocked.started_at.is_none() && blocked.done_at.is_none());
+
+    // Edit what is given; an empty planned day clears it.
+    let b = board(
+        update(json!([
+            { "op": "edit", "id": "s1", "text": "Ticket 1: export" },
+            { "op": "edit", "id": "s2", "planned_on": "" },
+            { "op": "edit", "id": "s3", "planned_on": "2026-12-01" },
+        ]))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(step(&b, "s1").text, "Ticket 1: export");
+    assert_eq!(step(&b, "s1").planned_on, None);
+    assert_eq!(step(&b, "s2").text, "Ticket 2");
+    assert_eq!(step(&b, "s2").planned_on, None);
+    assert_eq!(step(&b, "s3").planned_on.as_deref(), Some("2026-12-01"));
+
+    // Move to a position; a removed step's id is never given again.
+    let b = board(
+        update(json!([{ "op": "move", "id": "s2", "position": 0 }]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(ids(&b), ["s2", "s3", "s1"]);
+    let b = board(
+        update(json!([{ "op": "move", "id": "s2", "position": 2 }]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(ids(&b), ["s3", "s1", "s2"]);
+    let b = board(
+        update(json!([{ "op": "remove", "id": "s2" }, { "op": "add", "text": "Test on staging" }]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(ids(&b), ["s3", "s1", "s4"]);
+
+    // All or none: one refused operation leaves the file as it was, and says which and why.
+    let before = std::fs::read(&file).unwrap();
+    for (ops, part) in [
+        (
+            json!([{ "op": "set_status", "id": "s4", "status": "done" }, { "op": "remove", "id": "s99" }]),
+            "s99",
+        ),
+        (json!([{ "op": "edit", "id": "s98", "text": "x" }]), "s98"),
+        (
+            json!([{ "op": "add", "text": "x", "position": 4 }]),
+            "position 4",
+        ),
+        (
+            json!([{ "op": "move", "id": "s4", "position": 3 }]),
+            "position 3",
+        ),
+        (
+            json!([{ "op": "add", "text": "x", "planned_on": "2026-13-01" }]),
+            "2026-13-01",
+        ),
+        (
+            json!([{ "op": "add", "text": "x", "planned_on": "tomorrow" }]),
+            "tomorrow",
+        ),
+        (
+            json!([{ "op": "edit", "id": "s4", "planned_on": "2026-02-30" }]),
+            "2026-02-30",
+        ),
+        (
+            json!([{ "op": "add", "text": "x".repeat(501) }]),
+            "500 characters",
+        ),
+        (json!([{ "op": "add", "text": "two\nlines" }]), "one line"),
+        (json!([{ "op": "add", "text": "a\u{1}b" }]), "one line"),
+        (json!([{ "op": "add", "text": "a\u{2028}b" }]), "one line"),
+        (json!([{ "op": "edit", "id": "s4", "text": "  " }]), "empty"),
+        (
+            json!([{ "op": "set_note", "text": "x".repeat(100 * 1024 + 1), "version": 0 }]),
+            "100 KB",
+        ),
+    ] {
+        let error = refused(update(ops.clone()).await, part);
+        assert!(matches!(error, Error::BadRequest(_)), "{ops}: {error:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "{ops} wrote");
+    }
+    // A step of exactly 500 characters is taken.
+    let long = "é".repeat(500);
+    let b = board(
+        update(json!([{ "op": "edit", "id": "s4", "text": long }]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(step(&b, "s4").text.chars().count(), 500);
+
+    // At most 200 steps.
+    let to_200: Vec<Value> = (b.steps.len()..200)
+        .map(|n| json!({ "op": "add", "text": format!("step {n}") }))
+        .collect();
+    let b = board(update(Value::Array(to_200)).await.unwrap());
+    assert_eq!(b.steps.len(), 200);
+    let before = std::fs::read(&file).unwrap();
+    refused(
+        update(json!([{ "op": "add", "text": "one too many" }])).await,
+        "200 steps",
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let removals: Vec<Value> = b.steps[3..]
+        .iter()
+        .map(|s| json!({ "op": "remove", "id": s.id }))
+        .collect();
+    let b = board(update(Value::Array(removals)).await.unwrap());
+    assert_eq!(ids(&b), ["s3", "s1", "s4"]);
+
+    // The note: replaced whole at its version, refused with the current note at another.
+    let b = board(
+        update(json!([{ "op": "set_note", "text": "# Context\n\nStaging first.", "version": 0 }]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(b.note.text, "# Context\n\nStaging first.");
+    assert_eq!(b.note.version, 1);
+    let stale = refused(
+        update(json!([{ "op": "set_note", "text": "mine", "version": 0 }])).await,
+        "version",
+    );
+    match stale {
+        Error::ConflictWith(_, data) => {
+            assert_eq!(data["note"]["text"], "# Context\n\nStaging first.");
+            assert_eq!(data["note"]["version"], 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    let b = board(
+        update(json!([{ "op": "set_note", "text": "", "version": 1 }]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!((b.note.text.as_str(), b.note.version), ("", 2));
+    // A batch's own earlier change is not the note told back: the one on disk is.
+    let stale = refused(
+        update(json!([
+            { "op": "set_note", "text": "a", "version": 2 },
+            { "op": "set_note", "text": "b", "version": 2 },
+        ]))
+        .await,
+        "operation 2",
+    );
+    match stale {
+        Error::ConflictWith(_, data) => {
+            assert_eq!(data["note"], json!({ "text": "", "version": 2 }))
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Only a ready workspace's board changes: not while its notes may be moving.
+    for (state, part) in [
+        (WorkspaceState::Creating, "not ready"),
+        (WorkspaceState::CleanupFailed, "chauffeur restore"),
+    ] {
+        d.store.set_workspace_state(&ws.id, state, None).unwrap();
+        refused(update(json!([{ "op": "add", "text": "x" }])).await, part);
+    }
+    d.store
+        .set_workspace_state(&ws.id, WorkspaceState::Ready, None)
+        .unwrap();
+
+    // A broken file is named, never overwritten.
+    let kept = std::fs::read(&file).unwrap();
+    for broken in [
+        "not json",
+        r#"{"steps": 3, "note": {"text": "", "version": 0}}"#,
+    ] {
+        std::fs::write(&file, broken).unwrap();
+        refused(get().await, "board.json");
+        refused(
+            update(json!([{ "op": "add", "text": "x" }])).await,
+            "board.json",
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    }
+    std::fs::write(&file, kept).unwrap();
+
+    // Archived: the board is read from the archived notes, and no longer changed.
+    d.workspaces.archive(&ws.slug, true).await.unwrap();
+    assert!(!file.exists());
+    let archived = board(get().await.unwrap());
+    assert_eq!(ids(&archived), ["s3", "s1", "s4"]);
+    let error = refused(
+        update(json!([{ "op": "add", "text": "x" }])).await,
+        "archived",
+    );
+    assert!(matches!(error, Error::Conflict(_)), "{error:?}");
+    assert_eq!(board(get().await.unwrap()), archived);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_largest_board_the_limits_allow_stays_readable() {
+    use chauffeur_protocol::board::Board;
+    use serde_json::{Value, json};
+    let f = fixture(49730);
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("full-board".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let call = |method: &str, params: Value| {
+        let call: chauffeur_protocol::client::ClientCall =
+            serde_json::from_value(json!({ "method": method, "params": params })).unwrap();
+        let daemon = f.daemon.clone();
+        async move { Box::pin(chauffeurd::rpc::handle(&daemon, call)).await }
+    };
+    // Every step at its widest, with every date, and a note of control characters, each taking
+    // six bytes once written.
+    let mut ops: Vec<Value> = (1..=200)
+        .map(|_| json!({ "op": "add", "text": "🦀".repeat(500), "planned_on": "2026-12-02" }))
+        .collect();
+    for n in 1..=200 {
+        ops.push(json!({ "op": "set_status", "id": format!("s{n}"), "status": "in_progress" }));
+        ops.push(json!({ "op": "set_status", "id": format!("s{n}"), "status": "done" }));
+    }
+    ops.push(json!({ "op": "set_note", "text": "\u{1}".repeat(100 * 1024), "version": 0 }));
+    call("board.update", json!({ "workspace": ws.slug, "ops": ops }))
+        .await
+        .unwrap();
+    let read: Board = serde_json::from_value(
+        call("board.get", json!({ "workspace": ws.slug }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(read.steps.len(), 200);
+    assert_eq!(read.note.text.len(), 100 * 1024);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_is_not_changed_here_while_its_workspace_is_handed_to_another_machine() {
+    use chauffeurd::cloud_workspace_handoff::{Binding, Phase, State, Transfer};
+    use serde_json::json;
+    let f = fixture(49740);
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("handed-board".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let peer = |n: char| format!("12D3KooW{}", n.to_string().repeat(44));
+    d.execution
+        .install(&State {
+            version: 1,
+            binding: Binding {
+                workspace_id: ws.id.clone(),
+                owner_peer_id: peer('1'),
+                controller_peer_id: peer('2'),
+            },
+            revision: 3,
+            epoch: 1,
+            execution_peer_id: peer('1'),
+            transfer: Some(Transfer {
+                operation_id: uuid::Uuid::now_v7().to_string(),
+                source_peer_id: peer('1'),
+                target_peer_id: peer('3'),
+                source_epoch: 1,
+                phase: Phase::Stopping,
+                source_stop_digest: None,
+                snapshot_digest: None,
+                destination_receipt_digest: None,
+            }),
+        })
+        .unwrap();
+    let call: chauffeur_protocol::client::ClientCall = serde_json::from_value(json!({
+        "method": "board.update",
+        "params": { "workspace": ws.slug, "ops": [{ "op": "add", "text": "x" }] },
+    }))
+    .unwrap();
+    let refused = Box::pin(chauffeurd::rpc::handle(&f.daemon, call))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("fenced for handoff"), "{refused}");
+    assert!(
+        !PathBuf::from(&ws.path)
+            .join(".chauffeur/board.json")
+            .exists()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chats_agent_keeps_its_own_workspaces_board_through_its_tools() {
+    use chauffeur_protocol::board::{BoardOp, BoardStepStatus};
+    use chauffeur_protocol::model::ChatKind;
+    use chauffeurd::Error;
+    let f = fixture(49750);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let create = |name: &str, explore: bool| {
+        d.workspaces.create(CreateWorkspaceParams {
+            name: Some(name.into()),
+            explore,
+            ..Default::default()
+        })
+    };
+    let ws = create("kept", false).await.unwrap().workspace;
+    let other = create("other", false).await.unwrap().workspace;
+    let chat = new_chat(d, &ws.id).await;
+    let elsewhere = new_chat(d, &other.id).await;
+    let add = |text: &str| BoardOp::Add {
+        text: text.into(),
+        position: None,
+        planned_on: None,
+    };
+
+    // The chat's workspace's board, and no other's: the tools take no workspace.
+    let board = d
+        .chats
+        .tool_update_board(&chat.id, vec![add("Ticket 1"), add("Ticket 2")])
+        .unwrap();
+    assert_eq!(
+        board
+            .steps
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>(),
+        ["s1", "s2"]
+    );
+    assert_eq!(d.chats.tool_read_board(&chat.id).unwrap(), board);
+    assert_eq!(chauffeurd::board::get(d, &ws.id).unwrap(), board);
+    assert!(
+        d.chats
+            .tool_read_board(&elsewhere.id)
+            .unwrap()
+            .steps
+            .is_empty()
+    );
+    let done = d
+        .chats
+        .tool_update_board(
+            &chat.id,
+            vec![BoardOp::SetStatus {
+                id: "s1".into(),
+                status: BoardStepStatus::Done,
+            }],
+        )
+        .unwrap();
+    assert_eq!(done.steps[0].status, BoardStepStatus::Done);
+
+    // The daemon's refusals reach the agent whole, nothing changed (which ones: CHF-40's
+    // a_workspace_board_is_kept_by_the_daemon_in_its_notes_folder); a stale note's with the note.
+    let refused = |result: chauffeurd::Result<_>, part: &str| {
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains(part), "{part:?} in {error:?}");
+        error
+    };
+    refused(
+        d.chats.tool_update_board(
+            &chat.id,
+            vec![add("Ticket 3"), BoardOp::Remove { id: "s9".into() }],
+        ),
+        "operation 2 (remove): the board has no step s9; nothing was changed",
+    );
+    let stale = refused(
+        d.chats.tool_update_board(
+            &chat.id,
+            vec![BoardOp::SetNote {
+                text: "Mine".into(),
+                version: 4,
+            }],
+        ),
+        "no longer at version 4",
+    );
+    assert!(matches!(stale, Error::ConflictWith(..)), "{stale:?}");
+    assert_eq!(d.chats.tool_read_board(&chat.id).unwrap(), done);
+
+    // An exploration's chat keeps its board too, though it writes no file.
+    let exploration = create("looked", true).await.unwrap().workspace;
+    let explorer = new_chat(d, &exploration.id).await;
+    let kept = d
+        .chats
+        .tool_update_board(&explorer.id, vec![add("Read the export code")])
+        .unwrap();
+    assert_eq!(kept.steps.len(), 1);
+    assert!(
+        PathBuf::from(&exploration.path)
+            .join(".chauffeur/board.json")
+            .is_file()
+    );
+
+    // A design chat keeps none.
+    let design = d
+        .chats
+        .create(CreateChatParams {
+            workspace: ws.id.clone(),
+            agent: Some(AgentKind::Claude),
+            model: None,
+            effort: None,
+            fast: None,
+            permission_mode: None,
+            prompt: None,
+            images: None,
+            title: None,
+            kind: Some(ChatKind::Design),
+            source_chat: None,
+        })
+        .await
+        .unwrap();
+    refused(
+        d.chats.tool_read_board(&design.id),
+        "a design chat keeps no board",
+    );
+    refused(
+        d.chats.tool_update_board(&design.id, vec![add("x")]),
+        "a design chat keeps no board",
+    );
+
+    // Archived, the board is read and no longer changed.
+    d.workspaces.archive(&ws.slug, true).await.unwrap();
+    assert_eq!(d.chats.tool_read_board(&chat.id).unwrap(), done);
+    refused(
+        d.chats.tool_update_board(&chat.id, vec![add("x")]),
+        "is archived",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vibe_chat_is_told_to_keep_the_board_beside_its_own_plan_but_a_design_chat_is_not() {
+    use chauffeur_protocol::model::ChatKind;
+    let f = fixture(49790);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    for explore in [false, true] {
+        let ws = d
+            .workspaces
+            .create(CreateWorkspaceParams {
+                repos: vec!["repo-a".into()],
+                explore,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .workspace;
+        for kind in [ChatKind::Chat, ChatKind::Design] {
+            let chat = d
+                .chats
+                .create(CreateChatParams {
+                    workspace: ws.id.clone(),
+                    agent: Some(AgentKind::Vibe),
+                    kind: Some(kind),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            d.chats.send(&chat.id, "Where do we stand?").await.unwrap();
+            let start = session_start(&log, &chat.id);
+            let prompt = start["params"]["append_system_prompt"].as_str().unwrap();
+            if kind == ChatKind::Design {
+                assert!(!prompt.contains("board"), "{start}");
+                assert!(start["params"].get("board_file").is_none(), "{start}");
+                continue;
+            }
+            // Its tools, and Vibe's own plan named as the turn's checklist, not Claude's tools.
+            assert!(
+                prompt.contains("keep it with the read_board and update_board tools"),
+                "{start}"
+            );
+            assert!(
+                prompt.contains("your own todo list stays that turn's checklist"),
+                "{start}"
+            );
+            assert!(!prompt.contains("TodoWrite"), "{start}");
+            assert!(!prompt.contains("update_plan"), "{start}");
+            let board = PathBuf::from(&ws.path).join(".chauffeur/board.json");
+            assert_eq!(
+                start["params"]["board_file"],
+                board.to_string_lossy().as_ref(),
+                "{start}"
+            );
+        }
+    }
 }
