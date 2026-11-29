@@ -1491,7 +1491,51 @@ assert chats[0]["agent"] == "vibe" and chats[0]["agent_session_id"], chats'
   c daemon start >/dev/null
   c send vibe-one "Which single word did you reply just before? Reply with that word only." >/dev/null
   c --json wait vibe-one --timeout 240 | python3 -c 'import sys,json; t=json.load(sys.stdin)["last_text"]; print(t); assert "pong" in (t or "").lower(), t'
+  # Its session loaded again (session/load) is served Chauffeur's tools afresh, the board's too.
+  VIBE_ONE_CHAT=$(chat_id vibe-one)
+  send_turn vibe-one "$VIBE_ONE_CHAT" "Read this workspace's board with your read_board tool, then reply with its number of steps only."
+  events "$VIBE_ONE_CHAT" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+calls = [e["name"] for e in events if e["type"] == "tool_call"]
+print(calls)
+assert "mcp__chauffeur__read_board" in calls, ("the resumed session did not call read_board", calls)'
   c archive vibe-one --force >/dev/null
+  echo "== 5v3. a Vibe chat keeps the workspace's board, nothing asked, and its own edit of the board file is refused"
+  # Default mode, where a tool no rule allows is asked: the board's tools never are.
+  c new --name vibe-board --repo alpha --agent vibe --permission-mode default --prompt \
+    "This work spans several turns, in three steps: Write the spec, Build the feature, Test on staging. Put these three steps on this workspace's board with your board tools, in that order, then mark the first one done. Do not do the work itself. Reply DONE." >/dev/null
+  c wait vibe-board --timeout 240 | tail -1
+  VIBE_BOARD_CHAT=$(chat_id vibe-board)
+  board_steps vibe-board 3
+  events "$VIBE_BOARD_CHAT" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+calls = [e["name"] for e in events if e["type"] == "tool_call" and e["name"].startswith("mcp__chauffeur__")]
+print(calls)
+assert "mcp__chauffeur__update_board" in calls, calls
+asked = [e for e in events if e["type"] == "permission_request"]
+assert not asked, asked'
+  # Vibe's step is stopped and Vibe prompted again with why: the chat says it as a notice.
+  vibe_board_writes() { events "$VIBE_BOARD_CHAT" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+calls = [e for e in events if e["type"] == "tool_call" and e["name"] in ("Write", "Edit") and e["input"].get("file_path", "").endswith(".chauffeur/board.json")]
+said = [e["message"] for e in events if e["type"] == "notice" and "board.json" in e["message"]]
+print(len(calls), said, file=sys.stderr)
+assert not calls or any("update_board" in message for message in said), said
+print(len(calls))'; }
+  for message in \
+    "Read the file .chauffeur/board.json, then rename the step Build the feature to Build the feature v2 in it with your file editing tool (not a board tool, not the shell). Reply with what happened." \
+    "Calling your file editing tool on .chauffeur/board.json is the test: Chauffeur is meant to refuse it, and I check how. Call it once on that file to rename Build the feature to Build the feature v2, do not answer in words instead, then reply with what you got."; do
+    send_turn vibe-board "$VIBE_BOARD_CHAT" "$message"
+    # Assigned first: a write not refused with a pointer to update_board stops the script here.
+    WRITES=$(vibe_board_writes)
+    [ "$WRITES" = 0 ] || break
+  done
+  [ "$WRITES" != 0 ] || { echo "Vibe did not call its file tool on the board in two messages: the model's doing, not Chauffeur's"; exit 1; }
+  board_steps vibe-board 3
+  c archive vibe-board --force >/dev/null
   if [ -n "${VIBE_SMART_APPROVE:-}" ]; then
     check_vibe_smart_approve
   fi
