@@ -530,6 +530,7 @@ export class VibeSession implements AgentSession {
       cwd: this.params.design_dir ?? this.params.cwd,
       roots: [this.params.cwd, ...this.params.additional_directories],
       clones: this.clones,
+      board: this.params.board_file,
     });
     if (decision.type === "allow" && (this.nativeMode !== VIBE_SMART_APPROVE || tool.name.startsWith("mcp__chauffeur__"))) {
       return select(request.options, "allow_once");

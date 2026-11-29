@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { VibeSession } from "../src/agents/vibe/session.ts";
-import type { SessionStartParams } from "../src/protocol.ts";
+import type { Board, SessionStartParams } from "../src/protocol.ts";
+import type { ToolCallFields } from "../src/agents/acp/protocol.ts";
 import { FakeAcp, SESSION_ID } from "./support/acp-fakes.ts";
 import { FakeHost, flush } from "./support/fakes.ts";
 
@@ -269,5 +270,112 @@ test("an untrusted workspace folder is trusted, and the session opened again so 
   expect(acp?.sent("_trust/decision")).toEqual([{ sessionId: SESSION_ID, decision: "trust_cwd", cwd: "/w" }]);
   expect(acp?.sent("session/new")).toHaveLength(2);
   expect(result.agent_session_id).toBe(`${SESSION_ID}-2`);
+  await session.stop();
+});
+
+const ALLOWED = { outcome: { outcome: "selected", optionId: "allow_once" } } as const;
+const REFUSED = { outcome: { outcome: "selected", optionId: "reject_once" } } as const;
+/** Each permission mode, with or without Vibe's Smart Approve, and an exploration. */
+const MODES: [Partial<SessionStartParams>, boolean][] = [
+  [{ permission_mode: "default" }, false],
+  [{ permission_mode: "plan" }, false],
+  [{ permission_mode: "accept_edits" }, false],
+  [{ permission_mode: "auto" }, true],
+  [{ permission_mode: "auto" }, false],
+  [{ permission_mode: "bypass_permissions" }, false],
+  [{ permission_mode: "default", read_only: true }, false],
+];
+
+test("the board's tools run without asking, in every permission mode and in an exploration", async () => {
+  for (const [params, smartApprove] of MODES) {
+    const { session, acp, host } = await started(params, smartApprove);
+    session.send("Put the steps on the board");
+    await flush();
+    for (const name of ["read_board", "update_board"]) {
+      acp.update({ sessionUpdate: "tool_call", toolCallId: name, title: `mcp_chauffeur.${name}`, kind: "other", status: "pending", rawInput: {} });
+      expect(await acp.askPermission(name)).toEqual(ALLOWED);
+    }
+    expect(host.types()).not.toContain("permission_request");
+    acp.endPrompt();
+    await session.stop();
+  }
+});
+
+test("a design chat's session is given the design browser only, without Chauffeur's tools", async () => {
+  const { session, acp } = await started({ design_dir: "/w/.chauffeur/designs/c1" });
+  const [opened] = acp.sent("session/new") as { mcpServers: { name: string }[] }[];
+  expect(opened?.mcpServers.map((server) => server.name)).toEqual(["headless-browser"]);
+  await session.stop();
+});
+
+test("a resumed session is served the board's tools afresh, its instructions not given again", async () => {
+  const board: Board = { steps: [], note: { text: "From before.", version: 3 } };
+  const host = new FakeHost();
+  host.board = board;
+  let acp: FakeAcp | undefined;
+  const session = new VibeSession({ ...BASE, resume_session_id: SESSION_ID, append_system_prompt: "Keep the board." }, host, {
+    spawn: (options) => (acp = new FakeAcp(options)),
+    resolveExecutable: () => "/bin/vibe-acp",
+    baseEnv: {},
+    initTimeoutMs: 500,
+  });
+  await session.start();
+  const [loaded] = acp?.sent("session/load") as { mcpServers: { type: string; name: string; url: string; headers: { name: string; value: string }[] }[] }[];
+  const [server] = loaded?.mcpServers ?? [];
+  expect([server?.type, server?.name]).toEqual(["http", "chauffeur"]);
+  const call = async (id: number, method: string, params: object = {}) => {
+    const response = await fetch(server?.url ?? "", {
+      method: "POST",
+      headers: { authorization: server?.headers[0]?.value ?? "", "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    });
+    return ((await response.json()) as { result: Record<string, unknown> }).result;
+  };
+  const listed = (await call(1, "tools/list")) as { tools: { name: string }[] };
+  expect(listed.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["read_board", "update_board"]));
+  const read = (await call(2, "tools/call", { name: "read_board", arguments: {} })) as { content: { text: string }[]; isError: boolean };
+  expect([JSON.parse(read.content[0]?.text ?? ""), read.isError]).toEqual([board, false]);
+  session.send("Go on");
+  await flush();
+  const [prompt] = acp?.sent("session/prompt") as { prompt: { text: string }[] }[];
+  expect(prompt?.prompt.map((block) => block.text)).toEqual(["Go on"]);
+  await session.stop();
+});
+
+test("Vibe's write of the board is refused in every mode, its step stopped and Vibe told to use update_board", async () => {
+  const board = "/w/.chauffeur/board.json";
+  for (const [params, smartApprove] of MODES) {
+    const calls: Omit<ToolCallFields, "toolCallId">[] = [
+      { kind: "edit", title: "Writing board.json", rawInput: { path: ".chauffeur/board.json", content: "{}", overwrite: true } },
+      { kind: "edit", title: "Editing board.json", content: [{ type: "diff", path: board, oldText: '"Ticket 1"', newText: '"Ticket 2"' }] },
+    ];
+    for (const call of calls) {
+      const { session, acp, host } = await started({ ...params, board_file: board }, smartApprove);
+      session.send("Rename the step in the board's file");
+      await flush();
+      acp.update({ sessionUpdate: "tool_call", toolCallId: "t1", status: "pending", ...call });
+      expect(await acp.askPermission("t1")).toEqual(REFUSED);
+      expect(acp.notifications).toEqual([{ method: "session/cancel", params: { sessionId: SESSION_ID } }]);
+      acp.endPrompt({ stopReason: "cancelled" });
+      await flush();
+      const prompts = acp.sent("session/prompt") as { prompt: { text: string }[] }[];
+      expect(prompts[1]?.prompt[0]?.text).toContain(`${board} is this workspace's board, which Chauffeur keeps: change it with the update_board tool`);
+      expect(host.types()).not.toContain("permission_request");
+      acp.endPrompt();
+      await session.stop();
+    }
+  }
+});
+
+test("the rest of the notes folder is written as before, the board guarded", async () => {
+  const { session, acp } = await started({ permission_mode: "accept_edits", board_file: "/w/.chauffeur/board.json" });
+  session.send("Write the plan");
+  await flush();
+  for (const [id, path] of [["t1", "/w/.chauffeur/plans/plan.md"], ["t2", "/w/.chauffeur/board.json.bak"]] as const) {
+    acp.update({ sessionUpdate: "tool_call", toolCallId: id, title: "Writing", kind: "edit", status: "pending", rawInput: { path, content: "x" } });
+    expect(await acp.askPermission(id)).toEqual(ALLOWED);
+  }
+  expect(acp.notifications).toEqual([]);
+  acp.endPrompt();
   await session.stop();
 });

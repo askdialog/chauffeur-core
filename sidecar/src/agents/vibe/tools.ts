@@ -1,4 +1,5 @@
-// Chauffeur's tools for a Vibe session: `list_repos`, `add_repo` and, but in a delegated chat,
+// Chauffeur's tools for a Vibe session: `list_repos`, `add_repo`, the board's `read_board` and
+// `update_board` (quick local writes, well within Vibe's cap) and, but in a delegated chat,
 // `delegate`, served by the sidecar's MCP server (acp/tools-server.ts). Vibe cancels a tool a
 // program of its code mode calls after 60 s, whatever the server's timeout, so the tools that wait
 // (for the user's answer, for a delegated chat) answer within ANSWER_WITHIN_MS: `delegate` leaves
@@ -6,6 +7,18 @@
 // answered), and `add_repo` says the user has not answered yet, their answer coming as a message
 // the session sends (`followUp`).
 
+import { z } from "zod";
+import type { JsonValue } from "../../protocol.ts";
+import {
+  type BoardToolsHost,
+  READ_BOARD,
+  READ_BOARD_DESCRIPTION,
+  readBoard,
+  UPDATE_BOARD,
+  UPDATE_BOARD_DESCRIPTION,
+  UPDATE_BOARD_OPS,
+  updateBoard,
+} from "../board-tools.ts";
 import { DELEGATE, DELEGATE_DESCRIPTION, DELEGATE_SCHEMA, delegate, type DelegateHost } from "../delegate-tool.ts";
 import type { PendingRequests } from "../pending.ts";
 import {
@@ -24,6 +37,21 @@ import type { ServedTool } from "../acp/tools-server.ts";
 
 export const ANSWER_WITHIN_MS = 45_000;
 
+const NO_INPUT: JsonValue = { type: "object", properties: {}, additionalProperties: false };
+
+/**
+ * `update_board`'s operations as JSON Schema, for the model's API: `anyOf` where zod writes
+ * `oneOf` (the same here, each operation having its own `op`), as Vibe's own tools' schemas do.
+ */
+const { $schema: _draft, ...UPDATE_BOARD_SCHEMA } = z.toJSONSchema(z.object({ ops: UPDATE_BOARD_OPS }), {
+  io: "input",
+  override: ({ jsonSchema }) => {
+    if (!jsonSchema.oneOf) return;
+    jsonSchema.anyOf = jsonSchema.oneOf;
+    delete jsonSchema.oneOf;
+  },
+});
+
 export interface VibeToolsOptions {
   delegate: boolean;
   /** Aborted by the user's interrupt or the session's stop: a delegated chat is interrupted too. */
@@ -33,7 +61,7 @@ export interface VibeToolsOptions {
   answerWithinMs?: number;
 }
 
-export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost, requests: PendingRequests, options: VibeToolsOptions): ServedTool[] {
+export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost & BoardToolsHost, requests: PendingRequests, options: VibeToolsOptions): ServedTool[] {
   const within = options.answerWithinMs ?? ANSWER_WITHIN_MS;
   const tools: ServedTool[] = [
     { name: LIST_REPOS, description: LIST_REPOS_DESCRIPTION, inputSchema: LIST_REPOS_SCHEMA, run: () => listRepos(host) },
@@ -54,6 +82,8 @@ export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost, requests:
         };
       },
     },
+    { name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: NO_INPUT, run: () => readBoard(host) },
+    { name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_SCHEMA as JsonValue, run: (input) => updateBoard(host, input) },
   ];
   if (options.delegate) {
     tools.push({
