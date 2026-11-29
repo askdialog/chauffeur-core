@@ -23737,6 +23737,8 @@ async fn a_workspace_board_is_kept_by_the_daemon_in_its_notes_folder() {
             "500 characters",
         ),
         (json!([{ "op": "add", "text": "two\nlines" }]), "one line"),
+        (json!([{ "op": "add", "text": "a\u{1}b" }]), "one line"),
+        (json!([{ "op": "add", "text": "a\u{2028}b" }]), "one line"),
         (json!([{ "op": "edit", "id": "s4", "text": "  " }]), "empty"),
         (
             json!([{ "op": "set_note", "text": "x".repeat(100 * 1024 + 1), "version": 0 }]),
@@ -23800,6 +23802,33 @@ async fn a_workspace_board_is_kept_by_the_daemon_in_its_notes_folder() {
             .unwrap(),
     );
     assert_eq!((b.note.text.as_str(), b.note.version), ("", 2));
+    // A batch's own earlier change is not the note told back: the one on disk is.
+    let stale = refused(
+        update(json!([
+            { "op": "set_note", "text": "a", "version": 2 },
+            { "op": "set_note", "text": "b", "version": 2 },
+        ]))
+        .await,
+        "operation 2",
+    );
+    match stale {
+        Error::ConflictWith(_, data) => {
+            assert_eq!(data["note"], json!({ "text": "", "version": 2 }))
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Only a ready workspace's board changes: not while its notes may be moving.
+    for (state, part) in [
+        (WorkspaceState::Creating, "not ready"),
+        (WorkspaceState::CleanupFailed, "chauffeur restore"),
+    ] {
+        d.store.set_workspace_state(&ws.id, state, None).unwrap();
+        refused(update(json!([{ "op": "add", "text": "x" }])).await, part);
+    }
+    d.store
+        .set_workspace_state(&ws.id, WorkspaceState::Ready, None)
+        .unwrap();
 
     // A broken file is named, never overwritten.
     let kept = std::fs::read(&file).unwrap();
@@ -23823,4 +23852,104 @@ async fn a_workspace_board_is_kept_by_the_daemon_in_its_notes_folder() {
     );
     assert!(matches!(error, Error::Conflict(_)), "{error:?}");
     assert_eq!(board(get().await.unwrap()), archived);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_largest_board_the_limits_allow_stays_readable() {
+    use chauffeur_protocol::board::Board;
+    use serde_json::{Value, json};
+    let f = fixture(49730);
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("full-board".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let call = |method: &str, params: Value| {
+        let call: chauffeur_protocol::client::ClientCall =
+            serde_json::from_value(json!({ "method": method, "params": params })).unwrap();
+        let daemon = f.daemon.clone();
+        async move { Box::pin(chauffeurd::rpc::handle(&daemon, call)).await }
+    };
+    // Every step at its widest, with every date, and a note of control characters, each taking
+    // six bytes once written.
+    let mut ops: Vec<Value> = (1..=200)
+        .map(|_| json!({ "op": "add", "text": "🦀".repeat(500), "planned_on": "2026-12-02" }))
+        .collect();
+    for n in 1..=200 {
+        ops.push(json!({ "op": "set_status", "id": format!("s{n}"), "status": "in_progress" }));
+        ops.push(json!({ "op": "set_status", "id": format!("s{n}"), "status": "done" }));
+    }
+    ops.push(json!({ "op": "set_note", "text": "\u{1}".repeat(100 * 1024), "version": 0 }));
+    call("board.update", json!({ "workspace": ws.slug, "ops": ops }))
+        .await
+        .unwrap();
+    let read: Board = serde_json::from_value(
+        call("board.get", json!({ "workspace": ws.slug }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(read.steps.len(), 200);
+    assert_eq!(read.note.text.len(), 100 * 1024);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_is_not_changed_here_while_its_workspace_is_handed_to_another_machine() {
+    use chauffeurd::cloud_workspace_handoff::{Binding, Phase, State, Transfer};
+    use serde_json::json;
+    let f = fixture(49740);
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("handed-board".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let peer = |n: char| format!("12D3KooW{}", n.to_string().repeat(44));
+    d.execution
+        .install(&State {
+            version: 1,
+            binding: Binding {
+                workspace_id: ws.id.clone(),
+                owner_peer_id: peer('1'),
+                controller_peer_id: peer('2'),
+            },
+            revision: 3,
+            epoch: 1,
+            execution_peer_id: peer('1'),
+            transfer: Some(Transfer {
+                operation_id: uuid::Uuid::now_v7().to_string(),
+                source_peer_id: peer('1'),
+                target_peer_id: peer('3'),
+                source_epoch: 1,
+                phase: Phase::Stopping,
+                source_stop_digest: None,
+                snapshot_digest: None,
+                destination_receipt_digest: None,
+            }),
+        })
+        .unwrap();
+    let call: chauffeur_protocol::client::ClientCall = serde_json::from_value(json!({
+        "method": "board.update",
+        "params": { "workspace": ws.slug, "ops": [{ "op": "add", "text": "x" }] },
+    }))
+    .unwrap();
+    let refused = Box::pin(chauffeurd::rpc::handle(&f.daemon, call))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("fenced for handoff"), "{refused}");
+    assert!(
+        !PathBuf::from(&ws.path)
+            .join(".chauffeur/board.json")
+            .exists()
+    );
 }

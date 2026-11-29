@@ -69,19 +69,21 @@ pub fn board(board: &Board) -> String {
         n => format!("{n} steps, {done} done"),
     }];
     for step in &board.steps {
-        let (mark, when) = match step.status {
-            BoardStepStatus::Pending => ("[ ]", None),
-            BoardStepStatus::InProgress => ("[>]", None),
-            BoardStepStatus::Done => ("[x]", step.done_at.as_deref()),
-            BoardStepStatus::Blocked => ("[!]", None),
-        };
         let mut about = vec![step.id.clone()];
-        if step.status == BoardStepStatus::Blocked {
-            about.push("blocked".into());
-        }
-        if let Some(at) = when {
-            about.push(format!("done {}", short_time(at)));
-        }
+        let mark = match step.status {
+            BoardStepStatus::Pending => "[ ]",
+            BoardStepStatus::InProgress => "[>]",
+            BoardStepStatus::Done => {
+                if let Some(at) = &step.done_at {
+                    about.push(format!("done {}", short_time(at)));
+                }
+                "[x]"
+            }
+            BoardStepStatus::Blocked => {
+                about.push("blocked".into());
+                "[!]"
+            }
+        };
         if let Some(day) = &step.planned_on {
             about.push(format!("planned {day}"));
         }
@@ -1563,6 +1565,57 @@ mod tests {
         let text = "line one\n\tindented é — 日本 🚗\n";
         assert!(matches!(sanitize_terminal(text), Cow::Borrowed(t) if t == text));
         assert_eq!(sanitized(text.to_string()), text);
+    }
+
+    #[test]
+    fn a_board_prints_its_steps_in_order_then_its_note() {
+        use chauffeur_protocol::board::{BoardNote, BoardStep};
+        let step = |id: &str, text: &str, status| BoardStep {
+            id: id.into(),
+            text: text.into(),
+            status,
+            created_at: "2026-11-28T09:00:00.000Z".into(),
+            started_at: None,
+            done_at: None,
+            planned_on: None,
+        };
+        assert_eq!(board(&Board::default()), "No board yet");
+        let note_only = Board {
+            steps: Vec::new(),
+            note: BoardNote {
+                text: "Staging first.\n".into(),
+                version: 1,
+            },
+        };
+        assert_eq!(board(&note_only), "No steps\n\nNote\nStaging first.");
+        let done = BoardStep {
+            done_at: Some("2026-11-28T14:02:07.123Z".into()),
+            ..step("s3", "Read the code", BoardStepStatus::Done)
+        };
+        let planned = BoardStep {
+            planned_on: Some("2026-12-02".into()),
+            ..step("s1", "Ticket \x1b[31m1", BoardStepStatus::InProgress)
+        };
+        let all = Board {
+            steps: vec![
+                done,
+                planned,
+                step("s4", "Test on staging", BoardStepStatus::Pending),
+                step("s5", "Review", BoardStepStatus::Blocked),
+            ],
+            note: BoardNote::default(),
+        };
+        assert_eq!(
+            board(&all),
+            [
+                "4 steps, 1 done",
+                "  [x] Read the code  (s3, done 2026-11-28 14:02 UTC)",
+                "  [>] Ticket [31m1  (s1, planned 2026-12-02)",
+                "  [ ] Test on staging  (s4)",
+                "  [!] Review  (s5, blocked)",
+            ]
+            .join("\n")
+        );
     }
 
     #[test]

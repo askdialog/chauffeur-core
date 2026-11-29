@@ -1,12 +1,16 @@
 //! A workspace's board (docs/adr/workspace-board.md): the steps of work that spans several turns
 //! and a markdown note, kept in the workspace's `.chauffeur/board.json`, which only the daemon
-//! writes. Being in the notes folder, it is kept on archive and carried by transfers and shares.
+//! writes. Being in the notes folder, it is kept on archive and carried by transfers.
 
 use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
-use chauffeur_protocol::board::{Board, BoardOp, BoardStep, BoardStepStatus, BoardUpdateParams};
+use anyhow::Context;
+
+use chauffeur_protocol::board::{
+    Board, BoardNote, BoardOp, BoardStep, BoardStepStatus, BoardUpdateParams,
+};
 use chauffeur_protocol::events::WorkspaceEvent;
 use chauffeur_protocol::model::WorkspaceState;
 use serde::{Deserialize, Serialize};
@@ -18,8 +22,9 @@ const FILE: &str = "board.json";
 const MAX_STEPS: usize = 200;
 const MAX_STEP_CHARS: usize = 500;
 const MAX_NOTE_BYTES: usize = 100 * 1024;
-/// Past this, the file is no board the daemon wrote: the limits above keep one well under it.
-const MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// Past this, the file is no board the daemon wrote: the limits above keep one under 1.2 MB, a
+/// note's control characters taking six bytes each once written.
+const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// One writer of a board at a time: two chats, or a chat and the user, may change it at once.
 static WRITING: Mutex<()> = Mutex::new(());
@@ -41,28 +46,38 @@ pub fn get(daemon: &Daemon, workspace: &str) -> Result<Board> {
 /// Applies every operation, or none, writes the board and tells the workspace's subscribers.
 pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
     let row = daemon.workspaces.row(&params.workspace)?;
-    if matches!(
-        row.state,
-        WorkspaceState::Archived | WorkspaceState::Archiving
-    ) {
-        return Err(Error::Conflict(format!(
-            "{} is archived: its board is kept as it was",
-            row.slug
-        )));
+    // Its notes are being moved (creation of a restore, archive) or are in the archive.
+    match row.state {
+        WorkspaceState::Ready => {}
+        WorkspaceState::Creating => {
+            return Err(Error::Conflict(format!(
+                "{} is not ready yet: change its board once it is",
+                row.slug
+            )));
+        }
+        WorkspaceState::Archiving | WorkspaceState::Archived | WorkspaceState::CleanupFailed => {
+            return Err(Error::Conflict(format!(
+                "{0} is archived, its board kept as it was: `chauffeur restore {0}` to change it",
+                row.slug
+            )));
+        }
     }
+    // A workspace that moved, or is moving, to another machine has its board there.
+    let _admission = daemon.execution.admit(&row.id)?;
     let notes = daemon.workspaces.notes_dir(&row);
-    let _writing = WRITING
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _writing = WRITING.lock().unwrap();
     let mut stored = read(&notes.join(FILE))?;
     if params.ops.is_empty() {
         return Ok(stored.board);
     }
+    let on_disk = stored.board.note.clone();
     let at = now();
     for (n, op) in params.ops.iter().enumerate() {
-        apply(&mut stored, op, &at).map_err(|error| in_operation(n + 1, op, error))?;
+        apply(&mut stored, op, &at).map_err(|error| in_operation(n + 1, op, error, &on_disk))?;
     }
-    write(&notes, &stored)?;
+    let text = serde_json::to_string_pretty(&stored).map_err(anyhow::Error::from)?;
+    write(&notes, &text)
+        .with_context(|| format!("could not write {}", notes.join(FILE).display()))?;
     daemon.events.workspace(
         &row.id,
         WorkspaceEvent::BoardUpdated {
@@ -82,7 +97,8 @@ fn read(file: &Path) -> Result<Stored> {
         return Err(unreadable(file, "not a plain file"));
     }
     if metadata.len() > MAX_FILE_BYTES {
-        return Err(unreadable(file, "larger than 1 MB"));
+        let most = MAX_FILE_BYTES / 1024 / 1024;
+        return Err(unreadable(file, format!("larger than {most} MB")));
     }
     let text = std::fs::read_to_string(file).map_err(|error| unreadable(file, error))?;
     serde_json::from_str(&text).map_err(|error| unreadable(file, error))
@@ -95,17 +111,16 @@ fn unreadable(file: &Path, why: impl std::fmt::Display) -> Error {
     ))
 }
 
-/// Through a temporary file of a name nobody can plant ahead, then a rename over the board.
-fn write(notes: &Path, stored: &Stored) -> Result<()> {
+/// Through a temporary file of a name nobody can plant ahead, flushed, then renamed over the board.
+fn write(notes: &Path, text: &str) -> anyhow::Result<()> {
     std::fs::create_dir_all(notes)?;
     let mut tmp = tempfile::Builder::new()
         .prefix(".board.")
         .suffix(".tmp")
         .tempfile_in(notes)?;
-    let text = serde_json::to_string_pretty(stored).map_err(anyhow::Error::from)?;
     tmp.write_all(text.as_bytes())?;
-    tmp.persist(notes.join(FILE))
-        .map_err(|error| Error::from(error.error))?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(notes.join(FILE)).map_err(|error| error.error)?;
     Ok(())
 }
 
@@ -118,7 +133,9 @@ fn apply(stored: &mut Stored, op: &BoardOp, at: &str) -> Result<()> {
             planned_on,
         } => {
             if steps.len() >= MAX_STEPS {
-                return Err(bad(format!("a board holds at most {MAX_STEPS} steps")));
+                return Err(Error::BadRequest(format!(
+                    "a board holds at most {MAX_STEPS} steps"
+                )));
             }
             let text = step_text(text)?;
             let planned_on = planned_on
@@ -183,16 +200,17 @@ fn apply(stored: &mut Stored, op: &BoardOp, at: &str) -> Result<()> {
         BoardOp::SetNote { text, version } => {
             let note = &mut stored.board.note;
             if *version != note.version {
+                // The note on disk is told to the caller (`in_operation`).
                 return Err(Error::ConflictWith(
-                    format!(
-                        "the note changed since version {version}: it is at version {}, read it again",
-                        note.version
-                    ),
-                    serde_json::json!({ "note": note }),
+                    format!("the note is no longer at version {version}: read the board again"),
+                    serde_json::Value::Null,
                 ));
             }
             if text.len() > MAX_NOTE_BYTES {
-                return Err(bad("a note holds at most 100 KB".into()));
+                return Err(Error::BadRequest(format!(
+                    "a note holds at most {} KB",
+                    MAX_NOTE_BYTES / 1024
+                )));
             }
             note.text = text.clone();
             note.version += 1;
@@ -201,8 +219,9 @@ fn apply(stored: &mut Stored, op: &BoardOp, at: &str) -> Result<()> {
     Ok(())
 }
 
-/// The error of the `n`th operation, saying which.
-fn in_operation(n: usize, op: &BoardOp, error: Error) -> Error {
+/// The error of the `n`th operation, saying which; a stale note's carries the note as it is on
+/// disk, which the batch's earlier operations did not change.
+fn in_operation(n: usize, op: &BoardOp, error: Error, on_disk: &BoardNote) -> Error {
     let name = match op {
         BoardOp::Add { .. } => "add",
         BoardOp::Edit { .. } => "edit",
@@ -214,25 +233,28 @@ fn in_operation(n: usize, op: &BoardOp, error: Error) -> Error {
     let say = |message: String| format!("operation {n} ({name}): {message}; nothing was changed");
     match error {
         Error::BadRequest(message) => Error::BadRequest(say(message)),
-        Error::ConflictWith(message, data) => Error::ConflictWith(say(message), data),
+        Error::ConflictWith(message, _) => {
+            Error::ConflictWith(say(message), serde_json::json!({ "note": on_disk }))
+        }
         other => other,
     }
-}
-
-fn bad(message: String) -> Error {
-    Error::BadRequest(message)
 }
 
 fn step_text(text: &str) -> Result<String> {
     let text = text.trim();
     if text.is_empty() {
-        return Err(bad("a step's text is empty".into()));
+        return Err(Error::BadRequest("a step's text is empty".into()));
     }
-    if text.contains(['\n', '\r']) {
-        return Err(bad("a step's text is one line, without line breaks".into()));
+    if text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(Error::BadRequest(
+            "a step's text is one line, without line breaks or control characters".into(),
+        ));
     }
     if text.chars().count() > MAX_STEP_CHARS {
-        return Err(bad(format!(
+        return Err(Error::BadRequest(format!(
             "a step's text holds at most {MAX_STEP_CHARS} characters"
         )));
     }
@@ -246,7 +268,7 @@ fn planned_day(day: &str) -> Result<Option<String>> {
     }
     match chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d") {
         Ok(date) if date.format("%Y-%m-%d").to_string() == day => Ok(Some(day.to_string())),
-        _ => Err(bad(format!(
+        _ => Err(Error::BadRequest(format!(
             "{day} is not a day written YYYY-MM-DD, such as 2026-12-02"
         ))),
     }
@@ -256,7 +278,7 @@ fn index_of(steps: &[BoardStep], id: &str) -> Result<usize> {
     steps
         .iter()
         .position(|step| step.id == id)
-        .ok_or_else(|| bad(format!("the board has no step {id}")))
+        .ok_or_else(|| Error::BadRequest(format!("the board has no step {id}")))
 }
 
 /// `position` if it is below `count`, the number of places there are.
@@ -265,7 +287,7 @@ fn within(position: u32, count: usize) -> Result<usize> {
     if index < count {
         Ok(index)
     } else {
-        Err(bad(format!(
+        Err(Error::BadRequest(format!(
             "position {position} is past the end: positions go from 0 to {}",
             count - 1
         )))

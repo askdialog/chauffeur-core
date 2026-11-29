@@ -114,26 +114,11 @@ bun scripts/app-call.ts workspace.create '{"name":"standalone","no_repos":true,"
 c --json show standalone | python3 -c 'import sys,json; w=json.load(sys.stdin); assert w["worktrees"] == [] and w["state"] == "ready", w'
 c add-repo standalone alpha
 c --json show standalone | python3 -c 'import sys,json; w=json.load(sys.stdin); assert len(w["worktrees"]) == 1 and w["worktrees"][0]["repo"] == "alpha", w'
-echo "== board. a workspace's board, changed the app's way, read with chauffeur board, kept on archive"
-c board standalone | has '^No board yet$'
-board_file="$(c --json show standalone | python3 -c 'import sys,json; print(json.load(sys.stdin)["path"])')/.chauffeur/board.json"
-if [[ -e "$board_file" ]]; then echo "reading an empty board wrote its file"; exit 1; fi
+echo "== board. chauffeur board prints a workspace's board, --json as board.get returns it"
 bun scripts/app-call.ts board.update '{"workspace":"standalone","ops":[{"op":"add","text":"Ticket 1"},{"op":"add","text":"Test on staging","planned_on":"2026-12-02"},{"op":"set_status","id":"s1","status":"done"},{"op":"set_note","text":"Staging first.","version":0}]}' >/dev/null
-test -f "$board_file"
-c board standalone > "$T/board.txt"
-python3 - "$T/board.txt" <<'PY'
-import re, sys
-lines = open(sys.argv[1]).read().splitlines()
-assert lines[0] == "2 steps, 1 done", lines
-assert re.fullmatch(r"  \[x\] Ticket 1  \(s1, done \d{4}-\d\d-\d\d \d\d:\d\d UTC\)", lines[1]), lines
-assert lines[2] == "  [ ] Test on staging  (s2, planned 2026-12-02)", lines
-assert lines[3:] == ["", "Note", "Staging first."], lines
-PY
+c board standalone | has '^2 steps, 1 done$'
 c --json board standalone | python3 -c 'import sys,json; b=json.load(sys.stdin); assert [s["id"] for s in b["steps"]] == ["s1","s2"] and b["note"] == {"text":"Staging first.","version":1}, b'
-refuses 'the board has no step s9' bun scripts/app-call.ts board.update '{"workspace":"standalone","ops":[{"op":"remove","id":"s9"}]}'
 c archive standalone --force
-c board standalone | has '^  \[x\] Ticket 1 '
-refuses 'standalone is archived' bun scripts/app-call.ts board.update '{"workspace":"standalone","ops":[{"op":"add","text":"x"}]}'
 echo "== repos. the saved display order is used by the CLI"
 c --json repos | python3 -c 'import sys,json; r=json.load(sys.stdin); assert [repo["name"] for repo in r["repos"]] == ["beta", "alpha"], r'
 echo "== clone settings. a workspace merges its clone's local Claude settings, read at every config write"
