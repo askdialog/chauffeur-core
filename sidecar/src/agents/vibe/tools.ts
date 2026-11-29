@@ -7,16 +7,15 @@
 // answered), and `add_repo` says the user has not answered yet, their answer coming as a message
 // the session sends (`followUp`).
 
-import { z } from "zod";
-import type { JsonValue } from "../../protocol.ts";
 import {
   type BoardToolsHost,
   READ_BOARD,
   READ_BOARD_DESCRIPTION,
+  READ_BOARD_SCHEMA,
   readBoard,
   UPDATE_BOARD,
+  UPDATE_BOARD_ANY_OF_SCHEMA,
   UPDATE_BOARD_DESCRIPTION,
-  UPDATE_BOARD_OPS,
   updateBoard,
 } from "../board-tools.ts";
 import { DELEGATE, DELEGATE_DESCRIPTION, DELEGATE_SCHEMA, delegate, type DelegateHost } from "../delegate-tool.ts";
@@ -36,21 +35,6 @@ import {
 import type { ServedTool } from "../acp/tools-server.ts";
 
 export const ANSWER_WITHIN_MS = 45_000;
-
-/**
- * `update_board`'s operations as JSON Schema, for the model's API: `anyOf` where zod writes
- * `oneOf` (the same here, each operation having its own `op`), as Vibe's own tools' schemas do.
- * Cast: zod types its output's members as `unknown`, though it is JSON.
- */
-const { $schema: _draft, ...updateBoardSchema } = z.toJSONSchema(z.object({ ops: UPDATE_BOARD_OPS }), {
-  io: "input",
-  override: ({ jsonSchema }) => {
-    if (!jsonSchema.oneOf) return;
-    jsonSchema.anyOf = jsonSchema.oneOf;
-    delete jsonSchema.oneOf;
-  },
-});
-const UPDATE_BOARD_SCHEMA = updateBoardSchema as JsonValue;
 
 export interface VibeToolsOptions {
   delegate: boolean;
@@ -82,9 +66,8 @@ export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost & BoardToo
         };
       },
     },
-    // No input, as list_repos.
-    { name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: LIST_REPOS_SCHEMA, run: () => readBoard(host) },
-    { name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_SCHEMA, run: (input) => updateBoard(host, input) },
+    { name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: READ_BOARD_SCHEMA, run: () => readBoard(host) },
+    { name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_ANY_OF_SCHEMA, run: (input) => updateBoard(host, input) },
   ];
   if (options.delegate) {
     tools.push({

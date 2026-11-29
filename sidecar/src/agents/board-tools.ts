@@ -72,16 +72,32 @@ export const UPDATE_BOARD_OPS = z.array(BOARD_OP).min(1).describe("The changes, 
 
 const UPDATE_BOARD_INPUT = z.object({ ops: UPDATE_BOARD_OPS });
 
-/** `read_board`'s input as a JSON schema (Codex's dynamic tools): none. */
+/** `read_board`'s input as a JSON schema (Codex's dynamic tools, Vibe's served tools): none. */
 export const READ_BOARD_SCHEMA: JsonValue = { type: "object", properties: {}, additionalProperties: false };
 
-/** `update_board`'s input as a JSON schema (Codex's dynamic tools), from the same definition as Claude's. */
-export const UPDATE_BOARD_SCHEMA: JsonValue = (() => {
-  const { $schema: _, ...schema } = z.toJSONSchema(UPDATE_BOARD_INPUT);
+/** `update_board`'s input as a JSON schema, from the same definition as Claude's, without `$schema`. */
+function updateBoardSchema(params?: Parameters<typeof z.toJSONSchema>[1]): JsonValue {
+  const { $schema: _, ...schema } = z.toJSONSchema(UPDATE_BOARD_INPUT, params);
   // zod types its JSON Schema with optional fields, which JsonValue's index signature refuses: the
   // value is plain JSON all the same.
   return schema as JsonValue;
-})();
+}
+
+/** `update_board`'s input for Codex's dynamic tools. */
+export const UPDATE_BOARD_SCHEMA = updateBoardSchema();
+
+/**
+ * `update_board`'s input for Vibe, which hands MCP schemas to Mistral's API unchanged: `anyOf` where
+ * zod writes `oneOf` (the same here, each operation having its own `op`), as Vibe's own tools' do.
+ */
+export const UPDATE_BOARD_ANY_OF_SCHEMA = updateBoardSchema({
+  io: "input",
+  override: ({ jsonSchema }) => {
+    if (!jsonSchema.oneOf) return;
+    jsonSchema.anyOf = jsonSchema.oneOf;
+    delete jsonSchema.oneOf;
+  },
+});
 
 /** What a refused `set_note` carries: the note as it now is. */
 const STALE_NOTE = z.object({ note: z.object({ text: z.string(), version: z.number() }) });
