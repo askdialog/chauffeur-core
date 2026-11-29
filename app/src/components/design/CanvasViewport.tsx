@@ -28,7 +28,7 @@ import { type Draft, type DrawnPin, POPOVER_GAP, popoverAnchor, type Thread } fr
 import type { Snapshot } from "@/lib/screenSnapshots";
 import { cx, IconButton } from "../ui";
 import { PublishedLink } from "./CanvasOverlays";
-import { PinButton, PinPopover } from "./ScreenComments";
+import { DraftPin, PinButton, PinPopover } from "./ScreenComments";
 import { ScreenFrame } from "./ScreenFrame";
 
 type GestureLike = Event & { scale: number; clientX: number; clientY: number };
@@ -499,6 +499,9 @@ export function CanvasViewport({
                         onOpen={() => onOpenThread(pin.thread.comment.id)}
                       />
                     ))}
+                    {draft && draft.file === file && !draft.whole && (
+                      <DraftPin left={left + (width * draft.x) / 100} top={row + (height * draft.y) / 100} />
+                    )}
                     {anchor && (
                       <PinPopover left={left + anchor.x + POPOVER_GAP} top={row + anchor.y - 8} onEscape={onEscape}>
                         {popover}

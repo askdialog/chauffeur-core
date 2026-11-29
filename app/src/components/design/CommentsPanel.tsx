@@ -81,21 +81,23 @@ export function CommentComposer({
         data-testid="comment-text"
       />
       {picker.list}
-      <div className="flex items-center justify-end gap-1 whitespace-nowrap text-[11px] text-faint">
-        <span className="mr-auto">
-          <Kbd>⏎</Kbd> {submitLabel.toLowerCase()}
+      <div className="flex items-center justify-end gap-1 text-[11px] text-faint">
+        <span className="mr-auto min-w-0">
+          <span className="whitespace-nowrap">
+            <Kbd>⏎</Kbd> {submitLabel.toLowerCase()}
+          </span>
           {onSend && (
             <>
               {" "}
-              · <Kbd>⌘⏎</Kbd> send
+              · <span className="whitespace-nowrap"><Kbd>⌘⏎</Kbd> send</span>
             </>
           )}{" "}
-          · <Kbd>esc</Kbd> cancel
+          · <span className="whitespace-nowrap"><Kbd>esc</Kbd> cancel</span>
         </span>
-        <Button size="xs" variant="ghost" onClick={onCancel}>
+        <Button size="xs" variant="ghost" className="shrink-0" onClick={onCancel}>
           Cancel
         </Button>
-        <Button size="xs" variant="primary" onClick={() => submit(false)} disabled={!text.trim()} busy={busy} data-testid="comment-submit">
+        <Button size="xs" variant="primary" className="shrink-0" onClick={() => submit(false)} disabled={!text.trim()} busy={busy} data-testid="comment-submit">
           {submitLabel}
         </Button>
       </div>

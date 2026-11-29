@@ -46,6 +46,17 @@ export function PinButton({ pin, open, left, top, onOpen }: { pin: DrawnPin; ope
   );
 }
 
+/** Where a comment being written will be pinned: an empty disc at the point clicked, the bubble beside it. */
+export function DraftPin({ left, top }: { left: number; top: number }) {
+  return (
+    <div
+      className="pointer-events-none absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent/40 shadow-md ring-2 ring-white"
+      style={{ left, top }}
+      data-testid="canvas-draft-pin"
+    />
+  );
+}
+
 /** The bubble or thread beside its pin; the keys typed in it stay there, Esc still closes it. */
 export function PinPopover({ left, top, onEscape, children }: { left: number; top: number; onEscape: () => void; children: ReactNode }) {
   return (
@@ -119,6 +130,7 @@ export function ScreenComments({
           onOpen={() => onOpenThread(pin.thread.comment.id)}
         />
       ))}
+      {draft && draft.file === file && !draft.whole && <DraftPin left={(width * draft.x) / 100} top={(height * draft.y) / 100} />}
       {anchor && (
         <PinPopover left={popoverLeft(anchor.x, width)} top={anchor.y - 8} onEscape={onEscape}>
           {popover}
