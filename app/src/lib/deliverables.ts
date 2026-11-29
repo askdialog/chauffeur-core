@@ -56,14 +56,6 @@ export function versionPath(path: string, n: number): string | null {
   return match ? `${match[1]}/.versions/${n}/${match[2]}` : null;
 }
 
-/** The width an HTML document is laid out at before it is fitted: a laptop's browser window. */
-export const DOCUMENT_WIDTH = 1280;
-
-/** How much an HTML document laid out at `DOCUMENT_WIDTH` shrinks to fit a pane `width` wide; never enlarged. */
-export function fitScale(width: number, fit: boolean): number {
-  return fit && width > 0 && width < DOCUMENT_WIDTH ? width / DOCUMENT_WIDTH : 1;
-}
-
 /** How the daemon's script fits an HTML document to its frame: its width, or the whole page unless it
  * is far longer than the frame. */
 export type FitMode = "width" | "page";
@@ -71,6 +63,14 @@ export type FitMode = "width" | "page";
 /** The document's URL with the daemon's fitting script appended. */
 export function fittedUrl(url: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}fit=1`;
+}
+
+/** What the reader's zoom buttons ask the framed document. */
+export type ZoomAction = "in" | "out" | "fit" | "actual";
+
+/** Whether a reported zoom is the fit; a pinch back to it rarely lands exactly on 1. */
+export function fittedZoom(zoom: number): boolean {
+  return Math.abs(zoom - 1) < 0.01;
 }
 
 /** The zoom a framed document reports (`chauffeur:zoomed`): the reader's on top of the fit, and the
