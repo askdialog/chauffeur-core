@@ -5,9 +5,7 @@
 
 import { realpathSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-
-/** The tools that write a file, and the input naming it. */
-const FILE_TOOLS: Record<string, string> = { Write: "file_path", Edit: "file_path", MultiEdit: "file_path" };
+import { PLAN_WRITE_TOOLS } from "./plan-guard.ts";
 
 export function boardDenial(board: string): string {
   return (
@@ -18,9 +16,9 @@ export function boardDenial(board: string): string {
 
 /** The denial for a file tool writing the board (`board`, absolute), or undefined. */
 export function boardWriteRefusal(board: string, toolName: string, toolInput: unknown, cwd: string): string | undefined {
-  const key = FILE_TOOLS[toolName];
-  if (key === undefined || typeof toolInput !== "object" || toolInput === null) return undefined;
-  const written: unknown = Reflect.get(toolInput, key);
+  // Write, Edit and MultiEdit, each naming its file in `file_path`.
+  if (!PLAN_WRITE_TOOLS.includes(toolName) || typeof toolInput !== "object" || toolInput === null) return undefined;
+  const written: unknown = Reflect.get(toolInput, "file_path");
   if (typeof written !== "string" || !written) return undefined;
   const names = new Set(forms(board));
   return forms(resolve(cwd, written)).some((form) => names.has(form)) ? boardDenial(board) : undefined;

@@ -1143,16 +1143,11 @@ describe("hooks", () => {
       };
       for (const params of [{}, { read_only: true, plans_dir: plans }, { read_only: true }]) {
         const { query } = await started({ ...params, cwd: ws, board_file: board });
-        for (const [tool, input] of [
-          ["Write", { file_path: board, content: "{}" }],
-          ["Edit", { file_path: ".chauffeur/board.json", old_string: "a", new_string: "b" }],
-          ["MultiEdit", { file_path: board, edits: [] }],
-        ] as const) {
-          // One refusal, the board's, even where the exploration's own guard refuses the write too.
-          const denied = await denials(query, tool, input);
-          expect(denied).toHaveLength(1);
-          expect(denied[0]).toContain("change it with the update_board tool");
-        }
+        // One refusal, the board's, even where the exploration's own guard refuses the write too
+        // (which paths are the board: board-guard.test.ts).
+        const denied = await denials(query, "Edit", { file_path: board, old_string: "a", new_string: "b" });
+        expect(denied).toHaveLength(1);
+        expect(denied[0]).toContain("change it with the update_board tool");
       }
       // The rest of the notes folder is the other guards' (a workspace writes its plans).
       const workspace = (await started({ cwd: ws, board_file: board })).query;

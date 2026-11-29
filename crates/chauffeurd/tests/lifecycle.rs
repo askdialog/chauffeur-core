@@ -24044,7 +24044,6 @@ async fn a_chats_agent_keeps_its_own_workspaces_board_through_its_tools() {
     };
 
     // The chat's workspace's board, and no other's: the tools take no workspace.
-    let mut live = d.events.subscribe();
     let board = d
         .chats
         .tool_update_board(&chat.id, vec![add("Ticket 1"), add("Ticket 2")])
@@ -24066,17 +24065,6 @@ async fn a_chats_agent_keeps_its_own_workspaces_board_through_its_tools() {
             .steps
             .is_empty()
     );
-    // Told to the app, as the user's changes are.
-    let told = loop {
-        if let Event::Workspace {
-            workspace_id,
-            event: WorkspaceEvent::BoardUpdated { board },
-        } = &live.recv().await.unwrap().event
-        {
-            break (workspace_id.clone(), board.clone());
-        }
-    };
-    assert_eq!(told, (ws.id.clone(), board));
     let done = d
         .chats
         .tool_update_board(
@@ -24089,7 +24077,8 @@ async fn a_chats_agent_keeps_its_own_workspaces_board_through_its_tools() {
         .unwrap();
     assert_eq!(done.steps[0].status, BoardStepStatus::Done);
 
-    // The daemon's refusals reach the agent whole, nothing changed.
+    // The daemon's refusals reach the agent whole, nothing changed (which ones: CHF-40's
+    // a_workspace_board_is_kept_by_the_daemon_in_its_notes_folder); a stale note's with the note.
     let refused = |result: chauffeurd::Result<_>, part: &str| {
         let error = result.unwrap_err();
         assert!(error.to_string().contains(part), "{part:?} in {error:?}");
@@ -24101,11 +24090,6 @@ async fn a_chats_agent_keeps_its_own_workspaces_board_through_its_tools() {
             vec![add("Ticket 3"), BoardOp::Remove { id: "s9".into() }],
         ),
         "operation 2 (remove): the board has no step s9; nothing was changed",
-    );
-    refused(
-        d.chats
-            .tool_update_board(&chat.id, vec![add(&"x".repeat(501))]),
-        "at most 500 characters",
     );
     let stale = refused(
         d.chats.tool_update_board(

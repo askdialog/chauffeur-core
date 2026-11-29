@@ -114,7 +114,7 @@ export function guardWrites(folder: WriteFolder | undefined, board?: string): Ho
   return async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
     const refusal =
-      (board && boardWriteRefusal(board, input.tool_name, input.tool_input, input.cwd)) ??
+      (board ? boardWriteRefusal(board, input.tool_name, input.tool_input, input.cwd) : undefined) ??
       writeRefusal(folder, input.tool_name, input.tool_input, input.cwd);
     return refusal === undefined ? {} : denied(refusal);
   };

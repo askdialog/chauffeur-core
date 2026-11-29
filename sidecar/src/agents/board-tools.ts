@@ -34,7 +34,8 @@ export const UPDATE_BOARD_DESCRIPTION =
 
 const ID = z.string().describe("The step's id, as read_board gives it (e.g. s3).");
 const TEXT = z.string().describe("One line, at most 500 characters.");
-const POSITION = z.number().int().min(0);
+/** A `u32` on the daemon's side. */
+const POSITION = z.number().int().min(0).max(2 ** 32 - 1);
 const DAY = z.string().describe("The day it is planned for, YYYY-MM-DD.");
 
 /** One operation of `update_board`, as the daemon's `BoardOp`. */
@@ -69,6 +70,11 @@ export const BOARD_OP = z.discriminatedUnion("op", [
 
 export const UPDATE_BOARD_OPS = z.array(BOARD_OP).min(1).describe("The changes, applied in order, all or none.");
 
+const UPDATE_BOARD_INPUT = z.object({ ops: UPDATE_BOARD_OPS });
+
+/** What a refused `set_note` carries: the note as it now is. */
+const STALE_NOTE = z.object({ note: z.object({ text: z.string(), version: z.number() }) });
+
 /** What the tools need from the daemon, scoped to the chat. */
 export interface BoardToolsHost {
   readBoard(): Promise<Board>;
@@ -84,10 +90,10 @@ export async function readBoard(host: BoardToolsHost): Promise<ToolText> {
 }
 
 export async function updateBoard(host: BoardToolsHost, input: unknown): Promise<ToolText> {
-  const ops = UPDATE_BOARD_OPS.safeParse((input as { ops?: unknown } | null)?.ops);
-  if (!ops.success) return { text: `Give the changes in \`ops\`: ${z.prettifyError(ops.error)}`, error: true };
+  const parsed = UPDATE_BOARD_INPUT.safeParse(input);
+  if (!parsed.success) return { text: `Give the changes in \`ops\`: ${z.prettifyError(parsed.error)}`, error: true };
   try {
-    return answer(await host.updateBoard(ops.data));
+    return answer(await host.updateBoard(parsed.data.ops));
   } catch (error) {
     return { text: `Chauffeur did not change the board: ${errorMessage(error)}${currentNote(error)}`, error: true };
   }
@@ -99,8 +105,8 @@ function answer(board: Board): ToolText {
 
 /** A `set_note` over a stale version is refused with the note as it now is. */
 function currentNote(error: unknown): string {
-  if (!(error instanceof RpcError)) return "";
-  const note = (error.data as { note?: { text?: unknown; version?: unknown } } | null | undefined)?.note;
-  if (typeof note?.text !== "string" || typeof note.version !== "number") return "";
+  const stale = error instanceof RpcError ? STALE_NOTE.safeParse(error.data) : undefined;
+  if (!stale?.success) return "";
+  const { note } = stale.data;
   return `\n\nThe note as it now is (version ${note.version}):\n${note.text}`;
 }

@@ -1236,9 +1236,7 @@ impl ChatManager {
                 clones
             },
             board_file: design_dir.is_none().then(|| {
-                std::path::Path::new(&workspace.path)
-                    .join(crate::paths::NOTES_DIR)
-                    .join(crate::board::FILE)
+                crate::board::file(&workspace.path)
                     .to_string_lossy()
                     .into_owned()
             }),

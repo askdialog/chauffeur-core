@@ -52,7 +52,7 @@ describe("update_board", () => {
 
   test("operations the daemon would not read are refused without asking it", async () => {
     const host = new FakeHost();
-    for (const input of [{}, { ops: [] }, { ops: [{ op: "rename", id: "s1" }] }, { ops: [{ op: "move", id: "s1", position: -1 }] }, null]) {
+    for (const input of [{}, { ops: [] }, { ops: [{ op: "rename", id: "s1" }] }, { ops: [{ op: "move", id: "s1", position: -1 }] }, { ops: [{ op: "move", id: "s1", position: 2 ** 32 }] }, null]) {
       const answer = await updateBoard(host, input);
       expect(answer.error).toBe(true);
       expect(answer.text).toStartWith("Give the changes in `ops`:");
@@ -60,19 +60,13 @@ describe("update_board", () => {
     expect(host.boardChanges).toEqual([]);
   });
 
-  test("the daemon's refusals (a limit, an unknown id, an archived workspace) are the agent's error", async () => {
+  test("the daemon's refusal is the agent's error", async () => {
     const host = new FakeHost();
-    for (const reason of [
-      "operation 1 (add): a board holds at most 200 steps; nothing was changed",
-      "operation 2 (remove): the board has no step s9; nothing was changed",
-      "w is archived, its board kept as it was: `chauffeur restore w` to change it",
-    ]) {
-      host.boardError = new RpcError(ErrorCode.BAD_REQUEST, reason);
-      expect(await updateBoard(host, { ops: [{ op: "remove", id: "s9" }] })).toEqual({
-        text: `Chauffeur did not change the board: ${reason}`,
-        error: true,
-      });
-    }
+    host.boardError = new RpcError(ErrorCode.BAD_REQUEST, "operation 2 (remove): the board has no step s9; nothing was changed");
+    expect(await updateBoard(host, { ops: [{ op: "remove", id: "s9" }] })).toEqual({
+      text: "Chauffeur did not change the board: operation 2 (remove): the board has no step s9; nothing was changed",
+      error: true,
+    });
   });
 
   test("a note changed since it was read is refused with the note as it now is", async () => {
@@ -120,14 +114,10 @@ describe("Claude's board tools", () => {
     expect(updated.isError).toBeUndefined();
     expect(host.boardChanges).toEqual([ops]);
     expect(events).toEqual([]);
-  });
-
-  test("a refusal comes back as a tool error with the daemon's reason", async () => {
-    const host = new FakeHost();
-    host.boardError = new RpcError(ErrorCode.BAD_REQUEST, "operation 1 (remove): the board has no step s9; nothing was changed");
-    const client = await connected(host);
-    const result = (await client.callTool({ name: "update_board", arguments: { ops: [{ op: "remove", id: "s9" }] } })) as CallResult;
-    expect(result.isError).toBe(true);
-    expect(result.content[0]?.text).toBe("Chauffeur did not change the board: operation 1 (remove): the board has no step s9; nothing was changed");
+    // A refusal is the call's error.
+    host.boardError = new RpcError(ErrorCode.BAD_REQUEST, "the board has no step s9");
+    const refused = (await client.callTool({ name: "update_board", arguments: { ops: [{ op: "remove", id: "s9" }] } })) as CallResult;
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]?.text).toBe("Chauffeur did not change the board: the board has no step s9");
   });
 });
