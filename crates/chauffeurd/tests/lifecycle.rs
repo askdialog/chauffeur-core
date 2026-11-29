@@ -22634,6 +22634,26 @@ async fn brands_are_made_in_a_workspace_the_user_never_sees() {
     }))
     .unwrap();
     assert!(chauffeurd::rpc::handle(&f.daemon, chat).await.is_err());
+    // Nor read or write its board.
+    for (method, params) in [
+        (
+            "board.get",
+            serde_json::json!({ "workspace": acme.workspace_id }),
+        ),
+        (
+            "board.update",
+            serde_json::json!({ "workspace": acme.workspace_id, "ops": [{ "op": "add", "text": "x" }] }),
+        ),
+    ] {
+        let call: chauffeur_protocol::client::ClientCall =
+            serde_json::from_value(serde_json::json!({ "method": method, "params": params }))
+                .unwrap();
+        let refused = chauffeurd::rpc::handle(&f.daemon, call).await.unwrap_err();
+        assert!(
+            refused.to_string().contains("not found"),
+            "{method}: {refused}"
+        );
+    }
     // Editing a brand opens its own chat again.
     let edited = chauffeurd::brands::edit(&f.daemon, "acme").await.unwrap();
     assert_eq!(edited.id, acme.id);

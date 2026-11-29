@@ -3091,6 +3091,8 @@ impl WorkspaceManager {
     /// Moves the notes folder out of the workspace, without worktrees or dependency folders.
     fn archive_notes(&self, row: &WorkspaceRow) -> anyhow::Result<()> {
         let d = self.d();
+        // No board written meanwhile (see `board::moving_notes`).
+        let _boards = crate::board::moving_notes();
         let notes = PathBuf::from(&row.path).join(NOTES_DIR);
         if !notes.exists() {
             return Ok(());

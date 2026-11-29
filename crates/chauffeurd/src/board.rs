@@ -26,8 +26,16 @@ const MAX_NOTE_BYTES: usize = 100 * 1024;
 /// note's control characters taking six bytes each once written.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
-/// One writer of a board at a time: two chats, or a chat and the user, may change it at once.
+/// One writer of a board at a time: two chats, or a chat and the user, may change it at once;
+/// and no board written while an archive moves a notes folder (`moving_notes`).
 static WRITING: Mutex<()> = Mutex::new(());
+
+/// Held while a workspace's notes folder moves to the archive: a board update reads the
+/// workspace's state under it, so that it either lands before the move, and moves with the notes,
+/// or sees the workspace archiving and is refused.
+pub(crate) fn moving_notes() -> std::sync::MutexGuard<'static, ()> {
+    WRITING.lock().unwrap()
+}
 
 /// The file: the board, and the last id given, so that a removed step's id is never given again.
 #[derive(Serialize, Deserialize, Default)]
@@ -45,6 +53,7 @@ pub fn get(daemon: &Daemon, workspace: &str) -> Result<Board> {
 
 /// Applies every operation, or none, writes the board and tells the workspace's subscribers.
 pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
+    let _writing = WRITING.lock().unwrap();
     let row = daemon.workspaces.row(&params.workspace)?;
     // Its notes are being moved (creation of a restore, archive) or are in the archive.
     match row.state {
@@ -65,7 +74,6 @@ pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
     // A workspace that moved, or is moving, to another machine has its board there.
     let _admission = daemon.execution.admit(&row.id)?;
     let notes = daemon.workspaces.notes_dir(&row);
-    let _writing = WRITING.lock().unwrap();
     let mut stored = read(&notes.join(FILE))?;
     if params.ops.is_empty() {
         return Ok(stored.board);

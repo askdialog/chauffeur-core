@@ -62,6 +62,8 @@ fn refuse_internal(daemon: &Daemon, call: &ClientCall) -> Result<()> {
         ClientCall::WorkspaceShareStart(p) | ClientCall::WorkspaceShareUpdate(p) => &p.workspace,
         ClientCall::CloudTransferStart(p) => &p.workspace,
         ClientCall::ChatCreate(p) => &p.workspace,
+        ClientCall::BoardGet(p) => &p.workspace,
+        ClientCall::BoardUpdate(p) => &p.workspace,
         _ => return Ok(()),
     };
     match daemon.store.find_workspace(key)? {
