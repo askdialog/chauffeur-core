@@ -39,5 +39,6 @@ Each operation touches one step, so that two chats of a workspace, or the agent 
 - A Codex chat started before has no board tools, since a thread keeps the dynamic tools it started with, and its instructions do not mention the board.
 - A Vibe chat started before gets the board tools when its session is next opened: each opening (`session/load` included) serves a new MCP server, with the tools of the sidecar of the time, and names it to Vibe, as for `add_repo`. Its instructions, given with its first message only, do not mention the board; the tools' descriptions say when to keep it.
 - Not for now: the board in ⌘K's search, on the phone, in the Office. `ChatProgress` and the Office's progress stay as they are.
-- What ships first: the board in the daemon (`board.get`, `board.update`, `board_updated`) and `chauffeur board`. The agents' tools, their guard and instructions, then the Board tab and its editing, follow in later pull requests.
+- What ships first: the board in the daemon (`board.get`, `board.update`, `board_updated`) and `chauffeur board`; then Claude's tools, guard and instructions. Codex's and Vibe's, then the Board tab and its editing, follow in later pull requests.
+- The guard reads the file tools' path, through links and, on macOS, whatever its case; a shell command that writes the file is not checked.
 - `SPEC.md` describes the board as it is built (story 61).

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::board::{Board, BoardOp};
 use crate::client::{ContextDetail, LoginSessionInfo};
 use crate::events::{ChatEvent, ContextUsage};
 use crate::model::{
@@ -162,6 +163,14 @@ methods! {
         /// workspace, its request asked in the chat. Refused in a design chat.
         #[serde(rename = "tool.session_ensure")]
         ToolSessionEnsure(ToolSessionEnsureParams) -> LoginSessionInfo,
+        /// The agent's `read_board` tool: the board of the chat's workspace
+        /// (docs/adr/workspace-board.md). Refused in a design chat.
+        #[serde(rename = "tool.read_board")]
+        ToolReadBoard(ToolChatParams) -> Board,
+        /// The agent's `update_board` tool: changes the board of the chat's workspace as
+        /// `board.update` does, all the operations or none, and returns it. Refused in a design chat.
+        #[serde(rename = "tool.update_board")]
+        ToolUpdateBoard(ToolUpdateBoardParams) -> Board,
         /// The agent's `delegate` tool (story 49): starts a delegated chat in the chat's workspace with
         /// the task, or gives one it started earlier more work, and returns at once. Refused in a
         /// design chat and in a delegated chat.
@@ -786,6 +795,11 @@ pub struct SessionStartParams {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<SourceClone>>", optional)]
     pub source_clones: Vec<SourceClone>,
+    /// The workspace's board (`.chauffeur/board.json`), given to every chat that keeps it, all but
+    /// design chats: the agent's own file tools never write it, its board tools do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub board_file: Option<String>,
     /// Resume this agent session instead of starting a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_session_id: Option<String>,
@@ -980,6 +994,14 @@ pub struct WorktreeObservedParams {
 #[ts(optional_fields)]
 pub struct ToolChatParams {
     pub chat_id: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct ToolUpdateBoardParams {
+    pub chat_id: String,
+    /// Applied in order, all or none.
+    pub ops: Vec<BoardOp>,
 }
 
 /// The repos an agent may propose: the organization's, those already in its workspace marked.

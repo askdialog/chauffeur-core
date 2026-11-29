@@ -376,6 +376,7 @@ import type { ToolDelegateResult } from "./ToolDelegateResult";
 import type { ToolDelegateStarted } from "./ToolDelegateStarted";
 import type { ToolListReposResult } from "./ToolListReposResult";
 import type { ToolSessionEnsureParams } from "./ToolSessionEnsureParams";
+import type { ToolUpdateBoardParams } from "./ToolUpdateBoardParams";
 import type { TransferInfo } from "./TransferInfo";
 import type { TransferSizeEstimate } from "./TransferSizeEstimate";
 import type { UnsubscribeParams } from "./UnsubscribeParams";
@@ -831,6 +832,8 @@ export type DaemonHookMethods = {
   "tool.list_repos": [ToolChatParams, ToolListReposResult];
   "tool.add_repo": [ToolAddRepoParams, ToolAddRepoResult];
   "tool.session_ensure": [ToolSessionEnsureParams, LoginSessionInfo];
+  "tool.read_board": [ToolChatParams, Board];
+  "tool.update_board": [ToolUpdateBoardParams, Board];
   "tool.delegate": [ToolDelegateParams, ToolDelegateStarted];
   "tool.delegate_wait": [ToolDelegateChildParams, ToolDelegateResult];
   "tool.delegate_stop": [ToolDelegateChildParams, Empty];

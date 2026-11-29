@@ -1,6 +1,6 @@
 // Programmatic SDK hooks: the `git worktree add` guard (and the read-only and write-folder guards
 // of explorations and design chats), the clone guard (no write into the workspace's source
-// clones), and Claude's native worktree features (WorktreeCreate / WorktreeRemove) routed to the
+// clones), the board guard (the board changes through its tool), and Claude's native worktree features (WorktreeCreate / WorktreeRemove) routed to the
 // daemon, which creates and tracks the worktrees.
 
 import type { HookCallback, HookCallbackMatcher, HookEvent, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
@@ -13,6 +13,7 @@ import {
   writesFiles,
 } from "../../guard/plan-guard.ts";
 import { DESIGN_READ_ONLY_DENIAL, READ_ONLY_DENIAL, writesOutsideTheCheckout } from "../../guard/read-only-guard.ts";
+import { boardWriteRefusal } from "../../guard/board-guard.ts";
 import { cloneCommandRefusal, cloneWriteRefusal, withRealPaths } from "../../guard/clone-guard.ts";
 import { ADD_REPO_DENIAL, runsChauffeurAddRepo, runsGitWorktreeAdd, WORKTREE_ADD_DENIAL } from "../../guard/worktree-guard.ts";
 import { errorMessage } from "../../log.ts";
@@ -45,6 +46,7 @@ export function buildHooks(
   confinement?: Confinement,
   folder?: WriteFolder,
   sources?: { clones: SourceClone[]; cwd: string },
+  board?: string,
 ): Hooks {
   const worktreeCreate: HookCallback = async (input) => {
     if (input.hook_event_name !== "WorktreeCreate") return {};
@@ -75,7 +77,10 @@ export function buildHooks(
         : [guardWorktreeAdd, guardAddRepo];
   const preToolUse: HookCallbackMatcher[] = [{ matcher: "Bash", hooks: bash }];
   // Every tool, no matcher: the guards pick the file-writing ones (and Bash) by name themselves.
-  if (confinement) preToolUse.push({ hooks: [guardWrites(folder)] });
+  // A confined session's guard says why the board is refused, rather than why its own folder
+  // is the only one it writes.
+  if (confinement) preToolUse.push({ hooks: [guardWrites(folder, board)] });
+  else if (board) preToolUse.push({ hooks: [guardBoard(board)] });
   if (sources && sources.clones.length > 0) preToolUse.push({ hooks: [guardClones(sources.clones, sources.cwd)] });
   // Publishing a screen to claude.ai is asked each time, whatever the mode decides (auto mode's
   // classifier could run it): the hook's ask comes on top of the settings' ask rule.
@@ -102,12 +107,24 @@ export const guardDesignReadOnly: HookCallback = bashGuard(writesOutsideTheCheck
 /**
  * PreToolUse on every tool, in a confined session: Write and Edit only into its write folder (an
  * exploration's plans, a design chat's screens), NotebookEdit nowhere, even when a permission rule
- * allows them. Without a folder (an exploration without plans folder), no file is written.
+ * allows them. Without a folder (an exploration without plans folder), no file is written. The
+ * board, when given, is refused as `guardBoard` refuses it.
  */
-export function guardWrites(folder: WriteFolder | undefined): HookCallback {
+export function guardWrites(folder: WriteFolder | undefined, board?: string): HookCallback {
   return async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
-    const refusal = writeRefusal(folder, input.tool_name, input.tool_input, input.cwd);
+    const refusal =
+      (board ? boardWriteRefusal(board, input.tool_name, input.tool_input, input.cwd) : undefined) ??
+      writeRefusal(folder, input.tool_name, input.tool_input, input.cwd);
+    return refusal === undefined ? {} : denied(refusal);
+  };
+}
+
+/** PreToolUse on every tool: Write, Edit and MultiEdit never write the board, `update_board` changes it. */
+export function guardBoard(board: string): HookCallback {
+  return async (input) => {
+    if (input.hook_event_name !== "PreToolUse") return {};
+    const refusal = boardWriteRefusal(board, input.tool_name, input.tool_input, input.cwd);
     return refusal === undefined ? {} : denied(refusal);
   };
 }

@@ -3,7 +3,7 @@
 //! writes. Being in the notes folder, it is kept on archive and carried by transfers.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::Context;
@@ -43,6 +43,13 @@ struct Stored {
     last_id: u64,
     #[serde(flatten)]
     board: Board,
+}
+
+/// The board of a workspace whose folder is `workspace_path`, while it lives.
+pub(crate) fn file(workspace_path: &str) -> PathBuf {
+    Path::new(workspace_path)
+        .join(crate::paths::NOTES_DIR)
+        .join(FILE)
 }
 
 pub fn get(daemon: &Daemon, workspace: &str) -> Result<Board> {

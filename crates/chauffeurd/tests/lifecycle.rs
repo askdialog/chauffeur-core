@@ -2986,6 +2986,18 @@ async fn both_agents_receive_chauffeur_reply_and_design_instructions() {
             assert!(prompt.contains("tables and summaries"), "{start}");
             assert!(prompt.contains("never guess the repository"), "{start}");
             assert!(prompt.contains("never emit a visualize marker"), "{start}");
+            // Every agent's file tools are kept off the board; only Claude has its tools yet.
+            let board = PathBuf::from(&ws.path).join(".chauffeur/board.json");
+            assert_eq!(
+                start["params"]["board_file"],
+                board.to_string_lossy().as_ref(),
+                "{start}"
+            );
+            assert_eq!(
+                prompt.contains("keep it with the read_board and update_board tools"),
+                agent == AgentKind::Claude,
+                "{start}"
+            );
             if explore {
                 assert!(start["params"]["read_only"].as_bool().unwrap(), "{start}");
                 assert!(prompt.contains("Design from this chat"), "{start}");
@@ -8196,6 +8208,9 @@ async fn a_design_chat_starts_from_a_brief_and_writes_its_own_folder_only() {
     assert!(prompt.contains("design chat"), "{params}");
     assert!(prompt.contains("never emit a visualize marker"), "{params}");
     assert!(!prompt.contains("chauffeur --json chat"), "{params}");
+    // No board: neither its tools, its instructions, nor a file to guard.
+    assert!(!prompt.contains("board"), "{params}");
+    assert!(params.get("board_file").is_none(), "{params}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -23999,5 +24014,142 @@ async fn a_board_is_not_changed_here_while_its_workspace_is_handed_to_another_ma
         !PathBuf::from(&ws.path)
             .join(".chauffeur/board.json")
             .exists()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chats_agent_keeps_its_own_workspaces_board_through_its_tools() {
+    use chauffeur_protocol::board::{BoardOp, BoardStepStatus};
+    use chauffeur_protocol::model::ChatKind;
+    use chauffeurd::Error;
+    let f = fixture(49750);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let create = |name: &str, explore: bool| {
+        d.workspaces.create(CreateWorkspaceParams {
+            name: Some(name.into()),
+            explore,
+            ..Default::default()
+        })
+    };
+    let ws = create("kept", false).await.unwrap().workspace;
+    let other = create("other", false).await.unwrap().workspace;
+    let chat = new_chat(d, &ws.id).await;
+    let elsewhere = new_chat(d, &other.id).await;
+    let add = |text: &str| BoardOp::Add {
+        text: text.into(),
+        position: None,
+        planned_on: None,
+    };
+
+    // The chat's workspace's board, and no other's: the tools take no workspace.
+    let board = d
+        .chats
+        .tool_update_board(&chat.id, vec![add("Ticket 1"), add("Ticket 2")])
+        .unwrap();
+    assert_eq!(
+        board
+            .steps
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>(),
+        ["s1", "s2"]
+    );
+    assert_eq!(d.chats.tool_read_board(&chat.id).unwrap(), board);
+    assert_eq!(chauffeurd::board::get(d, &ws.id).unwrap(), board);
+    assert!(
+        d.chats
+            .tool_read_board(&elsewhere.id)
+            .unwrap()
+            .steps
+            .is_empty()
+    );
+    let done = d
+        .chats
+        .tool_update_board(
+            &chat.id,
+            vec![BoardOp::SetStatus {
+                id: "s1".into(),
+                status: BoardStepStatus::Done,
+            }],
+        )
+        .unwrap();
+    assert_eq!(done.steps[0].status, BoardStepStatus::Done);
+
+    // The daemon's refusals reach the agent whole, nothing changed (which ones: CHF-40's
+    // a_workspace_board_is_kept_by_the_daemon_in_its_notes_folder); a stale note's with the note.
+    let refused = |result: chauffeurd::Result<_>, part: &str| {
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains(part), "{part:?} in {error:?}");
+        error
+    };
+    refused(
+        d.chats.tool_update_board(
+            &chat.id,
+            vec![add("Ticket 3"), BoardOp::Remove { id: "s9".into() }],
+        ),
+        "operation 2 (remove): the board has no step s9; nothing was changed",
+    );
+    let stale = refused(
+        d.chats.tool_update_board(
+            &chat.id,
+            vec![BoardOp::SetNote {
+                text: "Mine".into(),
+                version: 4,
+            }],
+        ),
+        "no longer at version 4",
+    );
+    assert!(matches!(stale, Error::ConflictWith(..)), "{stale:?}");
+    assert_eq!(d.chats.tool_read_board(&chat.id).unwrap(), done);
+
+    // An exploration's chat keeps its board too, though it writes no file.
+    let exploration = create("looked", true).await.unwrap().workspace;
+    let explorer = new_chat(d, &exploration.id).await;
+    let kept = d
+        .chats
+        .tool_update_board(&explorer.id, vec![add("Read the export code")])
+        .unwrap();
+    assert_eq!(kept.steps.len(), 1);
+    assert!(
+        PathBuf::from(&exploration.path)
+            .join(".chauffeur/board.json")
+            .is_file()
+    );
+
+    // A design chat keeps none.
+    let design = d
+        .chats
+        .create(CreateChatParams {
+            workspace: ws.id.clone(),
+            agent: Some(AgentKind::Claude),
+            model: None,
+            effort: None,
+            fast: None,
+            permission_mode: None,
+            prompt: None,
+            images: None,
+            title: None,
+            kind: Some(ChatKind::Design),
+            source_chat: None,
+        })
+        .await
+        .unwrap();
+    refused(
+        d.chats.tool_read_board(&design.id),
+        "a design chat keeps no board",
+    );
+    refused(
+        d.chats.tool_update_board(&design.id, vec![add("x")]),
+        "a design chat keeps no board",
+    );
+
+    // Archived, the board is read and no longer changed.
+    d.workspaces.archive(&ws.slug, true).await.unwrap();
+    assert_eq!(d.chats.tool_read_board(&chat.id).unwrap(), done);
+    refused(
+        d.chats.tool_update_board(&chat.id, vec![add("x")]),
+        "is archived",
     );
 }

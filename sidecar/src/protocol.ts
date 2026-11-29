@@ -79,6 +79,8 @@ export type {
   ToolDelegateResult,
   ToolDelegateStarted,
   ToolListReposResult,
+  Board,
+  BoardOp,
   LoginSessionInfo,
   Empty,
   SidecarMethods,

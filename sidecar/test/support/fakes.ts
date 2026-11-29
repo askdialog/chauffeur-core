@@ -19,6 +19,8 @@ import type {
   ToolDelegateStarted,
   ToolListReposResult,
   LoginSessionInfo,
+  Board,
+  BoardOp,
 } from "../../src/protocol.ts";
 import { AsyncQueue } from "../../src/util/async-queue.ts";
 
@@ -93,6 +95,22 @@ export class FakeHost implements SessionHost {
       logging_in: false,
       remote_login: false,
     };
+  }
+
+  /** The board the daemon answers, the changes asked of it, and its refusal. */
+  board: Board = { steps: [], note: { text: "", version: 0 } };
+  readonly boardChanges: BoardOp[][] = [];
+  boardError: Error | undefined;
+
+  async readBoard(): Promise<Board> {
+    if (this.boardError) throw this.boardError;
+    return this.board;
+  }
+
+  async updateBoard(ops: BoardOp[]): Promise<Board> {
+    if (this.boardError) throw this.boardError;
+    this.boardChanges.push(ops);
+    return this.board;
   }
 
   /** The tasks given to subagents, and the subagents interrupted. */

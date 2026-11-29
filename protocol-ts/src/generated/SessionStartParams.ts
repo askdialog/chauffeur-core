@@ -66,6 +66,11 @@ local_allow?: Array<string>,
  */
 source_clones?: Array<SourceClone>, 
 /**
+ * The workspace's board (`.chauffeur/board.json`), given to every chat that keeps it, all but
+ * design chats: the agent's own file tools never write it, its board tools do.
+ */
+board_file?: string, 
+/**
  * Resume this agent session instead of starting a new one.
  */
 resume_session_id?: string, 

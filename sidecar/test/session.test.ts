@@ -1126,6 +1126,43 @@ describe("hooks", () => {
     }
   });
 
+  test("a workspace's and an exploration's file tools never write the board, a design chat's has none to guard", async () => {
+    const root = mkdtempSync(join(tmpdir(), "board-hook-"));
+    try {
+      const ws = join(root, "ws");
+      const plans = join(ws, ".chauffeur", "plans");
+      mkdirSync(plans, { recursive: true });
+      const board = join(ws, ".chauffeur", "board.json");
+      const denials = async (query: FakeQuery, tool_name: string, tool_input: unknown) => {
+        const outputs = await Promise.all(
+          (query.options.hooks?.PreToolUse ?? []).flatMap((m) => m.hooks).map((h) =>
+            h({ ...base, cwd: ws, hook_event_name: "PreToolUse", tool_name, tool_input, tool_use_id: "t" } as HookInput, "t", { signal }),
+          ),
+        );
+        return outputs.filter((o) => JSON.stringify(o).includes('"deny"')).map((o) => JSON.stringify(o));
+      };
+      for (const params of [{}, { read_only: true, plans_dir: plans }, { read_only: true }]) {
+        const { query } = await started({ ...params, cwd: ws, board_file: board });
+        // One refusal, the board's, even where the exploration's own guard refuses the write too
+        // (which paths are the board: board-guard.test.ts).
+        const denied = await denials(query, "Edit", { file_path: board, old_string: "a", new_string: "b" });
+        expect(denied).toHaveLength(1);
+        expect(denied[0]).toContain("change it with the update_board tool");
+      }
+      // The rest of the notes folder is the other guards' (a workspace writes its plans).
+      const workspace = (await started({ cwd: ws, board_file: board })).query;
+      expect(await denials(workspace, "Write", { file_path: join(plans, "a.md"), content: "x" })).toEqual([]);
+      const exploration = (await started({ read_only: true, plans_dir: plans, cwd: ws, board_file: board })).query;
+      expect(await denials(exploration, "Write", { file_path: join(plans, "a.md"), content: "x" })).toEqual([]);
+      const design = join(ws, ".chauffeur", "designs", "d1");
+      mkdirSync(design, { recursive: true });
+      const designer = (await started({ cwd: design, design_dir: design })).query;
+      expect(JSON.stringify(await denials(designer, "Write", { file_path: board, content: "{}" }))).not.toContain("update_board");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("in an exploration, PreToolUse on Bash also denies git and GitHub writes", async () => {
     const input = (command: string) =>
       ({ ...base, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, tool_use_id: "t" }) as HookInput;
@@ -1289,6 +1326,20 @@ describe("repo tools", () => {
       // Whatever Claude Code would ask, the chat allows them: add_repo asks the user itself.
       const input = { repo: "analytics", reason: "r" };
       expect(await canUseTool(query)("mcp__chauffeur__add_repo", input, toolOptions())).toEqual({ behavior: "allow", updatedInput: input });
+      expect(host.events.filter((e) => e.type === "permission_request")).toEqual([]);
+    }
+  });
+
+  test("the board's tools are allowed by the chat in every permission mode, a workspace's and an exploration's", async () => {
+    const modes = ["bypass_permissions", "auto", "default", "accept_edits", "plan"] as const;
+    for (const params of [...modes.map((permission_mode) => ({ permission_mode })), { read_only: true, plans_dir: PLANS }]) {
+      const { query, host } = await started(params);
+      const allowed = (query.options.settings as Settings | undefined)?.permissions?.allow;
+      expect(allowed).toEqual(expect.arrayContaining(["mcp__chauffeur__read_board", "mcp__chauffeur__update_board"]));
+      const input = { ops: [{ op: "set_status", id: "s1", status: "done" }] };
+      for (const tool of ["mcp__chauffeur__read_board", "mcp__chauffeur__update_board"]) {
+        expect(await canUseTool(query)(tool, input, toolOptions())).toEqual({ behavior: "allow", updatedInput: input });
+      }
       expect(host.events.filter((e) => e.type === "permission_request")).toEqual([]);
     }
   });
