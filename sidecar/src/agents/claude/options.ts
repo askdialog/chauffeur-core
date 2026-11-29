@@ -21,6 +21,7 @@ import { DELEGATE_TOOL } from "../delegate-tool.ts";
 import { DESIGN_BROWSER, designBrowserCommand } from "../design-browser.ts";
 import { ADD_REPO_TOOL, CHAUFFEUR_TOOLS, LIST_REPOS_TOOL, UPDATE_PLAN_TOOL } from "../repo-tools.ts";
 import { SESSION_ENSURE_TOOL } from "../session-tool.ts";
+import { READ_BOARD_TOOL, UPDATE_BOARD_TOOL } from "../board-tools.ts";
 import { readOnlyAllowedDomains } from "../../guard/read-only-guard.ts";
 
 /**
@@ -185,7 +186,15 @@ export interface OptionDeps {
  * Chauffeur's own tools, allowed by the chat: `add_repo` asks the user itself, and a subagent
  * chat asks for what its own agent does.
  */
-export const CHAUFFEUR_TOOL_RULES = [LIST_REPOS_TOOL, ADD_REPO_TOOL, DELEGATE_TOOL, UPDATE_PLAN_TOOL, SESSION_ENSURE_TOOL];
+export const CHAUFFEUR_TOOL_RULES = [
+  LIST_REPOS_TOOL,
+  ADD_REPO_TOOL,
+  DELEGATE_TOOL,
+  UPDATE_PLAN_TOOL,
+  SESSION_ENSURE_TOOL,
+  READ_BOARD_TOOL,
+  UPDATE_BOARD_TOOL,
+];
 
 export function buildClaudeOptions(params: SessionStartParams, deps: OptionDeps): Options {
   const options: Options = {

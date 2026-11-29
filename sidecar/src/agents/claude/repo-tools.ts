@@ -1,14 +1,25 @@
 // Claude's side of Chauffeur's tools: an in-process MCP server, `chauffeur`, whose tools are always
 // loaded (never behind tool search) and run in the sidecar: the repo tools (story 48), `update_plan`
 // (the agent's plan, counted into the chat's progress) and, but in a delegated chat, `delegate`
-// (story 49), and in an exploration `session_ensure` (session-tool.ts). The chat allows them itself (options.ts, requests.ts):
-// `add_repo` asks the user on its own, whatever the permission mode.
+// (story 49), in an exploration `session_ensure` (session-tool.ts), and the board's tools
+// (board-tools.ts). The chat allows them itself (options.ts, requests.ts): `add_repo` asks the user
+// on its own, whatever the permission mode.
 
 import { createSdkMcpServer, type McpSdkServerConfigWithInstance, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { SIDECAR_VERSION } from "../../version.ts";
 import { DELEGATE, DELEGATE_AGENTS, DELEGATE_DESCRIPTION, DELEGATE_INPUT, DELEGATE_TIERS, delegate, type DelegateHost } from "../delegate-tool.ts";
 import type { PendingRequests } from "../pending.ts";
+import {
+  type BoardToolsHost,
+  READ_BOARD,
+  READ_BOARD_DESCRIPTION,
+  readBoard,
+  UPDATE_BOARD,
+  UPDATE_BOARD_DESCRIPTION,
+  UPDATE_BOARD_OPS,
+  updateBoard,
+} from "../board-tools.ts";
 import { SESSION_ENSURE, SESSION_ENSURE_DESCRIPTION, SESSION_ENSURE_NAME, sessionEnsure, type SessionToolHost } from "../session-tool.ts";
 import { PLAN_STATUSES, recordPlan, UPDATE_PLAN, UPDATE_PLAN_DESCRIPTION, UPDATE_PLAN_STEPS } from "../plan-tool.ts";
 import {
@@ -31,7 +42,7 @@ import {
 export const REPO_TOOLS_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function claudeRepoTools(
-  host: RepoToolsHost & DelegateHost & SessionToolHost,
+  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost,
   requests: PendingRequests,
   options: { delegate?: boolean; sessionEnsure?: boolean } = {},
 ): McpSdkServerConfigWithInstance {
@@ -79,6 +90,12 @@ export function claudeRepoTools(
       ),
       ...(options.delegate ? [delegateTool] : []),
       ...(options.sessionEnsure ? [sessionTool] : []),
+      tool(READ_BOARD, READ_BOARD_DESCRIPTION, {}, async () => callResult(await readBoard(host)), {
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      }),
+      tool(UPDATE_BOARD, UPDATE_BOARD_DESCRIPTION, { ops: UPDATE_BOARD_OPS }, async (args) => callResult(await updateBoard(host, args)), {
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      }),
       tool(
         UPDATE_PLAN,
         UPDATE_PLAN_DESCRIPTION,

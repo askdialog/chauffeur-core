@@ -48,6 +48,8 @@ export function createSidecar(options: { agents: Agent[]; write: (line: string) 
       listRepos: (chatId) => request("tool.list_repos", { chat_id: chatId }),
       addRepo: (chatId, repo) => request("tool.add_repo", { chat_id: chatId, repo }),
       sessionEnsure: (chatId, name) => request("tool.session_ensure", { chat_id: chatId, name }),
+      readBoard: (chatId) => request("tool.read_board", { chat_id: chatId }),
+      updateBoard: (chatId, ops) => request("tool.update_board", { chat_id: chatId, ops }),
       delegate: (params) => request("tool.delegate", params),
       delegateWait: (chatId, child) => request("tool.delegate_wait", { chat_id: chatId, child }),
       delegateStop: async (chatId, child) => {

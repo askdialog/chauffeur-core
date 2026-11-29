@@ -31,6 +31,8 @@ import type {
   ToolDelegateResult,
   ToolDelegateStarted,
   ToolListReposResult,
+  Board,
+  BoardOp,
   LoginSessionInfo,
 } from "../protocol.ts";
 import type { Logger } from "../log.ts";
@@ -53,6 +55,10 @@ export interface SessionHost {
   addRepo(repo: string): Promise<ToolAddRepoResult>;
   /** An exploration's `session_ensure` tool: waits until a declared login holds (`tool.session_ensure`). */
   sessionEnsure(name: string): Promise<LoginSessionInfo>;
+  /** The board of the chat's workspace (`tool.read_board`). */
+  readBoard(): Promise<Board>;
+  /** Changes the board of the chat's workspace, all the operations or none (`tool.update_board`). */
+  updateBoard(ops: BoardOp[]): Promise<Board>;
   /** Gives a delegated chat its task: a new one, or one the chat started earlier (`tool.delegate`). */
   delegate(params: Omit<ToolDelegateParams, "chat_id">): Promise<ToolDelegateStarted>;
   /** Waits for a delegated chat's answer (`tool.delegate_wait`). */
