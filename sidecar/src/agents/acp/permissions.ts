@@ -40,7 +40,7 @@ export interface PermissionContext {
   /** The workspace's source clones, the user's: never written. */
   clones: GuardedClone[];
   /** The workspace's board, which the agent's edits never write (none in a design chat). */
-  board?: string | undefined;
+  board?: string;
 }
 
 const EXPLORATION_EDIT_DENIAL =

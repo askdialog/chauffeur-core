@@ -39,7 +39,7 @@ const POSITION = z.number().int().min(0).max(2 ** 32 - 1);
 const DAY = z.string().describe("The day it is planned for, YYYY-MM-DD.");
 
 /** One operation of `update_board`, as the daemon's `BoardOp`. */
-export const BOARD_OP = z.discriminatedUnion("op", [
+const BOARD_OP = z.discriminatedUnion("op", [
   z
     .object({
       op: z.literal("add"),
@@ -68,12 +68,8 @@ export const BOARD_OP = z.discriminatedUnion("op", [
     .describe("Replaces the note whole; refused if it changed since that version."),
 ]);
 
-export const UPDATE_BOARD_OPS = z.array(BOARD_OP).min(1).describe("The changes, applied in order, all or none.");
-
-const UPDATE_BOARD_INPUT = z.object({ ops: UPDATE_BOARD_OPS });
-
-/** `read_board`'s input as a JSON schema (Codex's dynamic tools, Vibe's served tools): none. */
-export const READ_BOARD_SCHEMA: JsonValue = { type: "object", properties: {}, additionalProperties: false };
+/** `update_board`'s input: its operations, applied in order, all or none. */
+export const UPDATE_BOARD_INPUT = z.object({ ops: z.array(BOARD_OP).min(1).describe("The changes, applied in order, all or none.") });
 
 /** `update_board`'s input as a JSON schema, from the same definition as Claude's, without `$schema`. */
 function updateBoardSchema(params?: Parameters<typeof z.toJSONSchema>[1]): JsonValue {

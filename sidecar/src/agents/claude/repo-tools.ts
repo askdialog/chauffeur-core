@@ -17,7 +17,7 @@ import {
   readBoard,
   UPDATE_BOARD,
   UPDATE_BOARD_DESCRIPTION,
-  UPDATE_BOARD_OPS,
+  UPDATE_BOARD_INPUT,
   updateBoard,
 } from "../board-tools.ts";
 import { SESSION_ENSURE, SESSION_ENSURE_DESCRIPTION, SESSION_ENSURE_NAME, sessionEnsure, type SessionToolHost } from "../session-tool.ts";
@@ -93,7 +93,7 @@ export function claudeRepoTools(
       tool(READ_BOARD, READ_BOARD_DESCRIPTION, {}, async () => callResult(await readBoard(host)), {
         annotations: { readOnlyHint: true, openWorldHint: false },
       }),
-      tool(UPDATE_BOARD, UPDATE_BOARD_DESCRIPTION, { ops: UPDATE_BOARD_OPS }, async (args) => callResult(await updateBoard(host, args)), {
+      tool(UPDATE_BOARD, UPDATE_BOARD_DESCRIPTION, UPDATE_BOARD_INPUT.shape, async (args) => callResult(await updateBoard(host, args)), {
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       }),
       tool(

@@ -42,7 +42,8 @@ export const ADD_REPO_SCHEMA: JsonValue = {
   additionalProperties: false,
 };
 
-export const LIST_REPOS_SCHEMA: JsonValue = { type: "object", properties: {}, additionalProperties: false };
+/** The input of a tool that takes none (`list_repos`, `read_board`), as a JSON schema. */
+export const NO_INPUT_SCHEMA: JsonValue = { type: "object", properties: {}, additionalProperties: false };
 
 /** What the tools need from the daemon, scoped to the chat. */
 export interface RepoToolsHost {
