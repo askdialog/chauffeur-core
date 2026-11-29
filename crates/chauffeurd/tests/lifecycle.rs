@@ -2993,8 +2993,9 @@ async fn both_agents_receive_chauffeur_reply_and_design_instructions() {
             assert!(prompt.contains("tables and summaries"), "{start}");
             assert!(prompt.contains("never guess the repository"), "{start}");
             assert!(prompt.contains("never emit a visualize marker"), "{start}");
-            // Every agent's file tools are kept off the board. The daemon tells Claude of its
-            // tools; Codex is told by the sidecar, with the thread's tools.
+            // Every agent's file tools are kept off the board. Claude is told of its tools in its
+            // instructions; Codex's paragraph goes apart, naming its own plan, for the sidecar to
+            // give only to a thread that has the tools.
             let board = PathBuf::from(&ws.path).join(".chauffeur/board.json");
             assert_eq!(
                 start["params"]["board_file"],
@@ -3006,6 +3007,18 @@ async fn both_agents_receive_chauffeur_reply_and_design_instructions() {
                 agent == AgentKind::Claude,
                 "{start}"
             );
+            let notice = start["params"]["board_notice"].as_str();
+            assert_eq!(notice.is_some(), agent == AgentKind::Codex, "{start}");
+            if let Some(notice) = notice {
+                assert!(
+                    notice.contains("keep it with the read_board and update_board tools"),
+                    "{start}"
+                );
+                assert!(
+                    notice.ends_with("your plan (update_plan) stays that turn's checklist."),
+                    "{start}"
+                );
+            }
             if explore {
                 assert!(start["params"]["read_only"].as_bool().unwrap(), "{start}");
                 assert!(prompt.contains("Design from this chat"), "{start}");
@@ -24176,7 +24189,7 @@ async fn a_chats_agent_keeps_its_own_workspaces_board_through_its_tools() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_vibe_chat_is_told_to_keep_the_board_beside_its_own_plan_but_a_design_chat_is_not() {
+async fn a_vibe_chat_is_told_to_keep_the_board_beside_its_own_plan_but_no_design_chat_is() {
     use chauffeur_protocol::model::ChatKind;
     let f = fixture(49790);
     let d = &f.daemon;
@@ -24193,12 +24206,16 @@ async fn a_vibe_chat_is_told_to_keep_the_board_beside_its_own_plan_but_a_design_
             .await
             .unwrap()
             .workspace;
-        for kind in [ChatKind::Chat, ChatKind::Design] {
+        for (agent, kind) in [
+            (AgentKind::Vibe, ChatKind::Chat),
+            (AgentKind::Vibe, ChatKind::Design),
+            (AgentKind::Codex, ChatKind::Design),
+        ] {
             let chat = d
                 .chats
                 .create(CreateChatParams {
                     workspace: ws.id.clone(),
-                    agent: Some(AgentKind::Vibe),
+                    agent: Some(agent),
                     kind: Some(kind),
                     ..Default::default()
                 })
@@ -24210,6 +24227,7 @@ async fn a_vibe_chat_is_told_to_keep_the_board_beside_its_own_plan_but_a_design_
             if kind == ChatKind::Design {
                 assert!(!prompt.contains("board"), "{start}");
                 assert!(start["params"].get("board_file").is_none(), "{start}");
+                assert!(start["params"].get("board_notice").is_none(), "{start}");
                 continue;
             }
             // Its tools, and Vibe's own plan named as the turn's checklist, not Claude's tools.

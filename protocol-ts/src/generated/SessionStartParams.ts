@@ -84,6 +84,12 @@ env: { [key in string]: string },
  */
 append_system_prompt?: string, 
 /**
+ * The board's paragraph of a Codex chat's instructions (all but design chats), which the
+ * sidecar adds only to a thread that has the board's tools: a thread keeps the tools it
+ * started with. Claude's and Vibe's are in `append_system_prompt`.
+ */
+board_notice?: string, 
+/**
  * First user message, sent once the session is up.
  */
 prompt?: string, 

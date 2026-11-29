@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HookGuard, HookSetup } from "../src/agents/codex/hook.ts";
-import { BOARD_NOTE, designSandboxPolicy, designThreadConfig, LOCAL_CONTEXT_WINDOW, PLAN_NOTE, SANDBOX_NOTE } from "../src/agents/codex/options.ts";
+import { designSandboxPolicy, designThreadConfig, LOCAL_CONTEXT_WINDOW, PLAN_NOTE, SANDBOX_NOTE } from "../src/agents/codex/options.ts";
 import type { ServerNotification } from "../src/agents/codex/protocol.ts";
 import { codexChauffeurTools } from "../src/agents/codex/repo-tools.ts";
 import { CodexSession } from "../src/agents/codex/session.ts";
@@ -12,6 +12,9 @@ import { RpcError } from "../src/rpc/peer.ts";
 import { memoryDir } from "./support/claude-options.ts";
 import { codex, FakeAppServer, HOOK, THREAD_ID } from "./support/codex-fakes.ts";
 import { FakeHost, flush } from "./support/fakes.ts";
+
+/** The board's paragraph the daemon gives a Codex chat (but a design chat). */
+const BOARD_NOTE = "Keep this workspace's board with read_board and update_board.";
 
 const BASE: SessionStartParams = {
   chat_id: "chat-1",
@@ -25,6 +28,7 @@ const BASE: SessionStartParams = {
   read_only: false,
   prompt_suggestions: false,
   env: { CHAUFFEUR_WORKSPACE_ID: "ws-1" },
+  board_notice: BOARD_NOTE,
 };
 
 async function started(params: Partial<SessionStartParams> = {}, options: {
