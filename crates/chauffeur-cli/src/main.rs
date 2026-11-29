@@ -456,6 +456,9 @@ enum Command {
         #[arg(long)]
         until: Option<String>,
     },
+    /// A workspace's board: the steps its agents keep, with their status and dates, then its
+    /// note. Read-only: agents change it through their tools, the user in the app.
+    Board { workspace: String },
     /// Chats of a workspace: its open ones, the closed ones too with --all.
     Chats {
         workspace: String,
@@ -2066,6 +2069,12 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
         Command::Session { action } => session::run(&mut client, action, json).await?,
         Command::Services { workspace, action } => {
             dev_services::run(&mut client, workspace, action, json).await?
+        }
+        Command::Board { workspace } => {
+            let board: chauffeur_protocol::board::Board = client
+                .call(ClientCall::BoardGet(WorkspaceParams { workspace }))
+                .await?;
+            print_or(json, &board, || render::board(&board));
         }
         Command::Ps { workspace } => {
             let result: ProcessesResult = client

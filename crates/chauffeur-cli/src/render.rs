@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+use chauffeur_protocol::board::{Board, BoardStepStatus};
 use chauffeur_protocol::client::{
     ContextUsageResult, EnvReloadResult, GithubConnecting, GithubStatus, GitlabConnecting,
     GitlabStatus, JevSettings, OllamaInstalling, OllamaPull, OllamaRunning, OllamaStatus,
@@ -40,6 +41,62 @@ fn sanitized(text: String) -> String {
         Cow::Borrowed(_) => text,
         Cow::Owned(clean) => clean,
     }
+}
+
+/// A workspace's board: one line per step, in order, then the note.
+///
+/// ```text
+/// 3 steps, 1 done
+///   [x] Read the code  (s3, done 2026-11-28 14:02 UTC)
+///   [>] Ticket 1: export  (s1, planned 2026-12-01)
+///   [ ] Test on staging  (s4)
+///
+/// Note
+/// Staging first.
+/// ```
+pub fn board(board: &Board) -> String {
+    if board.steps.is_empty() && board.note.text.is_empty() {
+        return "No board yet".into();
+    }
+    let done = board
+        .steps
+        .iter()
+        .filter(|step| step.status == BoardStepStatus::Done)
+        .count();
+    let mut lines = vec![match board.steps.len() {
+        0 => "No steps".to_string(),
+        1 => format!("1 step, {done} done"),
+        n => format!("{n} steps, {done} done"),
+    }];
+    for step in &board.steps {
+        let (mark, when) = match step.status {
+            BoardStepStatus::Pending => ("[ ]", None),
+            BoardStepStatus::InProgress => ("[>]", None),
+            BoardStepStatus::Done => ("[x]", step.done_at.as_deref()),
+            BoardStepStatus::Blocked => ("[!]", None),
+        };
+        let mut about = vec![step.id.clone()];
+        if step.status == BoardStepStatus::Blocked {
+            about.push("blocked".into());
+        }
+        if let Some(at) = when {
+            about.push(format!("done {}", short_time(at)));
+        }
+        if let Some(day) = &step.planned_on {
+            about.push(format!("planned {day}"));
+        }
+        lines.push(format!(
+            "  {mark} {}  ({})",
+            sanitize_terminal(&step.text),
+            about.join(", ")
+        ));
+    }
+    if !board.note.text.is_empty() {
+        lines.push(String::new());
+        lines.push("Note".into());
+        lines.push(sanitize_terminal(board.note.text.trim_end()).into_owned());
+    }
+    lines.join("\n")
 }
 
 /// `Jev compaction: on, from 60% of the context, key saved`.
@@ -795,6 +852,7 @@ fn raw_event(envelope: &EventEnvelope, chat_hint: &str) -> Option<String> {
             | WorkspaceEvent::Replayed
             | WorkspaceEvent::Share { .. }
             | WorkspaceEvent::FileShare { .. }
+            | WorkspaceEvent::BoardUpdated { .. }
             | WorkspaceEvent::TerminalOutput { .. }
             | WorkspaceEvent::TerminalExited { .. }
             | WorkspaceEvent::TerminalActivity { .. } => None,
