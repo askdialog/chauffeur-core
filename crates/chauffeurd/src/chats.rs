@@ -1248,8 +1248,9 @@ impl ChatManager {
                 design_dir.as_deref().map(|dir| (dir, chat.agent)),
                 brands.as_ref(),
                 self.subagent_notice(&chat).as_deref(),
-                // Codex and Vibe keep their plan natively; Claude, with Chauffeur's tool. The
-                // board's tools are Claude's only so far.
+                // Codex and Vibe keep their plan natively; Claude, with Chauffeur's tool. Codex's
+                // board paragraph is the sidecar's, which knows whether the thread it resumes has
+                // the board's tools (a thread keeps those it started with); Vibe's tools come later.
                 (chat.agent == AgentKind::Claude && design_dir.is_none())
                     .then_some([PLAN_NOTICE, BOARD_NOTICE].as_slice()),
                 &settings,

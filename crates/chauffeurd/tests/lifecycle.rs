@@ -2986,7 +2986,8 @@ async fn both_agents_receive_chauffeur_reply_and_design_instructions() {
             assert!(prompt.contains("tables and summaries"), "{start}");
             assert!(prompt.contains("never guess the repository"), "{start}");
             assert!(prompt.contains("never emit a visualize marker"), "{start}");
-            // Every agent's file tools are kept off the board; only Claude has its tools yet.
+            // Every agent's file tools are kept off the board. The daemon tells Claude of its
+            // tools; Codex is told by the sidecar, with the thread's tools.
             let board = PathBuf::from(&ws.path).join(".chauffeur/board.json");
             assert_eq!(
                 start["params"]["board_file"],

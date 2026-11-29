@@ -5,7 +5,7 @@
 // without Chauffeur's instructions.
 
 import { z } from "zod";
-import type { Board, BoardOp } from "../protocol.ts";
+import type { Board, BoardOp, JsonValue } from "../protocol.ts";
 import { errorMessage } from "../log.ts";
 import { RpcError } from "../rpc/peer.ts";
 import { CHAUFFEUR_TOOLS, type ToolText } from "./repo-tools.ts";
@@ -71,6 +71,15 @@ export const BOARD_OP = z.discriminatedUnion("op", [
 export const UPDATE_BOARD_OPS = z.array(BOARD_OP).min(1).describe("The changes, applied in order, all or none.");
 
 const UPDATE_BOARD_INPUT = z.object({ ops: UPDATE_BOARD_OPS });
+
+/** `read_board`'s input as a JSON schema (Codex's dynamic tools): none. */
+export const READ_BOARD_SCHEMA: JsonValue = { type: "object", properties: {}, additionalProperties: false };
+
+/** `update_board`'s input as a JSON schema (Codex's dynamic tools), from the same definition as Claude's. */
+export const UPDATE_BOARD_SCHEMA: JsonValue = (() => {
+  const { $schema: _, ...schema } = z.toJSONSchema(UPDATE_BOARD_INPUT);
+  return schema as JsonValue;
+})();
 
 /** What a refused `set_note` carries: the note as it now is. */
 const STALE_NOTE = z.object({ note: z.object({ text: z.string(), version: z.number() }) });

@@ -38,6 +38,7 @@ import type { AgentSession, SessionChanges, SessionHost } from "../agent.ts";
 import { McpTracker } from "../mcp.ts";
 import { type CodexConfigRead, type CodexDeclaration, codexDeclaration, codexDeclaredIn, codexMissingEnv, unsetVariables } from "../mcp-env.ts";
 import { notice } from "../claude/events.ts";
+import { boardDenial, isBoard } from "../../guard/board-guard.ts";
 import { PendingRequests, type Outcome } from "../pending.ts";
 import { askMcpElicitation } from "./elicitation.ts";
 import { CodexAlwaysAllowed, commandRules, fileRules } from "./always.ts";
@@ -45,14 +46,15 @@ import type { AppServer, SpawnAppServer } from "./app-server.ts";
 import { FAST_SERVICE_TIER, readCodexModels } from "./models.ts";
 import { CODEX_TOOLS, CodexEventMapper, shellScript } from "./events.ts";
 import type { HookSetup } from "./hook.ts";
-import { readThreadHistory } from "./history.ts";
+import { readSessionMeta, readThreadHistory } from "./history.ts";
 import { compactCodexHistory, compactionSummary, type JevAsker, jevAsker, removedTokens } from "./jev.ts";
 import { mergeRepoLayers, readRepoLayers, type RepoLayer, threadOverrides, withRepoLayers } from "./repo-config.ts";
 import { DELEGATE } from "../delegate-tool.ts";
-import { codexChauffeurTools, codexToolCall, type FinishedToolCall, heldBackDelegate } from "./repo-tools.ts";
+import { codexChauffeurTools, codexToolCall, type FinishedToolCall, heldBackDelegate, keepsBoard } from "./repo-tools.ts";
 import { codexSkills, repoSkillRoots, skillInput } from "./skills.ts";
 import {
   appServerArgs,
+  BOARD_NOTE,
   daemonSocket,
   designSandboxPolicy,
   designThreadConfig,
@@ -70,6 +72,7 @@ import {
 import type {
   CommandExecutionApprovalDecision,
   FileChangeApprovalDecision,
+  FileUpdateChange,
   McpServerStatus,
   Model,
   PermissionsRequestApprovalResponse,
@@ -226,6 +229,7 @@ export class CodexSession implements AgentSession {
       hook = this.deps.hookCommand({
         guard: this.params.design_dir ? "design" : this.params.read_only ? "read-only" : undefined,
         clones: this.params.source_clones ?? [],
+        ...(this.params.board_file ? { board: this.params.board_file } : {}),
       });
       server = this.deps.spawn({
         executable,
@@ -499,8 +503,14 @@ export class CodexSession implements AgentSession {
     const socket = await this.daemonSocket(server, repoConfig);
     const design = this.params.design_dir;
     const { approvalPolicy, sandbox, approvalsReviewer } = modeSettings(this.mode, this.params.read_only, !!design);
-    // A thread that may not leave its sandbox is not told to ask.
-    const instructions = [this.params.append_system_prompt, this.params.read_only || design ? undefined : SANDBOX_NOTE].filter(Boolean).join("\n\n");
+    // A thread that may not leave its sandbox is not told to ask. The board's paragraph goes with
+    // its tools: to a thread given them, never to one started without them.
+    const instructions = (board: boolean) => {
+      const text = [this.params.append_system_prompt, board ? BOARD_NOTE : undefined, this.params.read_only || design ? undefined : SANDBOX_NOTE]
+        .filter(Boolean)
+        .join("\n\n");
+      return text ? { developerInstructions: text } : {};
+    };
     // With the daemon's socket, or an exploration's network (GitHub alone), the thread begins in
     // the sandbox that starts Codex's network proxy, and its first turn sets the mode's own (see
     // daemonSocketConfig and explorationNetworkConfig). A design chat's first turn sets its
@@ -523,19 +533,35 @@ export class CodexSession implements AgentSession {
       },
       ...threadModel(this.params.model),
       ...(this.params.fast ? { serviceTier: FAST_SERVICE_TIER } : {}),
-      ...(instructions ? { developerInstructions: instructions } : {}),
     };
-    // A design chat adds no repo and delegates nothing: no Chauffeur tools. An exploration's agent
-    // has no CLI: `session_ensure` is its `chauffeur session ensure`.
+    // A design chat adds no repo, delegates nothing and keeps no board: no Chauffeur tools. An
+    // exploration's agent has no CLI: `session_ensure` is its `chauffeur session ensure`.
     const tools = { delegate: this.params.delegate, sessionEnsure: this.params.read_only };
-    this.threadSettings = { ...common, dynamicTools: design ? [] : codexChauffeurTools(tools) };
-    const response = this.params.resume_session_id
-      ? await this.resumeThread(server, this.params.resume_session_id, common)
+    this.threadSettings = { ...common, ...instructions(!design), dynamicTools: design ? [] : codexChauffeurTools(tools) };
+    const resumed = this.params.resume_session_id;
+    const response = resumed
+      ? await this.resumeThread(server, resumed, { ...common, ...instructions(!design && (await this.keepsBoard(server, resumed))) })
       : await server.request("thread/start", this.threadSettings);
     this.threadId = response.thread.id;
     await this.loadSkills(server);
     // A local model keeps its `ollama/` id: Codex reports Ollama's name alone.
     return { model: this.mapper.local && this.params.model ? this.params.model : response.model };
+  }
+
+  /**
+   * Whether the thread `threadId` has the board's tools, from its rollout: one started before
+   * Chauffeur gave them has none. Unknown is no: the tools' descriptions still say when to keep
+   * the board.
+   */
+  private async keepsBoard(server: AppServer, threadId: string): Promise<boolean> {
+    try {
+      const { thread } = await server.request("thread/read", { threadId, includeTurns: false });
+      const meta = thread.path ? await readSessionMeta(thread.path) : undefined;
+      return keepsBoard(meta?.dynamic_tools);
+    } catch (error) {
+      this.host.log.debug(`the tools of thread ${threadId} are unknown: ${errorMessage(error)}`);
+      return false;
+    }
   }
 
   /**
@@ -595,7 +621,7 @@ export class CodexSession implements AgentSession {
     this.emit(
       notice(
         "warning",
-        "Chauffeur's guards are not active for this Codex chat: `git worktree add`, and writes into the user's own clones; the workspace instructions still forbid both",
+        "Chauffeur's guards are not active for this Codex chat: `git worktree add`, writes into the user's own clones, and patches of the workspace's board file; the workspace instructions still forbid the first two",
       ),
     );
     return undefined;
@@ -1001,6 +1027,13 @@ export class CodexSession implements AgentSession {
       case "item/fileChange/requestApproval": {
         const p = message.params;
         const changes = this.mapper.changesOf(p.itemId);
+        // The board is never put to the user: its tools change it (the hook refuses such a patch first).
+        const board = this.boardChange(changes);
+        if (board) {
+          this.emit(notice("warning", `An edit was refused: ${board}`));
+          if (this.activeTurnId) void this.steer({ text: `Chauffeur refused that edit: ${board}`, attachments: [] }, this.activeTurnId);
+          return { decision: "decline" satisfies FileChangeApprovalDecision };
+        }
         const input: Record<string, JsonValue> = {
           changes: changes.map((change) => ({ path: change.path, kind: change.kind.type, diff: change.diff })),
         };
@@ -1080,6 +1113,14 @@ export class CodexSession implements AgentSession {
         this.host.log.warn(`unhandled Codex request ${message.method}`);
         throw new RpcError(ErrorCode.METHOD_NOT_FOUND, `Chauffeur does not handle ${message.method}`);
     }
+  }
+
+  /** The board's denial when a patch's changes write it (a move's destination included), else undefined. */
+  private boardChange(changes: FileUpdateChange[]): string | undefined {
+    const board = this.params.board_file;
+    if (!board) return undefined;
+    const paths = changes.flatMap((change) => (change.kind.type === "update" && change.kind.move_path ? [change.path, change.kind.move_path] : [change.path]));
+    return paths.some((path) => isBoard(board, path, this.params.cwd)) ? boardDenial(board) : undefined;
   }
 
   /**

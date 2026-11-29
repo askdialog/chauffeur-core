@@ -1,14 +1,18 @@
 // Codex has no SDK hook callbacks, but it runs command hooks: the sidecar registers itself
-// (`chauffeur-sidecar codex-hook pre-tool-use`) as a PreToolUse hook on Bash, so Codex gets the
-// same `git worktree add` and `chauffeur add-repo` guards as Claude, the same clone guard (the
-// workspace's source clones given as `--clones <base64 JSON>`), and in an exploration
+// (`chauffeur-sidecar codex-hook pre-tool-use`) as a PreToolUse hook on Bash and `apply_patch`, so
+// Codex gets the same `git worktree add` and `chauffeur add-repo` guards as Claude, the same clone
+// guard (the workspace's source clones given as `--clones <base64 JSON>`), the same board guard
+// (the board given as `--board <path>`: a patch naming it is refused), and in an exploration
 // (`… pre-tool-use read-only`) or a design chat (`… pre-tool-use design`) the same read-only guard.
-// Codex sends the Claude-compatible hook payload on stdin and honours a
-// `permissionDecision: "deny"` answer in every approval mode.
+// Codex sends the Claude-compatible hook payload on stdin (`tool_input.command`: the shell command,
+// or the patch's text for `apply_patch`) and honours a `permissionDecision: "deny"` answer in every
+// approval mode.
 
 import { DESIGN_READ_ONLY_DENIAL, READ_ONLY_DENIAL, writesOutsideTheCheckout } from "../../guard/read-only-guard.ts";
 import { ADD_REPO_DENIAL, runsChauffeurAddRepo, runsGitWorktreeAdd, WORKTREE_ADD_DENIAL } from "../../guard/worktree-guard.ts";
+import { boardPatchRefusal } from "../../guard/board-guard.ts";
 import { cloneCommandRefusal, withRealPaths } from "../../guard/clone-guard.ts";
+import { dirname, isAbsolute } from "node:path";
 import type { SourceClone } from "../../protocol.ts";
 import { shellScript } from "./events.ts";
 
@@ -18,16 +22,24 @@ export const PRE_TOOL_USE = "pre-tool-use";
 /** The read-only guard a session's hook adds, named by its flag: an exploration's, or a design chat's. */
 export type HookGuard = "read-only" | "design";
 
-/** What a session's hook guards, written on its command line: a read-only guard, and the clones. */
+/** What a session's hook guards, written on its command line: a read-only guard, the clones, and the board. */
 export interface HookSetup {
   guard?: HookGuard;
   clones: SourceClone[];
+  /** The workspace's `.chauffeur/board.json`, absolute: all chats but design chats keep it. */
+  board?: string;
 }
+
+/** The tools the hook is registered on (Codex's `matcher`, a regex on the tool's name). */
+export const HOOK_MATCHER = "^(Bash|apply_patch)$";
+
+/** The tool name Codex reports for a file edit made with `apply_patch`, whatever the matcher said. */
+const APPLY_PATCH = "apply_patch";
 
 const READ_ONLY_DENIALS: Record<HookGuard, string> = { "read-only": READ_ONLY_DENIAL, design: DESIGN_READ_ONLY_DENIAL };
 
 /** The hook's answer to a PreToolUse payload: a deny decision, or nothing to let the call run. */
-export function preToolUseAnswer(payload: string, { guard, clones }: HookSetup = { clones: [] }): string | undefined {
+export function preToolUseAnswer(payload: string, { guard, clones, board }: HookSetup = { clones: [] }): string | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(payload);
@@ -35,7 +47,16 @@ export function preToolUseAnswer(payload: string, { guard, clones }: HookSetup =
     return undefined;
   }
   if (typeof parsed !== "object" || parsed === null) return undefined;
-  const input: { tool_input?: { command?: unknown }; cwd?: unknown } = parsed;
+  const input: { tool_name?: unknown; tool_input?: { command?: unknown }; cwd?: unknown } = parsed;
+  // A patch is no shell command: only the board guard reads it (the sandbox bounds where it
+  // writes). A shell command that writes the board is not checked.
+  if (input.tool_name === APPLY_PATCH) {
+    const patch = input.tool_input?.command;
+    if (typeof patch !== "string" || !board) return undefined;
+    // Its paths are relative to the session's folder (the payload's `cwd`), else the workspace's.
+    const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : dirname(dirname(board));
+    return denial(boardPatchRefusal(board, patch, cwd));
+  }
   const command = commandText(input.tool_input?.command);
   if (command === undefined) return undefined;
   const reason = runsGitWorktreeAdd(command)
@@ -45,6 +66,10 @@ export function preToolUseAnswer(payload: string, { guard, clones }: HookSetup =
       : guard && writesOutsideTheCheckout(command)
         ? READ_ONLY_DENIALS[guard]
         : intoClone(command, input.cwd, clones);
+  return denial(reason);
+}
+
+function denial(reason: string | undefined): string | undefined {
   if (reason === undefined) return undefined;
   return JSON.stringify({
     hookSpecificOutput: {
@@ -93,7 +118,7 @@ export async function runCodexHook(subcommand: string | undefined, args: string[
   }
 }
 
-/** The hook's arguments, as `hookCommandLine` writes them: `[read-only|design] [--clones <base64 JSON>]`; else why not. */
+/** The hook's arguments, as `hookCommandLine` writes them: `[read-only|design] [--clones <base64 JSON>] [--board <path>]`; else why not. */
 export function hookSetup(args: string[]): HookSetup | string {
   const rest = [...args];
   const setup: HookSetup = { clones: [] };
@@ -106,6 +131,12 @@ export function hookSetup(args: string[]): HookSetup | string {
     const clones = decodeClones(rest[1]);
     if (clones === undefined) return "unreadable --clones";
     setup.clones = clones;
+    rest.splice(0, 2);
+  }
+  if (rest[0] === "--board") {
+    const board = rest[1];
+    if (!board || !isAbsolute(board)) return "unreadable --board";
+    setup.board = board;
     rest.splice(0, 2);
   }
   return rest.length === 0 ? setup : `unknown hook argument: ${rest[0]}`;
@@ -128,10 +159,11 @@ function decodeClones(text: string | undefined): SourceClone[] | undefined {
 }
 
 /** The shell command that runs this sidecar's hook, compiled or under `bun run`. */
-export function hookCommandLine({ guard, clones }: HookSetup = { clones: [] }): string {
+export function hookCommandLine({ guard, clones, board }: HookSetup = { clones: [] }): string {
   const program = Bun.isStandaloneExecutable ? [process.execPath] : [process.execPath, Bun.main];
   const given = clones.length > 0 ? ["--clones", Buffer.from(JSON.stringify(clones)).toString("base64")] : [];
-  return [...program, HOOK_COMMAND, PRE_TOOL_USE, ...(guard ? [guard] : []), ...given].map(quote).join(" ");
+  const kept = board ? ["--board", board] : [];
+  return [...program, HOOK_COMMAND, PRE_TOOL_USE, ...(guard ? [guard] : []), ...given, ...kept].map(quote).join(" ");
 }
 
 function quote(word: string): string {

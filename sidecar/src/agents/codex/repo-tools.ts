@@ -1,11 +1,23 @@
 // Codex's side of Chauffeur's tools: the repo tools (story 48), but in a delegated chat
-// `delegate` (story 49), and in an exploration `session_ensure` (session-tool.ts), dynamic tools in the `chauffeur` namespace given at `thread/start`
+// `delegate` (story 49), in an exploration `session_ensure` (session-tool.ts), and the board's
+// tools (board-tools.ts), dynamic tools in the `chauffeur` namespace given at `thread/start`
 // (Codex's experimental API) and kept by the thread when resumed. Codex calls them with
 // `item/tool/call`, answered once the tool is done (for `add_repo`, once the user answered; for
-// `delegate`, once the delegated chat did).
+// `delegate`, once the delegated chat did), never put to the user by Codex.
 
 import { DELEGATE, DELEGATE_DESCRIPTION, DELEGATE_SCHEMA, delegate, type DelegateHost } from "../delegate-tool.ts";
 import type { PendingRequests } from "../pending.ts";
+import {
+  type BoardToolsHost,
+  READ_BOARD,
+  READ_BOARD_DESCRIPTION,
+  READ_BOARD_SCHEMA,
+  readBoard,
+  UPDATE_BOARD,
+  UPDATE_BOARD_DESCRIPTION,
+  UPDATE_BOARD_SCHEMA,
+  updateBoard,
+} from "../board-tools.ts";
 import { SESSION_ENSURE, SESSION_ENSURE_DESCRIPTION, SESSION_ENSURE_SCHEMA, sessionEnsure, type SessionToolHost } from "../session-tool.ts";
 import {
   type AddRepoOptions,
@@ -24,7 +36,7 @@ import {
 } from "../repo-tools.ts";
 import type { DynamicToolCallParams, DynamicToolCallResponse, DynamicToolSpec } from "./protocol.ts";
 
-/** The tools a thread starts with: `delegate` but in a delegated chat, `session_ensure` in an exploration. */
+/** The tools a thread starts with: `delegate` but in a delegated chat, `session_ensure` in an exploration, and the board's. */
 export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure?: boolean } = {}): DynamicToolSpec[] {
   return [
     {
@@ -40,9 +52,30 @@ export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure
         ...(options.sessionEnsure
           ? [{ type: "function" as const, name: SESSION_ENSURE, description: SESSION_ENSURE_DESCRIPTION, inputSchema: SESSION_ENSURE_SCHEMA }]
           : []),
+        { type: "function", name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: READ_BOARD_SCHEMA },
+        { type: "function", name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_SCHEMA },
       ],
     },
   ];
+}
+
+/**
+ * Whether a thread's dynamic tools, as its rollout's `session_meta` keeps them (`dynamic_tools`),
+ * include the board's: a thread keeps the tools it started with, so one started before Chauffeur
+ * had them has none, and its instructions must not mention them. Read in Codex's form (a
+ * `chauffeur` namespace of functions) and in its older flat one (`{namespace, name}`).
+ */
+export function keepsBoard(dynamicTools: unknown): boolean {
+  if (!Array.isArray(dynamicTools)) return false;
+  const named = (tool: unknown, name: string) => typeof tool === "object" && tool !== null && Reflect.get(tool, "name") === name;
+  return dynamicTools.some((spec: unknown) => {
+    if (typeof spec !== "object" || spec === null) return false;
+    if (Reflect.get(spec, "type") === "namespace") {
+      const tools: unknown = Reflect.get(spec, "tools");
+      return named(spec, CHAUFFEUR_TOOLS) && Array.isArray(tools) && tools.some((tool) => named(tool, UPDATE_BOARD));
+    }
+    return Reflect.get(spec, "namespace") === CHAUFFEUR_TOOLS && named(spec, UPDATE_BOARD);
+  });
 }
 
 /**
@@ -51,7 +84,7 @@ export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure
  */
 export async function codexToolCall(
   params: DynamicToolCallParams,
-  host: RepoToolsHost & DelegateHost & SessionToolHost,
+  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost,
   requests: PendingRequests,
   options: AddRepoOptions & { detach?: AbortSignal } = {},
 ): Promise<DynamicToolCallResponse> {
@@ -60,6 +93,8 @@ export async function codexToolCall(
   else if (params.tool === LIST_REPOS) answer = await listRepos(host);
   else if (params.tool === ADD_REPO) answer = await addRepo(host, requests, params.arguments, options);
   else if (params.tool === SESSION_ENSURE) answer = await sessionEnsure(host, params.arguments, { signal: options.signal });
+  else if (params.tool === READ_BOARD) answer = await readBoard(host);
+  else if (params.tool === UPDATE_BOARD) answer = await updateBoard(host, params.arguments);
   else if (params.tool === DELEGATE) {
     answer = await delegate(host, params.arguments, { signal: options.signal, detach: options.detach, toolUseId: params.callId });
   } else answer = { text: `Chauffeur has no tool ${params.tool}.`, error: true };

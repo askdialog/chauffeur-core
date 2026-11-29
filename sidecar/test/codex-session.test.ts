@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { HookGuard } from "../src/agents/codex/hook.ts";
-import { designSandboxPolicy, designThreadConfig, LOCAL_CONTEXT_WINDOW, PLAN_NOTE, SANDBOX_NOTE } from "../src/agents/codex/options.ts";
+import type { HookGuard, HookSetup } from "../src/agents/codex/hook.ts";
+import { BOARD_NOTE, designSandboxPolicy, designThreadConfig, LOCAL_CONTEXT_WINDOW, PLAN_NOTE, SANDBOX_NOTE } from "../src/agents/codex/options.ts";
 import type { ServerNotification } from "../src/agents/codex/protocol.ts";
 import { codexChauffeurTools } from "../src/agents/codex/repo-tools.ts";
 import { CodexSession } from "../src/agents/codex/session.ts";
@@ -35,6 +35,7 @@ async function started(params: Partial<SessionStartParams> = {}, options: {
   let server: FakeAppServer | undefined;
   let ids = 0;
   let guard: HookGuard | undefined;
+  let hookSetup: HookSetup | undefined;
   const session = new CodexSession({ ...BASE, ...params }, host, {
     spawn: (spawnOptions) => {
       server = new FakeAppServer(spawnOptions);
@@ -45,6 +46,7 @@ async function started(params: Partial<SessionStartParams> = {}, options: {
     baseEnv: { PATH: "/usr/bin", HOME: "/home/me" },
     hookCommand: (asked) => {
       guard = asked.guard;
+      hookSetup = asked;
       return "hook" in options ? options.hook : HOOK;
     },
     initTimeoutMs: 500,
@@ -52,7 +54,7 @@ async function started(params: Partial<SessionStartParams> = {}, options: {
     newRequestId: () => `req-${++ids}`,
   });
   const result = await session.start();
-  return { session, host, result, server: server as FakeAppServer, guard };
+  return { session, host, result, server: server as FakeAppServer, guard, hookSetup };
 }
 
 test("start exposes the owned native root PID only when supplied by the spawned app-server", async () => {
@@ -98,7 +100,7 @@ describe("starting", () => {
     expect(server.options.executable).toBe("/usr/local/bin/codex");
     expect(server.options.cwd).toBe("/w");
     expect(server.options.env).toMatchObject({ PATH: "/usr/bin", HOME: "/home/me", CHAUFFEUR_WORKSPACE_ID: "ws-1" });
-    expect(server.options.args).toEqual(["-c", `hooks.PreToolUse=[{matcher="Bash", hooks=[{type="command", command=${JSON.stringify(HOOK)}}]}]`]);
+    expect(server.options.args).toEqual(["-c", `hooks.PreToolUse=[{matcher="^(Bash|apply_patch)$", hooks=[{type="command", command=${JSON.stringify(HOOK)}}]}]`]);
     expect(server.requests.map((r) => r.method)).toEqual(["initialize", "model/list", "hooks/list", "thread/start", "skills/list", "mcpServerStatus/list"]);
     expect(server.notified).toEqual(["initialized"]);
     const [init] = server.sent("initialize");
@@ -114,7 +116,7 @@ describe("starting", () => {
       approvalsReviewer: "user",
       sandbox: "workspace-write",
       model: "gpt-6-luna",
-      developerInstructions: `Ticket XYZ-1\n\n${SANDBOX_NOTE}`,
+      developerInstructions: `Ticket XYZ-1\n\n${BOARD_NOTE}\n\n${SANDBOX_NOTE}`,
       // Only Chauffeur's own hook is trusted, not the repo's.
       config: {
         "sandbox_workspace_write.writable_roots": ["/extra"],
@@ -177,9 +179,9 @@ describe("starting", () => {
 
   test("tells a writing thread to ask to leave the sandbox rather than give up", async () => {
     const { server } = await started({ permission_mode: "auto", append_system_prompt: undefined });
-    expect(server.sent("thread/start")[0].developerInstructions).toBe(SANDBOX_NOTE);
+    expect(server.sent("thread/start")[0].developerInstructions).toBe(`${BOARD_NOTE}\n\n${SANDBOX_NOTE}`);
     const explore = await started({ read_only: true, permission_mode: "plan", append_system_prompt: undefined }, { hook: `${HOOK} read-only` });
-    expect(explore.server.sent("thread/start")[0].developerInstructions).toBeUndefined();
+    expect(explore.server.sent("thread/start")[0].developerInstructions).toBe(BOARD_NOTE);
   });
 
   test("an exploration runs read-only without ever asking to leave the sandbox", async () => {
@@ -287,12 +289,61 @@ describe("starting", () => {
     expect(host.events[0]).toMatchObject({ type: "session_started", agent_session_id: "thread-old" });
   });
 
+  test("a resumed thread is told of the board only when its rollout says it has the board's tools", async () => {
+    // A rollout begins with its `session_meta` line, the thread's dynamic tools in it as Codex
+    // stores them (codex-rs/rollout's SessionMeta: `dynamic_tools`, Codex's own spec format).
+    const dir = mkdtempSync(join(tmpdir(), "codex-rollout-"));
+    try {
+      const rollout = (dynamicTools: unknown) => {
+        const path = join(dir, `rollout-${Math.random()}.jsonl`);
+        const meta = { id: "thread-old", timestamp: "2026-11-29T10:00:00.000Z", cwd: "/w", originator: "chauffeur", cli_version: "0.167.0", source: "vscode", base_instructions: { text: "You are Codex." } };
+        const first = { timestamp: "2026-11-29T10:00:00.000Z", type: "session_meta", payload: dynamicTools === undefined ? meta : { ...meta, dynamic_tools: dynamicTools } };
+        writeFileSync(path, `${JSON.stringify(first)}\n${JSON.stringify({ timestamp: "2026-11-29T10:00:01.000Z", type: "turn_context", payload: { cwd: "/w" } })}\n`);
+        return path;
+      };
+      const resumed = async (path: string | null, prepare: (server: FakeAppServer) => void = () => {}) => {
+        const { server, session } = await started(
+          { resume_session_id: "thread-old", append_system_prompt: "Ticket XYZ-1" },
+          {
+            prepare: (s) => {
+              s.rolloutPath = path;
+              prepare(s);
+            },
+          },
+        );
+        await session.stop();
+        expect(server.sent("thread/read")).toEqual([{ threadId: "thread-old", includeTurns: false }]);
+        return server.sent("thread/resume")[0].developerInstructions as string;
+      };
+      // Started since, with the board's tools: the paragraph goes with them.
+      expect(await resumed(rollout(codexChauffeurTools()))).toBe(`Ticket XYZ-1\n\n${BOARD_NOTE}\n\n${SANDBOX_NOTE}`);
+      // Codex's older flat form of the same tools.
+      expect(await resumed(rollout([{ namespace: "chauffeur", name: "update_board", description: "", inputSchema: {} }]))).toContain(BOARD_NOTE);
+      // Started before: the repo tools alone, or none; or a rollout that cannot be read.
+      const before = [
+        { type: "namespace", name: "chauffeur", description: "", tools: [{ type: "function", name: "list_repos", description: "", inputSchema: {} }] },
+        { type: "namespace", name: "elsewhere", description: "", tools: [{ type: "function", name: "update_board", description: "", inputSchema: {} }] },
+      ];
+      // A rollout that does not begin with its session_meta is not read further.
+      const unknown = join(dir, "unknown.jsonl");
+      writeFileSync(unknown, `${JSON.stringify({ type: "turn_context", payload: { dynamic_tools: codexChauffeurTools() } })}\n`);
+      for (const path of [rollout(before), rollout(undefined), unknown, join(dir, "missing.jsonl"), null]) {
+        expect(await resumed(path)).toBe(`Ticket XYZ-1\n\n${SANDBOX_NOTE}`);
+      }
+      expect(await resumed(rollout(codexChauffeurTools()), (s) => (s.handlers["thread/read"] = () => Promise.reject(new Error("no rollout"))))).not.toContain(BOARD_NOTE);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a thread that never had a turn, which Codex cannot resume, is replaced by a new one", async () => {
     const prepare = (s: FakeAppServer) => {
       s.handlers["thread/resume"] = () => Promise.reject(new Error("no rollout found for thread id thread-old"));
     };
     const { server, result, host } = await started({ resume_session_id: "thread-old" }, { prepare });
     expect(server.sent("thread/start")).toHaveLength(1);
+    // A new thread: the board's tools, and the paragraph with them.
+    expect(server.sent("thread/start")[0]).toMatchObject({ dynamicTools: codexChauffeurTools(), developerInstructions: `${BOARD_NOTE}\n\n${SANDBOX_NOTE}` });
     expect(result.agent_session_id).not.toBe("thread-old");
     expect(host.events[0]).toMatchObject({ type: "session_started", agent_session_id: result.agent_session_id });
   });
@@ -908,6 +959,32 @@ describe("approvals", () => {
     expect(server.sent("turn/steer")).toEqual([expect.objectContaining({ input: [expect.objectContaining({ text: "I declined that: Keep the build folder" })] })]);
   });
 
+  test("the hook is given the workspace's board, and a patch of it is refused rather than put to the user", async () => {
+    const board = "/w/.chauffeur/board.json";
+    const { session, server, host, hookSetup } = await started({ board_file: board, permission_mode: "plan" });
+    expect(hookSetup).toEqual({ clones: [], board });
+    session.send("go");
+    await flush();
+    server.push(codex.turnStarted("turn-1"));
+    const change = (path: string, move_path: string | null = null) => ({ path, kind: { type: "update" as const, move_path }, diff: "-a\n+b\n" });
+    server.push(codex.fileChangeStarted("p1", "turn-1", [change("/w/web/a.ts"), change(board)]));
+    server.push(codex.fileChangeStarted("p2", "turn-1", [change("/w/notes.md", ".chauffeur/board.json")]));
+    expect(await server.ask(codex.fileApproval(0, "p1"))).toEqual({ decision: "decline" });
+    expect(await server.ask(codex.fileApproval(1, "p2"))).toEqual({ decision: "decline" });
+    await flush();
+    expect(host.events.filter((e) => e.type === "permission_request")).toEqual([]);
+    expect(host.events.filter((e) => e.type === "notice").map((e) => (e as { message: string }).message)).toEqual([
+      expect.stringContaining("change it with the update_board tool"),
+      expect.stringContaining("change it with the update_board tool"),
+    ]);
+    expect(server.sent("turn/steer")[0].input[0].text).toContain("update_board");
+    // Any other change is put to the user as before.
+    server.push(codex.fileChangeStarted("p3", "turn-1", [change("/w/.chauffeur/plans/plan.md")]));
+    void server.ask(codex.fileApproval(2, "p3"));
+    await flush();
+    expect(host.events.at(-1)).toMatchObject({ type: "permission_request", tool_name: "apply_patch" });
+  });
+
   test("a file change approval shows the change it is about", async () => {
     const { session, server, host } = await started();
     server.push(codex.fileChangeStarted("patch-1"));
@@ -1106,6 +1183,27 @@ describe("repo tools", () => {
       params: { threadId: THREAD_ID, turnId: "turn-1", callId: `call-${id}`, namespace: "chauffeur", tool, arguments: args },
     }) as never;
 
+  test("read_board and update_board run against the daemon, never put to the user, its refusal the tool's error", async () => {
+    const { server, host } = await started({ permission_mode: "plan" });
+    host.board = { steps: [{ id: "s1", text: "Ticket 1", status: "pending", created_at: "2026-11-29T10:00:00Z" }], note: { text: "", version: 0 } } as never;
+    type Answer = { contentItems: Array<{ type: string; text: string }>; success: boolean };
+    const read = (await server.ask(toolCall(1, "read_board", {}))) as Answer;
+    expect(read.success).toBe(true);
+    expect(JSON.parse(read.contentItems[0]?.text ?? "")).toEqual(host.board);
+    const ops = [{ op: "set_status", id: "s1", status: "in_progress" }, { op: "add", text: "Ticket 2", planned_on: "2026-12-01" }];
+    const updated = (await server.ask(toolCall(2, "update_board", { ops }))) as Answer;
+    expect(updated.success).toBe(true);
+    expect(host.boardChanges).toEqual([ops as never]);
+    // Malformed input never reaches the daemon; a refusal comes back as the tool's error.
+    const malformed = (await server.ask(toolCall(3, "update_board", { ops: [] }))) as Answer;
+    expect(malformed.success).toBe(false);
+    host.boardError = new RpcError(ErrorCode.CONFLICT, "the board has no step s9; nothing was changed");
+    const refused = (await server.ask(toolCall(4, "update_board", { ops: [{ op: "remove", id: "s9" }] }))) as Answer;
+    expect(refused).toEqual({ contentItems: [{ type: "inputText", text: "Chauffeur did not change the board: the board has no step s9; nothing was changed" }], success: false });
+    expect(host.boardChanges).toHaveLength(1);
+    expect(host.events.filter((e) => e.type === "permission_request")).toEqual([]);
+  });
+
   test("list_repos lists the organization's repos, those in the workspace with their folder", async () => {
     const { server, host } = await started();
     const answer = (await server.ask(toolCall(1, "list_repos", {}))) as { contentItems: Array<{ text: string }>; success: boolean };
@@ -1185,9 +1283,9 @@ describe("repo tools", () => {
   test("delegate is offered when the daemon says so, and waits for the subagent's answer", async () => {
     const plain = await started();
     const tools = (spec: unknown) => (spec as Array<{ tools: Array<{ name: string }> }>)[0]?.tools.map((t) => t.name);
-    expect(tools(plain.server.sent("thread/start")[0]?.dynamicTools)).toEqual(["list_repos", "add_repo"]);
+    expect(tools(plain.server.sent("thread/start")[0]?.dynamicTools)).toEqual(["list_repos", "add_repo", "read_board", "update_board"]);
     const { server, host } = await started({ delegate: true });
-    expect(tools(server.sent("thread/start")[0]?.dynamicTools)).toEqual(["list_repos", "add_repo", "delegate"]);
+    expect(tools(server.sent("thread/start")[0]?.dynamicTools)).toEqual(["list_repos", "add_repo", "delegate", "read_board", "update_board"]);
 
     const call = server.ask(toolCall(9, "delegate", { agent: "claude", prompt: "Review the diff" }));
     await flush();
