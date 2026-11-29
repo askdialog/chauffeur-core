@@ -243,6 +243,15 @@ describe("the sidecar over JSON-RPC", () => {
     expect((await call("session.start", { ...START, chat_id: "c3", source_clones: [{ clone: "/code/web" }] }))?.error).toMatchObject({ code: -32602 });
   });
 
+  test("passes the board file the session's file tools never write on", async () => {
+    const { call, agent } = sidecar();
+    const board_file = "/ws/.chauffeur/board.json";
+    expect((await call("session.start", { ...START, board_file }))?.error).toBeUndefined();
+    expect(agent.sessions[0]?.params.board_file).toBe(board_file);
+    expect((await call("session.start", { ...START, chat_id: "c2" }))?.error).toBeUndefined();
+    expect(agent.sessions[1]?.params.board_file).toBeUndefined();
+  });
+
   test("passes the clones whose memory the session reads on, and checks them", async () => {
     const { call, agent } = sidecar();
     const memory_clones = ["/code/web", "/code/api"];
