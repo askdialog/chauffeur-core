@@ -69,8 +69,8 @@ describe("session_ensure is an exploration's tool", () => {
   test("Codex: a dynamic tool of the thread only when asked for, run against the daemon", async () => {
     const names = (options: { sessionEnsure?: boolean }) =>
       (codexChauffeurTools(options) as unknown as Array<{ tools: Array<{ name: string }> }>)[0]?.tools.map((t) => t.name);
-    expect(names({})).toEqual(["list_repos", "add_repo"]);
-    expect(names({ sessionEnsure: true })).toEqual(["list_repos", "add_repo", "session_ensure"]);
+    expect(names({})).toEqual(["list_repos", "add_repo", "read_board", "update_board"]);
+    expect(names({ sessionEnsure: true })).toEqual(["list_repos", "add_repo", "session_ensure", "read_board", "update_board"]);
     const host = new FakeHost();
     const answer = await codexToolCall(
       { threadId: "t", turnId: "turn", callId: "call-1", namespace: "chauffeur", tool: "session_ensure", arguments: { name: "aws-sso" } } as never,

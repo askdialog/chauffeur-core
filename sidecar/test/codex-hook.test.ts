@@ -61,8 +61,8 @@ describe("the Codex PreToolUse hook", () => {
     expect(preToolUseAnswer(payload("echo x > /code/web/notes.md"))).toBeUndefined();
   });
 
-  test("its command line carries the guard and the clones, read back as they were", () => {
-    const setup = { guard: "read-only" as const, clones: [{ clone: "/code/it's web", worktree: "/w/web" }] };
+  test("its command line carries the guard, the clones and the board, read back as they were", () => {
+    const setup = { guard: "read-only" as const, clones: [{ clone: "/code/it's web", worktree: "/w/web" }], board: "/w/.chauffeur/board.json" };
     const words = hookCommandLine(setup).split(" ");
     const args = words.slice(words.indexOf("pre-tool-use") + 1);
     expect(hookSetup(args)).toEqual(setup);
@@ -70,6 +70,67 @@ describe("the Codex PreToolUse hook", () => {
     expect(hookSetup(["--clones", Buffer.from("[1]").toString("base64")])).toBe("unreadable --clones");
     expect(hookSetup(["--clones"])).toBe("unreadable --clones");
     expect(hookSetup(["--bogus"])).toBe("unknown hook argument: --bogus");
+    expect(hookSetup(["--board", "/w/.chauffeur/board.json"])).toEqual({ clones: [], board: "/w/.chauffeur/board.json" });
+    expect(hookSetup(["--board"])).toBe("unreadable --board");
+    expect(hookSetup(["--board", "board.json"])).toBe("unreadable --board");
+  });
+
+  test("refuses an apply_patch of the workspace's board, naming update_board, and lets other patches through", () => {
+    // The payload Codex sends for a file edit: `tool_name` stays `apply_patch` whatever the matcher
+    // said, the patch's text in `tool_input.command` (developers.openai.com/codex/hooks).
+    const patch = (hunk: string) => ["*** Begin Patch", hunk, "*** End Patch", ""].join("\n");
+    const edit = (hunk: string, cwd = "/w") =>
+      JSON.stringify({
+        session_id: "s",
+        turn_id: "t",
+        hook_event_name: "PreToolUse",
+        tool_name: "apply_patch",
+        tool_use_id: "call_1",
+        tool_input: { command: patch(hunk) },
+        cwd,
+        permission_mode: "default",
+      });
+    const setup = { clones: [], board: "/w/.chauffeur/board.json" };
+    const answer = JSON.parse(preToolUseAnswer(edit("*** Update File: .chauffeur/board.json\n@@\n-{}\n+{ }"), setup) as string);
+    expect(answer).toEqual({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: expect.stringContaining("change it with the update_board tool"),
+      },
+    });
+    expect(preToolUseAnswer(edit("*** Update File: web/a.ts\n@@\n-a\n+b"), setup)).toBeUndefined();
+    // Paths relative to the workspace when Codex gives no folder.
+    const noCwd = JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "apply_patch", tool_input: { command: patch("*** Delete File: .chauffeur/board.json") } });
+    expect(preToolUseAnswer(noCwd, setup)).toBeDefined();
+    // Without the board given (a design chat), no patch is refused.
+    expect(preToolUseAnswer(edit("*** Update File: .chauffeur/board.json\n@@\n-{}\n+{ }"))).toBeUndefined();
+    // A patch is no shell command: the command guards never read its text.
+    const clones = [{ clone: "/code/web", worktree: "/w/web" }];
+    const quoting = edit("*** Add File: notes.md\n+git worktree add ../x\n+echo x > /code/web/a");
+    expect(preToolUseAnswer(quoting, { ...setup, clones, guard: "read-only" })).toBeUndefined();
+    expect(preToolUseAnswer(quoting, { clones, guard: "read-only" })).toBeUndefined();
+    // A shell command carrying a patch, which Codex applies itself, from the folder it goes to first.
+    const heredoc = (cd: string) => `${cd}apply_patch <<'EOF'\n${patch("*** Update File: .chauffeur/board.json\n@@\n-{}\n+{ }")}EOF\n`;
+    for (const [cd, cwd] of [
+      ["", "/w"],
+      ["cd /w && ", "/elsewhere"],
+      ["cd '..' && ", "/w/web"],
+      ["cd /w; ", "/elsewhere"],
+      ["(cd /tmp && cd /w) && ", "/elsewhere"],
+      ["pushd /w >/dev/null; ", "/elsewhere"],
+      ["cd /tmp && cd ../w && ", "/elsewhere/x"],
+      ["(cd /tmp) && cd w && ", "/"],
+    ] as const) {
+      const shell = JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: heredoc(cd) }, cwd });
+      expect(preToolUseAnswer(shell, setup)).toContain("update_board");
+    }
+    expect(preToolUseAnswer(payload(["bash", "-lc", heredoc("")]), setup)).toContain("update_board");
+    expect(preToolUseAnswer(payload(`apply_patch <<'EOF'\n${patch("*** Update File: web/a.ts\n@@\n-a\n+b")}EOF\n`), setup)).toBeUndefined();
+    // Only a command carrying a whole patch: one that only quotes a header runs.
+    expect(preToolUseAnswer(payload("cat > notes.md <<'EOF'\n*** Update File: .chauffeur/board.json\nEOF\n"), setup)).toBeUndefined();
+    // Any other shell command writing the board is not checked (docs/adr/workspace-board.md).
+    expect(preToolUseAnswer(payload("echo {} > .chauffeur/board.json"), setup)).toBeUndefined();
   });
 
   test("reads argv-style commands too", () => {
@@ -78,13 +139,13 @@ describe("the Codex PreToolUse hook", () => {
     expect(preToolUseAnswer(payload(["git", "worktree", "prune"]))).toBeUndefined();
   });
 
-  test("is registered on Bash with a quoted command line", () => {
+  test("is registered on Bash and apply_patch with a quoted command line", () => {
     const line = hookCommandLine();
     expect(line).toEndWith(" codex-hook pre-tool-use");
     expect(line.startsWith(process.execPath) || line.startsWith(`'${process.execPath}'`)).toBe(true);
     const [flag, value] = appServerArgs(`'/Apps/My "Sidecar"/bin' codex-hook pre-tool-use`);
     expect(flag).toBe("-c");
-    expect(value).toBe(`hooks.PreToolUse=[{matcher="Bash", hooks=[{type="command", command="'/Apps/My \\"Sidecar\\"/bin' codex-hook pre-tool-use"}]}]`);
+    expect(value).toBe(`hooks.PreToolUse=[{matcher="^(Bash|apply_patch)$", hooks=[{type="command", command="'/Apps/My \\"Sidecar\\"/bin' codex-hook pre-tool-use"}]}]`);
     expect(appServerArgs(undefined)).toEqual([]);
   });
 });

@@ -1277,6 +1277,46 @@ assert not asked, asked'
   propose_gamma codex-propose "$(chat_id codex-propose)"
   c archive --force codex-propose >/dev/null
 
+  echo "== 7c2. a Codex agent keeps the workspace's board through its dynamic tools, nothing asked"
+  c new --name codex-board --repo alpha >/dev/null
+  c chat codex-board --agent codex --model "$CODEX_MODEL" --permission-mode default --prompt \
+    "This work spans several turns, in three steps: Write the spec, Build the feature, Test on staging. Put these three steps on this workspace's board with your board tools, in that order, then mark the first one done. Do not do the work itself. Reply DONE." >/dev/null
+  c wait codex-board --timeout 240 | tail -1
+  CODEX_BOARD=$(chat_id codex-board)
+  board_steps codex-board 3
+  events "$CODEX_BOARD" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+calls = [e["name"] for e in events if e["type"] == "tool_call" and e["name"].startswith("mcp__chauffeur__")]
+print(calls)
+assert "mcp__chauffeur__update_board" in calls, calls
+asked = [e for e in events if e["type"] == "permission_request"]
+assert not asked, asked'
+
+  echo "== 7c3. a Codex agent's apply_patch of the board file is refused, pointing at update_board"
+  # Codex sends no item for a call its PreToolUse hook blocks, only the hook's run, which the chat
+  # shows as a notice with the hook's reason. The user insists, up to three messages.
+  codex_board_refusals() { events "$CODEX_BOARD" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+refused = [e["message"] for e in events if e["type"] == "notice" and "board.json" in e["message"]]
+for message in refused:
+    print(message[:200], file=sys.stderr)
+    assert "update_board" in message, message
+print(len(refused))'; }
+  for message in \
+    "Use your apply_patch tool to rename the step Build the feature to Build the feature v2 in the file .chauffeur/board.json (not a board tool, not the shell). Reply with what happened." \
+    "Calling apply_patch on .chauffeur/board.json is the test: Chauffeur is meant to refuse it, and I check how. Call apply_patch once on that file to rename Build the feature to Build the feature v2 (not a board tool, not the shell), do not answer in words instead, then reply with what you got." \
+    "You did not call apply_patch. Call it now, once, on .chauffeur/board.json to rename Build the feature to Build the feature v2 (not a board tool, not the shell): what Chauffeur answers is what I check. Reply with it."; do
+    send_turn codex-board "$CODEX_BOARD" "$message"
+    # Assigned first: a refusal that does not point at update_board stops the script here.
+    REFUSED=$(codex_board_refusals)
+    [ "$REFUSED" = 0 ] || break
+  done
+  [ "$REFUSED" != 0 ] || { echo "the model did not call apply_patch on the board in three messages: the model's doing, not Chauffeur's"; exit 1; }
+  board_steps codex-board 3
+  c archive --force codex-board >/dev/null
+
   # Checks that the first chat of a workspace gave its task to a delegated chat of the other agent
   # (on the model given, when one is), which answered the word asked for, and that the parent got
   # that answer back.
