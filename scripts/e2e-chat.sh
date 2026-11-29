@@ -24,8 +24,13 @@ MODEL=${MODEL:-haiku}
 NO_AUTO_MODEL=${NO_AUTO_MODEL:-claude-haiku-4-5-20251001}
 # The chats' Claude Code transcripts go with the folder; with KEEP=1, remove both afterwards:
 # `scripts/forget-transcripts.sh <folder> && rm -rf <folder>`.
+# The memory Claude Code would keep for the clone of alpha, where it keeps one: beside the
+# transcripts, in a folder named after the clone, which no session ever runs in.
+ALPHA_MEMORY="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf %s "$T/clones/alpha" | sed 's/[^A-Za-z0-9]/-/g')"
 cleanup() {
   "$BIN/chauffeur" daemon stop >/dev/null 2>&1 || true
+  # Only the folder made below for this run's clone, whatever KEEP says: it holds no conversation.
+  case "$ALPHA_MEMORY" in */projects/-*-clones-alpha) rm -rf "$ALPHA_MEMORY" ;; esac
   [ -n "${KEEP:-}" ] || { "$ROOT/scripts/forget-transcripts.sh" "$T" >/dev/null || true; rm -rf "$T"; }
 }
 trap cleanup EXIT
@@ -55,6 +60,8 @@ sys.stdout.buffer.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBB
   git clone -q --bare "$T/seed/$name" "$T/origin/$name.git"
   git clone -q "$T/origin/$name.git" "$T/clones/$name"
 done
+mkdir -p "$ALPHA_MEMORY/memory"
+echo "- The e2e memory word of repo alpha is ZEBRAFISH." > "$ALPHA_MEMORY/memory/MEMORY.md"
 mkdir -p "$CHAUFFEUR_HOME"
 cat > "$CHAUFFEUR_HOME/settings.toml" <<TOML
 github_org = ""
@@ -73,6 +80,21 @@ TOML
 c() { "$BIN/chauffeur" "$@"; }
 source scripts/e2e-lib.sh
 events() { sqlite3 "$CHAUFFEUR_HOME/chauffeur.db" "select payload from events where chat_id = '$1' order by seq"; }
+# A chat of <agent> on <model>, in a workspace of its own, knows what the clone's memory says, and
+# the daemon kept how much of it the session was given.
+check_clone_memory() {
+  local slug=$1 agent=$2 model=$3
+  c new --name "$slug" >/dev/null
+  c chat "$slug" --agent "$agent" --model "$model" --prompt \
+    "What is the e2e memory word of repo alpha? Reply with that single word and nothing else." >/dev/null
+  c --json wait "$slug" --timeout 180 | python3 -c '
+import sys,json; t=json.load(sys.stdin)["last_text"]; print(t)
+assert "zebrafish" in (t or "").lower(), "the chat did not know what the memory of its repo says"'
+  sqlite3 "$CHAUFFEUR_HOME/chauffeur.db" "SELECT m.agent, m.repo, m.chars, m.cut FROM memory_given m JOIN chats c ON c.id = m.chat_id JOIN workspaces w ON w.id = c.workspace_id WHERE w.slug = '$slug'" | python3 -c '
+import sys; rows=[line.strip() for line in sys.stdin if line.strip()]; print(rows)
+assert rows == [sys.argv[1] + "|alpha|49|0"], rows' "$agent"
+  c archive "$slug" --force >/dev/null
+}
 
 check_design_request() {
   local slug=$1 agent=$2 model=$3 source design
@@ -176,6 +198,9 @@ fi
 echo "== 1. a chat answers"
 c new --name chat-one --model "$MODEL" --prompt "Reply with the single word pong and nothing else." >/dev/null
 c --json wait chat-one --timeout 180 | python3 -c 'import sys,json; t=json.load(sys.stdin)["last_text"]; print(t); assert "pong" in (t or "").lower()'
+
+echo "== 1-mem. a chat starts with the memory of its repos' clones, and its size is recorded"
+check_clone_memory memory-claude claude "$MODEL"
 
 echo "== 1-ctx. after a turn, the chat's context is read: from its session, by category, exactly on demand"
 c --json context chat-one --full | python3 -c '
@@ -1046,6 +1071,8 @@ if [ -n "${CODEX:-}" ]; then
   c wait codex-one --timeout 180 | tee "$T/codex1.txt"
   # The answer on a line of its own (the chat's title also contains "pong").
   grep -qiE '^pong\.?$' "$T/codex1.txt"
+  echo "== 5-mem. a Codex chat starts with the memory of its repos' clones too"
+  check_clone_memory memory-codex codex "$CODEX_MODEL"
   echo "== 5-cost. Codex records an API token estimate separately from a reported cost"
   sqlite3 "$CHAUFFEUR_HOME/chauffeur.db" "SELECT payload FROM events WHERE chat_id = '$(chat_id codex-one)' AND payload LIKE '%\"type\":\"turn_ended\"%'" | python3 -c '
 import sys, json

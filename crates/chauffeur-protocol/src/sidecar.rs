@@ -776,8 +776,9 @@ pub struct SessionStartParams {
     #[ts(optional)]
     pub brands_dir: Option<String>,
     /// The clones of the workspace's repos whose Claude memory the user did not turn off, the first
-    /// asked first, given to a Claude chat: its session starts with the first one's Claude Code
-    /// memory and is pointed at the others', all read-only (docs/adr/claude-memory-per-repo.md).
+    /// asked first: a session of any agent starts with the index of each one's Claude Code memory,
+    /// within one size shared between them, all read-only
+    /// (docs/adr/memory-in-the-agents-own-files.md).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub memory_clones: Vec<String>,
@@ -866,6 +867,23 @@ pub struct SessionStartResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub native_pid: Option<u32>,
+    /// The memory the session was given at its start, per clone that has one; none on a session
+    /// that was given none (a resumed Vibe session takes no instructions).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<MemoryGiven>>", optional)]
+    pub memory: Vec<MemoryGiven>,
+}
+
+/// What a session was given of one clone's Claude Code memory.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct MemoryGiven {
+    /// The clone, as `memory_clones` named it.
+    pub clone: String,
+    /// The characters of its index the session was given.
+    pub chars: u32,
+    /// Whether the index was longer than what was given.
+    pub cut: bool,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { VibeSession } from "../src/agents/vibe/session.ts";
 import type { SessionStartParams } from "../src/protocol.ts";
 import { FakeAcp, SESSION_ID } from "./support/acp-fakes.ts";
+import { memoryDir } from "./support/claude-options.ts";
 import { FakeHost, flush } from "./support/fakes.ts";
 
 const BASE: SessionStartParams = {
@@ -338,4 +342,37 @@ test("Vibe's edit of the board is refused in its permission request, its step st
   expect(host.types()).not.toContain("permission_request");
   acp.endPrompt();
   await session.stop();
+});
+/** A clone with a Claude Code memory, and the Claude config folder that holds it. */
+function cloneWithMemory(index: string): { clone: string; config: string; dir: string; remove: () => void } {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "session-memory-")));
+  const [clone, config] = [join(root, "web"), join(root, "claude")];
+  const dir = memoryDir(config, clone);
+  mkdirSync(clone);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "MEMORY.md"), index);
+  return { clone, config, dir, remove: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+test("a new Vibe session is given the memory of the workspace's repos after Chauffeur's instructions; a resumed one is given none", async () => {
+  const web = cloneWithMemory("- Deploy staging first\n");
+  try {
+    const params = { memory_clones: [web.clone], env: { CLAUDE_CONFIG_DIR: web.config }, append_system_prompt: "Work in Chauffeur.", prompt: "Hello" };
+    const { session, acp, result } = await started(params);
+    await flush();
+    const [first] = acp.sent("session/prompt") as { prompt: { type: string; text: string }[] }[];
+    const instructions = first?.prompt[0]?.text ?? "";
+    expect(instructions.startsWith("<chauffeur-instructions>\nWork in Chauffeur.\n\n")).toBe(true);
+    expect(instructions).toContain(`<user-memory path="${web.dir}/MEMORY.md">\n- Deploy staging first\n</user-memory>`);
+    expect(result.memory).toEqual([{ clone: web.clone, chars: 22, cut: false }]);
+    await session.stop();
+
+    const resumed = await started({ ...params, resume_session_id: SESSION_ID });
+    await flush();
+    expect(JSON.stringify(resumed.acp.sent("session/prompt"))).not.toContain("user-memory");
+    expect(resumed.result.memory).toBeUndefined();
+    await resumed.session.stop();
+  } finally {
+    web.remove();
+  }
 });

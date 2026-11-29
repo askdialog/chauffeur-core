@@ -161,7 +161,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [The phone creates a workspace on the Mac](mobile-workspace-creation.md) | 2026-11-15 | accepted |
 | [Reviews starts a fix in a new workspace and records the decision](reviews-fix-with-an-agent.md) | 2026-11-15 | accepted |
 | [Review conversations are read from Reviews, not listed in the sidebar](reviews-without-sidebar-conversations.md) | 2026-11-15 | accepted |
-| [Chats read the Claude memory of their repo](claude-memory-per-repo.md) | 2026-11-16 | accepted |
+| [Chats read the Claude memory of their repo](claude-memory-per-repo.md) | 2026-11-16 | accepted; its limits on writing and on the first repo alone are superseded by [memory-in-the-agents-own-files](memory-in-the-agents-own-files.md) |
 | [Reconnect MCP servers directly from their warning](direct-mcp-reconnection.md) | 2026-11-16 | accepted |
 | [Reactivate an archived exploration](reactivate-archived-explorations.md) | 2026-11-16 | accepted |
 | [Child workspaces have no count limit](unlimited-child-workspaces.md) | 2026-11-16 | accepted |
@@ -202,4 +202,5 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Esc gives the interrupted message back to the composer, and Esc twice empties it](esc-gives-back-the-message-and-double-esc-empties.md) | 2026-11-25 | accepted |
 | [Codex is updated from Chauffeur, in Settings › Agents and beside the error it causes](update-codex-from-chauffeur.md) | 2026-11-26 | accepted |
 | [A design share's link shows a preview of the design to anyone who has it](design-link-previews.md) | 2026-11-27 | accepted |
+| [Memory and global instructions stay in the agents' own files](memory-in-the-agents-own-files.md) | 2026-11-27 | accepted |
 | [Each workspace has a board its agent keeps: steps and a note](workspace-board.md) | 2026-11-28 | accepted |

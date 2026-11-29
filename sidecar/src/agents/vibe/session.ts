@@ -14,6 +14,7 @@ import { ErrorCode, type Attachment, type ChatEvent, type PermissionMode, type R
 import { RpcError, type RpcId } from "../../rpc/peer.ts";
 import { settlesWithin } from "../../util/settles-within.ts";
 import { SIDECAR_VERSION, VIBE_VERSION } from "../../version.ts";
+import { type CloneMemory, memoriesGiven, memoriesPrompt, readCloneMemories } from "../clone-memory.ts";
 import type { AgentSession, SessionChanges, SessionHost } from "../agent.ts";
 import { attachmentNote, isImage } from "../attachments.ts";
 import { notice } from "../claude/events.ts";
@@ -67,6 +68,8 @@ export class VibeSession implements AgentSession {
   private state: State = "new";
   private stopping: Promise<void> | undefined;
   private sessionId = "";
+  /** The memory of the workspace's repos this session was given: none when it resumes. */
+  private memories: CloneMemory[] = [];
   private failStart: ((error: unknown) => void) | undefined;
   /** Between our `turn_started` and `turn_ended`. */
   private busy = false;
@@ -115,6 +118,14 @@ export class VibeSession implements AgentSession {
     if (this.state !== "new") throw new RpcError(ErrorCode.CONFLICT, "session already started");
     this.state = "starting";
     const env = { ...this.deps.baseEnv, ...this.params.env };
+    // A resumed session takes no instructions, so no memory either.
+    const clones = this.params.memory_clones ?? [];
+    if (!this.params.resume_session_id && clones.length > 0) {
+      this.memories = await readCloneMemories(clones, env);
+      // Stopped while the memory was read: no agent is started for a stopped session.
+      if (this.state !== "starting") throw new RpcError(ErrorCode.UNAVAILABLE, "the session was stopped while starting");
+      this.instructions = [this.instructions, memoriesPrompt(this.memories, "vibe")].filter(Boolean).join("\n\n") || undefined;
+    }
     let connection: AcpConnection;
     try {
       const executable = this.deps.resolveExecutable(env);
@@ -171,7 +182,11 @@ export class VibeSession implements AgentSession {
       this.queue.unshift({ text: this.params.prompt ?? "", attachments: this.params.prompt_attachments });
     }
     this.flushQueue();
-    return { agent_session_id: this.sessionId, ...(connection.pid === undefined ? {} : { native_pid: connection.pid }) };
+    return {
+      agent_session_id: this.sessionId,
+      ...(connection.pid === undefined ? {} : { native_pid: connection.pid }),
+      ...(this.memories.length > 0 ? { memory: memoriesGiven(this.memories) } : {}),
+    };
   }
 
   /** Opens the native session and applies the chat's settings before the first prompt. */

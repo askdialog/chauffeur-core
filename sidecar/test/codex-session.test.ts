@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HookGuard, HookSetup } from "../src/agents/codex/hook.ts";
@@ -9,6 +9,7 @@ import { codexChauffeurTools } from "../src/agents/codex/repo-tools.ts";
 import { CodexSession } from "../src/agents/codex/session.ts";
 import { ErrorCode, type SessionStartParams } from "../src/protocol.ts";
 import { RpcError } from "../src/rpc/peer.ts";
+import { memoryDir } from "./support/claude-options.ts";
 import { codex, FakeAppServer, HOOK, THREAD_ID } from "./support/codex-fakes.ts";
 import { FakeHost, flush } from "./support/fakes.ts";
 
@@ -1373,4 +1374,35 @@ describe("repo tools", () => {
     } as never);
     expect(host.events.at(-1)).toMatchObject({ type: "tool_result", tool_use_id: "call-7", output: "In this workspace (w):", is_error: false });
   });
+});
+
+/** A clone with a Claude Code memory, and the Claude config folder that holds it. */
+function cloneWithMemory(index: string): { clone: string; config: string; dir: string; remove: () => void } {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "session-memory-")));
+  const [clone, config] = [join(root, "web"), join(root, "claude")];
+  const dir = memoryDir(config, clone);
+  mkdirSync(clone);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "MEMORY.md"), index);
+  return { clone, config, dir, remove: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+test("a Codex thread starts with the memory of the workspace's repos, and says how much it was given", async () => {
+  const web = cloneWithMemory("- Deploy staging first\n");
+  try {
+    const { server, result, session } = await started({ memory_clones: [web.clone, "/no/such/clone"], env: { CLAUDE_CONFIG_DIR: web.config }, append_system_prompt: "Ticket XYZ-1" });
+    const instructions = server.sent("thread/start")[0].developerInstructions as string;
+    expect(instructions.startsWith("Ticket XYZ-1\n\n")).toBe(true);
+    expect(instructions).toContain(`<user-memory path="${web.dir}/MEMORY.md">\n- Deploy staging first\n</user-memory>`);
+    expect(instructions).toContain("never write to these folders");
+    expect(instructions.endsWith(SANDBOX_NOTE)).toBe(true);
+    expect(result.memory).toEqual([{ clone: web.clone, chars: 22, cut: false }]);
+    await session.stop();
+
+    const none = await started();
+    expect(none.result.memory).toBeUndefined();
+    await none.session.stop();
+  } finally {
+    web.remove();
+  }
 });

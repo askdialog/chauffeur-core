@@ -331,15 +331,16 @@ describe("starting", () => {
     expect(fixture.host.events).toEqual([]);
   });
 
-  test("hands the memories of the workspace's clones to the agent's options", async () => {
+  test("hands the memories of the workspace's clones to the agent's options, and says how much it was given", async () => {
     const config = realpathSync(mkdtempSync(join(tmpdir(), "memories-")));
     try {
       const api = join(config, "code", "api");
       mkdirSync(api, { recursive: true });
       mkdirSync(memoryDir(config, api), { recursive: true });
       writeFileSync(join(memoryDir(config, api), "MEMORY.md"), "- api note\n");
-      const { query } = await started({ memory_clones: [join(config, "code", "web"), api], env: { ...BASE.env, CLAUDE_CONFIG_DIR: config } });
-      expect(appended(query.options)).toContain(`\`${api}\`: \`${memoryDir(config, api)}\``);
+      const { query, result } = await started({ memory_clones: [join(config, "code", "web"), api], env: { ...BASE.env, CLAUDE_CONFIG_DIR: config } });
+      expect(appended(query.options)).toContain(`<user-memory path="${memoryDir(config, api)}/MEMORY.md">\n- api note\n</user-memory>`);
+      expect(result?.memory).toEqual([{ clone: api, chars: 10, cut: false }]);
     } finally {
       rmSync(config, { recursive: true, force: true });
     }

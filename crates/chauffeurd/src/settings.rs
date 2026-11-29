@@ -76,9 +76,9 @@ pub struct UserSettings {
     /// the repo's clone (docs/adr/clone-local-claude-settings.md); `[repos.<name>]` can say
     /// otherwise for one repo.
     pub clone_local_claude_settings: bool,
-    /// A Claude chat starts with the Claude Code memory of the workspace's first repo's clone and
-    /// is pointed at the other repos' (docs/adr/claude-memory-per-repo.md); `[repos.<name>]` can
-    /// say otherwise for one repo.
+    /// A chat starts with the Claude Code memory of each of its workspace's repos' clones
+    /// (docs/adr/memory-in-the-agents-own-files.md); `[repos.<name>]` can say otherwise for one
+    /// repo.
     pub clone_claude_memory: bool,
     /// Explicit clone paths and default branches, by repo name.
     pub repos: BTreeMap<String, RepoOverride>,

@@ -10,6 +10,7 @@ export type {
   Attachment,
   AgentModel,
   NativeAccountInfo,
+  MemoryGiven,
   AgentUsageResult,
   AgentLoginEndedParams,
   AgentLoginResult,

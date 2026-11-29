@@ -2858,6 +2858,13 @@ while IFS= read -r line; do
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"session_id":"%s-fork"}}}}\n' "$id" "$sid" ;;
     *'"method":"session.withdraw"'*)
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"withdrawn":true}}}}\n' "$id" ;;
+    *'"method":"session.start"'*)
+      clone=$(printf '%s' "$line" | sed -n 's/.*"memory_clones":\["\([^"]*\)".*/\1/p')
+      if [ -n "$clone" ]; then
+        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"agent_session_id":null,"memory":[{{"clone":"%s","chars":120,"cut":true}},{{"clone":"/not/of/the/workspace","chars":7,"cut":false}}]}}}}\n' "$id" "$clone"
+      else
+        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"agent_session_id":null}}}}\n' "$id"
+      fi ;;
     *'"method":"agent.subagent_messages"'*)
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"agent_id":null,"found":false,"events":[]}}}}\n' "$id" ;;
     *) [ -n "$id" ] && printf '{{"jsonrpc":"2.0","id":%s,"result":{{"closed":true}}}}\n' "$id" ;;
@@ -3037,8 +3044,7 @@ fn session_start(log: &Path, chat: &str) -> serde_json::Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn claude_sessions_are_given_their_repos_clones_to_read_their_memories_the_first_asked_loaded()
- {
+async fn sessions_of_every_agent_are_given_their_repos_clones_and_what_they_read_is_recorded() {
     use chauffeur_protocol::model::ChatKind;
 
     let f = fixture(47430);
@@ -3085,16 +3091,30 @@ async fn claude_sessions_are_given_their_repos_clones_to_read_their_memories_the
                 .unwrap();
             d.chats.send(&chat.id, "What do I know?").await.unwrap();
             let start = session_start(&log, &chat.id);
-            // The first repo's memory is loaded, the others' pointed at.
-            let clones = &start["params"]["memory_clones"];
-            match agent {
-                AgentKind::Claude => assert_eq!(
-                    clones,
-                    &serde_json::json!([clone(asked[0]), clone(asked[1])]),
-                    "{start}"
-                ),
-                _ => assert!(clones.is_null(), "{start}"),
-            }
+            // Every agent reads its repos' memories, in the order asked.
+            assert_eq!(
+                start["params"]["memory_clones"],
+                serde_json::json!([clone(asked[0]), clone(asked[1])]),
+                "{start}"
+            );
+            // What the session says it was given is kept, by repo; a clone that is not the
+            // workspace's is not.
+            let given: Vec<(String, String, u32, bool)> = d
+                .store
+                .with(|c| {
+                    c.prepare(
+                        "SELECT agent, repo, chars, cut FROM memory_given WHERE chat_id = ?1",
+                    )?
+                    .query_map([&chat.id], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })?
+                    .collect()
+                })
+                .unwrap();
+            assert_eq!(
+                given,
+                vec![(agent.as_str().to_string(), asked[0].to_string(), 120, true)]
+            );
         }
     }
 }

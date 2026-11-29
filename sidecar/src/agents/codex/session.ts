@@ -35,6 +35,7 @@ import {
 import { RpcError, type RpcId } from "../../rpc/peer.ts";
 import { CODEX_APP_SERVER_VERSION, SIDECAR_VERSION } from "../../version.ts";
 import type { AgentSession, SessionChanges, SessionHost } from "../agent.ts";
+import { type CloneMemory, memoriesGiven, memoriesPrompt, readCloneMemories } from "../clone-memory.ts";
 import { McpTracker } from "../mcp.ts";
 import { type CodexConfigRead, type CodexDeclaration, codexDeclaration, codexDeclaredIn, codexMissingEnv, unsetVariables } from "../mcp-env.ts";
 import { notice } from "../claude/events.ts";
@@ -162,6 +163,8 @@ export class CodexSession implements AgentSession {
   private pendingFast: boolean | undefined;
   /** The mode's approval policy and sandbox are to be sent with the next turn (also the first turn of a thread begun in another sandbox). */
   private modeChanged = false;
+  /** The memory of the workspace's repos this session was given. */
+  private memories: CloneMemory[] = [];
   private readonly mcp: McpTracker;
   /** The environment Codex was started with. */
   private agentEnv: Record<string, string | undefined> = {};
@@ -222,6 +225,12 @@ export class CodexSession implements AgentSession {
       env.CODEX_SECURITY_GIT = "/usr/bin/git";
     }
     this.agentEnv = env;
+    const clones = this.params.memory_clones ?? [];
+    if (clones.length > 0) {
+      this.memories = await readCloneMemories(clones, env);
+      // Stopped while the memory was read: no agent is started for a stopped session.
+      if (this.state !== "starting") throw new RpcError(ErrorCode.UNAVAILABLE, "the session was stopped while starting");
+    }
     let server: AppServer;
     let hook: string | undefined;
     try {
@@ -277,7 +286,11 @@ export class CodexSession implements AgentSession {
       this.queue.unshift({ text: this.params.prompt ?? "", attachments: this.params.prompt_attachments });
     }
     this.flushQueue();
-    return { agent_session_id: this.threadId, ...(server.pid === undefined ? {} : { native_pid: server.pid }) };
+    return {
+      agent_session_id: this.threadId,
+      ...(server.pid === undefined ? {} : { native_pid: server.pid }),
+      ...(this.memories.length > 0 ? { memory: memoriesGiven(this.memories) } : {}),
+    };
   }
 
   send(text: string, attachments: Attachment[] = [], messageId?: string): void {
@@ -506,7 +519,7 @@ export class CodexSession implements AgentSession {
     // A thread that may not leave its sandbox is not told to ask. The board's paragraph goes with
     // its tools: to a thread given them, never to one started without them.
     const instructions = (board: boolean) => {
-      const text = [this.params.append_system_prompt, board ? BOARD_NOTE : undefined, this.params.read_only || design ? undefined : SANDBOX_NOTE]
+      const text = [this.params.append_system_prompt, board ? BOARD_NOTE : undefined, memoriesPrompt(this.memories, "codex"), this.params.read_only || design ? undefined : SANDBOX_NOTE]
         .filter(Boolean)
         .join("\n\n");
       return text ? { developerInstructions: text } : {};

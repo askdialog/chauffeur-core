@@ -38,7 +38,7 @@ import { contextUsageOf } from "./context.ts";
 import { ClaudeEventMapper, notice } from "./events.ts";
 import { buildHooks, type Confinement, type WriteFolder, writeRefusal } from "./hooks.ts";
 import { jevPluginDir } from "./jev.ts";
-import { readCloneMemories } from "./memory.ts";
+import { type CloneMemory, memoriesGiven, readCloneMemories } from "../clone-memory.ts";
 import { buildClaudeOptions, effortLevel, PERMISSION_MODES } from "./options.ts";
 import { claudeRepoTools } from "./repo-tools.ts";
 import { PendingRequests } from "../pending.ts";
@@ -161,6 +161,8 @@ export class ClaudeSession implements AgentSession {
   private clearing = false;
   /** The session id of the last init. */
   private sessionSeen: string | undefined;
+  /** The memory of the workspace's repos this session was given. */
+  private memories: CloneMemory[] = [];
   /** The permission mode the chat asks for: auto may be unavailable, see `effectiveMode`. */
   private requestedMode: SdkPermissionMode;
   /** The permission mode Claude Code runs in, as last reported to the daemon. */
@@ -212,11 +214,11 @@ export class ClaudeSession implements AgentSession {
           ? { kind: "plans", dir: plans, cwd }
           : undefined;
       const clones = this.params.memory_clones ?? [];
-      const memories = clones.length > 0 ? await readCloneMemories(clones, { ...this.deps.baseEnv, ...this.params.env }) : undefined;
+      if (clones.length > 0) this.memories = await readCloneMemories(clones, { ...this.deps.baseEnv, ...this.params.env });
       // Stopped while the memory was read: no agent is started for a stopped session.
       if (this.state !== "starting") throw new RpcError(ErrorCode.UNAVAILABLE, "the session was stopped while starting");
       const options = buildClaudeOptions(this.params, {
-        memories,
+        memories: this.memories,
         baseEnv: this.deps.baseEnv,
         executable: this.deps.resolveExecutable(),
         canUseTool: claudeCanUseTool(
@@ -282,7 +284,11 @@ export class ClaudeSession implements AgentSession {
     this.markReady();
     if (this.requestedMode === "auto" && lacksAutoMode(init, this.params.model)) await this.fallBackFromAuto();
     this.mcp.start();
-    return { agent_session_id: this.params.resume_session_id ?? null, ...(this.process.pid === undefined ? {} : { native_pid: this.process.pid }) };
+    return {
+      agent_session_id: this.params.resume_session_id ?? null,
+      ...(this.process.pid === undefined ? {} : { native_pid: this.process.pid }),
+      ...(this.memories.length > 0 ? { memory: memoriesGiven(this.memories) } : {}),
+    };
   }
 
   /** The session's MCP servers as Claude Code reports them (not the SDK's in-process ones). */
