@@ -13,7 +13,7 @@ import { memoryDir } from "./support/claude-options.ts";
 import { codex, FakeAppServer, HOOK, THREAD_ID } from "./support/codex-fakes.ts";
 import { FakeHost, flush } from "./support/fakes.ts";
 
-/** The board's paragraph the daemon gives a Codex chat (but a design chat). */
+/** The board's paragraph the daemon gives a Codex chat, all but design chats. */
 const BOARD_NOTE = "Keep this workspace's board with read_board and update_board.";
 
 const BASE: SessionStartParams = {
