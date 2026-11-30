@@ -37,6 +37,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 libc = "0.2"
 rand = "0.10"
 regex = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
 percent-encoding = "2"
 globset = "0.4"
 walkdir = "2"

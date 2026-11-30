@@ -494,10 +494,29 @@ pub fn change(homes: &Homes, params: &InstructionChangeParams) -> Result<GlobalI
             }
         }
     }
-    for (file, one, _) in done {
-        finish(file, &one);
+    let left: Vec<String> = done
+        .iter()
+        .filter_map(|(file, one, _)| finish(file, one))
+        .collect();
+    if !left.is_empty() {
+        return Err(Error::ConflictWith(
+            format!(
+                "The change was made, but Chauffeur could not remove its temporary file {}: \
+                 remove it by hand",
+                left.join(" and ")
+            ),
+            json!({ "changed": params_agent(&params.change) }),
+        ));
     }
     Ok(get(homes))
+}
+
+/// An agent a change writes to, for the page to read the files again.
+fn params_agent(change: &InstructionChange) -> InstructionAgent {
+    touched(change)
+        .first()
+        .copied()
+        .unwrap_or(InstructionAgent::Claude)
 }
 
 /// The files a change may write.
@@ -642,24 +661,81 @@ fn find(file: &Loaded, text: &str, nth: u32) -> Result<Block> {
         })
 }
 
-/// `block`, when the page can change it surely: not one holding a comment (which the page would
-/// change with it), a quote, HTML or a table line, nor a list item running on a line not
-/// indented under it, whose end Markdown decides by rules the page does not follow.
+/// `block`, when the page can change it surely: CommonMark itself reads its lines as one
+/// paragraph of the document, or one list item of a list of the document holding one paragraph
+/// and nothing else, without HTML or a comment. Anything else (a block inside another, code, a
+/// quote, a table, HTML, a span the reading here bounded otherwise) is left to the editor.
 fn changeable(block: Block, file: &Loaded) -> Result<Block> {
-    let unsure = block.unsure
-        || block.text.contains("<!--")
-        || block
-            .text
-            .lines()
-            .any(|line| line.trim_start().starts_with(['>', '<', '|']));
-    if unsure {
+    if block.unsure || !confirmed(file.text(), block.start, block.end) {
         return Err(Error::BadRequest(format!(
             "This instruction holds more than plain text in {} (a comment, a quote, HTML, a table, \
-             a code block never closed, or a line not indented under it): change it in your editor",
+             code, a sub-list, or a line not indented under it): change it in your editor",
             file.path
         )));
     }
     Ok(block)
+}
+
+/// Whether CommonMark reads the lines `start..end` of `text` as one plain paragraph or one plain
+/// list item at the document's top level. Ranges are compared without the indentation before
+/// them and the line endings and blank lines after them.
+fn confirmed(text: &str, start: usize, end: usize) -> bool {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    let all = lines(text);
+    let offset = |line: usize| all[..line].iter().map(|l| l.len()).sum::<usize>();
+    let span = |from: usize, to: usize| {
+        let from =
+            from + text[from..to].len() - text[from..to].trim_start_matches([' ', '\t']).len();
+        let to = from
+            + text[from..to]
+                .trim_end_matches([' ', '\t', '\r', '\n'])
+                .len();
+        (from, to)
+    };
+    let wanted = span(offset(start), offset(end));
+    let mut depth = 0usize;
+    // The top-level paragraph or item being read: its span, and whether it stays plain.
+    let mut current: Option<((usize, usize), bool, usize)> = None;
+    for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                let top_paragraph = depth == 0 && matches!(tag, Tag::Paragraph);
+                let top_item = depth == 1 && matches!(tag, Tag::Item) && current.is_none();
+                if top_paragraph || top_item {
+                    current = Some((span(range.start, range.end), true, 0));
+                } else if let Some((_, plain, paragraphs)) = current.as_mut() {
+                    // Inside an item, one paragraph and nothing else.
+                    match tag {
+                        Tag::Paragraph if depth == 2 => *paragraphs += 1,
+                        Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } => {}
+                        _ => *plain = false,
+                    }
+                    if *paragraphs > 1 {
+                        *plain = false;
+                    }
+                }
+                depth += 1;
+            }
+            Event::End(tag) => {
+                depth -= 1;
+                let closes = (depth == 0 && matches!(tag, TagEnd::Paragraph))
+                    || (depth == 1 && matches!(tag, TagEnd::Item));
+                if closes
+                    && let Some((found, plain, _)) = current.take()
+                    && found == wanted
+                {
+                    return plain;
+                }
+            }
+            Event::Html(_) | Event::InlineHtml(_) => {
+                if let Some((_, plain, _)) = current.as_mut() {
+                    *plain = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// A new instruction's text, its line endings `\n`; refused when empty, several paragraphs, or
@@ -1322,12 +1398,28 @@ fn replace(file: &Loaded, block: &Block, text: &str) -> Result<String> {
             }
         })
         .collect();
-    checked(
+    let new = checked(
         file,
         &parsed,
         splice(&all, block.start, block.end, &new),
         expected,
-    )
+    )?;
+    // The new text reads, as CommonMark has it, as the same plain instruction.
+    let now = parse(&new)
+        .blocks
+        .into_iter()
+        .find(|b| b.start == block.start);
+    if !now.is_some_and(|b| !b.unsure && confirmed(&new, b.start, b.end)) {
+        return Err(Error::BadRequestWith(
+            format!(
+                "This text would not read as one plain instruction in {}: write it as plain \
+                 sentences",
+                file.path
+            ),
+            json!({ "field": "text" }),
+        ));
+    }
+    Ok(new)
 }
 
 /// The text without `block`, and without the blank line that set it apart.
@@ -1526,6 +1618,8 @@ fn swap(file: &Loaded, folder: &File, a: &CString, b: &CString) -> Result<()> {
     }
     let error = io::Error::last_os_error();
     Err(match error.raw_os_error() {
+        // Removed since the last check: an editor's change like any other.
+        Some(libc::ENOENT) => changed(file),
         Some(libc::ENOTSUP) | Some(libc::EINVAL) | Some(libc::ENOSYS) | None => {
             Error::Unavailable(format!(
                 "The file system of {} cannot replace a file in one step, so Chauffeur could lose \
@@ -1796,12 +1890,16 @@ fn discard_if_ours(file: &Loaded, folder: &File, staged: &Staged, name: &str) {
     }
 }
 
-/// Drops what a commit kept aside, once every file is in place.
-fn finish(file: &Loaded, staged: &Staged) {
-    discard(file, &staged.temp);
-    if let Some(folder) = file.folder.as_ref() {
-        let _ = folder.sync_all();
-    }
+/// Drops what a commit kept aside, once every file is in place; what could not be dropped is
+/// named, the change being made.
+fn finish(file: &Loaded, staged: &Staged) -> Option<String> {
+    let folder = file.folder.as_ref()?;
+    let name = c_name(&staged.temp).ok()?;
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    let removed = unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0) } == 0
+        || io::Error::last_os_error().kind() == io::ErrorKind::NotFound;
+    let _ = folder.sync_all();
+    (!removed).then(|| format!("{} in the folder of {}", staged.temp, file.path))
 }
 
 pub fn get_for(daemon: &Daemon) -> Result<GlobalInstructions> {
@@ -2891,6 +2989,113 @@ mod tests {
         });
         assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
         assert_eq!(read(&f.claude()), text);
+    }
+
+    /// The source of each block CommonMark reads at the top of a document, a list's items one
+    /// by one, without the line endings after them.
+    fn commonmark_blocks(text: &str) -> Vec<String> {
+        use pulldown_cmark::{Event, Options, Parser, Tag};
+        let mut depth = 0;
+        let mut out = Vec::new();
+        for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
+            match event {
+                Event::Start(tag) => {
+                    let list = matches!(tag, Tag::List(_));
+                    if (depth == 0 && !list) || (depth == 1 && matches!(tag, Tag::Item)) {
+                        out.push(
+                            text[range]
+                                .trim_end()
+                                .trim_start_matches([' ', '\t'])
+                                .to_string(),
+                        );
+                    }
+                    depth += 1;
+                }
+                Event::End(_) => depth -= 1,
+                Event::Html(html) if depth == 0 => out.push(html.trim_end().to_string()),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn removing_any_row_offered_takes_one_commonmark_block_and_leaves_the_others_byte_for_byte() {
+        let documents = [
+            "- Parent\n\t- Child\n",
+            "Paragraph\n2. continued\n",
+            "- Rule <!-- Keep this note -->\n",
+            "- Parent\n  ===\nOutside paragraph\n",
+            "- Rule\n> Separate note\n",
+            "```example``` is a literal marker.\n\n# Keep\n\n- Separate instruction\n",
+            "<pre>\n\necho keep\n\n</pre>\n",
+            "<pre>\n</prefix>\n\necho keep\n\n</pre>\n",
+            "<![CDATA[\n\nkeep me\n\n]]>\n",
+            "- First\n - Second\n",
+            "- Parent\n\n  - Child\n",
+            "- Keep\n  <!-- preserve this note -->\n- Next\n",
+            "-\tParent\n   - Child\n",
+            "- ```sh\n  echo x\n  <!-- literal -->\n  echo y\n  ```\n- Next\n",
+            "- \tParent\n   - Sibling\n",
+            "- ```sh\n  echo keep\n  ```\nOutside paragraph\n",
+            "- # Local\nOutside paragraph\n",
+            "-     echo keep\nOutside paragraph\n",
+            "<pre>\n</pre >\n\necho keep\n\n</pre>\n",
+            "```\ncode\n```\n\u{a0}\n",
+            "```\necho start\n\u{a0}```\necho keep\n```\n",
+            "    echo keep\nOutside paragraph\n",
+            "[docs]: https://example.test/\nRead [docs].\n",
+            "Title\n---\n\n- Keep\n",
+            "# A\n\nOne.\n\n- a\n- b\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nTwo\nlines.\n",
+            "1. x\n\n   y\n2. z\n",
+        ];
+        let mut allowed: Vec<String> = Vec::new();
+        for document in documents {
+            let f = fixture();
+            std::fs::write(f.claude(), document).unwrap();
+            let before = commonmark_blocks(document);
+            for row in get(&f.homes).instructions {
+                std::fs::write(f.claude(), document).unwrap();
+                let removed = f.change(InstructionChange::Remove {
+                    text: row.text.clone(),
+                    at: vec![InstructionAt {
+                        agent: Claude,
+                        nth: row.claude.as_ref().unwrap().nth,
+                    }],
+                });
+                if removed.is_err() {
+                    continue;
+                }
+                allowed.push(row.text.clone());
+                let after = commonmark_blocks(&read(&f.claude()));
+                assert_eq!(
+                    after.len() + 1,
+                    before.len(),
+                    "{document:?} without {:?}",
+                    row.text
+                );
+                assert!(
+                    after.iter().all(|block| before.contains(block)),
+                    "{document:?} without {:?}: {after:?} from {before:?}",
+                    row.text
+                );
+            }
+        }
+        // Plain paragraphs and items stay removable.
+        for plain in [
+            "One.",
+            "a",
+            "b",
+            "Two\nlines.",
+            "Separate instruction",
+            "Keep",
+            "z",
+        ] {
+            assert!(
+                allowed.iter().any(|text| text == plain),
+                "{plain:?} in {allowed:?}"
+            );
+        }
     }
 
     #[test]
