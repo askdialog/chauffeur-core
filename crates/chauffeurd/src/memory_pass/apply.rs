@@ -370,13 +370,15 @@ fn reconciled(index: &str, wants: &[Want]) -> (String, Vec<String>) {
         }
     }
     let eol = if index.contains("\r\n") { "\r\n" } else { "\n" };
-    for (file, _, want) in wants {
+    for (file, had, want) in wants {
         if settled.contains(file) {
             continue;
         }
         let Some(want) = want else {
-            // No line of it is left.
-            settled.push(file.clone());
+            // Settled once no line of it is left; a line kept (the user's copy of it) is not.
+            if live_count(&out, had.as_deref()) == 0 {
+                settled.push(file.clone());
+            }
             continue;
         };
         if segments(&out).iter().any(|(line, _)| line == want) {
@@ -1395,12 +1397,27 @@ mod tests {
     fn a_note_written_before_its_bytes_were_kept_is_the_users() {
         let f = fixture();
         f.unchecked("project_a.md", "a", "A.");
-        // As the copy within minutes left it before it recorded bytes: exactly as rendered.
+        // As the copy within minutes left it before it recorded bytes: exactly as rendered, from a
+        // chat of the workspace it names, the only one that ended a turn right before the copy was
+        // recorded, that day. Every sign of an untouched copy, and still the user's.
+        let recorded = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 11, 29, 12, 0, 0)
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let ended = (recorded - chrono::Duration::seconds(2))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         f.store
             .with(|c| {
                 c.execute(
-                    "UPDATE memory_notes_written SET sha256 = NULL, line = NULL, want_line = NULL, name = NULL",
-                    [],
+                    "UPDATE memory_notes_written SET sha256 = NULL, line = NULL, want_line = NULL, name = NULL, at = ?1",
+                    [recorded.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)],
+                )?;
+                c.execute_batch(
+                    "INSERT INTO workspaces(id,slug,path,branch,state,created_at) VALUES ('w','fix-login','/tmp/w','b','archived','old');
+                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-1','w','claude','auto','closed','old');",
+                )?;
+                c.execute(
+                    "INSERT INTO events(ts,workspace_id,chat_id,payload) VALUES (?1,'w','chat-1',?2)",
+                    rusqlite::params![ended, r#"{"event":{"scope":"chat","event":{"type":"turn_ended"}}}"#],
                 )
             })
             .unwrap();
@@ -1441,7 +1458,8 @@ mod tests {
         // Nor does a later index rewrite drop either.
         let dir = open_memory(&f.memory, false).unwrap().unwrap();
         f.store.memory_note_removed("web", "project_a.md").unwrap();
-        write_index(&dir, "web", &f.store, Some(&twice), &|_| true).unwrap();
+        // Kept, and said not done: the next pass looks again.
+        assert!(!write_index(&dir, "web", &f.store, Some(&twice), &|_| true).unwrap());
         assert_eq!(f.read("MEMORY.md").unwrap(), twice);
     }
 }
