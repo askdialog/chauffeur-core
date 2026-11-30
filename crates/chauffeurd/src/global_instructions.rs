@@ -238,6 +238,10 @@ fn read_at(dir: &File, name: &str, shown: &str) -> State {
         return too_large();
     }
     match String::from_utf8(bytes) {
+        // A byte order mark hides what starts the first line from the reading here.
+        Ok(text) if text.starts_with('\u{feff}') => State::Problem(format!(
+            "{shown} starts with a byte order mark: Chauffeur leaves it to your editor"
+        )),
         // Lines ended by a lone CR read as one line here, and as several in Markdown.
         Ok(text) if text.replace("\r\n", "").contains('\r') => State::Problem(format!(
             "{shown} ends lines with a lone carriage return: Chauffeur leaves it to your editor"
@@ -781,18 +785,21 @@ fn heading(line: &str) -> Option<(usize, String)> {
     if width(line) > 3 {
         return None;
     }
-    let rest = line.trim_start();
+    let rest = line.trim_start_matches([' ', '\t']);
     let level = rest.chars().take_while(|c| *c == '#').count();
     let after = &rest[level..];
     ((1..=6).contains(&level) && (after.is_empty() || after.starts_with([' ', '\t']))).then(|| {
-        let title = after.trim().trim_end_matches('#').trim_end();
+        let title = after
+            .trim_matches([' ', '\t'])
+            .trim_end_matches('#')
+            .trim_end_matches([' ', '\t']);
         (level, title.to_string())
     })
 }
 
 /// A setext heading's underline under a paragraph (`===` or `---`): its level.
 fn underline(line: &str) -> Option<usize> {
-    let marks = line.trim();
+    let marks = line.trim_matches([' ', '\t']);
     if width(line) > 3 || marks.is_empty() {
         return None;
     }
@@ -807,7 +814,7 @@ fn underline(line: &str) -> Option<usize> {
 
 /// A thematic break (`---`, `***`, `_ _ _`).
 fn rule(line: &str) -> bool {
-    let marks: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    let marks: String = line.chars().filter(|c| !matches!(c, ' ' | '\t')).collect();
     width(line) <= 3
         && marks.len() >= 3
         && ['-', '*', '_']
@@ -820,7 +827,7 @@ fn fence(line: &str) -> Option<String> {
     if width(line) > 3 {
         return None;
     }
-    let rest = line.trim_start();
+    let rest = line.trim_start_matches([' ', '\t']);
     ['`', '~'].into_iter().find_map(|c| {
         let mark: String = rest.chars().take_while(|x| *x == c).collect();
         // A backtick fence's info string holds no backtick: "```code``` text" is a paragraph.
@@ -832,7 +839,7 @@ fn fence(line: &str) -> Option<String> {
 /// The start of an HTML block, and what ends it when it runs across blank lines (else a blank
 /// line does).
 fn html(line: &str) -> Option<Option<HtmlEnd>> {
-    let rest = line.trim_start();
+    let rest = line.trim_start_matches([' ', '\t']);
     if width(line) > 3 || !rest.starts_with('<') || comment(line) {
         return None;
     }
@@ -880,17 +887,17 @@ impl HtmlEnd {
 /// and nothing after it.
 fn closes(line: &str, mark: &str) -> bool {
     let c = mark.chars().next().expect("a fence has a mark");
-    let rest = line.trim_start();
+    let rest = line.trim_start_matches([' ', '\t']);
     let run = rest.chars().take_while(|x| *x == c).count();
     width(line) <= 3 && run >= mark.len() && blank(&rest[run..])
 }
 
 fn comment(line: &str) -> bool {
-    line.trim_start().starts_with("<!--")
+    line.trim_start_matches([' ', '\t']).starts_with("<!--")
 }
 
 fn quote(line: &str) -> bool {
-    width(line) <= 3 && line.trim_start().starts_with('>')
+    width(line) <= 3 && line.trim_start_matches([' ', '\t']).starts_with('>')
 }
 
 /// Where a list item's text starts, after its indentation, its mark and the space after it: its
@@ -934,7 +941,7 @@ fn item(line: &str) -> Option<(usize, usize)> {
 /// A list item that may interrupt a paragraph: one with text, numbered from 1 when numbered.
 fn starts_list(line: &str) -> bool {
     item(line).is_some_and(|(_, bytes)| {
-        let rest = line.trim_start();
+        let rest = line.trim_start_matches([' ', '\t']);
         !blank(&line[bytes.min(line.len())..])
             && (rest.starts_with(['-', '*', '+'])
                 || rest.starts_with("1.")
@@ -1095,7 +1102,7 @@ fn parse(text: &str) -> Parsed {
                         (true, Some((_, bytes, _))) => bytes.min(raw.len()),
                         _ => after_columns(raw, columns),
                     };
-                    raw[cut..].trim_end()
+                    raw[cut..].trim_end_matches([' ', '\t'])
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -2829,6 +2836,9 @@ mod tests {
         std::fs::write(f.claude(), "- First\r- Second\r").unwrap();
         let all = get(&f.homes);
         assert!(all.claude.problem.unwrap().contains("lone carriage return"));
+        std::fs::write(f.claude(), "\u{feff}<pre>\n\necho keep\n\n</pre>\n").unwrap();
+        let all = get(&f.homes);
+        assert!(all.claude.problem.unwrap().contains("byte order mark"));
     }
 
     #[test]
