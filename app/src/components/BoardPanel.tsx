@@ -1,11 +1,11 @@
 // The Board tab (docs/adr/workspace-board.md): the board the workspace's agents keep, its steps in
-// order then its note, as the session last read it, live through `board_updated`. Read-only: the
-// user does not edit it here yet.
+// order then its note, as the session last read it, live through `board_updated`. The user edits
+// the note, replaced whole at the version read; the steps are read-only here.
 
 import type { BoardStep, BoardStepStatus, WorkspaceInfo } from "@chauffeur/protocol";
-import { AlertTriangle, Circle, CircleCheck, CircleDot, CircleSlash, ListChecks } from "lucide-react";
-import type { ReactNode } from "react";
-import { plannedText } from "@/lib/board";
+import { AlertTriangle, Circle, CircleCheck, CircleDot, CircleSlash, ListChecks, Pencil, Plus } from "lucide-react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type NoteDraft, plannedText, refusedNote } from "@/lib/board";
 import { whenText } from "@/lib/routines";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import { FileLinkContext } from "./FileLinks";
@@ -25,6 +25,19 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
   const load = useWorkspaceSelector(session, (s) => s.board);
   // Files the note names open in the Files tab, as in a chat.
   const linker = useWorkspaceFileLinker(workspace.id, workspace.path);
+  const [draft, showDraft] = useState(session.noteDraft);
+  const setDraft = (next: NoteDraft | null) => {
+    session.noteDraft = next;
+    showDraft(next);
+  };
+  // Edit, or Add a note, takes the focus back once the editor closes.
+  const opener = useRef<HTMLButtonElement>(null);
+  const closed = useRef(false);
+  useEffect(() => {
+    if (draft || !closed.current) return;
+    closed.current = false;
+    opener.current?.focus();
+  }, [draft]);
 
   if (load.status === "loading") {
     return (
@@ -44,9 +57,21 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
     );
   }
   const { steps, note } = load.board;
-  if (steps.length === 0 && !note.text.trim()) {
+  // The daemon changes only a ready workspace's board: an archived one's is kept as it was.
+  const edit = workspace.state === "ready" ? () => setDraft({ text: note.text, version: note.version, changed: null, error: null }) : null;
+  const close = () => {
+    closed.current = true;
+    setDraft(null);
+  };
+  if (steps.length === 0 && !note.text.trim() && !draft) {
     return (
-      <EmptyState icon={<ListChecks size={22} />} title="No board yet: the agent starts one when the work spans several steps." />
+      <EmptyState icon={<ListChecks size={22} />} title="No board yet: the agent starts one when the work spans several steps.">
+        {edit && (
+          <Button ref={opener} size="sm" className="mt-1" onClick={edit} data-testid="note-edit">
+            <Plus size={12} /> Add a note
+          </Button>
+        )}
+      </EmptyState>
     );
   }
   const now = new Date();
@@ -63,14 +88,113 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
               </ol>
             </section>
           )}
-          {note.text.trim() && (
+          {draft ? (
+            <NoteEditor draft={draft} setDraft={setDraft} close={close} session={session} divided={steps.length > 0} />
+          ) : note.text.trim() ? (
             <section aria-label="Note" className={cx(steps.length > 0 && "border-t border-line pt-4")}>
+              <NoteHeading>
+                {edit && (
+                  <Button ref={opener} variant="ghost" size="sm" onClick={edit} data-testid="note-edit">
+                    <Pencil size={12} /> Edit
+                  </Button>
+                )}
+              </NoteHeading>
               <Markdown text={note.text} />
             </section>
+          ) : (
+            edit && (
+              <div>
+                <Button ref={opener} variant="ghost" size="sm" onClick={edit} data-testid="note-edit">
+                  <Plus size={12} /> Add a note
+                </Button>
+              </div>
+            )
           )}
         </div>
       </div>
     </FileLinkContext.Provider>
+  );
+}
+
+function NoteHeading({ id, children }: { id?: string; children?: ReactNode }) {
+  return (
+    <div className="mb-2 flex h-6 items-center justify-between gap-2">
+      <h3 id={id} className="text-[12px] font-semibold uppercase tracking-wide text-faint">
+        Note
+      </h3>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * The note's markdown being edited. A Save refused because the note changed meanwhile shows the
+ * note as it now is and takes its version, so that Save again replaces it with the user's text.
+ */
+function NoteEditor({
+  draft,
+  setDraft,
+  close,
+  session,
+  divided,
+}: {
+  draft: NoteDraft;
+  setDraft: (draft: NoteDraft) => void;
+  close: () => void;
+  session: WorkspaceSession;
+  divided: boolean;
+}) {
+  const [saving, setSaving] = useState(false);
+  const heading = useId();
+  const save = async () => {
+    setSaving(true);
+    try {
+      await session.updateBoard([{ op: "set_note", text: draft.text, version: draft.version }]);
+      close();
+    } catch (error) {
+      setDraft(refusedNote(draft, error));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <section aria-label="Note" className={cx("flex flex-col gap-2", divided && "border-t border-line pt-4")}>
+      <NoteHeading id={heading} />
+      {draft.changed && (
+        <div role="alert" className="rounded-md border border-attention/40 p-3" data-testid="note-changed">
+          <p className="text-[12px] text-attention">
+            The note changed while you were editing it. It now reads as below; Save again replaces it with your text.
+          </p>
+          <div className="mt-2 border-t border-line pt-2">
+            {draft.changed.text.trim() ? <Markdown text={draft.changed.text} /> : <p className="text-[12px] text-muted">It is now empty.</p>}
+          </div>
+        </div>
+      )}
+      <textarea
+        aria-labelledby={heading}
+        autoFocus
+        spellCheck={false}
+        readOnly={saving}
+        value={draft.text}
+        placeholder="Context, decisions, links: markdown"
+        onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+        className="min-h-[200px] w-full resize-y rounded-md border border-line bg-raised p-3 font-mono text-[12px] leading-relaxed text-fg outline-none placeholder:text-faint focus:border-accent/60"
+        data-testid="note-text"
+      />
+      {draft.error && (
+        <p role="alert" className="selectable text-[12px] text-danger" data-testid="note-error">
+          Could not save the note: {draft.error}
+        </p>
+      )}
+      <div className="flex justify-end gap-1.5">
+        <Button variant="ghost" size="sm" disabled={saving} onClick={close} data-testid="note-cancel">
+          Cancel
+        </Button>
+        <Button variant="primary" size="sm" busy={saving} onClick={() => void save()} data-testid="note-save">
+          Save
+        </Button>
+      </div>
+    </section>
   );
 }
 

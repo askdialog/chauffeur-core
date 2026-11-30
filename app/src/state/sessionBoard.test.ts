@@ -50,3 +50,26 @@ domTest("a workspace whose machine does not answer reads the board, which says w
     daemon.restore();
   }
 });
+
+domTest("an update's answer is shown over a read sent before it, not over a board_updated that came meanwhile", file, async () => {
+  const read = deferred<Board>();
+  const answers = [deferred<Board>(), deferred<Board>()];
+  const daemon = await boardDaemon(() => read.promise, () => answers[daemon.updates().length - 1].promise);
+  try {
+    daemon.send({ type: "replayed" });
+    const saved = daemon.session.updateBoard([{ op: "set_note", text: "saved", version: 1 }]);
+    answers[0].resolve(board("saved"));
+    await saved;
+    read.resolve(board("read before"));
+    await settle();
+    expect(daemon.session.state.board).toEqual({ status: "ready", board: board("saved") });
+
+    const late = daemon.session.updateBoard([{ op: "set_note", text: "late", version: 2 }]);
+    daemon.send({ type: "board_updated", board: board("newer") });
+    answers[1].resolve(board("late"));
+    await late;
+    expect(daemon.session.state.board).toEqual({ status: "ready", board: board("newer") });
+  } finally {
+    daemon.restore();
+  }
+});

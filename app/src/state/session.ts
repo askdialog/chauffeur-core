@@ -6,9 +6,9 @@
 // takes it in two: the end of each chat (and the workspace's own events) first, shown at once,
 // then what came before, folded apart and put under the end in one go (`partial` until then).
 
-import type { EventEnvelope, LoginSessionInfo, ProcessInfo, TerminalInfo } from "@chauffeur/protocol";
+import type { BoardOp, EventEnvelope, LoginSessionInfo, ProcessInfo, TerminalInfo } from "@chauffeur/protocol";
 import { useEffect, useSyncExternalStore } from "react";
-import type { BoardLoad } from "@/lib/board";
+import type { BoardLoad, NoteDraft } from "@/lib/board";
 import { base64ToBytes } from "@/lib/format";
 import { errorMessage, type Subscription } from "@/lib/rpc";
 import {
@@ -59,8 +59,10 @@ export class WorkspaceSession {
   private scheduled = false;
   /** The terminal on screen: a command finishing there is seen at once. */
   private viewedTerminal: string | null = null;
-  /** Bumped by each `board.get` sent and each `board_updated`: only the latest of them is shown. */
+  /** Bumped by each `board.get` sent, each `board_updated` and each `board.update` answered: only the latest of them is shown. */
   private boardTurn = 0;
+  /** The note being edited in the Board tab, kept while the tab is hidden. */
+  noteDraft: NoteDraft | null = null;
   refs = 0;
 
   constructor(readonly workspaceId: string) {
@@ -242,6 +244,16 @@ export class WorkspaceSession {
       (board) => this.setBoard(turn, { status: "ready", board }),
       (error) => this.setBoard(turn, { status: "error", message: errorMessage(error) }),
     );
+  }
+
+  /**
+   * Changes the board and shows the board the daemon answers, unless a newer one came meanwhile
+   * (its own `board_updated` usually comes first); a refusal is thrown for the caller to show.
+   */
+  async updateBoard(ops: BoardOp[]) {
+    const turn = this.boardTurn;
+    const board = await client.call("board.update", { workspace: this.workspaceId, ops });
+    if (turn === this.boardTurn) this.setBoard(++this.boardTurn, { status: "ready", board });
   }
 
   private setBoard(turn: number, board: BoardLoad) {

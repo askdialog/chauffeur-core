@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
-import type { Board, WorkspaceInfo } from "@chauffeur/protocol";
+import type { Board, BoardUpdateParams, WorkspaceInfo } from "@chauffeur/protocol";
 import { boardDaemon } from "@/test/boardDaemon";
-import { domTest } from "@/test/dom";
+import { deferred, domTest } from "@/test/dom";
 
 const file = import.meta.path;
 
@@ -20,6 +20,17 @@ const board: Board = {
     { id: "s4", text: "Ship ticket 2", status: "pending", created_at: "2026-11-28T09:00:00Z" },
   ],
   note: { text: "Staging is [the preview](https://example.com).\n\n<i>raw</i>", version: 3 },
+};
+
+const EDIT = '[data-testid="note-edit"]';
+const TEXT = '[data-testid="note-text"]';
+const SAVE = '[data-testid="note-save"]';
+const editor = () => document.querySelector<HTMLTextAreaElement>(TEXT);
+const noteSection = () => document.querySelector('section[aria-label="Note"]');
+const noteOf = (params: BoardUpdateParams) => {
+  const [op] = params.ops;
+  if (op?.op !== "set_note") throw new Error(`Not a note: ${JSON.stringify(params.ops)}`);
+  return op.text;
 };
 
 const steps = () => [...document.querySelectorAll("[data-step]")].map((row) => [row.getAttribute("data-status"), row.textContent]);
@@ -50,13 +61,21 @@ domTest("the tab waits for the board, then shows its steps in order and its note
   }
 });
 
-domTest("a board without steps or note says the agent starts one", file, async ({ render, until }) => {
-  const daemon = await boardDaemon(async () => ({ steps: [], note: { text: "", version: 0 } }));
+domTest("a board without steps or note says the agent starts one, and Add a note writes its first note", file, async ({ render, click, fill, until }) => {
+  const empty: Board = { steps: [], note: { text: "", version: 0 } };
+  const daemon = await boardDaemon(async () => empty, async (params) => ({ ...empty, note: { text: noteOf(params), version: 1 } }));
   try {
     const { BoardPanel } = await import("./BoardPanel");
     await render(<BoardPanel workspace={workspace} session={daemon.session} />);
     daemon.send({ type: "replayed" });
-    await until(() => document.body.textContent === "No board yet: the agent starts one when the work spans several steps.");
+    await until(() => document.body.textContent === "No board yet: the agent starts one when the work spans several steps. Add a note");
+    await click(EDIT);
+    expect(editor()?.value).toBe("");
+    await fill(TEXT, "Staging is *down* until Monday.");
+    await click(SAVE);
+    await until(() => !editor());
+    expect(daemon.updates()).toEqual([{ workspace: "ws", ops: [{ op: "set_note", text: "Staging is *down* until Monday.", version: 0 }] }]);
+    expect(noteSection()?.querySelector("em")?.textContent).toBe("down");
   } finally {
     daemon.restore();
   }
@@ -95,6 +114,175 @@ domTest("an agent's change shows at once", file, async ({ render, until }) => {
     daemon.send({ type: "board_updated", board: { ...board, steps: done } });
     await until(() => steps()[1]?.[0] === "done");
     expect(daemon.reads()).toBe(1);
+  } finally {
+    daemon.restore();
+  }
+});
+
+domTest("the note's Edit opens its markdown, and Save sends it at the version read and shows it rendered", file, async ({ render, click, fill, until }) => {
+  const daemon = await boardDaemon(async () => board, async (params) => ({ ...board, note: { text: noteOf(params), version: 4 } }));
+  try {
+    const { BoardPanel } = await import("./BoardPanel");
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    daemon.send({ type: "replayed" });
+    await until(() => !!document.querySelector(EDIT));
+    await click(EDIT);
+    expect(editor()?.value).toBe(board.note.text);
+    expect(document.activeElement).toBe(editor());
+    await fill(TEXT, "Deployed on **staging**.");
+    await click(SAVE);
+    await until(() => !editor());
+    expect(daemon.updates()).toEqual([{ workspace: "ws", ops: [{ op: "set_note", text: "Deployed on **staging**.", version: 3 }] }]);
+    expect(noteSection()?.querySelector("strong")?.textContent).toBe("staging");
+    // The focus goes back to Edit.
+    expect(document.activeElement).toBe(document.querySelector(EDIT));
+  } finally {
+    daemon.restore();
+  }
+});
+
+domTest("Cancel leaves the note as it was", file, async ({ render, click, fill, until }) => {
+  const daemon = await boardDaemon(async () => board, async () => board);
+  try {
+    const { BoardPanel } = await import("./BoardPanel");
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    daemon.send({ type: "replayed" });
+    await until(() => !!document.querySelector(EDIT));
+    await click(EDIT);
+    await fill(TEXT, "Something else");
+    await click('[data-testid="note-cancel"]');
+    expect(editor()).toBeNull();
+    expect(noteSection()?.querySelector("a")?.getAttribute("href")).toBe("https://example.com");
+    expect(daemon.updates()).toEqual([]);
+    expect(document.activeElement).toBe(document.querySelector(EDIT));
+  } finally {
+    daemon.restore();
+  }
+});
+
+domTest("a note changed meanwhile refuses the save, shows the current note and keeps the text, and Save again replaces it", file, async ({ render, click, fill, until }) => {
+  const { RpcCallError } = await import("@/lib/rpc");
+  const current = { text: "The agent's **own** note", version: 5 };
+  const daemon = await boardDaemon(async () => board, async (params) => {
+    const [op] = params.ops;
+    if (op?.op === "set_note" && op.version !== current.version) {
+      throw new RpcCallError("board.update", {
+        code: 409,
+        message: `operation 1 (set_note): the note is no longer at version ${op.version}: read the board again; nothing was changed`,
+        data: { note: current },
+      });
+    }
+    return { ...board, note: { text: noteOf(params), version: 6 } };
+  });
+  try {
+    const { BoardPanel } = await import("./BoardPanel");
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    daemon.send({ type: "replayed" });
+    await until(() => !!document.querySelector(EDIT));
+    await click(EDIT);
+    await fill(TEXT, "Mine");
+    await click(SAVE);
+    await until(() => !!document.querySelector('[data-testid="note-changed"]'));
+    const changed = document.querySelector('[data-testid="note-changed"]');
+    expect(changed?.textContent).toContain("The note changed while you were editing it");
+    expect(changed?.querySelector("strong")?.textContent).toBe("own");
+    expect(editor()?.value).toBe("Mine");
+    await click(SAVE);
+    await until(() => !editor());
+    expect(daemon.updates().map((params) => params.ops)).toEqual([
+      [{ op: "set_note", text: "Mine", version: 3 }],
+      [{ op: "set_note", text: "Mine", version: 5 }],
+    ]);
+    expect(noteSection()?.querySelector("p")?.textContent).toBe("Mine");
+  } finally {
+    daemon.restore();
+  }
+});
+
+domTest("a refused note shows the daemon's message and keeps the text, which cannot change while it is saved", file, async ({ render, click, fill, until }) => {
+  const { RpcCallError } = await import("@/lib/rpc");
+  const message = "operation 1 (set_note): a note holds at most 100 KB; nothing was changed";
+  const answered = deferred<void>();
+  const daemon = await boardDaemon(async () => board, async () => {
+    await answered.promise;
+    throw new RpcCallError("board.update", { code: 400, message });
+  });
+  try {
+    const { BoardPanel } = await import("./BoardPanel");
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    daemon.send({ type: "replayed" });
+    await until(() => !!document.querySelector(EDIT));
+    await click(EDIT);
+    await fill(TEXT, "x".repeat(200_000));
+    await click(SAVE);
+    expect(editor()?.readOnly).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="note-cancel"]')?.disabled).toBe(true);
+    answered.resolve();
+    await until(() => document.querySelector('[data-testid="note-error"]')?.textContent === `Could not save the note: ${message}`);
+    expect(editor()?.value).toBe("x".repeat(200_000));
+    expect(document.querySelector('[data-testid="note-changed"]')).toBeNull();
+  } finally {
+    daemon.restore();
+  }
+});
+
+domTest("the board updating live leaves the text being edited as it is", file, async ({ render, click, fill, until }) => {
+  const daemon = await boardDaemon(async () => board, async () => board);
+  try {
+    const { BoardPanel } = await import("./BoardPanel");
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    daemon.send({ type: "replayed" });
+    await until(() => !!document.querySelector(EDIT));
+    await click(EDIT);
+    await fill(TEXT, "Mine");
+    daemon.send({ type: "board_updated", board: { steps: board.steps.slice(0, 1), note: { text: "The agent's note", version: 4 } } });
+    await until(() => steps().length === 1);
+    expect(editor()?.value).toBe("Mine");
+  } finally {
+    daemon.restore();
+  }
+});
+
+domTest("the text being edited is kept while the tab is hidden", file, async ({ render, click, fill, until }) => {
+  const daemon = await boardDaemon(async () => board, async () => board);
+  try {
+    const { BoardPanel } = await import("./BoardPanel");
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    daemon.send({ type: "replayed" });
+    await until(() => !!document.querySelector(EDIT));
+    await click(EDIT);
+    await fill(TEXT, "Mine");
+    await render(<div />);
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    expect(editor()?.value).toBe("Mine");
+  } finally {
+    daemon.restore();
+  }
+});
+
+domTest("an archived workspace's note, or a board that could not be read, offers no Edit", file, async ({ render, until }) => {
+  const { RpcCallError } = await import("@/lib/rpc");
+  let answer: Board | null = board;
+  const daemon = await boardDaemon(async () => {
+    if (!answer) throw new RpcCallError("board.get", { code: 503, message: "the Mac mini does not answer" });
+    return answer;
+  });
+  try {
+    const { BoardPanel } = await import("./BoardPanel");
+    const archived: WorkspaceInfo = { ...workspace, state: "archived", archived_at: "2026-11-30T09:00:00Z" };
+    await render(<BoardPanel workspace={archived} session={daemon.session} />);
+    daemon.send({ type: "replayed" });
+    await until(() => !!noteSection());
+    expect(document.querySelector(EDIT)).toBeNull();
+    answer = { steps: [], note: { text: "", version: 0 } };
+    daemon.session.readBoard();
+    await until(() => document.body.textContent === "No board yet: the agent starts one when the work spans several steps.");
+    expect(document.querySelector("button")).toBeNull();
+    answer = null;
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    daemon.session.readBoard();
+    await until(() => document.body.textContent?.includes("Could not read the board") === true);
+    expect(document.querySelector(EDIT)).toBeNull();
   } finally {
     daemon.restore();
   }
