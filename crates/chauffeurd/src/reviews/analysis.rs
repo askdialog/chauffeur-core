@@ -17,7 +17,7 @@ struct Answer {
     #[serde(default)]
     experiments: Vec<Experiment>,
     #[serde(default)]
-    subjects: Vec<serde_json::Value>,
+    subjects: Option<Vec<serde_json::Value>>,
 }
 #[derive(Deserialize)]
 struct Measure {
@@ -204,7 +204,7 @@ pub(super) fn subjects(
     previous: &[subjects::Stored],
 ) -> Result<Vec<subjects::Proposed>> {
     let mut out: Vec<subjects::Proposed> = Vec::new();
-    for value in read(answer)?.subjects {
+    for value in read(answer)?.subjects.unwrap_or_default() {
         let Ok(s) = serde_json::from_value::<Subject>(value) else {
             continue;
         };

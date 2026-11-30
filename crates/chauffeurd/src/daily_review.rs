@@ -240,11 +240,7 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
         day = day + Days::new(1);
         d.store.kv_set(CURSOR, &day.to_string())?;
     }
-    if run_weekly_due(d, &mut week, latest_due(&now), &settings).await?
-        && let Err(error) = crate::reviews::weekly_count(d, now)
-    {
-        tracing::warn!(%error, "could not count the review subjects' measures");
-    }
+    run_weekly_due(d, &mut week, latest_due(&now), &settings).await?;
     Ok(())
 }
 
@@ -262,6 +258,10 @@ async fn run_weekly_due(
             || reports_busy(d, ReviewKind::Weekly, *week, *week)?
         {
             return Ok(false);
+        }
+        // A failed count is not retried: the next week's counts every week again.
+        if let Err(error) = crate::reviews::weekly_count(d, *week) {
+            tracing::warn!(%error, week = %week, "could not count the review subjects' measures");
         }
         *week = *week + Days::new(7);
         d.store.kv_set(WEEKLY_CURSOR, &week.to_string())?;

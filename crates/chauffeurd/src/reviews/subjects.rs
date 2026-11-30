@@ -13,6 +13,12 @@ use serde::{Deserialize, Serialize};
 const WEEKS: u64 = 26;
 /// A settled subject stays listed this long after its last decision, so it can be undone.
 const LISTED_DAYS: i64 = 28;
+/// A subject never decided and not proposed for this long is forgotten.
+const FORGOTTEN_DAYS: i64 = 90;
+
+/// Refreshes, weekly counts and decisions read then write subjects: one at a time, so none
+/// writes back what another changed meanwhile.
+static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A subject as the daemon keeps it; its state is derived from the decisions.
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -54,11 +60,15 @@ pub(super) fn latest_week(now: DateTime<Local>) -> Result<NaiveDate> {
     })
 }
 
-/// Whether `text`, as the user typed it, matches the phrases.
-fn matches(text: &str, phrases: &[String], whole_message: bool) -> bool {
-    let typed = crate::find_routines::clean(text)
+/// A message as the user typed it, pasted text left out, in lower case.
+fn typed(text: &str) -> String {
+    crate::find_routines::clean(text)
         .replace("[pasted text]", " ")
-        .to_lowercase();
+        .to_lowercase()
+}
+
+/// Whether `typed` (see [`typed`]) matches the phrases.
+fn matches(typed: &str, phrases: &[String], whole_message: bool) -> bool {
     if whole_message {
         let bare = typed.trim_matches(|c: char| !c.is_alphanumeric());
         return phrases.iter().any(|p| bare == p.to_lowercase());
@@ -97,6 +107,13 @@ fn count(store: &Store, measures: &mut [&mut ReviewMeasure], now: DateTime<Local
         (Some(first), Some(last)) => store.written_between(&first.1, &last.2)?,
         _ => Vec::new(),
     };
+    // A fork copies its source's messages with their times: one typed message counts once.
+    let mut seen = HashSet::new();
+    let written: Vec<(String, String)> = written
+        .into_iter()
+        .filter(|m| seen.insert((m.at.clone(), m.text.clone())))
+        .map(|m| (m.at, typed(&m.text)))
+        .collect();
     let counted_at = now.with_timezone(&Utc);
     for measure in measures.iter_mut() {
         measure.counted_at = Some(stamp(counted_at));
@@ -109,11 +126,11 @@ fn count(store: &Store, measures: &mut [&mut ReviewMeasure], now: DateTime<Local
             continue;
         };
         let mut counts = vec![0u32; weeks.len()];
-        for message in &written {
-            if !matches(&message.text, phrases, *whole_message) {
+        for (at, text) in &written {
+            if !matches(text, phrases, *whole_message) {
                 continue;
             }
-            let week = weeks.partition_point(|(_, _, end)| end.as_str() <= message.at.as_str());
+            let week = weeks.partition_point(|(_, _, end)| end.as_str() <= at.as_str());
             if let Some(count) = counts.get_mut(week) {
                 *count += 1;
             }
@@ -302,7 +319,28 @@ pub(super) fn list(store: &Store, now: DateTime<Local>) -> Result<Vec<ReviewSubj
     Ok(out)
 }
 
-/// What changed at the latest weekly count, compared with the week before.
+/// Whether a declined subject became worse at the week `week`, not before.
+fn returned_at(s: &ReviewSubject, week: &str) -> Result<bool> {
+    let Some(declined) = s
+        .decisions
+        .iter()
+        .rev()
+        .find(|d| d.undone_at.is_none() && d.action == ReviewDecisionAction::Decline)
+    else {
+        return Ok(false);
+    };
+    let [earlier @ .., last] = s.measure.weeks.as_slice() else {
+        return Ok(false);
+    };
+    let before = ReviewMeasure {
+        weeks: earlier.to_vec(),
+        ..s.measure.clone()
+    };
+    Ok(last.week_end == week && !worse(&before, &declined.recorded_at)?)
+}
+
+/// What changed at the latest weekly count, compared with the week before. A subject is new when
+/// it was first proposed after that count.
 pub(super) fn moved(
     store: &Store,
     subjects: &[ReviewSubject],
@@ -330,7 +368,7 @@ pub(super) fn moved(
             ));
         } else if s.withdrawal.as_ref().is_some_and(|w| w.at >= since) {
             out.push(kind(ReviewMoveKind::Withdrawn, None, None));
-        } else if s.worse_since_declined {
+        } else if s.worse_since_declined && returned_at(s, &week)? {
             out.push(kind(
                 ReviewMoveKind::Returned,
                 None,
@@ -368,10 +406,11 @@ pub(super) struct Proposed {
     pub counting: ReviewCounting,
 }
 
-/// Keeps the refresh's subjects under their ids. A subject the user settled keeps the fix and the
-/// measure they decided on; a new or changed measure is counted at once, so a subject is born
-/// with its past weeks.
+/// Keeps the refresh's subjects under their ids. A subject with a decision standing keeps the fix
+/// and the measure it was decided on; a new or changed measure is counted at once, so a subject
+/// is born with its past weeks. Subjects never decided and not proposed for 90 days are forgotten.
 pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>) -> Result<()> {
+    let _writing = WRITES.lock().unwrap();
     let at = stamp(now.with_timezone(&Utc));
     let decisions = decisions(store)?;
     let mut existing: HashMap<String, Stored> = stored(store)?
@@ -383,11 +422,7 @@ pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>
     for p in proposed {
         let mut s = match existing.remove(&p.id) {
             Some(mut s) => {
-                let open = matches!(
-                    state(&s, &decisions)?.0,
-                    ReviewSubjectState::Open | ReviewSubjectState::Later
-                );
-                if open {
+                if s.withdrawal.is_none() && standing(&s.id, &decisions).is_none() {
                     if s.measure.counting != p.counting {
                         recount.push(changed.len());
                         s.measure.counting = p.counting;
@@ -435,16 +470,39 @@ pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>
         .collect();
     count(store, &mut measures, now)?;
     save(store, &changed)?;
+    let forgotten = stamp(now.with_timezone(&Utc) - chrono::Duration::days(FORGOTTEN_DAYS));
+    let stale: Vec<String> = existing
+        .into_values()
+        .filter(|s| {
+            s.last_proposed < forgotten
+                && s.withdrawal.is_none()
+                && !decisions.iter().any(|d| d.subject_ids.contains(&s.id))
+        })
+        .map(|s| s.id)
+        .collect();
+    store.with(|c| {
+        let tx = c.unchecked_transaction()?;
+        for id in &stale {
+            tx.execute("DELETE FROM review_subjects WHERE id=?1", [id])?;
+        }
+        tx.commit()
+    })?;
     store.kv_set("reviews.subjects_at", &at)
 }
 
-/// The weekly count, once per weekly review: counts the measures of the subjects still shown or
-/// applied again, then withdraws each applied fix whose measure shows no effect after two weeks.
-pub(crate) fn weekly(store: &Store, now: DateTime<Local>) -> Result<()> {
-    let week = latest_week(now)?.to_string();
-    if store.kv_get("reviews.counted_week")?.as_deref() == Some(week.as_str()) {
+/// The count of the weekly review of `sunday`, as of its 18:00: counts the measures of the subjects
+/// shown again, then withdraws each applied fix whose measure shows no effect after two weeks.
+/// A Sunday already counted, or older than one, is left as it is.
+pub(crate) fn weekly(store: &Store, sunday: NaiveDate) -> Result<()> {
+    let _writing = WRITES.lock().unwrap();
+    let week = sunday.to_string();
+    if store
+        .kv_get("reviews.counted_week")?
+        .is_some_and(|counted| counted >= week)
+    {
         return Ok(());
     }
+    let now = week_end(sunday)?.with_timezone(&Local);
     let shown: HashSet<String> = list(store, now)?.into_iter().map(|s| s.id).collect();
     let decisions = decisions(store)?;
     let mut subjects: Vec<Stored> = stored(store)?
@@ -516,6 +574,7 @@ fn refusal(kind: ReviewSubjectKind) -> Error {
 }
 
 pub(super) fn decide(store: &Store, params: ReviewDecideParams, at: &str) -> Result<()> {
+    let _writing = WRITES.lock().unwrap();
     if uuid::Uuid::parse_str(&params.idempotency_key).is_err() {
         return Err(Error::BadRequest(
             "The decision request ID is invalid; reload Reviews and try again".into(),
@@ -640,6 +699,7 @@ pub(super) fn decide(store: &Store, params: ReviewDecideParams, at: &str) -> Res
 }
 
 pub(super) fn undo(store: &Store, decision_id: &str, at: &str) -> Result<()> {
+    let _writing = WRITES.lock().unwrap();
     let mut decision = decisions(store)?
         .into_iter()
         .find(|d| d.id == decision_id)
@@ -676,6 +736,10 @@ mod tests {
         Local.with_ymd_and_hms(y, m, d, h, 0, 0).earliest().unwrap()
     }
 
+    fn sunday(m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, m, d).unwrap()
+    }
+
     fn evidence(id: &str, chat: &str) -> ReviewEvidence {
         ReviewEvidence {
             id: id.into(),
@@ -699,10 +763,23 @@ mod tests {
         }
     }
 
+    fn external() -> ReviewFix {
+        ReviewFix::External {
+            system: "Tracker".into(),
+            steps: vec!["Add a status".into()],
+        }
+    }
+
     fn phrases(words: &[&str], whole_message: bool) -> ReviewCounting {
         ReviewCounting::UserMessages {
             phrases: words.iter().map(|w| w.to_string()).collect(),
             whole_message,
+        }
+    }
+
+    fn unknown() -> ReviewCounting {
+        ReviewCounting::Unknown {
+            description: "Permission prompts approved by hand".into(),
         }
     }
 
@@ -720,47 +797,36 @@ mod tests {
         }
     }
 
-    /// A daemon with one ordinary chat to write the user's messages in.
-    async fn daemon(root: &std::path::Path) -> (Arc<Daemon>, String, String) {
-        let d = super::super::tests::seed(root).await;
-        let (workspace, chat) = d
-            .store
+    /// A store with one ordinary workspace and two chats to write the user's messages in.
+    fn store() -> Store {
+        let store = Store::open_in_memory().unwrap();
+        store
             .with(|c| {
-                c.query_row(
-                    "SELECT workspace_id,chat_id FROM events WHERE json_extract(payload,'$.event.event.text') LIKE 'schema-check%' LIMIT 1",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                c.execute_batch(
+                    "INSERT INTO workspaces(id,slug,path,branch,state,created_at)
+                       VALUES('w','w','/w','b','ready','2026-10-01T00:00:00.000Z');
+                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES
+                       ('c','w','claude','default','idle','2026-10-01T00:00:00.000Z'),
+                       ('fork','w','claude','default','idle','2026-10-01T00:00:00.000Z');",
                 )
             })
             .unwrap();
-        (d, workspace, chat)
+        typed(&store, at(2026, 11, 1, 12), "hello");
+        store
     }
 
-    fn say(
-        d: &Daemon,
-        workspace: &str,
-        chat: &str,
-        when: DateTime<Local>,
-        event: serde_json::Value,
-    ) {
+    fn say(store: &Store, chat: &str, when: DateTime<Local>, event: serde_json::Value) {
         let ts = stamp(when.with_timezone(&Utc));
-        let payload = serde_json::json!({"ts":ts,"event":{"scope":"chat","workspace_id":workspace,"chat_id":chat,"event":event}});
-        d.store
-            .append_event(
-                &ts,
-                Some(workspace),
-                Some(chat),
-                false,
-                &payload.to_string(),
-            )
+        let payload = serde_json::json!({"ts":ts,"event":{"scope":"chat","workspace_id":"w","chat_id":chat,"event":event}});
+        store
+            .append_event(&ts, Some("w"), Some(chat), false, &payload.to_string())
             .unwrap();
     }
 
-    fn typed(d: &Daemon, workspace: &str, chat: &str, when: DateTime<Local>, text: &str) {
+    fn typed(store: &Store, when: DateTime<Local>, text: &str) {
         say(
-            d,
-            workspace,
-            chat,
+            store,
+            "c",
             when,
             serde_json::json!({"type":"user_message","text":text,"queued":false}),
         );
@@ -772,16 +838,6 @@ mod tests {
         action: ReviewDecisionAction,
         note: Option<&str>,
     ) -> Result<String> {
-        decide_at(store, ids, action, note, at(2026, 11, 29, 20))
-    }
-
-    fn decide_at(
-        store: &Store,
-        ids: &[&str],
-        action: ReviewDecisionAction,
-        note: Option<&str>,
-        when: DateTime<Local>,
-    ) -> Result<String> {
         let key = uuid::Uuid::new_v4().to_string();
         decide(
             store,
@@ -791,9 +847,17 @@ mod tests {
                 note: note.map(String::from),
                 idempotency_key: key.clone(),
             },
-            &stamp(when.with_timezone(&Utc)),
+            &stamp(at(2026, 11, 29, 20).with_timezone(&Utc)),
         )
         .map(|()| key)
+    }
+
+    fn by_id(store: &Store, now: DateTime<Local>) -> HashMap<String, ReviewSubject> {
+        list(store, now)
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.id.clone(), s))
+            .collect()
     }
 
     fn input(evidence_ids: &[&str]) -> data::Input {
@@ -840,77 +904,68 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_with_no_subjects_still_makes_a_projection() {
+        let input = input(&[]);
+        let answer = r#"{"overview":"Nothing new","patterns":[],"experiments":[],"subjects":null}"#;
+        assert!(analysis::parse(answer, &input, None).is_ok());
+        assert!(analysis::subjects(answer, &input, &[]).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_subject_keeps_its_id_when_the_model_renames_its_slug() {
-        let input = input(&["e1"]);
-        let previous = Stored {
-            id: "answer-in-french".into(),
-            title: "Answers come in English".into(),
-            summary: String::new(),
-            fix: instruction(),
-            evidence: vec![],
-            minutes_each: 1,
-            cost_reason: String::new(),
-            measure: ReviewMeasure {
-                label: "x".into(),
-                counting: phrases(&["traduis"], false),
-                weeks: vec![],
-                counted_at: None,
-            },
-            withdrawal: None,
-            first_proposed: now(),
-            last_proposed: now(),
-        };
-        let answer = serde_json::json!({"overview":"o","subjects":[{"id":"french-answers","title":"answers come in english","evidence_ids":["e1"],
+        let store = store();
+        merge(
+            &store,
+            vec![proposed("answer-in-french", 1, instruction(), unknown())],
+            at(2026, 11, 22, 19),
+        )
+        .unwrap();
+        let answer = serde_json::json!({"overview":"o","subjects":[{"id":"french-answers","title":"subject answer-in-french","evidence_ids":["e1"],
             "minutes_each":1,"measure":{"label":"x"},"fix":{"kind":"instruction","line":"Answer in French.","agents":["claude"]}}]}).to_string();
-        let kept = analysis::subjects(&answer, &input, &[previous]).unwrap();
+        let kept = analysis::subjects(&answer, &input(&["e1"]), &stored(&store).unwrap()).unwrap();
         assert_eq!(kept[0].id, "answer-in-french");
     }
 
-    #[tokio::test]
-    async fn a_measure_is_counted_from_the_users_own_messages_with_its_past_weeks() {
-        let dir = tempfile::tempdir().unwrap();
-        let (d, w, c) = daemon(dir.path()).await;
-        typed(&d, &w, &c, at(2026, 11, 1, 12), "hello");
-        typed(&d, &w, &c, at(2026, 11, 10, 9), "Traduis en français");
-        typed(&d, &w, &c, at(2026, 11, 18, 9), "traduis stp");
+    #[test]
+    fn a_measure_is_counted_from_the_users_own_messages_with_its_past_weeks() {
+        let store = store();
+        typed(&store, at(2026, 11, 10, 9), "Traduis en français");
+        typed(&store, at(2026, 11, 18, 9), "traduis stp");
+        typed(&store, at(2026, 11, 20, 9), "Peux-tu traduire ? traduis.");
+        typed(&store, at(2026, 11, 24, 9), "traduis");
+        typed(&store, at(2026, 11, 25, 9), "TRADUIS !");
+        typed(&store, at(2026, 11, 29, 17), "traduis");
+        // None of these count: a word containing it, pasted text, an agent's text, a guest's
+        // suggestion, a fork's copy of a message.
+        typed(&store, at(2026, 11, 26, 9), "intraduisible");
         typed(
-            &d,
-            &w,
-            &c,
-            at(2026, 11, 20, 9),
-            "Peux-tu traduire ? traduis.",
-        );
-        typed(&d, &w, &c, at(2026, 11, 24, 9), "traduis");
-        typed(&d, &w, &c, at(2026, 11, 25, 9), "TRADUIS !");
-        typed(&d, &w, &c, at(2026, 11, 29, 17), "traduis");
-        // None of these count: a word containing it, pasted text, an agent's text, a guest's suggestion.
-        typed(&d, &w, &c, at(2026, 11, 26, 9), "intraduisible");
-        typed(
-            &d,
-            &w,
-            &c,
+            &store,
             at(2026, 11, 26, 10),
             "see <pasted_content id=\"1\">traduis</pasted_content>",
         );
         say(
-            &d,
-            &w,
-            &c,
+            &store,
+            "c",
             at(2026, 11, 26, 11),
             serde_json::json!({"type":"assistant_text","message_id":"m","text":"traduis"}),
         );
         say(
-            &d,
-            &w,
-            &c,
+            &store,
+            "c",
             at(2026, 11, 26, 12),
             serde_json::json!({"type":"user_message","text":"traduis","queued":false,"suggested_by":"guest"}),
         );
+        say(
+            &store,
+            "fork",
+            at(2026, 11, 24, 9),
+            serde_json::json!({"type":"user_message","text":"traduis","queued":false}),
+        );
         // After the review of Sunday 29 at 18:00: next week's.
-        typed(&d, &w, &c, at(2026, 11, 29, 19), "traduis");
+        typed(&store, at(2026, 11, 29, 19), "traduis");
         let now = at(2026, 11, 29, 19);
         merge(
-            &d.store,
+            &store,
             vec![proposed(
                 "french",
                 3,
@@ -920,7 +975,7 @@ mod tests {
             now,
         )
         .unwrap();
-        let listed = list(&d.store, now).unwrap();
+        let listed = list(&store, now).unwrap();
         let weeks: Vec<(&str, u32)> = listed[0]
             .measure
             .weeks
@@ -934,7 +989,8 @@ mod tests {
                 ("2026-11-15", 1),
                 ("2026-11-22", 2),
                 ("2026-11-29", 3)
-            ]
+            ],
+            "the week ending Nov 1 is left out: the log does not cover it whole"
         );
         assert_eq!(
             listed[0].weight,
@@ -946,9 +1002,8 @@ mod tests {
                 cost_reason: "A message to type again.".into()
             }
         );
-
         merge(
-            &d.store,
+            &store,
             vec![proposed(
                 "merged",
                 1,
@@ -958,11 +1013,7 @@ mod tests {
             now,
         )
         .unwrap();
-        let whole = list(&d.store, now)
-            .unwrap()
-            .into_iter()
-            .find(|s| s.id == "merged")
-            .unwrap();
+        let whole = &by_id(&store, now)["merged"];
         assert_eq!(
             whole
                 .measure
@@ -974,23 +1025,18 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_measure_the_daemon_cannot_count_is_unknown_never_zero() {
-        let dir = tempfile::tempdir().unwrap();
-        let (d, w, c) = daemon(dir.path()).await;
-        typed(&d, &w, &c, at(2026, 11, 1, 12), "hello");
+    #[test]
+    fn a_measure_the_daemon_cannot_count_is_unknown_never_zero() {
+        let store = store();
         let now = at(2026, 11, 29, 19);
-        let counting = ReviewCounting::Unknown {
-            description: "Permission prompts approved by hand".into(),
-        };
         merge(
-            &d.store,
-            vec![proposed("browser", 2, instruction(), counting.clone())],
+            &store,
+            vec![proposed("browser", 2, instruction(), unknown())],
             now,
         )
         .unwrap();
-        let s = &list(&d.store, now).unwrap()[0];
-        assert_eq!(s.measure.counting, counting);
+        let s = &list(&store, now).unwrap()[0];
+        assert_eq!(s.measure.counting, unknown());
         assert!(s.measure.weeks.is_empty(), "no week, not a week of zero");
         assert!(!s.weight.counted);
         assert_eq!(
@@ -999,29 +1045,24 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn subjects_are_sorted_by_weight() {
-        let dir = tempfile::tempdir().unwrap();
-        let (d, w, c) = daemon(dir.path()).await;
-        typed(&d, &w, &c, at(2026, 11, 1, 12), "hello");
+    #[test]
+    fn subjects_are_sorted_by_weight() {
+        let store = store();
         for day in 23..=28 {
-            typed(&d, &w, &c, at(2026, 11, day, 9), "mergé");
+            typed(&store, at(2026, 11, day, 9), "mergé");
         }
         let now = at(2026, 11, 29, 19);
-        let unknown = ReviewCounting::Unknown {
-            description: "x".into(),
-        };
         merge(
-            &d.store,
+            &store,
             vec![
-                proposed("light", 1, instruction(), unknown.clone()),
+                proposed("light", 1, instruction(), unknown()),
                 proposed("merged", 2, instruction(), phrases(&["mergé"], true)),
-                proposed("heavy", 30, instruction(), unknown),
+                proposed("heavy", 30, instruction(), unknown()),
             ],
             now,
         )
         .unwrap();
-        let order: Vec<(String, u32)> = list(&d.store, now)
+        let order: Vec<(String, u32)> = list(&store, now)
             .unwrap()
             .into_iter()
             .map(|s| (s.id, s.weight.value))
@@ -1036,21 +1077,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn decide_and_undo_are_idempotent() {
-        let dir = tempfile::tempdir().unwrap();
-        let (d, _, _) = daemon(dir.path()).await;
+    #[test]
+    fn decide_and_undo_are_idempotent() {
+        let store = store();
         let now = at(2026, 11, 29, 19);
         merge(
-            &d.store,
-            vec![proposed(
-                "french",
-                1,
-                instruction(),
-                ReviewCounting::Unknown {
-                    description: "x".into(),
-                },
-            )],
+            &store,
+            vec![proposed("french", 1, instruction(), unknown())],
             now,
         )
         .unwrap();
@@ -1060,50 +1093,42 @@ mod tests {
             note: Some("  After the release  ".into()),
             idempotency_key: uuid::Uuid::new_v4().to_string(),
         };
-        decide(&d.store, params.clone(), &crate::store::now()).unwrap();
-        decide(&d.store, params.clone(), &crate::store::now()).unwrap();
-        let s = &list(&d.store, now).unwrap()[0];
+        decide(&store, params.clone(), "2026-11-29T19:00:00.000Z").unwrap();
+        decide(&store, params.clone(), "2026-11-29T19:00:05.000Z").unwrap();
+        let s = &list(&store, now).unwrap()[0];
         assert_eq!(s.state, ReviewSubjectState::Later);
         assert_eq!(s.decisions.len(), 1);
+        assert_eq!(s.decisions[0].recorded_at, "2026-11-29T19:00:00.000Z");
         assert_eq!(s.decisions[0].note.as_deref(), Some("After the release"));
+        let other = ReviewDecideParams {
+            action: ReviewDecisionAction::Decline,
+            ..params.clone()
+        };
         assert!(matches!(
-            decide(
-                &d.store,
-                ReviewDecideParams {
-                    action: ReviewDecisionAction::Decline,
-                    ..params.clone()
-                },
-                &crate::store::now()
-            ),
+            decide(&store, other, "2026-11-29T19:00:06.000Z"),
             Err(Error::Conflict(_))
         ));
-        undo(&d.store, &params.idempotency_key, &crate::store::now()).unwrap();
-        let undone = list(&d.store, now).unwrap()[0].decisions[0]
-            .undone_at
-            .clone();
-        undo(&d.store, &params.idempotency_key, &crate::store::now()).unwrap();
-        let s = &list(&d.store, now).unwrap()[0];
+        undo(&store, &params.idempotency_key, "2026-11-29T19:01:00.000Z").unwrap();
+        undo(&store, &params.idempotency_key, "2026-11-29T19:02:00.000Z").unwrap();
+        let s = &list(&store, now).unwrap()[0];
         assert_eq!(s.state, ReviewSubjectState::Open);
         assert_eq!(
-            s.decisions[0].undone_at, undone,
+            s.decisions[0].undone_at.as_deref(),
+            Some("2026-11-29T19:01:00.000Z"),
             "a second undo changes nothing"
         );
         assert!(matches!(
-            undo(&d.store, "unknown", &crate::store::now()),
+            undo(&store, "unknown", "2026-11-29T19:03:00.000Z"),
             Err(Error::NotFound(_))
         ));
     }
 
-    #[tokio::test]
-    async fn apply_is_refused_on_the_kinds_not_built_and_done_is_for_external_ones() {
-        let dir = tempfile::tempdir().unwrap();
-        let (d, _, _) = daemon(dir.path()).await;
+    #[test]
+    fn apply_is_refused_on_the_kinds_not_built_and_done_is_for_external_ones() {
+        let store = store();
         let now = at(2026, 11, 29, 19);
-        let unknown = || ReviewCounting::Unknown {
-            description: "x".into(),
-        };
         merge(
-            &d.store,
+            &store,
             vec![
                 proposed("instruction", 1, instruction(), unknown()),
                 proposed("instruction-2", 1, instruction(), unknown()),
@@ -1125,21 +1150,13 @@ mod tests {
                     },
                     unknown(),
                 ),
-                proposed(
-                    "external",
-                    1,
-                    ReviewFix::External {
-                        system: "Tracker".into(),
-                        steps: vec!["Add a status".into()],
-                    },
-                    unknown(),
-                ),
+                proposed("external", 1, external(), unknown()),
             ],
             now,
         )
         .unwrap();
         for id in ["instruction", "permission", "code"] {
-            let refused = decide_as(&d.store, &[id], ReviewDecisionAction::Apply, None);
+            let refused = decide_as(&store, &[id], ReviewDecisionAction::Apply, None);
             assert!(
                 matches!(refused, Err(Error::Unavailable(ref m)) if m.contains("not built yet") || m.contains("not prepare")),
                 "{id}: {refused:?}"
@@ -1147,7 +1164,7 @@ mod tests {
         }
         assert!(matches!(
             decide_as(
-                &d.store,
+                &store,
                 &["instruction", "instruction-2"],
                 ReviewDecisionAction::Apply,
                 None
@@ -1155,75 +1172,83 @@ mod tests {
             Err(Error::Unavailable(_))
         ));
         assert!(matches!(
-            decide_as(&d.store, &["instruction", "permission"], ReviewDecisionAction::Apply, None),
+            decide_as(&store, &["instruction", "permission"], ReviewDecisionAction::Apply, None),
             Err(Error::BadRequest(m)) if m.contains("on its own")
         ));
         assert!(matches!(
-            decide_as(&d.store, &["external"], ReviewDecisionAction::Apply, None),
+            decide_as(&store, &["external"], ReviewDecisionAction::Apply, None),
             Err(Error::BadRequest(_))
         ));
         assert!(matches!(
-            decide_as(&d.store, &["instruction"], ReviewDecisionAction::Done, None),
+            decide_as(&store, &["instruction"], ReviewDecisionAction::Done, None),
             Err(Error::BadRequest(_))
         ));
         assert!(
-            decisions(&d.store).unwrap().is_empty(),
+            decisions(&store).unwrap().is_empty(),
             "a refusal records nothing"
         );
         decide_as(
-            &d.store,
+            &store,
             &["external"],
             ReviewDecisionAction::Done,
             Some("Added the status"),
         )
         .unwrap();
-        let states: HashMap<String, ReviewSubjectState> = list(&d.store, now)
-            .unwrap()
-            .into_iter()
-            .map(|s| (s.id, s.state))
-            .collect();
-        assert_eq!(states["external"], ReviewSubjectState::Done);
-        assert_eq!(states["instruction"], ReviewSubjectState::Open);
+        let subjects = by_id(&store, now);
+        assert_eq!(subjects["external"].state, ReviewSubjectState::Done);
+        assert_eq!(subjects["instruction"].state, ReviewSubjectState::Open);
     }
 
-    #[tokio::test]
-    async fn a_declined_subject_stays_declined_until_its_measure_gets_worse() {
-        let dir = tempfile::tempdir().unwrap();
-        let (d, w, c) = daemon(dir.path()).await;
-        typed(&d, &w, &c, at(2026, 11, 1, 12), "hello");
-        typed(&d, &w, &c, at(2026, 11, 24, 9), "mergé");
-        typed(&d, &w, &c, at(2026, 11, 25, 9), "mergé");
-        let sunday = at(2026, 11, 29, 19);
+    #[test]
+    fn a_refresh_does_not_change_the_fix_of_a_postponed_subject() {
+        let store = store();
         merge(
-            &d.store,
+            &store,
+            vec![proposed("later", 1, instruction(), unknown())],
+            at(2026, 11, 29, 19),
+        )
+        .unwrap();
+        decide_as(&store, &["later"], ReviewDecisionAction::Later, None).unwrap();
+        merge(
+            &store,
+            vec![proposed("later", 9, external(), phrases(&["x"], false))],
+            at(2026, 11, 30, 9),
+        )
+        .unwrap();
+        let s = &list(&store, at(2026, 11, 30, 9)).unwrap()[0];
+        assert_eq!(s.fix, instruction());
+        assert_eq!(s.measure.counting, unknown());
+        assert_eq!(s.weight.minutes_each, 1);
+    }
+
+    #[test]
+    fn a_declined_subject_stays_declined_until_its_measure_gets_worse() {
+        let store = store();
+        typed(&store, at(2026, 11, 24, 9), "mergé");
+        typed(&store, at(2026, 11, 25, 9), "mergé");
+        merge(
+            &store,
             vec![proposed(
                 "merged",
                 1,
                 instruction(),
                 phrases(&["mergé"], true),
             )],
-            sunday,
+            at(2026, 11, 29, 19),
         )
         .unwrap();
+        weekly(&store, sunday(11, 29)).unwrap();
         decide_as(
-            &d.store,
+            &store,
             &["merged"],
             ReviewDecisionAction::Decline,
             Some("I like typing it"),
         )
         .unwrap();
-        let mut again = proposed(
-            "merged",
-            9,
-            ReviewFix::External {
-                system: "Tracker".into(),
-                steps: vec!["x".into()],
-            },
-            phrases(&["merged"], false),
-        );
+        let mut again = proposed("merged", 9, external(), phrases(&["merged"], false));
         again.title = "A new title".into();
-        merge(&d.store, vec![again], at(2026, 11, 30, 9)).unwrap();
-        let s = &list(&d.store, at(2026, 11, 30, 9)).unwrap()[0];
+        merge(&store, vec![again], at(2026, 11, 30, 9)).unwrap();
+        let s = &list(&store, at(2026, 11, 30, 9)).unwrap()[0];
         assert_eq!(s.state, ReviewSubjectState::Declined);
         assert_eq!(
             s.title, "Subject merged",
@@ -1233,10 +1258,10 @@ mod tests {
         assert_eq!(s.decisions[0].note.as_deref(), Some("I like typing it"));
 
         for day in 1..=5 {
-            typed(&d, &w, &c, at(2026, 12, day, 9), "mergé");
+            typed(&store, at(2026, 12, day, 9), "mergé");
         }
-        weekly(&d.store, at(2026, 12, 6, 19)).unwrap();
-        let s = &list(&d.store, at(2026, 12, 6, 19)).unwrap()[0];
+        weekly(&store, sunday(12, 6)).unwrap();
+        let s = &list(&store, at(2026, 12, 6, 19)).unwrap()[0];
         assert_eq!(
             s.state,
             ReviewSubjectState::Open,
@@ -1244,17 +1269,26 @@ mod tests {
         );
         assert!(s.worse_since_declined);
         assert_eq!(s.decisions.len(), 1, "the decline is kept");
-        let (_, moved) = moved(&d.store, std::slice::from_ref(s)).unwrap();
-        assert_eq!(moved[0].kind, ReviewMoveKind::Returned);
+        let (_, changes) = moved(&store, std::slice::from_ref(s)).unwrap();
+        assert_eq!(changes[0].kind, ReviewMoveKind::Returned);
+
+        for day in 7..=11 {
+            typed(&store, at(2026, 12, day, 9), "mergé");
+        }
+        weekly(&store, sunday(12, 13)).unwrap();
+        let s = &list(&store, at(2026, 12, 13, 19)).unwrap()[0];
+        let (_, changes) = moved(&store, std::slice::from_ref(s)).unwrap();
+        assert!(
+            changes.is_empty(),
+            "it returned once, a week ago: {changes:?}"
+        );
     }
 
-    #[tokio::test]
-    async fn an_applied_fix_without_effect_after_two_weeks_is_withdrawn() {
-        let dir = tempfile::tempdir().unwrap();
-        let (d, w, c) = daemon(dir.path()).await;
-        typed(&d, &w, &c, at(2026, 11, 1, 12), "hello");
-        // Two a week before the fix, in both subjects' measures; after it, two a week of the
-        // first and none of the second.
+    #[test]
+    fn an_applied_fix_without_effect_after_two_weeks_is_withdrawn() {
+        let store = store();
+        // Two a week before the fix in both measures; after it, two a week of the first and none
+        // of the second.
         for (month, day) in [
             (11, 17),
             (11, 18),
@@ -1265,13 +1299,13 @@ mod tests {
             (12, 8),
             (12, 9),
         ] {
-            typed(&d, &w, &c, at(2026, month, day, 9), "traduis");
+            typed(&store, at(2026, month, day, 9), "traduis");
         }
         for (month, day) in [(11, 17), (11, 18), (11, 24), (11, 25)] {
-            typed(&d, &w, &c, at(2026, month, day, 10), "mergé");
+            typed(&store, at(2026, month, day, 10), "mergé");
         }
         merge(
-            &d.store,
+            &store,
             vec![
                 proposed("no-effect", 1, instruction(), phrases(&["traduis"], false)),
                 proposed("effect", 1, instruction(), phrases(&["mergé"], false)),
@@ -1289,7 +1323,7 @@ mod tests {
                 recorded_at: stamp(at(2026, 11, 29, 19).with_timezone(&Utc)),
                 undone_at: None,
             };
-            d.store
+            store
                 .with(|c| {
                     c.execute(
                         "INSERT INTO review_decisions(id,json,recorded_at) VALUES(?1,?2,?3)",
@@ -1302,21 +1336,14 @@ mod tests {
                 })
                 .unwrap();
         }
-        weekly(&d.store, at(2026, 12, 6, 19)).unwrap();
-        let state = |now| -> HashMap<String, ReviewSubject> {
-            list(&d.store, now)
-                .unwrap()
-                .into_iter()
-                .map(|s| (s.id.clone(), s))
-                .collect()
-        };
+        weekly(&store, sunday(12, 6)).unwrap();
         assert_eq!(
-            state(at(2026, 12, 6, 19))["no-effect"].state,
+            by_id(&store, at(2026, 12, 6, 19))["no-effect"].state,
             ReviewSubjectState::Applied,
             "one week after is not two"
         );
-        weekly(&d.store, at(2026, 12, 13, 19)).unwrap();
-        let subjects = state(at(2026, 12, 13, 19));
+        weekly(&store, sunday(12, 13)).unwrap();
+        let subjects = by_id(&store, at(2026, 12, 13, 19));
         let withdrawn = &subjects["no-effect"];
         assert_eq!(withdrawn.state, ReviewSubjectState::Withdrawn);
         let w = withdrawn.withdrawal.as_ref().unwrap();
@@ -1337,19 +1364,51 @@ mod tests {
         assert_eq!(subjects["effect"].state, ReviewSubjectState::Applied);
         let applied = withdrawn.decisions[0].id.clone();
         assert!(matches!(
-            undo(&d.store, &applied, &crate::store::now()),
+            undo(&store, &applied, &now()),
             Err(Error::Conflict(_))
         ));
         assert!(matches!(
-            decide_as(&d.store, &["no-effect"], ReviewDecisionAction::Later, None),
+            decide_as(&store, &["no-effect"], ReviewDecisionAction::Later, None),
             Err(Error::Conflict(_))
         ));
+    }
+
+    #[test]
+    fn a_weekly_count_is_done_once_and_never_for_an_earlier_sunday() {
+        let store = store();
+        merge(
+            &store,
+            vec![proposed(
+                "french",
+                1,
+                instruction(),
+                phrases(&["traduis"], false),
+            )],
+            at(2026, 11, 22, 19),
+        )
+        .unwrap();
+        weekly(&store, sunday(11, 29)).unwrap();
+        typed(&store, at(2026, 11, 25, 9), "traduis");
+        weekly(&store, sunday(11, 29)).unwrap();
+        weekly(&store, sunday(11, 22)).unwrap();
+        let s = &list(&store, at(2026, 11, 30, 9)).unwrap()[0];
+        assert_eq!(
+            s.measure
+                .weeks
+                .last()
+                .map(|w| (w.week_end.as_str(), w.count)),
+            Some(("2026-11-29", 0))
+        );
+        assert_eq!(
+            store.kv_get("reviews.counted_week").unwrap().as_deref(),
+            Some("2026-11-29")
+        );
     }
 
     #[tokio::test]
     async fn reviews_without_subjects_read_as_before() {
         let dir = tempfile::tempdir().unwrap();
-        let (d, _, _) = daemon(dir.path()).await;
+        let d = super::super::tests::seed(dir.path()).await;
         d.store
             .kv_set("reviews.projection", r#"{"generated_at":"2026-11-20T10:00:00.000Z","source_seq":1,"overview":"Earlier insights","patterns":[],"experiments":[],"gaps":[],"report_ids":[]}"#)
             .unwrap();
@@ -1359,5 +1418,6 @@ mod tests {
         let old: ReviewsInfo = serde_json::from_value(serde_json::json!({"auto_refresh_enabled":false,"source_seq":0,"projection":null,"reports":[],
             "followups":[],"running":false,"stale":false,"last_error":null,"coverage_start":"2026-11-01","coverage_end":"2026-11-28","next_weekly":null})).unwrap();
         assert!(old.subjects.is_empty());
+        d.chats.sidecar.shutdown().await;
     }
 }

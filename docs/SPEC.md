@@ -162,14 +162,18 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
   across refreshes (an earlier id is reused for the same id or title). Evidence names only source
   events the daemon supplied, at most one per chat and local day; a subject with none, or whose fix
   does not hold (an instruction for Claude or Codex only, a permission for one of them, code in
-  repos the daemon knows, external with steps), is dropped. A subject the user decided keeps the
-  fix and measure they decided on. Patterns, experiments and `reviews.follow_up` stay beside them.
+  repos the daemon knows, external with steps), is dropped. While a decision on a subject stands
+  (postponed ones included), a refresh keeps the fix and measure it was taken on. A subject never
+  decided and not proposed for 90 days is forgotten. Patterns, experiments and `reviews.follow_up`
+  stay beside them; failing to keep or read subjects never fails the projection nor `reviews.info`.
 - A measure is counted by the daemon, never taken from the model: the user's own messages (as
-  activity and Find routines read them: not an agent's, not pasted text) containing one of its
-  phrases as whole words, case-insensitively, or made of nothing else. A week runs from one Sunday
+  activity and Find routines read them: not an agent's, not pasted text, a fork's copy of a message
+  counted once) containing one of its phrases as whole words, case-insensitively, or made of nothing
+  else. A week runs from one Sunday
   18:00 to the next, local time; the series covers the last 26 weeks the event log holds whole. It
-  is counted when a subject is born, so it comes with its history, and again at each weekly
-  review. A measure the daemon cannot count is kept as described, with no week: unknown, never 0.
+  is counted when a subject is born, so it comes with its history, and again for each weekly
+  review the scheduler runs, catch-up included, as of that Sunday's 18:00 and once per Sunday. A
+  measure the daemon cannot count is kept as described, with no week: unknown, never 0.
 - Weight, what subjects are sorted by: occurrences × minutes each, in minutes a week. Occurrences
   are the measure's last week when counted, otherwise the evidence's chat-days (a lower bound);
   minutes each is the model's estimate, 1–240, with its reason, not checked.
@@ -180,13 +184,15 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
   undone before it is decided again. Decisions enter the next reviews' history.
 - A declined subject stays declined across refreshes unless its counted measure gets worse: the
   last week counted after the decline at least twice the last week before it, and higher by 3 or
-  more. It is then shown open again, its decline kept.
+  more. It is then shown open again, its decline kept. A week ending after a decision counts as
+  after it.
 - An applied subject whose counted measure shows no effect is withdrawn by the daemon at the
   weekly review: the first two weeks ending after it was applied add up to no fewer occurrences than
   the two weeks before. The two series are kept as the reason. Unknown measures are never judged.
 - `reviews.info` returns the subjects of the latest refresh and any applied, postponed, or decided
   in the last 28 days, heaviest first, with their series and decisions, and what moved at the latest
-  weekly count (new, up, down, withdrawn, returned).
+  weekly count: new (first proposed since), up or down (its last two weeks), withdrawn, returned
+  (worse at that week, not before).
 
 ## Implementation decisions
 
