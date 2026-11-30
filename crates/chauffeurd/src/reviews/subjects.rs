@@ -34,10 +34,10 @@ pub(super) struct Stored {
     pub withdrawal: Option<ReviewWithdrawal>,
     pub first_proposed: String,
     pub last_proposed: String,
-    /// The decline this subject came back from, once worse: kept, so that it stays back when
-    /// the week before the decline leaves the counted weeks.
+    /// The declines this subject came back from, once worse: kept, so that it stays back when
+    /// the week before a decline leaves the counted weeks, or a later decline is undone.
     #[serde(default)]
-    pub returned_from: Option<String>,
+    pub returned_from: Vec<String>,
 }
 
 /// The local instant a week of the measures ends: its Sunday at 18:00, when the weekly review runs.
@@ -242,10 +242,10 @@ fn worse(measure: &ReviewMeasure, declined_at: &str) -> Result<bool> {
 fn note_return(s: &mut Stored, decisions: &[ReviewDecision]) -> Result<()> {
     if let Some(d) = standing(&s.id, decisions)
         && d.action == ReviewDecisionAction::Decline
-        && s.returned_from.as_deref() != Some(d.id.as_str())
+        && !s.returned_from.contains(&d.id)
         && worse(&s.measure, &d.recorded_at)?
     {
-        s.returned_from = Some(d.id.clone());
+        s.returned_from.push(d.id.clone());
     }
     Ok(())
 }
@@ -261,8 +261,7 @@ fn state(s: &Stored, decisions: &[ReviewDecision]) -> Result<(ReviewSubjectState
             ReviewDecisionAction::Later => (ReviewSubjectState::Later, false),
             ReviewDecisionAction::Done => (ReviewSubjectState::Done, false),
             ReviewDecisionAction::Decline
-                if s.returned_from.as_deref() == Some(d.id.as_str())
-                    || worse(&s.measure, &d.recorded_at)? =>
+                if s.returned_from.contains(&d.id) || worse(&s.measure, &d.recorded_at)? =>
             {
                 (ReviewSubjectState::Open, true)
             }
@@ -477,7 +476,7 @@ pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>
                     withdrawal: None,
                     first_proposed: at.clone(),
                     last_proposed: at.clone(),
-                    returned_from: None,
+                    returned_from: Vec::new(),
                 }
             }
         };
@@ -1522,6 +1521,58 @@ mod tests {
         let s = &by_id(&store, at(2027, 1, 4, 9))["merged"];
         assert_eq!(s.state, ReviewSubjectState::Open);
         assert!(s.worse_since_declined);
+    }
+
+    #[test]
+    fn undoing_a_later_decline_leaves_a_subject_back_from_the_earlier_one() {
+        let store = store();
+        typed(&store, at(2026, 11, 24, 9), "mergé");
+        typed(&store, at(2026, 11, 25, 9), "mergé");
+        merge(
+            &store,
+            vec![proposed(
+                "merged",
+                1,
+                instruction(),
+                phrases(&["mergé"], true),
+            )],
+            at(2026, 11, 29, 19),
+        )
+        .unwrap();
+        decide_as(&store, &["merged"], ReviewDecisionAction::Decline, None).unwrap();
+        for day in 1..=5 {
+            typed(&store, at(2026, 12, day, 9), "mergé");
+        }
+        weekly(&store, sunday(12, 6)).unwrap();
+        let second = uuid::Uuid::new_v4().to_string();
+        let params = ReviewDecideParams {
+            subject_ids: vec!["merged".into()],
+            action: ReviewDecisionAction::Decline,
+            note: None,
+            idempotency_key: second.clone(),
+        };
+        decide(
+            &store,
+            params,
+            &stamp(at(2026, 12, 6, 20).with_timezone(&Utc)),
+        )
+        .unwrap();
+        for day in 7..=11 {
+            typed(&store, at(2026, 12, day, 9), "mergé");
+            typed(&store, at(2026, 12, day, 10), "mergé");
+        }
+        weekly(&store, sunday(12, 13)).unwrap();
+        let mut s = stored(&store).unwrap().remove(0);
+        assert_eq!(s.returned_from.len(), 2);
+        s.measure
+            .weeks
+            .retain(|w| w.week_end.as_str() > "2026-12-06");
+        save(&store, std::slice::from_ref(&s)).unwrap();
+        undo(&store, &second, &now()).unwrap();
+        assert_eq!(
+            list(&store, at(2026, 12, 14, 9)).unwrap()[0].state,
+            ReviewSubjectState::Open
+        );
     }
 
     #[test]
