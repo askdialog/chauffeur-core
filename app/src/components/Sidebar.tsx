@@ -44,7 +44,7 @@ import {
 } from "lucide-react";
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { boardCount } from "@/lib/boardProgress";
+import { boardCount } from "@/lib/board";
 import { clockTime, workspaceName, workspaceRepoNames, workspaceRepos } from "@/lib/format";
 import { forgeWords } from "@/lib/forge";
 import { openExternal } from "@/lib/native";
