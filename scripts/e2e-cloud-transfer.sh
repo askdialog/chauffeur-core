@@ -155,6 +155,7 @@ ln -s missing "$SOURCE_PATH/alpha/dangling"
 git -C "$SOURCE_PATH/alpha" add .agents .claude
 echo "edited before the transfer" > "$SOURCE_PATH/alpha/README.md"
 mkdir -p "$SOURCE_PATH/.chauffeur/plans" && echo "carry this plan" > "$SOURCE_PATH/.chauffeur/plans/next.md"
+CHAUFFEUR_HOME="$T/src/home" bun "$ROOT/scripts/app-call.ts" board.update '{"workspace": "moving", "ops": [{"op": "add", "text": "Ticket 1"}]}' >/dev/null
 # A tool's output where the agents start, in no repo (Playwright MCP's snapshots): it travels too.
 mkdir -p "$SOURCE_PATH/.playwright-mcp" && echo "- snapshot" > "$SOURCE_PATH/.playwright-mcp/page.yml"
 git -C "$SOURCE_PATH/alpha" config remote.origin.url "https://x-access-token:secret@github.com/example/alpha.git"
@@ -250,6 +251,18 @@ until_unread False
 CHAUFFEUR_HOME="$T/src/home" bun "$ROOT/scripts/app-call.ts" workspace.mark_unread '{"workspace": "moving"}' >/dev/null
 test "$(unread_on dst)" = True
 until_unread True
+
+echo "== relay. the moved workspace's board progress is the destination's, not the copy left here"
+progress_on() { on "$1" --json show moving | python3 -c 'import sys,json; print(json.dumps(json.load(sys.stdin).get("board_progress")))'; }
+until_progress() {
+  for _ in $(seq 1 40); do [ "$(progress_on src)" = "$1" ] && return; sleep 0.5; done
+  echo "the source still shows the board at $(progress_on src), not $1"; exit 1
+}
+until_progress '{"done": 0, "total": 1}'
+CHAUFFEUR_HOME="$T/src/home" bun "$ROOT/scripts/app-call.ts" board.update '{"workspace": "moving", "ops": [{"op": "add", "text": "Ticket 2"}, {"op": "set_status", "id": "s1", "status": "done"}]}' >/dev/null
+test "$(progress_on dst)" = '{"done": 1, "total": 2}'
+until_progress '{"done": 1, "total": 2}'
+python3 -c 'import sys,json; b=json.load(open(sys.argv[1])); assert len(b["steps"]) == 1, b' "$SOURCE_PATH/.chauffeur/board.json"
 # The destination stops: a call says so, a subscription says so and goes on once it is back.
 on src attach moving > "$T/follow.out" 2>&1 &
 FOLLOW=$!
