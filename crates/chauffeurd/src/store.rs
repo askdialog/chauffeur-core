@@ -290,12 +290,10 @@ CREATE TABLE IF NOT EXISTS memory_take_up_reads (
     at TEXT NOT NULL,
     PRIMARY KEY (repo, item)
 );
--- Per repo: when the notes of its old workspaces' memories were copied, and when everything
--- from before was taken up (never again).
+-- The repos for which everything from before was taken up: never again.
 CREATE TABLE IF NOT EXISTS memory_take_up (
     repo TEXT PRIMARY KEY,
-    copied_at TEXT,
-    done_at TEXT
+    done_at TEXT NOT NULL
 );
 -- A workspace's Claude Code memory folder, as the sidecar last named it: once the workspace is
 -- archived its folder is gone, and the sidecar names none.

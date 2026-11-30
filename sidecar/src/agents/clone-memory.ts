@@ -70,8 +70,10 @@ export async function memoryFolder(folder: string, env: Record<string, string | 
 
 /**
  * The memory folder Claude Code kept for `folder` when it was there, now that it is gone (an
- * archived workspace's): its path under the real path of its nearest folder still there, keyed as
- * Claude Code keyed the folder's real path. Throws for a relative path, or one with `..`.
+ * archived workspace's), keyed from its path as Claude Code keyed the folder's real path. Only
+ * when its nearest folder still there is its own real path: through a symbolic link that may have
+ * moved since, the key could be another folder's. Throws for a relative path, one with `..`, or
+ * one under a link.
  */
 export async function goneMemoryFolder(folder: string, env: Record<string, string | undefined>): Promise<string> {
   if (!isAbsolute(folder) || folder.split("/").includes("..")) throw new Error("not an absolute path");
@@ -80,6 +82,7 @@ export async function goneMemoryFolder(folder: string, env: Record<string, strin
   for (;;) {
     try {
       const real = await realpath(at);
+      if (real !== at) throw new Error("under a symbolic link");
       const key = await claudeProjectKeyOf(join(real, ...rest));
       return join(nativeHome("claude", env), "projects", key, "memory");
     } catch (error) {

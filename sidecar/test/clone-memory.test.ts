@@ -99,6 +99,10 @@ describe("the memory folders the daemon writes notes to", () => {
     expect(await memoryFolders([gone, root, "relative/path", `${root}/a/../b`], { CLAUDE_CONFIG_DIR: config }, true)).toEqual({
       folders: [before, memoryDir(config, root), null, null],
     });
+    // Under a link, the key could be another folder's: none.
+    const link = join(folder(), "link");
+    symlinkSync(root, link);
+    expect(await memoryFolders([join(link, "workspaces", "fix-login")], { CLAUDE_CONFIG_DIR: config }, true)).toEqual({ folders: [null] });
   });
 });
 

@@ -291,71 +291,6 @@ assert lines, "no line of the index points at the note"
 assert not any("not checked yet" in l for l in lines), "the note's line still says not checked yet"
 PY
 
-echo "== 1-mem-before. what was learned before the pass first ran is taken up at night: an archived workspace's note and an old conversation, not checked yet"
-# An archived workspace from before the pass first ran, its folder gone: a note of its own memory,
-# and a conversation of ten days before, of a Codex chat (every agent's are read).
-DB="$CHAUFFEUR_HOME/chauffeur.db"
-OLD_TS=$(sqlite3 "$DB" "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', value, '-10 days') FROM kv WHERE key = 'memory_pass.since'")
-[ -n "$OLD_TS" ]
-mkdir -p "$OLD_MEMORY/memory"
-printf -- '---\nname: e2e lint word\ndescription: the lint word of repo alpha\nmetadata:\n  type: project\n---\n\nThe e2e lint word of repo alpha is OKAPI.\n' > "$OLD_MEMORY/memory/project_lint_word.md"
-printf -- '- [e2e lint word](project_lint_word.md) — the lint word of repo alpha\n' > "$OLD_MEMORY/memory/MEMORY.md"
-c daemon stop >/dev/null
-python3 - "$DB" "$T" "$OLD_TS" <<'PY'
-import json, sqlite3, sys
-db, root, ts = sys.argv[1:]
-c = sqlite3.connect(db)
-c.execute("INSERT INTO workspaces(id, slug, path, branch, state, created_at, archived_at) VALUES ('memory-old', 'memory-old', ?, 'e2e/memory-old', 'archived', '2026-01-01T00:00:00.000Z', ?)", (f"{root}/workspaces/memory-old", ts))
-c.execute("INSERT INTO worktrees(id, workspace_id, repo, clone_path, path, branch, base_branch, origin, created_at) VALUES ('memory-old-alpha', 'memory-old', 'alpha', ?, ?, 'e2e/memory-old', 'main', 'workspace', '2026-01-01T00:00:00.000Z')", (f"{root}/clones/alpha", f"{root}/workspaces/memory-old/alpha"))
-c.execute("INSERT INTO chats(id, workspace_id, agent, permission_mode, status, created_at) VALUES ('memory-old-chat', 'memory-old', 'codex', 'auto', 'closed', '2026-01-01T00:00:00.000Z')")
-for kind, text in [("user_message", "How do we run the tests of repo alpha?"),
-                   ("assistant_text", "Repo alpha's whole test suite runs with `make check-alpha`, a convention its README sets for every change. Always run it before a pull request.")]:
-    payload = {"ts": ts, "event": {"scope": "chat", "workspace_id": "memory-old", "chat_id": "memory-old-chat", "event": {"type": kind, "text": text}}}
-    c.execute("INSERT INTO events(ts, workspace_id, chat_id, registry, payload) VALUES (?, 'memory-old', 'memory-old-chat', 0, ?)", (ts, json.dumps(payload)))
-# The night is due again: the daemon catches it up at start, the take-up after it.
-c.execute("UPDATE kv SET value = '2026-01-01' WHERE key = 'memory_pass.next_day'")
-c.commit()
-PY
-c daemon start >/dev/null
-for _ in $(seq 1 180); do
-  [ -n "$(sqlite3 "$DB" "SELECT 1 FROM kv WHERE key = 'memory_take_up.progress'")" ] && break
-  sleep 2
-done
-c usage | tee /dev/stderr | has "^Memory, what was learned before:"
-STOPPED=$(sqlite3 "$DB" "SELECT value FROM kv WHERE key = 'memory_take_up.stopped'")
-if [ -n "$STOPPED" ]; then
-  # The plan of the account running the e2e leaves the take-up no room: what it says is the check.
-  echo "the take-up stopped on the plan, as it should when it is that used: $STOPPED"
-  c usage | has "stopped early: "
-else
-  sqlite3 "$DB" "SELECT value FROM kv WHERE key = 'memory_take_up.last.alpha'"
-  cat "$ALPHA_MEMORY/memory/MEMORY.md"
-  [ "$(head -n 1 "$ALPHA_MEMORY/memory/MEMORY.md")" = "- The e2e memory word of repo alpha is ZEBRAFISH." ]
-  python3 - "$ALPHA_MEMORY/memory" "$OLD_MEMORY/memory" <<'PY'
-import os, re, sys
-folder, old = sys.argv[1:]
-notes = {f: open(os.path.join(folder, f)).read() for f in os.listdir(folder) if f.endswith(".md") and f != "MEMORY.md"}
-index = open(os.path.join(folder, "MEMORY.md")).read()
-def line_of(f):
-    return [l for l in index.splitlines() if f"]({f})" in l]
-copied = notes.get("project_lint_word.md", "")
-assert "OKAPI" in copied and '\n  workspace: "memory-old"\n' in copied and "\n  checked: false\n" in copied, ("the old workspace's note did not reach alpha's memory, not checked yet", copied)
-assert any(l.endswith("(not checked yet)") for l in line_of("project_lint_word.md")), index
-learned = [f for f, t in notes.items() if "make check-alpha" in t]
-assert learned, ("nothing of the old conversation reached alpha's memory", list(notes))
-for f in learned:
-    assert '\n  workspace: "memory-old"\n' in notes[f] and "\n  chat: \"memory-old-chat\"\n" in notes[f], notes[f]
-    assert "\n  checked: false\n" in notes[f], ("a note taken up from before says it was checked", notes[f])
-    assert any(l.endswith("(not checked yet)") for l in line_of(f)), ("its line does not say not checked yet", index)
-for target in re.findall(r"\]\(([^)]+)\)", index):
-    assert os.path.exists(os.path.join(folder, target)), f"the index points at {target}, which is not there"
-# The old workspace's own memory is only read.
-assert sorted(os.listdir(old)) == ["MEMORY.md", "project_lint_word.md"], os.listdir(old)
-PY
-  [ "$(sqlite3 "$DB" "SELECT done_at IS NOT NULL FROM memory_take_up WHERE repo = 'alpha'")" = 1 ]
-  [ "$(sqlite3 "$DB" "SELECT COUNT(*) FROM memory_take_up_reads WHERE repo = 'alpha' AND item = 'memory-old-chat'")" = 1 ]
-fi
-
 echo "== 1-ctx. after a turn, the chat's context is read: from its session, by category, exactly on demand"
 c --json context chat-one --full | python3 -c '
 import sys, json
@@ -406,6 +341,78 @@ notices = [e["message"] for e in events if e["type"] == "notice" and "Auto mode 
 assert notices, [e for e in events if e["type"] == "notice"]
 print(notices[0])'
 c archive --force no-auto >/dev/null
+
+echo "== 1-mem-before. what was learned before the pass first ran is taken up at night: an archived workspace's note and an old conversation, not checked yet"
+# An archived workspace from before the pass first ran, its folder gone: a note of its own memory,
+# and a conversation of ten days before, of a Codex chat (every agent's are read).
+DB="$CHAUFFEUR_HOME/chauffeur.db"
+OLD_TS=$(sqlite3 "$DB" "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', value, '-10 days') FROM kv WHERE key = 'memory_pass.since'")
+[ -n "$OLD_TS" ]
+mkdir -p "$OLD_MEMORY/memory"
+printf -- '---\nname: e2e lint word\ndescription: the lint word of repo alpha\nmetadata:\n  type: project\n---\n\nThe e2e lint word of repo alpha is OKAPI.\n' > "$OLD_MEMORY/memory/project_lint_word.md"
+printf -- '- [e2e lint word](project_lint_word.md) — the lint word of repo alpha\n' > "$OLD_MEMORY/memory/MEMORY.md"
+c daemon stop >/dev/null
+python3 - "$DB" "$T" "$OLD_TS" "$OLD_MEMORY/memory" <<'PY'
+import datetime, json, os, sqlite3, sys
+db, root, ts, old = sys.argv[1:]
+# Saved before the workspace was archived, as an archived workspace's notes are.
+saved = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() - 3600
+for name in os.listdir(old):
+    os.utime(os.path.join(old, name), (saved, saved))
+c = sqlite3.connect(db)
+c.execute("INSERT INTO workspaces(id, slug, path, branch, state, created_at, archived_at) VALUES ('memory-old', 'memory-old', ?, 'e2e/memory-old', 'archived', '2026-01-01T00:00:00.000Z', ?)", (f"{root}/workspaces/memory-old", ts))
+c.execute("INSERT INTO worktrees(id, workspace_id, repo, clone_path, path, branch, base_branch, origin, created_at) VALUES ('memory-old-alpha', 'memory-old', 'alpha', ?, ?, 'e2e/memory-old', 'main', 'workspace', '2026-01-01T00:00:00.000Z')", (f"{root}/clones/alpha", f"{root}/workspaces/memory-old/alpha"))
+c.execute("INSERT INTO chats(id, workspace_id, agent, permission_mode, status, created_at) VALUES ('memory-old-chat', 'memory-old', 'codex', 'auto', 'closed', '2026-01-01T00:00:00.000Z')")
+for kind, text in [("user_message", "How do we run the tests of repo alpha?"),
+                   ("assistant_text", "Repo alpha's whole test suite runs with `make check-alpha`, a convention its README sets for every change. Always run it before a pull request.")]:
+    payload = {"ts": ts, "event": {"scope": "chat", "workspace_id": "memory-old", "chat_id": "memory-old-chat", "event": {"type": kind, "text": text}}}
+    c.execute("INSERT INTO events(ts, workspace_id, chat_id, registry, payload) VALUES (?, 'memory-old', 'memory-old-chat', 0, ?)", (ts, json.dumps(payload)))
+# The night is due again: the daemon catches it up at start, the take-up after it.
+c.execute("UPDATE kv SET value = '2026-01-01' WHERE key = 'memory_pass.next_day'")
+c.commit()
+PY
+c daemon start >/dev/null
+for _ in $(seq 1 180); do
+  [ -n "$(sqlite3 "$DB" "SELECT 1 FROM kv WHERE key = 'memory_take_up.progress'")" ] && break
+  sleep 2
+done
+c usage | tee /dev/stderr | has "^Memory, what was learned before:"
+cat "$ALPHA_MEMORY/memory/MEMORY.md"
+[ "$(head -n 1 "$ALPHA_MEMORY/memory/MEMORY.md")" = "- The e2e memory word of repo alpha is ZEBRAFISH." ]
+STOPPED=$(sqlite3 "$DB" "SELECT value FROM kv WHERE key = 'memory_take_up.stopped'")
+# The old workspace's note about alpha alone needs no model call: added whatever the plan says.
+python3 - "$ALPHA_MEMORY/memory" "$OLD_MEMORY/memory" "$STOPPED" <<'PY'
+import os, re, sys
+folder, old, stopped = sys.argv[1:]
+notes = {f: open(os.path.join(folder, f)).read() for f in os.listdir(folder) if f.endswith(".md") and f != "MEMORY.md"}
+index = open(os.path.join(folder, "MEMORY.md")).read()
+def line_of(f):
+    return [l for l in index.splitlines() if f"]({f})" in l]
+copied = notes.get("project_lint_word.md", "")
+assert "OKAPI" in copied and '\n  workspace: "memory-old"\n' in copied and "\n  checked: false\n" in copied, ("the old workspace's note did not reach alpha's memory, not checked yet", copied)
+assert any(l.endswith("(not checked yet)") for l in line_of("project_lint_word.md")), index
+for target in re.findall(r"\]\(([^)]+)\)", index):
+    assert os.path.exists(os.path.join(folder, target)), f"the index points at {target}, which is not there"
+# The old workspace's own memory is only read.
+assert sorted(os.listdir(old)) == ["MEMORY.md", "project_lint_word.md"], os.listdir(old)
+if stopped:
+    sys.exit(0)
+learned = [f for f, t in notes.items() if "make check-alpha" in t]
+assert learned, ("the model added nothing of the old conversation to alpha's memory", list(notes))
+for f in learned:
+    assert '\n  workspace: "memory-old"\n' in notes[f] and "\n  chat: \"memory-old-chat\"\n" in notes[f], notes[f]
+    assert "\n  checked: false\n" in notes[f], ("a note taken up from before says it was checked", notes[f])
+    assert any(l.endswith("(not checked yet)") for l in line_of(f)), ("its line does not say not checked yet", index)
+PY
+if [ -n "$STOPPED" ]; then
+  # The plan of the account running the e2e leaves no room for a call: saying so is the check.
+  echo "the take-up made no call, the plan being that used: $STOPPED"
+  c usage | has "stopped early: "
+else
+  sqlite3 "$DB" "SELECT value FROM kv WHERE key = 'memory_take_up.last.alpha'"
+  [ "$(sqlite3 "$DB" "SELECT COUNT(*) FROM memory_take_up WHERE repo = 'alpha'")" = 1 ]
+  [ "$(sqlite3 "$DB" "SELECT COUNT(*) FROM memory_take_up_reads WHERE repo = 'alpha' AND item = 'memory-old-chat'")" = 1 ]
+fi
 
 echo "== 1b. the chat resumes after a daemon restart, with its context"
 c daemon stop >/dev/null

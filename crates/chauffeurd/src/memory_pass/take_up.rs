@@ -2,10 +2,11 @@
 //! memory-in-the-agents-own-files.md, "What was learned before is taken up once"), for each repo
 //! whose memory Chauffeur writes, a few model calls a night after the night's own.
 //!
-//! - The notes of the memories of the workspaces that held the repo before, archived ones
-//!   included: a note about this repo alone is copied as the copy within minutes copies
-//!   (`memory_notes::copy_notes`), a note naming none or several of its workspace's repos goes to
-//!   the model, which decides as the night's pass does.
+//! - The notes of the memories of the workspaces that held the repo before and that the night's
+//!   pass never reads (nothing in them since it first ran), archived ones included: a note about
+//!   this repo alone is added by the rules of the copy within minutes, without the model; a note
+//!   naming none or several of its workspace's repos goes to the model, which decides as the
+//!   night's pass does. Both through the night's checks and writes, on the folder's descriptor.
 //! - The conversations of the 60 days before, of every agent, newest first, only their part from
 //!   before the pass first ran (the night's pass reads what came after), each once.
 //!
@@ -29,7 +30,7 @@ use super::{
     CONVERSATION_CHARS, Fresh, Holder, NOTE_CHARS, Part, SINCE, ask, data, folder_ids, folders,
     memory_section, operations, over, pass_agent, shares_a_folder, source, what_goes, write,
 };
-use crate::memory_notes::{self, Origin, Repo};
+use crate::memory_notes::{self, Repo};
 use crate::store::{Store, now as stamp};
 use crate::{Daemon, Error, Result};
 
@@ -139,35 +140,46 @@ impl Store {
         Ok(())
     }
 
-    /// Whether the old workspaces' notes were copied for `repo`, and whether it is all done.
-    fn take_up_state(&self, repo: &str) -> Result<(bool, bool)> {
+    /// Whether everything from before is taken up for `repo`.
+    fn take_up_done(&self, repo: &str) -> Result<bool> {
         self.with(|c| {
             c.query_row(
-                "SELECT copied_at IS NOT NULL, done_at IS NOT NULL FROM memory_take_up WHERE repo = ?1",
+                "SELECT 1 FROM memory_take_up WHERE repo = ?1",
                 [repo],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get::<_, i64>(0),
             )
             .optional()
-            .map(Option::unwrap_or_default)
+            .map(|row| row.is_some())
         })
     }
 
-    fn set_take_up_copied(&self, repo: &str) -> Result<()> {
+    /// How many workspaces have, or had, the folder `path`.
+    fn workspaces_at(&self, path: &str) -> Result<i64> {
         self.with(|c| {
-            c.execute(
-                "INSERT INTO memory_take_up (repo, copied_at) VALUES (?1, ?2)
-                 ON CONFLICT (repo) DO UPDATE SET copied_at = excluded.copied_at",
-                params![repo, stamp()],
+            c.query_row(
+                "SELECT COUNT(*) FROM workspaces WHERE path = ?1",
+                [path],
+                |r| r.get(0),
             )
-        })?;
-        Ok(())
+        })
+    }
+
+    /// Whether anything happened in the workspace since `since`: the night's pass reads its
+    /// conversations, and its notes with them.
+    fn active_since(&self, workspace: &str, since: &str) -> Result<bool> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM events WHERE workspace_id = ?1 AND ts >= ?2)",
+                params![workspace, since],
+                |r| r.get(0),
+            )
+        })
     }
 
     fn set_take_up_done(&self, repo: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO memory_take_up (repo, done_at) VALUES (?1, ?2)
-                 ON CONFLICT (repo) DO UPDATE SET done_at = excluded.done_at",
+                "INSERT OR IGNORE INTO memory_take_up (repo, done_at) VALUES (?1, ?2)",
                 params![repo, stamp()],
             )
         })?;
@@ -229,20 +241,21 @@ async fn night_within(d: &Arc<Daemon>, now: DateTime<Utc>, most: u32) -> Result<
     };
     let mut repos = Vec::new();
     for repo in d.store.memory_pass_repos()? {
-        if d.settings.get().clone_claude_memory_writes_of(&repo) && !d.store.take_up_state(&repo)?.1
-        {
+        if d.settings.get().clone_claude_memory_writes_of(&repo) && !d.store.take_up_done(&repo)? {
             repos.push(repo);
         }
     }
     let mut calls = 0;
     let mut stopped = None;
-    while !repos.is_empty() && stopped.is_none() {
+    // After a stop for the plan, no more calls, but what needs none (old notes about one repo,
+    // conversations with nothing to say, repos with nothing left) still goes on.
+    while !repos.is_empty() {
         let mut again = Vec::new();
         for repo in repos {
             if d.shutdown.is_cancelled() {
                 return Ok(());
             }
-            match step(d, &repo, &since, now, calls < most).await {
+            match step(d, &repo, &since, now, calls < most && stopped.is_none()).await {
                 Ok(Step::Called) => {
                     calls += 1;
                     again.push(repo);
@@ -252,7 +265,6 @@ async fn night_within(d: &Arc<Daemon>, now: DateTime<Utc>, most: u32) -> Result<
                 Ok(Step::Stopped(why)) => {
                     tracing::info!(why, "the memory stopped taking up what was learned before");
                     stopped = Some(why);
-                    break;
                 }
                 Err(error) => {
                     // Counted: the call may have been made before the error.
@@ -293,7 +305,7 @@ fn measure(d: &Daemon, since: &str, now: DateTime<Utc>) -> Result<MemoryTakeUp> 
         }
         progress.repos += 1;
         progress.conversations_read += d.store.take_up_conversations_read(&repo)?;
-        if d.store.take_up_state(&repo)?.1 {
+        if d.store.take_up_done(&repo)? {
             progress.repos_done += 1;
         } else {
             progress.conversations_left +=
@@ -325,18 +337,20 @@ pub(crate) fn plan_full(usage: Option<&AgentUsage>, now: DateTime<Utc>) -> Optio
     if usage.account == AccountStatus::SignedOut {
         return Some(format!("{name} is signed out"));
     }
+    // The last reading stays when a new one fails: what is used now is not known.
+    if usage.error.is_some() {
+        return Some(format!("{name}'s plan limits could not be read"));
+    }
     if usage.windows.is_empty() {
-        return Some(match usage.error {
-            Some(_) => format!("{name}'s plan limits could not be read"),
-            None => format!("{name} has no plan limits to pace it by"),
-        });
+        return Some(format!("{name} has no plan limits to pace it by"));
     }
     usage
         .windows
         .iter()
+        // A window reset already counts for nothing; one whose reset cannot be read counts.
         .filter(|window| {
             window.resets_at.as_deref().is_none_or(|at| {
-                DateTime::parse_from_rfc3339(at).is_ok_and(|at| at.with_timezone(&Utc) > now)
+                DateTime::parse_from_rfc3339(at).ok().is_none_or(|at| at.with_timezone(&Utc) > now)
             })
         })
         .find_map(|window| {
@@ -358,8 +372,8 @@ pub(crate) fn plan_full(usage: Option<&AgentUsage>, now: DateTime<Utc>) -> Optio
         })
 }
 
-/// One step over `repo`: the old workspaces' notes about it copied (once), then one model call
-/// over what is left to read, the newest first, when `may_call` and the plan allow it.
+/// One step over `repo`: the old workspaces' notes about it alone added (no model call), else one
+/// model call over what is left to read, the newest first, when `may_call` and the plan allow it.
 async fn step(
     d: &Arc<Daemon>,
     repo: &str,
@@ -420,21 +434,27 @@ async fn step(
     )
     .await?;
     let mut holders: BTreeMap<String, Holder> = BTreeMap::new();
+    // The workspaces whose notes the take-up reads, with the moment after which nothing of theirs
+    // is: the night's pass reads the notes of a workspace with something new since it first ran.
+    let mut owners: BTreeMap<String, Option<String>> = BTreeMap::new();
     for ((row, trees), named) in rows.iter().zip(named) {
         let as_repo = |t: &crate::store::WorktreeRow| Repo {
             name: t.repo.clone(),
             worktree: PathBuf::from(&t.path),
             memory: None,
         };
+        let recorded = d.store.workspace_memory_folder(&row.id)?.map(PathBuf::from);
+        // A folder keyed from a path another workspace has, or had, may hold its notes.
+        let memory = match recorded {
+            Some(folder) => Some(folder),
+            None if d.store.workspaces_at(&row.path)? == 1 => named,
+            None => None,
+        };
         holders.insert(
             row.id.clone(),
             Holder {
                 slug: row.slug.clone(),
-                memory: d
-                    .store
-                    .workspace_memory_folder(&row.id)?
-                    .map(PathBuf::from)
-                    .or(named),
+                memory,
                 this: trees
                     .iter()
                     .find(|t| t.repo == repo)
@@ -451,6 +471,9 @@ async fn step(
                     .collect(),
             },
         );
+        if row.created_at.as_str() < since && !d.store.active_since(&row.id, since)? {
+            owners.insert(row.id.clone(), row.archived_at.clone());
+        }
     }
     // Nothing is written in a folder that is also a workspace's memory or another repo's.
     let identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -471,48 +494,6 @@ async fn step(
         return Ok(Step::Waiting);
     }
     let date = now.with_timezone(&Local).format("%Y-%m-%d").to_string();
-    // The notes about this repo alone, copied as the copy within minutes copies them: once.
-    if !d.store.take_up_state(repo)?.0 {
-        let (store, daemon) = (d.store.clone(), d.clone());
-        let (name, folder, date) = (repo.to_string(), memory.clone(), date.clone());
-        let copies: Vec<(PathBuf, String, Vec<Repo>)> = holders
-            .values()
-            .filter_map(|h| {
-                let source = h.memory.clone()?;
-                let mut repos = vec![Repo {
-                    memory: Some(folder.clone()),
-                    ..h.this.clone()
-                }];
-                repos.extend(h.others.iter().cloned());
-                Some((source, h.slug.clone(), repos))
-            })
-            .collect();
-        tokio::task::spawn_blocking(move || {
-            let writes_on = |repo: &str| daemon.settings.get().clone_claude_memory_writes_of(repo);
-            for (source, slug, repos) in copies {
-                // Not from a conversation: the note names none.
-                let origin = Origin {
-                    workspace: &slug,
-                    chat: "",
-                    date: &date,
-                };
-                let copied = memory_notes::copy_notes(&source, &repos, &origin, &store, &writes_on);
-                if !copied.is_empty() {
-                    tracing::info!(
-                        repo = name,
-                        copied = copied.len(),
-                        "notes of an old workspace's memory reached the repo's"
-                    );
-                }
-            }
-        })
-        .await
-        .map_err(|error| Error::Internal(error.into()))?;
-        if !writes_on(repo) {
-            return Ok(Step::Waiting);
-        }
-        d.store.set_take_up_copied(repo)?;
-    }
     // The repo's memory as it is, through the folder opened now, which is the one written to.
     let (store, folder, name, ids) = (
         d.store.clone(),
@@ -532,11 +513,59 @@ async fn step(
     .await
     .map_err(|error| Error::Internal(error.into()))??;
     let reads = d.store.take_up_reads(repo)?;
-    let notes = old_notes(&d.store, &holders, &reads)?;
+    let (notes, unreadable) = old_notes(&d.store, &holders, &owners, &reads)?;
+    let (mine_alone, notes): (Vec<OldNote>, Vec<OldNote>) =
+        notes.into_iter().partition(|note| note.alone.is_some());
+    // A note about this repo alone is added as the copy within minutes would copy it: no model
+    // decides, through the night's checks and writes, not checked yet.
+    if !mine_alone.is_empty() {
+        let operations: Vec<Operation> = mine_alone
+            .iter()
+            .filter_map(|note| {
+                Some(Operation::Add {
+                    source: note.source.id.clone(),
+                    file: note.file.clone(),
+                    note: note.alone.clone()?,
+                })
+            })
+            .collect();
+        let dir = dir
+            .as_ref()
+            .map(std::fs::File::try_clone)
+            .transpose()
+            .map_err(|error| Error::Internal(error.into()))?;
+        let applied = write(
+            d,
+            repo,
+            &memory,
+            dir,
+            neighbour_ids,
+            operations,
+            mine_alone.iter().map(|n| n.source.clone()).collect(),
+            &date,
+        )
+        .await?;
+        if applied.writes_off {
+            return Ok(Step::Waiting);
+        }
+        if !applied.retry {
+            for note in &mine_alone {
+                d.store.set_take_up_read(repo, &note.item)?;
+            }
+        }
+        for refused in &applied.refused {
+            tracing::info!(
+                repo,
+                refused,
+                "a note of an old workspace's memory was not added"
+            );
+        }
+        return Ok(Step::Read);
+    }
     let mut budget = CONVERSATION_CHARS - notes.iter().map(|n| n.size).sum::<usize>();
     let mut sources: Vec<(Source, String, bool)> = Vec::new();
     let mut read_now: Vec<String> = notes.iter().map(|n| n.item.clone()).collect();
-    let (mut empty, mut waiting) = (0, false);
+    let (mut empty, mut waiting) = (0, unreadable);
     for old in &olds {
         // Its end may undo what it says: read once it is over.
         if !over(&old.fresh, now) {
@@ -599,10 +628,17 @@ async fn step(
         &notes,
         &sources,
     );
-    let Some(answer) = ask(d, request).await? else {
-        return Ok(Step::Waiting);
+    // From here on the call is made: whatever follows, it counts against the night's calls.
+    let answer = match ask(d, request).await {
+        Ok(Some(answer)) => answer,
+        // The daemon stops: what was sent is sent again next time.
+        Ok(None) => return Ok(Step::Called),
+        Err(error) => return given_up(d, repo, &read_now, &error.to_string()),
     };
-    let (operations, instructions) = operations(&answer)?;
+    let (operations, instructions) = match operations(&answer) {
+        Ok(read) => read,
+        Err(error) => return given_up(d, repo, &read_now, &error.to_string()),
+    };
     let mut refused = Vec::new();
     // Only adds: what the night's pass wrote is the night's to check.
     let operations: Vec<Operation> = operations
@@ -628,7 +664,7 @@ async fn step(
         .map(|(s, _, _)| s)
         .chain(notes.into_iter().map(|n| n.source))
         .collect();
-    let mut applied = write(
+    let mut applied = match write(
         d,
         repo,
         &memory,
@@ -638,10 +674,15 @@ async fn step(
         sources,
         &date,
     )
-    .await?;
+    .await
+    {
+        Ok(applied) => applied,
+        Err(error) => return given_up(d, repo, &read_now, &error.to_string()),
+    };
     if applied.writes_off {
-        // Turned off meanwhile: what was read is read again once they are back on.
-        return Ok(Step::Waiting);
+        // Turned off meanwhile: what was read is read again once they are back on, as the
+        // night's pass does.
+        return Ok(Step::Called);
     }
     // An operation left for next time: what it rests on is read again then.
     if !applied.retry {
@@ -678,7 +719,24 @@ async fn step(
     Ok(Step::Called)
 }
 
-/// A note of an old workspace's memory the model is given, with the source it is added from.
+/// A call made whose answer could not be used (no answer in time, one that is not operations, a
+/// write that failed): what it read is recorded as read all the same, so that the plan is never
+/// spent twice on it. What it would have added is lost.
+fn given_up(d: &Daemon, repo: &str, items: &[String], why: &str) -> Result<Step> {
+    tracing::warn!(
+        repo,
+        why,
+        read = items.len(),
+        "a take-up call gave nothing: what it read is not read again"
+    );
+    for item in items {
+        d.store.set_take_up_read(repo, item)?;
+    }
+    Ok(Step::Called)
+}
+
+/// A note of an old workspace's memory, added as it is or given to the model, with the source it
+/// is added from.
 struct OldNote {
     source: Source,
     /// What it is recorded as once read: `note:<path>`.
@@ -687,31 +745,50 @@ struct OldNote {
     file: String,
     saved: String,
     size: usize,
+    /// The note itself when it is about this repo alone: added without the model.
+    alone: Option<apply::NewNote>,
 }
 
-/// The notes of the old workspaces' memories the model decides on: facts (`project`,
-/// `reference`) naming none or several of their workspace's repos, not copied to any repo, nothing
-/// like a credential in them, not given for this repo before; within `NOTES_CHARS`. A note about
-/// one repo alone is the copy's (`copy_notes`), never the model's.
+/// The notes of the memories of `owners` (the workspaces the night's pass never reads) the
+/// take-up adds or gives to the model: facts (`project`, `reference`) not copied to any repo,
+/// nothing like a credential in them, not saved after their workspace was archived (a folder
+/// keyed from a path may hold another's), not read for this repo before; within `NOTES_CHARS`.
+/// One about this repo alone comes with its note; one about another repo alone is not taken.
+/// Also whether a memory folder could not be read.
 fn old_notes(
     store: &Store,
     holders: &BTreeMap<String, Holder>,
+    owners: &BTreeMap<String, Option<String>>,
     reads: &HashSet<String>,
-) -> Result<Vec<OldNote>> {
+) -> Result<(Vec<OldNote>, bool)> {
     let copied = store.memory_note_sources()?;
     let mut notes: Vec<OldNote> = Vec::new();
     let mut seen = HashSet::new();
+    let mut unreadable = false;
     let mut left = NOTES_CHARS;
-    for holder in holders.values() {
+    for (id, archived_at) in owners {
+        let Some(holder) = holders.get(id) else {
+            continue;
+        };
         let Some(folder) = &holder.memory else {
             continue;
         };
         if !seen.insert(folder.clone()) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(folder) else {
-            continue;
+        let entries = match std::fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                // Not done while it cannot be read: it may be readable tomorrow.
+                unreadable = true;
+                continue;
+            }
         };
+        let archived = archived_at
+            .as_deref()
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| std::time::SystemTime::from(at.with_timezone(&Utc)));
         let mut files: Vec<String> = entries
             .flatten()
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
@@ -732,28 +809,41 @@ fn old_notes(
             if copied.contains(&shown) || reads.contains(&item) {
                 continue;
             }
+            let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
+                continue;
+            };
+            if archived.is_some_and(|archived| modified > archived) {
+                continue;
+            }
             let Ok(Some(text)) = memory_notes::read_regular(&path) else {
                 continue;
             };
             let Some(note) = memory_notes::parse(&text) else {
                 continue;
             };
-            if note.by_chauffeur
-                || !memory_notes::copyable(&note, &text, &file)
-                || memory_notes::repo_of(&text, &repos).is_some()
-            {
+            if note.by_chauffeur || !memory_notes::copyable(&note, &text, &file) {
                 continue;
             }
+            let alone = match memory_notes::repo_of(&text, &repos) {
+                Some(about) if about.name == holder.this.name => Some(apply::NewNote {
+                    name: note.name.clone(),
+                    description: note.description.clone(),
+                    kind: note.kind.clone(),
+                    body: note.body.clone(),
+                }),
+                Some(_) => continue,
+                None => None,
+            };
             let text = crate::find_routines::cut(&text, NOTE_CHARS);
-            let size = text.chars().count();
+            let size = if alone.is_some() {
+                0
+            } else {
+                text.chars().count()
+            };
             if size > left {
-                return Ok(notes);
+                return Ok((notes, unreadable));
             }
             left -= size;
-            let saved = std::fs::metadata(&path)
-                .and_then(|meta| meta.modified())
-                .map(|at| DateTime::<Local>::from(at).format("%Y-%m-%d").to_string())
-                .unwrap_or_default();
             notes.push(OldNote {
                 source: Source {
                     id: format!("n{}", notes.len() + 1),
@@ -766,12 +856,15 @@ fn old_notes(
                 item,
                 text,
                 file,
-                saved,
+                saved: DateTime::<Local>::from(modified)
+                    .format("%Y-%m-%d")
+                    .to_string(),
                 size,
+                alone,
             });
         }
     }
-    Ok(notes)
+    Ok((notes, unreadable))
 }
 
 /// The user message of a take-up call: when the memory began, that the repo moved since, the
@@ -880,7 +973,7 @@ mod tests {
         }
 
         fn done(&self) -> bool {
-            self.d.store.take_up_state("web").unwrap().1
+            self.d.store.take_up_done("web").unwrap()
         }
 
         /// The memory folder Claude Code kept for a workspace's folder, gone now.
@@ -942,28 +1035,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn it_only_adds_and_never_touches_the_users_notes() {
+    async fn it_only_adds_even_where_the_nights_pass_could_change_a_note() {
         let f = fixture("");
+        // A note of Chauffeur's the night's pass wrote, its own to change.
+        f.workspace("recent", "archived", "chat");
+        f.say("recent", "user_message", "CI runs on push.", noon());
+        f.answer(serde_json::json!([add(
+            "c1",
+            "project_ci.md",
+            "CI runs on every push."
+        )]));
+        super::super::pass(&f.d, "web", noon())
+            .await
+            .unwrap()
+            .unwrap();
+        let (note, index) = (
+            std::fs::read_to_string(f.memory().join("project_ci.md")).unwrap(),
+            std::fs::read_to_string(f.memory().join("MEMORY.md")).unwrap(),
+        );
         f.old_workspace("old");
-        std::fs::create_dir_all(f.memory()).unwrap();
-        std::fs::write(f.memory().join("MEMORY.md"), "- [Mine](mine.md) — my own\n").unwrap();
-        let mine =
-            "---\nname: mine\ndescription: my own\nmetadata:\n  type: project\n---\n\nMine.\n";
-        std::fs::write(f.memory().join("mine.md"), mine).unwrap();
         f.say("old", "user_message", "A fact about web.", days_before(1));
+        f.old_workspace("older");
+        f.say("older", "user_message", "Another fact.", days_before(2));
         f.answer(serde_json::json!([
-            {"op": "remove", "conversation": "c1", "note": "mine.md"},
-            {"op": "correct", "conversation": "c1", "note": "mine.md", "name": "mine", "description": "d", "type": "project", "body": "Theirs."},
+            {"op": "remove", "conversation": "c1", "note": "project_ci.md"},
+            {"op": "correct", "conversation": "c2", "note": "project_ci.md", "name": "ci", "description": "d", "type": "project", "body": "CI runs nightly."},
+            {"op": "confirm", "conversation": "c1", "note": "project_ci.md"},
         ]));
         night(&f.d, noon()).await.unwrap();
-        assert_eq!(f.asks().len(), 1);
+        assert_eq!(f.asks().len(), 2);
         assert_eq!(
-            std::fs::read_to_string(f.memory().join("mine.md")).unwrap(),
-            mine
+            std::fs::read_to_string(f.memory().join("project_ci.md")).unwrap(),
+            note
         );
         assert_eq!(
             std::fs::read_to_string(f.memory().join("MEMORY.md")).unwrap(),
-            "- [Mine](mine.md) — my own\n"
+            index
         );
     }
 
@@ -1114,6 +1221,16 @@ mod tests {
             room(vec![window("5h", 99.0, Some(18_000), Some(&past))]),
             None
         );
+        // A reset that cannot be read counts.
+        assert!(room(vec![window("5h", 60.0, Some(18_000), Some("soon"))]).is_some());
+        // A reading kept after a failed one says nothing of now.
+        let mut stale = usage(vec![window("5h", 10.0, Some(18_000), None)]);
+        stale.error = Some("no answer after 30 s".into());
+        assert!(
+            plan_full(Some(&stale), now)
+                .unwrap()
+                .contains("could not be read")
+        );
         // Nothing to pace it by: no call.
         assert!(room(Vec::new()).unwrap().contains("no plan limits"));
         assert!(plan_full(None, now).is_some());
@@ -1253,5 +1370,69 @@ mod tests {
             std::fs::read_to_string(folder.join("about_none.md")).unwrap(),
             note("about none", "project", "Staging deploys at noon.")
         );
+    }
+
+    #[tokio::test]
+    async fn a_call_whose_answer_cannot_be_used_is_not_paid_for_twice() {
+        let f = fixture("");
+        f.old_workspace("old");
+        f.say("old", "user_message", "A fact about web.", days_before(1));
+        std::fs::write(f.root.join("answer.json"), "I cannot help with that.").unwrap();
+        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon() + chrono::Duration::days(1))
+            .await
+            .unwrap();
+        assert_eq!(f.asks().len(), 1);
+        assert!(f.done());
+    }
+
+    #[tokio::test]
+    async fn notes_about_the_repo_alone_are_added_even_when_the_plan_stops_the_calls() {
+        let f = fixture("");
+        f.old_workspace("old");
+        f.say("old", "user_message", "A fact about web.", days_before(1));
+        let folder = f.workspace_memory("old");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("project_build.md"),
+            "---\nname: build\ndescription: how web builds\nmetadata:\n  type: project\n---\n\nIt builds with make.\n",
+        )
+        .unwrap();
+        f.usage(serde_json::json!([{"label": "7d", "used_percent": 90, "resets_at": null, "window_secs": 604800}]));
+        night(&f.d, noon()).await.unwrap();
+        assert!(f.asks().is_empty());
+        let added = std::fs::read_to_string(f.memory().join("project_build.md")).unwrap();
+        assert!(added.contains("\n  checked: false\n"), "{added}");
+        assert!(progress(&f.d).unwrap().unwrap().stopped.is_some());
+    }
+
+    #[tokio::test]
+    async fn notes_saved_after_their_workspace_was_archived_or_of_a_workspace_still_in_use_are_not_taken()
+     {
+        let f = fixture("");
+        f.old_workspace("archived-long-ago");
+        f.d.store
+            .with(|c| {
+                c.execute(
+                    "UPDATE workspaces SET archived_at = '2026-02-01T00:00:00.000Z' WHERE id = 'archived-long-ago'",
+                    [],
+                )
+            })
+            .unwrap();
+        f.old_workspace("still-used");
+        f.say("still-used", "user_message", "Something new.", noon());
+        for id in ["archived-long-ago", "still-used"] {
+            let folder = f.workspace_memory(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join(format!("project_{id}.md")),
+                format!("---\nname: {id}\ndescription: a fact\nmetadata:\n  type: project\n---\n\nA fact of {id}.\n"),
+            )
+            .unwrap();
+        }
+        night(&f.d, noon()).await.unwrap();
+        assert!(!f.memory().join("project_archived-long-ago.md").exists());
+        assert!(!f.memory().join("project_still-used.md").exists());
+        assert!(f.asks().is_empty());
     }
 }
