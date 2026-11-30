@@ -1124,6 +1124,18 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         PromptsDelete(crate::prompts::PromptParams) -> Vec<crate::prompts::Prompt>,
+        /// The user's global instruction files, Claude Code's and Codex's, read on every call
+        /// (docs/adr/memory-in-the-agents-own-files.md). The user's alone: never an agent's.
+        #[serde(rename = "instructions.get")]
+        #[access(User)]
+        #[relay(Local)]
+        InstructionsGet(EmptyParams) -> crate::instructions::GlobalInstructions,
+        /// Changes the global instruction files, touching only the lines of the instruction
+        /// changed; refused when a file it touches is no longer the version shown.
+        #[serde(rename = "instructions.change")]
+        #[access(User)]
+        #[relay(Local)]
+        InstructionsChange(crate::instructions::InstructionChangeParams) -> crate::instructions::GlobalInstructions,
         /// A workspace's board (docs/adr/workspace-board.md): empty while it has none. Read where
         /// the workspace runs, its notes folder being there.
         #[serde(rename = "board.get")]

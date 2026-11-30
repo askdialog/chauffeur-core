@@ -12,6 +12,7 @@
 //! - [`conductor`]: the import from Conductor.
 //! - [`routines`]: prompts the daemon runs by itself at set times.
 //! - [`prompts`]: the user's saved prompts.
+//! - [`instructions`]: the user's global instructions, the agents' own files.
 //! - [`board`]: a workspace's board of steps and its note.
 //! - [`rpc`]: the JSON-RPC 2.0 envelopes.
 //! - [`methods`]: how a method enum is declared; [`access`]: who may call a client method and
@@ -41,6 +42,7 @@ pub mod extension_host;
 pub mod extensions;
 pub mod generate;
 pub mod identity;
+pub mod instructions;
 pub mod model;
 pub mod office;
 pub mod peer;

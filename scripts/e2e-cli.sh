@@ -20,6 +20,9 @@ export CHAUFFEUR_HOME="$T/home" CHAUFFEUR_WORKSPACES_DIR="$T/workspaces" CHAUFFE
 unset CHAUFFEUR_WORKSPACE_ID
 export CHAUFFEUR_PORT_OVERRIDE=0 CHAUFFEURD="$BIN/$DAEMON_BINARY"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+# The agents' own folders, whose global instructions Settings › Global instructions changes.
+export CLAUDE_CONFIG_DIR="$T/claude-config" CODEX_HOME="$T/codex-home"
+mkdir -p "$CLAUDE_CONFIG_DIR" "$CODEX_HOME"
 # The import from Claude Code copies sessions into the agents' Claude folder: they go with $T.
 cleanup() {
   "$BIN/chauffeur" daemon stop >/dev/null 2>&1 || true
@@ -101,6 +104,28 @@ if [[ -e "$CHAUFFEUR_HOME/prompts/yes.md" ]]; then echo "a renamed prompt kept i
 refuses 'Another prompt is already named "go"' bun scripts/app-call.ts prompts.save '{"name":"GO","text":"t"}'
 bun scripts/app-call.ts prompts.delete '{"name":"go"}' | python3 -c 'import sys,json; r=json.load(sys.stdin); assert [p["name"] for p in r] == ["agreed","Compact"], r'
 refuses 'No prompt is named "go"' bun scripts/app-call.ts prompts.delete '{"name":"go"}'
+echo "== instructions. global instructions are the agents' own files, changed line by line"
+gi() { bun scripts/app-call.ts "$@"; }
+gi instructions.get '{}' | python3 -c 'import sys,json; r=json.load(sys.stdin); assert r["instructions"] == [] and r["claude"]["path"].startswith(sys.argv[1]) and r["codex"]["path"].startswith(sys.argv[1]), r' "$T"
+if [[ -e "$CLAUDE_CONFIG_DIR/CLAUDE.md" || -e "$CODEX_HOME/AGENTS.md" ]]; then echo "reading the instructions made a file"; exit 1; fi
+printf '# Mine\r\n\r\n<!-- kept -->\r\n- Answer in French.\r\n- Render with concurrency 1.' > "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+printf 'Codex intro.\n\n- Answer   in French.\n' > "$CODEX_HOME/AGENTS.md"
+versions() { gi instructions.get '{}' | python3 -c 'import sys,json; r=json.load(sys.stdin); print(json.dumps({"claude_version": r["claude"].get("version"), "codex_version": r["codex"].get("version")}))'; }
+gi instructions.get '{}' | python3 -c 'import sys,json; r=json.load(sys.stdin); s=[(i["text"], "claude" in i, "codex" in i) for i in r["instructions"]]; assert s == [("Answer in French.", True, True), ("Render with concurrency 1.", True, False), ("Codex intro.", False, True)], s'
+v=$(versions)
+gi instructions.change "$(python3 -c 'import sys,json; v=json.loads(sys.argv[1]); v["change"]={"kind":"share","text":"Render with concurrency 1.","from":{"agent":"claude","nth":0}}; print(json.dumps(v))' "$v")" >/dev/null
+cmp <(printf 'Codex intro.\n\n- Answer   in French.\n- Render with concurrency 1.\n') "$CODEX_HOME/AGENTS.md"
+cmp <(printf '# Mine\r\n\r\n<!-- kept -->\r\n- Answer in French.\r\n- Render with concurrency 1.') "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+# A file changed by hand since it was shown is not written.
+printf '\n- Typed in a terminal.\n' >> "$CODEX_HOME/AGENTS.md"
+refuses 'changed since it was shown' gi instructions.change "$(python3 -c 'import sys,json; v=json.loads(sys.argv[1]); v["change"]={"kind":"remove","text":"Answer in French.","at":[{"agent":"claude","nth":0},{"agent":"codex","nth":0}]}; print(json.dumps(v))' "$v")"
+cmp <(printf '# Mine\r\n\r\n<!-- kept -->\r\n- Answer in French.\r\n- Render with concurrency 1.') "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+grep -q 'Typed in a terminal' "$CODEX_HOME/AGENTS.md"
+# A link is shown as one and never written through.
+mv "$CLAUDE_CONFIG_DIR/CLAUDE.md" "$T/dotfiles-claude.md" && ln -s "$T/dotfiles-claude.md" "$CLAUDE_CONFIG_DIR/CLAUDE.md"
+gi instructions.get '{}' | python3 -c 'import sys,json; r=json.load(sys.stdin); assert "symbolic link" in r["claude"]["problem"], r'
+refuses 'symbolic link' gi instructions.change "$(python3 -c 'import sys,json; v=json.loads(sys.argv[1]); v["change"]={"kind":"add","text":"x","agents":["claude"]}; print(json.dumps(v))' "$(versions)")"
+[[ -L "$CLAUDE_CONFIG_DIR/CLAUDE.md" ]] || { echo "the link was replaced"; exit 1; }
 echo "== errors. --json prints the daemon's error on stdout and exits by its kind"
 set +e; missing=$(c --json show no-such-workspace 2>/dev/null); status=$?; set -e
 [ "$status" = 3 ] || { echo "a missing workspace exited with $status"; exit 1; }
