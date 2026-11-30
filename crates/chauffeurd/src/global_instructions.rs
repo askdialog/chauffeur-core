@@ -767,9 +767,16 @@ fn confirmed(text: &str, start: usize, end: usize) -> bool {
         let (from, to) = reading.span;
         let line_end = text[from..].find('\n').map_or(to, |n| from + n);
         let mark = item(&text[from..line_end]).map_or(0, |(_, bytes)| bytes);
+        let mut ranges = reading.covered.clone();
+        ranges.sort_by_key(|range| range.start);
+        // One pass: the ranges sorted by start, the furthest end reached so far.
+        let mut next = ranges.iter().peekable();
+        let mut reach = 0;
         (from + mark..to).all(|at| {
-            text.as_bytes()[at].is_ascii_whitespace()
-                || reading.covered.iter().any(|range| range.contains(&at))
+            while let Some(range) = next.next_if(|range| range.start <= at) {
+                reach = reach.max(range.end);
+            }
+            text.as_bytes()[at].is_ascii_whitespace() || at < reach
         })
     }
 }
