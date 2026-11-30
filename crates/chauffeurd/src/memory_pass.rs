@@ -21,7 +21,7 @@ use chauffeur_protocol::sidecar::{
     AgentAskParams, AgentAskResult, MemoryFoldersParams, MemoryFoldersResult, SidecarCall,
 };
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Timelike, Utc};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 
 use crate::memory_notes::{self, Repo};
@@ -125,6 +125,63 @@ impl Store {
                 rusqlite::Error::QueryReturnedNoRows => Ok(None),
                 error => Err(error),
             })
+        })
+    }
+
+    /// The clones of the other repos sharing a workspace with `repo`, and the workspaces holding it.
+    fn memory_pass_neighbours(&self, repo: &str) -> Result<(Vec<String>, Vec<String>)> {
+        self.with(|c| {
+            let clones = c
+                .prepare(
+                    "SELECT DISTINCT o.clone_path FROM worktrees t JOIN worktrees o
+                       ON o.workspace_id = t.workspace_id AND o.repo <> t.repo
+                     WHERE t.repo = ?1 AND t.origin = 'workspace' AND o.origin = 'workspace'
+                     ORDER BY o.clone_path",
+                )?
+                .query_map([repo], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let workspaces = c
+                .prepare(
+                    "SELECT DISTINCT workspace_id FROM worktrees WHERE repo = ?1 AND origin = 'workspace'",
+                )?
+                .query_map([repo], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok((clones, workspaces))
+        })
+    }
+
+    /// The last event of a chat before `since`: what the pass never reads.
+    fn memory_pass_last_before(&self, chat: &str, since: &str) -> Result<i64> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM events WHERE chat_id = ?1 AND ts < ?2",
+                params![chat, since],
+                |r| r.get(0),
+            )
+        })
+    }
+
+    /// Where a chat stands, as `over` reads it.
+    fn memory_pass_chat(&self, chat: &str) -> Result<Option<Fresh>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT c.id, c.workspace_id,
+                   (SELECT COALESCE(MAX(seq), 0) FROM events WHERE chat_id = c.id), c.status, w.state,
+                   (SELECT MAX(ts) FROM events WHERE chat_id = c.id)
+                 FROM chats c JOIN workspaces w ON w.id = c.workspace_id WHERE c.id = ?1",
+                [chat],
+                |r| {
+                    Ok(Fresh {
+                        chat: r.get(0)?,
+                        workspace: r.get(1)?,
+                        last_seq: r.get(2)?,
+                        status: r.get(3)?,
+                        workspace_state: r.get(4)?,
+                        last_activity: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                    })
+                },
+            )
+            .optional()
         })
     }
 
@@ -336,14 +393,9 @@ pub(crate) async fn pass(
     }
     let mut dirs = vec![clone.clone()];
     dirs.extend(holders.values().map(|(row, _)| row.path.clone()));
-    let other_clones: Vec<String> = holders
-        .values()
-        .flat_map(|(_, trees)| trees.iter())
-        .filter(|t| t.repo != repo)
-        .map(|t| t.clone_path.clone())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    // Every other repo's clone that shares a workspace with this one, fresh or not: a folder two
+    // of them resolve to is never written.
+    let (other_clones, holding) = d.store.memory_pass_neighbours(repo)?;
     dirs.extend(other_clones.iter().cloned());
     let found = folders(d, dirs).await?;
     let Some(memory) = found[0].clone() else {
@@ -398,11 +450,18 @@ pub(crate) async fn pass(
     // Nothing is written in a folder that is also a workspace's memory or another repo's.
     let identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mine = identity(&memory);
+    let mut recorded = Vec::new();
+    for workspace in &holding {
+        if let Some(folder) = d.store.workspace_memory_folder(workspace)? {
+            recorded.push(PathBuf::from(folder));
+        }
+    }
     if by_workspace
         .values()
-        .filter_map(|h| h.memory.as_deref())
-        .chain(other_memories.iter().map(PathBuf::as_path))
-        .any(|other| identity(other) == mine)
+        .filter_map(|h| h.memory.clone())
+        .chain(recorded)
+        .chain(other_memories.iter().cloned())
+        .any(|other| identity(&other) == mine)
     {
         tracing::warn!(
             repo,
@@ -425,10 +484,13 @@ pub(crate) async fn pass(
                 daemon.settings.get().clone_claude_memory_writes_of(repo)
             })?;
         }
-        anyhow::Ok(survey)
+        anyhow::Ok((dir, survey))
     })
     .await
     .map_err(|error| Error::Internal(error.into()))??;
+    // The folder as opened now is the one written after the model answers: a folder swapped in
+    // at its path meanwhile is not.
+    let (dir, surveyed) = surveyed;
     if fresh.is_empty() {
         return Ok(None);
     }
@@ -437,7 +499,11 @@ pub(crate) async fn pass(
     let mut budget = CONVERSATION_CHARS;
     let mut read_now: Vec<(String, i64)> = Vec::new();
     for fresh in &fresh {
-        let after = reads.get(&fresh.chat).copied().unwrap_or(0);
+        // Never what came before the pass first ran: that is taken up separately.
+        let after = match reads.get(&fresh.chat) {
+            Some(seq) => *seq,
+            None => d.store.memory_pass_last_before(&fresh.chat, &since)?,
+        };
         let Some(holder) = by_workspace.get(&fresh.workspace) else {
             continue;
         };
@@ -472,25 +538,22 @@ pub(crate) async fn pass(
         if sources.iter().any(|(s, _, _)| s.chat == chat) {
             continue;
         }
-        let Some(info) = d.store.chat(&chat)? else {
+        let Some(state) = d.store.memory_pass_chat(&chat)? else {
             continue;
         };
-        let Some(holder) = by_workspace.get(&info.workspace_id) else {
+        if !over(&state, now) {
+            continue;
+        }
+        let Some(holder) = by_workspace.get(&state.workspace) else {
             continue;
         };
-        let last: i64 = d.store.with(|c| {
-            c.query_row(
-                "SELECT COALESCE(MAX(seq), 0) FROM events WHERE chat_id = ?1",
-                [&chat],
-                |r| r.get(0),
-            )
-        })?;
+        let after = d.store.memory_pass_last_before(&chat, &since)?;
         if let Some(Some(source)) = source(
             &d.store,
             holder,
             &chat,
-            0,
-            last,
+            after,
+            state.last_seq,
             false,
             sources.len(),
             &mut budget,
@@ -544,6 +607,10 @@ pub(crate) async fn pass(
         }
     };
     let (operations, instructions) = operations(&answer)?;
+    let proposed: Vec<String> = operations
+        .iter()
+        .map(|o| format!("{} {:?}", o.kind(), o.shown()))
+        .collect();
     let sources: Vec<Source> = sources.into_iter().map(|(s, _, _)| s).collect();
     let (store, daemon) = (d.store.clone(), d.clone());
     let (folder, name) = (memory.clone(), repo.to_string());
@@ -554,7 +621,18 @@ pub(crate) async fn pass(
         let _writing = memory_notes::WRITING.lock().unwrap();
         // Read at each write: the user may turn them off while the pass waits on the model.
         let writes_on = |repo: &str| daemon.settings.get().clone_claude_memory_writes_of(repo);
-        let Some(dir) = memory_notes::open_memory(&folder, adds)? else {
+        if !writes_on(&name) {
+            return anyhow::Ok(apply::Applied {
+                writes_off: true,
+                ..Default::default()
+            });
+        }
+        let dir = match dir {
+            Some(dir) => Some(dir),
+            // No folder when the pass began: made now, only for a note to add.
+            None => memory_notes::open_memory(&folder, adds)?,
+        };
+        let Some(dir) = dir else {
             return anyhow::Ok(apply::Applied::default());
         };
         apply::apply(
@@ -570,6 +648,10 @@ pub(crate) async fn pass(
     })
     .await
     .map_err(|error| Error::Internal(error.into()))??;
+    if applied.writes_off {
+        // Turned off meanwhile: what was read is read again once they are back on.
+        return Ok(Some(applied));
+    }
     for (chat, seq) in read_now {
         d.store.set_memory_pass_read(repo, &chat, seq)?;
     }
@@ -600,6 +682,8 @@ pub(crate) async fn pass(
         &format!("memory_pass.last.{repo}"),
         &serde_json::json!({
             "at": now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "proposed": proposed,
+            "instructions": instructions,
             "applied": applied,
         })
         .to_string(),
@@ -626,10 +710,11 @@ fn source(
     if text.trim().is_empty() {
         return Ok(Some(None));
     }
-    if text.len() > *budget {
+    let size = text.chars().count();
+    if size > *budget {
         return Ok(None);
     }
-    *budget -= text.len();
+    *budget -= size;
     let id = format!("c{}", count + 1);
     let repos: Vec<&str> = std::iter::once(holder.this.name.as_str())
         .chain(holder.others.iter().map(|o| o.name.as_str()))
@@ -857,8 +942,9 @@ fn operations(answer: &str) -> Result<(Vec<Operation>, usize)> {
         .filter(|(a, b)| a < b)
         .map(|(a, b)| &answer[a..=b])
         .ok_or_else(|| Error::Unavailable("the model gave no operations for the memory".into()))?;
-    let answer: Answer = serde_json::from_str(json).map_err(|error| {
-        Error::Unavailable(format!("the model's operations could not be read: {error}"))
+    // Not serde's message: it may quote what the model wrote, a credential maybe.
+    let answer: Answer = serde_json::from_str(json).map_err(|_| {
+        Error::Unavailable("the model's operations could not be read as JSON".into())
     })?;
     let mut operations = Vec::new();
     let mut instructions = 0;
@@ -1170,6 +1256,23 @@ for line in sys.stdin:
         );
         assert!(pass(&f.d, "web", noon()).await.unwrap().is_none());
         assert!(f.asks().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_chat_taken_up_after_the_pass_first_ran_is_read_from_then_only() {
+        let f = fixture("");
+        f.workspace("fix-login", "archived", "chat");
+        f.say(
+            "fix-login",
+            "user_message",
+            "An old fact from before.",
+            noon() - chrono::Duration::days(3),
+        );
+        f.say("fix-login", "user_message", "A new fact.", noon());
+        pass(&f.d, "web", noon()).await.unwrap().unwrap();
+        let request = f.asks()[0]["request"].as_str().unwrap().to_string();
+        assert!(request.contains("A new fact."));
+        assert!(!request.contains("An old fact from before."));
     }
 
     #[tokio::test]

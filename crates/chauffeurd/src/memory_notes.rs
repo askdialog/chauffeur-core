@@ -208,10 +208,27 @@ fn copy_note(
             }
             let line = index_line(file, &copy, false);
             // Once checked, or the user's, its line is the night's pass's business.
-            let ours = store
-                .memory_notes_of(&repo.name)?
-                .iter()
-                .any(|record| record.file == file && record.state == "chauffeur");
+            // Still exactly what Chauffeur wrote: an edited copy is the user's, its line theirs.
+            let rendered = match (&copy.chat, &copy.date) {
+                (Some(chat), Some(date)) => {
+                    let origin = Origin {
+                        workspace: origin.workspace,
+                        chat,
+                        date,
+                    };
+                    render(&note, &origin, false) == there
+                }
+                _ => false,
+            };
+            let ours = store.memory_notes_of(&repo.name)?.iter().any(|record| {
+                record.file == file
+                    && record.state == "chauffeur"
+                    && match &record.sha256 {
+                        Some(sha) => *sha == sha256_hex(there.as_bytes()),
+                        // Not recorded yet: exactly what is rendered from its note.
+                        None => rendered,
+                    }
+            });
             if ours
                 && !copy.checked
                 && !linked(index.as_deref(), file)
@@ -228,7 +245,16 @@ fn copy_note(
         // Gone: deleted by the user, or a write cut short. Never written again.
         return Ok(None);
     }
-    if linked(index.as_deref(), file)
+    // A note Chauffeur wrote here once, removed or deleted since, never comes back under another
+    // file name either.
+    let named_before = store.memory_notes_of(&repo.name)?.iter().any(|record| {
+        record
+            .name
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&note.name))
+    });
+    if named_before
+        || linked(index.as_deref(), file)
         || dir
             .as_ref()
             .is_some_and(|dir| taken(memory, dir, file, &note.name))
@@ -844,13 +870,21 @@ pub(crate) fn replace_at(dir: &File, name: &str, expected: &str, text: &str) -> 
         unlink_at(dir, &temp)?;
         return Ok(true);
     }
-    // Changed between the check and the exchange: theirs goes back.
+    // Changed between the check and the exchange: theirs goes back, unless someone wrote `name`
+    // again since, whose newer bytes stay there; the earlier ones are then kept beside it.
+    let ours_there = bytes_at(dir, name)
+        .ok()
+        .flatten()
+        .is_some_and(|(bytes, _)| bytes == text.as_bytes());
+    if !ours_there {
+        keep_aside(dir, &temp, name);
+        return Ok(false);
+    }
     swap_at(dir, &temp, name)?;
     match bytes_at(dir, &temp) {
         Ok(Some((bytes, _))) if bytes == text.as_bytes() => {
             let _ = unlink_at(dir, &temp);
         }
-        // Someone wrote `name` again in between: what they wrote is kept too.
         _ => keep_aside(dir, &temp, name),
     }
     Ok(false)

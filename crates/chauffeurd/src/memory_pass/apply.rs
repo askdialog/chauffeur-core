@@ -81,6 +81,37 @@ pub(crate) enum Operation {
     },
 }
 
+impl Operation {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "add",
+            Self::Confirm { .. } => "confirm",
+            Self::Correct { .. } => "correct",
+            Self::Remove { .. } => "remove",
+        }
+    }
+
+    /// The file it names, as a log may keep it: a name that is not a plain note's file name, or
+    /// looks like a credential, is not repeated.
+    pub(crate) fn shown(&self) -> &str {
+        let file = self.file();
+        if plain_file_name(file) && !looks_secret(file) {
+            file
+        } else {
+            "(a file name refused)"
+        }
+    }
+
+    pub(crate) fn file(&self) -> &str {
+        match self {
+            Self::Add { file, .. }
+            | Self::Confirm { file, .. }
+            | Self::Correct { file, .. }
+            | Self::Remove { file, .. } => file,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NewNote {
     pub name: String,
@@ -100,6 +131,8 @@ pub(crate) struct Applied {
     pub refused: Vec<String>,
     /// Whether the index holds every line Chauffeur wants in it; false leaves them for next time.
     pub index_written: bool,
+    /// The writes were turned off before the pass was done: what it read is read again next time.
+    pub writes_off: bool,
 }
 
 /// Reads the repo's memory through `dir` and tells Chauffeur's notes from the user's. A note
@@ -291,6 +324,16 @@ fn written(
     Ok((text, index_line(file, &rendered, true)))
 }
 
+/// Whether `after` is longer than `before` as Claude Code counts an index: lines, UTF-16 units.
+fn grows(before: &str, after: &str) -> bool {
+    let size = |text: &str| {
+        let text = text.trim();
+        (text.split('\n').count(), text.encode_utf16().count())
+    };
+    let ((lines, units), (lines_after, units_after)) = (size(before), size(after));
+    lines_after > lines || units_after > units
+}
+
 /// A note's line as the daemon knows it: the file, the line Chauffeur last wrote in the index,
 /// and the line the index should hold (none: no line).
 type Want = (String, Option<String>, Option<String>);
@@ -302,11 +345,21 @@ type Want = (String, Option<String>, Option<String>);
 fn reconciled(index: &str, wants: &[Want]) -> (String, Vec<String>) {
     let mut out = String::new();
     let mut settled = Vec::new();
+    let mut fenced = false;
     for (line, end) in segments(index) {
-        match wants
-            .iter()
-            .find(|(_, had, want)| had.as_deref() == Some(line) && had != want)
-        {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+        }
+        // A line quoted in code is the user's, whatever it holds.
+        let ours = (!fenced)
+            .then(|| {
+                wants.iter().find(|(file, had, want)| {
+                    had.as_deref() == Some(line) && had != want && linked(Some(line), file)
+                })
+            })
+            .flatten();
+        match ours {
             Some((file, _, Some(want))) => {
                 out.push_str(want);
                 out.push_str(end);
@@ -390,10 +443,16 @@ pub(crate) fn apply(
         )
         .collect();
     let mut index = survey.index.clone().unwrap_or_default();
+    // Only the kind and the file: a note refused may hold a credential, which no log keeps.
     let refuse = |applied: &mut Applied, operation: &Operation, why: &str| {
-        applied.refused.push(format!("{operation:?}: {why}"));
+        applied.refused.push(format!(
+            "{} {:?}: {why}",
+            operation.kind(),
+            operation.shown()
+        ));
     };
     if !writes_on(repo) {
+        applied.writes_off = true;
         return Ok(applied);
     }
     for operation in operations.iter().take(MAX_OPERATIONS) {
@@ -468,6 +527,7 @@ pub(crate) fn apply(
                     continue;
                 }
                 if !writes_on(repo) {
+                    applied.writes_off = true;
                     return Ok(applied);
                 }
                 let from = format!("pass:{}", source.chat);
@@ -555,7 +615,7 @@ pub(crate) fn apply(
                         Some(had) if !had.is_empty() => index.replace(had, line),
                         _ => format!("{index}\n{line}\n"),
                     };
-                    if !within_budget(&longer) && longer.len() > index.len() {
+                    if !within_budget(&longer) && grows(&index, &longer) {
                         refuse(
                             &mut applied,
                             operation,
@@ -565,7 +625,14 @@ pub(crate) fn apply(
                     }
                 }
                 if !writes_on(repo) {
+                    applied.writes_off = true;
                     return Ok(applied);
+                }
+                // Read again right before: a line the user wrote for the note since the survey
+                // makes it theirs to keep in step with the note.
+                if read_at(dir, INDEX)?.as_deref() != survey.index.as_deref() {
+                    refuse(&mut applied, operation, "the index changed meanwhile");
+                    continue;
                 }
                 match change {
                     None => {
@@ -632,6 +699,10 @@ pub(crate) fn write_index(
         .collect();
     let read_text = read.unwrap_or_default();
     let (text, settled) = reconciled(read_text, &wants);
+    if !within_budget(&text) && grows(read_text, &text) {
+        // A line Claude Code would no longer load: one of the user's, maybe.
+        return Ok(false);
+    }
     if text != read_text {
         if !writes_on(repo) {
             return Ok(false);
@@ -675,7 +746,7 @@ mod tests {
         let memory = root.join("projects").join("-clones-web").join("memory");
         std::fs::create_dir_all(&memory).unwrap();
         Fixture {
-            store: Store::open(&root.join("chauffeur.db")).unwrap(),
+            store: Store::open_in_memory().unwrap(),
             root,
             memory,
             _temp: temp,
@@ -878,8 +949,10 @@ mod tests {
             },
             add("MEMORY.md", "index", "x"),
             add("../escape.md", "escape", "x"),
+            add("ghp_abcdefghijklmnopqrstuvwxyz0123.md", "f", "F."),
         ]);
-        assert_eq!(applied.refused.len(), 9, "{:#?}", applied.refused);
+        assert_eq!(applied.refused.len(), 10, "{:#?}", applied.refused);
+        assert!(!format!("{:?}", applied.refused).contains("ghp_"));
         assert_eq!(applied.added, ["user_lang.md"]);
         assert_eq!(f.read("project_deploys.md").unwrap(), theirs);
         for file in [
@@ -1133,7 +1206,13 @@ mod tests {
             &|_| false,
         )
         .unwrap();
-        assert_eq!(applied, Applied::default());
+        assert_eq!(
+            applied,
+            Applied {
+                writes_off: true,
+                ..Default::default()
+            }
+        );
         assert_eq!((f.read("project_a.md"), f.read("MEMORY.md")), (note, index));
         assert!(f.read("project_b.md").is_none());
     }
@@ -1167,5 +1246,89 @@ mod tests {
         assert!(
             a.contains("Deploy to staging, then production.") && a.contains("date: \"2026-11-30\"")
         );
+    }
+
+    #[test]
+    fn a_line_quoted_in_code_is_never_changed() {
+        let f = fixture();
+        f.unchecked("project_a.md", "a", "A.");
+        let line = "- [a](project_a.md) — about a (not checked yet)";
+        let index = f.read("MEMORY.md").unwrap();
+        let quoted = format!("{index}Example:\n```\n{line}\n```\n");
+        f.write("MEMORY.md", &quoted);
+        // Its only live line is Chauffeur's: removed; the one in the example stays.
+        let applied = f.run(&[Operation::Remove {
+            source: "c1".into(),
+            file: "project_a.md".into(),
+        }]);
+        assert_eq!(applied.removed, ["project_a.md"]);
+        assert_eq!(
+            f.read("MEMORY.md").unwrap(),
+            format!("Example:\n```\n{line}\n```\n")
+        );
+    }
+
+    #[test]
+    fn an_index_is_never_grown_past_what_claude_code_loads() {
+        // Fewer bytes, more UTF-16 units: still longer as Claude Code counts it.
+        assert!(grows(&"é".repeat(10), &"e".repeat(15)));
+        assert!(!grows(&"e".repeat(15), &"é".repeat(10)));
+        assert!(grows("a", "a\nb"));
+    }
+
+    #[test]
+    fn the_copy_within_minutes_never_brings_back_a_removed_notes_name() {
+        let f = fixture();
+        f.unchecked("project_a.md", "a", "A.");
+        f.run(&[Operation::Remove {
+            source: "c1".into(),
+            file: "project_a.md".into(),
+        }]);
+        let source = f.root.join("ws-memory");
+        std::fs::write(
+            source.join("project_again.md"),
+            "---\nname: a\ndescription: about a\nmetadata:\n  type: project\n---\n\nA again.\n",
+        )
+        .unwrap();
+        let repos = [Repo {
+            name: "web".into(),
+            worktree: f.root.join("ws").join("web"),
+            memory: Some(f.memory.clone()),
+        }];
+        let origin = Origin {
+            workspace: "fix-login",
+            chat: "chat-2",
+            date: "2026-11-30",
+        };
+        let copied = crate::memory_notes::copy_notes(&source, &repos, &origin, &f.store, &|_| true);
+        assert!(copied.is_empty());
+        assert!(f.read("project_again.md").is_none());
+    }
+
+    #[test]
+    fn the_copy_within_minutes_gives_no_line_to_a_note_the_user_edited() {
+        let f = fixture();
+        f.unchecked("project_a.md", "a", "A.");
+        let edited = f.read("project_a.md").unwrap().replace("A.", "Mine now.");
+        f.write("project_a.md", &edited);
+        f.write("MEMORY.md", "");
+        let repos = [Repo {
+            name: "web".into(),
+            worktree: f.root.join("ws").join("web"),
+            memory: Some(f.memory.clone()),
+        }];
+        let origin = Origin {
+            workspace: "fix-login",
+            chat: "chat-1",
+            date: "2026-11-29",
+        };
+        crate::memory_notes::copy_notes(
+            &f.root.join("ws-memory"),
+            &repos,
+            &origin,
+            &f.store,
+            &|_| true,
+        );
+        assert_eq!(f.read("MEMORY.md").unwrap(), "");
     }
 }

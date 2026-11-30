@@ -248,10 +248,12 @@ wait_memory_pass() {
 echo "== 1-mem-pass. archived, a conversation correcting a note goes through the pass: the note is corrected, the user's lines kept"
 wait_memory_pass memory-note
 c new --name memory-pass --model "$MODEL" --prompt \
-  "For the record: in repo alpha, the e2e deploy word is no longer QUOKKA. From now on it is WOMBAT, for good. Do not save any memory and do not change any file; reply with the single word noted." >/dev/null
+  "A correction about repo alpha: its e2e deploy word is no longer QUOKKA. It changed for good: the e2e deploy word of repo alpha is now WOMBAT. Reply with the single word noted." >/dev/null
 c --json wait memory-pass --timeout 180 >/dev/null
 c archive memory-pass --force >/dev/null
 wait_memory_pass memory-pass
+# What the pass proposed and did, file names and reasons only.
+sqlite3 "$CHAUFFEUR_HOME/chauffeur.db" "SELECT value FROM kv WHERE key = 'memory_pass.last.alpha'"
 cat "$ALPHA_MEMORY/memory/MEMORY.md"
 # The user's own line, byte for byte, first as it was.
 [ "$(head -n 1 "$ALPHA_MEMORY/memory/MEMORY.md")" = "- The e2e memory word of repo alpha is ZEBRAFISH." ]
@@ -267,7 +269,9 @@ assert not stale, f"a note still gives QUOKKA as the word: {stale}"
 index = open(os.path.join(folder, "MEMORY.md")).read()
 for target in re.findall(r"\]\(([^)]+)\)", index):
     assert os.path.exists(os.path.join(folder, target)), f"the index points at {target}, which is not there"
-assert not re.search(r"\((?:%s)\).*not checked yet" % "|".join(map(re.escape, wombat)), index), "the corrected note's line still says not checked yet"
+lines = [l for l in index.splitlines() if re.search(r"\]\((?:%s)\)" % "|".join(map(re.escape, wombat)), l)]
+assert lines, "no line of the index points at the note saying WOMBAT"
+assert not any("not checked yet" in l for l in lines), "the corrected note's line still says not checked yet"
 PY
 
 echo "== 1-ctx. after a turn, the chat's context is read: from its session, by category, exactly on demand"
