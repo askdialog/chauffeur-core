@@ -104,6 +104,8 @@ fn agent_name(agent: InstructionAgent) -> &'static str {
 struct Loaded {
     agent: InstructionAgent,
     folder: Option<File>,
+    /// The folder's device and inode: a dotfiles link pointed elsewhere is another file.
+    place: Option<(u64, u64)>,
     name: &'static str,
     path: String,
     replaces: Option<String>,
@@ -126,7 +128,7 @@ impl Loaded {
 
     fn version(&self) -> Option<String> {
         match &self.state {
-            State::Text { text, .. } => Some(version(self.name, text)),
+            State::Text { text, .. } => Some(version(self.place, self.name, text)),
             _ => None,
         }
     }
@@ -145,10 +147,14 @@ impl Loaded {
     }
 }
 
-/// The file's name is part of its version: Codex's file shown as `AGENTS.md` is not the same
-/// file once an `AGENTS.override.md` takes its place, whatever they hold.
-fn version(name: &str, text: &str) -> String {
+/// The file's folder and name are part of its version: Codex's file shown as `AGENTS.md` is not
+/// the same file once an `AGENTS.override.md` takes its place, nor is a file whose folder is a
+/// link now pointed at another profile, whatever they hold.
+fn version(place: Option<(u64, u64)>, name: &str, text: &str) -> String {
     let mut hash = Sha256::new();
+    if let Some((dev, ino)) = place {
+        hash.update(format!("{dev}:{ino}/").as_bytes());
+    }
     hash.update(name.as_bytes());
     hash.update([0]);
     hash.update(text.as_bytes());
@@ -265,6 +271,7 @@ fn load(homes: &Homes, agent: InstructionAgent) -> Loaded {
     let mut loaded = Loaded {
         agent,
         folder: None,
+        place: None,
         name,
         path: shown(name),
         replaces: None,
@@ -288,6 +295,7 @@ fn load(homes: &Homes, agent: InstructionAgent) -> Loaded {
             return loaded;
         }
     };
+    loaded.place = folder.metadata().ok().map(|meta| (meta.dev(), meta.ino()));
     if agent == InstructionAgent::Codex
         && let Some(state) = codex_reads_override(&folder, &shown(CODEX_OVERRIDE))
     {
@@ -609,7 +617,7 @@ fn find(file: &Loaded, text: &str, nth: u32) -> Result<Block> {
 /// change with it), a quote, HTML or a table line, nor a list item running on a line not
 /// indented under it, whose end Markdown decides by rules the page does not follow.
 fn changeable(block: Block, file: &Loaded) -> Result<Block> {
-    let unsure = block.lazy
+    let unsure = block.unsure
         || block.text.contains("<!--")
         || block
             .text
@@ -618,7 +626,7 @@ fn changeable(block: Block, file: &Loaded) -> Result<Block> {
     if unsure {
         return Err(Error::BadRequest(format!(
             "This instruction holds more than plain text in {} (a comment, a quote, HTML, a table, \
-             or a line not indented under it): change it in your editor",
+             a code block never closed, or a line not indented under it): change it in your editor",
             file.path
         )));
     }
@@ -674,9 +682,9 @@ struct Block {
     item: Option<String>,
     /// What goes before each of its other lines.
     indent: String,
-    /// A list item running on a line not indented under its text: where it ends is Markdown's
-    /// subtler rules, so the page leaves it to the editor.
-    lazy: bool,
+    /// Where it ends follows Markdown rules the page does not: an HTML block, a fence never
+    /// closed, a list item running on a line not indented under its text. Left to the editor.
+    unsure: bool,
 }
 
 /// A heading of a file: its line, level and title.
@@ -788,8 +796,32 @@ fn fence(line: &str) -> Option<String> {
     let rest = line.trim_start();
     ['`', '~'].into_iter().find_map(|c| {
         let mark: String = rest.chars().take_while(|x| *x == c).collect();
-        (mark.len() >= 3).then_some(mark)
+        // A backtick fence's info string holds no backtick: "```code``` text" is a paragraph.
+        let info = &rest[mark.len()..];
+        (mark.len() >= 3 && !(c == '`' && info.contains('`'))).then_some(mark)
     })
+}
+
+/// The start of an HTML block, and the tag that ends it when it runs across blank lines.
+fn html(line: &str) -> Option<Option<String>> {
+    let rest = line.trim_start();
+    if width(line) > 3 || !rest.starts_with('<') || comment(line) {
+        return None;
+    }
+    let after = &rest[1..];
+    if !after.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) {
+        return None;
+    }
+    let name: String = after
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    Some(
+        ["pre", "script", "style", "textarea"]
+            .contains(&name.as_str())
+            .then(|| format!("</{name}")),
+    )
 }
 
 /// Whether `line` closes a fence opened with `mark`: the same character at least as many times,
@@ -867,6 +899,7 @@ fn interrupts(line: &str) -> bool {
         || item(line).is_some()
         || comment(line)
         || quote(line)
+        || html(line).is_some()
 }
 
 /// What ends a paragraph: a numbered line other than 1 does not.
@@ -878,6 +911,7 @@ fn ends_paragraph(line: &str) -> bool {
         || starts_list(line)
         || comment(line)
         || quote(line)
+        || html(line).is_some()
 }
 
 fn parse(text: &str) -> Parsed {
@@ -915,11 +949,31 @@ fn parse(text: &str) -> Parsed {
             i += 1;
         } else {
             let start = i;
-            let (column, item_mark) = if let Some(mark) = fence(current) {
+            let mut unsure = false;
+            let (column, item_mark) = if let Some(end) = html(current) {
+                // Read whole, and left to the editor: HTML ends by its own rules.
+                unsure = true;
+                match end {
+                    Some(tag) => {
+                        while i < all.len() && !line(i).to_ascii_lowercase().contains(&tag) {
+                            i += 1;
+                        }
+                        i = (i + 1).min(all.len());
+                    }
+                    None => {
+                        while i < all.len() && !line(i).trim().is_empty() {
+                            i += 1;
+                        }
+                    }
+                }
+                (None, None)
+            } else if let Some(mark) = fence(current) {
                 i += 1;
                 while i < all.len() && !closes(line(i), &mark) {
                     i += 1;
                 }
+                // A fence never closed runs to the end of the file: left to the editor.
+                unsure = i == all.len();
                 i = (i + 1).min(all.len());
                 (None, None)
             } else if let Some((column, bytes)) = item(current) {
@@ -1003,7 +1057,7 @@ fn parse(text: &str) -> Parsed {
                     Some((columns, _, _)) => " ".repeat(columns),
                     None => current[..indent_of(current)].to_string(),
                 },
-                lazy: column.is_some_and(|(_, _, lazy)| lazy),
+                unsure: unsure || column.is_some_and(|(_, _, ran_on)| ran_on),
                 item: item_mark,
             });
         }
@@ -2475,6 +2529,15 @@ mod tests {
             texts("-     echo keep\nOutside paragraph\n"),
             vec!["    echo keep", "Outside paragraph"]
         );
+        // Inline code is no fence; HTML is one block, blank lines and all.
+        assert_eq!(
+            texts("```example``` is a literal marker.\n\n# Keep\n\n- Separate\n"),
+            vec!["```example``` is a literal marker.", "Separate"]
+        );
+        assert_eq!(
+            texts("<pre>\n\necho keep\n\n</pre>\nAfter.\n"),
+            vec!["<pre>\n\necho keep\n\n</pre>", "After."]
+        );
         // An underline in an item makes a heading there, and a quote is a block of its own.
         assert_eq!(
             texts("- Parent\n  ===\nOutside paragraph\n"),
@@ -2634,9 +2697,14 @@ mod tests {
     #[test]
     fn an_instruction_the_page_cannot_bound_surely_is_left_to_the_editor() {
         let f = fixture();
-        let text = "- Item\nrunning on\n\n> A quote\n\n<div>html</div>\n";
+        let text = "- Item\nrunning on\n\n> A quote\n\n<pre>\n\necho keep\n\n</pre>\n\n```\nnever closed\n";
         std::fs::write(f.claude(), text).unwrap();
-        for words in ["Item\nrunning on", "> A quote", "<div>html</div>"] {
+        for words in [
+            "Item\nrunning on",
+            "> A quote",
+            "<pre>\n\necho keep\n\n</pre>",
+            "```\nnever closed",
+        ] {
             let refused = f.change(InstructionChange::Remove {
                 text: words.into(),
                 at: vec![at(Claude)],
@@ -2647,6 +2715,37 @@ mod tests {
             );
         }
         assert_eq!(read(&f.claude()), text);
+    }
+
+    #[test]
+    fn a_folder_pointed_at_another_profile_since_it_was_shown_is_not_written() {
+        let f = fixture();
+        let root = f.homes.home.clone().unwrap();
+        for profile in ["a", "b"] {
+            std::fs::create_dir(root.join(profile)).unwrap();
+            std::fs::write(root.join(profile).join(CLAUDE_FILE), "- Same\n").unwrap();
+        }
+        let homes = Homes {
+            claude: root.join("profile"),
+            ..f.homes.clone()
+        };
+        std::os::unix::fs::symlink(root.join("a"), &homes.claude).unwrap();
+        let shown = get(&homes);
+        std::fs::remove_file(&homes.claude).unwrap();
+        std::os::unix::fs::symlink(root.join("b"), &homes.claude).unwrap();
+        let refused = change_with(
+            &homes,
+            &shown,
+            InstructionChange::Add {
+                text: "New".into(),
+                agents: vec![Claude],
+            },
+        );
+        assert!(
+            matches!(refused, Err(Error::ConflictWith(..))),
+            "{refused:?}"
+        );
+        assert_eq!(read(&root.join("b").join(CLAUDE_FILE)), "- Same\n");
     }
 
     #[test]
