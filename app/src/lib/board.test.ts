@@ -28,8 +28,8 @@ describe("a board's progress", () => {
     expect(boardProgress(board(steps))).toEqual({ done: 2, total: 5 });
   });
 
-  test("of a board without steps, even with a note, is counted as none", () => {
-    expect(boardCount(boardProgress(board([])))).toBeNull();
+  test("of a board without steps, even with a note, has no steps to count", () => {
+    expect(boardProgress(board([]))).toEqual({ done: 0, total: 0 });
   });
 });
 

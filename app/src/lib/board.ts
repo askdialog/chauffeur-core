@@ -17,7 +17,7 @@ export function plannedText(day: string, now: Date): string {
   return date.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) });
 }
 
-/** A board's done steps of all, as the daemon counts them into `WorkspaceInfo.board_progress`. */
+/** A board's done steps of all, `total` 0 without steps, which `boardCount` shows as nothing. */
 export function boardProgress(board: Board): ChatProgress {
   return { done: board.steps.filter((step) => step.status === "done").length, total: board.steps.length };
 }
