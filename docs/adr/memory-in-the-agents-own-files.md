@@ -1,6 +1,6 @@
 # Memory and global instructions stay in the agents' own files
 
-- **Date:** 2026-11-27 (also 2026-11-29)
+- **Date:** 2026-11-27 (also 2026-11-29, 2026-11-30)
 - **Status:** accepted
 
 ## Context
@@ -45,8 +45,8 @@ Proposed to Justin 2026-11-27, accepted 2026-11-29 when he asked for it to be bu
 - It ships in steps: reading for every agent and every repo, with its size recorded, first; then the writes (the notes within minutes, the night's pass, the setting, what was learned before); then Settings › Global instructions.
 - The daemon writes outside `~/.chauffeur` for the first time, into Claude Code's and Codex's folders. It writes only what a setting allows, in files the user can read, edit and delete, and never a file of Codex's generated memories.
 - Two settings, both on by default, globally and per repo: `clone_claude_memory`, which already turns the reading off, and one for the writes. Reading can stay on with the writes off.
-- The daemon keeps no version of a memory. Its only state is the list of the notes it wrote that the user deleted; losing that list costs one pass writing them again.
-- A note Chauffeur wrote that the user edits by hand still says Chauffeur wrote it, so a later pass may change it again. Whether an edit by hand should make a note the user's own is left open.
+- The daemon keeps no version of a memory. Its only state is the list of the notes it wrote: for each, a hash of the bytes it last wrote, and whether the user deleted it or made it theirs. Losing that list costs one pass writing deleted notes again, and leaves every note Chauffeur wrote the user's.
+- A note Chauffeur wrote that the user edits by hand is the user's from then on: Chauffeur never touches it again (decided with Justin 2026-11-30). It still says Chauffeur wrote it, so the daemon tells by content, not by that marker: it keeps a hash of the bytes it last wrote of each note, and a note is Chauffeur's to change only while it holds exactly those bytes.
 - A note not checked yet is given to new chats as such. A wrong one is therefore read for a day at most before the night's pass, which is the price of not waiting a night for the right ones.
 - A chat already running does not see a new note: the memory is given when a session starts.
 - Claude Code loads the first 200 lines or 25 KB of a `MEMORY.md`. Chauffeur being the index's only writer on its side is what keeps it within that; a terminal session may still write to it, and Chauffeur must merge with what it finds rather than replace it.

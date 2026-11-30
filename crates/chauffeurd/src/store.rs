@@ -274,6 +274,19 @@ CREATE TABLE IF NOT EXISTS memory_notes_written (
     at TEXT NOT NULL,
     PRIMARY KEY (repo, file)
 );
+-- Up to which event each conversation was read by the night's pass over a repo's memory.
+CREATE TABLE IF NOT EXISTS memory_pass_reads (
+    repo TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (repo, chat_id)
+);
+-- A workspace's Claude Code memory folder, as the sidecar last named it: once the workspace is
+-- archived its folder is gone, and the sidecar names none.
+CREATE TABLE IF NOT EXISTS workspace_memory_folders (
+    workspace_id TEXT PRIMARY KEY,
+    folder TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS events_by_date ON events(ts);
 CREATE TABLE IF NOT EXISTS news_read (
     id TEXT PRIMARY KEY,
@@ -433,6 +446,26 @@ pub struct WorktreeRow {
     /// Its creation made its branch: a failed creation deletes it. A branch that was there
     /// before (the user's, an import's) stays.
     pub created_branch: bool,
+}
+
+/// A note Chauffeur wrote, or meant to write, in a repo's memory (`memory_notes_written`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemoryNoteRecord {
+    pub file: String,
+    /// The note of a workspace's memory it was copied from, or the conversation the night's pass
+    /// wrote it from (`pass:<chat>`).
+    pub source: String,
+    /// The file was made, or found and adopted.
+    pub done: bool,
+    /// SHA-256 of the bytes Chauffeur last wrote; none for a note written before it was kept.
+    pub sha256: Option<String>,
+    /// `chauffeur`, `user` (never touched again) or `removed` (never written again).
+    pub state: String,
+    /// The note's line Chauffeur last wrote in the index.
+    pub line: Option<String>,
+    /// The line the index should hold for it; none once removed.
+    pub want_line: Option<String>,
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -753,6 +786,21 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
         conn.execute_batch(
             "ALTER TABLE workspaces ADD COLUMN title TEXT;
              ALTER TABLE workspaces ADD COLUMN auto_title INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    let has_note_bytes = conn
+        .prepare("SELECT 1 FROM pragma_table_info('memory_notes_written') WHERE name = 'sha256'")?
+        .exists([])?;
+    if !has_note_bytes {
+        // What Chauffeur last wrote of each note, its line in the index and whose the note is now
+        // (docs/adr/memory-in-the-agents-own-files.md): the notes written before have none, and
+        // the night's pass adopts them only if their bytes are exactly what was rendered.
+        conn.execute_batch(
+            "ALTER TABLE memory_notes_written ADD COLUMN sha256 TEXT;
+             ALTER TABLE memory_notes_written ADD COLUMN state TEXT NOT NULL DEFAULT 'chauffeur';
+             ALTER TABLE memory_notes_written ADD COLUMN line TEXT;
+             ALTER TABLE memory_notes_written ADD COLUMN want_line TEXT;
+             ALTER TABLE memory_notes_written ADD COLUMN name TEXT;",
         )?;
     }
     let has_title_source = conn
@@ -3006,6 +3054,128 @@ impl Store {
                 "INSERT INTO memory_notes_written (repo, file, source, done, at) VALUES (?1, ?2, ?3, 1, ?4)
                  ON CONFLICT (repo, file) DO UPDATE SET done = 1, at = excluded.at",
                 params![repo, file, source, now()],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Every note Chauffeur wrote or meant to write in `repo`'s memory, by file name.
+    pub fn memory_notes_of(&self, repo: &str) -> Result<Vec<MemoryNoteRecord>> {
+        self.with(|c| {
+            c.prepare(
+                "SELECT file, source, done, sha256, state, line, want_line, name
+                 FROM memory_notes_written WHERE repo = ?1 ORDER BY file",
+            )?
+            .query_map([repo], |r| {
+                Ok(MemoryNoteRecord {
+                    file: r.get(0)?,
+                    source: r.get(1)?,
+                    done: r.get(2)?,
+                    sha256: r.get(3)?,
+                    state: r.get(4)?,
+                    line: r.get(5)?,
+                    want_line: r.get(6)?,
+                    name: r.get(7)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    /// Records the bytes Chauffeur wrote of a note (their SHA-256), its line, written in the
+    /// index or to be, and its name: from then on the note is Chauffeur's only while its file
+    /// holds exactly those bytes.
+    pub fn set_memory_note_bytes(
+        &self,
+        repo: &str,
+        file: &str,
+        sha256: &str,
+        line: Option<&str>,
+        want_line: Option<&str>,
+        name: &str,
+    ) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE memory_notes_written SET sha256 = ?3, line = ?4, want_line = ?5, name = ?6, at = ?7
+                 WHERE repo = ?1 AND file = ?2 AND state = 'chauffeur'",
+                params![repo, file, sha256, line, want_line, name, now()],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The note is the user's from now on (edited by hand, rewritten by a terminal session, or
+    /// not exactly what Chauffeur wrote): never touched again.
+    pub fn give_memory_note_to_user(&self, repo: &str, file: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE memory_notes_written SET state = 'user', at = ?3 WHERE repo = ?1 AND file = ?2",
+                params![repo, file, now()],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The night's pass removed the note: it never comes back, and its line is to go.
+    pub fn memory_note_removed(&self, repo: &str, file: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE memory_notes_written SET state = 'removed', want_line = NULL, at = ?3
+                 WHERE repo = ?1 AND file = ?2",
+                params![repo, file, now()],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The index now holds the note's wanted line (none: its line is gone).
+    pub fn memory_note_line_written(&self, repo: &str, file: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE memory_notes_written SET line = want_line WHERE repo = ?1 AND file = ?2",
+                params![repo, file],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Up to which event the night's pass read each conversation for `repo`.
+    pub fn memory_pass_reads(&self, repo: &str) -> Result<std::collections::HashMap<String, i64>> {
+        self.with(|c| {
+            c.prepare("SELECT chat_id, seq FROM memory_pass_reads WHERE repo = ?1")?
+                .query_map([repo], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+    }
+
+    pub fn set_memory_pass_read(&self, repo: &str, chat: &str, seq: i64) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO memory_pass_reads (repo, chat_id, seq) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (repo, chat_id) DO UPDATE SET seq = MAX(seq, excluded.seq)",
+                params![repo, chat, seq],
+            )
+        })?;
+        Ok(())
+    }
+
+    pub fn workspace_memory_folder(&self, workspace: &str) -> Result<Option<String>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT folder FROM workspace_memory_folders WHERE workspace_id = ?1",
+                [workspace],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+    }
+
+    pub fn set_workspace_memory_folder(&self, workspace: &str, folder: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO workspace_memory_folders (workspace_id, folder) VALUES (?1, ?2)
+                 ON CONFLICT (workspace_id) DO UPDATE SET folder = excluded.folder",
+                params![workspace, folder],
             )
         })?;
         Ok(())

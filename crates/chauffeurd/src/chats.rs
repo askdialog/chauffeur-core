@@ -2083,6 +2083,7 @@ impl ChatManager {
         }
         let (d, chat_id) = (d.clone(), chat.id.clone());
         let (slug, path) = (workspace.slug.clone(), workspace.path.clone());
+        let workspace_id = workspace.id.clone();
         tokio::spawn(async move {
             let dirs = std::iter::once(path)
                 .chain(entries.iter().map(|entry| {
@@ -2125,6 +2126,14 @@ impl ChatManager {
                 );
                 return;
             };
+            // Once archived, the workspace's folder is gone and the sidecar names no memory folder
+            // for it: the night's pass reads its notes from the one named now.
+            if let Err(error) = d
+                .store
+                .set_workspace_memory_folder(&workspace_id, &source.display().to_string())
+            {
+                tracing::warn!(%error, chat = chat_id, "could not record the workspace's memory folder");
+            }
             let _ = tokio::task::spawn_blocking(move || {
                 let date = chrono::Local::now().format("%Y-%m-%d").to_string();
                 let origin = crate::memory_notes::Origin {

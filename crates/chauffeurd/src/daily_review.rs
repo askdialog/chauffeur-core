@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::{Daemon, Error, Result, store::Store};
 
-mod history;
+pub(crate) mod history;
 use history::export_history;
 
 const CURSOR: &str = "daily_review.next_day";

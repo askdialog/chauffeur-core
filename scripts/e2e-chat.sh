@@ -74,7 +74,8 @@ branch_prefix = "e2e"
 clone_roots = ["$T/clones"]
 port_range_start = 47300
 linear_enabled = false
-daily_review = { enabled = false }
+# The night's pass over a repo's memory runs on the daily review's agent and model (step 1-mem-pass).
+daily_review = { enabled = false, agent = "claude", model = "$MODEL" }
 # The developer's own Ollama is never started for search.
 search = { semantic = false }
 # Chauffeur writes notes into the real Claude config's folders: alpha's clone alone, whose folder
@@ -233,6 +234,41 @@ cat "$ALPHA_MEMORY/memory/MEMORY.md"
 grep -q ZEBRAFISH "$ALPHA_MEMORY/memory/MEMORY.md"
 has "($(basename "$note")).*(not checked yet)\$" < "$ALPHA_MEMORY/memory/MEMORY.md"
 c archive memory-note --force >/dev/null
+
+# The pass over alpha's memory that an archive starts, until it read the chat of <slug>.
+wait_memory_pass() {
+  local slug=$1
+  for _ in $(seq 1 300); do
+    [ -n "$(sqlite3 "$CHAUFFEUR_HOME/chauffeur.db" "SELECT 1 FROM memory_pass_reads r JOIN chats c ON c.id = r.chat_id JOIN workspaces w ON w.id = c.workspace_id WHERE r.repo = 'alpha' AND w.slug = '$slug'")" ] && return 0
+    sleep 1
+  done
+  echo "the pass over alpha's memory did not read $slug"; exit 1
+}
+
+echo "== 1-mem-pass. archived, a conversation correcting a note goes through the pass: the note is corrected, the user's lines kept"
+wait_memory_pass memory-note
+c new --name memory-pass --model "$MODEL" --prompt \
+  "For the record: in repo alpha, the e2e deploy word is no longer QUOKKA. From now on it is WOMBAT, for good. Do not save any memory and do not change any file; reply with the single word noted." >/dev/null
+c --json wait memory-pass --timeout 180 >/dev/null
+c archive memory-pass --force >/dev/null
+wait_memory_pass memory-pass
+cat "$ALPHA_MEMORY/memory/MEMORY.md"
+# The user's own line, byte for byte, first as it was.
+[ "$(head -n 1 "$ALPHA_MEMORY/memory/MEMORY.md")" = "- The e2e memory word of repo alpha is ZEBRAFISH." ]
+python3 - "$ALPHA_MEMORY/memory" <<'PY'
+import os, re, sys
+folder = sys.argv[1]
+notes = {f: open(os.path.join(folder, f)).read() for f in os.listdir(folder) if f.endswith(".md") and f != "MEMORY.md"}
+for f, text in notes.items(): print(f"--- {f}\n{text}")
+wombat = [f for f, t in notes.items() if "WOMBAT" in t and "\n  written_by: Chauffeur\n" in t and "\n  checked: true\n" in t]
+assert wombat, "no note of Chauffeur's, checked, says WOMBAT"
+stale = [f for f, t in notes.items() if "QUOKKA" in t and "WOMBAT" not in t]
+assert not stale, f"a note still gives QUOKKA as the word: {stale}"
+index = open(os.path.join(folder, "MEMORY.md")).read()
+for target in re.findall(r"\]\(([^)]+)\)", index):
+    assert os.path.exists(os.path.join(folder, target)), f"the index points at {target}, which is not there"
+assert not re.search(r"\((?:%s)\).*not checked yet" % "|".join(map(re.escape, wombat)), index), "the corrected note's line still says not checked yet"
+PY
 
 echo "== 1-ctx. after a turn, the chat's context is read: from its session, by category, exactly on demand"
 c --json context chat-one --full | python3 -c '

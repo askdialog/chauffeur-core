@@ -3033,6 +3033,7 @@ impl WorkspaceManager {
                 self.warn(&row.id, error.clone());
             }
             self.set_state(&row.id, WorkspaceState::Archived, None)?;
+            crate::memory_pass::after_archive(&d, &row.id);
         } else {
             self.set_state(
                 &row.id,
