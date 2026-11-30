@@ -3,6 +3,6 @@ import type { InstructionChange } from "./InstructionChange";
 
 export type InstructionChangeParams = { change: InstructionChange, 
 /**
- * `version` of Claude Code's file as it was shown; none when it had no file.
+ * `version` of Claude Code's file as it was shown.
  */
 claude_version?: string, codex_version?: string, };

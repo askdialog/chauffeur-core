@@ -14,10 +14,15 @@ path: string,
  */
 replaces?: string, 
 /**
- * The file as it was read (its name and content), to be given back with a change: a change
- * is refused once the file is no longer this. None while there is no file.
+ * The file as it was read (its folder, its name, its content or its absence), to be given
+ * back with a change: a change is refused once the file is no longer this. None when it
+ * cannot be read.
  */
 version?: string, 
+/**
+ * There is no file yet: adding to it makes it.
+ */
+missing?: boolean, 
 /**
  * Why the file is neither read nor written (a link, not UTF-8...); its instructions are
  * then unknown, not absent.

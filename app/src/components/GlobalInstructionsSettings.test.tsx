@@ -119,7 +119,7 @@ domTest("Settings › Global instructions offers no change to a file it cannot r
   const { GlobalInstructionsSettings } = await import("./GlobalInstructionsSettings");
   const all: GlobalInstructions = {
     claude: { agent: "claude", path: "~/.claude/CLAUDE.md", problem: "~/.claude/CLAUDE.md is a symbolic link: Chauffeur changes only a regular file" },
-    codex: { agent: "codex", path: "~/.codex/AGENTS.md" },
+    codex: { agent: "codex", path: "~/.codex/AGENTS.md", version: "x0", missing: true },
     instructions: [],
   };
   const call = await fakeDaemon(() => all, () => all);

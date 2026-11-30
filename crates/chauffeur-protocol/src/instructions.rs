@@ -24,10 +24,15 @@ pub struct InstructionFile {
     /// Codex's `AGENTS.md` when an `AGENTS.override.md` with text in it takes its place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<String>,
-    /// The file as it was read (its name and content), to be given back with a change: a change
-    /// is refused once the file is no longer this. None while there is no file.
+    /// The file as it was read (its folder, its name, its content or its absence), to be given
+    /// back with a change: a change is refused once the file is no longer this. None when it
+    /// cannot be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// There is no file yet: adding to it makes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub missing: bool,
     /// Why the file is neither read nor written (a link, not UTF-8...); its instructions are
     /// then unknown, not absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,7 +119,7 @@ pub enum InstructionChange {
 #[ts(optional_fields)]
 pub struct InstructionChangeParams {
     pub change: InstructionChange,
-    /// `version` of Claude Code's file as it was shown; none when it had no file.
+    /// `version` of Claude Code's file as it was shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

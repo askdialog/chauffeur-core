@@ -92,7 +92,7 @@ function Files({ all }: { all: GlobalInstructions }) {
             <span className="text-muted">{AGENT_NAMES[agent]} reads </span>
             <span className="selectable font-mono text-fg">{file.path}</span>
             {file.replaces && <span className="text-muted">, in place of <span className="selectable font-mono">{file.replaces}</span></span>}
-            {!file.version && !file.problem && <span className="text-muted">: no file yet, made when you add to it</span>}
+            {file.missing && <span className="text-muted">: no file yet, made when you add to it</span>}
             {file.problem && <p role="alert" className="mt-0.5 text-danger selectable">{file.problem}</p>}
           </div>
         );

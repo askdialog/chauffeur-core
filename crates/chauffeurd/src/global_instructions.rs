@@ -126,10 +126,13 @@ impl Loaded {
         }
     }
 
+    /// A missing file has one too, bound to its folder: no file in another profile's folder is
+    /// not the absence shown.
     fn version(&self) -> Option<String> {
         match &self.state {
-            State::Text { text, .. } => Some(version(self.place, self.name, text)),
-            _ => None,
+            State::Text { text, .. } => Some(version(self.place, self.name, Some(text))),
+            State::Missing => Some(version(self.place, self.name, None)),
+            State::Problem(_) => None,
         }
     }
 
@@ -139,6 +142,7 @@ impl Loaded {
             path: self.path.clone(),
             replaces: self.replaces.clone(),
             version: self.version(),
+            missing: matches!(self.state, State::Missing),
             problem: match &self.state {
                 State::Problem(why) => Some(why.clone()),
                 _ => None,
@@ -150,14 +154,19 @@ impl Loaded {
 /// The file's folder and name are part of its version: Codex's file shown as `AGENTS.md` is not
 /// the same file once an `AGENTS.override.md` takes its place, nor is a file whose folder is a
 /// link now pointed at another profile, whatever they hold.
-fn version(place: Option<(u64, u64)>, name: &str, text: &str) -> String {
+fn version(place: Option<(u64, u64)>, name: &str, text: Option<&str>) -> String {
     let mut hash = Sha256::new();
     if let Some((dev, ino)) = place {
         hash.update(format!("{dev}:{ino}/").as_bytes());
     }
     hash.update(name.as_bytes());
-    hash.update([0]);
-    hash.update(text.as_bytes());
+    match text {
+        Some(text) => {
+            hash.update([0]);
+            hash.update(text.as_bytes());
+        }
+        None => hash.update([1]),
+    }
     hex::encode(hash.finalize())
 }
 
@@ -229,6 +238,10 @@ fn read_at(dir: &File, name: &str, shown: &str) -> State {
         return too_large();
     }
     match String::from_utf8(bytes) {
+        // Lines ended by a lone CR read as one line here, and as several in Markdown.
+        Ok(text) if text.replace("\r\n", "").contains('\r') => State::Problem(format!(
+            "{shown} ends lines with a lone carriage return: Chauffeur leaves it to your editor"
+        )),
         Ok(text) => State::Text {
             text,
             mode: meta.mode() & 0o7777,
@@ -802,14 +815,24 @@ fn fence(line: &str) -> Option<String> {
     })
 }
 
-/// The start of an HTML block, and the tag that ends it when it runs across blank lines.
-fn html(line: &str) -> Option<Option<String>> {
+/// The start of an HTML block, and what ends it when it runs across blank lines (else a blank
+/// line does).
+fn html(line: &str) -> Option<Option<HtmlEnd>> {
     let rest = line.trim_start();
     if width(line) > 3 || !rest.starts_with('<') || comment(line) {
         return None;
     }
     let after = &rest[1..];
-    if !after.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) {
+    if after.starts_with("![CDATA[") {
+        return Some(Some(HtmlEnd::Text("]]>")));
+    }
+    if after.starts_with('?') {
+        return Some(Some(HtmlEnd::Text("?>")));
+    }
+    if after.starts_with('!') && after[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return Some(Some(HtmlEnd::Text(">")));
+    }
+    if !after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/') {
         return None;
     }
     let name: String = after
@@ -820,8 +843,28 @@ fn html(line: &str) -> Option<Option<String>> {
     Some(
         ["pre", "script", "style", "textarea"]
             .contains(&name.as_str())
-            .then(|| format!("</{name}")),
+            .then_some(HtmlEnd::Tag(name)),
     )
+}
+
+enum HtmlEnd {
+    /// `</name>`, spaces allowed before `>`, any case.
+    Tag(String),
+    Text(&'static str),
+}
+
+impl HtmlEnd {
+    fn on(&self, line: &str) -> bool {
+        match self {
+            HtmlEnd::Text(end) => line.contains(end),
+            HtmlEnd::Tag(name) => {
+                let line = line.to_ascii_lowercase();
+                let open = format!("</{name}");
+                line.match_indices(&open)
+                    .any(|(at, _)| line[at + open.len()..].trim_start().starts_with('>'))
+            }
+        }
+    }
 }
 
 /// Whether `line` closes a fence opened with `mark`: the same character at least as many times,
@@ -954,8 +997,8 @@ fn parse(text: &str) -> Parsed {
                 // Read whole, and left to the editor: HTML ends by its own rules.
                 unsure = true;
                 match end {
-                    Some(tag) => {
-                        while i < all.len() && !line(i).to_ascii_lowercase().contains(&tag) {
+                    Some(end) => {
+                        while i < all.len() && !end.on(line(i)) {
                             i += 1;
                         }
                         i = (i + 1).min(all.len());
@@ -1874,10 +1917,7 @@ mod tests {
     fn a_file_is_created_only_when_something_is_added_to_it() {
         let f = fixture();
         let all = get(&f.homes);
-        assert_eq!(
-            (all.claude.version.as_ref(), all.claude.problem.as_ref()),
-            (None, None)
-        );
+        assert!(all.claude.missing && all.claude.version.is_some() && all.claude.problem.is_none());
         assert!(!f.claude().exists() && !f.codex().exists());
         f.change(InstructionChange::Add {
             text: "Answer in French.".into(),
@@ -2334,7 +2374,7 @@ mod tests {
             let shown = get(&f.homes);
             let problem = shown.claude.problem.clone().unwrap_or_default();
             assert!(problem.contains(why), "{why}: {problem}");
-            assert_eq!(shown.claude.version, None);
+            assert!(shown.claude.version.is_none() && !shown.claude.missing);
             let refused = f.change(InstructionChange::Add {
                 text: "Answer in French.".into(),
                 agents: both(),
@@ -2746,6 +2786,40 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(read(&root.join("b").join(CLAUDE_FILE)), "- Same\n");
+    }
+
+    #[test]
+    fn a_missing_file_in_a_folder_pointed_elsewhere_since_is_not_created_and_lone_crs_are_left_alone()
+     {
+        let f = fixture();
+        let root = f.homes.home.clone().unwrap();
+        for profile in ["a", "b"] {
+            std::fs::create_dir(root.join(profile)).unwrap();
+        }
+        let homes = Homes {
+            claude: root.join("profile"),
+            ..f.homes.clone()
+        };
+        std::os::unix::fs::symlink(root.join("a"), &homes.claude).unwrap();
+        let shown = get(&homes);
+        std::fs::remove_file(&homes.claude).unwrap();
+        std::os::unix::fs::symlink(root.join("b"), &homes.claude).unwrap();
+        let refused = change_with(
+            &homes,
+            &shown,
+            InstructionChange::Add {
+                text: "New".into(),
+                agents: vec![Claude],
+            },
+        );
+        assert!(
+            matches!(refused, Err(Error::ConflictWith(..))),
+            "{refused:?}"
+        );
+        assert!(!root.join("b").join(CLAUDE_FILE).exists());
+        std::fs::write(f.claude(), "- First\r- Second\r").unwrap();
+        let all = get(&f.homes);
+        assert!(all.claude.problem.unwrap().contains("lone carriage return"));
     }
 
     #[test]
