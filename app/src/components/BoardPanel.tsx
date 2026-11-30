@@ -102,6 +102,8 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
   if (load.status === "error") {
     return (
       <EmptyState icon={<AlertTriangle size={22} />} title="Could not read the board">
+        {/* A refused change reads the board again: when that fails too, why it was refused still shows. */}
+        {refusal && <Refusal message={refusal.message} />}
         <p className="selectable">{load.message}</p>
         <Button size="sm" className="mt-3" onClick={() => session.readBoard()}>
           Try again

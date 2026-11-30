@@ -566,3 +566,29 @@ domTest("a note being edited when the workspace is archived stays to be read, an
     daemon.restore();
   }
 });
+
+domTest("a refused change whose board then cannot be read still says why it was refused", file, async ({ render, click, until }) => {
+  const { RpcCallError } = await import("@/lib/rpc");
+  let reads = 0;
+  const daemon = await boardDaemon(
+    async () => {
+      reads += 1;
+      if (reads > 1) throw new RpcCallError("board.get", { code: 409, message: "cloud-1 does not answer" });
+      return board;
+    },
+    async () => {
+      throw new RpcCallError("board.update", { code: 409, message: "cloud-1 does not answer" });
+    },
+  );
+  try {
+    const { BoardPanel } = await import("./BoardPanel");
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    daemon.send({ type: "replayed" });
+    await until(() => steps().length === 4);
+    await click('[data-step="s4"] [role="checkbox"]');
+    await until(() => document.body.textContent?.includes("Could not read the board") === true);
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("Could not change the step's status: cloud-1 does not answer");
+  } finally {
+    daemon.restore();
+  }
+});
