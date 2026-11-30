@@ -5,9 +5,9 @@
 // daemon writes the notes it copies there, in the folders `memoryFolder` names).
 
 import { open, realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type { AgentKind, MemoryFoldersResult, MemoryGiven } from "../protocol.ts";
-import { claudeProjectKey } from "./claude/context-bundle.ts";
+import { claudeProjectKey, claudeProjectKeyOf } from "./claude/context-bundle.ts";
 import { nativeHome } from "./context-capture.ts";
 
 /**
@@ -68,9 +68,41 @@ export async function memoryFolder(folder: string, env: Record<string, string | 
   return join(nativeHome("claude", env), "projects", key, "memory");
 }
 
-/** `memory.folders`: each folder's memory folder, none for a folder that does not exist. */
-export async function memoryFolders(dirs: string[], env: Record<string, string | undefined>): Promise<MemoryFoldersResult> {
-  return { folders: await Promise.all(dirs.map((dir) => memoryFolder(dir, env).catch(() => null))) };
+/**
+ * The memory folder Claude Code kept for `folder` when it was there, now that it is gone (an
+ * archived workspace's): its path under the real path of its nearest folder still there, keyed as
+ * Claude Code keyed the folder's real path. Throws for a relative path, or one with `..`.
+ */
+export async function goneMemoryFolder(folder: string, env: Record<string, string | undefined>): Promise<string> {
+  if (!isAbsolute(folder) || folder.split("/").includes("..")) throw new Error("not an absolute path");
+  const rest: string[] = [];
+  let at = folder;
+  for (;;) {
+    try {
+      const real = await realpath(at);
+      const key = await claudeProjectKeyOf(join(real, ...rest));
+      return join(nativeHome("claude", env), "projects", key, "memory");
+    } catch (error) {
+      if (dirname(at) === at || !(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      rest.unshift(basename(at));
+      at = dirname(at);
+    }
+  }
+}
+
+/**
+ * `memory.folders`: each folder's memory folder; for a folder that does not exist, none, or with
+ * `gone` the one Claude Code kept for it when it was there.
+ */
+export async function memoryFolders(dirs: string[], env: Record<string, string | undefined>, gone = false): Promise<MemoryFoldersResult> {
+  const named = async (dir: string) => {
+    try {
+      return await memoryFolder(dir, env);
+    } catch {
+      return gone ? await goneMemoryFolder(dir, env).catch(() => null) : null;
+    }
+  };
+  return { folders: await Promise.all(dirs.map(named)) };
 }
 
 async function readHead(path: string): Promise<string> {

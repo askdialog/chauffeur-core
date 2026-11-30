@@ -35,6 +35,9 @@ pub(crate) struct Source {
     /// them, and not this repo, is not about this repo.
     pub this: crate::memory_notes::Repo,
     pub others: Vec<crate::memory_notes::Repo>,
+    /// Whether a note written from it is checked: not one from before the pass first ran, which
+    /// may no longer hold.
+    pub checked: bool,
 }
 
 /// A note of Chauffeur's, its bytes checked against what Chauffeur last wrote.
@@ -306,7 +309,7 @@ fn written(
         chat: &source.chat,
         date,
     };
-    let text = render(note, &origin, true);
+    let text = render(note, &origin, source.checked);
     let rendered = parse(&text).ok_or("a note that does not read back as one")?;
     if !copyable(&rendered, &text, file) || looks_secret(&rendered.fields) {
         return Err("a note that seems to hold a credential, or a name a link cannot hold");
@@ -317,7 +320,7 @@ fn written(
     if !names(&content, &source.this) && source.others.iter().any(|other| names(&content, other)) {
         return Err("a note about another repo of its workspace");
     }
-    Ok((text, index_line(file, &rendered, true)))
+    Ok((text, index_line(file, &rendered, source.checked)))
 }
 
 /// Whether `after` is longer than `before` as Claude Code counts an index: lines, UTF-16 units.
@@ -778,6 +781,7 @@ mod tests {
             workspace: "fix-login".into(),
             this: repo(root, "web"),
             others: vec![repo(root, "api")],
+            checked: true,
         }]
     }
 
@@ -1348,6 +1352,7 @@ mod tests {
             workspace: "web-core".into(),
             this: repo(&f.root, "web-core"),
             others: vec![repo(&f.root, "api")],
+            checked: true,
         }];
         let applied = apply(
             &dir,

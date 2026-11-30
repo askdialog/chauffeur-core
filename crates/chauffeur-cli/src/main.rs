@@ -2378,6 +2378,7 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                             usage.plan.as_deref().unwrap_or("-")
                         )
                     })
+                    .chain(result.memory_take_up.as_ref().map(render::memory_take_up))
                     .collect::<Vec<_>>()
                     .join("\n")
             });

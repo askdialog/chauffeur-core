@@ -345,6 +345,7 @@ export type { McpStatus } from "./McpStatus";
 export type { MemoryFoldersParams } from "./MemoryFoldersParams";
 export type { MemoryFoldersResult } from "./MemoryFoldersResult";
 export type { MemoryGiven } from "./MemoryGiven";
+export type { MemoryTakeUp } from "./MemoryTakeUp";
 export type { Mention } from "./Mention";
 export type { MentionPlace } from "./MentionPlace";
 export type { MentionSeenParams } from "./MentionSeenParams";

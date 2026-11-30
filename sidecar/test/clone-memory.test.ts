@@ -86,6 +86,20 @@ describe("the memory folders the daemon writes notes to", () => {
       folders: [memoryDir(config, workspace), null, memoryDir(config, clone)],
     });
   });
+
+  test("of a folder that is gone are named only when asked, keyed from its path under its nearest real folder", async () => {
+    const root = folder();
+    const config = folder();
+    const gone = join(root, "workspaces", "fix-login");
+    // What Claude Code named while the folder was there.
+    mkdirSync(gone, { recursive: true });
+    const before = memoryDir(config, gone);
+    rmSync(join(root, "workspaces"), { recursive: true });
+    expect(await memoryFolders([gone], { CLAUDE_CONFIG_DIR: config })).toEqual({ folders: [null] });
+    expect(await memoryFolders([gone, root, "relative/path", `${root}/a/../b`], { CLAUDE_CONFIG_DIR: config }, true)).toEqual({
+      folders: [before, memoryDir(config, root), null, null],
+    });
+  });
 });
 
 describe("the memories of a workspace's repos", () => {

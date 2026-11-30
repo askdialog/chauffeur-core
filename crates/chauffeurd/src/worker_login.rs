@@ -181,7 +181,10 @@ async fn ended(
     // The agent just signed in counts even if the worker's reading lags behind.
     let usage = usage(daemon, worker).await.unwrap_or_else(|error| {
         tracing::warn!(%error, worker, "could not read which agents are signed in on a worker");
-        UsageResult { agents: Vec::new() }
+        UsageResult {
+            agents: Vec::new(),
+            memory_take_up: None,
+        }
     });
     let signed_in = |other: AgentKind| {
         other == agent

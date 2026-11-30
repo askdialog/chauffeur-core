@@ -78,12 +78,17 @@ function validate(value: unknown): { id: string; files: Array<{ path: string; by
 /** Resolve the pinned SDK's project-key codec without reading local sessions or invoking a model. */
 export async function claudeProjectKey(cwd: string): Promise<string> {
   await canonicalDirectory(cwd);
+  return claudeProjectKeyOf(cwd);
+}
+
+/** The key the pinned SDK gives `path` as it is, whether a folder is there or not. */
+export async function claudeProjectKeyOf(path: string): Promise<string> {
   let key: string | undefined;
   const store: SessionStore = {
     async append() { throw failure(); },
     async load(selected) { key = selected.projectKey; return []; },
   };
-  await getSessionMessages("11111111-1111-4111-8111-111111111111", { dir: cwd, sessionStore: store });
+  await getSessionMessages("11111111-1111-4111-8111-111111111111", { dir: path, sessionStore: store });
   if (!key || !projectKey(key)) throw failure();
   return key;
 }

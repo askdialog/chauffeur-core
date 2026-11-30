@@ -6,10 +6,11 @@
 //!
 //! It reads only conversations that are over, of the workspaces holding the repo, as their
 //! messages and texts (no tool output), from when the pass first ran on this machine: what came
-//! before is taken up separately. It never runs on a cloud worker, never for a repo whose writes
-//! are off, and makes no call at all when nothing is new.
+//! before is taken up once, a few calls a night (`take_up`). It never runs on a cloud worker,
+//! never for a repo whose writes are off, and makes no call at all when nothing is new.
 
 mod apply;
+pub(crate) mod take_up;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -275,8 +276,13 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
             tracing::warn!(%error, repo, "the night's pass over the repo's memory did not run");
         }
     }
+    // What was learned before, on top of the night's own calls: the night is not done again
+    // when it fails.
     d.store
         .kv_set(CURSOR, &(latest + Days::new(1)).to_string())?;
+    if let Err(error) = take_up::night(d, now.with_timezone(&Utc)).await {
+        tracing::warn!(%error, "the memory did not take up what was learned before tonight");
+    }
     Ok(())
 }
 
@@ -313,13 +319,17 @@ pub fn after_archive(d: &Arc<Daemon>, workspace: &str) {
     });
 }
 
-/// The memory folders the sidecar names for `dirs`, in their order; none for a folder that is gone.
-async fn folders(d: &Daemon, dirs: Vec<String>) -> Result<Vec<Option<PathBuf>>> {
+/// The memory folders the sidecar names for `dirs`, in their order; none for a folder that is
+/// gone, unless `gone` asks for the one Claude Code kept for it when it was there.
+async fn folders(d: &Daemon, dirs: Vec<String>, gone: bool) -> Result<Vec<Option<PathBuf>>> {
     let asked = dirs.len();
     let value = d
         .chats
         .sidecar
-        .call(SidecarCall::MemoryFolders(MemoryFoldersParams { dirs }))
+        .call(SidecarCall::MemoryFolders(MemoryFoldersParams {
+            dirs,
+            gone,
+        }))
         .await?;
     let folders = serde_json::from_value::<MemoryFoldersResult>(value)
         .map_err(|error| Error::Internal(error.into()))?
@@ -397,7 +407,7 @@ pub(crate) async fn pass(
     // of them resolve to is never written.
     let (other_clones, holding) = d.store.memory_pass_neighbours(repo)?;
     dirs.extend(other_clones.iter().cloned());
-    let found = folders(d, dirs).await?;
+    let found = folders(d, dirs, false).await?;
     let Some(memory) = found[0].clone() else {
         return Err(Error::Unavailable(format!(
             "no memory folder for the clone of {repo}"
@@ -520,7 +530,7 @@ pub(crate) async fn pass(
             &fresh.chat,
             after,
             fresh.last_seq,
-            true,
+            Part::New,
             sources.len(),
             &mut budget,
         )? {
@@ -561,7 +571,7 @@ pub(crate) async fn pass(
             &chat,
             after,
             state.last_seq,
-            false,
+            Part::NoteSource,
             sources.len(),
             &mut budget,
         )? {
@@ -576,42 +586,8 @@ pub(crate) async fn pass(
     }
     let workspace_notes = workspace_notes(&d.store, &by_workspace, &sources)?;
     let request = request(repo, &date, &surveyed, &workspace_notes, &sources);
-    let settings = d.settings.get();
-    let choice = match settings.daily_review.agent {
-        Some(agent) => crate::chats::agent_choice(d, agent)?,
-        None => crate::chats::default_choice(d)?,
-    };
-    let model = settings
-        .daily_review
-        .model
-        .clone()
-        .or_else(|| (!choice.model.is_empty()).then(|| choice.model.clone()));
-    let call = d.chats.sidecar.call(SidecarCall::AgentAsk(AgentAskParams {
-        agent: choice.agent,
-        instructions: INSTRUCTIONS.to_string(),
-        request,
-        model,
-        effort: choice.effort.clone(),
-        timeout_ms: ASK_TIMEOUT.as_millis() as u64,
-    }));
-    let answer = tokio::select! {
-        _ = d.shutdown.cancelled() => return Ok(None),
-        answer = tokio::time::timeout(ASK_TIMEOUT + Duration::from_secs(30), call) => answer,
-    };
-    let answer = match answer {
-        Ok(Ok(value)) => {
-            serde_json::from_value::<AgentAskResult>(value)
-                .map_err(|error| Error::Internal(error.into()))?
-                .text
-        }
-        Ok(Err(error)) => return Err(error),
-        Err(_) => {
-            return Err(Error::Unavailable(format!(
-                "{} did not answer within {} minutes",
-                choice.agent.as_str(),
-                ASK_TIMEOUT.as_secs() / 60
-            )));
-        }
+    let Some(answer) = ask(d, request).await? else {
+        return Ok(None);
     };
     let (operations, instructions) = operations(&answer)?;
     let proposed: Vec<String> = operations
@@ -619,47 +595,17 @@ pub(crate) async fn pass(
         .map(|o| format!("{} {:?}", o.kind(), o.shown()))
         .collect();
     let sources: Vec<Source> = sources.into_iter().map(|(s, _, _)| s).collect();
-    let (store, daemon) = (d.store.clone(), d.clone());
-    let (folder, name) = (memory.clone(), repo.to_string());
-    let adds = operations
-        .iter()
-        .any(|o| matches!(o, Operation::Add { .. }));
-    let applied = tokio::task::spawn_blocking(move || {
-        let _writing = memory_notes::WRITING.lock().unwrap();
-        // Read at each write: the user may turn them off while the pass waits on the model.
-        let writes_on = |repo: &str| daemon.settings.get().clone_claude_memory_writes_of(repo);
-        if !writes_on(&name) {
-            return anyhow::Ok(apply::Applied {
-                writes_off: true,
-                ..Default::default()
-            });
-        }
-        let dir = match dir {
-            Some(dir) => Some(dir),
-            // No folder when the pass began: made now, only for a note to add.
-            None => memory_notes::open_memory(&folder, adds)?,
-        };
-        let Some(dir) = dir else {
-            return anyhow::Ok(apply::Applied::default());
-        };
-        // The folder as opened, whatever its path became since the check: never another repo's
-        // or a workspace's.
-        if shares_a_folder(&dir, &neighbour_ids) {
-            anyhow::bail!("the folder opened is also another repo's or a workspace's memory");
-        }
-        apply::apply(
-            &dir,
-            &folder,
-            &name,
-            &store,
-            &operations,
-            &sources,
-            &date,
-            &writes_on,
-        )
-    })
-    .await
-    .map_err(|error| Error::Internal(error.into()))??;
+    let applied = write(
+        d,
+        repo,
+        &memory,
+        dir,
+        neighbour_ids,
+        operations,
+        sources,
+        &date,
+    )
+    .await?;
     if applied.writes_off {
         // Turned off meanwhile: what was read is read again once they are back on.
         return Ok(Some(applied));
@@ -706,6 +652,112 @@ pub(crate) async fn pass(
     Ok(Some(applied))
 }
 
+/// The pass's model call, on the daily review's agent and model, without tools; none when the
+/// daemon stops meanwhile.
+async fn ask(d: &Arc<Daemon>, request: String) -> Result<Option<String>> {
+    let settings = d.settings.get();
+    let choice = match settings.daily_review.agent {
+        Some(agent) => crate::chats::agent_choice(d, agent)?,
+        None => crate::chats::default_choice(d)?,
+    };
+    let model = settings
+        .daily_review
+        .model
+        .clone()
+        .or_else(|| (!choice.model.is_empty()).then(|| choice.model.clone()));
+    let call = d.chats.sidecar.call(SidecarCall::AgentAsk(AgentAskParams {
+        agent: choice.agent,
+        instructions: INSTRUCTIONS.to_string(),
+        request,
+        model,
+        effort: choice.effort.clone(),
+        timeout_ms: ASK_TIMEOUT.as_millis() as u64,
+    }));
+    let answer = tokio::select! {
+        _ = d.shutdown.cancelled() => return Ok(None),
+        answer = tokio::time::timeout(ASK_TIMEOUT + Duration::from_secs(30), call) => answer,
+    };
+    match answer {
+        Ok(Ok(value)) => Ok(Some(
+            serde_json::from_value::<AgentAskResult>(value)
+                .map_err(|error| Error::Internal(error.into()))?
+                .text,
+        )),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(Error::Unavailable(format!(
+            "{} did not answer within {} minutes",
+            choice.agent.as_str(),
+            ASK_TIMEOUT.as_secs() / 60
+        ))),
+    }
+}
+
+/// The agent the pass's model call runs on.
+fn pass_agent(d: &Daemon) -> Result<chauffeur_protocol::model::AgentKind> {
+    Ok(match d.settings.get().daily_review.agent {
+        Some(agent) => agent,
+        None => crate::chats::default_choice(d)?.agent,
+    })
+}
+
+/// Applies the model's operations to the repo's memory, through the folder opened before the
+/// call (`dir`; none: made now, only for a note to add), never one of the folders `neighbours`
+/// names, with the writes setting read again at each write.
+#[allow(clippy::too_many_arguments)] // Each is one thing the pass already has.
+async fn write(
+    d: &Arc<Daemon>,
+    repo: &str,
+    memory: &Path,
+    dir: Option<std::fs::File>,
+    neighbours: Vec<(u64, u64)>,
+    operations: Vec<Operation>,
+    sources: Vec<Source>,
+    date: &str,
+) -> Result<apply::Applied> {
+    let (store, daemon) = (d.store.clone(), d.clone());
+    let (folder, name, date) = (memory.to_path_buf(), repo.to_string(), date.to_string());
+    let adds = operations
+        .iter()
+        .any(|o| matches!(o, Operation::Add { .. }));
+    tokio::task::spawn_blocking(move || {
+        let _writing = memory_notes::WRITING.lock().unwrap();
+        // Read at each write: the user may turn them off while the pass waits on the model.
+        let writes_on = |repo: &str| daemon.settings.get().clone_claude_memory_writes_of(repo);
+        if !writes_on(&name) {
+            return anyhow::Ok(apply::Applied {
+                writes_off: true,
+                ..Default::default()
+            });
+        }
+        let dir = match dir {
+            Some(dir) => Some(dir),
+            // No folder when the pass began: made now, only for a note to add.
+            None => memory_notes::open_memory(&folder, adds)?,
+        };
+        let Some(dir) = dir else {
+            return anyhow::Ok(apply::Applied::default());
+        };
+        // The folder as opened, whatever its path became since the check: never another repo's
+        // or a workspace's.
+        if shares_a_folder(&dir, &neighbours) {
+            anyhow::bail!("the folder opened is also another repo's or a workspace's memory");
+        }
+        apply::apply(
+            &dir,
+            &folder,
+            &name,
+            &store,
+            &operations,
+            &sources,
+            &date,
+            &writes_on,
+        )
+    })
+    .await
+    .map_err(|error| Error::Internal(error.into()))?
+    .map_err(Error::from)
+}
+
 /// The device and inode of each folder that exists.
 fn folder_ids(folders: &[PathBuf]) -> Vec<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
@@ -725,8 +777,19 @@ fn shares_a_folder(dir: &std::fs::File, ids: &[(u64, u64)]) -> bool {
     ids.contains(&(mine.dev(), mine.ino()))
 }
 
+/// Which part of a conversation the model is given, and why.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    /// What came since the last pass.
+    New,
+    /// The conversation a note not checked yet came from.
+    NoteSource,
+    /// What came before the pass first ran, taken up once: what it says may no longer hold.
+    Before,
+}
+
 /// A conversation as the model reads it, numbered `c<count + 1>`, within `budget`: `None` when it
-/// does not fit, `Some(None)` when it holds no message nor text.
+/// does not fit, `Some(None)` when it holds no message nor text. The flag says it is new.
 #[allow(clippy::too_many_arguments)] // Each is one thing the pass already has.
 fn source(
     store: &Store,
@@ -734,7 +797,7 @@ fn source(
     chat: &str,
     after: i64,
     snapshot: i64,
-    new: bool,
+    part: Part,
     count: usize,
     budget: &mut usize,
 ) -> Result<Option<Option<(Source, String, bool)>>> {
@@ -753,14 +816,22 @@ fn source(
     let repos: Vec<&str> = std::iter::once(holder.this.name.as_str())
         .chain(holder.others.iter().map(|o| o.name.as_str()))
         .collect();
+    // The day it ended, for what was said long ago.
+    let ended = events
+        .last()
+        .and_then(|event| event["ts"].as_str())
+        .and_then(|ts| ts.get(..10))
+        .filter(|_| part == Part::Before)
+        .map(|day| format!(" date={day:?}"))
+        .unwrap_or_default();
     let head = format!(
-        "<conversation id=\"{id}\" workspace={:?} repos={:?} part=\"{}\"{}>\n",
+        "<conversation id=\"{id}\" workspace={:?} repos={:?}{ended} part=\"{}\"{}>\n",
         holder.slug,
         repos.join(", "),
-        if new {
-            "new since the last pass"
-        } else {
-            "where a note not checked yet came from"
+        match part {
+            Part::New => "new since the last pass",
+            Part::NoteSource => "where a note not checked yet came from",
+            Part::Before => "from before Chauffeur kept this memory",
         },
         if truncated {
             " truncated=\"its oldest part is left out\""
@@ -775,9 +846,10 @@ fn source(
             workspace: holder.slug.clone(),
             this: holder.this.clone(),
             others: holder.others.clone(),
+            checked: part != Part::Before,
         },
         format!("{head}{text}</conversation>\n"),
-        new,
+        part != Part::NoteSource,
     ))))
 }
 
@@ -879,7 +951,54 @@ fn request(
     sources: &[(Source, String, bool)],
 ) -> String {
     let mut out = format!(
-        "The repository is {repo:?}. Today is {date}.\n\nIts memory as it is now. The notes with editable=\"true\" are Chauffeur's, which you may confirm, correct or remove; the others are the developer's own: never name them in an operation, and never add what they already say.\n<memory>\n<index>\n{}\n</index>\n",
+        "The repository is {repo:?}. Today is {date}.\n\nIts memory as it is now. The notes with editable=\"true\" are Chauffeur's, which you may confirm, correct or remove; the others are the developer's own: never name them in an operation, and never add what they already say.\n"
+    );
+    out.push_str(&memory_section(survey));
+    if !workspace_notes.is_empty() {
+        out.push_str("Notes agents saved in their workspaces' own memories, not in the repo's yet: they may be about this repo, another one, or none.\n<workspace_notes>\n");
+        for (workspace, file, text) in workspace_notes {
+            out.push_str(&format!(
+                "<note workspace={workspace:?} file={file:?}>\n{}\n</note>\n",
+                data(text)
+            ));
+        }
+        out.push_str("</workspace_notes>\n\n");
+    }
+    out.push_str("The conversations, each with an id, its workspace and that workspace's repos.\n<conversations>\n");
+    for (_, text, _) in sources {
+        out.push_str(text);
+    }
+    out.push_str("</conversations>\n\n");
+    out.push_str(&what_goes(repo));
+    out.push_str(&format!(r#"
+
+Check the notes not checked yet (checked="false") against the conversation they came from and the others: confirm one that holds, correct one that is wrong or incomplete, remove one that is wrong or not a lasting fact about this repo. Merge notes that say the same thing: correct one so that it says it all, and remove the others. Add what the conversations established that no note says, and the workspace notes that are lasting facts about this repo. When in doubt, leave a note as it is and add nothing: few, lasting, exact notes are worth more than many.
+
+Each operation names, in "conversation", the id of the conversation it rests on. A note is in the developer's language as the conversations are, its text short and self-contained.
+- {{"op": "add", "conversation": "c1", "file": "project_short_name.md", "name": "…", "description": "one line saying what it is about", "type": "project" or "reference", "body": "the fact"}}: the file name in lowercase letters, digits, "_" and "-", ending in ".md", a new one.
+- {{"op": "confirm", "conversation": "c1", "note": "file.md"}}
+- {{"op": "correct", "conversation": "c1", "note": "file.md", "name": "…", "description": "…", "type": "project" or "reference", "body": "…"}}: the note as it should be, whole.
+- {{"op": "remove", "conversation": "c1", "note": "file.md"}}
+- {{"op": "instruction", "conversation": "c1", "text": "…"}}
+
+Reply with JSON only, without a code fence: {{"operations": [ … ]}}, at most {} operations; {{"operations": []}} when nothing should change."#, apply::MAX_OPERATIONS));
+    out
+}
+
+/// What goes in a repo's memory and what does not, the same for the night's pass and the take-up.
+fn what_goes(repo: &str) -> String {
+    format!(
+        r#"What goes in this repo's memory: a lasting fact about the repo {repo:?} itself (how to build, run, test or release it, where things are, its conventions, a decision taken and why, a pitfall and its way around), true beyond the task it was learned in. Not in it:
+- What holds whatever the repo (how the developer likes to work, the language to answer in, a tool's habit): that is an instruction. Report it as {{"op": "instruction"}}, never as a note.
+- The state of a task in progress (a branch, a pull request under review, what is left to do), a fact about another repository, a one-off detail.
+- A secret of any kind (a key, a token, a password, a URL with credentials), not even in part."#
+    )
+}
+
+/// The repo's memory as the model reads it: its index, Chauffeur's notes (editable), the user's.
+fn memory_section(survey: &apply::Survey) -> String {
+    let mut out = format!(
+        "<memory>\n<index>\n{}\n</index>\n",
         data(&crate::find_routines::cut(
             survey.index.as_deref().unwrap_or_default(),
             MEMORY_CHARS / 4
@@ -914,36 +1033,6 @@ fn request(
         ));
     }
     out.push_str("</memory>\n\n");
-    if !workspace_notes.is_empty() {
-        out.push_str("Notes agents saved in their workspaces' own memories, not in the repo's yet: they may be about this repo, another one, or none.\n<workspace_notes>\n");
-        for (workspace, file, text) in workspace_notes {
-            out.push_str(&format!(
-                "<note workspace={workspace:?} file={file:?}>\n{}\n</note>\n",
-                data(text)
-            ));
-        }
-        out.push_str("</workspace_notes>\n\n");
-    }
-    out.push_str("The conversations, each with an id, its workspace and that workspace's repos.\n<conversations>\n");
-    for (_, text, _) in sources {
-        out.push_str(text);
-    }
-    out.push_str("</conversations>\n\n");
-    out.push_str(&format!(r#"What goes in this repo's memory: a lasting fact about the repo {repo:?} itself (how to build, run, test or release it, where things are, its conventions, a decision taken and why, a pitfall and its way around), true beyond the task it was learned in. Not in it:
-- What holds whatever the repo (how the developer likes to work, the language to answer in, a tool's habit): that is an instruction. Report it as {{"op": "instruction"}}, never as a note.
-- The state of a task in progress (a branch, a pull request under review, what is left to do), a fact about another repository, a one-off detail.
-- A secret of any kind (a key, a token, a password, a URL with credentials), not even in part.
-
-Check the notes not checked yet (checked="false") against the conversation they came from and the others: confirm one that holds, correct one that is wrong or incomplete, remove one that is wrong or not a lasting fact about this repo. Merge notes that say the same thing: correct one so that it says it all, and remove the others. Add what the conversations established that no note says, and the workspace notes that are lasting facts about this repo. When in doubt, leave a note as it is and add nothing: few, lasting, exact notes are worth more than many.
-
-Each operation names, in "conversation", the id of the conversation it rests on. A note is in the developer's language as the conversations are, its text short and self-contained.
-- {{"op": "add", "conversation": "c1", "file": "project_short_name.md", "name": "…", "description": "one line saying what it is about", "type": "project" or "reference", "body": "the fact"}}: the file name in lowercase letters, digits, "_" and "-", ending in ".md", a new one.
-- {{"op": "confirm", "conversation": "c1", "note": "file.md"}}
-- {{"op": "correct", "conversation": "c1", "note": "file.md", "name": "…", "description": "…", "type": "project" or "reference", "body": "…"}}: the note as it should be, whole.
-- {{"op": "remove", "conversation": "c1", "note": "file.md"}}
-- {{"op": "instruction", "conversation": "c1", "text": "…"}}
-
-Reply with JSON only, without a code fence: {{"operations": [ … ]}}, at most {} operations; {{"operations": []}} when nothing should change."#, apply::MAX_OPERATIONS));
     out
 }
 
@@ -1025,14 +1114,14 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    struct Fixture {
-        _temp: tempfile::TempDir,
-        root: PathBuf,
-        d: Arc<Daemon>,
+    pub(super) struct Fixture {
+        pub(super) _temp: tempfile::TempDir,
+        pub(super) root: PathBuf,
+        pub(super) d: Arc<Daemon>,
     }
 
     /// Midday on 2026-11-30, local time.
-    fn noon() -> DateTime<Utc> {
+    pub(super) fn noon() -> DateTime<Utc> {
         Local
             .with_ymd_and_hms(2026, 11, 30, 12, 0, 0)
             .earliest()
@@ -1040,13 +1129,14 @@ mod tests {
             .with_timezone(&Utc)
     }
 
-    fn at(time: DateTime<Utc>) -> String {
+    pub(super) fn at(time: DateTime<Utc>) -> String {
         time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     }
 
-    /// A daemon whose sidecar names memory folders under the fixture's own Claude folder and
-    /// answers `agent.ask` with the file `answer.json`, keeping each request in `asks/`.
-    fn fixture(settings: &str) -> Fixture {
+    /// A daemon whose sidecar names memory folders under the fixture's own Claude folder (a gone
+    /// folder's too, when asked), answers `agent.ask` with the file `answer.json`, keeping each
+    /// request in `asks/`, and `agent.usage` with `usage.json` (a plan barely used without it).
+    pub(super) fn fixture(settings: &str) -> Fixture {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let paths = crate::paths::Paths::new(
@@ -1071,7 +1161,11 @@ for line in sys.stdin:
   q = json.loads(line); mid = q.get('id')
   if mid is None: continue
   if q['method'] == 'memory.folders':
-    result = {'folders': [str(root / 'claude' / 'projects' / re.sub('[^A-Za-z0-9]', '-', os.path.realpath(d)) / 'memory') if os.path.isdir(d) else None for d in q['params']['dirs']]}
+    gone = q['params'].get('gone', False)
+    result = {'folders': [str(root / 'claude' / 'projects' / re.sub('[^A-Za-z0-9]', '-', os.path.realpath(d)) / 'memory') if os.path.isdir(d) or gone else None for d in q['params']['dirs']]}
+  elif q['method'] == 'agent.usage':
+    usage = root / 'usage.json'
+    result = json.loads(usage.read_text()) if usage.exists() else {'plan': 'max', 'windows': [{'label': '5h', 'used_percent': 3, 'resets_at': None, 'window_secs': 18000}, {'label': '7d', 'used_percent': 10, 'resets_at': None, 'window_secs': 604800}]}
   elif q['method'] == 'agent.ask':
     asks = root / 'asks'; asks.mkdir(exist_ok=True)
     (asks / f'{len(list(asks.iterdir()))}.json').write_text(json.dumps(q['params']))
@@ -1095,7 +1189,7 @@ for line in sys.stdin:
 
     impl Fixture {
         /// A workspace holding `web`, with a chat of `kind`.
-        fn workspace(&self, id: &str, state: &str, kind: &str) {
+        pub(super) fn workspace(&self, id: &str, state: &str, kind: &str) {
             let path = self.root.join("workspaces").join(id);
             std::fs::create_dir_all(path.join("web")).unwrap();
             let clone = self.root.join("clones/web");
@@ -1116,7 +1210,7 @@ for line in sys.stdin:
             .unwrap();
         }
 
-        fn say(&self, workspace: &str, kind: &str, text: &str, when: DateTime<Utc>) {
+        pub(super) fn say(&self, workspace: &str, kind: &str, text: &str, when: DateTime<Utc>) {
             let chat = format!("{workspace}-chat");
             let field = if kind == "tool_result" {
                 "output"
@@ -1136,7 +1230,7 @@ for line in sys.stdin:
                 .unwrap();
         }
 
-        fn asks(&self) -> Vec<serde_json::Value> {
+        pub(super) fn asks(&self) -> Vec<serde_json::Value> {
             let Ok(entries) = std::fs::read_dir(self.root.join("asks")) else {
                 return Vec::new();
             };
@@ -1148,7 +1242,7 @@ for line in sys.stdin:
                 .collect()
         }
 
-        fn memory(&self) -> PathBuf {
+        pub(super) fn memory(&self) -> PathBuf {
             let clone = self.root.join("clones/web").display().to_string();
             let key: String = clone
                 .chars()
@@ -1157,7 +1251,7 @@ for line in sys.stdin:
             self.root.join("claude/projects").join(key).join("memory")
         }
 
-        fn answer(&self, operations: serde_json::Value) {
+        pub(super) fn answer(&self, operations: serde_json::Value) {
             std::fs::write(
                 self.root.join("answer.json"),
                 serde_json::json!({ "operations": operations }).to_string(),

@@ -913,6 +913,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         }
         ClientCall::UsageGet(params) => to_value(chauffeur_protocol::client::UsageResult {
             agents: daemon.usage.get(daemon, params.refresh).await,
+            memory_take_up: crate::memory_pass::take_up::progress(daemon)?,
         }),
         ClientCall::AgentLogin(params) => to_value(
             daemon

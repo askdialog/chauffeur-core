@@ -2100,7 +2100,10 @@ impl ChatManager {
             let folders = d
                 .chats
                 .sidecar
-                .call(SidecarCall::MemoryFolders(MemoryFoldersParams { dirs }))
+                .call(SidecarCall::MemoryFolders(MemoryFoldersParams {
+                    dirs,
+                    gone: false,
+                }))
                 .await
                 .map_err(anyhow::Error::from)
                 .and_then(

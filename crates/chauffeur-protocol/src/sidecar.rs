@@ -403,6 +403,11 @@ pub struct AgentForkParams {
 #[ts(export)]
 pub struct MemoryFoldersParams {
     pub dirs: Vec<String>,
+    /// Also name the memory folder of a folder that is gone (an archived workspace's), keyed from
+    /// its path under the real path of its nearest folder still there; false: none for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub gone: bool,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
