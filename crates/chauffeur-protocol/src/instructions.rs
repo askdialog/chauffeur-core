@@ -59,6 +59,11 @@ pub struct Instruction {
     /// Where it is in Codex's file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex: Option<InstructionPlace>,
+    /// A file holds its words more than once: once a file changes, its copies cannot be told
+    /// apart by their places alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub repeated: bool,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]

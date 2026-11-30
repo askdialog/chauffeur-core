@@ -17,4 +17,9 @@ claude?: InstructionPlace,
 /**
  * Where it is in Codex's file.
  */
-codex?: InstructionPlace, };
+codex?: InstructionPlace, 
+/**
+ * A file holds its words more than once: once a file changes, its copies cannot be told
+ * apart by their places alone.
+ */
+repeated?: boolean, };

@@ -5,7 +5,7 @@
 import type { GlobalInstructions, Instruction, InstructionAgent, InstructionChange } from "@chauffeur/protocol";
 import { Pencil, Plus, Share2, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { AGENT_NAMES, changedMeanwhile, changeParams, holders, instructionParts, place, placesOf, repeatedWords, rowKey, writable } from "@/lib/globalInstructions";
+import { AGENT_NAMES, changedMeanwhile, changeParams, holders, instructionParts, place, placesOf, rowKey, writable } from "@/lib/globalInstructions";
 import { errorMessage } from "@/lib/rpc";
 import { client, toast } from "@/state/app";
 import { Button, Field, inputClass, Spinner } from "./ui";
@@ -158,7 +158,6 @@ function AddInstruction({ all, busy, apply }: { all: GlobalInstructions; busy: b
 
 function Part({ all, part, title, busy, apply }: { all: GlobalInstructions; part: Target; title: string; busy: boolean; apply: (change: InstructionChange) => Promise<Outcome> }) {
   const list = instructionParts(all)[part];
-  const repeated = repeatedWords(all);
   return (
     <section className="flex flex-col gap-2" data-testid={`instructions-${part}`}>
       <h3 className="text-[12px] font-medium text-muted">{title} <span className="text-faint">{list.length}</span></h3>
@@ -169,7 +168,7 @@ function Part({ all, part, title, busy, apply }: { all: GlobalInstructions; part
       ) : (
         <ul className="flex flex-col gap-2">
           {list.map((instruction) => (
-            <InstructionRow key={rowKey(instruction, all, repeated)} all={all} instruction={instruction} busy={busy} apply={apply} />
+            <InstructionRow key={rowKey(instruction, all)} all={all} instruction={instruction} busy={busy} apply={apply} />
           ))}
         </ul>
       )}

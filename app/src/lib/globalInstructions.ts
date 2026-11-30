@@ -27,29 +27,13 @@ export function placesOf(instruction: Instruction): InstructionAt[] {
   return holders(instruction).map((agent) => ({ agent, nth: instruction[agent]?.nth ?? 0 }));
 }
 
-/** An instruction's words, as the daemon pairs the two files' instructions: spacing aside. */
-export function wordsOf(text: string): string {
-  return text.split(/\s+/).filter(Boolean).join(" ");
-}
-
-/** The words more than one instruction of the page holds, counted once per reading. */
-export function repeatedWords(all: GlobalInstructions): Set<string> {
-  const seen = new Set<string>();
-  const repeated = new Set<string>();
-  for (const instruction of all.instructions) {
-    const words = wordsOf(instruction.text);
-    if (seen.has(words)) repeated.add(words);
-    seen.add(words);
-  }
-  return repeated;
-}
-
 /** A key that stays the same for an instruction when others are added or removed around it, so
- *  that a draft stays with its row. An instruction whose words repeat cannot be told from its
- *  copies once a file changed: its key changes with the files, and its draft goes. */
-export function rowKey(instruction: Instruction, all: GlobalInstructions, repeated: Set<string>): string {
+ *  that a draft stays with its row. An instruction a file holds more than once (the daemon says
+ *  so, pairing them by its own rule) cannot be told from its copies once a file changed: its key
+ *  changes with the files, and its draft goes. */
+export function rowKey(instruction: Instruction, all: GlobalInstructions): string {
   const at = (where: InstructionPlace | undefined) => (where ? `${where.headings.join(" › ")}#${where.nth}` : "-");
-  const versions = repeated.has(wordsOf(instruction.text)) ? [all.claude.version ?? "", all.codex.version ?? ""] : [];
+  const versions = instruction.repeated ? [all.claude.version ?? "", all.codex.version ?? ""] : [];
   return [instruction.text, at(instruction.claude), at(instruction.codex), ...versions].join("\n");
 }
 

@@ -330,14 +330,22 @@ fn placed(text: &str) -> Vec<(Block, InstructionPlace)> {
 }
 
 fn listed(claude: &Loaded, codex: &Loaded) -> GlobalInstructions {
+    let ours = placed(claude.text());
     let theirs = placed(codex.text());
+    let mut count: HashMap<&str, [u32; 2]> = HashMap::new();
+    for (side, list) in [&ours, &theirs].into_iter().enumerate() {
+        for (block, _) in list {
+            count.entry(&block.key).or_default()[side] += 1;
+        }
+    }
+    let repeated = |key: &str| count.get(key).is_some_and(|[a, b]| *a > 1 || *b > 1);
     let mut unmatched: HashMap<&str, VecDeque<usize>> = HashMap::new();
     for (i, (block, _)) in theirs.iter().enumerate() {
         unmatched.entry(&block.key).or_default().push_back(i);
     }
     let mut matched = vec![false; theirs.len()];
-    let mut instructions: Vec<Instruction> = placed(claude.text())
-        .into_iter()
+    let mut instructions: Vec<Instruction> = ours
+        .iter()
         .map(|(block, place)| {
             let codex = unmatched
                 .get_mut(block.key.as_str())
@@ -347,9 +355,10 @@ fn listed(claude: &Loaded, codex: &Loaded) -> GlobalInstructions {
                     theirs[i].1.clone()
                 });
             Instruction {
-                text: block.text,
-                claude: Some(place),
+                text: block.text.clone(),
+                claude: Some(place.clone()),
                 codex,
+                repeated: repeated(&block.key),
             }
         })
         .collect();
@@ -362,6 +371,7 @@ fn listed(claude: &Loaded, codex: &Loaded) -> GlobalInstructions {
                 text: block.text.clone(),
                 claude: None,
                 codex: Some(place.clone()),
+                repeated: repeated(&block.key),
             }),
     );
     GlobalInstructions {
@@ -994,7 +1004,12 @@ fn follow(open: &mut Option<String>, own: &str) -> bool {
         }
         None => {
             *open = fence(own);
+            // Paragraph text alone: not a fence, a heading, a rule, a comment or indented code.
             open.is_none()
+                && heading(own).is_none()
+                && !rule(own)
+                && !comment(own)
+                && width(own) < 4
         }
     }
 }
@@ -1462,8 +1477,9 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
                     return Err(changed(file));
                 }
                 // The name aside is taken, or the system cannot move without replacing: what
-                // was made stays, said.
+                // was made stays, said, without the second name staging gave it.
                 Err(_) => {
+                    discard(file, &staged.temp);
                     return Err(Error::ConflictWith(
                         format!(
                             "{} was made, but could not be taken back after the other file \
@@ -2393,6 +2409,7 @@ mod tests {
             }],
         })
         .unwrap();
+        assert!(all.instructions.iter().all(|i| i.repeated));
         assert_eq!(read(&f.claude()), "# Local\n\n- Run tests\n\n# CI\n");
     }
 
@@ -2426,6 +2443,15 @@ mod tests {
             vec!["Paragraph\n2. continued"]
         );
         assert_eq!(texts("Paragraph\n1. a list\n"), vec!["Paragraph", "a list"]);
+        // Only paragraph text in an item continues on a line less indented.
+        assert_eq!(
+            texts("- # Local\nOutside paragraph\n"),
+            vec!["# Local", "Outside paragraph"]
+        );
+        assert_eq!(
+            texts("-     echo keep\nOutside paragraph\n"),
+            vec!["    echo keep", "Outside paragraph"]
+        );
         // Spaces then a tab after the mark: the text is at column 4, the line below a sibling.
         assert_eq!(
             texts("- \tParent\n   - Sibling\n"),
