@@ -462,7 +462,17 @@ async fn step(
     // The workspaces whose notes the take-up reads, with the moment after which nothing of theirs
     // is: the night's pass reads the notes of a workspace with something new since it first ran.
     let mut owners: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let known = d.store.known_folders()?;
+    // Each as Claude Code keyed it: its real path while it is there, through any link.
+    let known: Vec<String> = d
+        .store
+        .known_folders()?
+        .into_iter()
+        .map(|path| {
+            std::fs::canonicalize(&path)
+                .map(|real| real.display().to_string())
+                .unwrap_or(path)
+        })
+        .collect();
     for ((row, trees), named) in rows.iter().zip(named) {
         let as_repo = |t: &crate::store::WorktreeRow| Repo {
             name: t.repo.clone(),
@@ -478,7 +488,7 @@ async fn step(
             row.id.clone(),
             Holder {
                 slug: row.slug.clone(),
-                memory,
+                memory: memory.clone(),
                 this: trees
                     .iter()
                     .find(|t| t.repo == repo)
@@ -497,13 +507,20 @@ async fn step(
         );
         // The take-up reads the notes of a workspace from before the pass first ran that the
         // night's pass does not: nothing new in it since, or its memory folder not findable. Never
-        // a folder another workspace's or a clone's path keys alike (Claude Code makes every
-        // character but letters and digits a `-`): it may hold their notes.
-        let alone = known
-            .iter()
-            .filter(|other| claude_key(other) == claude_key(&row.path))
-            .count()
-            == 1;
+        // a folder whose key another workspace's or a clone's real path gives too (Claude Code
+        // makes every character but letters and digits a `-`): it may hold their notes.
+        let alone = memory
+            .as_deref()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .and_then(|key| key.to_str())
+            .is_some_and(|key| {
+                known
+                    .iter()
+                    .filter(|other| claude_key(other) == key.to_ascii_lowercase())
+                    .count()
+                    == 1
+            });
         if alone
             && row.created_at.as_str() < since
             && (!findable || !d.store.active_since(&row.id, since)?)
@@ -1585,5 +1602,38 @@ mod tests {
         .unwrap();
         night(&f.d, noon()).await.unwrap();
         assert!(f.memory().join("project_y.md").exists());
+    }
+
+    #[tokio::test]
+    async fn a_clone_reached_through_a_link_counts_by_its_real_path() {
+        let f = fixture("");
+        f.old_workspace("old");
+        // A clone whose stored path is a link to a folder keyed as the old workspace's.
+        let real = f.root.join("workspaces/old");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, f.root.join("clones/alias")).unwrap();
+        f.d.store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO worktrees(id,workspace_id,repo,clone_path,path,branch,base_branch,origin,created_at) VALUES ('alias','old','docs',?1,?2,'b','main','workspace','old')",
+                    params![
+                        f.root.join("clones/alias").display().to_string(),
+                        f.root.join("workspaces/old/docs").display().to_string()
+                    ],
+                )
+            })
+            .unwrap();
+        let folder = f.workspace_memory("old");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("project_z.md"),
+            "---\nname: z\ndescription: z\nmetadata:\n  type: project\n---\n\nRepo `web` has a fact.\n",
+        )
+        .unwrap();
+        f.d.store
+            .set_workspace_memory_folder("old", &folder.display().to_string())
+            .unwrap();
+        night(&f.d, noon()).await.unwrap();
+        assert!(!f.memory().join("project_z.md").exists());
     }
 }
