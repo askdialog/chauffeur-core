@@ -450,11 +450,18 @@ pub(crate) fn linked(index: Option<&str>, file: &str) -> bool {
     )) else {
         return true;
     };
+    // A reference definition (`[deploy]: ./file`) links it as well.
+    let Ok(reference) = Regex::new(&format!(
+        r#"^ {{0,3}}\[[^\]]+\]:\s*(?:<\s*)?(?:\./)?{}(?:\s*>)?(?:\s|$)"#,
+        regex::escape(file)
+    )) else {
+        return true;
+    };
     let lines: Vec<&str> = index.lines().collect();
     let code = in_code(&lines);
     lines.iter().zip(code).any(|(line, code)| {
         let outside_code: String = line.split('`').step_by(2).collect();
-        !code && link.is_match(&outside_code)
+        !code && (link.is_match(&outside_code) || reference.is_match(line))
     })
 }
 

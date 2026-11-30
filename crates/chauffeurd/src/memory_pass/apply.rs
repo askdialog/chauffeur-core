@@ -260,16 +260,30 @@ fn adopted(
                 .to_string()
         })
         .ok();
-    // And the chat it names wrote that note: its events name the note's file. Another chat of
-    // the same workspace and day put in its place does not.
-    let wrote_it: bool = store.with(|c| {
-        c.query_row(
-            "SELECT EXISTS (SELECT 1 FROM events WHERE chat_id = ?1 AND instr(payload, ?2) > 0)",
-            rusqlite::params![chat, record.file],
-            |r| r.get(0),
-        )
-    })?;
-    if !chat_of_workspace || !wrote_it || recorded_on.as_deref() != Some(date.as_str()) {
+    // And the chat it names is the one whose turn ended when the daemon recorded the copy: the
+    // copy is made right after a turn ends, and recorded once made. Another chat of the same
+    // workspace and day put in its place did not end a turn then.
+    let ended_then = chrono::DateTime::parse_from_rfc3339(&record.at)
+        .ok()
+        .map(|at| {
+            let from = (at - chrono::Duration::minutes(10))
+                .with_timezone(&chrono::Utc)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let to = at
+                .with_timezone(&chrono::Utc)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            store.with(|c| {
+                c.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM events WHERE chat_id = ?1 AND ts >= ?2 AND ts <= ?3
+                     AND json_extract(payload, '$.event.event.type') = 'turn_ended')",
+                    rusqlite::params![chat, from, to],
+                    |r| r.get::<_, bool>(0),
+                )
+            })
+        })
+        .transpose()?
+        .unwrap_or(false);
+    if !chat_of_workspace || !ended_then || recorded_on.as_deref() != Some(date.as_str()) {
         return Ok(None);
     }
     let origin = Origin {
@@ -365,7 +379,10 @@ fn written(
     if !copyable(&rendered, &text, file) || looks_secret(&rendered.fields) {
         return Err("a note that seems to hold a credential, or a name a link cannot hold");
     }
-    if !names(&text, &source.this) && source.others.iter().any(|other| names(&text, other)) {
+    // What the note itself says, not the origin Chauffeur adds to it: a workspace named like a
+    // repo says nothing of what the note is about.
+    let content = format!("{}\n{}\n{}", note.name, note.description, note.body);
+    if !names(&content, &source.this) && source.others.iter().any(|other| names(&content, other)) {
         return Err("a note about another repo of its workspace");
     }
     Ok((text, index_line(file, &rendered, true)))
@@ -1108,6 +1125,7 @@ mod tests {
         f.unchecked("project_a.md", "a", "A.");
         f.unchecked("project_b.md", "b", "B.");
         f.unchecked("project_c.md", "c", "C.");
+        f.unchecked("project_d.md", "d", "D.");
         // As the copy within minutes left them before it recorded bytes, on the day it copied them,
         // from a chat of the workspace each says.
         let recorded = chrono::Local
@@ -1124,7 +1142,23 @@ mod tests {
                 c.execute_batch(
                     "INSERT INTO workspaces(id,slug,path,branch,state,created_at) VALUES ('w','fix-login','/tmp/w','b','archived','old');
                      INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-1','w','claude','auto','closed','old');
-                     INSERT INTO events(ts,workspace_id,chat_id,payload) VALUES ('old','w','chat-1','{\"tool\":\"Write\",\"files\":[\"project_a.md\",\"project_b.md\",\"project_c.md\"]}');",
+                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-2','w','claude','auto','closed','old');",
+                )?;
+                // chat-1's turn ended right before the copies were recorded; chat-2's did not.
+                let ended = (chrono::DateTime::parse_from_rfc3339(&recorded).unwrap()
+                    - chrono::Duration::seconds(2))
+                .with_timezone(&chrono::Utc)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                c.execute(
+                    "INSERT INTO events(ts,workspace_id,chat_id,payload) VALUES (?1,'w','chat-1',?2)",
+                    rusqlite::params![
+                        ended,
+                        r#"{"event":{"scope":"chat","event":{"type":"turn_ended"}}}"#
+                    ],
+                )?;
+                c.execute(
+                    "INSERT INTO events(ts,workspace_id,chat_id,payload) VALUES ('2026-11-29T00:00:00.000Z','w','chat-2','{\"note\":\"project_d.md\"}')",
+                    [],
                 )
             })
             .unwrap();
@@ -1140,6 +1174,9 @@ mod tests {
             .unwrap()
             .replace("2026-11-29", "2026-11-28");
         f.write("project_c.md", &c);
+        // d's chat alone was changed, to another chat of the same workspace that names the file.
+        let d = f.read("project_d.md").unwrap().replace("chat-1", "chat-2");
+        f.write("project_d.md", &d);
         let applied = f.run(&[
             Operation::Confirm {
                 source: "c1".into(),
@@ -1153,11 +1190,17 @@ mod tests {
                 source: "c1".into(),
                 file: "project_c.md".into(),
             },
+            Operation::Remove {
+                source: "c1".into(),
+                file: "project_d.md".into(),
+            },
         ]);
         assert_eq!(applied.confirmed, ["project_a.md"]);
         assert_eq!(f.state("project_b.md"), "user");
         assert_eq!(f.state("project_c.md"), "user");
         assert_eq!(f.read("project_c.md").unwrap(), c);
+        assert_eq!(f.state("project_d.md"), "user");
+        assert_eq!(f.read("project_d.md").unwrap(), d);
         assert!(f.read("project_b.md").unwrap().contains("checked: false"));
         let index = f.read("MEMORY.md").unwrap();
         assert!(index.contains("- [a](project_a.md) — about a\n"));
@@ -1445,5 +1488,50 @@ mod tests {
         }]);
         assert!(applied.corrected.is_empty(), "{applied:?}");
         assert_eq!(f.read("MEMORY.md").unwrap(), full);
+    }
+
+    #[test]
+    fn a_workspace_named_like_a_repo_says_nothing_of_what_a_note_is_about() {
+        let f = fixture();
+        let dir = open_memory(&f.memory, false).unwrap().unwrap();
+        let sources = vec![Source {
+            id: "c1".into(),
+            chat: "chat-1".into(),
+            workspace: "web-core".into(),
+            this: repo(&f.root, "web-core"),
+            others: vec![repo(&f.root, "api")],
+        }];
+        let applied = apply(
+            &dir,
+            &f.memory,
+            "web",
+            &f.store,
+            &[add(
+                "project_api.md",
+                "api",
+                "In repo api, `make build` builds the server.",
+            )],
+            &sources,
+            "2026-11-30",
+            &|_| true,
+        )
+        .unwrap();
+        assert!(applied.added.is_empty(), "{applied:?}");
+    }
+
+    #[test]
+    fn a_note_the_user_links_by_reference_is_left_alone() {
+        let f = fixture();
+        f.unchecked("project_a.md", "a", "A.");
+        let note = f.read("project_a.md").unwrap();
+        let index = "- [Deployment][deploy]\n\n[deploy]: ./project_a.md\n";
+        f.write("MEMORY.md", index);
+        let applied = f.run(&[Operation::Remove {
+            source: "c1".into(),
+            file: "project_a.md".into(),
+        }]);
+        assert_eq!(applied.refused.len(), 1, "{applied:?}");
+        assert_eq!(f.read("project_a.md").unwrap(), note);
+        assert_eq!(f.read("MEMORY.md").unwrap(), index);
     }
 }
