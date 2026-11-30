@@ -2,14 +2,15 @@
 // writes `.chauffeur/board.json`, the agent changes it through `update_board`, which checks each
 // change and tells the app. Claude's Write, Edit and MultiEdit name their file; Codex's
 // `apply_patch` names its files in the patch's headers, also when the patch comes as a shell
-// command (`apply_patch <<'EOF'`), which Codex applies itself. The rest of the notes folder is not
-// concerned. Any other shell command that writes the file is not checked.
+// command (`apply_patch <<'EOF'`), which Codex applies itself; Vibe's edits name theirs in the
+// permission request. The rest of the notes folder is not concerned. Any other shell command that
+// writes the file is not checked.
 
 import { realpathSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { PLAN_WRITE_TOOLS } from "./plan-guard.ts";
 
-export function boardDenial(board: string): string {
+function boardDenial(board: string): string {
   return (
     `${board} is this workspace's board, which Chauffeur keeps: change it with the update_board tool ` +
     "(read_board reads it), never by writing the file."
@@ -21,8 +22,7 @@ export function boardWriteRefusal(board: string, toolName: string, toolInput: un
   // Write, Edit and MultiEdit, each naming its file in `file_path`.
   if (!PLAN_WRITE_TOOLS.includes(toolName) || typeof toolInput !== "object" || toolInput === null) return undefined;
   const written: unknown = Reflect.get(toolInput, "file_path");
-  if (typeof written !== "string" || !written) return undefined;
-  return boardPathsRefusal(board, [written], cwd);
+  return typeof written === "string" ? boardPathsRefusal(board, [written], cwd) : undefined;
 }
 
 /**
@@ -35,13 +35,9 @@ export function boardPatchRefusal(board: string, patch: string, cwd: string): st
 
 /** The denial when one of `paths` (relative to `cwd`, or absolute) is the board, else undefined. */
 export function boardPathsRefusal(board: string, paths: string[], cwd: string): string | undefined {
-  return paths.some((path) => isBoard(board, path, cwd)) ? boardDenial(board) : undefined;
-}
-
-function isBoard(board: string, path: string, cwd: string): boolean {
-  if (!path) return false;
   const names = new Set(forms(board));
-  return forms(resolve(cwd, path)).some((form) => names.has(form));
+  const isBoard = (path: string) => path !== "" && forms(resolve(cwd, path)).some((form) => names.has(form));
+  return paths.some(isBoard) ? boardDenial(board) : undefined;
 }
 
 /** Codex's patch headers that name a file (codex-rs/apply-patch's grammar). */

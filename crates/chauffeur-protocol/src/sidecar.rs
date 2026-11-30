@@ -828,6 +828,12 @@ pub struct SessionStartParams {
     /// Appended to the agent's system prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub append_system_prompt: Option<String>,
+    /// The board's paragraph of a Codex chat's instructions (all but design chats), which the
+    /// sidecar adds only to a thread that has the board's tools: a thread keeps the tools it
+    /// started with. Claude's and Vibe's are in `append_system_prompt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub board_notice: Option<String>,
     /// First user message, sent once the session is up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,

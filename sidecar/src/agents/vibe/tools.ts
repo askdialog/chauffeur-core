@@ -11,7 +11,6 @@ import {
   type BoardToolsHost,
   READ_BOARD,
   READ_BOARD_DESCRIPTION,
-  READ_BOARD_SCHEMA,
   readBoard,
   UPDATE_BOARD,
   UPDATE_BOARD_ANY_OF_SCHEMA,
@@ -27,8 +26,8 @@ import {
   addRepo,
   LIST_REPOS,
   LIST_REPOS_DESCRIPTION,
-  LIST_REPOS_SCHEMA,
   listRepos,
+  NO_INPUT_SCHEMA,
   type RepoToolsHost,
   type ToolText,
 } from "../repo-tools.ts";
@@ -48,7 +47,7 @@ export interface VibeToolsOptions {
 export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost & BoardToolsHost, requests: PendingRequests, options: VibeToolsOptions): ServedTool[] {
   const within = options.answerWithinMs ?? ANSWER_WITHIN_MS;
   const tools: ServedTool[] = [
-    { name: LIST_REPOS, description: LIST_REPOS_DESCRIPTION, inputSchema: LIST_REPOS_SCHEMA, run: () => listRepos(host) },
+    { name: LIST_REPOS, description: LIST_REPOS_DESCRIPTION, inputSchema: NO_INPUT_SCHEMA, run: () => listRepos(host) },
     {
       name: ADD_REPO,
       description: ADD_REPO_DESCRIPTION,
@@ -66,7 +65,7 @@ export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost & BoardToo
         };
       },
     },
-    { name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: READ_BOARD_SCHEMA, run: () => readBoard(host) },
+    { name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: NO_INPUT_SCHEMA, run: () => readBoard(host) },
     { name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_ANY_OF_SCHEMA, run: (input) => updateBoard(host, input) },
   ];
   if (options.delegate) {

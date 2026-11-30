@@ -1249,9 +1249,11 @@ impl ChatManager {
                 design_dir.as_deref().map(|dir| (dir, chat.agent)),
                 brands.as_ref(),
                 self.subagent_notice(&chat).as_deref(),
-                tool_notices(chat.agent).filter(|_| design_dir.is_none()),
+                tool_notices(chat.agent, design_dir.is_some()),
                 &settings,
             ),
+            board_notice: (chat.agent == AgentKind::Codex && design_dir.is_none())
+                .then(|| CODEX_BOARD_NOTICE.to_owned()),
             design_dir,
             prompt,
             prompt_attachments: attachments,
@@ -5330,12 +5332,12 @@ const ACTIVITY_NOTICE: &str = "When the user asks for a recap of their own work 
 /// the Office.
 const PLAN_NOTICE: &str = "When a task takes several steps (three or more), keep your plan with the update_plan tool: call it with every step and its status once you have planned, then again each time a step starts or is done. The user follows your progress from it. Skip it for a quick answer or a single change.";
 
-/// The notices of the tools Chauffeur gives a chat's agent, but in a design chat. Codex and Vibe
-/// keep their plan natively; Claude, with Chauffeur's tool. Codex's board paragraph is the
-/// sidecar's, which knows whether the thread it resumes has the board's tools (a thread keeps
-/// those it started with).
-fn tool_notices(agent: AgentKind) -> Option<&'static [&'static str]> {
+/// The notices of the tools Chauffeur gives a chat's agent, none in a design chat. Codex and Vibe
+/// keep their plan natively; Claude, with Chauffeur's tool. Codex's board paragraph goes apart
+/// (`board_notice`): the sidecar gives it only to a thread that has the board's tools.
+fn tool_notices(agent: AgentKind, design: bool) -> Option<&'static [&'static str]> {
     match agent {
+        _ if design => None,
         AgentKind::Claude => Some(&[PLAN_NOTICE, BOARD_NOTICE]),
         AgentKind::Vibe => Some(&[VIBE_BOARD_NOTICE]),
         AgentKind::Codex => None,
@@ -5358,6 +5360,9 @@ const BOARD_NOTICE: &str = board_notice!("update_plan and TodoWrite stay");
 
 /// Vibe's own plan (its todo tool, ACP's `plan`) stays the turn's checklist.
 const VIBE_BOARD_NOTICE: &str = board_notice!("your own todo list stays");
+
+/// Codex's own plan (`update_plan`) stays the turn's checklist.
+const CODEX_BOARD_NOTICE: &str = board_notice!("your plan (update_plan) stays");
 
 const EXPLORE_NOTICE: &str = "This Chauffeur workspace is an exploration: each repo is a detached checkout of its base branch (e.g. origin/staging), as just fetched. Read, search, run read-only commands and explain; do not edit files, commit, push, open pull requests or create worktrees, which are refused here. The one file you may write is your plan, in the workspace's .chauffeur/plans/ folder. When the user wants code changed, tell them to create a Chauffeur workspace for it.";
 

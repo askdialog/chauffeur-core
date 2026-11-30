@@ -708,15 +708,17 @@ send_turn() {
   done
   c wait "$1" --timeout 240 | tail -1
 }
-# Through Chauffeur's tools, shown as its tool calls, never put to the user.
-events "$BOARD_CHAT" | python3 -c '
+# The chat $1 changed the board through Chauffeur's tools, shown as its tool calls, never put to
+# the user.
+board_kept_unasked() { events "$1" | python3 -c '
 import sys, json
 events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
 calls = [e["name"] for e in events if e["type"] == "tool_call" and e["name"].startswith("mcp__chauffeur__")]
 print(calls)
 assert "mcp__chauffeur__update_board" in calls, calls
 asked = [e for e in events if e["type"] == "permission_request"]
-assert not asked, asked'
+assert not asked, asked'; }
+board_kept_unasked "$BOARD_CHAT"
 
 echo "== 3d2. the agent's own edit of the board file is refused, pointing at update_board"
 # The model may decline in words to edit a file Chauffeur keeps. The user insists, up to three
@@ -1343,14 +1345,7 @@ assert not asked, asked'
   c wait codex-board --timeout 240 | tail -1
   CODEX_BOARD=$(chat_id codex-board)
   board_steps codex-board 3
-  events "$CODEX_BOARD" | python3 -c '
-import sys, json
-events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
-calls = [e["name"] for e in events if e["type"] == "tool_call" and e["name"].startswith("mcp__chauffeur__")]
-print(calls)
-assert "mcp__chauffeur__update_board" in calls, calls
-asked = [e for e in events if e["type"] == "permission_request"]
-assert not asked, asked'
+  board_kept_unasked "$CODEX_BOARD"
 
   echo "== 7c3. a Codex agent's apply_patch of the board file is refused, pointing at update_board"
   # Codex sends no item for a call its PreToolUse hook blocks, only the hook's run, which the chat
@@ -1567,14 +1562,7 @@ assert "mcp__chauffeur__read_board" in calls, ("the resumed session did not call
   c wait vibe-board --timeout 240 | tail -1
   VIBE_BOARD_CHAT=$(chat_id vibe-board)
   board_steps vibe-board 3
-  events "$VIBE_BOARD_CHAT" | python3 -c '
-import sys, json
-events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
-calls = [e["name"] for e in events if e["type"] == "tool_call" and e["name"].startswith("mcp__chauffeur__")]
-print(calls)
-assert "mcp__chauffeur__update_board" in calls, calls
-asked = [e for e in events if e["type"] == "permission_request"]
-assert not asked, asked'
+  board_kept_unasked "$VIBE_BOARD_CHAT"
   # Vibe's step is stopped and Vibe prompted again with why: the chat says each refusal as a
   # notice (a call's path may come after its announce, which the call's event then lacks).
   vibe_board_writes() { events "$VIBE_BOARD_CHAT" | python3 -c '

@@ -184,8 +184,7 @@ function decodeClones(text: string | undefined): SourceClone[] | undefined {
 export function hookCommandLine({ guard, clones, board }: HookSetup = { clones: [] }): string {
   const program = Bun.isStandaloneExecutable ? [process.execPath] : [process.execPath, Bun.main];
   const given = clones.length > 0 ? ["--clones", Buffer.from(JSON.stringify(clones)).toString("base64")] : [];
-  const kept = board ? ["--board", board] : [];
-  return [...program, HOOK_COMMAND, PRE_TOOL_USE, ...(guard ? [guard] : []), ...given, ...kept].map(quote).join(" ");
+  return [...program, HOOK_COMMAND, PRE_TOOL_USE, ...(guard ? [guard] : []), ...given, ...(board ? ["--board", board] : [])].map(quote).join(" ");
 }
 
 function quote(word: string): string {

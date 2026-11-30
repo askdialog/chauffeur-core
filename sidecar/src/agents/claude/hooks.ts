@@ -1,7 +1,8 @@
 // Programmatic SDK hooks: the `git worktree add` guard (and the read-only and write-folder guards
 // of explorations and design chats), the clone guard (no write into the workspace's source
-// clones), the board guard (the board changes through its tool), and Claude's native worktree features (WorktreeCreate / WorktreeRemove) routed to the
-// daemon, which creates and tracks the worktrees.
+// clones), the board guard (the board changes through its tool), and Claude's native worktree
+// features (WorktreeCreate / WorktreeRemove) routed to the daemon, which creates and tracks the
+// worktrees.
 
 import type { HookCallback, HookCallbackMatcher, HookEvent, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import {
@@ -121,7 +122,7 @@ export function guardWrites(folder: WriteFolder | undefined, board?: string): Ho
 }
 
 /** PreToolUse on every tool: Write, Edit and MultiEdit never write the board, `update_board` changes it. */
-export function guardBoard(board: string): HookCallback {
+function guardBoard(board: string): HookCallback {
   return async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
     const refusal = boardWriteRefusal(board, input.tool_name, input.tool_input, input.cwd);

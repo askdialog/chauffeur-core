@@ -98,7 +98,7 @@ pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
     for (n, op) in params.ops.iter().enumerate() {
         apply(&mut stored, op, &at).map_err(|error| in_operation(n + 1, op, error, &on_disk))?;
     }
-    let text = serde_json::to_string_pretty(&stored).map_err(anyhow::Error::from)?;
+    let text = serde_json::to_string_pretty(&stored).expect("a board serializes");
     write(&notes, &text)
         .with_context(|| format!("could not write {}", notes.join(FILE).display()))?;
     daemon.events.workspace(
@@ -120,8 +120,10 @@ fn read(file: &Path) -> Result<Stored> {
         return Err(unreadable(file, "not a plain file"));
     }
     if metadata.len() > MAX_FILE_BYTES {
-        let most = MAX_FILE_BYTES / 1024 / 1024;
-        return Err(unreadable(file, format!("larger than {most} MB")));
+        return Err(unreadable(
+            file,
+            format!("larger than {} MB", MAX_FILE_BYTES / 1024 / 1024),
+        ));
     }
     let text = std::fs::read_to_string(file).map_err(|error| unreadable(file, error))?;
     serde_json::from_str(&text).map_err(|error| unreadable(file, error))

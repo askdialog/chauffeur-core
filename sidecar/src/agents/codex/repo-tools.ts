@@ -11,7 +11,6 @@ import {
   type BoardToolsHost,
   READ_BOARD,
   READ_BOARD_DESCRIPTION,
-  READ_BOARD_SCHEMA,
   readBoard,
   UPDATE_BOARD,
   UPDATE_BOARD_DESCRIPTION,
@@ -28,8 +27,8 @@ import {
   CHAUFFEUR_TOOLS,
   LIST_REPOS,
   LIST_REPOS_DESCRIPTION,
-  LIST_REPOS_SCHEMA,
   listRepos,
+  NO_INPUT_SCHEMA,
   type RepoToolsHost,
   type ToolText,
   TOOLS_DESCRIPTION,
@@ -44,7 +43,7 @@ export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure
       name: CHAUFFEUR_TOOLS,
       description: TOOLS_DESCRIPTION,
       tools: [
-        { type: "function", name: LIST_REPOS, description: LIST_REPOS_DESCRIPTION, inputSchema: LIST_REPOS_SCHEMA },
+        { type: "function", name: LIST_REPOS, description: LIST_REPOS_DESCRIPTION, inputSchema: NO_INPUT_SCHEMA },
         { type: "function", name: ADD_REPO, description: ADD_REPO_DESCRIPTION, inputSchema: ADD_REPO_SCHEMA },
         ...(options.delegate
           ? [{ type: "function" as const, name: DELEGATE, description: DELEGATE_DESCRIPTION, inputSchema: DELEGATE_SCHEMA }]
@@ -52,7 +51,7 @@ export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure
         ...(options.sessionEnsure
           ? [{ type: "function" as const, name: SESSION_ENSURE, description: SESSION_ENSURE_DESCRIPTION, inputSchema: SESSION_ENSURE_SCHEMA }]
           : []),
-        { type: "function", name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: READ_BOARD_SCHEMA },
+        { type: "function", name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: NO_INPUT_SCHEMA },
         { type: "function", name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_SCHEMA },
       ],
     },

@@ -55,7 +55,6 @@ import { codexChauffeurTools, codexToolCall, type FinishedToolCall, hasBoardTool
 import { codexSkills, repoSkillRoots, skillInput } from "./skills.ts";
 import {
   appServerArgs,
-  BOARD_NOTE,
   daemonSocket,
   designSandboxPolicy,
   designThreadConfig,
@@ -238,7 +237,7 @@ export class CodexSession implements AgentSession {
       hook = this.deps.hookCommand({
         guard: this.params.design_dir ? "design" : this.params.read_only ? "read-only" : undefined,
         clones: this.params.source_clones ?? [],
-        ...(this.params.board_file ? { board: this.params.board_file } : {}),
+        board: this.params.board_file,
       });
       server = this.deps.spawn({
         executable,
@@ -516,10 +515,11 @@ export class CodexSession implements AgentSession {
     const socket = await this.daemonSocket(server, repoConfig);
     const design = this.params.design_dir;
     const { approvalPolicy, sandbox, approvalsReviewer } = modeSettings(this.mode, this.params.read_only, !!design);
-    // A thread that may not leave its sandbox is not told to ask. The board's paragraph goes with
-    // its tools: to a thread given them, never to one started without them.
+    // A thread that may not leave its sandbox is not told to ask. The board's paragraph (the
+    // daemon's, none in a design chat) goes with its tools: to a thread given them, never to one
+    // started without them.
     const instructions = (board: boolean) => {
-      const text = [this.params.append_system_prompt, board ? BOARD_NOTE : undefined, memoriesPrompt(this.memories, "codex"), this.params.read_only || design ? undefined : SANDBOX_NOTE]
+      const text = [this.params.append_system_prompt, board ? this.params.board_notice : undefined, memoriesPrompt(this.memories, "codex"), this.params.read_only || design ? undefined : SANDBOX_NOTE]
         .filter(Boolean)
         .join("\n\n");
       return text ? { developerInstructions: text } : {};
@@ -553,7 +553,7 @@ export class CodexSession implements AgentSession {
     this.threadSettings = { ...common, ...instructions(!design), dynamicTools: design ? [] : codexChauffeurTools(tools) };
     const resumed = this.params.resume_session_id;
     const response = resumed
-      ? await this.resumeThread(server, resumed, { ...common, ...instructions(!design && (await this.hasBoardTools(server, resumed))) })
+      ? await this.resumeThread(server, resumed, { ...common, ...instructions(!design && (await this.threadHasBoardTools(server, resumed))) })
       : await server.request("thread/start", this.threadSettings);
     this.threadId = response.thread.id;
     await this.loadSkills(server);
@@ -566,7 +566,7 @@ export class CodexSession implements AgentSession {
    * Chauffeur gave them has none. Unknown is no: the tools' descriptions still say when to keep
    * the board.
    */
-  private async hasBoardTools(server: AppServer, threadId: string): Promise<boolean> {
+  private async threadHasBoardTools(server: AppServer, threadId: string): Promise<boolean> {
     try {
       const { thread } = await server.request("thread/read", { threadId, includeTurns: false });
       const meta = thread.path ? await readSessionMeta(thread.path) : undefined;
