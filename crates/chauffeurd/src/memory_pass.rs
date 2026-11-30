@@ -584,7 +584,7 @@ pub(crate) async fn pass(
         }
         return Ok(None);
     }
-    let workspace_notes = workspace_notes(&d.store, &by_workspace, &sources)?;
+    let workspace_notes = workspace_notes(&d.store, repo, &by_workspace, &sources)?;
     let request = request(repo, &date, &surveyed, &workspace_notes, &sources);
     let Some(answer) = ask(d, request).await? else {
         return Ok(None);
@@ -882,14 +882,18 @@ fn conversation_text(events: &[serde_json::Value]) -> String {
 }
 
 /// The notes of the conversations' workspaces' memories the pass may write into the repo's: facts
-/// (`project`, `reference`) an agent saved, not copied to any repo's memory, nothing like a
-/// credential in them. Each as `(workspace, file, text)`.
+/// (`project`, `reference`) an agent saved, not copied to any repo's memory nor given to the
+/// take-up's model for this repo, nothing like a credential in them. Each as `(workspace, file,
+/// text)`.
 fn workspace_notes(
     store: &Store,
+    repo: &str,
     holders: &HashMap<String, Holder>,
     sources: &[(Source, String, bool)],
 ) -> Result<Vec<(String, String, String)>> {
     let copied = store.memory_note_sources()?;
+    // A note the take-up gave a model for this repo already is not given again.
+    let taken_up = store.take_up_reads(repo)?;
     let mut notes = Vec::new();
     let mut seen = HashSet::new();
     for holder in holders.values() {
@@ -917,7 +921,9 @@ fn workspace_notes(
         files.sort();
         for file in files {
             let path = folder.join(&file);
-            if copied.contains(&path.display().to_string()) {
+            if copied.contains(&path.display().to_string())
+                || taken_up.contains(&format!("note:{}", path.display()))
+            {
                 continue;
             }
             let Ok(Some(text)) = memory_notes::read_regular(&path) else {

@@ -122,7 +122,7 @@ impl Store {
     }
 
     /// What was taken up for `repo` already: chat ids and `note:<path>`.
-    fn take_up_reads(&self, repo: &str) -> Result<HashSet<String>> {
+    pub(super) fn take_up_reads(&self, repo: &str) -> Result<HashSet<String>> {
         self.with(|c| {
             c.prepare("SELECT item FROM memory_take_up_reads WHERE repo = ?1")?
                 .query_map([repo], |r| r.get(0))?
@@ -153,23 +153,25 @@ impl Store {
         })
     }
 
-    /// How many workspaces have, or had, the folder `path`.
-    fn workspaces_at(&self, path: &str) -> Result<i64> {
+    /// Every folder a workspace or a clone has, or had: Claude Code keys each one's memory.
+    fn known_folders(&self) -> Result<Vec<String>> {
         self.with(|c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM workspaces WHERE path = ?1",
-                [path],
-                |r| r.get(0),
-            )
+            c.prepare(
+                "SELECT path FROM workspaces UNION ALL SELECT DISTINCT clone_path FROM worktrees",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect()
         })
     }
 
-    /// Whether anything happened in the workspace since `since`: the night's pass reads its
-    /// conversations, and its notes with them.
+    /// Whether the workspace has a conversation the night's pass reads, with its notes: a message
+    /// or a text since `since` in a chat (not a design chat).
     fn active_since(&self, workspace: &str, since: &str) -> Result<bool> {
         self.with(|c| {
             c.query_row(
-                "SELECT EXISTS (SELECT 1 FROM events WHERE workspace_id = ?1 AND ts >= ?2)",
+                "SELECT EXISTS (SELECT 1 FROM events e JOIN chats c ON c.id = e.chat_id
+                   WHERE e.workspace_id = ?1 AND e.ts >= ?2 AND e.registry = 0 AND c.kind = 'chat'
+                     AND json_extract(e.payload, '$.event.event.type') IN ('user_message', 'assistant_text'))",
                 params![workspace, since],
                 |r| r.get(0),
             )
@@ -213,6 +215,14 @@ enum Step {
     Waiting,
     /// The plan's usage is past what the take-up may spend: why.
     Stopped(String),
+}
+
+/// A folder's path as Claude Code keys it, before shortening a long one: two paths with the same
+/// share one memory folder.
+fn claude_key(path: &str) -> String {
+    path.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
 }
 
 /// The 60 days read, as the event log's timestamps: from, until (when the pass first ran).
@@ -261,6 +271,9 @@ async fn night_within(d: &Arc<Daemon>, now: DateTime<Utc>, most: u32) -> Result<
                     again.push(repo);
                 }
                 Ok(Step::Read) => again.push(repo),
+                Ok(Step::Later) if stopped.is_none() => {
+                    stopped = Some(format!("its {most} calls a night were made"));
+                }
                 Ok(Step::Done | Step::Later | Step::Waiting) => {}
                 Ok(Step::Stopped(why)) => {
                     tracing::info!(why, "the memory stopped taking up what was learned before");
@@ -344,32 +357,38 @@ pub(crate) fn plan_full(usage: Option<&AgentUsage>, now: DateTime<Utc>) -> Optio
     if usage.windows.is_empty() {
         return Some(format!("{name} has no plan limits to pace it by"));
     }
-    usage
+    // A window reset since it was read says nothing of now; one whose reset cannot be read counts.
+    let current: Vec<_> = usage
         .windows
         .iter()
-        // A window reset already counts for nothing; one whose reset cannot be read counts.
         .filter(|window| {
             window.resets_at.as_deref().is_none_or(|at| {
-                DateTime::parse_from_rfc3339(at).ok().is_none_or(|at| at.with_timezone(&Utc) > now)
+                DateTime::parse_from_rfc3339(at)
+                    .ok()
+                    .is_none_or(|at| at.with_timezone(&Utc) > now)
             })
         })
-        .find_map(|window| {
-            let short = match window.window_secs {
-                Some(secs) => secs <= 24 * 3600,
-                None => window.label.split(' ').next().unwrap_or("").ends_with('h'),
-            };
-            let most = if short {
-                SHORT_WINDOW_PERCENT
-            } else {
-                LONG_WINDOW_PERCENT
-            };
-            (window.used_percent >= most).then(|| {
-                format!(
-                    "{name} has used {:.0}% of its {} limit, past the {most:.0}% the take-up may reach",
-                    window.used_percent, window.label
-                )
-            })
+        .collect();
+    if current.is_empty() {
+        return Some(format!("{name}'s plan limits could not be read"));
+    }
+    current.into_iter().find_map(|window| {
+        let short = match window.window_secs {
+            Some(secs) => secs <= 24 * 3600,
+            None => window.label.split(' ').next().unwrap_or("").ends_with('h'),
+        };
+        let most = if short {
+            SHORT_WINDOW_PERCENT
+        } else {
+            LONG_WINDOW_PERCENT
+        };
+        (window.used_percent >= most).then(|| {
+            format!(
+                "{name} has used {:.0}% of its {} limit, past the {most:.0}% the take-up may reach",
+                window.used_percent, window.label
+            )
         })
+    })
 }
 
 /// One step over `repo`: the old workspaces' notes about it alone added (no model call), else one
@@ -437,6 +456,7 @@ async fn step(
     // The workspaces whose notes the take-up reads, with the moment after which nothing of theirs
     // is: the night's pass reads the notes of a workspace with something new since it first ran.
     let mut owners: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let known = d.store.known_folders()?;
     for ((row, trees), named) in rows.iter().zip(named) {
         let as_repo = |t: &crate::store::WorktreeRow| Repo {
             name: t.repo.clone(),
@@ -444,10 +464,18 @@ async fn step(
             memory: None,
         };
         let recorded = d.store.workspace_memory_folder(&row.id)?.map(PathBuf::from);
-        // A folder keyed from a path another workspace has, or had, may hold its notes.
+        // A folder keyed from a path that another workspace's or a clone's gives too (Claude Code
+        // makes every character but letters and digits a `-`) may hold their notes.
         let memory = match recorded {
             Some(folder) => Some(folder),
-            None if d.store.workspaces_at(&row.path)? == 1 => named,
+            None if known
+                .iter()
+                .filter(|other| claude_key(other) == claude_key(&row.path))
+                .count()
+                == 1 =>
+            {
+                named
+            }
             None => None,
         };
         holders.insert(
@@ -514,8 +542,10 @@ async fn step(
     .map_err(|error| Error::Internal(error.into()))??;
     let reads = d.store.take_up_reads(repo)?;
     let (notes, unreadable) = old_notes(&d.store, &holders, &owners, &reads)?;
-    let (mine_alone, notes): (Vec<OldNote>, Vec<OldNote>) =
+    let (mut mine_alone, notes): (Vec<OldNote>, Vec<OldNote>) =
         notes.into_iter().partition(|note| note.alone.is_some());
+    // What `apply` takes in one go; the rest at the next step.
+    mine_alone.truncate(apply::MAX_OPERATIONS);
     // A note about this repo alone is added as the copy within minutes would copy it: no model
     // decides, through the night's checks and writes, not checked yet.
     if !mine_alone.is_empty() {
@@ -776,6 +806,16 @@ fn old_notes(
         if !seen.insert(folder.clone()) {
             continue;
         }
+        // Not through a link at the project's folder or its memory folder: it may lead anywhere.
+        let linked = [Some(folder.as_path()), folder.parent()]
+            .into_iter()
+            .flatten()
+            .any(|path| {
+                std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_dir())
+            });
+        if linked {
+            continue;
+        }
         let entries = match std::fs::read_dir(folder) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -809,14 +849,26 @@ fn old_notes(
             if copied.contains(&shown) || reads.contains(&item) {
                 continue;
             }
-            let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
-                continue;
+            let modified = match std::fs::symlink_metadata(&path).and_then(|meta| meta.modified()) {
+                Ok(modified) => modified,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    unreadable = true;
+                    continue;
+                }
             };
             if archived.is_some_and(|archived| modified > archived) {
                 continue;
             }
-            let Ok(Some(text)) = memory_notes::read_regular(&path) else {
-                continue;
+            let text = match memory_notes::read_regular(&path) {
+                Ok(Some(text)) => text,
+                Ok(None) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                // Maybe readable tomorrow: the repo is not done meanwhile.
+                Err(_) => {
+                    unreadable = true;
+                    continue;
+                }
             };
             let Some(note) = memory_notes::parse(&text) else {
                 continue;
@@ -1153,6 +1205,10 @@ mod tests {
             (progress.conversations_read, progress.conversations_left),
             (2, 1)
         );
+        assert_eq!(
+            progress.stopped.as_deref(),
+            Some("its 1 calls a night were made")
+        );
         // The daemon restarts: what was read is in its store.
         let paths = f.d.paths.clone();
         let reopened = Daemon::open(paths).unwrap();
@@ -1215,12 +1271,16 @@ mod tests {
         assert_eq!(room(vec![window("7d", 79.0, Some(604_800), None)]), None);
         assert!(room(vec![window("7d Opus", 80.0, None, None)]).is_some());
         assert!(room(vec![window("5h", 60.0, None, None)]).is_some());
-        // A window reset already counts for nothing.
+        // A window reset already counts for nothing, but some window must say what is used now.
         let past = (now - chrono::Duration::minutes(1)).to_rfc3339();
         assert_eq!(
-            room(vec![window("5h", 99.0, Some(18_000), Some(&past))]),
+            room(vec![
+                window("5h", 99.0, Some(18_000), Some(&past)),
+                window("7d", 10.0, Some(604_800), None)
+            ]),
             None
         );
+        assert!(room(vec![window("5h", 99.0, Some(18_000), Some(&past))]).is_some());
         // A reset that cannot be read counts.
         assert!(room(vec![window("5h", 60.0, Some(18_000), Some("soon"))]).is_some());
         // A reading kept after a failed one says nothing of now.
@@ -1434,5 +1494,43 @@ mod tests {
         assert!(!f.memory().join("project_archived-long-ago.md").exists());
         assert!(!f.memory().join("project_still-used.md").exists());
         assert!(f.asks().is_empty());
+    }
+
+    #[tokio::test]
+    async fn more_old_notes_than_one_apply_takes_are_all_added() {
+        let f = fixture("");
+        f.old_workspace("old");
+        let folder = f.workspace_memory("old");
+        std::fs::create_dir_all(&folder).unwrap();
+        for n in 0..45 {
+            std::fs::write(
+                folder.join(format!("project_{n}.md")),
+                format!("---\nname: fact {n}\ndescription: fact {n}\nmetadata:\n  type: project\n---\n\nFact {n}.\n"),
+            )
+            .unwrap();
+        }
+        night(&f.d, noon()).await.unwrap();
+        for n in 0..45 {
+            assert!(f.memory().join(format!("project_{n}.md")).exists(), "{n}");
+        }
+        assert!(f.done());
+        assert!(f.asks().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_gone_folder_whose_key_another_folder_shares_is_not_read() {
+        let f = fixture("");
+        f.old_workspace("a-b");
+        // Another workspace at `a/b`: Claude Code keys both folders alike.
+        f.old_workspace("a/b");
+        let folder = f.workspace_memory("a-b");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("project_x.md"),
+            "---\nname: x\ndescription: x\nmetadata:\n  type: project\n---\n\nWhose fact?\n",
+        )
+        .unwrap();
+        night(&f.d, noon()).await.unwrap();
+        assert!(!f.memory().join("project_x.md").exists());
     }
 }
