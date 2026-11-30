@@ -217,11 +217,17 @@ enum Step {
     Stopped(String),
 }
 
-/// A folder's path as Claude Code keys it, before shortening a long one: two paths with the same
-/// share one memory folder.
+/// A folder's path as Claude Code keys it, before shortening a long one, in lowercase: two paths
+/// with the same share one memory folder, on a volume that ignores case (as a Mac's does).
 fn claude_key(path: &str) -> String {
     path.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect()
 }
 
@@ -1541,8 +1547,9 @@ mod tests {
     async fn a_gone_folder_whose_key_another_folder_shares_is_not_read() {
         let f = fixture("");
         f.old_workspace("a-b");
-        // Another workspace at `a/b`: Claude Code keys both folders alike.
-        f.old_workspace("a/b");
+        // Another workspace at `a/B`: Claude Code keys both folders alike on a volume that
+        // ignores case.
+        f.old_workspace("a/B");
         let folder = f.workspace_memory("a-b");
         std::fs::create_dir_all(&folder).unwrap();
         // Recorded while it was there: shared all the same.
