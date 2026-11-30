@@ -693,25 +693,49 @@ fn confirmed(text: &str, start: usize, end: usize) -> bool {
         (from, to)
     };
     let wanted = span(offset(start), offset(end));
+    /// The top-level paragraph or item being read.
+    struct Reading {
+        span: (usize, usize),
+        item: bool,
+        plain: bool,
+        paragraphs: usize,
+        /// The bytes CommonMark says what they are, inside an item.
+        covered: Vec<std::ops::Range<usize>>,
+    }
     let mut depth = 0usize;
-    // The top-level paragraph or item being read: its span, and whether it stays plain.
-    let mut current: Option<((usize, usize), bool, usize)> = None;
+    let mut current: Option<Reading> = None;
     for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
+        // Inside the item: a start or a leaf at depth 2 or more, an end below its own.
+        let inside = match event {
+            Event::End(_) => depth > 2,
+            _ => depth > 1,
+        };
+        if let Some(reading) = current.as_mut()
+            && inside
+        {
+            reading.covered.push(range.clone());
+        }
         match event {
             Event::Start(tag) => {
                 let top_paragraph = depth == 0 && matches!(tag, Tag::Paragraph);
                 let top_item = depth == 1 && matches!(tag, Tag::Item) && current.is_none();
                 if top_paragraph || top_item {
-                    current = Some((span(range.start, range.end), true, 0));
-                } else if let Some((_, plain, paragraphs)) = current.as_mut() {
+                    current = Some(Reading {
+                        span: span(range.start, range.end),
+                        item: top_item,
+                        plain: true,
+                        paragraphs: 0,
+                        covered: Vec::new(),
+                    });
+                } else if let Some(reading) = current.as_mut() {
                     // Inside an item, one paragraph and nothing else.
                     match tag {
-                        Tag::Paragraph if depth == 2 => *paragraphs += 1,
+                        Tag::Paragraph if depth == 2 => reading.paragraphs += 1,
                         Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } => {}
-                        _ => *plain = false,
+                        _ => reading.plain = false,
                     }
-                    if *paragraphs > 1 {
-                        *plain = false;
+                    if reading.paragraphs > 1 {
+                        reading.plain = false;
                     }
                 }
                 depth += 1;
@@ -721,21 +745,33 @@ fn confirmed(text: &str, start: usize, end: usize) -> bool {
                 let closes = (depth == 0 && matches!(tag, TagEnd::Paragraph))
                     || (depth == 1 && matches!(tag, TagEnd::Item));
                 if closes
-                    && let Some((found, plain, _)) = current.take()
-                    && found == wanted
+                    && let Some(reading) = current.take()
+                    && reading.span == wanted
                 {
-                    return plain;
+                    return reading.plain && (!reading.item || covered(text, &reading));
                 }
             }
             Event::Html(_) | Event::InlineHtml(_) => {
-                if let Some((_, plain, _)) = current.as_mut() {
-                    *plain = false;
+                if let Some(reading) = current.as_mut() {
+                    reading.plain = false;
                 }
             }
             _ => {}
         }
     }
-    false
+    return false;
+
+    /// Every byte of an item after its mark that is not blank is one CommonMark placed in it:
+    /// a link definition, which it reads apart, is not.
+    fn covered(text: &str, reading: &Reading) -> bool {
+        let (from, to) = reading.span;
+        let line_end = text[from..].find('\n').map_or(to, |n| from + n);
+        let mark = item(&text[from..line_end]).map_or(0, |(_, bytes)| bytes);
+        (from + mark..to).all(|at| {
+            text.as_bytes()[at].is_ascii_whitespace()
+                || reading.covered.iter().any(|range| range.contains(&at))
+        })
+    }
 }
 
 /// A new instruction's text, its line endings `\n`; refused when empty, several paragraphs, or
@@ -3048,6 +3084,8 @@ mod tests {
             "Title\n---\n\n- Keep\n",
             "# A\n\nOne.\n\n- a\n- b\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nTwo\nlines.\n",
             "1. x\n\n   y\n2. z\n",
+            "- Rule.\n\n  [docs]: /guide\n\nRead [docs].\n",
+            "- [docs]: /guide\n\nRead [docs].\n",
         ];
         let mut allowed: Vec<String> = Vec::new();
         for document in documents {
@@ -3075,11 +3113,25 @@ mod tests {
                     row.text
                 );
                 assert!(
-                    after.iter().all(|block| before.contains(block)),
+                    (0..before.len()).any(|gone| {
+                        let mut kept = before.clone();
+                        kept.remove(gone);
+                        kept == after
+                    }),
                     "{document:?} without {:?}: {after:?} from {before:?}",
                     row.text
                 );
             }
+        }
+        // A link definition inside an item, which CommonMark reads apart, keeps it read-only.
+        for (document, row) in [
+            (
+                "- Rule.\n\n  [docs]: /guide\n\nRead [docs].\n",
+                "Rule.\n\n[docs]: /guide",
+            ),
+            ("- [docs]: /guide\n\nRead [docs].\n", "[docs]: /guide"),
+        ] {
+            assert!(!allowed.iter().any(|text| text == row), "{document:?}");
         }
         // Plain paragraphs and items stay removable.
         for plain in [
