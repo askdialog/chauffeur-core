@@ -204,3 +204,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A design share's link shows a preview of the design to anyone who has it](design-link-previews.md) | 2026-11-27 | accepted |
 | [Memory and global instructions stay in the agents' own files](memory-in-the-agents-own-files.md) | 2026-11-27 | accepted |
 | [Each workspace has a board its agent keeps: steps and a note](workspace-board.md) | 2026-11-28 | accepted |
+| [A Claude exploration's sandbox reaches macOS's trustd, so that `gh` verifies GitHub's certificate](exploration-sandbox-reaches-trustd.md) | 2026-11-30 | accepted |

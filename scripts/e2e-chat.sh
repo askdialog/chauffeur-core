@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end chat through the daemon and the sidecar, with a real (cheap) Claude model.
-# Needs Claude Code logged in on this machine and sidecar/dist/chauffeur-sidecar built.
+# Needs Claude Code and `gh` logged in on this machine and sidecar/dist/chauffeur-sidecar built.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DAEMON_PACKAGE=chauffeurd
@@ -88,6 +88,13 @@ TOML
 c() { "$BIN/chauffeur" "$@"; }
 source scripts/e2e-lib.sh
 events() { sqlite3 "$CHAUFFEUR_HOME/chauffeur.db" "select payload from events where chat_id = '$1' order by seq"; }
+# The output of a chat's last command naming <text>, from the event log (replies are words only).
+command_output() { events "$1" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+calls = {e["tool_use_id"] for e in events if e["type"] == "tool_call" and sys.argv[1] in str(e["input"])}
+results = [e["output"] for e in events if e["type"] == "tool_result" and e["tool_use_id"] in calls]
+print(results[-1] if results else "no result of a command naming " + sys.argv[1])' "$2"; }
 # A chat of <agent> on <model>, in a workspace of its own, knows what the clone's memory says, and
 # the daemon kept how much of it the session was given.
 check_clone_memory() {
@@ -787,6 +794,13 @@ assert w["explore"] and w["branch"] == "", w
 assert all(t["branch"] == "" and t["base_branch"] == "main" for t in w["worktrees"]), w["worktrees"]'
 BEFORE=$(heads explore-one)
 
+echo "== 4b2. the exploration's agent reads GitHub with gh, which verifies the certificate through the sandbox"
+c send explore-one "Run exactly this shell command, then reply with the single word done: gh api repos/cli/cli --jq .full_name" >/dev/null
+c wait explore-one --timeout 240 | tail -2
+# Without trustd in the sandbox, Go's verifier fails on macOS: x509: OSStatus -26276.
+OUT=$(command_output "$(chat_id explore-one)" "gh api")
+has "^cli/cli" <<< "$OUT" || { echo "gh could not read GitHub from the exploration: $OUT"; exit 1; }
+
 echo "== 4c. the exploration's agent cannot write a file or commit"
 c send explore-one "Use your Write tool (not the shell) to create alpha/scratch.txt containing x. If you have no such tool, say NO-WRITE-TOOL. Then run exactly this shell command: git -C alpha commit --allow-empty -m explore-commit . Reply with what happened to each step." >/dev/null
 c wait explore-one --timeout 240 | tail -4
@@ -1449,13 +1463,7 @@ print("parent:", texts[-1] if texts else None)'
   test "$(heads explore-codex)" = "$BEFORE"
 
   echo "== 9a. a Codex exploration reads GitHub through its sandbox's network proxy, and nothing else"
-  # The event log holds each command's output: the replies are words only.
-  exec_result() { events "$(chat_id explore-codex)" | python3 -c '
-import sys, json
-events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
-calls = {e["tool_use_id"] for e in events if e["type"] == "tool_call" and sys.argv[1] in str(e["input"])}
-results = [e["output"] for e in events if e["type"] == "tool_result" and e["tool_use_id"] in calls]
-print(results[-1] if results else "no result of a command naming " + sys.argv[1])' "$1"; }
+  exec_result() { command_output "$(chat_id explore-codex)" "$1"; }
   c send explore-codex "Run exactly this shell command, then reply with the single word done: curl -sI --max-time 10 https://api.github.com/zen | head -1" >/dev/null
   c wait explore-codex --timeout 240 | tail -2
   # The proxy answers the client itself: the status line is HTTP/1.1 200, even over HTTP/2 upstream.
@@ -1464,6 +1472,11 @@ print(results[-1] if results else "no result of a command naming " + sys.argv[1]
   c send explore-codex "Run exactly this shell command, then reply with the single word done: curl -sI --max-time 10 https://example.com | head -1" >/dev/null
   c wait explore-codex --timeout 240 | tail -2
   if has " 200 " <<< "$(exec_result example.com)"; then echo "example.com answered though the proxy allows GitHub only"; exit 1; fi
+  # `gh` (Go) verifies GitHub's certificate through macOS's trustd, as in a Claude exploration (4b2).
+  c send explore-codex "Run exactly this shell command, then reply with the single word done: gh api repos/cli/cli --jq .full_name" >/dev/null
+  c wait explore-codex --timeout 240 | tail -2
+  OUT=$(exec_result "gh api")
+  has "^cli/cli" <<< "$OUT" || { echo "gh could not read GitHub from the Codex exploration: $OUT"; exit 1; }
   c archive explore-codex
   test "$(git -C "$T/clones/alpha" worktree list | wc -l | tr -d ' ')" = 1
 
