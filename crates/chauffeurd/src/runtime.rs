@@ -63,6 +63,7 @@ async fn run(paths: Paths, extensions: Vec<crate::extensions::Registration>) -> 
     daemon.chats.recover_after_restart();
     daemon.workspaces.recover_after_restart();
     crate::daily_review::spawn(daemon.clone());
+    crate::memory_pass::spawn(daemon.clone());
     crate::routines::spawn(daemon.clone());
     daemon.error_reports.spawn_flush(daemon.shutdown.clone());
     crate::idle::spawn(daemon.clone());

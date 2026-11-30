@@ -56,7 +56,7 @@ pub(super) fn export_history(
             "gap": "No review conversation is available (no activity, deleted, or not started).",
         });
         if let Some(chat) = chat {
-            let (events, truncated) = conversation(store, &chat, snapshot)?;
+            let (events, truncated) = conversation(store, &chat, 0, snapshot)?;
             let filename = format!("history/{chat}.json");
             std::fs::write(folder.join(&filename), serde_json::to_vec_pretty(&events)?)
                 .map_err(anyhow::Error::from)?;
@@ -76,18 +76,22 @@ pub(super) fn export_history(
     Ok(())
 }
 
-fn conversation(
+/// A chat's messages and texts after `after` up to `snapshot`, without tool output: the last
+/// `EVENT_LIMIT` of them within `TEXT_BUDGET` characters, oldest first, and whether that is not
+/// all of them. Also what the night's pass over a repo's memory reads of a conversation.
+pub(crate) fn conversation(
     store: &Store,
     chat: &str,
+    after: i64,
     snapshot: i64,
 ) -> Result<(Vec<serde_json::Value>, bool)> {
     let rows: Vec<(i64, String, String)> = store.with(|c| {
         c.prepare(
             "SELECT seq, ts, json_extract(payload, '$.event.event') FROM events
-             WHERE chat_id = ?1 AND seq <= ?2
+             WHERE chat_id = ?1 AND seq <= ?2 AND seq > ?4
              AND json_extract(payload, '$.event.event.type') IN ('user_message','assistant_text','turn_ended')
              ORDER BY seq DESC LIMIT ?3",
-        )?.query_map(params![chat, snapshot, (EVENT_LIMIT + 1) as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
+        )?.query_map(params![chat, snapshot, (EVENT_LIMIT + 1) as i64, after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
     })?;
     let mut truncated = rows.len() > EVENT_LIMIT;
     let available = rows.len().min(EVENT_LIMIT);
@@ -231,7 +235,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         review(&store, "report", "2026-11-14", ReviewKind::Daily);
         let snapshot = message(&store, "report", "assistant_text", &"x".repeat(TEXT_BUDGET));
-        let (_, truncated) = conversation(&store, "report", snapshot).unwrap();
+        let (_, truncated) = conversation(&store, "report", 0, snapshot).unwrap();
         assert!(!truncated);
     }
 
@@ -247,7 +251,7 @@ mod tests {
         );
         let snapshot = message(&store, "report", "user_message", "decided");
         message(&store, "report", "assistant_text", "after snapshot");
-        let (events, truncated) = conversation(&store, "report", snapshot).unwrap();
+        let (events, truncated) = conversation(&store, "report", 0, snapshot).unwrap();
         assert!(truncated);
         assert_eq!(events.len(), 2);
         assert_eq!(events[1]["event"]["text"], "decided");

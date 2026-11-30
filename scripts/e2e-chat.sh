@@ -27,6 +27,10 @@ NO_AUTO_MODEL=${NO_AUTO_MODEL:-claude-haiku-4-5-20251001}
 # The memory Claude Code would keep for the clone of alpha, where it keeps one: beside the
 # transcripts, in a folder named after the clone, which no session ever runs in.
 ALPHA_MEMORY="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf %s "$T/clones/alpha" | sed 's/[^A-Za-z0-9]/-/g')"
+# Never a folder this run did not make, made here at once (mkdir fails if anything has its
+# name), before the cleanup below that removes it whole is set.
+mkdir -p "$(dirname "$ALPHA_MEMORY")"
+mkdir "$ALPHA_MEMORY" || { echo "$ALPHA_MEMORY exists already: not this run's to use"; exit 1; }
 # Run on any exit, an interrupted run's (INT, TERM, HUP) included; only a SIGKILL skips it.
 cleanup() {
   # The daemon first: a note it is copying would land after the folder is gone.
@@ -74,7 +78,8 @@ branch_prefix = "e2e"
 clone_roots = ["$T/clones"]
 port_range_start = 47300
 linear_enabled = false
-daily_review = { enabled = false }
+# The night's pass over a repo's memory runs on the daily review's agent and model (step 1-mem-pass).
+daily_review = { enabled = false, agent = "claude", model = "$MODEL" }
 # The developer's own Ollama is never started for search.
 search = { semantic = false }
 # Chauffeur writes notes into the real Claude config's folders: alpha's clone alone, whose folder
@@ -240,6 +245,46 @@ cat "$ALPHA_MEMORY/memory/MEMORY.md"
 grep -q ZEBRAFISH "$ALPHA_MEMORY/memory/MEMORY.md"
 has "($(basename "$note")).*(not checked yet)\$" < "$ALPHA_MEMORY/memory/MEMORY.md"
 c archive memory-note --force >/dev/null
+
+# The pass over alpha's memory that an archive starts, until it read the chat of <slug>.
+wait_memory_pass() {
+  local slug=$1
+  for _ in $(seq 1 300); do
+    [ -n "$(sqlite3 "$CHAUFFEUR_HOME/chauffeur.db" "SELECT 1 FROM memory_pass_reads r JOIN chats c ON c.id = r.chat_id JOIN workspaces w ON w.id = c.workspace_id WHERE r.repo = 'alpha' AND w.slug = '$slug'")" ] && return 0
+    sleep 1
+  done
+  echo "the pass over alpha's memory did not read $slug"; exit 1
+}
+
+echo "== 1-mem-pass. archived, a conversation goes through the pass: a lasting fact reaches the repo's memory, checked, the user's lines kept"
+# The pass the archive of memory-note started: whatever it judged of that note, the user's line
+# and every link of the index stand.
+wait_memory_pass memory-note
+[ "$(head -n 1 "$ALPHA_MEMORY/memory/MEMORY.md")" = "- The e2e memory word of repo alpha is ZEBRAFISH." ]
+c new --name memory-pass --model "$MODEL" --prompt \
+  "How repo alpha is released, from now on and for good: run scripts/ship-alpha.sh from the main branch; it reads the version from the file RELEASE_VERSION at the root of alpha and tags the commit. Reply with the single word noted." >/dev/null
+c --json wait memory-pass --timeout 180 >/dev/null
+c archive memory-pass --force >/dev/null
+wait_memory_pass memory-pass
+# What the pass proposed and did, file names and reasons only.
+sqlite3 "$CHAUFFEUR_HOME/chauffeur.db" "SELECT value FROM kv WHERE key = 'memory_pass.last.alpha'"
+cat "$ALPHA_MEMORY/memory/MEMORY.md"
+# The user's own line, byte for byte, first as it was.
+[ "$(head -n 1 "$ALPHA_MEMORY/memory/MEMORY.md")" = "- The e2e memory word of repo alpha is ZEBRAFISH." ]
+python3 - "$ALPHA_MEMORY/memory" <<'PY'
+import os, re, sys
+folder = sys.argv[1]
+notes = {f: open(os.path.join(folder, f)).read() for f in os.listdir(folder) if f.endswith(".md") and f != "MEMORY.md"}
+for f, text in notes.items(): print(f"--- {f}\n{text}")
+ours = [f for f, t in notes.items() if "ship-alpha.sh" in t and "\n  written_by: Chauffeur\n" in t and "\n  checked: true\n" in t]
+assert ours, "no note of Chauffeur's, checked, says how alpha is released"
+index = open(os.path.join(folder, "MEMORY.md")).read()
+for target in re.findall(r"\]\(([^)]+)\)", index):
+    assert os.path.exists(os.path.join(folder, target)), f"the index points at {target}, which is not there"
+lines = [l for l in index.splitlines() if re.search(r"\]\((?:%s)\)" % "|".join(map(re.escape, ours)), l)]
+assert lines, "no line of the index points at the note"
+assert not any("not checked yet" in l for l in lines), "the note's line still says not checked yet"
+PY
 
 echo "== 1-ctx. after a turn, the chat's context is read: from its session, by category, exactly on demand"
 c --json context chat-one --full | python3 -c '

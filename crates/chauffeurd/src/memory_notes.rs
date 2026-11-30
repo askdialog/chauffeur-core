@@ -27,7 +27,10 @@ use yaml_rust2::{Yaml, YamlLoader};
 use crate::store::Store;
 
 /// The index Claude Code keeps beside the notes of a memory folder.
-const INDEX: &str = "MEMORY.md";
+pub(crate) const INDEX: &str = "MEMORY.md";
+/// Held by whatever writes a repo's memory, the copies within minutes and the night's pass: two
+/// writers of the daemon never interleave their reads and writes of one folder.
+pub(crate) static WRITING: Mutex<()> = Mutex::new(());
 const NOT_CHECKED: &str = "(not checked yet)";
 /// What Claude Code loads of an index, counted as `clone-memory.ts` counts it (lines of the
 /// trimmed text, UTF-16 code units): a line past it is never read.
@@ -37,7 +40,7 @@ const INDEX_CHARS: usize = 25_000;
 const MAX_BYTES: u64 = 256 * 1024;
 
 /// A repo of the workspace, as the notes may be copied to it.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Repo {
     /// Chauffeur's name of the repo.
     pub name: String,
@@ -56,20 +59,25 @@ pub struct Origin<'a> {
 }
 
 /// A note of a memory folder, as its frontmatter says.
-#[derive(Debug, PartialEq)]
-struct Note {
-    name: String,
-    description: String,
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Note {
+    pub(crate) name: String,
+    pub(crate) description: String,
     /// `metadata.type`.
-    kind: String,
-    body: String,
+    pub(crate) kind: String,
+    pub(crate) body: String,
     /// `metadata.written_by: Chauffeur`.
-    by_chauffeur: bool,
+    pub(crate) by_chauffeur: bool,
     /// `metadata.workspace`: the workspace a copy of Chauffeur's came from.
-    workspace: Option<String>,
+    pub(crate) workspace: Option<String>,
+    /// `metadata.chat` and `metadata.date` of a copy of Chauffeur's.
+    pub(crate) chat: Option<String>,
+    pub(crate) date: Option<String>,
+    /// `metadata.checked: true`.
+    pub(crate) checked: bool,
     /// Every field of the frontmatter as YAML decodes it, `key: value` a line: what is published,
     /// escapes undone, for the secret check.
-    fields: String,
+    pub(crate) fields: String,
 }
 
 /// The workspace's memory folder and its repos', from the sidecar's answer to `memory.folders`
@@ -107,8 +115,7 @@ pub fn copy_notes(
     writes_on: &dyn Fn(&str) -> bool,
 ) -> Vec<(String, String)> {
     // One look at a time: two chats ending a turn together would both append a note's line.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _one = ONE_AT_A_TIME.lock().unwrap();
+    let _one = WRITING.lock().unwrap();
     let Ok(entries) = std::fs::read_dir(source) else {
         return Vec::new();
     };
@@ -189,6 +196,19 @@ fn copy_note(
     let there = read(file)?;
     let index = read(INDEX)?;
     if let (Some(there), Some(dir)) = (there, &dir) {
+        // Whatever it says of itself now: a note Chauffeur wrote whose bytes are not what it wrote
+        // is the user's from now on.
+        if let Some(record) = store
+            .memory_notes_of(&repo.name)?
+            .into_iter()
+            .find(|record| record.file == file && record.done && record.state == "chauffeur")
+            && record
+                .sha256
+                .as_deref()
+                .is_some_and(|sha| sha != sha256_hex(there.as_bytes()))
+        {
+            store.give_memory_note_to_user(&repo.name, file)?;
+        }
         // A copy of this workspace's is Chauffeur's: adopted, its line given back if the index
         // lost it. Any other file of that name is someone else's.
         if let Some(copy) = parse(&there).filter(|copy| {
@@ -199,8 +219,37 @@ fn copy_note(
             if recorded.as_ref().is_none_or(|(_, done)| !done) {
                 store.finish_memory_note(&repo.name, file, &from)?;
             }
-            let line = index_line(file, &copy);
-            if !linked(index.as_deref(), file)
+            let line = index_line(file, &copy, false);
+            // Once checked, or the user's, its line is the night's pass's business.
+            // Still exactly what Chauffeur wrote: an edited copy is the user's, its line theirs.
+            let rendered = match (&copy.chat, &copy.date) {
+                (Some(chat), Some(date)) => {
+                    let origin = Origin {
+                        workspace: origin.workspace,
+                        chat,
+                        date,
+                    };
+                    render(&note, &origin, false) == there
+                }
+                _ => false,
+            };
+            let record = store
+                .memory_notes_of(&repo.name)?
+                .into_iter()
+                .find(|record| record.file == file && record.done && record.state == "chauffeur");
+            let ours = record.as_ref().is_some_and(|record| match &record.sha256 {
+                Some(sha) => *sha == sha256_hex(there.as_bytes()),
+                // Not recorded yet: exactly what is rendered from its note.
+                None => rendered,
+            });
+            if record.is_some() && !ours {
+                // Edited since Chauffeur wrote it: the user's from now on, as the night's pass
+                // would find it.
+                store.give_memory_note_to_user(&repo.name, file)?;
+            }
+            if ours
+                && !copy.checked
+                && !linked(index.as_deref(), file)
                 && within_budget(&with_line(index.as_deref(), &line))
                 && writes_on(&repo.name)
             {
@@ -214,18 +263,31 @@ fn copy_note(
         // Gone: deleted by the user, or a write cut short. Never written again.
         return Ok(None);
     }
-    if linked(index.as_deref(), file)
+    // A note Chauffeur wrote here once, removed or deleted since, never comes back under another
+    // file name either.
+    let named_before = store.memory_notes_of(&repo.name)?.iter().any(|record| {
+        record
+            .names()
+            .any(|name| name.eq_ignore_ascii_case(&note.name))
+    });
+    if named_before
+        || linked(index.as_deref(), file)
         || dir
             .as_ref()
             .is_some_and(|dir| taken(memory, dir, file, &note.name))
     {
         return Ok(None);
     }
-    let line = index_line(file, &note);
+    let line = index_line(file, &note, false);
     if !within_budget(&with_line(index.as_deref(), &line)) {
         bail!(
             "the repo's MEMORY.md is at the size Claude Code loads: a line added would never be read"
         );
+    }
+    let text = render(&note, origin, false);
+    // Everything published is checked, what Chauffeur adds to the note (its origin) included.
+    if looks_secret(&text) {
+        return Ok(None);
     }
     // Read again at the last moment: the user may have turned the writes off meanwhile.
     if !writes_on(&repo.name) {
@@ -236,7 +298,7 @@ fn copy_note(
     store.intend_memory_note(&repo.name, file, &from)?;
     let created = open_memory(memory, true).and_then(|dir| {
         let dir = dir.context("the memory folder could not be made")?;
-        create_at(&dir, file, &render(&note, origin))?;
+        create_at(&dir, file, &text)?;
         Ok(dir)
     });
     let dir = match created {
@@ -247,15 +309,25 @@ fn copy_note(
             return Err(error).context("the copy was not created");
         }
     };
+    store.finish_memory_note(&repo.name, file, &from)?;
+    // Recorded before the line is appended: whatever happens to the line, the note is known as
+    // Chauffeur's by its bytes.
+    store.set_memory_note_bytes(
+        &repo.name,
+        file,
+        &sha256_hex(text.as_bytes()),
+        Some(&line),
+        Some(&line),
+        &note.name,
+    )?;
     // Lost, the line is appended again at the next look.
     append_at(&dir, index.as_deref(), &line).context("could not append to the repo's MEMORY.md")?;
-    store.finish_memory_note(&repo.name, file, &from)?;
     Ok(Some(repo.name.clone()))
 }
 
 /// Whether a note is one to copy: a lasting fact, nothing in it or in its file name like a
 /// credential, and a name an index line can hold.
-fn copyable(note: &Note, text: &str, file: &str) -> bool {
+pub(crate) fn copyable(note: &Note, text: &str, file: &str) -> bool {
     matches!(note.kind.as_str(), "project" | "reference")
         && ![text, &note.fields, &note.body, file]
             .into_iter()
@@ -267,7 +339,7 @@ fn copyable(note: &Note, text: &str, file: &str) -> bool {
 /// A note's frontmatter, read as YAML, and its body; none for a file whose frontmatter is not one
 /// mapping with `name` and `description` as one-line strings and `metadata` a mapping whose
 /// `type` is one. Only `metadata.type`, `metadata.written_by` and `metadata.workspace` are read.
-fn parse(text: &str) -> Option<Note> {
+pub(crate) fn parse(text: &str) -> Option<Note> {
     let text = text.replace("\r\n", "\n");
     let rest = text.strip_prefix("---\n")?;
     let (head, body) = rest
@@ -294,6 +366,9 @@ fn parse(text: &str) -> Option<Note> {
         body: body.trim().to_string(),
         by_chauffeur: metadata["written_by"].as_str() == Some("Chauffeur"),
         workspace: metadata["workspace"].as_str().map(str::to_string),
+        chat: metadata["chat"].as_str().map(str::to_string),
+        date: metadata["date"].as_str().map(str::to_string),
+        checked: metadata["checked"].as_bool() == Some(true),
         fields: {
             let mut fields = String::new();
             decoded_fields(doc, "", &mut fields);
@@ -336,9 +411,10 @@ fn quoted(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn render(note: &Note, origin: &Origin) -> String {
+/// A note as Chauffeur writes it, saying it wrote it, where from, when, and whether it was checked.
+pub(crate) fn render(note: &Note, origin: &Origin, checked: bool) -> String {
     format!(
-        "---\nname: {}\ndescription: {}\nmetadata:\n  type: {}\n  written_by: Chauffeur\n  workspace: {}\n  chat: {}\n  date: {}\n  checked: false\n---\n\n{}\n",
+        "---\nname: {}\ndescription: {}\nmetadata:\n  type: {}\n  written_by: Chauffeur\n  workspace: {}\n  chat: {}\n  date: {}\n  checked: {checked}\n---\n\n{}\n",
         quoted(&note.name),
         quoted(&note.description),
         note.kind,
@@ -349,35 +425,99 @@ fn render(note: &Note, origin: &Origin) -> String {
     )
 }
 
-/// The line of a copy in its repo's index, from its own name and description, said not checked.
-fn index_line(file: &str, note: &Note) -> String {
-    format!(
-        "- [{}]({file}) — {} {NOT_CHECKED}",
-        note.name, note.description
-    )
+/// The line of a note of Chauffeur's in its repo's index, from its own name and description,
+/// said not checked yet until it is.
+pub(crate) fn index_line(file: &str, note: &Note, checked: bool) -> String {
+    let line = format!("- [{}]({file}) — {}", note.name, note.description);
+    if checked {
+        line
+    } else {
+        format!("{line} {NOT_CHECKED}")
+    }
 }
 
 /// Whether a line of the index already links to the file (`](name.md)`, `](./name.md)`), whoever
 /// wrote it; a mention in code is not a link.
-fn linked(index: Option<&str>, file: &str) -> bool {
+pub(crate) fn linked(index: Option<&str>, file: &str) -> bool {
     let Some(index) = index else {
         return false;
     };
-    let links = [format!("]({file})"), format!("](./{file})")];
-    let mut fenced = false;
-    index.lines().any(|line| {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fenced = !fenced;
+    // Every form Markdown gives a link's destination: `(file)`, `(./file)`, `(<file>)`, and any
+    // of them followed by a title.
+    let Ok(link) = Regex::new(&format!(
+        r#"\]\(\s*(?:<\s*)?(?:\./)?{}(?:\s*>)?(?:\s+["'(][^)]*)?\s*\)"#,
+        regex::escape(file)
+    )) else {
+        return true;
+    };
+    // A reference definition (`[deploy]: ./file`) links it as well.
+    let Ok(reference) = Regex::new(&format!(
+        r#"^ {{0,3}}\[[^\]]+\]:\s*(?:<\s*)?(?:\./)?{}(?:\s*>)?(?:\s|$)"#,
+        regex::escape(file)
+    )) else {
+        return true;
+    };
+    // Its destination may also be on the line after the label (`[deploy]:`, then the file).
+    let Ok(label) = Regex::new(r"^ {0,3}\[[^\]]+\]:\s*$") else {
+        return true;
+    };
+    let Ok(destination) = Regex::new(&format!(
+        r#"^\s*(?:<\s*)?(?:\./)?{}(?:\s*>)?(?:\s|$)"#,
+        regex::escape(file)
+    )) else {
+        return true;
+    };
+    let lines: Vec<&str> = index.lines().collect();
+    let code = in_code(&lines);
+    lines.iter().enumerate().any(|(at, line)| {
+        if code[at] {
             return false;
         }
         let outside_code: String = line.split('`').step_by(2).collect();
-        !fenced && links.iter().any(|link| outside_code.contains(link))
+        link.is_match(&outside_code)
+            || reference.is_match(line)
+            || (label.is_match(line)
+                && lines
+                    .get(at + 1)
+                    .is_some_and(|next| !code[at + 1] && destination.is_match(next)))
     })
 }
 
+/// For each line, whether it is part of a fenced code block, as Markdown reads one: a fence of
+/// three or more backticks or tildes opens it, and only a fence of the same character, at least
+/// as long, with nothing after it, closes it. An unclosed fence runs to the end.
+pub(crate) fn in_code(lines: &[&str]) -> Vec<bool> {
+    let fence = |line: &str| {
+        let trimmed = line.trim_start_matches(' ');
+        if line.len() - trimmed.len() > 3 {
+            return None;
+        }
+        let mark = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+        let length = trimmed.chars().take_while(|c| *c == mark).count();
+        (length >= 3).then(|| (mark, length, trimmed[length..].trim().is_empty()))
+    };
+    let mut open: Option<(char, usize)> = None;
+    lines
+        .iter()
+        .map(|line| match (open, fence(line)) {
+            (None, Some((mark, length, _))) => {
+                open = Some((mark, length));
+                true
+            }
+            (Some((mark, length)), Some((closing, at_least, bare)))
+                if closing == mark && at_least >= length && bare =>
+            {
+                open = None;
+                true
+            }
+            (Some(_), _) => true,
+            (None, None) => false,
+        })
+        .collect()
+}
+
 /// The index once `line` is appended, as `append_at` appends it.
-fn with_line(index: Option<&str>, line: &str) -> String {
+pub(crate) fn with_line(index: Option<&str>, line: &str) -> String {
     let index = index.unwrap_or_default();
     let eol = if index.contains("\r\n") { "\r\n" } else { "\n" };
     let lead = if index.is_empty() || index.ends_with('\n') {
@@ -389,7 +529,7 @@ fn with_line(index: Option<&str>, line: &str) -> String {
 }
 
 /// Whether Claude Code loads the whole index, counted as `clone-memory.ts` counts it.
-fn within_budget(index: &str) -> bool {
+pub(crate) fn within_budget(index: &str) -> bool {
     let loaded = index.trim();
     loaded.split('\n').count() <= INDEX_LINES && loaded.encode_utf16().count() <= INDEX_CHARS
 }
@@ -414,7 +554,7 @@ fn taken(memory: &Path, dir: &File, file: &str, name: &str) -> bool {
 }
 
 /// A file name a Markdown link holds as it is: letters, digits, `-`, `_`, `.`, ending in `.md`.
-fn plain_file_name(file: &str) -> bool {
+pub(crate) fn plain_file_name(file: &str) -> bool {
     file.ends_with(".md")
         && !file.starts_with('.')
         && file
@@ -427,7 +567,7 @@ fn plain_file_name(file: &str) -> bool {
 /// and `memory/` are opened without following a link: one there (to another repo's memory, maybe)
 /// is refused. The folders above, Claude Code's, are the user's to place. None while it does not
 /// exist, unless `create`.
-fn open_memory(memory: &Path, create: bool) -> anyhow::Result<Option<File>> {
+pub(crate) fn open_memory(memory: &Path, create: bool) -> anyhow::Result<Option<File>> {
     let key = memory
         .parent()
         .context("a memory folder without its clone's")?;
@@ -463,12 +603,17 @@ fn open_memory(memory: &Path, create: bool) -> anyhow::Result<Option<File>> {
     folder_at(&key_dir, &name(memory)?, create).with_context(|| refused(memory))
 }
 
-fn c_name(name: &str) -> io::Result<CString> {
+pub(crate) fn c_name(name: &str) -> io::Result<CString> {
     CString::new(name).map_err(|_| io::Error::other("a file name with a NUL"))
 }
 
 /// Opens `name` in the folder `dir`, never following a link.
-fn open_at(dir: &File, name: &str, flags: libc::c_int, mode: libc::c_uint) -> io::Result<File> {
+pub(crate) fn open_at(
+    dir: &File,
+    name: &str,
+    flags: libc::c_int,
+    mode: libc::c_uint,
+) -> io::Result<File> {
     let name = c_name(name)?;
     // SAFETY: `name` is a NUL-terminated string that outlives the call.
     let fd = unsafe {
@@ -509,7 +654,7 @@ fn folder_at(dir: &File, name: &str, create: bool) -> io::Result<Option<File>> {
 
 /// Refuses what is not a regular file of a note's size with no other name: a file hard-linked
 /// elsewhere would change with it.
-fn checked(file: &File) -> io::Result<u64> {
+pub(crate) fn checked(file: &File) -> io::Result<u64> {
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > MAX_BYTES {
         return Err(io::Error::other("not a regular file of a note's size"));
@@ -523,7 +668,7 @@ fn checked(file: &File) -> io::Result<u64> {
 }
 
 /// The text of `name` in the memory folder; none when there is none.
-fn read_at(dir: &File, name: &str) -> io::Result<Option<String>> {
+pub(crate) fn read_at(dir: &File, name: &str) -> io::Result<Option<String>> {
     let file = match open_at(dir, name, libc::O_RDONLY | libc::O_NONBLOCK, 0) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -538,7 +683,7 @@ fn read_at(dir: &File, name: &str) -> io::Result<Option<String>> {
 }
 
 /// The folders a repo of the workspace shares with another, or with the workspace.
-fn shared_folders<'r>(source: &Path, repos: &'r [Repo]) -> HashSet<&'r str> {
+pub(crate) fn shared_folders<'r>(source: &Path, repos: &'r [Repo]) -> HashSet<&'r str> {
     let identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let source = identity(source);
     let folders: Vec<(&str, PathBuf)> = repos
@@ -559,7 +704,7 @@ fn shared_folders<'r>(source: &Path, repos: &'r [Repo]) -> HashSet<&'r str> {
 
 /// A regular file's text, never through a link nor blocking on a FIFO; none when there is none.
 /// Anything else (a folder, a link, bytes that are not UTF-8, a huge file) is an error.
-fn read_regular(path: &Path) -> io::Result<Option<String>> {
+pub(crate) fn read_regular(path: &Path) -> io::Result<Option<String>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -588,16 +733,8 @@ fn read_regular(path: &Path) -> io::Result<Option<String>> {
 /// anything has it. A reader sees no file, then the whole one; never a part. The file is the
 /// user's alone (0600). Nothing existing is replaced, nor its mode changed; only the temporary
 /// file, made here, is removed.
-fn create_at(dir: &File, name: &str, text: &str) -> io::Result<()> {
-    static MADE: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.subsec_nanos());
-    let temp = format!(
-        ".chauffeur-{}-{nanos}-{}",
-        std::process::id(),
-        MADE.fetch_add(1, Ordering::Relaxed)
-    );
+pub(crate) fn create_at(dir: &File, name: &str, text: &str) -> io::Result<()> {
+    let temp = temp_name();
     let mut file = open_at(
         dir,
         &temp,
@@ -635,7 +772,7 @@ fn create_at(dir: &File, name: &str, text: &str) -> io::Result<()> {
 /// does not end with one (`read`, the index as read, says its line endings); a missing index is
 /// created as `create_at` creates a note. What is in the file is never rewritten, whatever was
 /// added to it since it was read, and an index with another name (a hard link) is refused.
-fn append_at(dir: &File, read: Option<&str>, line: &str) -> io::Result<()> {
+pub(crate) fn append_at(dir: &File, read: Option<&str>, line: &str) -> io::Result<()> {
     let eol = if read.is_some_and(|read| read.contains("\r\n")) {
         "\r\n"
     } else {
@@ -658,6 +795,211 @@ fn append_at(dir: &File, read: Option<&str>, line: &str) -> io::Result<()> {
     let lead = len > 0 && file.read_at(&mut last, len - 1)? == 1 && last[0] != b'\n';
     let text = format!("{}{line}{eol}", if lead { eol } else { "" });
     (&file).write_all(text.as_bytes())
+}
+
+/// The SHA-256 of `bytes`, in hexadecimal: what the daemon keeps of a note it wrote.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A name of the memory folder no one else uses, for a file made or moved aside here.
+fn temp_name() -> String {
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    format!(
+        ".chauffeur-{}-{nanos}-{}",
+        std::process::id(),
+        MADE.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// The bytes of `name` in `dir` as a note's or an index's must be to be written over: a regular
+/// file of that size, with no other name, never through a link. None when there is no such file.
+fn bytes_at(dir: &File, name: &str) -> io::Result<Option<(Vec<u8>, u32)>> {
+    let file = match open_at(dir, name, libc::O_RDONLY | libc::O_NONBLOCK, 0) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    checked(&file)?;
+    let mode = file.metadata()?.mode() & 0o777;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok(Some((bytes, mode)))
+}
+
+/// Exchanges two names of the folder in one step: no reader ever finds neither.
+fn swap_at(dir: &File, a: &str, b: &str) -> io::Result<()> {
+    let (a, b) = (c_name(a)?, c_name(b)?);
+    #[cfg(target_os = "macos")]
+    // SAFETY: both names are NUL-terminated strings that outlive the call.
+    let done = unsafe {
+        libc::renameatx_np(
+            dir.as_raw_fd(),
+            a.as_ptr(),
+            dir.as_raw_fd(),
+            b.as_ptr(),
+            libc::RENAME_SWAP,
+        )
+    };
+    #[cfg(target_os = "linux")]
+    // SAFETY: both names are NUL-terminated strings that outlive the call; 2 is RENAME_EXCHANGE.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            dir.as_raw_fd(),
+            a.as_ptr(),
+            dir.as_raw_fd(),
+            b.as_ptr(),
+            2,
+        ) as libc::c_int
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let done = {
+        let _ = (dir, a, b);
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    };
+    if done < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn unlink_at(dir: &File, name: &str) -> io::Result<()> {
+    let name = c_name(name)?;
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn link_at(dir: &File, from: &str, to: &str) -> io::Result<()> {
+    let (from, to) = (c_name(from)?, c_name(to)?);
+    // SAFETY: both names are NUL-terminated strings that outlive the call.
+    if unsafe {
+        libc::linkat(
+            dir.as_raw_fd(),
+            from.as_ptr(),
+            dir.as_raw_fd(),
+            to.as_ptr(),
+            0,
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Something of someone else's that a write moved aside and could not put back under its name
+/// (another file took the name meanwhile): kept beside it, under a name of its own, never removed.
+fn keep_aside(dir: &File, moved: &str, name: &str) {
+    let kept = format!("{name}.kept-by-chauffeur{}", temp_name());
+    match link_at(dir, moved, &kept) {
+        Ok(()) => {
+            let _ = unlink_at(dir, moved);
+            tracing::warn!(
+                file = name,
+                kept,
+                "a file changed while Chauffeur wrote it: its earlier bytes are kept beside it"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(%error, file = name, moved, "a file changed while Chauffeur wrote it: its earlier bytes are kept under a hidden name")
+        }
+    }
+}
+
+/// Replaces `name` with `text` only if it still holds the bytes whose SHA-256 is `expected`.
+/// Written whole and synced in a temporary file, which is then exchanged with `name` in one step;
+/// the file moved out is read again on its own descriptor, and put back if it was not exactly
+/// those bytes, so a change made before the exchange is never lost. Keeps the file's mode.
+/// `Ok(false)`: it was not those bytes, or not a file of its own; nothing changed.
+pub(crate) fn replace_at(dir: &File, name: &str, expected: &str, text: &str) -> io::Result<bool> {
+    let Some((bytes, mode)) = bytes_at(dir, name)? else {
+        return Ok(false);
+    };
+    if sha256_hex(&bytes) != expected {
+        return Ok(false);
+    }
+    let temp = temp_name();
+    let mut file = open_at(
+        dir,
+        &temp,
+        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+        0o600,
+    )?;
+    let written = file
+        .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))
+        .and_then(|()| file.write_all(text.as_bytes()))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| swap_at(dir, &temp, name));
+    if let Err(error) = written {
+        let _ = unlink_at(dir, &temp);
+        return Err(error);
+    }
+    // `temp` now names what `name` held at the exchange.
+    let moved = bytes_at(dir, &temp).ok().flatten();
+    if moved.is_some_and(|(bytes, _)| sha256_hex(&bytes) == expected) {
+        unlink_at(dir, &temp)?;
+        return Ok(true);
+    }
+    // Changed between the check and the exchange: theirs goes back, unless someone wrote `name`
+    // again since, whose newer bytes stay there; the earlier ones are then kept beside it.
+    let ours_there = bytes_at(dir, name)
+        .ok()
+        .flatten()
+        .is_some_and(|(bytes, _)| bytes == text.as_bytes());
+    if !ours_there {
+        keep_aside(dir, &temp, name);
+        return Ok(false);
+    }
+    swap_at(dir, &temp, name)?;
+    match bytes_at(dir, &temp) {
+        Ok(Some((bytes, _))) if bytes == text.as_bytes() => {
+            let _ = unlink_at(dir, &temp);
+        }
+        _ => keep_aside(dir, &temp, name),
+    }
+    Ok(false)
+}
+
+/// Removes `name` only if it still holds the bytes whose SHA-256 is `expected`: moved aside in
+/// one step, read again there on its own descriptor, and put back if it was not those bytes.
+/// `Ok(false)`: it was not, or there is none; nothing removed.
+pub(crate) fn remove_at(dir: &File, name: &str, expected: &str) -> io::Result<bool> {
+    let Some((bytes, _)) = bytes_at(dir, name)? else {
+        return Ok(false);
+    };
+    if sha256_hex(&bytes) != expected {
+        return Ok(false);
+    }
+    let aside = temp_name();
+    let (from, to) = (c_name(name)?, c_name(&aside)?);
+    // SAFETY: both names are NUL-terminated strings that outlive the call.
+    if unsafe { libc::renameat(dir.as_raw_fd(), from.as_ptr(), dir.as_raw_fd(), to.as_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let moved = bytes_at(dir, &aside).ok().flatten();
+    if moved.is_some_and(|(bytes, _)| sha256_hex(&bytes) == expected) {
+        unlink_at(dir, &aside)?;
+        return Ok(true);
+    }
+    match link_at(dir, &aside, name) {
+        Ok(()) => {
+            let _ = unlink_at(dir, &aside);
+        }
+        Err(_) => keep_aside(dir, &aside, name),
+    }
+    Ok(false)
 }
 
 /// The repo a note is about: the workspace's only repo, else the one repo it names; none when it
@@ -685,7 +1027,7 @@ fn repo_of<'r>(text: &str, repos: &'r [Repo]) -> Option<&'r Repo> {
 /// folder, without `..`: a link inside a worktree may lead anywhere), or the repo's name where it can only be the repo's: a name of its own
 /// kind (`chauffeur-core`), in code (`` `api` ``), or as "repo api" / "api repo". A plain word such
 /// as "api" in a sentence is not enough.
-fn names(text: &str, repo: &Repo) -> bool {
+pub(crate) fn names(text: &str, repo: &Repo) -> bool {
     let short = repo.name.rsplit('/').next().unwrap_or(&repo.name);
     let folder = repo.worktree.file_name().and_then(|folder| folder.to_str());
     let worktree = repo.worktree.display().to_string();
@@ -777,7 +1119,7 @@ fn has_word(text: &str, word: &str) -> bool {
 /// key, a URL with a password, or a value given to a key named like a password, passphrase,
 /// secret, token or key, unless it is plainly not one. Not a perfect detector: a note refused
 /// wrongly only waits for the night's pass.
-fn looks_secret(text: &str) -> bool {
+pub(crate) fn looks_secret(text: &str) -> bool {
     static FORMS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         [
             r"gh[pousr]_[A-Za-z0-9]{16,}",
@@ -1202,7 +1544,11 @@ mod tests {
             .intend_memory_note("web", "project_a.md", &f.from("project_a.md"))
             .unwrap();
         let note = parse(&std::fs::read_to_string(f.source.join("project_a.md")).unwrap()).unwrap();
-        seed(&web, "project_a.md", render(&note, &ORIGIN).as_bytes());
+        seed(
+            &web,
+            "project_a.md",
+            render(&note, &ORIGIN, false).as_bytes(),
+        );
         f.restart();
         assert!(f.copy(std::slice::from_ref(&web)).is_empty());
         assert_eq!(
@@ -1229,7 +1575,11 @@ mod tests {
             workspace: "elsewhere",
             ..ORIGIN
         };
-        seed(&web, "project_b.md", render(&b, &elsewhere).as_bytes());
+        seed(
+            &web,
+            "project_b.md",
+            render(&b, &elsewhere, false).as_bytes(),
+        );
         f.copy(std::slice::from_ref(&web));
         assert!(!read(&web, "MEMORY.md").unwrap().contains("project_b"));
         assert_eq!(f.store.memory_note("web", "project_b.md").unwrap(), None);
