@@ -1861,6 +1861,8 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
 }
 
 /// The device, inode and mode of what `name` in the folder names, not following a link.
+// `st_mode` is a u16 on macOS and a u32 on Linux: the conversion is needed on one only.
+#[allow(clippy::useless_conversion)]
 fn stat_of(folder: &File, name: &str) -> Option<(libc::dev_t, libc::ino_t, u32)> {
     let at = c_name(name).ok()?;
     let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
