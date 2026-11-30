@@ -374,6 +374,7 @@ fn mirror_workspace(daemon: &Daemon, machine: &Machine, info: &WorkspaceInfo) {
         activity: info.activity,
         unread: info.unread,
         running_tasks: info.running_tasks,
+        board_progress: info.board_progress,
     };
     let backups = info
         .backup

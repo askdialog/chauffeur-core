@@ -18,7 +18,7 @@ use chauffeur_protocol::client::{
 };
 use chauffeur_protocol::events::EventEnvelope;
 use chauffeur_protocol::methods::Method;
-use chauffeur_protocol::model::Activity;
+use chauffeur_protocol::model::{Activity, ChatProgress};
 use chauffeur_protocol::rpc::{Incoming, Request, RpcError};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
@@ -59,6 +59,7 @@ pub struct RemoteState {
     pub activity: Activity,
     pub unread: bool,
     pub running_tasks: u32,
+    pub board_progress: Option<ChatProgress>,
 }
 
 /// A machine a moved workspace runs on: its name in `[transfer]` or a GCP worker's, and its

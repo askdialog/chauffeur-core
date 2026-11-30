@@ -174,6 +174,11 @@ pub struct WorkspaceInfo {
     /// Tasks its chats' agents run now (the sum of their `running_tasks`).
     #[serde(default)]
     pub running_tasks: u32,
+    /// Its board's steps, `done` of `total` (docs/adr/workspace-board.md); none while it has no
+    /// steps, or when its file cannot be read (`board.get` says why).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub board_progress: Option<ChatProgress>,
     /// The sidebar section it is filed in (`SectionInfo.id`); none: the "Workspaces" list. A
     /// pinned workspace keeps its section, shown in it again once unpinned; an archived one keeps
     /// it for its restore.
@@ -418,7 +423,7 @@ pub struct ChatInfo {
     pub brand: Option<String>,
 }
 
-/// Steps done out of all, in an agent's plan.
+/// Steps done out of all, in an agent's plan or a workspace's board.
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
 #[ts(export)]
 pub struct ChatProgress {

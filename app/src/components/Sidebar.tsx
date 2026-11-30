@@ -1,4 +1,4 @@
-import type { OpenApp, SectionInfo, WorkspaceInfo } from "@chauffeur/protocol";
+import type { ChatProgress, OpenApp, SectionInfo, WorkspaceInfo } from "@chauffeur/protocol";
 import {
   AlarmClock,
   Archive,
@@ -19,6 +19,7 @@ import {
   GitPullRequestDraft,
   Layers,
   ListPlus,
+  ListTodo,
   Mail,
   MailOpen,
   Pencil,
@@ -39,9 +40,11 @@ import {
   Sparkles,
   Users,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { boardCount } from "@/lib/board";
 import { clockTime, workspaceName, workspaceRepoNames, workspaceRepos } from "@/lib/format";
 import { forgeWords } from "@/lib/forge";
 import { openExternal } from "@/lib/native";
@@ -1052,6 +1055,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
           {workspace.pinned && depth === 0 && <Pin size={10} className="shrink-0 text-faint" aria-label="Pinned" />}
           {unread && <span title="Unread" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
           <TasksCount count={workspace.running_tasks ?? 0} />
+          <BoardCount progress={workspace.board_progress} />
           <ShareMark workspaceId={workspace.id} />
           <RowPrs workspaceId={workspace.id} />
           <RowBadge workspace={workspace} />
@@ -1362,10 +1366,22 @@ function TasksCount({ count }: { count: number }) {
     count === 1
       ? "1 agent task running: a background command or a subagent"
       : `${count} agent tasks running: background commands or subagents`;
+  return <RowCount icon={Layers} tip={tip} testId="row-tasks" text={String(count)} />;
+}
+
+/** Its board's done steps of all, while it has steps. */
+function BoardCount({ progress }: { progress: ChatProgress | undefined }) {
+  const count = boardCount(progress);
+  if (!count) return null;
+  return <RowCount icon={ListTodo} tip={count.tip} testId="row-board" text={count.text} />;
+}
+
+/** A count on a workspace's row, its meaning in its tooltip. */
+function RowCount({ icon: Icon, tip, testId, text }: { icon: LucideIcon; tip: string; testId: string; text: string }) {
   return (
-    <span title={tip} aria-label={tip} data-testid="row-tasks" className="inline-flex shrink-0 items-center gap-0.5 text-[10.5px] tabular-nums text-muted">
-      <Layers size={10} />
-      {count}
+    <span title={tip} aria-label={tip} data-testid={testId} className="inline-flex shrink-0 items-center gap-0.5 text-[10.5px] tabular-nums text-muted">
+      <Icon size={10} />
+      {text}
     </span>
   );
 }

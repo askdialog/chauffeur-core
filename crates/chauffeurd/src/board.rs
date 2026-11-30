@@ -2,9 +2,12 @@
 //! and a markdown note, kept in the workspace's `.chauffeur/board.json`, which only the daemon
 //! writes. Being in the notes folder, it is kept on archive and carried by transfers.
 
+use std::collections::BTreeMap;
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use anyhow::Context;
 
@@ -12,10 +15,10 @@ use chauffeur_protocol::board::{
     Board, BoardNote, BoardOp, BoardStep, BoardStepStatus, BoardUpdateParams,
 };
 use chauffeur_protocol::events::WorkspaceEvent;
-use chauffeur_protocol::model::WorkspaceState;
+use chauffeur_protocol::model::{ChatProgress, WorkspaceState};
 use serde::{Deserialize, Serialize};
 
-use crate::store::now;
+use crate::store::{WorkspaceRow, now};
 use crate::{Daemon, Error, Result};
 
 const FILE: &str = "board.json";
@@ -35,6 +38,19 @@ static WRITING: Mutex<()> = Mutex::new(());
 /// or sees the workspace archiving and is refused.
 pub(crate) fn moving_notes() -> std::sync::MutexGuard<'static, ()> {
     WRITING.lock().unwrap()
+}
+
+/// Each board file's progress as last read, with what its metadata was then: a workspace list
+/// reads a file again only once it changed. The daemon's writes replace the file, so each gives it
+/// a new inode.
+static PROGRESS: Mutex<BTreeMap<PathBuf, (Stamp, Option<ChatProgress>)>> =
+    Mutex::new(BTreeMap::new());
+
+#[derive(Clone, Copy, PartialEq)]
+struct Stamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    inode: u64,
 }
 
 /// The file: the board, and the last id given, so that a removed step's id is never given again.
@@ -66,9 +82,53 @@ pub fn get(daemon: &Daemon, workspace: &str) -> Result<Board> {
     Ok(read(&file)?.board)
 }
 
+/// What the sidebar shows of a workspace's board: its `done` steps of all. None without steps, and
+/// for a file that cannot be read, which `board.get` names.
+pub(crate) fn progress(daemon: &Daemon, row: &WorkspaceRow) -> Option<ChatProgress> {
+    progress_of(&daemon.workspaces.notes_dir(row).join(FILE))
+}
+
+fn progress_of(file: &Path) -> Option<ChatProgress> {
+    let stamp = match std::fs::symlink_metadata(file) {
+        Ok(metadata) => Stamp {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            inode: metadata.ino(),
+        },
+        Err(_) => {
+            PROGRESS.lock().unwrap().remove(file);
+            return None;
+        }
+    };
+    if let Some((seen, progress)) = PROGRESS.lock().unwrap().get(file)
+        && *seen == stamp
+    {
+        return *progress;
+    }
+    let progress = match read(file) {
+        Ok(stored) => {
+            let steps = &stored.board.steps;
+            let done = steps.iter().filter(|s| s.status == BoardStepStatus::Done);
+            (!steps.is_empty()).then(|| ChatProgress {
+                done: done.count() as u32,
+                total: steps.len() as u32,
+            })
+        }
+        Err(error) => {
+            tracing::warn!(%error, file = %file.display(), "could not read a board's progress");
+            None
+        }
+    };
+    PROGRESS
+        .lock()
+        .unwrap()
+        .insert(file.to_path_buf(), (stamp, progress));
+    progress
+}
+
 /// Applies every operation, or none, writes the board and tells the workspace's subscribers.
 pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
-    let _writing = WRITING.lock().unwrap();
+    let writing = WRITING.lock().unwrap();
     let row = daemon.workspaces.row(&params.workspace)?;
     // Its notes are being moved (creation of a restore, archive) or are in the archive.
     match row.state {
@@ -87,7 +147,7 @@ pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
         }
     }
     // A workspace that moved, or is moving, to another machine has its board there.
-    let _admission = daemon.execution.admit(&row.id)?;
+    let admission = daemon.execution.admit(&row.id)?;
     let notes = daemon.workspaces.notes_dir(&row);
     let mut stored = read(&notes.join(FILE))?;
     if params.ops.is_empty() {
@@ -107,6 +167,10 @@ pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
             board: stored.board.clone(),
         },
     );
+    // The sidebar's count (`WorkspaceInfo.board_progress`), once the board's writers are free: each
+    // publish reads the file as it then is.
+    drop((admission, writing));
+    daemon.workspaces.publish(&row.id);
     Ok(stored.board)
 }
 
@@ -316,5 +380,79 @@ fn within(position: u32, count: usize) -> Result<usize> {
             "position {position} is past the end: positions go from 0 to {}",
             count - 1
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_board_file_is_read_again_only_once_it_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let board = |statuses: &[BoardStepStatus]| {
+            let steps = statuses
+                .iter()
+                .enumerate()
+                .map(|(n, status)| BoardStep {
+                    id: format!("s{n}"),
+                    // As long a file whatever the statuses.
+                    text: if *status == BoardStepStatus::Done {
+                        "Step...".into()
+                    } else {
+                        "Step".into()
+                    },
+                    status: *status,
+                    created_at: String::new(),
+                    started_at: None,
+                    done_at: None,
+                    planned_on: None,
+                })
+                .collect();
+            let stored = Stored {
+                last_id: 0,
+                board: Board {
+                    steps,
+                    note: BoardNote::default(),
+                },
+            };
+            serde_json::to_string(&stored).unwrap()
+        };
+        let (done, pending) = (BoardStepStatus::Done, BoardStepStatus::Pending);
+        let progress = |done, total| Some(ChatProgress { done, total });
+
+        std::fs::write(&file, board(&[done, pending])).unwrap();
+        assert_eq!(progress_of(&file), progress(1, 2));
+        // Rewritten in place to the same length and time: taken as unchanged, not read again.
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::write(&file, board(&[pending, pending])).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(progress_of(&file), progress(1, 2));
+        // Any change of its time, its length or the file itself is read.
+        let later = modified + std::time::Duration::from_secs(1);
+        let file_handle = std::fs::File::options().write(true).open(&file).unwrap();
+        file_handle.set_modified(later).unwrap();
+        assert_eq!(progress_of(&file), progress(0, 2));
+        std::fs::write(&file, board(&[done, done, pending])).unwrap();
+        file_handle.set_modified(later).unwrap();
+        assert_eq!(progress_of(&file), progress(2, 3));
+        write(dir.path(), &board(&[done, pending, pending])).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert_eq!(progress_of(&file), progress(1, 3));
+        // Gone: none, and forgotten.
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(progress_of(&file), None);
+        assert!(!PROGRESS.lock().unwrap().contains_key(&file));
     }
 }
