@@ -14,8 +14,8 @@ path: string,
  */
 replaces?: string, 
 /**
- * The file as it was read, to be given back with a change: a change is refused once the
- * file is no longer this. None while there is no file.
+ * The file as it was read (its name and content), to be given back with a change: a change
+ * is refused once the file is no longer this. None while there is no file.
  */
 version?: string, 
 /**

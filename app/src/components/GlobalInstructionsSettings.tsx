@@ -5,7 +5,7 @@
 import type { GlobalInstructions, Instruction, InstructionAgent, InstructionChange } from "@chauffeur/protocol";
 import { Pencil, Plus, Share2, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { AGENT_NAMES, changedMeanwhile, changeParams, holders, instructionParts, place, writable } from "@/lib/globalInstructions";
+import { AGENT_NAMES, changedMeanwhile, changeParams, holders, instructionParts, place, placesOf, rowKey, writable } from "@/lib/globalInstructions";
 import { errorMessage } from "@/lib/rpc";
 import { client, toast } from "@/state/app";
 import { Button, Field, inputClass, Spinner } from "./ui";
@@ -28,6 +28,11 @@ export function GlobalInstructionsSettings() {
     client.call("instructions.get", {}).then(setAll).catch((error: unknown) => setLoadError(errorMessage(error)));
   };
   useEffect(load, []);
+  // After a refusal: the page keeps what it shows, and what was typed, when the files cannot be
+  // read again.
+  const reload = () => {
+    client.call("instructions.get", {}).then(setAll).catch((error: unknown) => toast(`Could not read the instruction files again: ${errorMessage(error)}`, "error"));
+  };
 
   /** Sends a change: true once written, else why not, or null when a file changed meanwhile: the
    *  page then shows it again as it now is, and what the user typed stays for another try. */
@@ -40,7 +45,7 @@ export function GlobalInstructionsSettings() {
     } catch (error) {
       if (changedMeanwhile(error)) {
         toast(errorMessage(error), "error");
-        load();
+        reload();
         return null;
       }
       return errorMessage(error);
@@ -57,7 +62,7 @@ export function GlobalInstructionsSettings() {
           What every chat follows whatever the repo, such as the language to answer in. They live in the agents' own files, which Chauffeur changes in place and keeps no copy of: the same rules hold in a terminal.
         </p>
       </div>
-      {loadError ? (
+      {loadError && !all ? (
         <div role="alert" className="flex items-center gap-2 text-[12px] text-danger">
           <span className="selectable">Could not read the instruction files: {loadError}</span>
           <Button size="sm" onClick={load}>Retry</Button>
@@ -125,9 +130,21 @@ function AddInstruction({ all, busy, apply }: { all: GlobalInstructions; busy: b
         />
       </Field>
       <div className="flex flex-wrap items-center gap-1.5">
-        <div className="flex gap-1.5" role="radiogroup" aria-label="Add it to">
+        <div
+          className="flex gap-1.5"
+          role="radiogroup"
+          aria-label="Add it to"
+          onKeyDown={(event) => {
+            const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+            if (!step) return;
+            event.preventDefault();
+            const next = targets[(targets.indexOf(chosen) + step + targets.length) % targets.length] ?? chosen;
+            setTarget(next);
+            event.currentTarget.querySelector<HTMLElement>(`[data-testid="instruction-target-${next}"]`)?.focus();
+          }}
+        >
           {targets.map((option) => (
-            <Button key={option} size="sm" role="radio" aria-checked={chosen === option} variant={chosen === option ? "primary" : "secondary"} onClick={() => setTarget(option)} data-testid={`instruction-target-${option}`}>
+            <Button key={option} size="sm" role="radio" aria-checked={chosen === option} tabIndex={chosen === option ? 0 : -1} variant={chosen === option ? "primary" : "secondary"} onClick={() => setTarget(option)} data-testid={`instruction-target-${option}`}>
               {option === "both" ? "Both" : AGENT_NAMES[option]}
             </Button>
           ))}
@@ -150,8 +167,8 @@ function Part({ all, part, title, busy, apply }: { all: GlobalInstructions; part
         </p>
       ) : (
         <ul className="flex flex-col gap-2">
-          {list.map((instruction, index) => (
-            <InstructionRow key={`${index}\n${instruction.text}`} all={all} instruction={instruction} busy={busy} apply={apply} />
+          {list.map((instruction) => (
+            <InstructionRow key={rowKey(instruction)} all={all} instruction={instruction} busy={busy} apply={apply} />
           ))}
         </ul>
       )}
@@ -180,7 +197,7 @@ function InstructionRow({ all, instruction, busy, apply }: { all: GlobalInstruct
     : places.slice(0, 1).map((p) => p.at).filter(Boolean);
   const remove = () => {
     const files = agents.map((agent) => all[agent].path).join(" and ");
-    if (window.confirm(`Remove this instruction from ${files}?`)) void run({ kind: "remove", text: instruction.text, agents });
+    if (window.confirm(`Remove this instruction from ${files}?`)) void run({ kind: "remove", text: instruction.text, at: placesOf(instruction) });
   };
   return (
     <li className="flex flex-col gap-2 rounded-md border border-line p-3" data-testid="instruction">
@@ -203,12 +220,12 @@ function InstructionRow({ all, instruction, busy, apply }: { all: GlobalInstruct
         {editing ? (
           <>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(false); setText(instruction.text); setError(null); }}>Cancel</Button>
-            <Button size="sm" variant="primary" busy={busy} disabled={!text.trim() || text === instruction.text} onClick={() => void run({ kind: "edit", text: instruction.text, new_text: text, agents }, () => setEditing(false))} data-testid="instruction-save">Save</Button>
+            <Button size="sm" variant="primary" busy={busy} disabled={!text.trim() || text === instruction.text} onClick={() => void run({ kind: "edit", text: instruction.text, new_text: text, at: placesOf(instruction) }, () => setEditing(false))} data-testid="instruction-save">Save</Button>
           </>
         ) : changeable && (
           <>
             {other && open.includes(other) && (
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run({ kind: "share", text: instruction.text, from: agents[0] })} data-testid="instruction-share">
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run({ kind: "share", text: instruction.text, from: placesOf(instruction)[0] })} data-testid="instruction-share">
                 <Share2 size={12} /> Add to {AGENT_NAMES[other]}
               </Button>
             )}

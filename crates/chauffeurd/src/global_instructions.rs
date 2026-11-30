@@ -13,6 +13,7 @@
 //! link, a file that is not regular or not UTF-8 is neither read nor written. Nothing else of
 //! Claude Code's or Codex's folders is read or written.
 
+use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -24,8 +25,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
 use chauffeur_protocol::instructions::{
-    GlobalInstructions, Instruction, InstructionAgent, InstructionChange, InstructionChangeParams,
-    InstructionFile,
+    GlobalInstructions, Instruction, InstructionAgent, InstructionAt, InstructionChange,
+    InstructionChangeParams, InstructionFile, InstructionPlace,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -125,7 +126,7 @@ impl Loaded {
 
     fn version(&self) -> Option<String> {
         match &self.state {
-            State::Text { text, .. } => Some(version(text)),
+            State::Text { text, .. } => Some(version(self.name, text)),
             _ => None,
         }
     }
@@ -144,8 +145,14 @@ impl Loaded {
     }
 }
 
-fn version(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))
+/// The file's name is part of its version: Codex's file shown as `AGENTS.md` is not the same
+/// file once an `AGENTS.override.md` takes its place, whatever they hold.
+fn version(name: &str, text: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(name.as_bytes());
+    hash.update([0]);
+    hash.update(text.as_bytes());
+    hex::encode(hash.finalize())
 }
 
 fn c_name(name: &str) -> io::Result<CString> {
@@ -198,15 +205,22 @@ fn read_at(dir: &File, name: &str, shown: &str) -> State {
             "{shown} has another name (a hard link): writing it would part the two. Edit it in your editor"
         ));
     }
-    if meta.len() > MAX_BYTES {
-        return State::Problem(format!(
+    let too_large = || {
+        State::Problem(format!(
             "{shown} is larger than {} KB: Chauffeur leaves it to your editor",
             MAX_BYTES / 1024
-        ));
+        ))
+    };
+    if meta.len() > MAX_BYTES {
+        return too_large();
     }
     let mut bytes = Vec::new();
     if let Err(error) = file.take(MAX_BYTES + 1).read_to_end(&mut bytes) {
         return State::Problem(format!("{shown} could not be read: {error}"));
+    }
+    // It grew since its size was read.
+    if bytes.len() as u64 > MAX_BYTES {
+        return too_large();
     }
     match String::from_utf8(bytes) {
         Ok(text) => State::Text {
@@ -231,6 +245,15 @@ fn open_folder(path: &Path) -> io::Result<Option<File>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Whether Codex reads `AGENTS.override.md` in `folder`: when it holds anything but blanks, or
+/// cannot be read (Codex might).
+fn codex_reads_override(folder: &File, shown: &str) -> Option<State> {
+    let state = read_at(folder, CODEX_OVERRIDE, shown);
+    let empty = matches!(&state, State::Missing)
+        || matches!(&state, State::Text { text, .. } if text.trim().is_empty());
+    (!empty).then_some(state)
 }
 
 fn load(homes: &Homes, agent: InstructionAgent) -> Loaded {
@@ -265,19 +288,15 @@ fn load(homes: &Homes, agent: InstructionAgent) -> Loaded {
             return loaded;
         }
     };
-    if agent == InstructionAgent::Codex {
-        // Codex reads the first of the two that holds anything.
-        let state = read_at(&folder, CODEX_OVERRIDE, &shown(CODEX_OVERRIDE));
-        let empty = matches!(&state, State::Missing)
-            || matches!(&state, State::Text { text, .. } if text.trim().is_empty());
-        if !empty {
-            loaded.name = CODEX_OVERRIDE;
-            loaded.path = shown(CODEX_OVERRIDE);
-            loaded.replaces = Some(shown(CODEX_FILE));
-            loaded.state = state;
-            loaded.folder = Some(folder);
-            return loaded;
-        }
+    if agent == InstructionAgent::Codex
+        && let Some(state) = codex_reads_override(&folder, &shown(CODEX_OVERRIDE))
+    {
+        loaded.name = CODEX_OVERRIDE;
+        loaded.path = shown(CODEX_OVERRIDE);
+        loaded.replaces = Some(shown(CODEX_FILE));
+        loaded.state = state;
+        loaded.folder = Some(folder);
+        return loaded;
     }
     loaded.state = read_at(&folder, loaded.name, &loaded.path);
     loaded.folder = Some(folder);
@@ -291,31 +310,45 @@ pub fn get(homes: &Homes) -> GlobalInstructions {
     listed(&claude, &codex)
 }
 
-fn listed(claude: &Loaded, codex: &Loaded) -> GlobalInstructions {
-    // An empty list item (`-` alone) holds no instruction.
-    let shown = |text| {
-        parse(text)
-            .into_iter()
-            .filter(|b| !b.key.is_empty())
-            .collect::<Vec<_>>()
-    };
-    let ours = shown(claude.text());
-    let theirs = shown(codex.text());
-    let mut matched = vec![false; theirs.len()];
-    let mut instructions: Vec<Instruction> = ours
-        .iter()
+/// A file's instructions with their places; an empty list item (`-` alone) holds none.
+fn placed(text: &str) -> Vec<(Block, InstructionPlace)> {
+    let mut seen: HashMap<String, u32> = HashMap::new();
+    parse(text)
+        .blocks
+        .into_iter()
+        .filter(|b| !b.key.is_empty())
         .map(|block| {
-            let codex = theirs
-                .iter()
-                .enumerate()
-                .find(|(i, other)| !matched[*i] && other.key == block.key)
-                .map(|(i, other)| {
+            let nth = seen.entry(block.key.clone()).or_default();
+            let place = InstructionPlace {
+                headings: block.headings.clone(),
+                nth: *nth,
+            };
+            *nth += 1;
+            (block, place)
+        })
+        .collect()
+}
+
+fn listed(claude: &Loaded, codex: &Loaded) -> GlobalInstructions {
+    let theirs = placed(codex.text());
+    let mut unmatched: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    for (i, (block, _)) in theirs.iter().enumerate() {
+        unmatched.entry(&block.key).or_default().push_back(i);
+    }
+    let mut matched = vec![false; theirs.len()];
+    let mut instructions: Vec<Instruction> = placed(claude.text())
+        .into_iter()
+        .map(|(block, place)| {
+            let codex = unmatched
+                .get_mut(block.key.as_str())
+                .and_then(VecDeque::pop_front)
+                .map(|i| {
                     matched[i] = true;
-                    other.headings.clone()
+                    theirs[i].1.clone()
                 });
             Instruction {
-                text: block.text.clone(),
-                claude: Some(block.headings.clone()),
+                text: block.text,
+                claude: Some(place),
                 codex,
             }
         })
@@ -325,10 +358,10 @@ fn listed(claude: &Loaded, codex: &Loaded) -> GlobalInstructions {
             .iter()
             .zip(&matched)
             .filter(|(_, matched)| !**matched)
-            .map(|(block, _)| Instruction {
+            .map(|((block, place), _)| Instruction {
                 text: block.text.clone(),
                 claude: None,
-                codex: Some(block.headings.clone()),
+                codex: Some(place.clone()),
             }),
     );
     GlobalInstructions {
@@ -339,53 +372,90 @@ fn listed(claude: &Loaded, codex: &Loaded) -> GlobalInstructions {
 }
 
 /// Applies `params.change` to the files it touches, each only if it is still the version shown,
-/// and returns both files read again.
+/// and returns both files read again. Both new files are made before either is put in place.
 pub fn change(homes: &Homes, params: &InstructionChangeParams) -> Result<GlobalInstructions> {
     let _writes = WRITES.lock().unwrap();
-    let mut files = [
+    let files = [
         load(homes, InstructionAgent::Claude),
         load(homes, InstructionAgent::Codex),
     ];
+    let file = |agent| {
+        files
+            .iter()
+            .find(|f| f.agent == agent)
+            .expect("both loaded")
+    };
     let shown_version = |agent| match agent {
         InstructionAgent::Claude => params.claude_version.as_deref(),
         InstructionAgent::Codex => params.codex_version.as_deref(),
     };
-    let planned = plan(&files, &params.change)?;
-    // Every file is checked, and every new text made, before the first write.
-    for (agent, _) in &planned {
-        let file = files
-            .iter()
-            .find(|f| f.agent == *agent)
-            .expect("both loaded");
-        if let State::Problem(why) = &file.state {
-            return Err(Error::Conflict(why.clone()));
-        }
-        if file.version().as_deref() != shown_version(*agent) {
+    // The versions first: an instruction gone from a file changed meanwhile is that change.
+    for agent in touched(&params.change) {
+        let file = file(agent);
+        if file.version().as_deref() != shown_version(agent) {
             return Err(changed(file));
+        }
+        if let State::Problem(why) = &file.state {
+            return Err(Error::ConflictWith(
+                why.clone(),
+                json!({ "changed": file.agent }),
+            ));
+        }
+    }
+    let planned = plan(&files, &params.change)?;
+    let mut staged = Vec::new();
+    for (agent, text) in &planned {
+        match stage(file(*agent), text) {
+            Ok(temp) => staged.push((*agent, temp)),
+            Err(error) => {
+                for (agent, temp) in &staged {
+                    discard(file(*agent), temp);
+                }
+                return Err(error);
+            }
         }
     }
     let mut written: Vec<&'static str> = Vec::new();
-    for (agent, text) in planned {
-        let file = files
-            .iter_mut()
-            .find(|f| f.agent == agent)
-            .expect("both loaded");
-        if let Err(error) = write(file, &text) {
-            let done = match written.as_slice() {
-                [] => String::new(),
-                done => format!(" ({} was changed)", done.join(", ")),
-            };
-            return Err(match error {
-                Error::Conflict(message) => Error::Conflict(format!("{message}{done}")),
-                Error::ConflictWith(message, data) => {
-                    Error::ConflictWith(format!("{message}{done}"), data)
-                }
-                other => Error::Internal(anyhow::anyhow!("{other}{done}")),
-            });
+    let mut staged = staged.into_iter();
+    while let Some((agent, temp)) = staged.next() {
+        if let Err(error) = commit(file(agent), &temp) {
+            discard(file(agent), &temp);
+            for (agent, temp) in staged.by_ref() {
+                discard(file(agent), &temp);
+            }
+            if written.is_empty() {
+                return Err(error);
+            }
+            // The page shows the files again: one of them changed.
+            return Err(Error::ConflictWith(
+                format!("{error} ({} was changed)", written.join(", ")),
+                json!({ "changed": agent }),
+            ));
         }
         written.push(agent_name(agent));
     }
     Ok(get(homes))
+}
+
+/// The files a change may write.
+fn touched(change: &InstructionChange) -> Vec<InstructionAgent> {
+    let mut agents: Vec<InstructionAgent> = match change {
+        InstructionChange::Add { agents, .. } => agents.clone(),
+        InstructionChange::Share { from, .. } => vec![other(from.agent)],
+        InstructionChange::Edit { at, .. } | InstructionChange::Remove { at, .. } => {
+            at.iter().map(|at| at.agent).collect()
+        }
+    };
+    agents.sort_by_key(|agent| *agent == InstructionAgent::Codex);
+    agents.dedup();
+    agents
+}
+
+fn other(agent: InstructionAgent) -> InstructionAgent {
+    match agent {
+        InstructionAgent::Claude => InstructionAgent::Codex,
+        InstructionAgent::Codex => InstructionAgent::Claude,
+    }
 }
 
 fn changed(file: &Loaded) -> Error {
@@ -405,30 +475,19 @@ fn plan(
     change: &InstructionChange,
 ) -> Result<Vec<(InstructionAgent, String)>> {
     let file = |agent: InstructionAgent| files.iter().find(|f| f.agent == agent).expect("both");
-    let unique = |agents: &[InstructionAgent]| {
-        let mut agents = agents.to_vec();
-        agents.sort_by_key(|agent| *agent == InstructionAgent::Codex);
-        agents.dedup();
-        if agents.is_empty() {
-            return Err(Error::BadRequest(
-                "Choose the agent this change is for: Claude Code, Codex or both".into(),
-            ));
-        }
-        Ok(agents)
-    };
     let mut planned = Vec::new();
     match change {
-        InstructionChange::Add { text, agents } => {
+        InstructionChange::Add { text, .. } => {
             let text = new_text(text)?;
             let key = key_of(&text);
-            for agent in unique(agents)? {
+            for agent in touched(change) {
                 let loaded = file(agent);
-                let blocks = parse(loaded.text());
-                if blocks.iter().any(|b| b.key == key) {
+                let parsed = parse(loaded.text());
+                if parsed.blocks.iter().any(|b| b.key == key) {
                     continue;
                 }
                 let end = lines(loaded.text()).len();
-                planned.push((agent, insert(loaded, &blocks, (0, end), &text, true)?));
+                planned.push((agent, insert(loaded, &parsed, (0, end), &text, true)?));
             }
             if planned.is_empty() {
                 return Err(Error::Conflict(
@@ -437,78 +496,118 @@ fn plan(
             }
         }
         InstructionChange::Share { text, from } => {
-            let source = file(*from);
-            let block = find(source, text)?;
-            let agent = match from {
-                InstructionAgent::Claude => InstructionAgent::Codex,
-                InstructionAgent::Codex => InstructionAgent::Claude,
-            };
-            let target = file(agent);
-            let blocks = parse(target.text());
-            if blocks.iter().any(|b| b.key == block.key) {
+            let block = find(file(from.agent), text, from.nth)?;
+            let target = file(other(from.agent));
+            let parsed = parse(target.text());
+            if parsed.blocks.iter().any(|b| b.key == block.key) {
                 return Err(Error::Conflict(format!(
                     "{} already holds this instruction",
                     target.path
                 )));
             }
-            let range = section(target.text(), &block.headings);
+            let range = section(target.text(), &parsed, &block.headings);
             planned.push((
-                agent,
-                insert(target, &blocks, range, &block.text, block.item.is_some())?,
+                target.agent,
+                insert(target, &parsed, range, &block.text, block.item.is_some())?,
             ));
         }
         InstructionChange::Edit {
             text,
             new_text: replacement,
-            agents,
+            ..
         } => {
             let replacement = new_text(replacement)?;
-            for agent in unique(agents)? {
-                let loaded = file(agent);
-                let block = find(loaded, text)?;
-                planned.push((agent, replace(loaded, &block, &replacement)?));
+            for at in places(change)? {
+                let loaded = file(at.agent);
+                let block = find(loaded, text, at.nth)?;
+                planned.push((at.agent, replace(loaded, &block, &replacement)?));
             }
         }
-        InstructionChange::Remove { text, agents } => {
-            for agent in unique(agents)? {
-                let loaded = file(agent);
-                let block = find(loaded, text)?;
-                planned.push((agent, remove(loaded, &block)?));
+        InstructionChange::Remove { text, .. } => {
+            for at in places(change)? {
+                let loaded = file(at.agent);
+                let block = find(loaded, text, at.nth)?;
+                planned.push((at.agent, remove(loaded, &block)?));
             }
+        }
+    }
+    for (agent, text) in &planned {
+        if text.len() as u64 > MAX_BYTES {
+            return Err(Error::BadRequest(format!(
+                "{} would grow past {} KB: Chauffeur leaves a file that large to your editor",
+                file(*agent).path,
+                MAX_BYTES / 1024
+            )));
         }
     }
     Ok(planned)
 }
 
-/// The instruction `text` names in `file`: the first with its words.
-fn find(file: &Loaded, text: &str) -> Result<Block> {
+/// The places an edit or a removal names, one per file.
+fn places(change: &InstructionChange) -> Result<Vec<InstructionAt>> {
+    let (InstructionChange::Edit { at, .. } | InstructionChange::Remove { at, .. }) = change else {
+        return Ok(Vec::new());
+    };
+    let agents = touched(change);
+    if agents.is_empty() || agents.len() != at.len() {
+        return Err(Error::BadRequest(
+            "Name the instruction once in each file it changes".into(),
+        ));
+    }
+    Ok(agents
+        .into_iter()
+        .filter_map(|agent| at.iter().find(|at| at.agent == agent).copied())
+        .collect())
+}
+
+/// The `nth` instruction of `file` with the words of `text`.
+fn find(file: &Loaded, text: &str, nth: u32) -> Result<Block> {
     let key = key_of(text);
     parse(file.text())
+        .blocks
         .into_iter()
-        .find(|block| block.key == key)
+        .filter(|block| block.key == key)
+        .nth(nth as usize)
         .ok_or_else(|| {
-            Error::NotFound(format!(
-                "{} no longer holds this instruction: it changed since it was shown",
-                file.path
-            ))
+            Error::ConflictWith(
+                format!(
+                    "{} no longer holds this instruction: here it is as it is now",
+                    file.path
+                ),
+                json!({ "changed": file.agent }),
+            )
         })
 }
 
-/// A new instruction's text, its line endings `\n`; refused when empty or several paragraphs.
+/// A new instruction's text, its line endings `\n`; refused when empty, several paragraphs, or
+/// holding what the file would read as its layout.
 fn new_text(text: &str) -> Result<String> {
+    let refused = |message: &str| {
+        Err(Error::BadRequestWith(
+            message.into(),
+            json!({ "field": "text" }),
+        ))
+    };
     let text = text.replace("\r\n", "\n");
     let lines: Vec<&str> = text.trim().lines().map(str::trim_end).collect();
     if lines.is_empty() {
-        return Err(Error::BadRequestWith(
-            "An instruction needs a text: type one".into(),
-            json!({ "field": "text" }),
-        ));
+        return refused("An instruction needs a text: type one");
     }
     if lines.iter().any(|line| line.is_empty()) {
-        return Err(Error::BadRequestWith(
-            "An instruction is one paragraph: remove the blank lines, or add each part as its own instruction".into(),
-            json!({ "field": "text" }),
-        ));
+        return refused(
+            "An instruction is one paragraph: remove the blank lines, or add each part as its own instruction",
+        );
+    }
+    if lines.iter().map(|line| line.trim_start()).any(|line| {
+        heading(line).is_some()
+            || fence(line).is_some()
+            || rule(line)
+            || underline(line).is_some()
+            || line.starts_with("<!--")
+    }) {
+        return refused(
+            "An instruction cannot hold a heading, a rule, a code fence or a comment: edit the file in your editor for that",
+        );
     }
     Ok(lines.join("\n"))
 }
@@ -531,6 +630,19 @@ struct Block {
     indent: String,
 }
 
+/// A heading of a file: its line, level and title.
+#[derive(Clone, Debug, PartialEq)]
+struct Heading {
+    line: usize,
+    level: usize,
+    title: String,
+}
+
+struct Parsed {
+    blocks: Vec<Block>,
+    headings: Vec<Heading>,
+}
+
 /// The file's lines, each with its line ending; the last may have none.
 fn lines(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').collect()
@@ -550,7 +662,7 @@ fn key_of(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A heading's level and title.
+/// An ATX heading's level and title.
 fn heading(line: &str) -> Option<(usize, String)> {
     if indent_of(line) > 3 {
         return None;
@@ -564,31 +676,57 @@ fn heading(line: &str) -> Option<(usize, String)> {
     })
 }
 
-/// A thematic break (`---`, `***`, `___`).
+/// A setext heading's underline under a paragraph (`===` or `---`): its level.
+fn underline(line: &str) -> Option<usize> {
+    let marks = line.trim();
+    if indent_of(line) > 3 || marks.is_empty() {
+        return None;
+    }
+    if marks.chars().all(|c| c == '=') {
+        Some(1)
+    } else if marks.chars().all(|c| c == '-') {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// A thematic break (`---`, `***`, `_ _ _`).
 fn rule(line: &str) -> bool {
     let marks: String = line.chars().filter(|c| !c.is_whitespace()).collect();
     indent_of(line) <= 3
         && marks.len() >= 3
-        && ["-", "*", "_"]
+        && ['-', '*', '_']
             .iter()
-            .any(|mark| marks.chars().all(|c| c.to_string() == *mark))
+            .any(|mark| marks.chars().all(|c| c == *mark))
 }
 
+/// An opening code fence: its mark (```` ``` ````, `~~~~`...).
 fn fence(line: &str) -> Option<String> {
+    if indent_of(line) > 3 {
+        return None;
+    }
     let rest = line.trim_start();
-    (indent_of(line) <= 3)
-        .then(|| {
-            ["```", "~~~"].into_iter().find_map(|mark| {
-                rest.starts_with(mark).then(|| {
-                    let c = mark.chars().next().expect("a mark");
-                    rest.chars().take_while(|x| *x == c).collect::<String>()
-                })
-            })
-        })
-        .flatten()
+    ['`', '~'].into_iter().find_map(|c| {
+        let mark: String = rest.chars().take_while(|x| *x == c).collect();
+        (mark.len() >= 3).then_some(mark)
+    })
 }
 
-/// The length of a list item's mark with its indentation and the space after it.
+/// Whether `line` closes a fence opened with `mark`: the same character at least as many times,
+/// and nothing after it.
+fn closes(line: &str, mark: &str) -> bool {
+    let c = mark.chars().next().expect("a fence has a mark");
+    let rest = line.trim_start();
+    let run = rest.chars().take_while(|x| *x == c).count();
+    indent_of(line) <= 3 && run >= mark.len() && rest[run..].trim().is_empty()
+}
+
+fn comment(line: &str) -> bool {
+    line.trim_start().starts_with("<!--")
+}
+
+/// The column a list item's text starts at: its indentation, its mark and the space after it.
 fn item(line: &str) -> Option<usize> {
     let indent = indent_of(line);
     let rest = &line[indent..];
@@ -602,7 +740,7 @@ fn item(line: &str) -> Option<usize> {
     };
     let after = &rest[mark..];
     if after.is_empty() {
-        return Some(indent + mark);
+        return Some(indent + mark + 1);
     }
     let spaces = after.len() - after.trim_start_matches(' ').len();
     (spaces > 0 || after.starts_with('\t')).then(|| indent + mark + spaces.clamp(1, 4))
@@ -615,74 +753,108 @@ fn interrupts(line: &str) -> bool {
         || rule(line)
         || fence(line).is_some()
         || item(line).is_some()
-        || line.trim_start().starts_with("<!--")
+        || comment(line)
 }
 
-fn parse(text: &str) -> Vec<Block> {
+fn parse(text: &str) -> Parsed {
     let all = lines(text);
     let line = |i: usize| content(all[i]);
     let mut blocks = Vec::new();
+    let mut found = Vec::new();
     let mut headings: Vec<(usize, String)> = Vec::new();
+    let mut enter = |found: &mut Vec<Heading>, at: usize, level: usize, title: String| {
+        headings.retain(|(other, _)| *other < level);
+        headings.push((level, title.clone()));
+        found.push(Heading {
+            line: at,
+            level,
+            title,
+        });
+        headings
+            .iter()
+            .map(|(_, title)| title.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut under: Vec<String> = Vec::new();
     let mut i = 0;
     while i < all.len() {
         let current = line(i);
         if current.trim().is_empty() || rule(current) {
             i += 1;
         } else if let Some((level, title)) = heading(current) {
-            headings.retain(|(other, _)| *other < level);
-            headings.push((level, title));
+            under = enter(&mut found, i, level, title);
             i += 1;
-        } else if current.trim_start().starts_with("<!--") {
+        } else if comment(current) {
             while i < all.len() && !line(i).contains("-->") {
                 i += 1;
             }
             i += 1;
         } else {
             let start = i;
-            let (mark, item_mark) = match (fence(current), item(current)) {
-                (Some(mark), _) => {
+            let (column, item_mark) = if let Some(mark) = fence(current) {
+                i += 1;
+                while i < all.len() && !closes(line(i), &mark) {
                     i += 1;
-                    while i < all.len() && !line(i).trim_start().starts_with(&mark) {
-                        i += 1;
-                    }
-                    i = (i + 1).min(all.len());
-                    (indent_of(current), None)
                 }
-                (None, Some(mark)) => {
-                    let own = indent_of(current);
-                    i += 1;
-                    while i < all.len() {
-                        let next = line(i);
-                        let nested = !next.trim().is_empty() && indent_of(next) > own;
-                        if !(nested || !interrupts(next)) {
-                            break;
+                i = (i + 1).min(all.len());
+                (indent_of(current), None)
+            } else if let Some(column) = item(current) {
+                i += 1;
+                while i < all.len() {
+                    let next = line(i);
+                    if next.trim().is_empty() {
+                        // A blank line inside the item when what follows is indented under it.
+                        let after = (i..all.len()).find(|&n| !line(n).trim().is_empty());
+                        match after {
+                            Some(n) if indent_of(line(n)) >= column && !comment(line(n)) => i = n,
+                            _ => break,
                         }
+                    } else if comment(next) {
+                        break;
+                    } else if indent_of(next) >= column {
                         i += 1;
-                    }
-                    // An empty item (`-`) has no space after its mark: the text it gets needs one.
-                    let item = current[..mark.min(current.len())].to_string();
-                    let item = if item.ends_with([' ', '\t']) {
-                        item
+                    } else if interrupts(next) {
+                        break;
                     } else {
-                        format!("{item} ")
-                    };
-                    (mark, Some(item))
-                }
-                (None, None) => {
-                    i += 1;
-                    while i < all.len() && !interrupts(line(i)) {
                         i += 1;
                     }
-                    (indent_of(current), None)
                 }
+                // An empty item (`-`) has no space after its mark: the text it gets needs one.
+                let mark = &current[..column.min(current.len())];
+                let mark = if mark.ends_with([' ', '\t']) {
+                    mark.to_string()
+                } else {
+                    format!("{mark} ")
+                };
+                (column, Some(mark))
+            } else {
+                i += 1;
+                let mut setext = None;
+                while i < all.len() {
+                    if let Some(level) = underline(line(i)) {
+                        setext = Some(level);
+                        break;
+                    }
+                    if interrupts(line(i)) {
+                        break;
+                    }
+                    i += 1;
+                }
+                if let Some(level) = setext {
+                    let title = key_of(&(start..i).map(line).collect::<Vec<_>>().join(" "));
+                    under = enter(&mut found, start, level, title);
+                    i += 1;
+                    continue;
+                }
+                (indent_of(current), None)
             };
             let text = (start..i)
                 .map(|n| {
                     let raw = line(n);
                     let cut = if n == start {
-                        mark.min(raw.len())
+                        column.min(raw.len())
                     } else {
-                        indent_of(raw).min(mark)
+                        indent_of(raw).min(column)
                     };
                     raw[cut..].trim_end()
                 })
@@ -693,36 +865,35 @@ fn parse(text: &str) -> Vec<Block> {
                 end: i,
                 key: key_of(&text),
                 text,
-                headings: headings.iter().map(|(_, title)| title.clone()).collect(),
+                headings: under.clone(),
                 indent: match &item_mark {
-                    Some(_) => " ".repeat(mark),
+                    Some(_) => " ".repeat(column),
                     None => current[..indent_of(current)].to_string(),
                 },
                 item: item_mark,
             });
         }
     }
-    blocks
+    Parsed {
+        blocks,
+        headings: found,
+    }
 }
 
 /// The lines under the deepest of `headings` that the text has too, else the whole text.
-fn section(text: &str, headings: &[String]) -> (usize, usize) {
-    let all = lines(text);
-    let found: Vec<(usize, usize, String)> = all
-        .iter()
-        .enumerate()
-        .filter_map(|(n, line)| heading(content(line)).map(|(level, title)| (n, level, title)))
-        .collect();
+fn section(text: &str, parsed: &Parsed, headings: &[String]) -> (usize, usize) {
+    let total = lines(text).len();
     for wanted in headings.iter().rev() {
-        if let Some((n, level, _)) = found.iter().find(|(_, _, title)| title == wanted) {
-            let end = found
+        if let Some(found) = parsed.headings.iter().find(|h| &h.title == wanted) {
+            let end = parsed
+                .headings
                 .iter()
-                .find(|(other, l, _)| other > n && l <= level)
-                .map_or(all.len(), |(other, _, _)| *other);
-            return (n + 1, end);
+                .find(|h| h.line > found.line && h.level <= found.level)
+                .map_or(total, |h| h.line);
+            return (found.line + 1, end);
         }
     }
-    (0, all.len())
+    (0, total)
 }
 
 // ---- Changing a file's text ----
@@ -740,11 +911,12 @@ fn render(text: &str, first: &str, rest: &str, eol: &str) -> String {
         .collect()
 }
 
-/// The text with `text` added in the lines `range`: after the last list item there when it is
-/// added as one, else after the last line there that is not blank, apart from what surrounds it.
+/// The text with `text` added at the end of the lines `range`: right after the list item that
+/// ends them when it is added as one, else after their last line that is not blank, apart from
+/// what surrounds it.
 fn insert(
     file: &Loaded,
-    blocks: &[Block],
+    parsed: &Parsed,
     range: (usize, usize),
     text: &str,
     as_item: bool,
@@ -752,23 +924,22 @@ fn insert(
     let old = file.text();
     let all = lines(old);
     let eol = eol(old);
-    let last = blocks
+    let mut at = range.1;
+    while at > range.0 && content(all[at - 1]).trim().is_empty() {
+        at -= 1;
+    }
+    let last = parsed
+        .blocks
         .iter()
-        .rfind(|b| b.start >= range.0 && b.end <= range.1);
-    let (at, mut new) = match last {
+        .find(|b| b.end == at && b.start >= range.0);
+    let mut new = match last {
         Some(Block {
-            item: Some(mark),
-            end,
-            ..
+            item: Some(mark), ..
         }) if as_item => {
             let mark = next_mark(mark);
-            (*end, render(text, &mark, &" ".repeat(mark.len()), eol))
+            render(text, &mark, &" ".repeat(mark.len()), eol)
         }
         _ => {
-            let mut at = range.1;
-            while at > range.0 && content(all[at - 1]).trim().is_empty() {
-                at -= 1;
-            }
             let new = if as_item {
                 render(text, "- ", "  ", eol)
             } else {
@@ -784,18 +955,17 @@ fn insert(
             } else {
                 ""
             };
-            (at, format!("{before}{new}{after}"))
+            format!("{before}{new}{after}")
         }
     };
     // The line before ends without a line break: it gets one, the only byte of it that changes.
     if at > 0 && !all[at - 1].ends_with('\n') {
         new = format!("{eol}{new}");
     }
-    let spliced = splice(&all, at, at, &new);
-    let index = blocks.iter().filter(|b| b.start < at).count();
-    let mut expected = keys(blocks);
+    let index = parsed.blocks.iter().filter(|b| b.start < at).count();
+    let mut expected = keys(&parsed.blocks);
     expected.insert(index, key_of(text));
-    checked(file, spliced, expected)
+    checked(file, parsed, splice(&all, at, at, &new), expected)
 }
 
 /// The mark of the item after one marked `mark`: the same, or the next number.
@@ -831,8 +1001,9 @@ fn replace(file: &Loaded, block: &Block, text: &str) -> Result<String> {
     if !all[block.end - 1].ends_with('\n') {
         new.truncate(new.trim_end_matches(['\r', '\n']).len());
     }
-    let blocks = parse(old);
-    let expected = blocks
+    let parsed = parse(old);
+    let expected = parsed
+        .blocks
         .iter()
         .map(|b| {
             if b.start == block.start {
@@ -842,7 +1013,12 @@ fn replace(file: &Loaded, block: &Block, text: &str) -> Result<String> {
             }
         })
         .collect();
-    checked(file, splice(&all, block.start, block.end, &new), expected)
+    checked(
+        file,
+        &parsed,
+        splice(&all, block.start, block.end, &new),
+        expected,
+    )
 }
 
 /// The text without `block`, and without the blank line that set it apart.
@@ -856,13 +1032,14 @@ fn remove(file: &Loaded, block: &Block) -> Result<String> {
     } else if end == all.len() && start > 0 && blank(start - 1) {
         start -= 1;
     }
-    let blocks = parse(old);
-    let expected = blocks
+    let parsed = parse(old);
+    let expected = parsed
+        .blocks
         .iter()
         .filter(|b| b.start != block.start)
         .map(|b| b.key.clone())
         .collect();
-    checked(file, splice(&all, start, end, ""), expected)
+    checked(file, &parsed, splice(&all, start, end, ""), expected)
 }
 
 fn splice(all: &[&str], start: usize, end: usize, new: &str) -> String {
@@ -876,14 +1053,22 @@ fn keys(blocks: &[Block]) -> Vec<String> {
     blocks.iter().map(|b| b.key.clone()).collect()
 }
 
-/// `new`, once it reads back as the instructions expected: a text that would merge with its
-/// neighbours, or split, is refused rather than written.
-fn checked(file: &Loaded, new: String, expected: Vec<String>) -> Result<String> {
-    if keys(&parse(&new)) != expected {
+/// `new`, once it reads back as the file did with only the instruction changed: the same
+/// headings, and the instructions expected. A text that would merge with its neighbours, split,
+/// or turn into a heading is refused rather than written.
+fn checked(file: &Loaded, old: &Parsed, new: String, expected: Vec<String>) -> Result<String> {
+    let parsed = parse(&new);
+    let titles = |p: &Parsed| -> Vec<(usize, String)> {
+        p.headings
+            .iter()
+            .map(|h| (h.level, h.title.clone()))
+            .collect()
+    };
+    if keys(&parsed.blocks) != expected || titles(&parsed) != titles(old) {
         return Err(Error::BadRequestWith(
             format!(
-                "This text would not read back as one instruction in {} (a heading, a list or a \
-                 code fence in it, maybe): write it as plain sentences",
+                "This change would not read back as meant in {}: the instructions around it would \
+                 change too. Make it in your editor",
                 file.path
             ),
             json!({ "field": "text" }),
@@ -894,27 +1079,15 @@ fn checked(file: &Loaded, new: String, expected: Vec<String>) -> Result<String> 
 
 // ---- Writing ----
 
-/// Writes `text` to the file as a whole, only if it is still the text it was read with: through
-/// a temporary file of its folder, synced, then renamed over it (or linked to its name when
-/// there was none, which fails if one appeared). A reader sees the old file or the new one.
-fn write(file: &mut Loaded, text: &str) -> Result<()> {
+/// A temporary file of the folder holding `text`, written whole and synced, with the mode of
+/// the file it will replace (a new file's comes from the umask).
+fn stage(file: &Loaded, text: &str) -> Result<String> {
     static MADE: AtomicU64 = AtomicU64::new(0);
     let folder = file.folder.as_ref().context("the folder was not opened")?;
-    let (was, mode) = match &file.state {
-        State::Text { text, mode } => (Some(version(text)), *mode),
-        State::Missing => (None, 0o644),
+    let mode = match &file.state {
+        State::Text { mode, .. } => Some(*mode),
+        State::Missing => None,
         State::Problem(why) => return Err(Error::Conflict(why.clone())),
-    };
-    let still = |folder: &File| -> Result<()> {
-        let now = match read_at(folder, file.name, &file.path) {
-            State::Text { text, .. } => Some(version(&text)),
-            State::Missing => None,
-            State::Problem(why) => return Err(Error::Conflict(why)),
-        };
-        if now != was {
-            return Err(changed(file));
-        }
-        Ok(())
     };
     let temp = format!(
         ".{}.chauffeur-{}-{}",
@@ -926,31 +1099,114 @@ fn write(file: &mut Loaded, text: &str) -> Result<()> {
         folder,
         &temp,
         libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-        mode,
+        mode.unwrap_or(0o644),
     )
     .with_context(|| format!("could not write beside {}", file.path))?;
-    let from = c_name(&temp).context("a temporary name")?;
-    let to = c_name(file.name).context("a file name")?;
-    let done = (|| -> Result<()> {
-        // The mode the file had, whatever the umask made of it at creation.
-        if was.is_some() {
-            out.set_permissions(std::fs::Permissions::from_mode(mode))
-                .context("could not keep the file's mode")?;
+    let written = (|| -> io::Result<()> {
+        if let Some(mode) = mode {
+            out.set_permissions(std::fs::Permissions::from_mode(mode))?;
         }
-        out.write_all(text.as_bytes())
-            .and_then(|()| out.sync_all())
-            .with_context(|| format!("could not write {}", file.path))?;
-        still(folder)?;
-        // SAFETY: both names are NUL-terminated strings that outlive the calls.
-        let moved = unsafe {
-            if was.is_some() {
-                libc::renameat(
-                    folder.as_raw_fd(),
-                    from.as_ptr(),
-                    folder.as_raw_fd(),
-                    to.as_ptr(),
-                )
-            } else {
+        out.write_all(text.as_bytes())?;
+        out.sync_all()
+    })();
+    if let Err(error) = written {
+        discard(file, &temp);
+        return Err(anyhow::Error::from(error)
+            .context(format!("could not write {}", file.path))
+            .into());
+    }
+    Ok(temp)
+}
+
+fn discard(file: &Loaded, temp: &str) {
+    let (Some(folder), Ok(name)) = (file.folder.as_ref(), c_name(temp)) else {
+        return;
+    };
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0) };
+}
+
+/// Exchanges the two names of the folder at once; false where the system cannot.
+fn swap(folder: &File, a: &CString, b: &CString) -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    // SAFETY: both names are NUL-terminated strings that outlive the call.
+    let done = unsafe {
+        libc::renameatx_np(
+            folder.as_raw_fd(),
+            a.as_ptr(),
+            folder.as_raw_fd(),
+            b.as_ptr(),
+            libc::RENAME_SWAP,
+        )
+    };
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: both names are NUL-terminated strings that outlive the call.
+    let done = unsafe {
+        libc::renameat2(
+            folder.as_raw_fd(),
+            a.as_ptr(),
+            folder.as_raw_fd(),
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+    let done = {
+        let _ = (folder, a, b);
+        return Ok(false);
+    };
+    if done == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ENOTSUP) | Some(libc::EINVAL) | Some(libc::ENOSYS) => Ok(false),
+        _ => Err(error),
+    }
+}
+
+/// Whether `name` in the folder is what the file was read as: the same text, mode and kind, and
+/// for Codex the file it reads.
+fn still(file: &Loaded, folder: &File, name: &str) -> bool {
+    let same = match (&file.state, read_at(folder, name, &file.path)) {
+        (
+            State::Text { text, mode },
+            State::Text {
+                text: now,
+                mode: was,
+            },
+        ) => *text == now && *mode == was,
+        (State::Missing, State::Missing) => true,
+        _ => false,
+    };
+    // Codex reads `AGENTS.md` only while no override holds anything.
+    let read_by_codex = file.agent != InstructionAgent::Codex
+        || file.name == CODEX_OVERRIDE
+        || codex_reads_override(folder, CODEX_OVERRIDE).is_none();
+    same && read_by_codex
+}
+
+/// Puts the staged file in place of the file, only if the file is still what it was read as.
+/// An existing file is exchanged with the staged one in one step, then the file taken out is
+/// checked: changed in the meantime (an editor saving, a chmod, a link put there), it is put
+/// back and the change refused. A missing file is linked to its name, which fails if one
+/// appeared. Either way a reader sees the old file or the new one, whole.
+fn commit(file: &Loaded, temp: &str) -> Result<()> {
+    let folder = file.folder.as_ref().context("the folder was not opened")?;
+    let from = c_name(temp).context("a temporary name")?;
+    let to = c_name(file.name).context("a file name")?;
+    if !still(file, folder, file.name) {
+        return Err(changed(file));
+    }
+    let failed = |error: io::Error| -> Error {
+        anyhow::Error::from(error)
+            .context(format!("could not replace {}", file.path))
+            .into()
+    };
+    match &file.state {
+        State::Missing => {
+            // SAFETY: both names are NUL-terminated strings that outlive the call.
+            let linked = unsafe {
                 libc::linkat(
                     folder.as_raw_fd(),
                     from.as_ptr(),
@@ -958,23 +1214,47 @@ fn write(file: &mut Loaded, text: &str) -> Result<()> {
                     to.as_ptr(),
                     0,
                 )
+            };
+            if linked < 0 {
+                let error = io::Error::last_os_error();
+                return Err(if error.kind() == io::ErrorKind::AlreadyExists {
+                    changed(file)
+                } else {
+                    failed(error)
+                });
             }
-        };
-        if moved < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                return Err(changed(file));
-            }
-            return Err(anyhow::Error::from(error)
-                .context(format!("could not replace {}", file.path))
-                .into());
         }
-        Ok(())
-    })();
-    // SAFETY: `from` names the temporary file created exclusively above; once renamed, nothing
-    // has that name and this fails harmlessly.
-    unsafe { libc::unlinkat(folder.as_raw_fd(), from.as_ptr(), 0) };
-    done?;
+        _ => {
+            if swap(folder, &from, &to).map_err(failed)? {
+                // What was taken out now bears the temporary name.
+                if !still(file, folder, temp) {
+                    if !swap(folder, &from, &to).map_err(failed)? {
+                        return Err(Error::Internal(anyhow::anyhow!(
+                            "{} changed while it was written; its version from then is {temp} in \
+                             the same folder",
+                            file.path
+                        )));
+                    }
+                    return Err(changed(file));
+                }
+            } else {
+                // No exchange on this system: the check above is the last.
+                // SAFETY: both names are NUL-terminated strings that outlive the call.
+                if unsafe {
+                    libc::renameat(
+                        folder.as_raw_fd(),
+                        from.as_ptr(),
+                        folder.as_raw_fd(),
+                        to.as_ptr(),
+                    )
+                } < 0
+                {
+                    return Err(failed(io::Error::last_os_error()));
+                }
+            }
+        }
+    }
+    discard(file, temp);
     let _ = folder.sync_all();
     Ok(())
 }
@@ -1054,6 +1334,10 @@ mod tests {
 
     use InstructionAgent::{Claude, Codex};
 
+    fn at(agent: InstructionAgent) -> InstructionAt {
+        InstructionAt { agent, nth: 0 }
+    }
+
     fn both() -> Vec<InstructionAgent> {
         vec![Claude, Codex]
     }
@@ -1085,8 +1369,14 @@ mod tests {
             .iter()
             .find(|i| i.text.starts_with("Never"))
             .unwrap();
-        assert_eq!(git.claude, Some(vec!["Memory".into(), "Git".into()]));
-        assert_eq!(git.codex, Some(vec!["Rules".into()]));
+        assert_eq!(
+            git.claude.as_ref().map(|p| p.headings.clone()),
+            Some(vec!["Memory".into(), "Git".into()])
+        );
+        assert_eq!(
+            git.codex.as_ref().map(|p| p.headings.clone()),
+            Some(vec!["Rules".into()])
+        );
         assert_eq!(all.claude.path, "~/.claude/CLAUDE.md");
         assert_eq!(all.codex.path, "~/codex-home/AGENTS.md");
     }
@@ -1096,12 +1386,11 @@ mod tests {
         let blocks = parse(
             "<!-- a comment\n\nover lines -->\n# Title\n---\n- Parent\n  - child one\n\n  - child two\n- Next\n  lazy\n\n```sh\nmake\n\nmake test\n```\n1. First\n2) Second\n",
         );
-        let texts: Vec<&str> = blocks.iter().map(|b| b.text.as_str()).collect();
+        let texts: Vec<&str> = blocks.blocks.iter().map(|b| b.text.as_str()).collect();
         assert_eq!(
             texts,
             vec![
-                "Parent\n- child one",
-                "child two",
+                "Parent\n- child one\n\n- child two",
                 "Next\nlazy",
                 "```sh\nmake\n\nmake test\n```",
                 "First",
@@ -1188,7 +1477,7 @@ mod tests {
         let all = f
             .change(InstructionChange::Share {
                 text: "Rebase, never merge main.".into(),
-                from: Claude,
+                from: at(Claude),
             })
             .unwrap();
         assert_eq!(
@@ -1200,7 +1489,7 @@ mod tests {
         std::fs::write(f.codex(), "Keep answers short.").unwrap();
         f.change(InstructionChange::Share {
             text: "Keep answers short.".into(),
-            from: Codex,
+            from: at(Codex),
         })
         .unwrap();
         assert_eq!(
@@ -1221,7 +1510,7 @@ mod tests {
         f.change(InstructionChange::Edit {
             text: "Answer in French.".into(),
             new_text: "Answer in French,\nwhatever the language asked in.".into(),
-            agents: both(),
+            at: vec![at(Claude), at(Codex)],
         })
         .unwrap();
         assert_eq!(
@@ -1240,20 +1529,20 @@ mod tests {
         std::fs::write(f.claude(), "# A\n\nFirst.\n\nSecond.\n\n- a\n- b\n- c\n").unwrap();
         f.change(InstructionChange::Remove {
             text: "Second.".into(),
-            agents: vec![Claude],
+            at: vec![at(Claude)],
         })
         .unwrap();
         assert_eq!(read(&f.claude()), "# A\n\nFirst.\n\n- a\n- b\n- c\n");
         f.change(InstructionChange::Remove {
             text: "b".into(),
-            agents: vec![Claude],
+            at: vec![at(Claude)],
         })
         .unwrap();
         assert_eq!(read(&f.claude()), "# A\n\nFirst.\n\n- a\n- c\n");
         std::fs::write(f.codex(), "Keep.\n\nLast").unwrap();
         f.change(InstructionChange::Remove {
             text: "Last".into(),
-            agents: vec![Codex],
+            at: vec![at(Codex)],
         })
         .unwrap();
         assert_eq!(read(&f.codex()), "Keep.\n");
@@ -1271,7 +1560,7 @@ mod tests {
             &shown,
             InstructionChange::Remove {
                 text: "One".into(),
-                agents: both(),
+                at: vec![at(Claude), at(Codex)],
             },
         );
         assert!(
@@ -1299,21 +1588,40 @@ mod tests {
     }
 
     #[test]
-    fn a_file_changed_during_the_write_is_kept_and_the_change_refused() {
+    fn a_file_changed_or_chmoded_once_read_is_kept_and_the_change_refused_leaving_nothing_behind() {
         let f = fixture();
+        let entries = |f: &Fixture| -> Vec<std::ffi::OsString> {
+            std::fs::read_dir(&f.homes.claude)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect()
+        };
         std::fs::write(f.claude(), "- One\n").unwrap();
-        let mut loaded = load(&f.homes, Claude);
+        let loaded = load(&f.homes, Claude);
+        let temp = stage(&loaded, "- Zero\n").unwrap();
         std::fs::write(f.claude(), "- One\n- Two\n").unwrap();
         assert!(matches!(
-            write(&mut loaded, "- Zero\n"),
+            commit(&loaded, &temp),
             Err(Error::ConflictWith(..))
         ));
+        discard(&loaded, &temp);
         assert_eq!(read(&f.claude()), "- One\n- Two\n");
-        let leftovers: Vec<_> = std::fs::read_dir(&f.homes.claude)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(leftovers, vec![std::ffi::OsString::from(CLAUDE_FILE)]);
+        assert_eq!(entries(&f), vec![std::ffi::OsString::from(CLAUDE_FILE)]);
+        // Only its mode changed: refused too, rather than putting the old mode back.
+        let loaded = load(&f.homes, Claude);
+        let temp = stage(&loaded, "- Zero\n").unwrap();
+        std::fs::set_permissions(f.claude(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(commit(&loaded, &temp).is_err());
+        discard(&loaded, &temp);
+        assert_eq!(read(&f.claude()), "- One\n- Two\n");
+        let mode = std::fs::metadata(f.claude()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // Unchanged, the exchange puts the new file in place and removes the old one.
+        let loaded = load(&f.homes, Claude);
+        let temp = stage(&loaded, "- Zero\n").unwrap();
+        commit(&loaded, &temp).unwrap();
+        assert_eq!(read(&f.claude()), "- Zero\n");
+        assert_eq!(entries(&f), vec![std::ffi::OsString::from(CLAUDE_FILE)]);
     }
 
     #[test]
@@ -1361,7 +1669,7 @@ mod tests {
                 agents: both(),
             });
             assert!(
-                matches!(refused, Err(Error::Conflict(_))),
+                matches!(refused, Err(Error::ConflictWith(..))),
                 "{why}: {refused:?}"
             );
             assert!(
@@ -1448,7 +1756,7 @@ mod tests {
             let refused = f.change(InstructionChange::Edit {
                 text: "First.".into(),
                 new_text: text.into(),
-                agents: vec![Claude],
+                at: vec![at(Claude)],
             });
             assert!(
                 matches!(refused, Err(Error::BadRequestWith(..))),
@@ -1470,6 +1778,193 @@ mod tests {
             .unwrap();
         assert_eq!(read(&f.claude()), "- One\n-\n- Two\n");
         assert_eq!(parts(&all).1, vec!["One", "Two"]);
+    }
+
+    #[test]
+    fn of_an_instruction_written_twice_the_one_shown_is_the_one_changed() {
+        let f = fixture();
+        std::fs::write(
+            f.claude(),
+            "# Local\n\n- Run tests\n\n# CI\n\n- Run tests\n",
+        )
+        .unwrap();
+        let all = get(&f.homes);
+        let places: Vec<_> = all
+            .instructions
+            .iter()
+            .map(|i| i.claude.clone().unwrap())
+            .collect();
+        assert_eq!(
+            places,
+            vec![
+                InstructionPlace {
+                    headings: vec!["Local".into()],
+                    nth: 0
+                },
+                InstructionPlace {
+                    headings: vec!["CI".into()],
+                    nth: 1
+                },
+            ]
+        );
+        f.change(InstructionChange::Remove {
+            text: "Run tests".into(),
+            at: vec![InstructionAt {
+                agent: Claude,
+                nth: 1,
+            }],
+        })
+        .unwrap();
+        assert_eq!(read(&f.claude()), "# Local\n\n- Run tests\n\n# CI\n");
+    }
+
+    #[test]
+    fn markdown_shapes_are_split_where_markdown_splits_them() {
+        let texts = |text: &str| -> Vec<String> {
+            parse(text).blocks.into_iter().map(|b| b.text).collect()
+        };
+        // A line that only starts like a fence does not close it.
+        assert_eq!(
+            texts("```text\n```not-a-close\nExample command\n```\nAfter.\n"),
+            vec!["```text\n```not-a-close\nExample command\n```", "After."]
+        );
+        // A setext heading is a heading.
+        let parsed = parse("Title\n---\n\n- Keep\n");
+        assert_eq!(texts("Title\n---\n\n- Keep\n"), vec!["Keep"]);
+        assert_eq!(parsed.headings[0].title, "Title");
+        assert_eq!(parsed.blocks[0].headings, vec!["Title".to_string()]);
+        // Items indented less than the text of the one above are its siblings.
+        assert_eq!(texts("- First\n - Second\n"), vec!["First", "Second"]);
+        // A sub-list after a blank line stays with its item.
+        assert_eq!(
+            texts("- Parent\n\n  - Child\n- Next\n"),
+            vec!["Parent\n\n- Child", "Next"]
+        );
+        // A comment ends an item, and is never part of an instruction.
+        assert_eq!(
+            texts("- Keep\n  <!-- preserve this note -->\n- Next\n"),
+            vec!["Keep", "Next"]
+        );
+    }
+
+    #[test]
+    fn removing_an_item_leaves_its_neighbours_and_a_comment_under_it() {
+        let f = fixture();
+        std::fs::write(
+            f.claude(),
+            "- First\n - Second\n- Keep\n  <!-- preserve -->\n- Next\n",
+        )
+        .unwrap();
+        for text in ["First", "Keep"] {
+            f.change(InstructionChange::Remove {
+                text: text.into(),
+                at: vec![at(Claude)],
+            })
+            .unwrap();
+        }
+        assert_eq!(
+            read(&f.claude()),
+            " - Second\n  <!-- preserve -->\n- Next\n"
+        );
+    }
+
+    #[test]
+    fn a_new_instruction_goes_at_the_end_of_the_file_after_its_last_heading() {
+        let f = fixture();
+        std::fs::write(f.claude(), "# A\n- Existing\n\n# B\n").unwrap();
+        f.change(InstructionChange::Add {
+            text: "New".into(),
+            agents: vec![Claude],
+        })
+        .unwrap();
+        assert_eq!(read(&f.claude()), "# A\n- Existing\n\n# B\n\n- New\n");
+        // A heading inside a code block is no section to share into.
+        std::fs::write(f.codex(), "# Rules\n\n- Shared rule\n").unwrap();
+        std::fs::write(f.claude(), "```md\n# Rules\n```\n\n# Other\n\nText.\n").unwrap();
+        f.change(InstructionChange::Share {
+            text: "Shared rule".into(),
+            from: at(Codex),
+        })
+        .unwrap();
+        assert_eq!(
+            read(&f.claude()),
+            "```md\n# Rules\n```\n\n# Other\n\nText.\n\n- Shared rule\n"
+        );
+    }
+
+    #[test]
+    fn a_text_holding_a_heading_a_fence_or_a_comment_is_refused() {
+        let f = fixture();
+        for text in [
+            "Rule\n# Hidden heading",
+            "Rule\n```",
+            "Rule\n<!-- x -->",
+            "Rule\n===",
+        ] {
+            let refused = f.change(InstructionChange::Add {
+                text: text.into(),
+                agents: both(),
+            });
+            assert!(
+                matches!(refused, Err(Error::BadRequestWith(..))),
+                "{text:?}: {refused:?}"
+            );
+        }
+        assert!(!f.claude().exists() && !f.codex().exists());
+    }
+
+    #[test]
+    fn codex_s_file_shown_is_not_written_once_an_override_takes_its_place() {
+        let f = fixture();
+        std::fs::write(f.codex(), "- One\n").unwrap();
+        let shown = get(&f.homes);
+        // The same bytes, in the file Codex now reads instead.
+        let over = f.homes.codex.join(CODEX_OVERRIDE);
+        std::fs::write(&over, "- One\n").unwrap();
+        let refused = change_with(
+            &f.homes,
+            &shown,
+            InstructionChange::Add {
+                text: "Two".into(),
+                agents: vec![Codex],
+            },
+        );
+        assert!(
+            matches!(refused, Err(Error::ConflictWith(..))),
+            "{refused:?}"
+        );
+        assert_eq!(read(&over), "- One\n");
+        assert_eq!(read(&f.codex()), "- One\n");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_staged_leaves_the_other_unwritten() {
+        let f = fixture();
+        std::fs::write(f.claude(), "- One\n").unwrap();
+        std::fs::write(f.codex(), "- One\n").unwrap();
+        std::fs::set_permissions(&f.homes.codex, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = f.change(InstructionChange::Remove {
+            text: "One".into(),
+            at: vec![at(Claude), at(Codex)],
+        });
+        std::fs::set_permissions(&f.homes.codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.is_err());
+        assert_eq!(read(&f.claude()), "- One\n");
+        assert_eq!(read(&f.codex()), "- One\n");
+        assert_eq!(std::fs::read_dir(&f.homes.claude).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_change_that_would_take_a_file_past_its_limit_is_refused() {
+        let f = fixture();
+        let big = format!("- {}\n", "a".repeat(MAX_BYTES as usize - 10));
+        std::fs::write(f.claude(), &big).unwrap();
+        let refused = f.change(InstructionChange::Add {
+            text: "Another rule".into(),
+            agents: vec![Claude],
+        });
+        assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
+        assert_eq!(read(&f.claude()), big);
     }
 
     #[test]

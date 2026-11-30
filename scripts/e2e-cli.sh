@@ -113,12 +113,12 @@ printf 'Codex intro.\n\n- Answer   in French.\n' > "$CODEX_HOME/AGENTS.md"
 versions() { gi instructions.get '{}' | python3 -c 'import sys,json; r=json.load(sys.stdin); print(json.dumps({"claude_version": r["claude"].get("version"), "codex_version": r["codex"].get("version")}))'; }
 gi instructions.get '{}' | python3 -c 'import sys,json; r=json.load(sys.stdin); s=[(i["text"], "claude" in i, "codex" in i) for i in r["instructions"]]; assert s == [("Answer in French.", True, True), ("Render with concurrency 1.", True, False), ("Codex intro.", False, True)], s'
 v=$(versions)
-gi instructions.change "$(python3 -c 'import sys,json; v=json.loads(sys.argv[1]); v["change"]={"kind":"share","text":"Render with concurrency 1.","from":"claude"}; print(json.dumps(v))' "$v")" >/dev/null
+gi instructions.change "$(python3 -c 'import sys,json; v=json.loads(sys.argv[1]); v["change"]={"kind":"share","text":"Render with concurrency 1.","from":{"agent":"claude","nth":0}}; print(json.dumps(v))' "$v")" >/dev/null
 cmp <(printf 'Codex intro.\n\n- Answer   in French.\n- Render with concurrency 1.\n') "$CODEX_HOME/AGENTS.md"
 cmp <(printf '# Mine\r\n\r\n<!-- kept -->\r\n- Answer in French.\r\n- Render with concurrency 1.') "$CLAUDE_CONFIG_DIR/CLAUDE.md"
 # A file changed by hand since it was shown is not written.
 printf '\n- Typed in a terminal.\n' >> "$CODEX_HOME/AGENTS.md"
-refuses 'changed since it was shown' gi instructions.change "$(python3 -c 'import sys,json; v=json.loads(sys.argv[1]); v["change"]={"kind":"remove","text":"Answer in French.","agents":["claude","codex"]}; print(json.dumps(v))' "$v")"
+refuses 'changed since it was shown' gi instructions.change "$(python3 -c 'import sys,json; v=json.loads(sys.argv[1]); v["change"]={"kind":"remove","text":"Answer in French.","at":[{"agent":"claude","nth":0},{"agent":"codex","nth":0}]}; print(json.dumps(v))' "$v")"
 cmp <(printf '# Mine\r\n\r\n<!-- kept -->\r\n- Answer in French.\r\n- Render with concurrency 1.') "$CLAUDE_CONFIG_DIR/CLAUDE.md"
 grep -q 'Typed in a terminal' "$CODEX_HOME/AGENTS.md"
 # A link is shown as one and never written through.

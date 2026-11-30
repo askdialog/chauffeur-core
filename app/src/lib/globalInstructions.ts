@@ -2,7 +2,7 @@
 // the instructions the daemon read from Claude Code's and Codex's own files, and the change it
 // sends back with the versions shown, so that a file changed meanwhile is never overwritten.
 
-import type { GlobalInstructions, Instruction, InstructionAgent, InstructionChange, InstructionChangeParams } from "@chauffeur/protocol";
+import type { GlobalInstructions, Instruction, InstructionAgent, InstructionAt, InstructionChange, InstructionChangeParams, InstructionPlace } from "@chauffeur/protocol";
 import { ErrorCode } from "@chauffeur/protocol";
 import { RpcCallError } from "./rpc";
 
@@ -22,21 +22,32 @@ export function holders(instruction: Instruction): InstructionAgent[] {
   return (["claude", "codex"] as const).filter((agent) => instruction[agent]);
 }
 
+/** Its places in the files holding it, as a change names them. */
+export function placesOf(instruction: Instruction): InstructionAt[] {
+  return holders(instruction).map((agent) => ({ agent, nth: instruction[agent]?.nth ?? 0 }));
+}
+
+/** A key that stays the same for an instruction when others are added or removed around it. */
+export function rowKey(instruction: Instruction): string {
+  return [instruction.text, instruction.claude?.nth ?? "-", instruction.codex?.nth ?? "-"].join("\n");
+}
+
 /** The agents a change may touch: those whose file can be read and written. */
 export function writable(all: GlobalInstructions): InstructionAgent[] {
   return (["claude", "codex"] as const).filter((agent) => !all[agent].problem);
 }
 
 /** Where an instruction sits in a file: its headings, outermost first. */
-export function place(headings: string[] | undefined): string {
-  return headings?.filter(Boolean).join(" › ") ?? "";
+export function place(at: InstructionPlace | undefined): string {
+  return at?.headings.filter(Boolean).join(" › ") ?? "";
 }
 
 export function changeParams(all: GlobalInstructions, change: InstructionChange): InstructionChangeParams {
   return { change, claude_version: all.claude.version, codex_version: all.codex.version };
 }
 
-/** Whether the daemon refused because a file changed since the page showed it. */
+/** Whether the daemon refused because a file is not as the page showed it: the page reads the
+ *  files again. */
 export function changedMeanwhile(error: unknown): boolean {
   return error instanceof RpcCallError && error.code === ErrorCode.CONFLICT && typeof error.data === "object" && error.data !== null && "changed" in error.data;
 }

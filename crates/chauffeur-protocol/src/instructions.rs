@@ -24,14 +24,25 @@ pub struct InstructionFile {
     /// Codex's `AGENTS.md` when an `AGENTS.override.md` with text in it takes its place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<String>,
-    /// The file as it was read, to be given back with a change: a change is refused once the
-    /// file is no longer this. None while there is no file.
+    /// The file as it was read (its name and content), to be given back with a change: a change
+    /// is refused once the file is no longer this. None while there is no file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// Why the file is neither read nor written (a link, not UTF-8...); its instructions are
     /// then unknown, not absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+}
+
+/// Where an instruction is in one file.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct InstructionPlace {
+    /// The headings it sits under, outermost first.
+    pub headings: Vec<String>,
+    /// Which of the file's instructions with these words it is, from 0: a file may hold the
+    /// same one twice.
+    pub nth: u32,
 }
 
 /// One instruction: a paragraph or a list item of one file or both, the same in both when their
@@ -42,12 +53,12 @@ pub struct InstructionFile {
 pub struct Instruction {
     /// Its text as the first file holding it writes it, without its list mark.
     pub text: String,
-    /// The headings it sits under in Claude's file, outermost first; none when not there.
+    /// Where it is in Claude Code's file; none when not there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claude: Option<Vec<String>>,
-    /// The same in Codex's file.
+    pub claude: Option<InstructionPlace>,
+    /// Where it is in Codex's file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex: Option<Vec<String>>,
+    pub codex: Option<InstructionPlace>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
@@ -59,32 +70,37 @@ pub struct GlobalInstructions {
     pub instructions: Vec<Instruction>,
 }
 
+/// An instruction of one file, as `instructions.get` placed it.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct InstructionAt {
+    pub agent: InstructionAgent,
+    pub nth: u32,
+}
+
 /// A change to the global instruction files. `text` names an instruction as `instructions.get`
-/// gave it; `agents` the files the change touches.
+/// gave it, `at` its places in the files the change touches.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[ts(export)]
 pub enum InstructionChange {
-    /// A new instruction, at the end of each file, as a list item.
+    /// A new instruction, at the end of each file that does not hold it yet, as a list item.
     Add {
         text: String,
         agents: Vec<InstructionAgent>,
     },
-    /// An instruction only `from`'s file holds, added to the other file under the same heading
-    /// when it has one, else at its end.
-    Share {
-        text: String,
-        from: InstructionAgent,
-    },
-    /// An instruction's new text, in each file holding it among `agents`.
+    /// An instruction of one file, added to the other under the heading of the same title when
+    /// it has one, else at its end.
+    Share { text: String, from: InstructionAt },
+    /// An instruction's new text, at each of its places `at`.
     Edit {
         text: String,
         new_text: String,
-        agents: Vec<InstructionAgent>,
+        at: Vec<InstructionAt>,
     },
     Remove {
         text: String,
-        agents: Vec<InstructionAgent>,
+        at: Vec<InstructionAt>,
     },
 }
 
@@ -93,7 +109,7 @@ pub enum InstructionChange {
 #[ts(optional_fields)]
 pub struct InstructionChangeParams {
     pub change: InstructionChange,
-    /// `version` of Claude's file as it was shown; none when it had no file.
+    /// `version` of Claude Code's file as it was shown; none when it had no file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
