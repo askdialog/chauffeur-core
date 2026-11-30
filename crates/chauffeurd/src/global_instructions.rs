@@ -656,8 +656,17 @@ fn new_text(text: &str) -> Result<String> {
         ))
     };
     let text = text.replace("\r\n", "\n");
-    let lines: Vec<&str> = text.trim().lines().map(str::trim_end).collect();
-    if lines.is_empty() {
+    if text.contains('\r') {
+        return refused(
+            "An instruction cannot hold a lone carriage return: end its lines with Enter",
+        );
+    }
+    let lines: Vec<&str> = text
+        .trim_matches(|c| matches!(c, ' ' | '\t' | '\n'))
+        .split('\n')
+        .map(|line| line.trim_end_matches([' ', '\t']))
+        .collect();
+    if lines.iter().all(|line| line.is_empty()) {
         return refused("An instruction needs a text: type one");
     }
     if lines.iter().any(|line| line.is_empty()) {
@@ -716,6 +725,11 @@ struct Parsed {
 /// The file's lines, each with its line ending; the last may have none.
 fn lines(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').collect()
+}
+
+/// A blank line, as Markdown has it: spaces and tabs only (a no-break space is text).
+fn blank(line: &str) -> bool {
+    line.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
 }
 
 fn content(line: &str) -> &str {
@@ -848,7 +862,7 @@ fn html(line: &str) -> Option<Option<HtmlEnd>> {
 }
 
 enum HtmlEnd {
-    /// `</name>`, spaces allowed before `>`, any case.
+    /// `</name>` exactly, in any case.
     Tag(String),
     Text(&'static str),
 }
@@ -857,12 +871,7 @@ impl HtmlEnd {
     fn on(&self, line: &str) -> bool {
         match self {
             HtmlEnd::Text(end) => line.contains(end),
-            HtmlEnd::Tag(name) => {
-                let line = line.to_ascii_lowercase();
-                let open = format!("</{name}");
-                line.match_indices(&open)
-                    .any(|(at, _)| line[at + open.len()..].trim_start().starts_with('>'))
-            }
+            HtmlEnd::Tag(name) => line.to_ascii_lowercase().contains(&format!("</{name}>")),
         }
     }
 }
@@ -873,7 +882,7 @@ fn closes(line: &str, mark: &str) -> bool {
     let c = mark.chars().next().expect("a fence has a mark");
     let rest = line.trim_start();
     let run = rest.chars().take_while(|x| *x == c).count();
-    width(line) <= 3 && run >= mark.len() && rest[run..].trim().is_empty()
+    width(line) <= 3 && run >= mark.len() && blank(&rest[run..])
 }
 
 fn comment(line: &str) -> bool {
@@ -899,7 +908,7 @@ fn item(line: &str) -> Option<(usize, usize)> {
     };
     let after = &rest[mark..];
     let column = width(line) + mark;
-    if after.trim().is_empty() {
+    if blank(after) {
         return Some((column + 1, line.len()));
     }
     if !after.starts_with([' ', '\t']) {
@@ -926,7 +935,7 @@ fn item(line: &str) -> Option<(usize, usize)> {
 fn starts_list(line: &str) -> bool {
     item(line).is_some_and(|(_, bytes)| {
         let rest = line.trim_start();
-        !line[bytes.min(line.len())..].trim().is_empty()
+        !blank(&line[bytes.min(line.len())..])
             && (rest.starts_with(['-', '*', '+'])
                 || rest.starts_with("1.")
                 || rest.starts_with("1)"))
@@ -935,7 +944,7 @@ fn starts_list(line: &str) -> bool {
 
 /// What ends a list item's lazy lines.
 fn interrupts(line: &str) -> bool {
-    line.trim().is_empty()
+    blank(line)
         || heading(line).is_some()
         || rule(line)
         || fence(line).is_some()
@@ -947,7 +956,7 @@ fn interrupts(line: &str) -> bool {
 
 /// What ends a paragraph: a numbered line other than 1 does not.
 fn ends_paragraph(line: &str) -> bool {
-    line.trim().is_empty()
+    blank(line)
         || heading(line).is_some()
         || rule(line)
         || fence(line).is_some()
@@ -980,7 +989,7 @@ fn parse(text: &str) -> Parsed {
     let mut i = 0;
     while i < all.len() {
         let current = line(i);
-        if current.trim().is_empty() || rule(current) {
+        if blank(current) || rule(current) {
             i += 1;
         } else if let Some((level, title)) = heading(current) {
             under = enter(&mut found, i, level, title);
@@ -1004,7 +1013,7 @@ fn parse(text: &str) -> Parsed {
                         i = (i + 1).min(all.len());
                     }
                     None => {
-                        while i < all.len() && !line(i).trim().is_empty() {
+                        while i < all.len() && !blank(line(i)) {
                             i += 1;
                         }
                     }
@@ -1028,9 +1037,9 @@ fn parse(text: &str) -> Parsed {
                 i += 1;
                 while i < all.len() {
                     let next = line(i);
-                    if next.trim().is_empty() {
+                    if blank(next) {
                         // A blank line inside the item when what follows is indented under it.
-                        let after = (i..all.len()).find(|&n| !line(n).trim().is_empty());
+                        let after = (i..all.len()).find(|&n| !blank(line(n)));
                         match after {
                             Some(n) if width(line(n)) >= column => i = n,
                             _ => break,
@@ -1179,7 +1188,7 @@ fn insert(
     let all = lines(old);
     let eol = eol(old);
     let mut at = range.1;
-    while at > range.0 && content(all[at - 1]).trim().is_empty() {
+    while at > range.0 && blank(content(all[at - 1])) {
         at -= 1;
     }
     let last = parsed
@@ -1199,12 +1208,12 @@ fn insert(
             } else {
                 render(text, "", "", eol)
             };
-            let before = if at > 0 && !content(all[at - 1]).trim().is_empty() {
+            let before = if at > 0 && !blank(content(all[at - 1])) {
                 eol
             } else {
                 ""
             };
-            let after = if at < all.len() && !content(all[at]).trim().is_empty() {
+            let after = if at < all.len() && !blank(content(all[at])) {
                 eol
             } else {
                 ""
@@ -1279,7 +1288,7 @@ fn replace(file: &Loaded, block: &Block, text: &str) -> Result<String> {
 fn remove(file: &Loaded, block: &Block) -> Result<String> {
     let old = file.text();
     let all = lines(old);
-    let blank = |n: usize| content(all[n]).trim().is_empty();
+    let blank = |n: usize| blank(content(all[n]));
     let (mut start, mut end) = (block.start, block.end);
     if (start == 0 || blank(start - 1)) && end < all.len() && blank(end) {
         end += 1;
