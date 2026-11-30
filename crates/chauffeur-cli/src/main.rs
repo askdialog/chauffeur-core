@@ -3469,6 +3469,7 @@ mod tests {
             position: 0.0,
             house_position: None,
             running_tasks: 0,
+            board_progress: None,
             section_id: None,
             section: None,
             moved_to: None,

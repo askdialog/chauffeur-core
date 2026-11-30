@@ -24306,6 +24306,149 @@ async fn a_chats_agent_keeps_its_own_workspaces_board_through_its_tools() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_workspaces_board_progress_is_in_its_info_and_published_at_each_change() {
+    use chauffeur_protocol::board::{BoardOp, BoardStepStatus};
+    use chauffeur_protocol::events::RegistryEvent;
+    use chauffeur_protocol::model::{ChatProgress, WorkspaceInfo};
+    use serde_json::{Value, json};
+    let f = fixture(49760);
+    let d = &f.daemon;
+    d.chats
+        .sidecar
+        .use_binary(fake_sidecar(&f.root, &f.root.join("sidecar.log")));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("progress".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let file = PathBuf::from(&ws.path).join(".chauffeur/board.json");
+    let call = |method: &str, params: Value| {
+        let call: chauffeur_protocol::client::ClientCall =
+            serde_json::from_value(json!({ "method": method, "params": params })).unwrap();
+        let daemon = f.daemon.clone();
+        async move { Box::pin(chauffeurd::rpc::handle(&daemon, call)).await }
+    };
+    let slug = ws.slug.clone();
+    let update = |ops: Value| call("board.update", json!({ "workspace": slug, "ops": ops }));
+    let get = || call("workspace.get", json!({ "workspace": slug }));
+    let list = || call("workspace.list", json!({ "include_archived": true }));
+    // As the sidebar reads it: the workspace in the list.
+    let listed = |value: Value| {
+        let found = value["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == ws.id.as_str())
+            .cloned()
+            .unwrap();
+        serde_json::from_value::<WorkspaceInfo>(found)
+            .unwrap()
+            .board_progress
+    };
+    let progress = |done, total| Some(ChatProgress { done, total });
+    let mut live = d.events.subscribe();
+    // The next time the workspace is published, with what it then shows.
+    async fn published(
+        live: &mut tokio::sync::broadcast::Receiver<Arc<chauffeur_protocol::events::EventEnvelope>>,
+        id: &str,
+    ) -> Option<ChatProgress> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Event::Registry {
+                    event: RegistryEvent::WorkspaceUpserted { workspace },
+                } = &live.recv().await.unwrap().event
+                    && workspace.id == id
+                {
+                    break workspace.board_progress;
+                }
+            }
+        })
+        .await
+        .expect("the workspace is published")
+    }
+
+    // No board: no progress, not even an empty one.
+    assert!(get().await.unwrap().get("board_progress").is_none());
+    assert_eq!(listed(list().await.unwrap()), None);
+
+    // Each accepted change publishes the workspace with its new count.
+    update(json!([
+        { "op": "add", "text": "Ticket 1" },
+        { "op": "add", "text": "Ticket 2" },
+        { "op": "add", "text": "Test on staging" },
+    ]))
+    .await
+    .unwrap();
+    assert_eq!(published(&mut live, &ws.id).await, progress(0, 3));
+    assert_eq!(listed(list().await.unwrap()), progress(0, 3));
+    update(json!([{ "op": "set_status", "id": "s1", "status": "done" }]))
+        .await
+        .unwrap();
+    assert_eq!(published(&mut live, &ws.id).await, progress(1, 3));
+    // Only `done` steps count as done.
+    update(json!([{ "op": "set_status", "id": "s2", "status": "in_progress" }]))
+        .await
+        .unwrap();
+    assert_eq!(published(&mut live, &ws.id).await, progress(1, 3));
+    // An agent's change, through its tool, too.
+    let chat = new_chat(d, &ws.id).await;
+    published(&mut live, &ws.id).await;
+    d.chats
+        .tool_update_board(
+            &chat.id,
+            vec![BoardOp::SetStatus {
+                id: "s2".into(),
+                status: BoardStepStatus::Done,
+            }],
+        )
+        .unwrap();
+    assert_eq!(published(&mut live, &ws.id).await, progress(2, 3));
+    assert_eq!(
+        serde_json::from_value::<WorkspaceInfo>(get().await.unwrap())
+            .unwrap()
+            .board_progress,
+        progress(2, 3)
+    );
+
+    // A board without steps shows none, a note alone included.
+    update(json!([
+        { "op": "remove", "id": "s1" },
+        { "op": "remove", "id": "s2" },
+        { "op": "remove", "id": "s3" },
+        { "op": "set_note", "text": "Only a note.", "version": 0 },
+    ]))
+    .await
+    .unwrap();
+    assert_eq!(published(&mut live, &ws.id).await, None);
+    assert!(get().await.unwrap().get("board_progress").is_none());
+
+    // A broken file gives no progress, never an error of the list; mended, it counts again.
+    for broken in ["not json", r#"{"steps": 3}"#] {
+        std::fs::write(&file, broken).unwrap();
+        assert_eq!(listed(list().await.unwrap()), None);
+        assert!(get().await.unwrap().get("board_progress").is_none());
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(listed(list().await.unwrap()), None);
+    update(json!([{ "op": "add", "text": "Ticket 3" }, { "op": "add", "text": "Ticket 4" }]))
+        .await
+        .unwrap();
+    update(json!([{ "op": "set_status", "id": "s1", "status": "done" }]))
+        .await
+        .unwrap();
+    assert_eq!(listed(list().await.unwrap()), progress(1, 2));
+
+    // Archived: the archived list shows the board as it was kept.
+    d.workspaces.archive(&ws.slug, true).await.unwrap();
+    assert!(!file.exists());
+    assert_eq!(listed(list().await.unwrap()), progress(1, 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_vibe_chat_is_told_to_keep_the_board_beside_its_own_plan_but_no_design_chat_is() {
     use chauffeur_protocol::model::ChatKind;
     let f = fixture(49790);

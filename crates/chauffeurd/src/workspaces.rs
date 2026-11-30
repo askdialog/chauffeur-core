@@ -222,6 +222,11 @@ impl WorkspaceManager {
                 || chats.iter().map(|c| d.chats.running_tasks(&c.id)).sum(),
                 |r| r.running_tasks,
             ),
+            // A moved workspace's board is on its machine; the copy here is the one it left.
+            board_progress: match &moved_to {
+                Some(_) => remote.as_ref().and_then(|r| r.board_progress),
+                None => crate::board::progress(&d, row),
+            },
             section_id: section.as_ref().and(row.section_id.clone()),
             section,
             idle_since: moved_to
