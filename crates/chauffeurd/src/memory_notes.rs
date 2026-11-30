@@ -11,10 +11,13 @@
 //! When in doubt it does not copy: the note waits for the night's pass, which reads with a model.
 
 use std::collections::HashSet;
-use std::fs::OpenOptions;
+use std::ffi::CString;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use anyhow::{Context, bail};
@@ -64,6 +67,9 @@ struct Note {
     by_chauffeur: bool,
     /// `metadata.workspace`: the workspace a copy of Chauffeur's came from.
     workspace: Option<String>,
+    /// Every field of the frontmatter as YAML decodes it, `key: value` a line: what is published,
+    /// escapes undone, for the secret check.
+    fields: String,
 }
 
 /// The workspace's memory folder and its repos', from the sidecar's answer to `memory.folders`
@@ -111,7 +117,8 @@ pub fn copy_notes(
         // Not following a link, nor reading a FIFO.
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|file| file != INDEX && plain_file_name(file))
+        // `memory.md` is the index itself on a volume that ignores case.
+        .filter(|file| !file.eq_ignore_ascii_case(INDEX) && plain_file_name(file))
         .collect();
     files.sort();
     let shared = shared_folders(source, repos);
@@ -166,20 +173,22 @@ fn copy_note(
     if !writes_on(&repo.name) || shared.contains(repo.name.as_str()) {
         return Ok(None);
     }
-    checked_folder(memory)?;
     let from = path.display().to_string();
     let recorded = store.memory_note(&repo.name, file)?;
     if recorded.as_ref().is_some_and(|(other, _)| *other != from) {
         // Another workspace's note of the same file: the night's pass merges them.
         return Ok(None);
     }
-    let target = memory.join(file);
-    let index_path = memory.join(INDEX);
-    let there =
-        read_regular(&target).context("the file of the copy is not a regular file of text")?;
-    let index = read_regular(&index_path)
-        .context("the repo's MEMORY.md is not a regular file of text a line can be added to")?;
-    if let Some(there) = there {
+    let dir = open_memory(memory, false)?;
+    let read = |name: &str| match &dir {
+        Some(dir) => read_at(dir, name).with_context(|| {
+            format!("{name} in the repo's memory is not a regular file of text of its own")
+        }),
+        None => Ok(None),
+    };
+    let there = read(file)?;
+    let index = read(INDEX)?;
+    if let (Some(there), Some(dir)) = (there, &dir) {
         // A copy of this workspace's is Chauffeur's: adopted, its line given back if the index
         // lost it. Any other file of that name is someone else's.
         if let Some(copy) = parse(&there).filter(|copy| {
@@ -195,7 +204,8 @@ fn copy_note(
                 && within_budget(&with_line(index.as_deref(), &line))
                 && writes_on(&repo.name)
             {
-                append_line(&index_path, index.as_deref(), &line)?;
+                append_at(dir, index.as_deref(), &line)
+                    .context("could not append to the repo's MEMORY.md")?;
             }
         }
         return Ok(None);
@@ -204,7 +214,11 @@ fn copy_note(
         // Gone: deleted by the user, or a write cut short. Never written again.
         return Ok(None);
     }
-    if linked(index.as_deref(), file) || named_there(memory, &note.name) {
+    if linked(index.as_deref(), file)
+        || dir
+            .as_ref()
+            .is_some_and(|dir| taken(memory, dir, file, &note.name))
+    {
         return Ok(None);
     }
     let line = index_line(file, &note);
@@ -220,17 +234,21 @@ fn copy_note(
     // Recorded first: a copy made, then lost with the record, could otherwise come back after the
     // user deleted it.
     store.intend_memory_note(&repo.name, file, &from)?;
-    let created = std::fs::create_dir_all(memory)
-        .map_err(anyhow::Error::from)
-        .and_then(|()| checked_folder(memory))
-        .and_then(|()| Ok(create_new(&target, &render(&note, origin))?));
-    if let Err(error) = created {
-        // Nothing was created: the note may be copied at a later look.
-        store.clear_memory_note(&repo.name, file)?;
-        return Err(error).context("the copy was not created");
-    }
+    let created = open_memory(memory, true).and_then(|dir| {
+        let dir = dir.context("the memory folder could not be made")?;
+        create_at(&dir, file, &render(&note, origin))?;
+        Ok(dir)
+    });
+    let dir = match created {
+        Ok(dir) => dir,
+        Err(error) => {
+            // Nothing was created: the note may be copied at a later look.
+            store.clear_memory_note(&repo.name, file)?;
+            return Err(error).context("the copy was not created");
+        }
+    };
     // Lost, the line is appended again at the next look.
-    append_line(&index_path, index.as_deref(), &line)?;
+    append_at(&dir, index.as_deref(), &line).context("could not append to the repo's MEMORY.md")?;
     store.finish_memory_note(&repo.name, file, &from)?;
     Ok(Some(repo.name.clone()))
 }
@@ -239,9 +257,11 @@ fn copy_note(
 /// credential, and a name an index line can hold.
 fn copyable(note: &Note, text: &str, file: &str) -> bool {
     matches!(note.kind.as_str(), "project" | "reference")
-        && !looks_secret(text)
-        && !looks_secret(file)
-        && !note.name.contains(['[', ']'])
+        && ![text, &note.fields, &note.body, file]
+            .into_iter()
+            .any(looks_secret)
+        // A label a Markdown link holds as it is: `\` before its `]` would escape it.
+        && !note.name.contains(['[', ']', '\\'])
 }
 
 /// A note's frontmatter, read as YAML, and its body; none for a file whose frontmatter is not one
@@ -274,7 +294,41 @@ fn parse(text: &str) -> Option<Note> {
         body: body.trim().to_string(),
         by_chauffeur: metadata["written_by"].as_str() == Some("Chauffeur"),
         workspace: metadata["workspace"].as_str().map(str::to_string),
+        fields: {
+            let mut fields = String::new();
+            decoded_fields(doc, "", &mut fields);
+            fields
+        },
     })
+}
+
+/// The fields under `yaml` as `key: value` lines, values decoded.
+fn decoded_fields(yaml: &Yaml, key: &str, out: &mut String) {
+    let scalar = |yaml: &Yaml| match yaml {
+        Yaml::String(value) | Yaml::Real(value) => Some(value.clone()),
+        Yaml::Integer(value) => Some(value.to_string()),
+        Yaml::Boolean(value) => Some(value.to_string()),
+        _ => None,
+    };
+    match yaml {
+        Yaml::Hash(map) => {
+            for (field, value) in map {
+                decoded_fields(value, &scalar(field).unwrap_or_default(), out);
+            }
+        }
+        Yaml::Array(items) => {
+            for item in items {
+                decoded_fields(item, key, out);
+            }
+        }
+        value => {
+            if let Some(value) = scalar(value) {
+                for line in value.lines() {
+                    out.push_str(&format!("{key}: {line}\n"));
+                }
+            }
+        }
+    }
 }
 
 /// A YAML string holding `value` as it is.
@@ -303,12 +357,26 @@ fn index_line(file: &str, note: &Note) -> String {
     )
 }
 
-/// Whether a line of the index already points to the file, whoever wrote it.
+/// Whether a line of the index already links to the file (`](name.md)`, `](./name.md)`), whoever
+/// wrote it; a mention in code is not a link.
 fn linked(index: Option<&str>, file: &str) -> bool {
-    index.is_some_and(|index| index.contains(&format!("]({file})")))
+    let Some(index) = index else {
+        return false;
+    };
+    let links = [format!("]({file})"), format!("](./{file})")];
+    let mut fenced = false;
+    index.lines().any(|line| {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+            return false;
+        }
+        let outside_code: String = line.split('`').step_by(2).collect();
+        !fenced && links.iter().any(|link| outside_code.contains(link))
+    })
 }
 
-/// The index once `line` is appended, as `append_line` appends it.
+/// The index once `line` is appended, as `append_at` appends it.
 fn with_line(index: Option<&str>, line: &str) -> String {
     let index = index.unwrap_or_default();
     let eol = if index.contains("\r\n") { "\r\n" } else { "\n" };
@@ -326,20 +394,22 @@ fn within_budget(index: &str) -> bool {
     loaded.split('\n').count() <= INDEX_LINES && loaded.encode_utf16().count() <= INDEX_CHARS
 }
 
-/// Whether a note of the folder already has that name.
-fn named_there(memory: &Path, name: &str) -> bool {
+/// Whether the memory folder already has a file of that name, whatever its case (one name on a
+/// volume that ignores it), or a note of that name.
+fn taken(memory: &Path, dir: &File, file: &str, name: &str) -> bool {
     let Ok(entries) = std::fs::read_dir(memory) else {
-        return false;
+        return true;
     };
     entries
         .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .any(|entry| {
-            read_regular(&entry.path())
-                .ok()
-                .flatten()
-                .and_then(|text| parse(&text))
-                .is_some_and(|note| note.name == name)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .any(|there| {
+            there.eq_ignore_ascii_case(file)
+                || read_at(dir, &there)
+                    .ok()
+                    .flatten()
+                    .and_then(|text| parse(&text))
+                    .is_some_and(|note| note.name == name)
         })
 }
 
@@ -352,24 +422,119 @@ fn plain_file_name(file: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// Refuses a memory folder reached through a link (another repo's, maybe) or that is no folder.
-/// The folders above the clone's own, Claude Code's, are the user's to place.
-fn checked_folder(memory: &Path) -> anyhow::Result<()> {
-    for dir in [memory.parent(), Some(memory)].into_iter().flatten() {
-        match std::fs::symlink_metadata(dir) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                bail!(
-                    "{} is a symbolic link: nothing is written through it",
-                    dir.display()
-                )
-            }
-            Ok(meta) if !meta.is_dir() => bail!("{} is not a folder", dir.display()),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+/// The memory folder, opened as the descriptor every read and write in it goes through, so that a
+/// folder swapped after it was opened cannot redirect them. The clone's folder under `projects/`
+/// and `memory/` are opened without following a link: one there (to another repo's memory, maybe)
+/// is refused. The folders above, Claude Code's, are the user's to place. None while it does not
+/// exist, unless `create`.
+fn open_memory(memory: &Path, create: bool) -> anyhow::Result<Option<File>> {
+    let key = memory
+        .parent()
+        .context("a memory folder without its clone's")?;
+    let projects = key.parent().context("a clone's folder outside projects/")?;
+    let name = |path: &Path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_string)
+            .context("a folder without a name")
+    };
+    if create {
+        std::fs::create_dir_all(projects)?;
     }
-    Ok(())
+    let projects = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(projects)
+    {
+        Ok(projects) => projects,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let refused = |dir: &Path| {
+        format!(
+            "{} is a symbolic link or not a folder: nothing is written through it",
+            dir.display()
+        )
+    };
+    let Some(key_dir) = folder_at(&projects, &name(key)?, create).with_context(|| refused(key))?
+    else {
+        return Ok(None);
+    };
+    folder_at(&key_dir, &name(memory)?, create).with_context(|| refused(memory))
+}
+
+fn c_name(name: &str) -> io::Result<CString> {
+    CString::new(name).map_err(|_| io::Error::other("a file name with a NUL"))
+}
+
+/// Opens `name` in the folder `dir`, never following a link.
+fn open_at(dir: &File, name: &str, flags: libc::c_int, mode: libc::c_uint) -> io::Result<File> {
+    let name = c_name(name)?;
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            mode,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a descriptor just opened, owned by nothing else.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// The folder `name` in `dir`, not through a link; made when missing with `create`.
+fn folder_at(dir: &File, name: &str, create: bool) -> io::Result<Option<File>> {
+    let open = || open_at(dir, name, libc::O_RDONLY | libc::O_DIRECTORY, 0);
+    match open() {
+        Ok(folder) => Ok(Some(folder)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && create => {
+            let c = c_name(name)?;
+            // SAFETY: `c` is a NUL-terminated string that outlives the call.
+            if unsafe { libc::mkdirat(dir.as_raw_fd(), c.as_ptr(), 0o755) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(error);
+                }
+            }
+            open().map(Some)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Refuses what is not a regular file of a note's size with no other name: a file hard-linked
+/// elsewhere would change with it.
+fn checked(file: &File) -> io::Result<u64> {
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
+        return Err(io::Error::other("not a regular file of a note's size"));
+    }
+    if meta.nlink() != 1 {
+        return Err(io::Error::other(
+            "a hard link to another file: writing it would change that file too",
+        ));
+    }
+    Ok(meta.len())
+}
+
+/// The text of `name` in the memory folder; none when there is none.
+fn read_at(dir: &File, name: &str) -> io::Result<Option<String>> {
+    let file = match open_at(dir, name, libc::O_RDONLY | libc::O_NONBLOCK, 0) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    checked(&file)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not UTF-8 text"))
 }
 
 /// The folders a repo of the workspace shares with another, or with the workspace.
@@ -418,47 +583,77 @@ fn read_regular(path: &Path) -> io::Result<Option<String>> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not UTF-8 text"))
 }
 
-/// Creates `path` with `text`, only where no file is: written whole and synced in a hidden
-/// temporary file of the folder, then hard-linked to its name, which fails if anything has it. A
-/// reader sees no file, then the whole one; never a part. Nothing existing is replaced.
-fn create_new(path: &Path, text: &str) -> io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let mut temp = tempfile::Builder::new()
-        .prefix(".chauffeur-")
-        .tempfile_in(dir)?;
-    temp.write_all(text.as_bytes())?;
-    temp.as_file().sync_all()?;
-    std::fs::hard_link(temp.path(), path)
+/// Creates `name` in the memory folder with `text`, only where no file is: written whole and
+/// synced in a hidden temporary file of the folder, then hard-linked to its name, which fails if
+/// anything has it. A reader sees no file, then the whole one; never a part. Nothing existing is
+/// replaced; only the temporary file, made here, is removed.
+fn create_at(dir: &File, name: &str, text: &str) -> io::Result<()> {
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    let temp = format!(
+        ".chauffeur-{}-{nanos}-{}",
+        std::process::id(),
+        MADE.fetch_add(1, Ordering::Relaxed)
+    );
+    let mut file = open_at(
+        dir,
+        &temp,
+        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+        0o644,
+    )?;
+    let (from, to) = (c_name(&temp)?, c_name(name)?);
+    let linked = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            // SAFETY: both names are NUL-terminated strings that outlive the call.
+            let done = unsafe {
+                libc::linkat(
+                    dir.as_raw_fd(),
+                    from.as_ptr(),
+                    dir.as_raw_fd(),
+                    to.as_ptr(),
+                    0,
+                )
+            };
+            if done < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    // SAFETY: `from` names the temporary file created exclusively above.
+    unsafe { libc::unlinkat(dir.as_raw_fd(), from.as_ptr(), 0) };
+    linked
 }
 
 /// Appends `line` to the index with one write in append mode, after a line break when the file
 /// does not end with one (`read`, the index as read, says its line endings); a missing index is
-/// created as `create_new` creates a note. What is in the file is never rewritten, whatever was
-/// added to it since it was read.
-fn append_line(path: &Path, read: Option<&str>, line: &str) -> io::Result<()> {
+/// created as `create_at` creates a note. What is in the file is never rewritten, whatever was
+/// added to it since it was read, and an index with another name (a hard link) is refused.
+fn append_at(dir: &File, read: Option<&str>, line: &str) -> io::Result<()> {
     let eol = if read.is_some_and(|read| read.contains("\r\n")) {
         "\r\n"
     } else {
         "\n"
     };
-    let file = match OpenOptions::new()
-        .read(true)
-        .append(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-    {
+    let file = match open_at(
+        dir,
+        INDEX,
+        libc::O_RDWR | libc::O_APPEND | libc::O_NONBLOCK,
+        0,
+    ) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return create_new(path, &format!("{line}{eol}"));
+            return create_at(dir, INDEX, &format!("{line}{eol}"));
         }
         Err(error) => return Err(error),
     };
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::other("the index is not a regular file"));
-    }
+    let len = checked(&file)?;
     let mut last = [0u8; 1];
-    let lead = meta.len() > 0 && file.read_at(&mut last, meta.len() - 1)? == 1 && last[0] != b'\n';
+    let lead = len > 0 && file.read_at(&mut last, len - 1)? == 1 && last[0] != b'\n';
     let text = format!("{}{line}{eol}", if lead { eol } else { "" });
     (&file).write_all(text.as_bytes())
 }
@@ -476,8 +671,8 @@ fn repo_of<'r>(text: &str, repos: &'r [Repo]) -> Option<&'r Repo> {
     }
 }
 
-/// Whether a note names the repo: a path inside its worktree (absolute, `..` resolved, or from
-/// the worktree's folder), or the repo's name where it can only be the repo's: a name of its own
+/// Whether a note names the repo: a path inside its worktree (absolute or from the worktree's
+/// folder, without `..`: a link inside a worktree may lead anywhere), or the repo's name where it can only be the repo's: a name of its own
 /// kind (`chauffeur-core`), in code (`` `api` ``), or as "repo api" / "api repo". A plain word such
 /// as "api" in a sentence is not enough.
 fn names(text: &str, repo: &Repo) -> bool {
@@ -498,8 +693,8 @@ fn ends_path(c: char) -> bool {
     c.is_whitespace() || "`\"'()<>[]{},;".contains(c)
 }
 
-/// The absolute paths written in `text`, `.` and `..` resolved as written; a path going above
-/// the root is left out.
+/// The absolute paths written in `text`, `.` parts dropped; a path with `..` is left out, not
+/// resolved: through a link it may lead into another repo.
 fn absolute_paths(text: &str) -> Vec<String> {
     let mut paths = Vec::new();
     for (at, _) in text.match_indices('/') {
@@ -512,18 +707,14 @@ fn absolute_paths(text: &str) -> Vec<String> {
         }
         let token: String = text[at..].chars().take_while(|c| !ends_path(*c)).collect();
         let token = token.trim_end_matches(['.', ':', '!', '?']);
-        let mut parts: Vec<&str> = Vec::new();
-        let mut above_root = false;
-        for part in token.split('/') {
-            match part {
-                "" | "." => {}
-                ".." => above_root |= parts.pop().is_none(),
-                part => parts.push(part),
-            }
+        if token.split('/').any(|part| part == "..") {
+            continue;
         }
-        if !above_root {
-            paths.push(format!("/{}", parts.join("/")));
-        }
+        let parts: Vec<&str> = token
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect();
+        paths.push(format!("/{}", parts.join("/")));
     }
     paths
 }
@@ -786,6 +977,10 @@ mod tests {
         std::fs::write(memory(repo).join(file), bytes).unwrap();
     }
 
+    fn folder(path: &Path) -> File {
+        File::open(path).unwrap()
+    }
+
     fn line(name: &str) -> String {
         format!("- [{name}]({name}.md) — about {name} (not checked yet)")
     }
@@ -855,7 +1050,9 @@ mod tests {
         let path = f.root.join("raced.md");
         std::fs::write(&path, theirs).unwrap();
         assert_eq!(
-            create_new(&path, "ours").unwrap_err().kind(),
+            create_at(&folder(&f.root), "raced.md", "ours")
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
@@ -916,7 +1113,7 @@ mod tests {
         std::fs::write(&path, "- one\n").unwrap();
         let read_then = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, "- one\n- two, from a terminal").unwrap();
-        append_line(&path, Some(&read_then), "- ours").unwrap();
+        append_at(&folder(&f.root), Some(&read_then), "- ours").unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "- one\n- two, from a terminal\n- ours\n"
@@ -924,7 +1121,7 @@ mod tests {
         // Created meanwhile where it was missing: left as it is.
         let missing = f.root.join("NEW.md");
         std::fs::write(&missing, "- theirs\n").unwrap();
-        assert!(create_new(&missing, "- ours\n").is_err());
+        assert!(create_at(&folder(&f.root), "NEW.md", "- ours\n").is_err());
         assert_eq!(std::fs::read_to_string(&missing).unwrap(), "- theirs\n");
     }
 
@@ -1297,7 +1494,7 @@ mod tests {
             (&*format!("Entry point: {path}."), Some("api")),
             ("Config is in web-app/vite.config.ts.", Some("acme/web")),
             ("chauffeur-core keeps the daemon.", Some("chauffeur-core")),
-            (&*format!("Read {around} first."), Some("acme/web")),
+            (&*format!("Read {around} first."), None),
             ("Read api/../web-app/README.md first.", None),
             ("The API returns 429 when busy.", None),
             (&*format!("Old copy at {backup}."), None),
@@ -1374,6 +1571,161 @@ mod tests {
         assert_eq!(
             read(&web, "MEMORY.md").unwrap(),
             format!("{}\n", line("project_a"))
+        );
+    }
+
+    #[test]
+    fn an_index_that_is_a_hard_link_to_another_file_is_never_appended_to() {
+        let f = fixture();
+        let web = f.repo("web");
+        let other = f.root.join("other.md");
+        std::fs::write(&other, "- someone else's file\n").unwrap();
+        std::fs::create_dir_all(memory(&web)).unwrap();
+        std::fs::hard_link(&other, memory(&web).join("MEMORY.md")).unwrap();
+        f.note("project_a.md", "project", "A.");
+        assert!(f.copy(std::slice::from_ref(&web)).is_empty());
+        assert_eq!(
+            std::fs::read_to_string(&other).unwrap(),
+            "- someone else's file\n"
+        );
+        assert!(read(&web, "project_a.md").is_none());
+        // Checked on the descriptor opened, not the path: a link made after the read is refused.
+        let dir = folder(memory(&web));
+        std::fs::remove_file(memory(&web).join("MEMORY.md")).unwrap();
+        std::fs::write(memory(&web).join("MEMORY.md"), "- mine\n").unwrap();
+        let read_then = read(&web, "MEMORY.md");
+        std::fs::remove_file(&other).unwrap();
+        std::fs::hard_link(memory(&web).join("MEMORY.md"), &other).unwrap();
+        assert!(append_at(&dir, read_then.as_deref(), "- ours").is_err());
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "- mine\n");
+    }
+
+    #[test]
+    fn a_memory_folder_swapped_after_it_was_opened_does_not_redirect_a_write() {
+        let f = fixture();
+        let (web, api) = (f.repo("web"), f.repo("api"));
+        std::fs::create_dir_all(memory(&api)).unwrap();
+        let dir = open_memory(memory(&web), true).unwrap().unwrap();
+        // The folder moved away and a link to another repo's memory put in its place.
+        let moved = f.root.join("moved");
+        std::fs::rename(memory(&web), &moved).unwrap();
+        std::os::unix::fs::symlink(memory(&api), memory(&web)).unwrap();
+        create_at(&dir, "project_a.md", "A.\n").unwrap();
+        append_at(&dir, None, "- [a](project_a.md)").unwrap();
+        assert!(std::fs::read_dir(memory(&api)).unwrap().next().is_none());
+        assert_eq!(
+            std::fs::read_to_string(moved.join("project_a.md")).unwrap(),
+            "A.\n"
+        );
+        // And the link is refused at the next opening.
+        assert!(open_memory(memory(&web), false).is_err());
+    }
+
+    #[test]
+    fn a_note_that_is_the_index_or_a_taken_name_whatever_the_case_is_left_alone() {
+        let f = fixture();
+        let web = f.repo("web");
+        f.note(
+            "memory.md",
+            "project",
+            "Would be the index on a volume that ignores case.",
+        );
+        f.note("project_a.md", "project", "A.");
+        seed(&web, "Project_A.md", b"- the user's\n");
+        assert!(f.copy(std::slice::from_ref(&web)).is_empty());
+        assert!(read(&web, "memory.md").is_none());
+        assert!(read(&web, "MEMORY.md").is_none());
+        assert_eq!(read(&web, "Project_A.md").unwrap(), "- the user's\n");
+    }
+
+    #[test]
+    fn a_secret_written_with_yaml_escapes_is_found_in_what_would_be_published() {
+        let f = fixture();
+        let web = f.repo("web");
+        std::fs::write(
+            f.source.join("project_a.md"),
+            "---\nname: a\ndescription: \"\\x67hp_ABCDEFGHIJKLMNOPQRSTUVWX\"\nmetadata:\n  type: project\n---\nA.\n",
+        )
+        .unwrap();
+        let note = parse(&std::fs::read_to_string(f.source.join("project_a.md")).unwrap()).unwrap();
+        assert_eq!(note.description, "ghp_ABCDEFGHIJKLMNOPQRSTUVWX");
+        std::fs::write(
+            f.source.join("project_b.md"),
+            "---\nname: b\ndescription: d\nmetadata:\n  type: project\n  extra: \"\\x41KIAABCDEFGHIJKLMNOP\"\n---\nB.\n",
+        )
+        .unwrap();
+        assert!(f.copy(std::slice::from_ref(&web)).is_empty());
+        assert!(read(&web, "MEMORY.md").is_none());
+    }
+
+    #[test]
+    fn a_label_ending_with_a_backslash_is_not_copied() {
+        let f = fixture();
+        std::fs::write(
+            f.source.join("project_a.md"),
+            "---\nname: 'a\\'\ndescription: d\nmetadata:\n  type: project\n---\nA.\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parse(&std::fs::read_to_string(f.source.join("project_a.md")).unwrap())
+                .unwrap()
+                .name,
+            "a\\"
+        );
+        assert!(f.copy(&[f.repo("web")]).is_empty());
+    }
+
+    #[test]
+    fn a_note_published_whose_line_could_not_be_appended_stays_and_gets_it_at_the_next_look() {
+        let f = fixture();
+        let web = f.repo("web");
+        seed(&web, "MEMORY.md", b"- [Ci](ci.md) - slow\n");
+        let index = memory(&web).join("MEMORY.md");
+        // Readable, not writable: the append fails once the note is there.
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o400)).unwrap();
+        f.note("project_a.md", "project", "A.");
+        assert!(f.copy(std::slice::from_ref(&web)).is_empty());
+        assert!(read(&web, "project_a.md").unwrap().ends_with("A.\n"));
+        assert_eq!(read(&web, "MEMORY.md").unwrap(), "- [Ci](ci.md) - slow\n");
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o600)).unwrap();
+        f.copy(std::slice::from_ref(&web));
+        assert!(read(&web, "project_a.md").unwrap().ends_with("A.\n"));
+        assert_eq!(
+            read(&web, "MEMORY.md").unwrap(),
+            format!("- [Ci](ci.md) - slow\n{}\n", line("project_a"))
+        );
+    }
+
+    #[test]
+    fn only_a_link_outside_code_counts_as_the_index_line_of_a_file() {
+        assert!(linked(Some("- [A](project_a.md) — a\n"), "project_a.md"));
+        assert!(linked(Some("- [A](./project_a.md) — a\n"), "project_a.md"));
+        assert!(!linked(
+            Some("Write `[A](project_a.md)` to link it.\n"),
+            "project_a.md"
+        ));
+        assert!(!linked(
+            Some("```\n- [A](project_a.md)\n```\n"),
+            "project_a.md"
+        ));
+        assert!(!linked(
+            Some("See project_a.md for more.\n"),
+            "project_a.md"
+        ));
+        assert!(!linked(None, "project_a.md"));
+    }
+
+    #[test]
+    fn a_path_through_dot_dot_is_no_evidence_for_a_repo() {
+        let f = fixture();
+        let (web, api) = (f.repo("web"), f.repo("api"));
+        let through = format!("{}/link/../README.md", api.worktree.display());
+        assert!(repo_of(&format!("Read {through}."), &[web.clone(), api.clone()]).is_none());
+        // Other evidence still counts.
+        assert_eq!(
+            repo_of(&format!("The `api` repo: read {through}."), &[web, api])
+                .map(|repo| repo.name.as_str()),
+            Some("api")
         );
     }
 }
