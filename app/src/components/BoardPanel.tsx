@@ -104,7 +104,7 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
           {draft ? (
             <NoteEditor
               draft={draft}
-              unchanged={draft.text === note.text}
+              unchanged={draft.text === (draft.changed && draft.changed.version > note.version ? draft.changed : note).text}
               field={field}
               onChange={(text) => session.setNoteDraft({ ...draft, text })}
               onSave={() => void save(draft)}

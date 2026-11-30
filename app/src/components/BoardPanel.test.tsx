@@ -187,6 +187,9 @@ domTest("a note changed meanwhile refuses the save, shows the current note and k
     expect(changed?.textContent).toContain("The note changed while you were editing it");
     expect(changed?.querySelector("strong")?.textContent).toBe("own");
     expect(editor()?.value).toBe("Mine");
+    // The text read first now differs from the note: it can be put back.
+    await fill(TEXT, board.note.text);
+    expect(document.querySelector<HTMLButtonElement>(SAVE)?.disabled).toBe(false);
   } finally {
     daemon.restore();
   }
