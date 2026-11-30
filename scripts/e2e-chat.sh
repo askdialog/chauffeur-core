@@ -883,6 +883,32 @@ import sys, json
 steps = [(s["text"], s["status"]) for s in json.load(sys.stdin)["steps"]]
 print(steps)
 assert [status for _, status in steps] == ["done", "in_progress", "pending"], ("the second chat did not take up the board", steps)'
+
+echo "== 3d4. the user's changes to the board are told to the agent with its next message, and it says them"
+# As the app changes it: board.update over the WebSocket (the CLI's socket refuses it).
+BUILD=$(c --json board board-one | python3 -c 'import sys,json; s=json.load(sys.stdin)["steps"][1]; print(s["id"], s["text"], sep="\t")')
+BUILD_ID=${BUILD%%$'\t'*}
+BUILD_TEXT=${BUILD#*$'\t'}
+bun scripts/app-call.ts board.update "{\"workspace\": \"board-one\", \"ops\": [
+  {\"op\": \"add\", \"text\": \"Deploy to staging\", \"position\": 2, \"planned_on\": \"2026-12-02\"},
+  {\"op\": \"set_status\", \"id\": \"$BUILD_ID\", \"status\": \"blocked\"}]}" >/dev/null
+send_turn board-one "$BOARD_CHAT" "Without calling any tool, say what the user changed on this workspace's board since your last message, from what Chauffeur told you with this message. Reply in one line: ADDED=<the text of the step the user added>; BLOCKED=<the text of the step the user marked blocked>."
+# The message Claude read, from its transcript, carried the note; then the agent said the changes.
+SID=$(c --json chats board-one | python3 -c 'import sys,json; print(next(c["agent_session_id"] for c in json.load(sys.stdin)["chats"] if c["id"] == sys.argv[1]))' "$BOARD_CHAT")
+TRANSCRIPT=$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -maxdepth 2 -name "$SID.jsonl" | head -1)
+python3 -c '
+import sys, json
+told = [line for line in open(sys.argv[1]) if "the user changed the workspace\x27s board" in line]
+assert told, "no message the agent read carries the note"
+note = json.dumps(json.loads(told[0]))
+for line in ["- added \x27Deploy to staging\x27 (position 2, planned for 2026-12-02)", f"- marked \x27{sys.argv[2]}\x27 blocked"]:
+    assert json.dumps(line)[1:-1] in note, (line, note[:2000])' "$TRANSCRIPT" "$BUILD_TEXT"
+events "$BOARD_CHAT" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+reply = [e["text"] for e in events if e["type"] == "assistant_text" and not e.get("parent_tool_use_id")][-1]
+print(reply)
+assert "Deploy to staging" in reply and sys.argv[1] in reply.split("BLOCKED")[-1], ("the agent did not say what the user changed", reply)' "$BUILD_TEXT"
 c archive --force board-one >/dev/null
 
 echo "== 4. archive stops the chat and removes everything"
