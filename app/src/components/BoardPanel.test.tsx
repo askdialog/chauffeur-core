@@ -523,3 +523,26 @@ domTest("a moved workspace's board is read-only while its machine does not answe
     daemon.restore();
   }
 });
+
+domTest("while a step's Save is on its way, its editor is read as sent and a second Enter sends nothing", file, async ({ render, click, fill, until }) => {
+  const answer = deferred<Board>();
+  const daemon = await boardDaemon(async () => board, () => answer.promise);
+  try {
+    const { BoardPanel } = await import("./BoardPanel");
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    daemon.send({ type: "replayed" });
+    await until(() => steps().length === 4);
+    await click('[data-step="s4"] [data-step-text]');
+    await fill('[data-step="s4"] [aria-label="Step text"]', "Ship ticket 2 and 3");
+    key('[data-step="s4"] [aria-label="Step text"]', "Enter");
+    await until(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Step text"]')?.readOnly === true);
+    key('[data-step="s4"] [aria-label="Step text"]', "Enter");
+    key('[data-step="s4"] [aria-label="Step text"]', "Escape");
+    expect(sent(daemon)).toEqual([[{ op: "edit", id: "s4", text: "Ship ticket 2 and 3" }]]);
+    expect(document.querySelector('[aria-label="Step text"]')).not.toBeNull();
+    answer.resolve(answered((steps) => steps.map((step) => (step.id === "s4" ? { ...step, text: "Ship ticket 2 and 3" } : step))));
+    await until(() => !document.querySelector('[aria-label="Step text"]'));
+  } finally {
+    daemon.restore();
+  }
+});

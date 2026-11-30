@@ -440,7 +440,9 @@ function StepEditor({ step, onSave, onClose }: { step: BoardStep; onSave: (op: B
     field.style.height = "auto";
     field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
   }, [text]);
+  // While its Save is on its way the editor is read as it was sent: nothing typed meanwhile is lost.
   const save = async () => {
+    if (saving) return;
     // A day half typed reads as none: it would clear the planned day.
     if (dayInput.current?.validity.badInput) return dayInput.current.focus();
     const op = editOp(opened, text, day);
@@ -463,7 +465,7 @@ function StepEditor({ step, onSave, onClose }: { step: BoardStep; onSave: (op: B
         if (event.key !== "Escape" || composing(event)) return;
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        if (!saving) onClose();
       }}
     >
       <textarea
@@ -472,6 +474,7 @@ function StepEditor({ step, onSave, onClose }: { step: BoardStep; onSave: (op: B
         rows={1}
         className={cx(inputClass, "block resize-none py-1 leading-5")}
         value={text}
+        readOnly={saving}
         autoFocus
         onChange={(event) => setText(event.target.value.replace(/[\r\n]+/g, " "))}
         onKeyDown={onEnter}
@@ -486,6 +489,7 @@ function StepEditor({ step, onSave, onClose }: { step: BoardStep; onSave: (op: B
               aria-label="Planned day"
               className={inputClass}
               value={day}
+              readOnly={saving}
               onChange={(event) => setDay(event.target.value)}
               onKeyDown={onEnter}
             />
@@ -494,6 +498,7 @@ function StepEditor({ step, onSave, onClose }: { step: BoardStep; onSave: (op: B
         {day && (
           <IconButton
             title="Clear the planned day"
+            disabled={saving}
             onClick={() => {
               setDay("");
               dayInput.current?.focus();
@@ -503,7 +508,7 @@ function StepEditor({ step, onSave, onClose }: { step: BoardStep; onSave: (op: B
           </IconButton>
         )}
         <div className="ml-auto flex gap-1.5">
-          <Button size="sm" variant="ghost" onClick={onClose}>
+          <Button size="sm" variant="ghost" disabled={saving} onClick={onClose}>
             Cancel
           </Button>
           <Button size="sm" variant="primary" busy={saving} onClick={() => void save()}>
