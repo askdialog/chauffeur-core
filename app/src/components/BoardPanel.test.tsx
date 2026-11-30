@@ -214,12 +214,14 @@ domTest("a refused note shows the daemon's message and keeps the text, which can
     await until(() => !!document.querySelector(EDIT));
     await click(EDIT);
     await fill(TEXT, "x".repeat(200_000));
+    document.querySelector<HTMLButtonElement>(SAVE)?.focus();
     await click(SAVE);
     expect(editor()?.readOnly).toBe(true);
     expect(document.querySelector<HTMLButtonElement>('[data-testid="note-cancel"]')?.disabled).toBe(true);
     answered.resolve();
     await until(() => document.querySelector('[data-testid="note-error"]')?.textContent === `Could not save the note: ${message}`);
     expect(editor()?.value).toBe("x".repeat(200_000));
+    expect(document.activeElement).toBe(editor());
     expect(document.querySelector('[data-testid="note-changed"]')).toBeNull();
   } finally {
     daemon.restore();

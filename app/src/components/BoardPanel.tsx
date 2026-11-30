@@ -146,6 +146,7 @@ function NoteEditor({
 }) {
   const [saving, setSaving] = useState(false);
   const heading = useId();
+  const field = useRef<HTMLTextAreaElement>(null);
   const save = async () => {
     setSaving(true);
     try {
@@ -153,6 +154,8 @@ function NoteEditor({
       close();
     } catch (error) {
       setDraft(refusedNote(draft, error));
+      // Save, disabled while it was on its way, lost the focus.
+      field.current?.focus();
     } finally {
       setSaving(false);
     }
@@ -171,6 +174,7 @@ function NoteEditor({
         </div>
       )}
       <textarea
+        ref={field}
         aria-labelledby={heading}
         autoFocus
         spellCheck={false}
