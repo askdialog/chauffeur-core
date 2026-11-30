@@ -183,11 +183,13 @@ import type { FoldSectionParams } from "./FoldSectionParams";
 import type { GithubStatus } from "./GithubStatus";
 import type { GitlabConnectParams } from "./GitlabConnectParams";
 import type { GitlabStatus } from "./GitlabStatus";
+import type { GlobalInstructions } from "./GlobalInstructions";
 import type { HelloParams } from "./HelloParams";
 import type { HelloResult } from "./HelloResult";
 import type { HistoryParams } from "./HistoryParams";
 import type { HistoryResult } from "./HistoryResult";
 import type { IdentityState } from "./IdentityState";
+import type { InstructionChangeParams } from "./InstructionChangeParams";
 import type { JsonValue } from "./serde_json/JsonValue";
 import type { JukeboxCommand } from "./JukeboxCommand";
 import type { JukeboxResolveParams } from "./JukeboxResolveParams";
@@ -636,6 +638,8 @@ export type ClientMethods = {
   "prompts.list": [EmptyParams, Array<Prompt>];
   "prompts.save": [PromptSaveParams, Array<Prompt>];
   "prompts.delete": [PromptParams, Array<Prompt>];
+  "instructions.get": [EmptyParams, GlobalInstructions];
+  "instructions.change": [InstructionChangeParams, GlobalInstructions];
   "board.get": [WorkspaceParams, Board];
   "board.update": [BoardUpdateParams, Board];
   "chat.set_brand": [ChatBrandParams, ChatInfo];
@@ -1068,6 +1072,8 @@ export const METHOD_NAMES = [
   "prompts.list",
   "prompts.save",
   "prompts.delete",
+  "instructions.get",
+  "instructions.change",
   "board.get",
   "board.update",
   "chat.set_brand",

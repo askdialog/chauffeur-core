@@ -125,6 +125,10 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::PromptsList(_) => to_value(crate::prompts::list(daemon)?),
         ClientCall::PromptsSave(p) => to_value(crate::prompts::save(daemon, &p)?),
         ClientCall::PromptsDelete(p) => to_value(crate::prompts::delete(daemon, &p.name)?),
+        ClientCall::InstructionsGet(_) => to_value(crate::global_instructions::get_for(daemon)?),
+        ClientCall::InstructionsChange(p) => {
+            to_value(crate::global_instructions::change_for(daemon, &p)?)
+        }
         ClientCall::CloudTransferStart(_) | ClientCall::CloudTransferCancel(_) => {
             unreachable!("reentrant transfer entry points are dispatched separately")
         }

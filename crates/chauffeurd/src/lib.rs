@@ -61,6 +61,7 @@ pub mod genconfig;
 pub mod git;
 pub mod github;
 pub mod gitlab;
+pub mod global_instructions;
 pub mod google;
 pub mod identity;
 pub mod idle;
