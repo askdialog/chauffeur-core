@@ -546,3 +546,23 @@ domTest("while a step's Save is on its way, its editor is read as sent and a sec
     daemon.restore();
   }
 });
+
+domTest("a note being edited when the workspace is archived stays to be read, and cannot be saved", file, async ({ render, click, fill, until }) => {
+  const daemon = await boardDaemon(async () => board, async () => board);
+  try {
+    const { BoardPanel } = await import("./BoardPanel");
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    daemon.send({ type: "replayed" });
+    await until(() => !!document.querySelector(EDIT));
+    await click(EDIT);
+    await fill(TEXT, "Mine");
+    await render(<BoardPanel workspace={{ ...workspace, state: "archived" }} session={daemon.session} />);
+    await until(() => !!document.querySelector('[data-testid="board-locked"]'));
+    expect(editor()?.value).toBe("Mine");
+    expect(editor()?.readOnly).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>(SAVE)?.disabled).toBe(true);
+    expect(daemon.updates()).toEqual([]);
+  } finally {
+    daemon.restore();
+  }
+});

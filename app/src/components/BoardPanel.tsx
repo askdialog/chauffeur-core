@@ -133,6 +133,7 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
   };
   // The session's draft, not this tab's: the tab may be hidden and shown again meanwhile.
   const saveNote = async (sent: NoteDraft) => {
+    if (lock) return;
     session.setNoteDraft({ ...sent, saving: true });
     try {
       await session.updateBoard([{ op: "set_note", text: sent.text, version: sent.version }]);
@@ -228,6 +229,7 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
               onSave={() => void saveNote(draft)}
               onCancel={closeNote}
               divided={steps.length > 0}
+              locked={!!lock}
             />
           ) : note.text.trim() ? (
             <section aria-label="Note" className={cx(steps.length > 0 && "border-t border-line pt-4")}>
@@ -606,7 +608,10 @@ function NoteHeading({ id, children }: { id?: string; children?: ReactNode }) {
   );
 }
 
-/** The note's markdown being edited; Save is offered once the text differs from the note. */
+/**
+ * The note's markdown being edited; Save is offered once the text differs from the note. Locked
+ * (the workspace archived or its machine gone meanwhile), the text stays to be read or copied.
+ */
 function NoteEditor({
   draft,
   unchanged,
@@ -615,6 +620,7 @@ function NoteEditor({
   onSave,
   onCancel,
   divided,
+  locked,
 }: {
   draft: NoteDraft;
   unchanged: boolean;
@@ -623,6 +629,7 @@ function NoteEditor({
   onSave: () => void;
   onCancel: () => void;
   divided: boolean;
+  locked: boolean;
 }) {
   const heading = useId();
   return (
@@ -642,7 +649,7 @@ function NoteEditor({
         ref={field}
         aria-labelledby={heading}
         spellCheck={false}
-        readOnly={draft.saving}
+        readOnly={draft.saving || locked}
         value={draft.text}
         placeholder="Context, decisions, links: markdown"
         onChange={(event) => onChange(event.target.value)}
@@ -658,7 +665,7 @@ function NoteEditor({
         <Button variant="ghost" size="sm" disabled={draft.saving} onClick={onCancel} data-testid="note-cancel">
           Cancel
         </Button>
-        <Button variant="primary" size="sm" busy={draft.saving} disabled={unchanged} onClick={onSave} data-testid="note-save">
+        <Button variant="primary" size="sm" busy={draft.saving} disabled={unchanged || locked} onClick={onSave} data-testid="note-save">
           Save
         </Button>
       </div>
