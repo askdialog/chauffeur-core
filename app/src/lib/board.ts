@@ -1,12 +1,34 @@
 // A workspace's board as the Board tab shows it (docs/adr/workspace-board.md): read with
-// `board.get`, then replaced by each `board_updated`. Read-only here: the tab does not edit it.
-// And its progress, `done/total`, on the tab's label and on the workspace's sidebar row (there
+// `board.get`, then replaced by each `board_updated`; and its note as the user edits it. And its
+// progress, `done/total`, on the tab's label and on the workspace's sidebar row (there
 // from `WorkspaceInfo.board_progress`).
 
-import type { Board, ChatProgress } from "@chauffeur/protocol";
+import { type Board, type BoardNote, type ChatProgress, ErrorCode } from "@chauffeur/protocol";
+import { errorMessage, RpcCallError } from "./rpc";
 
 /** The board as last read: on its way, read, or why it could not be. */
 export type BoardLoad = { status: "loading" } | { status: "ready"; board: Board } | { status: "error"; message: string };
+
+/**
+ * The note as the user edits it: their text, the note's version it replaces, whether its Save is
+ * on its way, and why the last one was refused: `changed` holds the note an agent or another
+ * window saved meanwhile.
+ */
+export type NoteDraft = { text: string; version: number; saving: boolean; changed: BoardNote | null; error: string | null };
+
+/** The draft once a Save was refused: the user's text kept, at the current note's version when the note changed meanwhile, so that Save again replaces it. */
+export function refusedNote(draft: NoteDraft, error: unknown): NoteDraft {
+  const current = error instanceof RpcCallError && error.code === ErrorCode.CONFLICT ? noteOf(error.data) : null;
+  if (current) return { ...draft, saving: false, version: current.version, changed: current, error: null };
+  return { ...draft, saving: false, error: errorMessage(error) };
+}
+
+/** The note `set_note`'s stale-version refusal carries (`{note}`), or null. */
+function noteOf(data: unknown): BoardNote | null {
+  const note = typeof data === "object" && data !== null && "note" in data ? data.note : null;
+  if (typeof note !== "object" || note === null || !("text" in note) || !("version" in note)) return null;
+  return typeof note.text === "string" && typeof note.version === "number" ? { text: note.text, version: note.version } : null;
+}
 
 /** A planned day (`YYYY-MM-DD`, a day of the calendar, not a moment) as "2 Dec", the year added when not this year's. */
 export function plannedText(day: string, now: Date): string {
