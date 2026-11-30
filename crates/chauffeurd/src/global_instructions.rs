@@ -605,11 +605,20 @@ fn find(file: &Loaded, text: &str, nth: u32) -> Result<Block> {
         })
 }
 
-/// `block`, unless it holds a comment, which the page would edit or remove with it.
+/// `block`, when the page can change it surely: not one holding a comment (which the page would
+/// change with it), a quote, HTML or a table line, nor a list item running on a line not
+/// indented under it, whose end Markdown decides by rules the page does not follow.
 fn changeable(block: Block, file: &Loaded) -> Result<Block> {
-    if block.text.contains("<!--") {
+    let unsure = block.lazy
+        || block.text.contains("<!--")
+        || block
+            .text
+            .lines()
+            .any(|line| line.trim_start().starts_with(['>', '<', '|']));
+    if unsure {
         return Err(Error::BadRequest(format!(
-            "This instruction holds a comment in {}: change it in your editor, where the comment shows",
+            "This instruction holds more than plain text in {} (a comment, a quote, HTML, a table, \
+             or a line not indented under it): change it in your editor",
             file.path
         )));
     }
@@ -665,6 +674,9 @@ struct Block {
     item: Option<String>,
     /// What goes before each of its other lines.
     indent: String,
+    /// A list item running on a line not indented under its text: where it ends is Markdown's
+    /// subtler rules, so the page leaves it to the editor.
+    lazy: bool,
 }
 
 /// A heading of a file: its line, level and title.
@@ -793,6 +805,10 @@ fn comment(line: &str) -> bool {
     line.trim_start().starts_with("<!--")
 }
 
+fn quote(line: &str) -> bool {
+    width(line) <= 3 && line.trim_start().starts_with('>')
+}
+
 /// Where a list item's text starts, after its indentation, its mark and the space after it: its
 /// column, and its byte.
 fn item(line: &str) -> Option<(usize, usize)> {
@@ -850,6 +866,7 @@ fn interrupts(line: &str) -> bool {
         || fence(line).is_some()
         || item(line).is_some()
         || comment(line)
+        || quote(line)
 }
 
 /// What ends a paragraph: a numbered line other than 1 does not.
@@ -860,6 +877,7 @@ fn ends_paragraph(line: &str) -> bool {
         || fence(line).is_some()
         || starts_list(line)
         || comment(line)
+        || quote(line)
 }
 
 fn parse(text: &str) -> Parsed {
@@ -908,6 +926,7 @@ fn parse(text: &str) -> Parsed {
                 // A fence opened inside the item, and whether its last line was paragraph text,
                 // which alone continues on a line less indented (a lazy line).
                 let mut open: Option<String> = None;
+                let mut ran_on = false;
                 let mut lazy = follow(&mut open, &current[bytes.min(current.len())..]);
                 i += 1;
                 while i < all.len() {
@@ -928,6 +947,7 @@ fn parse(text: &str) -> Parsed {
                     } else if !lazy || interrupts(next) {
                         break;
                     } else {
+                        ran_on = true;
                         i += 1;
                     }
                 }
@@ -938,7 +958,7 @@ fn parse(text: &str) -> Parsed {
                 } else {
                     format!("{mark} ")
                 };
-                (Some((column, bytes)), Some(mark))
+                (Some((column, bytes, ran_on)), Some(mark))
             } else {
                 i += 1;
                 let mut setext = None;
@@ -961,12 +981,12 @@ fn parse(text: &str) -> Parsed {
                 (None, None)
             };
             // A list item's lines lose the columns of its mark; a paragraph's, those of its first.
-            let columns = column.map_or(width(current), |(columns, _)| columns);
+            let columns = column.map_or(width(current), |(columns, _, _)| columns);
             let text = (start..i)
                 .map(|n| {
                     let raw = line(n);
                     let cut = match (n == start, column) {
-                        (true, Some((_, bytes))) => bytes.min(raw.len()),
+                        (true, Some((_, bytes, _))) => bytes.min(raw.len()),
                         _ => after_columns(raw, columns),
                     };
                     raw[cut..].trim_end()
@@ -980,9 +1000,10 @@ fn parse(text: &str) -> Parsed {
                 text,
                 headings: under.clone(),
                 indent: match column {
-                    Some((columns, _)) => " ".repeat(columns),
+                    Some((columns, _, _)) => " ".repeat(columns),
                     None => current[..indent_of(current)].to_string(),
                 },
+                lazy: column.is_some_and(|(_, _, lazy)| lazy),
                 item: item_mark,
             });
         }
@@ -1007,8 +1028,10 @@ fn follow(open: &mut Option<String>, own: &str) -> bool {
             // Paragraph text alone: not a fence, a heading, a rule, a comment or indented code.
             open.is_none()
                 && heading(own).is_none()
+                && underline(own).is_none()
                 && !rule(own)
                 && !comment(own)
+                && !quote(own)
                 && width(own) < 4
         }
     }
@@ -2452,6 +2475,19 @@ mod tests {
             texts("-     echo keep\nOutside paragraph\n"),
             vec!["    echo keep", "Outside paragraph"]
         );
+        // An underline in an item makes a heading there, and a quote is a block of its own.
+        assert_eq!(
+            texts("- Parent\n  ===\nOutside paragraph\n"),
+            vec!["Parent\n===", "Outside paragraph"]
+        );
+        assert_eq!(
+            texts("- Rule\n> Separate note\n"),
+            vec!["Rule", "> Separate note"]
+        );
+        assert_eq!(
+            texts("Paragraph\n> Separate note\n"),
+            vec!["Paragraph", "> Separate note"]
+        );
         // Spaces then a tab after the mark: the text is at column 4, the line below a sibling.
         assert_eq!(
             texts("- \tParent\n   - Sibling\n"),
@@ -2593,6 +2629,24 @@ mod tests {
         });
         assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
         assert_eq!(read(&f.claude()), big);
+    }
+
+    #[test]
+    fn an_instruction_the_page_cannot_bound_surely_is_left_to_the_editor() {
+        let f = fixture();
+        let text = "- Item\nrunning on\n\n> A quote\n\n<div>html</div>\n";
+        std::fs::write(f.claude(), text).unwrap();
+        for words in ["Item\nrunning on", "> A quote", "<div>html</div>"] {
+            let refused = f.change(InstructionChange::Remove {
+                text: words.into(),
+                at: vec![at(Claude)],
+            });
+            assert!(
+                matches!(refused, Err(Error::BadRequest(_))),
+                "{words:?}: {refused:?}"
+            );
+        }
+        assert_eq!(read(&f.claude()), text);
     }
 
     #[test]
