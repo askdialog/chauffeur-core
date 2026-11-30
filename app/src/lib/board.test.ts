@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Board, BoardStep } from "@chauffeur/protocol";
-import { boardCount, boardProgress, type NoteDraft, plannedText, refusedNote } from "./board";
+import { boardCount, boardLock, boardProgress, dropSide, editOp, moveOp, type NoteDraft, plannedText, refusalText, refusedNote, tickOp } from "./board";
 import { RpcCallError } from "./rpc";
 
 const step = (id: string, status: BoardStep["status"]): BoardStep => ({ id, text: id, status, created_at: "2026-11-30T09:00:00Z" });
@@ -61,5 +61,87 @@ describe("a refused Save of the note", () => {
     expect(refusedNote(draft, tooLong)).toEqual({ ...draft, saving: false, error: "a note holds at most 100 KB" });
     // An archived workspace's refusal is a conflict too, without a note.
     expect(refusedNote(draft, stale(null))).toEqual({ ...draft, saving: false, error: "operation 1 (set_note): the note is no longer at version 3" });
+  });
+});
+
+describe("each gesture on a step is one operation of board.update", () => {
+  const steps = [step("s1", "done"), step("s2", "in_progress"), step("s3", "blocked"), step("s4", "pending")];
+
+  test("ticking marks a step done, unticking marks it pending, whatever it was", () => {
+    expect(tickOp(step("s4", "pending"))).toEqual({ op: "set_status", id: "s4", status: "done" });
+    expect(tickOp(step("s2", "in_progress"))).toEqual({ op: "set_status", id: "s2", status: "done" });
+    expect(tickOp(step("s3", "blocked"))).toEqual({ op: "set_status", id: "s3", status: "done" });
+    expect(tickOp(step("s1", "done"))).toEqual({ op: "set_status", id: "s1", status: "pending" });
+  });
+
+  test("an edit sends only what changed, an emptied planned day clearing it, and nothing when nothing changed", () => {
+    const planned: BoardStep = { ...step("s2", "pending"), text: "Test on staging", planned_on: "2026-12-02" };
+    expect(editOp(planned, "Test on prod", "2026-12-02")).toEqual({ op: "edit", id: "s2", text: "Test on prod" });
+    expect(editOp(planned, "Test on staging", "2026-12-04")).toEqual({ op: "edit", id: "s2", planned_on: "2026-12-04" });
+    expect(editOp(planned, "Test on staging", "")).toEqual({ op: "edit", id: "s2", planned_on: "" });
+    expect(editOp(planned, "Ship", "")).toEqual({ op: "edit", id: "s2", text: "Ship", planned_on: "" });
+    expect(editOp(planned, "  Test on staging ", "2026-12-02")).toBeNull();
+    expect(editOp({ ...planned, planned_on: undefined }, "Test on staging", "")).toBeNull();
+  });
+
+  test("an emptied text is sent, for the daemon to refuse with its reason", () => {
+    expect(editOp(step("s2", "pending"), "  ", "")).toEqual({ op: "edit", id: "s2", text: "  " });
+  });
+
+  test("moving a step up or down, or dropping it on another, puts it at that step's place", () => {
+    expect(moveOp(steps, "s3", 1)).toEqual({ op: "move", id: "s3", position: 1 });
+    expect(moveOp(steps, "s1", 3)).toEqual({ op: "move", id: "s1", position: 3 });
+    expect(moveOp(steps, "s4", 0)).toEqual({ op: "move", id: "s4", position: 0 });
+  });
+
+  test("a step dragged over another shows where it would land: above it coming from below, below it coming from above", () => {
+    expect(dropSide(steps, "s4", "s2")).toBe("above");
+    expect(dropSide(steps, "s1", "s3")).toBe("below");
+    expect(dropSide(steps, "s2", "s2")).toBeNull();
+    expect(dropSide(steps, null, "s2")).toBeNull();
+  });
+
+  test("a step moved to its own place, past either end, or no longer on the board is not moved", () => {
+    expect(moveOp(steps, "s2", 1)).toBeNull();
+    expect(moveOp(steps, "s1", -1)).toBeNull();
+    expect(moveOp(steps, "s4", 4)).toBeNull();
+    expect(moveOp(steps, "s9", 0)).toBeNull();
+  });
+});
+
+describe("who can change a board in the Board tab", () => {
+  test("anyone, in a ready workspace", () => {
+    expect(boardLock("ready", false)).toBeNull();
+  });
+
+  test("nobody in an archived workspace, nor one being archived or whose archive failed: it is restored first", () => {
+    for (const state of ["archived", "archiving", "cleanup_failed"] as const) {
+      expect(boardLock(state, false)).toBe("This workspace is archived: restore it to change its board.");
+    }
+  });
+
+  test("nobody while the machine a moved workspace runs on does not answer", () => {
+    expect(boardLock("ready", true)).toBe("The machine this workspace runs on does not answer: its board can be changed once it does.");
+  });
+
+  test("nobody in a workspace being created or restored, until it is ready", () => {
+    expect(boardLock("creating", false)).toBe("This workspace is not ready yet: its board can be changed once it is.");
+  });
+});
+
+describe("a refused change, as the tab says it", () => {
+  test("names what failed, then the daemon's reason without the number of the operation in its batch", () => {
+    expect(refusalText("Could not save the step", "operation 1 (edit): a step's text is empty; nothing was changed")).toBe(
+      "Could not save the step: a step's text is empty; nothing was changed",
+    );
+    expect(refusalText("Could not add the step", "operation 12 (set_status): the board has no step s3; nothing was changed")).toBe(
+      "Could not add the step: the board has no step s3; nothing was changed",
+    );
+  });
+
+  test("keeps any other message whole", () => {
+    expect(refusalText("Could not move the step", "board-demo is archived, its board kept as it was: `chauffeur restore board-demo` to change it")).toBe(
+      "Could not move the step: board-demo is archived, its board kept as it was: `chauffeur restore board-demo` to change it",
+    );
   });
 });

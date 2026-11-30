@@ -6,7 +6,7 @@
 // takes it in two: the end of each chat (and the workspace's own events) first, shown at once,
 // then what came before, folded apart and put under the end in one go (`partial` until then).
 
-import type { BoardOp, EventEnvelope, LoginSessionInfo, ProcessInfo, TerminalInfo } from "@chauffeur/protocol";
+import type { Board, BoardOp, EventEnvelope, LoginSessionInfo, ProcessInfo, TerminalInfo } from "@chauffeur/protocol";
 import { useEffect, useSyncExternalStore } from "react";
 import type { BoardLoad, NoteDraft } from "@/lib/board";
 import { base64ToBytes } from "@/lib/format";
@@ -248,11 +248,18 @@ export class WorkspaceSession {
 
   /**
    * Changes the board and shows the board the daemon answers, unless a newer one came meanwhile
-   * (its own `board_updated` usually comes first); a refusal is thrown for the caller to show.
+   * (its own `board_updated` usually comes first). Refused, the board is read again (another chat
+   * may have changed it meanwhile) and the refusal thrown for the caller to show.
    */
   async updateBoard(ops: BoardOp[]) {
     const turn = this.boardTurn;
-    const board = await client.call("board.update", { workspace: this.workspaceId, ops });
+    let board: Board;
+    try {
+      board = await client.call("board.update", { workspace: this.workspaceId, ops });
+    } catch (error) {
+      this.readBoard();
+      throw error;
+    }
     if (turn === this.boardTurn) this.setBoard(++this.boardTurn, { status: "ready", board });
   }
 
