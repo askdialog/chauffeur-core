@@ -550,6 +550,8 @@ function AddStep({ inList, adding, refusal, onOpen, onClose, onAdd }: {
         <Button ref={button} size="sm" variant={inList ? "ghost" : "secondary"} className={cx(inList && "-ml-2")} data-testid="board-add-step" onClick={onOpen}>
           <Plus size={13} /> Add step
         </Button>
+        {/* Closed while its add was on its way: the refusal still shows, its text back in the field. */}
+        {refusal && <Refusal message={refusal} />}
       </div>
     );
   }

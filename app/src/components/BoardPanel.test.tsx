@@ -592,3 +592,30 @@ domTest("a refused change whose board then cannot be read still says why it was 
     daemon.restore();
   }
 });
+
+domTest("Add step closed while its add is on its way still says why it was refused, and gives the text back", file, async ({ render, click, fill, until }) => {
+  const { RpcCallError } = await import("@/lib/rpc");
+  let refuse!: (error: unknown) => void;
+  const answer = new Promise<Board>((_, reject) => {
+    refuse = reject;
+  });
+  const daemon = await boardDaemon(async () => board, () => answer);
+  try {
+    const { BoardPanel } = await import("./BoardPanel");
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    daemon.send({ type: "replayed" });
+    await until(() => steps().length === 4);
+    await click('[data-testid="board-add-step"]');
+    await fill('input[aria-label="New step"]', "Ship ticket 3");
+    key('input[aria-label="New step"]', "Enter");
+    key('input[aria-label="New step"]', "Escape");
+    await until(() => !document.querySelector('input[aria-label="New step"]'));
+    refuse(new RpcCallError("board.update", { code: 400, message: "operation 1 (add): a board holds at most 200 steps; nothing was changed" }));
+    await until(() => !!document.querySelector('[role="alert"]'));
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe("Could not add the step: a board holds at most 200 steps; nothing was changed");
+    await click('[data-testid="board-add-step"]');
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="New step"]')?.value).toBe("Ship ticket 3");
+  } finally {
+    daemon.restore();
+  }
+});
