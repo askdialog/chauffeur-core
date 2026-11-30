@@ -24351,24 +24351,26 @@ async fn a_workspaces_board_progress_is_in_its_info_and_published_at_each_change
     };
     let progress = |done, total| Some(ChatProgress { done, total });
     let mut live = d.events.subscribe();
-    // The next time the workspace is published, with what it then shows.
+    // Waits for the workspace to be published showing `progress`.
     async fn published(
         live: &mut tokio::sync::broadcast::Receiver<Arc<chauffeur_protocol::events::EventEnvelope>>,
         id: &str,
-    ) -> Option<ChatProgress> {
+        progress: Option<ChatProgress>,
+    ) {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let Event::Registry {
                     event: RegistryEvent::WorkspaceUpserted { workspace },
                 } = &live.recv().await.unwrap().event
                     && workspace.id == id
+                    && workspace.board_progress == progress
                 {
-                    break workspace.board_progress;
+                    break;
                 }
             }
         })
         .await
-        .expect("the workspace is published")
+        .unwrap_or_else(|_| panic!("the workspace is published with {progress:?}"))
     }
 
     // No board: no progress, not even an empty one.
@@ -24383,20 +24385,19 @@ async fn a_workspaces_board_progress_is_in_its_info_and_published_at_each_change
     ]))
     .await
     .unwrap();
-    assert_eq!(published(&mut live, &ws.id).await, progress(0, 3));
+    published(&mut live, &ws.id, progress(0, 3)).await;
     assert_eq!(listed(list().await.unwrap()), progress(0, 3));
     update(json!([{ "op": "set_status", "id": "s1", "status": "done" }]))
         .await
         .unwrap();
-    assert_eq!(published(&mut live, &ws.id).await, progress(1, 3));
+    published(&mut live, &ws.id, progress(1, 3)).await;
     // Only `done` steps count as done.
     update(json!([{ "op": "set_status", "id": "s2", "status": "in_progress" }]))
         .await
         .unwrap();
-    assert_eq!(published(&mut live, &ws.id).await, progress(1, 3));
+    published(&mut live, &ws.id, progress(1, 3)).await;
     // An agent's change, through its tool, too.
     let chat = new_chat(d, &ws.id).await;
-    published(&mut live, &ws.id).await;
     d.chats
         .tool_update_board(
             &chat.id,
@@ -24406,7 +24407,7 @@ async fn a_workspaces_board_progress_is_in_its_info_and_published_at_each_change
             }],
         )
         .unwrap();
-    assert_eq!(published(&mut live, &ws.id).await, progress(2, 3));
+    published(&mut live, &ws.id, progress(2, 3)).await;
     assert_eq!(
         serde_json::from_value::<WorkspaceInfo>(get().await.unwrap())
             .unwrap()
@@ -24423,7 +24424,7 @@ async fn a_workspaces_board_progress_is_in_its_info_and_published_at_each_change
     ]))
     .await
     .unwrap();
-    assert_eq!(published(&mut live, &ws.id).await, None);
+    published(&mut live, &ws.id, None).await;
     assert!(get().await.unwrap().get("board_progress").is_none());
 
     // A broken file gives no progress, never an error of the list; mended, it counts again.

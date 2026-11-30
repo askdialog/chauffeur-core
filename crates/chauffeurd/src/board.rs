@@ -115,7 +115,7 @@ fn progress_of(file: &Path) -> Option<ChatProgress> {
             })
         }
         Err(error) => {
-            tracing::warn!(%error, "could not read a board's progress");
+            tracing::warn!(%error, file = %file.display(), "could not read a board's progress");
             None
         }
     };
@@ -128,7 +128,7 @@ fn progress_of(file: &Path) -> Option<ChatProgress> {
 
 /// Applies every operation, or none, writes the board and tells the workspace's subscribers.
 pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
-    let _writing = WRITING.lock().unwrap();
+    let writing = WRITING.lock().unwrap();
     let row = daemon.workspaces.row(&params.workspace)?;
     // Its notes are being moved (creation of a restore, archive) or are in the archive.
     match row.state {
@@ -147,7 +147,7 @@ pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
         }
     }
     // A workspace that moved, or is moving, to another machine has its board there.
-    let _admission = daemon.execution.admit(&row.id)?;
+    let admission = daemon.execution.admit(&row.id)?;
     let notes = daemon.workspaces.notes_dir(&row);
     let mut stored = read(&notes.join(FILE))?;
     if params.ops.is_empty() {
@@ -167,7 +167,9 @@ pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
             board: stored.board.clone(),
         },
     );
-    // The sidebar's count (`WorkspaceInfo.board_progress`).
+    // The sidebar's count (`WorkspaceInfo.board_progress`), once the board's writers are free: each
+    // publish reads the file as it then is.
+    drop((admission, writing));
     daemon.workspaces.publish(&row.id);
     Ok(stored.board)
 }
