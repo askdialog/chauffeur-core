@@ -3999,6 +3999,33 @@ pub struct NewsShowParams {
 #[ts(export)]
 pub struct UsageResult {
     pub agents: Vec<AgentUsage>,
+    /// How far the memory has taken up what was learned before its night's pass first ran; none
+    /// where it does not run (a cloud worker, before the first pass).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_take_up: Option<MemoryTakeUp>,
+}
+
+/// The taking up, once, of what was learned before the night's pass over the repos' memories
+/// first ran: old workspaces' memories and the conversations of the 60 days before, a few model
+/// calls a night (docs/adr/memory-in-the-agents-own-files.md).
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct MemoryTakeUp {
+    /// The repos whose memory Chauffeur writes, and those of them taken up already.
+    pub repos: u32,
+    pub repos_done: u32,
+    /// Conversations of those repos read, and still to read (some may wait for their end).
+    pub conversations_read: u32,
+    pub conversations_left: u32,
+    /// Model calls it makes a night at most, on top of the night's pass.
+    pub calls_a_night: u32,
+    /// The night these numbers are of, RFC 3339.
+    pub as_of: String,
+    /// Why it stopped early last night (the plan's limits), when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stopped: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

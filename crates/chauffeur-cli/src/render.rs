@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use chauffeur_protocol::board::{Board, BoardStepStatus};
 use chauffeur_protocol::client::{
     ContextUsageResult, EnvReloadResult, GithubConnecting, GithubStatus, GitlabConnecting,
-    GitlabStatus, JevSettings, OllamaInstalling, OllamaPull, OllamaRunning, OllamaStatus,
-    OpenRequest, ProcessInfo, SubagentMessagesResult,
+    GitlabStatus, JevSettings, MemoryTakeUp, OllamaInstalling, OllamaPull, OllamaRunning,
+    OllamaStatus, OpenRequest, ProcessInfo, SubagentMessagesResult,
 };
 use chauffeur_protocol::events::{
     ChatEvent, CompactionBy, ContextCategoryKind, Event, EventEnvelope, RegistryEvent, TaskKind,
@@ -102,6 +102,29 @@ pub fn board(board: &Board) -> String {
 }
 
 /// `Jev compaction: on, from 60% of the context, key saved`.
+/// The line of `chauffeur usage` saying how far the memory took up what was learned before its
+/// night's pass first ran, as of the last night.
+pub fn memory_take_up(m: &MemoryTakeUp) -> String {
+    let head = "Memory, what was learned before:";
+    if m.repos == 0 {
+        return format!("{head} no repo has its memory written by Chauffeur");
+    }
+    if m.repos_done == m.repos {
+        return format!(
+            "{head} taken up in all {} repos ({} conversations read)",
+            m.repos, m.conversations_read
+        );
+    }
+    let mut line = format!(
+        "{head} {} of {} repos done, {} conversations read, {} left; up to {} calls a night after the night's pass",
+        m.repos_done, m.repos, m.conversations_read, m.conversations_left, m.calls_a_night
+    );
+    if let Some(why) = &m.stopped {
+        line.push_str(&format!(" (last night it stopped early: {why})"));
+    }
+    line
+}
+
 pub fn jev(settings: &JevSettings) -> String {
     format!(
         "Jev compaction of Claude and Codex chats: {}, from {}% of the context, {}",
@@ -1481,6 +1504,28 @@ pub fn workspace_share(s: &chauffeur_protocol::client::WorkspaceShareState) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_memory_take_up_says_how_far_it_is_and_why_it_stopped() {
+        let mut m = MemoryTakeUp {
+            repos: 3,
+            repos_done: 1,
+            conversations_read: 40,
+            conversations_left: 25,
+            calls_a_night: 8,
+            as_of: "2026-12-01T04:20:00.000Z".into(),
+            stopped: Some("Claude Code has used 55% of its 5h limit".into()),
+        };
+        assert_eq!(
+            memory_take_up(&m),
+            "Memory, what was learned before: 1 of 3 repos done, 40 conversations read, 25 left; up to 8 calls a night after the night's pass (last night it stopped early: Claude Code has used 55% of its 5h limit)"
+        );
+        m.repos_done = 3;
+        assert_eq!(
+            memory_take_up(&m),
+            "Memory, what was learned before: taken up in all 3 repos (40 conversations read)"
+        );
+    }
 
     #[test]
     fn a_context_reading_reads_as_claude_code_shows_it() {

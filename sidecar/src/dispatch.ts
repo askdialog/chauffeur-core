@@ -199,7 +199,10 @@ export function createDispatcher(
         cwd: string(p, "cwd"), env: stringMap(p.env ?? {}), output: string(p, "output"), live,
       }, environment);
     },
-    "memory.folders": (params) => memoryFolders(strings(object(params).dirs, "dirs"), environment),
+    "memory.folders": (params) => {
+      const p = object(params);
+      return memoryFolders(strings(p.dirs, "dirs"), environment, optionalBoolean(p, "gone") ?? false);
+    },
     "sidecar.ping": (): PingResult => ({ sidecar_version: SIDECAR_VERSION, agents: sessions.versions() }),
     "sidecar.set_env": (params) => {
       replaceEnvironment(environment, stringMap(object(params).env));

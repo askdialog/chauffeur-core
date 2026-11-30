@@ -281,6 +281,20 @@ CREATE TABLE IF NOT EXISTS memory_pass_reads (
     seq INTEGER NOT NULL,
     PRIMARY KEY (repo, chat_id)
 );
+-- What the memory took up, once, of what was learned before its night's pass first ran, per
+-- repo: each conversation (its chat id) and each note of an old workspace's memory
+-- (`note:<path>`) read, never read again.
+CREATE TABLE IF NOT EXISTS memory_take_up_reads (
+    repo TEXT NOT NULL,
+    item TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (repo, item)
+);
+-- The repos for which everything from before was taken up: never again.
+CREATE TABLE IF NOT EXISTS memory_take_up (
+    repo TEXT PRIMARY KEY,
+    done_at TEXT NOT NULL
+);
 -- A workspace's Claude Code memory folder, as the sidecar last named it: once the workspace is
 -- archived its folder is gone, and the sidecar names none.
 CREATE TABLE IF NOT EXISTS workspace_memory_folders (

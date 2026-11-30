@@ -1004,7 +1004,7 @@ pub(crate) fn remove_at(dir: &File, name: &str, expected: &str) -> io::Result<bo
 
 /// The repo a note is about: the workspace's only repo, else the one repo it names; none when it
 /// names none or several.
-fn repo_of<'r>(text: &str, repos: &'r [Repo]) -> Option<&'r Repo> {
+pub(crate) fn repo_of<'r>(text: &str, repos: &'r [Repo]) -> Option<&'r Repo> {
     if let [only] = repos {
         return Some(only);
     }
