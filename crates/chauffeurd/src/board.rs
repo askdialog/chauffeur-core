@@ -15,10 +15,11 @@ use chauffeur_protocol::board::{
     Board, BoardNote, BoardOp, BoardStep, BoardStepStatus, BoardUpdateParams,
 };
 use chauffeur_protocol::events::WorkspaceEvent;
-use chauffeur_protocol::model::{ChatProgress, WorkspaceState};
+use chauffeur_protocol::model::{ChatKind, ChatProgress, WorkspaceState};
 use serde::{Deserialize, Serialize};
 
 use crate::store::{WorkspaceRow, now};
+use crate::user_changes::{self, About};
 use crate::{Daemon, Error, Result};
 
 const FILE: &str = "board.json";
@@ -51,6 +52,14 @@ struct Stamp {
     modified: Option<SystemTime>,
     len: u64,
     inode: u64,
+}
+
+/// Who changes a board: the user's changes are told to the workspace's chats, an agent's are not
+/// (agents read the board).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Writer {
+    User,
+    Agent,
 }
 
 /// The file: the board, and the last id given, so that a removed step's id is never given again.
@@ -125,8 +134,9 @@ fn progress_of(file: &Path) -> Option<ChatProgress> {
     progress
 }
 
-/// Applies every operation, or none, writes the board and tells the workspace's subscribers.
-pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
+/// Applies every operation, or none, writes the board and tells the workspace's subscribers, and
+/// the user's changes to its chats.
+pub fn update(daemon: &Daemon, params: &BoardUpdateParams, writer: Writer) -> Result<Board> {
     let writing = WRITING.lock().unwrap();
     let row = daemon.workspaces.row(&params.workspace)?;
     // Its notes are being moved (creation of a restore, archive) or are in the archive.
@@ -154,8 +164,12 @@ pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
     }
     let on_disk = stored.board.note.clone();
     let at = now();
+    let mut changes = Vec::new();
     for (n, op) in params.ops.iter().enumerate() {
-        apply(&mut stored, op, &at).map_err(|error| in_operation(n + 1, op, error, &on_disk))?;
+        changes.extend(
+            apply(&mut stored, op, &at)
+                .map_err(|error| in_operation(n + 1, op, error, &on_disk))?,
+        );
     }
     let text = serde_json::to_string_pretty(&stored).expect("a board serializes");
     write(&notes, &text)
@@ -166,11 +180,31 @@ pub fn update(daemon: &Daemon, params: &BoardUpdateParams) -> Result<Board> {
             board: stored.board.clone(),
         },
     );
+    // While the board's writers wait, so that each chat is told the changes in the order made.
+    if writer == Writer::User {
+        tell_chats(daemon, &row.id, &changes);
+    }
     // The sidebar's count (`WorkspaceInfo.board_progress`), once the board's writers are free: each
     // publish reads the file as it then is.
     drop((admission, writing));
     daemon.workspaces.publish(&row.id);
     Ok(stored.board)
+}
+
+/// Each open chat of the workspace that keeps the board reads `changes` after its next message.
+fn tell_chats(daemon: &Daemon, workspace_id: &str, changes: &[String]) {
+    let chats = match daemon.store.chats_of(workspace_id) {
+        Ok(chats) => chats,
+        Err(error) => {
+            tracing::warn!(%error, workspace = workspace_id, "could not tell the chats of a change to the board");
+            return;
+        }
+    };
+    for chat in chats {
+        if chat.kind == ChatKind::Chat && !chat.closed {
+            user_changes::tell(&chat.id, About::Board, changes);
+        }
+    }
 }
 
 fn read(file: &Path) -> Result<Stored> {
@@ -212,7 +246,9 @@ fn write(notes: &Path, text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn apply(stored: &mut Stored, op: &BoardOp, at: &str) -> Result<()> {
+/// Applies `op`; returns what it changed, as the workspace's chats are told it, the step named by
+/// its text before the change.
+fn apply(stored: &mut Stored, op: &BoardOp, at: &str) -> Result<Vec<String>> {
     let steps = &mut stored.board.steps;
     match op {
         BoardOp::Add {
@@ -235,6 +271,10 @@ fn apply(stored: &mut Stored, op: &BoardOp, at: &str) -> Result<()> {
                 Some(position) => within(*position, steps.len() + 1)?,
                 None => steps.len(),
             };
+            let added = match &planned_on {
+                Some(day) => format!("added '{text}' (position {index}, planned for {day})"),
+                None => format!("added '{text}' (position {index})"),
+            };
             stored.last_id += 1;
             steps.insert(
                 index,
@@ -248,6 +288,7 @@ fn apply(stored: &mut Stored, op: &BoardOp, at: &str) -> Result<()> {
                     planned_on,
                 },
             );
+            Ok(vec![added])
         }
         BoardOp::Edit {
             id,
@@ -256,16 +297,35 @@ fn apply(stored: &mut Stored, op: &BoardOp, at: &str) -> Result<()> {
         } => {
             let index = index_of(steps, id)?;
             let step = &mut steps[index];
+            let was = step.text.clone();
+            let mut changes = Vec::new();
             if let Some(text) = text {
-                step.text = step_text(text)?;
+                let text = step_text(text)?;
+                if text != step.text {
+                    changes.push(format!("changed '{was}' to '{text}'"));
+                    step.text = text;
+                }
             }
             if let Some(day) = planned_on {
-                step.planned_on = planned_day(day)?;
+                let day = planned_day(day)?;
+                if day != step.planned_on {
+                    changes.push(match &day {
+                        Some(day) => format!("planned '{was}' for {day}"),
+                        None => format!("cleared the planned day of '{was}'"),
+                    });
+                    step.planned_on = day;
+                }
             }
+            Ok(changes)
         }
         BoardOp::SetStatus { id, status } => {
             let index = index_of(steps, id)?;
             let step = &mut steps[index];
+            let changes = if step.status == *status {
+                Vec::new()
+            } else {
+                vec![format!("marked '{}' {}", step.text, said(*status))]
+            };
             step.status = *status;
             if *status == BoardStepStatus::InProgress && step.started_at.is_none() {
                 step.started_at = Some(at.to_string());
@@ -274,16 +334,24 @@ fn apply(stored: &mut Stored, op: &BoardOp, at: &str) -> Result<()> {
                 BoardStepStatus::Done => step.done_at.take().or_else(|| Some(at.to_string())),
                 _ => None,
             };
+            Ok(changes)
         }
         BoardOp::Move { id, position } => {
             let from = index_of(steps, id)?;
             let to = within(*position, steps.len())?;
             let step = steps.remove(from);
+            let changes = if from == to {
+                Vec::new()
+            } else {
+                vec![format!("moved '{}' to position {to}", step.text)]
+            };
             steps.insert(to, step);
+            Ok(changes)
         }
         BoardOp::Remove { id } => {
             let index = index_of(steps, id)?;
-            steps.remove(index);
+            let step = steps.remove(index);
+            Ok(vec![format!("removed '{}'", step.text)])
         }
         BoardOp::SetNote { text, version } => {
             let note = &mut stored.board.note;
@@ -300,11 +368,26 @@ fn apply(stored: &mut Stored, op: &BoardOp, at: &str) -> Result<()> {
                     MAX_NOTE_BYTES / 1024
                 )));
             }
+            let changes = if *text == note.text {
+                Vec::new()
+            } else {
+                vec!["rewrote the note".to_string()]
+            };
             note.text = text.clone();
             note.version += 1;
+            Ok(changes)
         }
     }
-    Ok(())
+}
+
+/// A status as a change to it is told.
+fn said(status: BoardStepStatus) -> &'static str {
+    match status {
+        BoardStepStatus::Pending => "pending",
+        BoardStepStatus::InProgress => "in progress",
+        BoardStepStatus::Done => "done",
+        BoardStepStatus::Blocked => "blocked",
+    }
 }
 
 /// The error of the `n`th operation, saying which; a stale note's carries the note as it is on

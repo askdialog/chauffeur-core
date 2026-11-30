@@ -834,8 +834,8 @@ impl ChatManager {
         }
         // What the agent reads: a fork's conversation its agent never had, where an imported
         // chat's repos now live, what moved since a reactivated exploration's archive, the user's
-        // shell commands the message hands over, the message, and a design chat's invalid
-        // canvas.json.
+        // shell commands the message hands over, the message, and what the user changed of the
+        // chat's decks and board or a design chat's invalid canvas.json.
         let (text, moved) = self
             .with_moved(
                 &chat,
@@ -3364,11 +3364,12 @@ impl ChatManager {
             .clone()
     }
 
-    /// A design chat's message, followed by why its canvas.json is invalid, when it is: the user
-    /// sees a banner on the canvas, the agent reads it at its next turn.
+    /// A chat's message, followed by what the user changed of its decks and its workspace's board
+    /// since its agent's last message; a design chat's, by why its canvas.json is invalid, when it
+    /// is: the user sees a banner on the canvas, the agent reads it at its next turn.
     fn with_canvas_note(&self, chat: &ChatInfo, text: &str) -> String {
         if chat.kind != ChatKind::Design {
-            return crate::deck::with_hand_edits(&chat.id, text);
+            return crate::user_changes::with_user_changes(&chat.id, text);
         }
         let Ok(workspace) = self.d().workspaces.row(&chat.workspace_id) else {
             return text.to_string();
@@ -4108,7 +4109,7 @@ impl ChatManager {
             workspace: chat.workspace_id,
             ops,
         };
-        crate::board::update(&self.d(), &params)
+        crate::board::update(&self.d(), &params, crate::board::Writer::Agent)
     }
 
     fn board_keeper(&self, chat_id: &str) -> Result<ChatInfo> {
