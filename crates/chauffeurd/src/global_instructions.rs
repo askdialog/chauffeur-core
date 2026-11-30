@@ -389,8 +389,13 @@ pub fn change(homes: &Homes, params: &InstructionChangeParams) -> Result<GlobalI
         InstructionAgent::Claude => params.claude_version.as_deref(),
         InstructionAgent::Codex => params.codex_version.as_deref(),
     };
-    // The versions first: an instruction gone from a file changed meanwhile is that change.
-    for agent in touched(&params.change) {
+    // The versions first: an instruction gone from a file changed meanwhile is that change. A
+    // shared instruction's file is checked too: where it sits there says where it goes.
+    let mut read = touched(&params.change);
+    if let InstructionChange::Share { from, .. } = &params.change {
+        read.push(from.agent);
+    }
+    for agent in read {
         let file = file(agent);
         if file.version().as_deref() != shown_version(agent) {
             return Err(changed(file));
@@ -403,36 +408,47 @@ pub fn change(homes: &Homes, params: &InstructionChangeParams) -> Result<GlobalI
         }
     }
     let planned = plan(&files, &params.change)?;
-    let mut staged = Vec::new();
-    for (agent, text) in &planned {
-        match stage(file(*agent), text) {
-            Ok(temp) => staged.push((*agent, temp)),
+    let mut staged: Vec<(&Loaded, Staged)> = Vec::new();
+    for (agent, text) in planned {
+        match stage(file(agent), text) {
+            Ok(one) => staged.push((file(agent), one)),
             Err(error) => {
-                for (agent, temp) in &staged {
-                    discard(file(*agent), temp);
+                for (file, one) in &staged {
+                    discard(file, &one.temp);
                 }
                 return Err(error);
             }
         }
     }
-    let mut written: Vec<&'static str> = Vec::new();
+    // Each file is put in place, its former version kept aside until every file is: a file that
+    // cannot be puts the ones before back as they were.
+    let mut done: Vec<(&Loaded, Staged, Done)> = Vec::new();
     let mut staged = staged.into_iter();
-    while let Some((agent, temp)) = staged.next() {
-        if let Err(error) = commit(file(agent), &temp) {
-            discard(file(agent), &temp);
-            for (agent, temp) in staged.by_ref() {
-                discard(file(agent), &temp);
+    while let Some((file, one)) = staged.next() {
+        match commit(file, &one) {
+            Ok(how) => done.push((file, one, how)),
+            Err(error) => {
+                for (file, one) in staged.by_ref() {
+                    discard(file, &one.temp);
+                }
+                let mut kept = Vec::new();
+                for (file, one, how) in done.into_iter().rev() {
+                    if let Err(undone) = undo(file, &one, how) {
+                        kept.push(undone.to_string());
+                    }
+                }
+                if kept.is_empty() {
+                    return Err(error);
+                }
+                return Err(Error::ConflictWith(
+                    format!("{error}. {}", kept.join(". ")),
+                    json!({ "changed": file.agent }),
+                ));
             }
-            if written.is_empty() {
-                return Err(error);
-            }
-            // The page shows the files again: one of them changed.
-            return Err(Error::ConflictWith(
-                format!("{error} ({} was changed)", written.join(", ")),
-                json!({ "changed": agent }),
-            ));
         }
-        written.push(agent_name(agent));
+    }
+    for (file, one, _) in done {
+        finish(file, &one);
     }
     Ok(get(homes))
 }
@@ -519,14 +535,14 @@ fn plan(
             let replacement = new_text(replacement)?;
             for at in places(change)? {
                 let loaded = file(at.agent);
-                let block = find(loaded, text, at.nth)?;
+                let block = changeable(find(loaded, text, at.nth)?, loaded)?;
                 planned.push((at.agent, replace(loaded, &block, &replacement)?));
             }
         }
         InstructionChange::Remove { text, .. } => {
             for at in places(change)? {
                 let loaded = file(at.agent);
-                let block = find(loaded, text, at.nth)?;
+                let block = changeable(find(loaded, text, at.nth)?, loaded)?;
                 planned.push((at.agent, remove(loaded, &block)?));
             }
         }
@@ -577,6 +593,17 @@ fn find(file: &Loaded, text: &str, nth: u32) -> Result<Block> {
                 json!({ "changed": file.agent }),
             )
         })
+}
+
+/// `block`, unless it holds a comment, which the page would edit or remove with it.
+fn changeable(block: Block, file: &Loaded) -> Result<Block> {
+    if block.text.contains("<!--") {
+        return Err(Error::BadRequest(format!(
+            "This instruction holds a comment in {}: change it in your editor, where the comment shows",
+            file.path
+        )));
+    }
+    Ok(block)
 }
 
 /// A new instruction's text, its line endings `\n`; refused when empty, several paragraphs, or
@@ -654,8 +681,38 @@ fn content(line: &str) -> &str {
         .unwrap_or(line)
 }
 
+/// The bytes of a line's indentation.
 fn indent_of(line: &str) -> usize {
     line.len() - line.trim_start_matches([' ', '\t']).len()
+}
+
+/// The columns of a line's indentation, a tab reaching the next multiple of 4.
+fn width(line: &str) -> usize {
+    line.chars()
+        .take_while(|c| matches!(c, ' ' | '\t'))
+        .fold(0, |col, c| {
+            if c == '\t' {
+                col + 4 - col % 4
+            } else {
+                col + 1
+            }
+        })
+}
+
+/// The byte where `columns` of a line's indentation end (or its indentation does).
+fn after_columns(line: &str, columns: usize) -> usize {
+    let mut col = 0;
+    for (i, c) in line.char_indices() {
+        if col >= columns || !matches!(c, ' ' | '\t') {
+            return i;
+        }
+        col = if c == '\t' {
+            col + 4 - col % 4
+        } else {
+            col + 1
+        };
+    }
+    line.len()
 }
 
 fn key_of(text: &str) -> String {
@@ -664,7 +721,7 @@ fn key_of(text: &str) -> String {
 
 /// An ATX heading's level and title.
 fn heading(line: &str) -> Option<(usize, String)> {
-    if indent_of(line) > 3 {
+    if width(line) > 3 {
         return None;
     }
     let rest = line.trim_start();
@@ -679,7 +736,7 @@ fn heading(line: &str) -> Option<(usize, String)> {
 /// A setext heading's underline under a paragraph (`===` or `---`): its level.
 fn underline(line: &str) -> Option<usize> {
     let marks = line.trim();
-    if indent_of(line) > 3 || marks.is_empty() {
+    if width(line) > 3 || marks.is_empty() {
         return None;
     }
     if marks.chars().all(|c| c == '=') {
@@ -694,7 +751,7 @@ fn underline(line: &str) -> Option<usize> {
 /// A thematic break (`---`, `***`, `_ _ _`).
 fn rule(line: &str) -> bool {
     let marks: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-    indent_of(line) <= 3
+    width(line) <= 3
         && marks.len() >= 3
         && ['-', '*', '_']
             .iter()
@@ -703,7 +760,7 @@ fn rule(line: &str) -> bool {
 
 /// An opening code fence: its mark (```` ``` ````, `~~~~`...).
 fn fence(line: &str) -> Option<String> {
-    if indent_of(line) > 3 {
+    if width(line) > 3 {
         return None;
     }
     let rest = line.trim_start();
@@ -719,15 +776,16 @@ fn closes(line: &str, mark: &str) -> bool {
     let c = mark.chars().next().expect("a fence has a mark");
     let rest = line.trim_start();
     let run = rest.chars().take_while(|x| *x == c).count();
-    indent_of(line) <= 3 && run >= mark.len() && rest[run..].trim().is_empty()
+    width(line) <= 3 && run >= mark.len() && rest[run..].trim().is_empty()
 }
 
 fn comment(line: &str) -> bool {
     line.trim_start().starts_with("<!--")
 }
 
-/// The column a list item's text starts at: its indentation, its mark and the space after it.
-fn item(line: &str) -> Option<usize> {
+/// Where a list item's text starts, after its indentation, its mark and the space after it: its
+/// column, and its byte.
+fn item(line: &str) -> Option<(usize, usize)> {
     let indent = indent_of(line);
     let rest = &line[indent..];
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
@@ -739,20 +797,49 @@ fn item(line: &str) -> Option<usize> {
         return None;
     };
     let after = &rest[mark..];
+    let column = width(line) + mark;
     if after.is_empty() {
-        return Some(indent + mark + 1);
+        return Some((column + 1, line.len()));
     }
     let spaces = after.len() - after.trim_start_matches(' ').len();
-    (spaces > 0 || after.starts_with('\t')).then(|| indent + mark + spaces.clamp(1, 4))
+    if spaces > 0 {
+        let spaces = spaces.clamp(1, 4);
+        Some((column + spaces, indent + mark + spaces))
+    } else if after.starts_with('\t') {
+        Some((column + 1, indent + mark + 1))
+    } else {
+        None
+    }
 }
 
-/// What ends a paragraph or a list item's lazy lines.
+/// A list item that may interrupt a paragraph: one with text, numbered from 1 when numbered.
+fn starts_list(line: &str) -> bool {
+    item(line).is_some_and(|(_, bytes)| {
+        let rest = line.trim_start();
+        !line[bytes.min(line.len())..].trim().is_empty()
+            && (rest.starts_with(['-', '*', '+'])
+                || rest.starts_with("1.")
+                || rest.starts_with("1)"))
+    })
+}
+
+/// What ends a list item's lazy lines.
 fn interrupts(line: &str) -> bool {
     line.trim().is_empty()
         || heading(line).is_some()
         || rule(line)
         || fence(line).is_some()
         || item(line).is_some()
+        || comment(line)
+}
+
+/// What ends a paragraph: a numbered line other than 1 does not.
+fn ends_paragraph(line: &str) -> bool {
+    line.trim().is_empty()
+        || heading(line).is_some()
+        || rule(line)
+        || fence(line).is_some()
+        || starts_list(line)
         || comment(line)
 }
 
@@ -797,8 +884,8 @@ fn parse(text: &str) -> Parsed {
                     i += 1;
                 }
                 i = (i + 1).min(all.len());
-                (indent_of(current), None)
-            } else if let Some(column) = item(current) {
+                (None, None)
+            } else if let Some((column, bytes)) = item(current) {
                 i += 1;
                 while i < all.len() {
                     let next = line(i);
@@ -806,12 +893,12 @@ fn parse(text: &str) -> Parsed {
                         // A blank line inside the item when what follows is indented under it.
                         let after = (i..all.len()).find(|&n| !line(n).trim().is_empty());
                         match after {
-                            Some(n) if indent_of(line(n)) >= column && !comment(line(n)) => i = n,
+                            Some(n) if width(line(n)) >= column && !comment(line(n)) => i = n,
                             _ => break,
                         }
                     } else if comment(next) {
                         break;
-                    } else if indent_of(next) >= column {
+                    } else if width(next) >= column {
                         i += 1;
                     } else if interrupts(next) {
                         break;
@@ -820,13 +907,13 @@ fn parse(text: &str) -> Parsed {
                     }
                 }
                 // An empty item (`-`) has no space after its mark: the text it gets needs one.
-                let mark = &current[..column.min(current.len())];
+                let mark = &current[..bytes.min(current.len())];
                 let mark = if mark.ends_with([' ', '\t']) {
                     mark.to_string()
                 } else {
                     format!("{mark} ")
                 };
-                (column, Some(mark))
+                (Some((column, bytes)), Some(mark))
             } else {
                 i += 1;
                 let mut setext = None;
@@ -835,7 +922,7 @@ fn parse(text: &str) -> Parsed {
                         setext = Some(level);
                         break;
                     }
-                    if interrupts(line(i)) {
+                    if ends_paragraph(line(i)) {
                         break;
                     }
                     i += 1;
@@ -846,15 +933,16 @@ fn parse(text: &str) -> Parsed {
                     i += 1;
                     continue;
                 }
-                (indent_of(current), None)
+                (None, None)
             };
+            // A list item's lines lose the columns of its mark; a paragraph's, those of its first.
+            let columns = column.map_or(width(current), |(columns, _)| columns);
             let text = (start..i)
                 .map(|n| {
                     let raw = line(n);
-                    let cut = if n == start {
-                        column.min(raw.len())
-                    } else {
-                        indent_of(raw).min(column)
+                    let cut = match (n == start, column) {
+                        (true, Some((_, bytes))) => bytes.min(raw.len()),
+                        _ => after_columns(raw, columns),
                     };
                     raw[cut..].trim_end()
                 })
@@ -866,8 +954,8 @@ fn parse(text: &str) -> Parsed {
                 key: key_of(&text),
                 text,
                 headings: under.clone(),
-                indent: match &item_mark {
-                    Some(_) => " ".repeat(column),
+                indent: match column {
+                    Some((columns, _)) => " ".repeat(columns),
                     None => current[..indent_of(current)].to_string(),
                 },
                 item: item_mark,
@@ -1079,9 +1167,44 @@ fn checked(file: &Loaded, old: &Parsed, new: String, expected: Vec<String>) -> R
 
 // ---- Writing ----
 
+/// A new version of a file, written whole and synced under a temporary name of its folder.
+struct Staged {
+    temp: String,
+    text: String,
+}
+
+/// How a staged file was put in place.
+#[derive(Clone, Copy)]
+enum Done {
+    /// Exchanged with the file, whose former version now bears the temporary name.
+    Exchanged,
+    /// Linked to the name, where there was no file; the temporary name is a second link to it.
+    Linked,
+}
+
+#[cfg(test)]
+type Hook = Box<dyn FnMut(&str)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: what happens right before the exchange, and right before an exchange is undone.
+    static BEFORE: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
+}
+
+fn before(step: &str) {
+    #[cfg(test)]
+    BEFORE.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(step);
+        }
+    });
+    #[cfg(not(test))]
+    let _ = step;
+}
+
 /// A temporary file of the folder holding `text`, written whole and synced, with the mode of
 /// the file it will replace (a new file's comes from the umask).
-fn stage(file: &Loaded, text: &str) -> Result<String> {
+fn stage(file: &Loaded, text: String) -> Result<Staged> {
     static MADE: AtomicU64 = AtomicU64::new(0);
     let folder = file.folder.as_ref().context("the folder was not opened")?;
     let mode = match &file.state {
@@ -1115,9 +1238,11 @@ fn stage(file: &Loaded, text: &str) -> Result<String> {
             .context(format!("could not write {}", file.path))
             .into());
     }
-    Ok(temp)
+    Ok(Staged { temp, text })
 }
 
+/// Removes a temporary name of the folder. Called only on a name known to hold Chauffeur's own
+/// staged text, or the former version of a file once its new one is in place.
 fn discard(file: &Loaded, temp: &str) {
     let (Some(folder), Ok(name)) = (file.folder.as_ref(), c_name(temp)) else {
         return;
@@ -1126,8 +1251,14 @@ fn discard(file: &Loaded, temp: &str) {
     unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0) };
 }
 
-/// Exchanges the two names of the folder at once; false where the system cannot.
-fn swap(folder: &File, a: &CString, b: &CString) -> io::Result<bool> {
+/// Whether `name` in the folder holds exactly `text`, as a regular file.
+fn holds(file: &Loaded, folder: &File, name: &str, text: &str) -> bool {
+    matches!(read_at(folder, name, &file.path), State::Text { text: now, .. } if now == text)
+}
+
+/// Exchanges the two names of the folder at once. Refused where the system cannot: a rename
+/// over the file would lose what an editor saved after the last check.
+fn swap(file: &Loaded, folder: &File, a: &CString, b: &CString) -> Result<()> {
     #[cfg(target_os = "macos")]
     // SAFETY: both names are NUL-terminated strings that outlive the call.
     let done = unsafe {
@@ -1153,16 +1284,24 @@ fn swap(folder: &File, a: &CString, b: &CString) -> io::Result<bool> {
     #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
     let done = {
         let _ = (folder, a, b);
-        return Ok(false);
+        -1
     };
     if done == 0 {
-        return Ok(true);
+        return Ok(());
     }
     let error = io::Error::last_os_error();
-    match error.raw_os_error() {
-        Some(libc::ENOTSUP) | Some(libc::EINVAL) | Some(libc::ENOSYS) => Ok(false),
-        _ => Err(error),
-    }
+    Err(match error.raw_os_error() {
+        Some(libc::ENOTSUP) | Some(libc::EINVAL) | Some(libc::ENOSYS) | None => {
+            Error::Unavailable(format!(
+                "The file system of {} cannot replace a file in one step, so Chauffeur could lose \
+                 what an editor saves meanwhile: edit it in your editor",
+                file.path
+            ))
+        }
+        _ => anyhow::Error::from(error)
+            .context(format!("could not replace {}", file.path))
+            .into(),
+    })
 }
 
 /// Whether `name` in the folder is what the file was read as: the same text, mode and kind, and
@@ -1179,84 +1318,148 @@ fn still(file: &Loaded, folder: &File, name: &str) -> bool {
         (State::Missing, State::Missing) => true,
         _ => false,
     };
-    // Codex reads `AGENTS.md` only while no override holds anything.
-    let read_by_codex = file.agent != InstructionAgent::Codex
+    same && read_by_codex(file, folder)
+}
+
+/// Codex reads `AGENTS.md` only while no override holds anything.
+fn read_by_codex(file: &Loaded, folder: &File) -> bool {
+    file.agent != InstructionAgent::Codex
         || file.name == CODEX_OVERRIDE
-        || codex_reads_override(folder, CODEX_OVERRIDE).is_none();
-    same && read_by_codex
+        || codex_reads_override(folder, CODEX_OVERRIDE).is_none()
 }
 
 /// Puts the staged file in place of the file, only if the file is still what it was read as.
 /// An existing file is exchanged with the staged one in one step, then the file taken out is
 /// checked: changed in the meantime (an editor saving, a chmod, a link put there), it is put
 /// back and the change refused. A missing file is linked to its name, which fails if one
-/// appeared. Either way a reader sees the old file or the new one, whole.
-fn commit(file: &Loaded, temp: &str) -> Result<()> {
+/// appeared. A reader sees the old file or the new one, whole. On an error, the temporary name
+/// is removed only when it holds Chauffeur's own text; else the error names it.
+fn commit(file: &Loaded, staged: &Staged) -> Result<Done> {
     let folder = file.folder.as_ref().context("the folder was not opened")?;
-    let from = c_name(temp).context("a temporary name")?;
+    let from = c_name(&staged.temp).context("a temporary name")?;
     let to = c_name(file.name).context("a file name")?;
-    if !still(file, folder, file.name) {
-        return Err(changed(file));
-    }
-    let failed = |error: io::Error| -> Error {
-        anyhow::Error::from(error)
-            .context(format!("could not replace {}", file.path))
-            .into()
+    let refuse = |error: Error| {
+        discard(file, &staged.temp);
+        Err(error)
     };
-    match &file.state {
-        State::Missing => {
-            // SAFETY: both names are NUL-terminated strings that outlive the call.
-            let linked = unsafe {
-                libc::linkat(
-                    folder.as_raw_fd(),
-                    from.as_ptr(),
-                    folder.as_raw_fd(),
-                    to.as_ptr(),
-                    0,
-                )
-            };
-            if linked < 0 {
-                let error = io::Error::last_os_error();
-                return Err(if error.kind() == io::ErrorKind::AlreadyExists {
-                    changed(file)
-                } else {
-                    failed(error)
-                });
-            }
-        }
-        _ => {
-            if swap(folder, &from, &to).map_err(failed)? {
-                // What was taken out now bears the temporary name.
-                if !still(file, folder, temp) {
-                    if !swap(folder, &from, &to).map_err(failed)? {
-                        return Err(Error::Internal(anyhow::anyhow!(
-                            "{} changed while it was written; its version from then is {temp} in \
-                             the same folder",
-                            file.path
-                        )));
-                    }
-                    return Err(changed(file));
-                }
+    if !still(file, folder, file.name) {
+        return refuse(changed(file));
+    }
+    before("exchange");
+    if let State::Missing = file.state {
+        // SAFETY: both names are NUL-terminated strings that outlive the call.
+        let linked = unsafe {
+            libc::linkat(
+                folder.as_raw_fd(),
+                from.as_ptr(),
+                folder.as_raw_fd(),
+                to.as_ptr(),
+                0,
+            )
+        };
+        if linked < 0 {
+            let error = io::Error::last_os_error();
+            return refuse(if error.kind() == io::ErrorKind::AlreadyExists {
+                changed(file)
             } else {
-                // No exchange on this system: the check above is the last.
-                // SAFETY: both names are NUL-terminated strings that outlive the call.
-                if unsafe {
-                    libc::renameat(
+                anyhow::Error::from(error)
+                    .context(format!("could not create {}", file.path))
+                    .into()
+            });
+        }
+        if !read_by_codex(file, folder) {
+            // An override appeared: what was made is undone, Codex reads the other file.
+            undo(file, staged, Done::Linked)?;
+            return Err(changed(file));
+        }
+        return Ok(Done::Linked);
+    }
+    if let Err(error) = swap(file, folder, &from, &to) {
+        return refuse(error);
+    }
+    // What was taken out now bears the temporary name.
+    if still(file, folder, &staged.temp) {
+        return Ok(Done::Exchanged);
+    }
+    undo(file, staged, Done::Exchanged)?;
+    Err(changed(file))
+}
+
+/// Puts back what the file was before `commit`, as long as nothing changed the new version
+/// since; else keeps both and says where.
+fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
+    let folder = file.folder.as_ref().context("the folder was not opened")?;
+    let kept = || {
+        Error::ConflictWith(
+            format!(
+                "{} changed while Chauffeur wrote it: it is kept as it now is, and its version \
+                 from before is kept as {} in the same folder",
+                file.path, staged.temp
+            ),
+            json!({ "changed": file.agent }),
+        )
+    };
+    before("undo");
+    match how {
+        Done::Linked => {
+            let same = |name: &str| {
+                let at = c_name(name).ok()?;
+                let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+                // SAFETY: a NUL-terminated name, and a buffer the call fills.
+                let ok = unsafe {
+                    libc::fstatat(
                         folder.as_raw_fd(),
-                        from.as_ptr(),
-                        folder.as_raw_fd(),
-                        to.as_ptr(),
+                        at.as_ptr(),
+                        stat.as_mut_ptr(),
+                        libc::AT_SYMLINK_NOFOLLOW,
                     )
-                } < 0
-                {
-                    return Err(failed(io::Error::last_os_error()));
-                }
+                } == 0;
+                // SAFETY: filled by a successful call.
+                ok.then(|| unsafe { stat.assume_init() })
+                    .map(|stat| (stat.st_dev, stat.st_ino))
+            };
+            // Only the file made here, unchanged, is removed.
+            // Two names of one file here: read past the guard against hard links.
+            let ours = open_at(folder, &staged.temp, libc::O_RDONLY | libc::O_NONBLOCK, 0)
+                .ok()
+                .and_then(|file| {
+                    let mut text = String::new();
+                    file.take(MAX_BYTES + 1).read_to_string(&mut text).ok()?;
+                    Some(text == staged.text)
+                })
+                .unwrap_or(false);
+            if same(file.name).is_some() && same(file.name) == same(&staged.temp) && ours {
+                discard(file, file.name);
+                discard(file, &staged.temp);
+                return Ok(());
+            }
+            discard(file, &staged.temp);
+            Err(changed(file))
+        }
+        Done::Exchanged => {
+            if !holds(file, folder, file.name, &staged.text) {
+                return Err(kept());
+            }
+            let from = c_name(&staged.temp).context("a temporary name")?;
+            let to = c_name(file.name).context("a file name")?;
+            swap(file, folder, &from, &to)?;
+            // Chauffeur's text is back under the temporary name, unless something saved again.
+            if holds(file, folder, &staged.temp, &staged.text) {
+                discard(file, &staged.temp);
+                Ok(())
+            } else {
+                Err(kept())
             }
         }
     }
-    discard(file, temp);
-    let _ = folder.sync_all();
-    Ok(())
+}
+
+/// Drops what a commit kept aside, once every file is in place.
+fn finish(file: &Loaded, staged: &Staged) {
+    discard(file, &staged.temp);
+    if let Some(folder) = file.folder.as_ref() {
+        let _ = folder.sync_all();
+    }
 }
 
 pub fn get_for(daemon: &Daemon) -> Result<GlobalInstructions> {
@@ -1587,41 +1790,184 @@ mod tests {
         assert_eq!(read(&f.claude()), "Mine.\n");
     }
 
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Runs `hook` at each step of the next writes of this thread.
+    fn at_step(hook: impl FnMut(&str) + 'static) {
+        BEFORE.with(|before| *before.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    fn no_step() {
+        BEFORE.with(|before| *before.borrow_mut() = None);
+    }
+
     #[test]
     fn a_file_changed_or_chmoded_once_read_is_kept_and_the_change_refused_leaving_nothing_behind() {
         let f = fixture();
-        let entries = |f: &Fixture| -> Vec<std::ffi::OsString> {
-            std::fs::read_dir(&f.homes.claude)
-                .unwrap()
-                .map(|e| e.unwrap().file_name())
-                .collect()
-        };
         std::fs::write(f.claude(), "- One\n").unwrap();
         let loaded = load(&f.homes, Claude);
-        let temp = stage(&loaded, "- Zero\n").unwrap();
+        let staged = stage(&loaded, "- Zero\n".into()).unwrap();
         std::fs::write(f.claude(), "- One\n- Two\n").unwrap();
         assert!(matches!(
-            commit(&loaded, &temp),
+            commit(&loaded, &staged),
             Err(Error::ConflictWith(..))
         ));
-        discard(&loaded, &temp);
         assert_eq!(read(&f.claude()), "- One\n- Two\n");
-        assert_eq!(entries(&f), vec![std::ffi::OsString::from(CLAUDE_FILE)]);
+        assert_eq!(entries(&f.homes.claude), vec![CLAUDE_FILE]);
         // Only its mode changed: refused too, rather than putting the old mode back.
         let loaded = load(&f.homes, Claude);
-        let temp = stage(&loaded, "- Zero\n").unwrap();
+        let staged = stage(&loaded, "- Zero\n".into()).unwrap();
         std::fs::set_permissions(f.claude(), std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(commit(&loaded, &temp).is_err());
-        discard(&loaded, &temp);
+        assert!(commit(&loaded, &staged).is_err());
         assert_eq!(read(&f.claude()), "- One\n- Two\n");
         let mode = std::fs::metadata(f.claude()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        // Unchanged, the exchange puts the new file in place and removes the old one.
-        let loaded = load(&f.homes, Claude);
-        let temp = stage(&loaded, "- Zero\n").unwrap();
-        commit(&loaded, &temp).unwrap();
-        assert_eq!(read(&f.claude()), "- Zero\n");
-        assert_eq!(entries(&f), vec![std::ffi::OsString::from(CLAUDE_FILE)]);
+        assert_eq!(entries(&f.homes.claude), vec![CLAUDE_FILE]);
+    }
+
+    #[test]
+    fn an_editor_saving_right_before_the_exchange_keeps_its_save() {
+        let f = fixture();
+        std::fs::write(f.claude(), "- One\n").unwrap();
+        let path = f.claude();
+        at_step(move |step| {
+            if step == "exchange" {
+                std::fs::write(&path, "- One\n- Saved by an editor\n").unwrap();
+            }
+        });
+        let refused = f.change(InstructionChange::Add {
+            text: "Two".into(),
+            agents: vec![Claude],
+        });
+        no_step();
+        assert!(
+            matches!(refused, Err(Error::ConflictWith(..))),
+            "{refused:?}"
+        );
+        assert_eq!(read(&f.claude()), "- One\n- Saved by an editor\n");
+        assert_eq!(entries(&f.homes.claude), vec![CLAUDE_FILE]);
+    }
+
+    #[test]
+    fn an_editor_saving_twice_around_the_exchange_loses_neither_save() {
+        let f = fixture();
+        std::fs::write(f.claude(), "- One\n").unwrap();
+        let path = f.claude();
+        at_step(move |step| {
+            let text = match step {
+                "exchange" => "- First save\n",
+                _ => "- Second save\n",
+            };
+            std::fs::write(&path, text).unwrap();
+        });
+        let refused = f.change(InstructionChange::Add {
+            text: "Two".into(),
+            agents: vec![Claude],
+        });
+        no_step();
+        let message = format!("{refused:?}");
+        assert!(message.contains("kept as"), "{message}");
+        assert_eq!(read(&f.claude()), "- Second save\n");
+        let kept: Vec<String> = entries(&f.homes.claude)
+            .into_iter()
+            .filter(|name| name != CLAUDE_FILE)
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(read(&f.homes.claude.join(&kept[0])), "- First save\n");
+    }
+
+    #[test]
+    fn a_change_to_both_files_is_undone_in_the_first_when_the_second_changed_meanwhile() {
+        let f = fixture();
+        std::fs::write(f.claude(), "- One\n").unwrap();
+        std::fs::write(f.codex(), "- One\n").unwrap();
+        let codex = f.codex();
+        let mut steps = 0;
+        at_step(move |step| {
+            steps += 1;
+            // The second file's exchange: an editor saved it meanwhile.
+            if step == "exchange" && steps == 2 {
+                std::fs::write(&codex, "- One\n- Typed\n").unwrap();
+            }
+        });
+        let refused = f.change(InstructionChange::Remove {
+            text: "One".into(),
+            at: vec![at(Claude), at(Codex)],
+        });
+        no_step();
+        assert!(
+            matches!(refused, Err(Error::ConflictWith(..))),
+            "{refused:?}"
+        );
+        assert_eq!(read(&f.claude()), "- One\n");
+        assert_eq!(read(&f.codex()), "- One\n- Typed\n");
+        assert_eq!(entries(&f.homes.claude), vec![CLAUDE_FILE]);
+        assert_eq!(entries(&f.homes.codex), vec![CODEX_FILE]);
+    }
+
+    #[test]
+    fn codex_s_file_is_not_created_once_an_override_appears() {
+        let f = fixture();
+        let over = f.homes.codex.join(CODEX_OVERRIDE);
+        let made = over.clone();
+        at_step(move |step| {
+            if step == "exchange" {
+                std::fs::write(&made, "- Override\n").unwrap();
+            }
+        });
+        let refused = f.change(InstructionChange::Add {
+            text: "New".into(),
+            agents: vec![Codex],
+        });
+        no_step();
+        assert!(
+            matches!(refused, Err(Error::ConflictWith(..))),
+            "{refused:?}"
+        );
+        assert!(!f.codex().exists());
+        assert_eq!(read(&over), "- Override\n");
+        assert_eq!(entries(&f.homes.codex), vec![CODEX_OVERRIDE]);
+    }
+
+    #[test]
+    fn sharing_from_a_file_changed_since_it_was_shown_is_refused() {
+        let f = fixture();
+        std::fs::write(f.claude(), "# Local\n\n- Run tests\n").unwrap();
+        std::fs::write(f.codex(), "# Local\n\n# CI\n").unwrap();
+        let shown = get(&f.homes);
+        std::fs::write(f.claude(), "# CI\n\n- Run tests\n").unwrap();
+        let refused = change_with(
+            &f.homes,
+            &shown,
+            InstructionChange::Share {
+                text: "Run tests".into(),
+                from: at(Claude),
+            },
+        );
+        assert!(
+            matches!(refused, Err(Error::ConflictWith(..))),
+            "{refused:?}"
+        );
+        assert_eq!(read(&f.codex()), "# Local\n\n# CI\n");
+    }
+
+    #[test]
+    fn an_instruction_holding_a_comment_is_left_to_the_editor() {
+        let f = fixture();
+        std::fs::write(f.claude(), "- Rule <!-- keep this note -->\n").unwrap();
+        let refused = f.change(InstructionChange::Remove {
+            text: "Rule <!-- keep this note -->".into(),
+            at: vec![at(Claude)],
+        });
+        assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
+        assert_eq!(read(&f.claude()), "- Rule <!-- keep this note -->\n");
     }
 
     #[test]
@@ -1840,6 +2186,14 @@ mod tests {
             texts("- Parent\n\n  - Child\n- Next\n"),
             vec!["Parent\n\n- Child", "Next"]
         );
+        // A tab indents a sub-item under its parent.
+        assert_eq!(texts("- Parent\n\t- Child\n"), vec!["Parent\n- Child"]);
+        // Only a list numbered from 1 interrupts a paragraph.
+        assert_eq!(
+            texts("Paragraph\n2. continued\n"),
+            vec!["Paragraph\n2. continued"]
+        );
+        assert_eq!(texts("Paragraph\n1. a list\n"), vec!["Paragraph", "a list"]);
         // A comment ends an item, and is never part of an instruction.
         assert_eq!(
             texts("- Keep\n  <!-- preserve this note -->\n- Next\n"),

@@ -27,6 +27,9 @@ test("a change names each place of the instruction, and a row keeps its key when
   expect(placesOf(all.instructions[0]!)).toEqual([{ agent: "claude", nth: 0 }, { agent: "codex", nth: 1 }]);
   const moved = { ...all, instructions: [{ text: "New", claude: { headings: [], nth: 0 } }, ...all.instructions] };
   expect(rowKey(moved.instructions[1]!)).toBe(rowKey(all.instructions[0]!));
+  // The same words under another heading are another row.
+  const elsewhere = { text: "Answer in French.", claude: { headings: ["CI"], nth: 0 }, codex: { headings: [], nth: 1 } };
+  expect(rowKey(elsewhere)).not.toBe(rowKey(all.instructions[0]!));
 });
 
 test("a file that cannot be read is not offered for a change", () => {

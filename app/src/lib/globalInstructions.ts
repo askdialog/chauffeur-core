@@ -27,9 +27,11 @@ export function placesOf(instruction: Instruction): InstructionAt[] {
   return holders(instruction).map((agent) => ({ agent, nth: instruction[agent]?.nth ?? 0 }));
 }
 
-/** A key that stays the same for an instruction when others are added or removed around it. */
+/** A key that stays the same for an instruction when others are added or removed around it,
+ *  and differs for a copy of it under other headings: a draft stays with the row it was typed in. */
 export function rowKey(instruction: Instruction): string {
-  return [instruction.text, instruction.claude?.nth ?? "-", instruction.codex?.nth ?? "-"].join("\n");
+  const at = (where: InstructionPlace | undefined) => (where ? `${where.headings.join(" › ")}#${where.nth}` : "-");
+  return [instruction.text, at(instruction.claude), at(instruction.codex)].join("\n");
 }
 
 /** The agents a change may touch: those whose file can be read and written. */
