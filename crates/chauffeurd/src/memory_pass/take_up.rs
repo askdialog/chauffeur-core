@@ -506,20 +506,27 @@ async fn step(
             },
         );
         // The take-up reads the notes of a workspace from before the pass first ran that the
-        // night's pass does not: nothing new in it since, or its memory folder not findable. Never
-        // a folder whose key another workspace's or a clone's real path gives too (Claude Code
-        // makes every character but letters and digits a `-`): it may hold their notes.
+        // night's pass does not: nothing new in it since, or its memory folder not findable. Only
+        // from a folder keyed by the workspace's own path and by no other workspace's or clone's
+        // real path (Claude Code makes every character but letters and digits a `-`): another's
+        // may hold their notes.
         let alone = memory
             .as_deref()
             .and_then(Path::parent)
             .and_then(Path::file_name)
             .and_then(|key| key.to_str())
             .is_some_and(|key| {
-                known
-                    .iter()
-                    .filter(|other| claude_key(other) == key.to_ascii_lowercase())
-                    .count()
-                    == 1
+                let key = key.to_ascii_lowercase();
+                let own = std::fs::canonicalize(&row.path)
+                    .map(|real| real.display().to_string())
+                    .unwrap_or_else(|_| row.path.clone());
+                // The one path keyed so is this workspace's own.
+                claude_key(&own) == key
+                    && known
+                        .iter()
+                        .filter(|other| claude_key(other) == key)
+                        .count()
+                        == 1
             });
         if alone
             && row.created_at.as_str() < since
@@ -1635,5 +1642,24 @@ mod tests {
             .unwrap();
         night(&f.d, noon()).await.unwrap();
         assert!(!f.memory().join("project_z.md").exists());
+    }
+
+    #[tokio::test]
+    async fn a_recorded_folder_keyed_by_another_path_than_the_workspaces_is_not_read() {
+        let f = fixture("");
+        f.old_workspace("old");
+        // Recorded under another folder's key: a clone's, maybe.
+        let other = f.root.join("claude/projects/-elsewhere-clone/memory");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(
+            other.join("project_w.md"),
+            "---\nname: w\ndescription: w\nmetadata:\n  type: project\n---\n\nSomeone else's fact.\n",
+        )
+        .unwrap();
+        f.d.store
+            .set_workspace_memory_folder("old", &other.display().to_string())
+            .unwrap();
+        night(&f.d, noon()).await.unwrap();
+        assert!(!f.memory().join("project_w.md").exists());
     }
 }
