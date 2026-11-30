@@ -27,11 +27,14 @@ export function placesOf(instruction: Instruction): InstructionAt[] {
   return holders(instruction).map((agent) => ({ agent, nth: instruction[agent]?.nth ?? 0 }));
 }
 
-/** A key that stays the same for an instruction when others are added or removed around it,
- *  and differs for a copy of it under other headings: a draft stays with the row it was typed in. */
-export function rowKey(instruction: Instruction): string {
+/** A key that stays the same for an instruction when others are added or removed around it, so
+ *  that a draft stays with its row. An instruction whose words repeat cannot be told from its
+ *  copies once a file changed: its key changes with the files, and its draft goes. */
+export function rowKey(instruction: Instruction, all: GlobalInstructions): string {
   const at = (where: InstructionPlace | undefined) => (where ? `${where.headings.join(" › ")}#${where.nth}` : "-");
-  return [instruction.text, at(instruction.claude), at(instruction.codex)].join("\n");
+  const repeated = all.instructions.filter((other) => other.text === instruction.text).length > 1;
+  const versions = repeated ? [all.claude.version ?? "", all.codex.version ?? ""] : [];
+  return [instruction.text, at(instruction.claude), at(instruction.codex), ...versions].join("\n");
 }
 
 /** The agents a change may touch: those whose file can be read and written. */

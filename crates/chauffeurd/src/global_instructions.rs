@@ -630,7 +630,7 @@ fn new_text(text: &str) -> Result<String> {
             || fence(line).is_some()
             || rule(line)
             || underline(line).is_some()
-            || line.starts_with("<!--")
+            || line.contains("<!--")
     }) {
         return refused(
             "An instruction cannot hold a heading, a rule, a code fence or a comment: edit the file in your editor for that",
@@ -806,7 +806,8 @@ fn item(line: &str) -> Option<(usize, usize)> {
         let spaces = spaces.clamp(1, 4);
         Some((column + spaces, indent + mark + spaces))
     } else if after.starts_with('\t') {
-        Some((column + 1, indent + mark + 1))
+        // A tab after the mark reaches the next multiple of 4 columns.
+        Some((column + 4 - column % 4, indent + mark + 1))
     } else {
         None
     }
@@ -893,12 +894,11 @@ fn parse(text: &str) -> Parsed {
                         // A blank line inside the item when what follows is indented under it.
                         let after = (i..all.len()).find(|&n| !line(n).trim().is_empty());
                         match after {
-                            Some(n) if width(line(n)) >= column && !comment(line(n)) => i = n,
+                            Some(n) if width(line(n)) >= column => i = n,
                             _ => break,
                         }
-                    } else if comment(next) {
-                        break;
                     } else if width(next) >= column {
+                        // Indented under its text, a comment or a fence line is the item's own.
                         i += 1;
                     } else if interrupts(next) {
                         break;
@@ -1171,6 +1171,8 @@ fn checked(file: &Loaded, old: &Parsed, new: String, expected: Vec<String>) -> R
 struct Staged {
     temp: String,
     text: String,
+    /// The mode it was given: the file's, or the umask's for a new one.
+    mode: Option<u32>,
 }
 
 /// How a staged file was put in place.
@@ -1238,7 +1240,7 @@ fn stage(file: &Loaded, text: String) -> Result<Staged> {
             .context(format!("could not write {}", file.path))
             .into());
     }
-    Ok(Staged { temp, text })
+    Ok(Staged { temp, text, mode })
 }
 
 /// Removes a temporary name of the folder. Called only on a name known to hold Chauffeur's own
@@ -1251,9 +1253,13 @@ fn discard(file: &Loaded, temp: &str) {
     unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0) };
 }
 
-/// Whether `name` in the folder holds exactly `text`, as a regular file.
-fn holds(file: &Loaded, folder: &File, name: &str, text: &str) -> bool {
-    matches!(read_at(folder, name, &file.path), State::Text { text: now, .. } if now == text)
+/// Whether `name` in the folder is the staged file as written: its text, as a regular file,
+/// with the mode it was given.
+fn holds(file: &Loaded, folder: &File, name: &str, staged: &Staged) -> bool {
+    matches!(
+        read_at(folder, name, &file.path),
+        State::Text { text, mode } if text == staged.text && staged.mode.is_none_or(|m| m == mode)
+    )
 }
 
 /// Exchanges the two names of the folder at once. Refused where the system cannot: a rename
@@ -1402,55 +1408,117 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
     before("undo");
     match how {
         Done::Linked => {
-            let same = |name: &str| {
-                let at = c_name(name).ok()?;
-                let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-                // SAFETY: a NUL-terminated name, and a buffer the call fills.
-                let ok = unsafe {
-                    libc::fstatat(
-                        folder.as_raw_fd(),
-                        at.as_ptr(),
-                        stat.as_mut_ptr(),
-                        libc::AT_SYMLINK_NOFOLLOW,
-                    )
-                } == 0;
-                // SAFETY: filled by a successful call.
-                ok.then(|| unsafe { stat.assume_init() })
-                    .map(|stat| (stat.st_dev, stat.st_ino))
+            // The file at its name is moved aside in one step before anything is removed: an
+            // editor saving at that moment is moved aside and put back, never removed.
+            let aside = format!("{}.undo", staged.temp);
+            let (name, moved) = (c_name(file.name), c_name(&aside));
+            let (Ok(name), Ok(moved)) = (name, moved) else {
+                return Err(kept());
             };
-            // Only the file made here, unchanged, is removed.
-            // Two names of one file here: read past the guard against hard links.
-            let ours = open_at(folder, &staged.temp, libc::O_RDONLY | libc::O_NONBLOCK, 0)
-                .ok()
-                .and_then(|file| {
-                    let mut text = String::new();
-                    file.take(MAX_BYTES + 1).read_to_string(&mut text).ok()?;
-                    Some(text == staged.text)
-                })
-                .unwrap_or(false);
-            if same(file.name).is_some() && same(file.name) == same(&staged.temp) && ours {
-                discard(file, file.name);
+            // SAFETY: both names are NUL-terminated strings that outlive the call.
+            if unsafe {
+                libc::renameat(
+                    folder.as_raw_fd(),
+                    name.as_ptr(),
+                    folder.as_raw_fd(),
+                    moved.as_ptr(),
+                )
+            } < 0
+            {
+                // Gone already: the staged file is Chauffeur's alone again.
+                discard_if_ours(file, folder, staged, &staged.temp);
+                return Err(changed(file));
+            }
+            if inode(folder, &aside).is_some()
+                && inode(folder, &aside) == inode(folder, &staged.temp)
+                && raw_holds(folder, &staged.temp, &staged.text)
+            {
+                discard(file, &aside);
                 discard(file, &staged.temp);
                 return Ok(());
             }
-            discard(file, &staged.temp);
-            Err(changed(file))
+            // Someone else's file: back to its name, unless yet another took it.
+            // SAFETY: both names are NUL-terminated strings that outlive the call.
+            let back = unsafe {
+                libc::linkat(
+                    folder.as_raw_fd(),
+                    moved.as_ptr(),
+                    folder.as_raw_fd(),
+                    name.as_ptr(),
+                    0,
+                )
+            } == 0;
+            if back {
+                discard(file, &aside);
+            }
+            discard_if_ours(file, folder, staged, &staged.temp);
+            if back {
+                Err(changed(file))
+            } else {
+                Err(Error::ConflictWith(
+                    format!(
+                        "{} changed while Chauffeur wrote it: it is kept as it now is, and an \
+                         earlier version is kept as {aside} in the same folder",
+                        file.path
+                    ),
+                    json!({ "changed": file.agent }),
+                ))
+            }
         }
         Done::Exchanged => {
-            if !holds(file, folder, file.name, &staged.text) {
+            if !holds(file, folder, file.name, staged) {
                 return Err(kept());
             }
             let from = c_name(&staged.temp).context("a temporary name")?;
             let to = c_name(file.name).context("a file name")?;
-            swap(file, folder, &from, &to)?;
+            if swap(file, folder, &from, &to).is_err() {
+                return Err(kept());
+            }
             // Chauffeur's text is back under the temporary name, unless something saved again.
-            if holds(file, folder, &staged.temp, &staged.text) {
+            if holds(file, folder, &staged.temp, staged) {
                 discard(file, &staged.temp);
                 Ok(())
             } else {
                 Err(kept())
             }
         }
+    }
+}
+
+/// The device and inode `name` in the folder names, not following a link.
+fn inode(folder: &File, name: &str) -> Option<(libc::dev_t, libc::ino_t)> {
+    let at = c_name(name).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: a NUL-terminated name, and a buffer the call fills.
+    let ok = unsafe {
+        libc::fstatat(
+            folder.as_raw_fd(),
+            at.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } == 0;
+    // SAFETY: filled by a successful call.
+    ok.then(|| unsafe { stat.assume_init() })
+        .map(|stat| (stat.st_dev, stat.st_ino))
+}
+
+/// Whether `name` holds `text`, read past the guard against hard links: a file just linked to
+/// its name has two.
+fn raw_holds(folder: &File, name: &str, text: &str) -> bool {
+    open_at(folder, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)
+        .ok()
+        .and_then(|file| {
+            let mut now = String::new();
+            file.take(MAX_BYTES + 1).read_to_string(&mut now).ok()?;
+            Some(now == text)
+        })
+        .unwrap_or(false)
+}
+
+fn discard_if_ours(file: &Loaded, folder: &File, staged: &Staged, name: &str) {
+    if raw_holds(folder, name, &staged.text) {
+        discard(file, name);
     }
 }
 
@@ -1937,6 +2005,59 @@ mod tests {
     }
 
     #[test]
+    fn a_file_made_then_undone_keeps_an_editor_save_made_meanwhile() {
+        let f = fixture();
+        let (over, codex) = (f.homes.codex.join(CODEX_OVERRIDE), f.codex());
+        at_step(move |step| match step {
+            "exchange" => std::fs::write(&over, "- Override\n").unwrap(),
+            // An editor saves AGENTS.md as it is being taken back.
+            _ => {
+                let saved = codex.with_file_name("saved");
+                std::fs::write(&saved, "- Saved by an editor\n").unwrap();
+                std::fs::rename(&saved, &codex).unwrap();
+            }
+        });
+        let refused = f.change(InstructionChange::Add {
+            text: "New".into(),
+            agents: vec![Codex],
+        });
+        no_step();
+        assert!(
+            matches!(refused, Err(Error::ConflictWith(..))),
+            "{refused:?}"
+        );
+        assert_eq!(read(&f.codex()), "- Saved by an editor\n");
+        assert_eq!(entries(&f.homes.codex), vec![CODEX_FILE, CODEX_OVERRIDE]);
+    }
+
+    #[test]
+    fn a_change_is_not_undone_over_a_file_whose_mode_the_user_changed() {
+        let f = fixture();
+        std::fs::write(f.claude(), "- One\n").unwrap();
+        std::fs::write(f.codex(), "- One\n").unwrap();
+        let (claude, codex) = (f.claude(), f.codex());
+        let mut steps = 0;
+        at_step(move |step| {
+            steps += 1;
+            if step == "exchange" && steps == 2 {
+                std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o600)).unwrap();
+                std::fs::write(&codex, "- One\n- Typed\n").unwrap();
+            }
+        });
+        let refused = f.change(InstructionChange::Remove {
+            text: "One".into(),
+            at: vec![at(Claude), at(Codex)],
+        });
+        no_step();
+        assert!(format!("{refused:?}").contains("kept as"), "{refused:?}");
+        // Claude's file keeps the user's mode and the change; its former version is kept aside.
+        assert_eq!(read(&f.claude()), "");
+        let mode = std::fs::metadata(f.claude()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(entries(&f.homes.claude).len(), 2);
+    }
+
+    #[test]
     fn sharing_from_a_file_changed_since_it_was_shown_is_refused() {
         let f = fixture();
         std::fs::write(f.claude(), "# Local\n\n- Run tests\n").unwrap();
@@ -2194,31 +2315,37 @@ mod tests {
             vec!["Paragraph\n2. continued"]
         );
         assert_eq!(texts("Paragraph\n1. a list\n"), vec!["Paragraph", "a list"]);
-        // A comment ends an item, and is never part of an instruction.
+        // A tab after the mark sets the item's text column: the line below is its sibling.
+        assert_eq!(texts("-\tParent\n   - Child\n"), vec!["Parent", "Child"]);
+        // A comment at the item's own column ends it; indented under its text, it is the item's.
         assert_eq!(
-            texts("- Keep\n  <!-- preserve this note -->\n- Next\n"),
+            texts("- Keep\n<!-- a note -->\n- Next\n"),
             vec!["Keep", "Next"]
+        );
+        assert_eq!(
+            texts("- ```sh\n  echo x\n  <!-- literal -->\n  echo y\n  ```\n- Next\n"),
+            vec!["```sh\necho x\n<!-- literal -->\necho y\n```", "Next"]
         );
     }
 
     #[test]
-    fn removing_an_item_leaves_its_neighbours_and_a_comment_under_it() {
+    fn removing_an_item_leaves_its_neighbours_and_refuses_one_holding_a_comment() {
         let f = fixture();
-        std::fs::write(
-            f.claude(),
-            "- First\n - Second\n- Keep\n  <!-- preserve -->\n- Next\n",
-        )
+        let text = "- First\n - Second\n- Keep\n  <!-- preserve -->\n- Next\n";
+        std::fs::write(f.claude(), text).unwrap();
+        f.change(InstructionChange::Remove {
+            text: "First".into(),
+            at: vec![at(Claude)],
+        })
         .unwrap();
-        for text in ["First", "Keep"] {
-            f.change(InstructionChange::Remove {
-                text: text.into(),
-                at: vec![at(Claude)],
-            })
-            .unwrap();
-        }
+        let refused = f.change(InstructionChange::Remove {
+            text: "Keep\n<!-- preserve -->".into(),
+            at: vec![at(Claude)],
+        });
+        assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
         assert_eq!(
             read(&f.claude()),
-            " - Second\n  <!-- preserve -->\n- Next\n"
+            " - Second\n- Keep\n  <!-- preserve -->\n- Next\n"
         );
     }
 

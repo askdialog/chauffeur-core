@@ -168,7 +168,7 @@ function Part({ all, part, title, busy, apply }: { all: GlobalInstructions; part
       ) : (
         <ul className="flex flex-col gap-2">
           {list.map((instruction) => (
-            <InstructionRow key={rowKey(instruction)} all={all} instruction={instruction} busy={busy} apply={apply} />
+            <InstructionRow key={rowKey(instruction, all)} all={all} instruction={instruction} busy={busy} apply={apply} />
           ))}
         </ul>
       )}

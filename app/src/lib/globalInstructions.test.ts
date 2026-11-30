@@ -26,10 +26,11 @@ test("the page shows what both files hold, then what only Claude's holds, then w
 test("a change names each place of the instruction, and a row keeps its key when others move", () => {
   expect(placesOf(all.instructions[0]!)).toEqual([{ agent: "claude", nth: 0 }, { agent: "codex", nth: 1 }]);
   const moved = { ...all, instructions: [{ text: "New", claude: { headings: [], nth: 0 } }, ...all.instructions] };
-  expect(rowKey(moved.instructions[1]!)).toBe(rowKey(all.instructions[0]!));
-  // The same words under another heading are another row.
-  const elsewhere = { text: "Answer in French.", claude: { headings: ["CI"], nth: 0 }, codex: { headings: [], nth: 1 } };
-  expect(rowKey(elsewhere)).not.toBe(rowKey(all.instructions[0]!));
+  expect(rowKey(moved.instructions[1]!, moved)).toBe(rowKey(all.instructions[0]!, all));
+  // Words written twice: once a file changed, no row keeps the other's key, nor its draft.
+  const twice = { ...all, instructions: [...all.instructions, { text: "Answer in French.", claude: { headings: ["CI"], nth: 1 } }] };
+  const changed = { ...twice, claude: { ...twice.claude, version: "c2" }, instructions: twice.instructions.slice(1) };
+  expect(changed.instructions.map((i) => rowKey(i, changed))).not.toContain(rowKey(twice.instructions[0]!, twice));
 });
 
 test("a file that cannot be read is not offered for a change", () => {
