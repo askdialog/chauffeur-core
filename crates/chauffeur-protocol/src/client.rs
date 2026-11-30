@@ -4346,6 +4346,8 @@ pub enum ShortcutId {
     ViewProcesses,
     #[serde(rename = "view.database")]
     ViewDatabase,
+    #[serde(rename = "view.board")]
+    ViewBoard,
     #[serde(rename = "chat.top")]
     ChatTop,
     #[serde(rename = "chat.bottom")]

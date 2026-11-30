@@ -110,7 +110,7 @@ export const SHORTCUTS: Record<Id, Shortcut> = {
   },
   // ⌃` by the key's place: ⌃² on AZERTY.
   "view.toggle-terminal": { label: "The Terminal view, or back to the Chat", where: "A workspace", mac: ["⌃`"], other: ["⌘`"], terminal: "app" },
-  // Alt+1–5 outside macOS, where Ctrl+Alt+1–9 are the model favorites' (readline's Alt+digit is lost
+  // Alt+1–7 outside macOS, where Ctrl+Alt+1–9 are the model favorites' (readline's Alt+digit is lost
   // in the terminal); on macOS ⌥ alone types a character.
   "view.chat": { label: "The Chat view", where: "A workspace", mac: ["⌥⌘1"], other: ["⌥1"], terminal: "app" },
   "view.diff": { label: "The Diff view", where: "A workspace", mac: ["⌥⌘2"], other: ["⌥2"], terminal: "app" },
@@ -118,6 +118,7 @@ export const SHORTCUTS: Record<Id, Shortcut> = {
   "view.terminal": { label: "The Terminal view", where: "A workspace", mac: ["⌥⌘4"], other: ["⌥4"], terminal: "app" },
   "view.database": { label: "The Database view", where: "A workspace", mac: ["⌥⌘6"], other: ["⌥6"], terminal: "app" },
   "view.processes": { label: "The Processes view", where: "A workspace", mac: ["⌥⌘5"], other: ["⌥5"], terminal: "app" },
+  "view.board": { label: "The Board view", where: "A workspace", mac: ["⌥⌘7"], other: ["⌥7"], terminal: "app" },
   "chat.find": { label: "Find in the chat", where: "A chat", mac: ["⌘F"], fixed: true },
   "find.step": { label: "Next or previous match", where: "A chat's find bar", mac: ["⌘G", "⇧⌘G"], fixed: true },
   "chat.top": { label: "The chat's first message", where: "A chat", mac: ["⌘↑"] },
@@ -439,6 +440,7 @@ const VIEW_KEYS: Array<[ViewId, Id]> = [
   ["terminal", "view.terminal"],
   ["processes", "view.processes"],
   ["database", "view.database"],
+  ["board", "view.board"],
 ];
 
 /** The shortcut that shows `view`, for its tab's tooltip. */
@@ -447,9 +449,9 @@ export function viewShortcut(view: ViewId): Id {
 }
 
 /**
- * The view a key press shows, from `current`, the view in use: by default ⌥⌘1–5 (Alt+1–5
- * outside macOS) show Chat, Diff, Files, Terminal or Processes; ⌃` (Ctrl+` outside macOS) the
- * Terminal, and from there the Chat again. The terminal and the editors leave them to the app.
+ * The view a key press shows, from `current`, the view in use: by default ⌥⌘1–7 (Alt+1–7
+ * outside macOS) show Chat, Diff, Files, Terminal, Processes, Database or Board; ⌃` (Ctrl+`
+ * outside macOS) the Terminal, and from there the Chat again. The terminal and the editors leave them to the app.
  */
 export function viewKey(event: Press & Pick<Event, "target">, current: ViewId, mac = isMac, overrides = active): ViewId | null {
   if (pressed(event, "view.toggle-terminal", mac, overrides)) return current === "terminal" ? "chat" : "terminal";

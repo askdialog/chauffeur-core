@@ -3,10 +3,10 @@
 // panes' boxes, the collapse rule for a small window, the drop zones of a dragged tab, and what is
 // kept per workspace across restarts of the app.
 
-export type ViewId = "chat" | "diff" | "files" | "terminal" | "processes" | "database" | "routine";
+export type ViewId = "chat" | "board" | "diff" | "files" | "terminal" | "processes" | "database" | "routine";
 export type SplitPosition = "right" | "bottom";
 
-export const VIEWS: ViewId[] = ["chat", "diff", "files", "terminal", "processes", "database", "routine"];
+export const VIEWS: ViewId[] = ["chat", "board", "diff", "files", "terminal", "processes", "database", "routine"];
 
 export type SplitLayout = {
   /** The view in the side pane; null when the split is closed. */
