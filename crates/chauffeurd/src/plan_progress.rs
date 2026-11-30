@@ -2,6 +2,7 @@
 //! (`plan_updated`), Claude's `update_plan` (Chauffeur's tool, sidecar/src/agents/plan-tool.ts),
 //! and Claude Code's own todo list (`TodoWrite`) or tasks (`TaskCreate`, `TaskUpdate`) when a
 //! session has them. Only the counts are kept; an agent that keeps no plan has no progress.
+//! `counted` also counts a workspace's board (board.rs), the same `done/total`.
 
 use std::collections::HashSet;
 
@@ -82,7 +83,8 @@ pub fn after(event: &ChatEvent, tasks: &mut Tasks) -> Option<Option<ChatProgress
     }
 }
 
-fn counted(done: impl Iterator<Item = bool>) -> Option<ChatProgress> {
+/// Steps done of all, from whether each step is done; none without steps.
+pub(crate) fn counted(done: impl Iterator<Item = bool>) -> Option<ChatProgress> {
     let (mut total, mut finished) = (0, 0);
     for step in done {
         total += 1;

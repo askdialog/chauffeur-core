@@ -11,6 +11,7 @@
 import type { WorkspaceInfo } from "@chauffeur/protocol";
 import { Columns2, PanelBottom, PanelRight, PanelTop, Rows2, X } from "lucide-react";
 import { type CSSProperties, lazy, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { boardCount, boardProgress } from "@/lib/board";
 import { chatsIndicator, openChats } from "@/lib/chatTabs";
 import { hasMod, kbd } from "@/lib/keys";
 import { setMenuKeys } from "@/lib/native";
@@ -29,7 +30,7 @@ import {
 } from "@/lib/splitLayout";
 import { routineOfWorkspace } from "@/lib/routines";
 import { terminalsIndicator } from "@/lib/terminalActivity";
-import { boardBadge, type ViewBadge, viewBadge } from "@/lib/viewBadge";
+import { type ViewBadge, viewBadge } from "@/lib/viewBadge";
 import { chatsOf, designChatShown, loadChats, mainView, setTab, splitOf, toast, toggleDesignChat, useApp } from "@/state/app";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import { closeSplit, moveToMainArea, openOnSide, placeSplit, resizeSplit, setSplitNarrow, toggleSplit } from "@/state/split";
@@ -111,7 +112,7 @@ export function WorkspaceViews({
   const terminals = useWorkspaceSelector(session, (s) => s.terminals);
   const processes = useWorkspaceSelector(session, (s) => Object.values(s.processes).filter((p) => p.running).length);
   const board = useWorkspaceSelector(session, (s) => s.board);
-  const boardProgress = boardBadge(board.status === "ready" ? board.board : null);
+  const boardText = board.status === "ready" ? (boardCount(boardProgress(board.board))?.text ?? null) : null;
   const badges: Partial<Record<ViewId, { badge: ViewBadge; title: string }>> = {
     chat: { badge: viewBadge(chats, chatActivity), title: plural(chats, "chat", "open") },
     terminal: {
@@ -119,7 +120,7 @@ export function WorkspaceViews({
       title: plural(Object.keys(terminals).length, "terminal", "open"),
     },
     processes: { badge: viewBadge(processes), title: plural(processes, "process", "running") },
-    board: { badge: boardProgress, title: "Steps done, out of all the board's steps" },
+    board: { badge: { text: boardText, dot: null }, title: "Steps done, out of all the board's steps" },
   };
   // The Chat tab counts the open chats before the Chat view first shows (it lists them too).
   useEffect(() => loadChats(id), [id]);
