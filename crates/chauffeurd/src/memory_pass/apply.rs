@@ -12,8 +12,7 @@ use std::path::Path;
 
 use crate::memory_notes::{
     INDEX, Note, Origin, copyable, create_at, index_line, linked, looks_secret, names, parse,
-    plain_file_name, read_at, read_regular, remove_at, render, replace_at, sha256_hex,
-    within_budget,
+    plain_file_name, read_at, remove_at, render, replace_at, sha256_hex, within_budget,
 };
 use crate::store::{MemoryNoteRecord, Store};
 
@@ -140,8 +139,7 @@ pub(crate) struct Applied {
 
 /// Reads the repo's memory through `dir` and tells Chauffeur's notes from the user's. A note
 /// recorded as Chauffeur's whose bytes are no longer what Chauffeur wrote is recorded as the
-/// user's from now on. A note written before its bytes were kept is adopted only if it is
-/// exactly what was rendered from the note it was copied from; otherwise it is the user's.
+/// user's from now on, and so is a note written before its bytes were kept.
 pub(crate) fn survey(
     dir: Option<&File>,
     memory: &Path,
@@ -176,29 +174,12 @@ pub(crate) fn survey(
                 store.give_memory_note_to_user(repo, &record.file)?;
                 continue;
             }
-            None => match adopted(store, record, &text, &note)? {
-                Some(line) => {
-                    store.set_memory_note_bytes(
-                        repo,
-                        &record.file,
-                        &sha256_hex(text.as_bytes()),
-                        Some(&line),
-                        Some(&line),
-                        &note.name,
-                    )?;
-                    MemoryNoteRecord {
-                        sha256: Some(sha256_hex(text.as_bytes())),
-                        line: Some(line.clone()),
-                        want_line: Some(line),
-                        name: Some(note.name.clone()),
-                        ..record.clone()
-                    }
-                }
-                None => {
-                    store.give_memory_note_to_user(repo, &record.file)?;
-                    continue;
-                }
-            },
+            // Written before the daemon kept bytes: nothing it recorded can tell an untouched
+            // note from one edited by hand (the copy's origin is not recorded), so it is the user's.
+            None => {
+                store.give_memory_note_to_user(repo, &record.file)?;
+                continue;
+            }
         };
         owned.insert(record.file.clone(), Owned { text, note, record });
     }
@@ -227,85 +208,6 @@ pub(crate) fn survey(
     })
 }
 
-/// The line of a note written before its bytes were kept, when the note is exactly what was
-/// rendered for its recorded source: the note of the workspace's memory it was copied from, as
-/// that note is now, with the origin the copy names.
-fn adopted(
-    store: &Store,
-    record: &MemoryNoteRecord,
-    text: &str,
-    copy: &Note,
-) -> anyhow::Result<Option<String>> {
-    // Nothing like a credential is ever recorded, not even its line.
-    if !copy.by_chauffeur || !copyable(copy, text, &record.file) {
-        return Ok(None);
-    }
-    let (Some(workspace), Some(chat), Some(date)) = (&copy.workspace, &copy.chat, &copy.date)
-    else {
-        return Ok(None);
-    };
-    // The origin the file states, checked against the daemon's own: the chat is of that
-    // workspace, and the day is the one the copy was recorded on. An edit of the origin alone
-    // makes the note the user's too.
-    let chat_of_workspace = match store.chat(chat)? {
-        Some(info) => store
-            .find_workspace(&info.workspace_id)?
-            .is_some_and(|row| row.slug == *workspace),
-        None => false,
-    };
-    let recorded_on = chrono::DateTime::parse_from_rfc3339(&record.at)
-        .map(|at| {
-            at.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d")
-                .to_string()
-        })
-        .ok();
-    // And the chat it names is the one whose turn ended when the daemon recorded the copy: the
-    // copy is made right after a turn ends, and recorded once made. Another chat of the same
-    // workspace and day put in its place did not end a turn then.
-    let ended_then = chrono::DateTime::parse_from_rfc3339(&record.at)
-        .ok()
-        .map(|at| {
-            let from = (at - chrono::Duration::minutes(10))
-                .with_timezone(&chrono::Utc)
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            let to = at
-                .with_timezone(&chrono::Utc)
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            // The only chat anywhere that did: with two, the copy's origin could be either, its
-            // workspace too.
-            store
-                .with(|c| {
-                    c.prepare(
-                        "SELECT DISTINCT chat_id FROM events WHERE chat_id IS NOT NULL
-                     AND ts >= ?1 AND ts <= ?2
-                     AND json_extract(payload, '$.event.event.type') = 'turn_ended'",
-                    )?
-                    .query_map(rusqlite::params![from, to], |r| r.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<String>>>()
-                })
-                .map(|ended| ended == [chat.clone()])
-        })
-        .transpose()?
-        .unwrap_or(false);
-    if !chat_of_workspace || !ended_then || recorded_on.as_deref() != Some(date.as_str()) {
-        return Ok(None);
-    }
-    let origin = Origin {
-        workspace,
-        chat,
-        date,
-    };
-    let Some(source) = read_regular(Path::new(&record.source))
-        .ok()
-        .flatten()
-        .and_then(|text| parse(&text))
-    else {
-        return Ok(None);
-    };
-    Ok((render(&source, &origin, false) == text).then(|| index_line(&record.file, copy, false)))
-}
-
 /// The index lines, each with its end (`\n` or `\r\n`, none for a last line without one).
 fn segments(index: &str) -> Vec<(&str, &str)> {
     index
@@ -326,6 +228,11 @@ fn lines_are_ours(index: Option<&str>, file: &str, record: &MemoryNoteRecord) ->
     let Some(index) = index else {
         return true;
     };
+    // Chauffeur's line once, outside code: twice, one of them is the user's copy, and which
+    // cannot be told.
+    if live_count(index, record.line.as_deref()) > 1 {
+        return false;
+    }
     // The index without Chauffeur's own line for it, read whole: any other link to the note, in
     // whatever form Markdown writes one, even over two lines, is the user's.
     let others: String = segments(index)
@@ -334,6 +241,21 @@ fn lines_are_ours(index: Option<&str>, file: &str, record: &MemoryNoteRecord) ->
         .map(|(line, end)| format!("{line}{end}"))
         .collect();
     !linked(Some(&others), file)
+}
+
+/// How many lines of the index, outside code, are exactly `line`.
+fn live_count(index: &str, line: Option<&str>) -> usize {
+    let Some(line) = line else {
+        return 0;
+    };
+    let lines = segments(index);
+    let code =
+        crate::memory_notes::in_code(&lines.iter().map(|(line, _)| *line).collect::<Vec<_>>());
+    lines
+        .iter()
+        .zip(code)
+        .filter(|((there, _), code)| !code && *there == line)
+        .count()
 }
 
 /// The note as it should be, once its fields are checked: one line each, of a note's size, a
@@ -427,7 +349,10 @@ fn reconciled(index: &str, wants: &[Want]) -> (String, Vec<String>) {
         let ours = (!fenced)
             .then(|| {
                 wants.iter().find(|(file, had, want)| {
-                    had.as_deref() == Some(line) && had != want && linked(Some(line), file)
+                    had.as_deref() == Some(line)
+                        && had != want
+                        && linked(Some(line), file)
+                        && live_count(index, Some(line)) == 1
                 })
             })
             .flatten();
@@ -814,7 +739,6 @@ pub(crate) fn write_index(
 mod tests {
     use super::*;
     use crate::memory_notes::{Repo, open_memory};
-    use chrono::TimeZone;
     use std::path::PathBuf;
 
     struct Fixture {
@@ -1127,94 +1051,6 @@ mod tests {
         f.run(&[add("project_c.md", "c", "C.")]);
         std::fs::remove_file(f.memory.join("project_c.md")).unwrap();
         assert!(f.run(&[add("project_c.md", "c", "C.")]).added.is_empty());
-    }
-
-    #[test]
-    fn a_note_written_before_its_bytes_were_kept_is_adopted_only_as_it_was_rendered() {
-        let f = fixture();
-        f.unchecked("project_a.md", "a", "A.");
-        f.unchecked("project_b.md", "b", "B.");
-        f.unchecked("project_c.md", "c", "C.");
-        f.unchecked("project_d.md", "d", "D.");
-        // As the copy within minutes left them before it recorded bytes, on the day it copied them,
-        // from a chat of the workspace each says.
-        let recorded = chrono::Local
-            .with_ymd_and_hms(2026, 11, 29, 12, 0, 0)
-            .unwrap()
-            .with_timezone(&chrono::Utc)
-            .to_rfc3339();
-        f.store
-            .with(|c| {
-                c.execute(
-                    "UPDATE memory_notes_written SET sha256 = NULL, line = NULL, want_line = NULL, name = NULL, at = ?1",
-                    [&recorded],
-                )?;
-                c.execute_batch(
-                    "INSERT INTO workspaces(id,slug,path,branch,state,created_at) VALUES ('w','fix-login','/tmp/w','b','archived','old');
-                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-1','w','claude','auto','closed','old');
-                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-2','w','claude','auto','closed','old');",
-                )?;
-                // chat-1's turn ended right before the copies were recorded; chat-2's did not.
-                let ended = (chrono::DateTime::parse_from_rfc3339(&recorded).unwrap()
-                    - chrono::Duration::seconds(2))
-                .with_timezone(&chrono::Utc)
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                c.execute(
-                    "INSERT INTO events(ts,workspace_id,chat_id,payload) VALUES (?1,'w','chat-1',?2)",
-                    rusqlite::params![
-                        ended,
-                        r#"{"event":{"scope":"chat","event":{"type":"turn_ended"}}}"#
-                    ],
-                )?;
-                c.execute(
-                    "INSERT INTO events(ts,workspace_id,chat_id,payload) VALUES ('2026-11-29T00:00:00.000Z','w','chat-2','{\"note\":\"project_d.md\"}')",
-                    [],
-                )
-            })
-            .unwrap();
-        // b's own note changed since: its copy is no longer what would be rendered from it.
-        std::fs::write(
-            f.root.join("ws-memory/project_b.md"),
-            "---\nname: b\ndescription: about b\nmetadata:\n  type: project\n---\n\nB, changed.\n",
-        )
-        .unwrap();
-        // c's origin alone was edited by hand: it still renders the same way from its note.
-        let c = f
-            .read("project_c.md")
-            .unwrap()
-            .replace("2026-11-29", "2026-11-28");
-        f.write("project_c.md", &c);
-        // d's chat alone was changed, to another chat of the same workspace that names the file.
-        let d = f.read("project_d.md").unwrap().replace("chat-1", "chat-2");
-        f.write("project_d.md", &d);
-        let applied = f.run(&[
-            Operation::Confirm {
-                source: "c1".into(),
-                file: "project_a.md".into(),
-            },
-            Operation::Confirm {
-                source: "c1".into(),
-                file: "project_b.md".into(),
-            },
-            Operation::Remove {
-                source: "c1".into(),
-                file: "project_c.md".into(),
-            },
-            Operation::Remove {
-                source: "c1".into(),
-                file: "project_d.md".into(),
-            },
-        ]);
-        assert_eq!(applied.confirmed, ["project_a.md"]);
-        assert_eq!(f.state("project_b.md"), "user");
-        assert_eq!(f.state("project_c.md"), "user");
-        assert_eq!(f.read("project_c.md").unwrap(), c);
-        assert_eq!(f.state("project_d.md"), "user");
-        assert_eq!(f.read("project_d.md").unwrap(), d);
-        assert!(f.read("project_b.md").unwrap().contains("checked: false"));
-        let index = f.read("MEMORY.md").unwrap();
-        assert!(index.contains("- [a](project_a.md) — about a\n"));
-        assert!(index.contains("- [b](project_b.md) — about b (not checked yet)\n"));
     }
 
     #[test]
@@ -1546,51 +1382,6 @@ mod tests {
     }
 
     #[test]
-    fn an_older_note_is_not_adopted_when_two_chats_could_have_copied_it() {
-        let f = fixture();
-        f.unchecked("project_a.md", "a", "A.");
-        let recorded = chrono::Local
-            .with_ymd_and_hms(2026, 11, 29, 12, 0, 0)
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        let at = |seconds: i64| {
-            (recorded - chrono::Duration::seconds(seconds))
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        };
-        let ended = r#"{"event":{"scope":"chat","event":{"type":"turn_ended"}}}"#;
-        f.store
-            .with(|c| {
-                c.execute(
-                    "UPDATE memory_notes_written SET sha256 = NULL, line = NULL, want_line = NULL, name = NULL, at = ?1",
-                    [recorded.to_rfc3339()],
-                )?;
-                c.execute_batch(
-                    "INSERT INTO workspaces(id,slug,path,branch,state,created_at) VALUES ('w','fix-login','/tmp/w','b','archived','old');
-                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-1','w','claude','auto','closed','old');
-                     INSERT INTO workspaces(id,slug,path,branch,state,created_at) VALUES ('v','other','/tmp/v','b','archived','old');
-                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-2','v','claude','auto','closed','old');",
-                )?;
-                // Both ended a turn in the minutes before the copy was recorded, in two workspaces.
-                for (chat, seconds) in [("chat-1", 2), ("chat-2", 180)] {
-                    c.execute(
-                        "INSERT INTO events(ts,workspace_id,chat_id,payload) VALUES (?1,'w',?2,?3)",
-                        rusqlite::params![at(seconds), chat, ended],
-                    )?;
-                }
-                Ok(())
-            })
-            .unwrap();
-        let note = f.read("project_a.md").unwrap();
-        let applied = f.run(&[Operation::Remove {
-            source: "c1".into(),
-            file: "project_a.md".into(),
-        }]);
-        assert!(applied.removed.is_empty(), "{applied:?}");
-        assert_eq!(f.state("project_a.md"), "user");
-        assert_eq!(f.read("project_a.md").unwrap(), note);
-    }
-
-    #[test]
     fn a_reference_whose_destination_is_on_the_next_line_links_the_note_too() {
         let index = "- [Deployment][deploy]\n\n[deploy]:\n   ./project_a.md\n";
         assert!(linked(Some(index), "project_a.md"));
@@ -1598,5 +1389,59 @@ mod tests {
             Some("[deploy]:\n\n./project_a.md\n"),
             "project_a.md"
         ));
+    }
+
+    #[test]
+    fn a_note_written_before_its_bytes_were_kept_is_the_users() {
+        let f = fixture();
+        f.unchecked("project_a.md", "a", "A.");
+        // As the copy within minutes left it before it recorded bytes: exactly as rendered.
+        f.store
+            .with(|c| {
+                c.execute(
+                    "UPDATE memory_notes_written SET sha256 = NULL, line = NULL, want_line = NULL, name = NULL",
+                    [],
+                )
+            })
+            .unwrap();
+        let (note, index) = (
+            f.read("project_a.md").unwrap(),
+            f.read("MEMORY.md").unwrap(),
+        );
+        let applied = f.run(&[Operation::Remove {
+            source: "c1".into(),
+            file: "project_a.md".into(),
+        }]);
+        assert!(applied.removed.is_empty(), "{applied:?}");
+        assert_eq!(f.state("project_a.md"), "user");
+        assert_eq!(
+            (
+                f.read("project_a.md").unwrap(),
+                f.read("MEMORY.md").unwrap()
+            ),
+            (note, index)
+        );
+    }
+
+    #[test]
+    fn a_line_the_user_copied_elsewhere_in_the_index_keeps_both() {
+        let f = fixture();
+        f.unchecked("project_a.md", "a", "A.");
+        let index = f.read("MEMORY.md").unwrap();
+        let twice = format!("{index}\n## Deploys\n{index}");
+        f.write("MEMORY.md", &twice);
+        let note = f.read("project_a.md").unwrap();
+        let applied = f.run(&[Operation::Remove {
+            source: "c1".into(),
+            file: "project_a.md".into(),
+        }]);
+        assert!(applied.removed.is_empty(), "{applied:?}");
+        assert_eq!(f.read("project_a.md").unwrap(), note);
+        assert_eq!(f.read("MEMORY.md").unwrap(), twice);
+        // Nor does a later index rewrite drop either.
+        let dir = open_memory(&f.memory, false).unwrap().unwrap();
+        f.store.memory_note_removed("web", "project_a.md").unwrap();
+        write_index(&dir, "web", &f.store, Some(&twice), &|_| true).unwrap();
+        assert_eq!(f.read("MEMORY.md").unwrap(), twice);
     }
 }
