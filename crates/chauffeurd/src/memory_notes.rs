@@ -196,6 +196,19 @@ fn copy_note(
     let there = read(file)?;
     let index = read(INDEX)?;
     if let (Some(there), Some(dir)) = (there, &dir) {
+        // Whatever it says of itself now: a note Chauffeur wrote whose bytes are not what it wrote
+        // is the user's from now on.
+        if let Some(record) = store
+            .memory_notes_of(&repo.name)?
+            .into_iter()
+            .find(|record| record.file == file && record.done && record.state == "chauffeur")
+            && record
+                .sha256
+                .as_deref()
+                .is_some_and(|sha| sha != sha256_hex(there.as_bytes()))
+        {
+            store.give_memory_note_to_user(&repo.name, file)?;
+        }
         // A copy of this workspace's is Chauffeur's: adopted, its line given back if the index
         // lost it. Any other file of that name is someone else's.
         if let Some(copy) = parse(&there).filter(|copy| {
@@ -429,12 +442,19 @@ pub(crate) fn linked(index: Option<&str>, file: &str) -> bool {
     let Some(index) = index else {
         return false;
     };
-    let links = [format!("]({file})"), format!("](./{file})")];
+    // Every form Markdown gives a link's destination: `(file)`, `(./file)`, `(<file>)`, and any
+    // of them followed by a title.
+    let Ok(link) = Regex::new(&format!(
+        r#"\]\(\s*(?:<\s*)?(?:\./)?{}(?:\s*>)?(?:\s+["'(][^)]*)?\s*\)"#,
+        regex::escape(file)
+    )) else {
+        return true;
+    };
     let lines: Vec<&str> = index.lines().collect();
     let code = in_code(&lines);
     lines.iter().zip(code).any(|(line, code)| {
         let outside_code: String = line.split('`').step_by(2).collect();
-        !code && links.iter().any(|link| outside_code.contains(link))
+        !code && link.is_match(&outside_code)
     })
 }
 

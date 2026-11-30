@@ -27,8 +27,10 @@ NO_AUTO_MODEL=${NO_AUTO_MODEL:-claude-haiku-4-5-20251001}
 # The memory Claude Code would keep for the clone of alpha, where it keeps one: beside the
 # transcripts, in a folder named after the clone, which no session ever runs in.
 ALPHA_MEMORY="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf %s "$T/clones/alpha" | sed 's/[^A-Za-z0-9]/-/g')"
-# Never a folder this run did not make: the cleanup below removes it whole.
-[ ! -e "$ALPHA_MEMORY" ] || { echo "$ALPHA_MEMORY exists already: not this run's to use"; exit 1; }
+# Never a folder this run did not make, made here at once (mkdir fails if anything has its
+# name), before the cleanup below that removes it whole is set.
+mkdir -p "$(dirname "$ALPHA_MEMORY")"
+mkdir "$ALPHA_MEMORY" || { echo "$ALPHA_MEMORY exists already: not this run's to use"; exit 1; }
 # Run on any exit, an interrupted run's (INT, TERM, HUP) included; only a SIGKILL skips it.
 cleanup() {
   # The daemon first: a note it is copying would land after the folder is gone.

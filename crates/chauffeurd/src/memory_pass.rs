@@ -462,6 +462,9 @@ pub(crate) async fn pass(
         .chain(recorded)
         .chain(other_memories.iter().cloned())
         .collect();
+    // Their identities as they are now, before the destination can change: a neighbour moved to
+    // this repo's path later is still told apart.
+    let neighbour_ids = folder_ids(&neighbours);
     if neighbours.iter().any(|other| identity(other) == mine) {
         tracing::warn!(
             repo,
@@ -473,9 +476,13 @@ pub(crate) async fn pass(
     let (store, daemon) = (d.store.clone(), d.clone());
     let (folder, name) = (memory.clone(), repo.to_string());
     let lines_only = fresh.is_empty();
+    let ids = neighbour_ids.clone();
     let surveyed = tokio::task::spawn_blocking(move || {
         let _writing = memory_notes::WRITING.lock().unwrap();
         let dir = memory_notes::open_memory(&folder, false)?;
+        if dir.as_ref().is_some_and(|dir| shares_a_folder(dir, &ids)) {
+            anyhow::bail!("the folder opened is also another repo's or a workspace's memory");
+        }
         let survey = apply::survey(dir.as_ref(), &folder, &name, &store)?;
         // Lines left waiting by an earlier pass; with a model call, `apply` writes them, so that
         // the index is rewritten once.
@@ -637,7 +644,7 @@ pub(crate) async fn pass(
         };
         // The folder as opened, whatever its path became since the check: never another repo's
         // or a workspace's.
-        if shares_a_folder(&dir, &neighbours) {
+        if shares_a_folder(&dir, &neighbour_ids) {
             anyhow::bail!("the folder opened is also another repo's or a workspace's memory");
         }
         apply::apply(
@@ -699,16 +706,23 @@ pub(crate) async fn pass(
     Ok(Some(applied))
 }
 
-/// Whether the folder opened as `dir` is one of `others`, by device and inode.
-fn shares_a_folder(dir: &std::fs::File, others: &[PathBuf]) -> bool {
+/// The device and inode of each folder that exists.
+fn folder_ids(folders: &[PathBuf]) -> Vec<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    folders
+        .iter()
+        .filter_map(|folder| std::fs::metadata(folder).ok())
+        .map(|meta| (meta.dev(), meta.ino()))
+        .collect()
+}
+
+/// Whether the folder opened as `dir` is one of the folders `ids` names, by device and inode.
+fn shares_a_folder(dir: &std::fs::File, ids: &[(u64, u64)]) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(mine) = dir.metadata() else {
         return true;
     };
-    others.iter().any(|other| {
-        std::fs::metadata(other)
-            .is_ok_and(|theirs| theirs.dev() == mine.dev() && theirs.ino() == mine.ino())
-    })
+    ids.contains(&(mine.dev(), mine.ino()))
 }
 
 /// A conversation as the model reads it, numbered `c<count + 1>`, within `budget`: `None` when it

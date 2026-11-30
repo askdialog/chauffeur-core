@@ -236,7 +236,8 @@ fn adopted(
     text: &str,
     copy: &Note,
 ) -> anyhow::Result<Option<String>> {
-    if !copy.by_chauffeur {
+    // Nothing like a credential is ever recorded, not even its line.
+    if !copy.by_chauffeur || !copyable(copy, text, &record.file) {
         return Ok(None);
     }
     let (Some(workspace), Some(chat), Some(date)) = (&copy.workspace, &copy.chat, &copy.date)
@@ -259,7 +260,16 @@ fn adopted(
                 .to_string()
         })
         .ok();
-    if !chat_of_workspace || recorded_on.as_deref() != Some(date.as_str()) {
+    // And the chat it names wrote that note: its events name the note's file. Another chat of
+    // the same workspace and day put in its place does not.
+    let wrote_it: bool = store.with(|c| {
+        c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE chat_id = ?1 AND instr(payload, ?2) > 0)",
+            rusqlite::params![chat, record.file],
+            |r| r.get(0),
+        )
+    })?;
+    if !chat_of_workspace || !wrote_it || recorded_on.as_deref() != Some(date.as_str()) {
         return Ok(None);
     }
     let origin = Origin {
@@ -1113,7 +1123,8 @@ mod tests {
                 )?;
                 c.execute_batch(
                     "INSERT INTO workspaces(id,slug,path,branch,state,created_at) VALUES ('w','fix-login','/tmp/w','b','archived','old');
-                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-1','w','claude','auto','closed','old');",
+                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-1','w','claude','auto','closed','old');
+                     INSERT INTO events(ts,workspace_id,chat_id,payload) VALUES ('old','w','chat-1','{\"tool\":\"Write\",\"files\":[\"project_a.md\",\"project_b.md\",\"project_c.md\"]}');",
                 )
             })
             .unwrap();
@@ -1414,10 +1425,14 @@ mod tests {
         let index = f.read("MEMORY.md").unwrap();
         // The user's lines after Chauffeur's, up to a few units under the 25,000 loaded.
         let mut full = index.clone();
-        while full.encode_utf16().count() < 24_990 - 60 {
-            full.push_str(&format!("- mine {}\n", "é".repeat(140)));
+        let line = format!("- mine {}\n", "é".repeat(140));
+        while full.encode_utf16().count() + line.encode_utf16().count() <= 24_995 {
+            full.push_str(&line);
         }
-        assert!(within_budget(&full) || full.trim().split('\n').count() <= 200);
+        let left = 24_995 - full.encode_utf16().count();
+        full.push_str(&format!("- {}\n", "x".repeat(left - 3)));
+        // Every line of the user's is loaded now.
+        assert!(within_budget(&full));
         f.write("MEMORY.md", &full);
         let longer = NewNote {
             description: "a description long enough to push the last line out".into(),
