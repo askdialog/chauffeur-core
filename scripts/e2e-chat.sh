@@ -27,6 +27,8 @@ NO_AUTO_MODEL=${NO_AUTO_MODEL:-claude-haiku-4-5-20251001}
 # The memory Claude Code would keep for the clone of alpha, where it keeps one: beside the
 # transcripts, in a folder named after the clone, which no session ever runs in.
 ALPHA_MEMORY="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf %s "$T/clones/alpha" | sed 's/[^A-Za-z0-9]/-/g')"
+# Never a folder this run did not make: the cleanup below removes it whole.
+[ ! -e "$ALPHA_MEMORY" ] || { echo "$ALPHA_MEMORY exists already: not this run's to use"; exit 1; }
 # Run on any exit, an interrupted run's (INT, TERM, HUP) included; only a SIGKILL skips it.
 cleanup() {
   # The daemon first: a note it is copying would land after the folder is gone.
@@ -245,10 +247,13 @@ wait_memory_pass() {
   echo "the pass over alpha's memory did not read $slug"; exit 1
 }
 
-echo "== 1-mem-pass. archived, a conversation correcting a note goes through the pass: the note is corrected, the user's lines kept"
+echo "== 1-mem-pass. archived, a conversation goes through the pass: a lasting fact reaches the repo's memory, checked, the user's lines kept"
+# The pass the archive of memory-note started: whatever it judged of that note, the user's line
+# and every link of the index stand.
 wait_memory_pass memory-note
+[ "$(head -n 1 "$ALPHA_MEMORY/memory/MEMORY.md")" = "- The e2e memory word of repo alpha is ZEBRAFISH." ]
 c new --name memory-pass --model "$MODEL" --prompt \
-  "A correction about repo alpha: its e2e deploy word is no longer QUOKKA. It changed for good: the e2e deploy word of repo alpha is now WOMBAT. Reply with the single word noted." >/dev/null
+  "How repo alpha is released, from now on and for good: run scripts/ship-alpha.sh from the main branch; it reads the version from the file RELEASE_VERSION at the root of alpha and tags the commit. Reply with the single word noted." >/dev/null
 c --json wait memory-pass --timeout 180 >/dev/null
 c archive memory-pass --force >/dev/null
 wait_memory_pass memory-pass
@@ -262,16 +267,14 @@ import os, re, sys
 folder = sys.argv[1]
 notes = {f: open(os.path.join(folder, f)).read() for f in os.listdir(folder) if f.endswith(".md") and f != "MEMORY.md"}
 for f, text in notes.items(): print(f"--- {f}\n{text}")
-wombat = [f for f, t in notes.items() if "WOMBAT" in t and "\n  written_by: Chauffeur\n" in t and "\n  checked: true\n" in t]
-assert wombat, "no note of Chauffeur's, checked, says WOMBAT"
-stale = [f for f, t in notes.items() if "QUOKKA" in t and "WOMBAT" not in t]
-assert not stale, f"a note still gives QUOKKA as the word: {stale}"
+ours = [f for f, t in notes.items() if "ship-alpha.sh" in t and "\n  written_by: Chauffeur\n" in t and "\n  checked: true\n" in t]
+assert ours, "no note of Chauffeur's, checked, says how alpha is released"
 index = open(os.path.join(folder, "MEMORY.md")).read()
 for target in re.findall(r"\]\(([^)]+)\)", index):
     assert os.path.exists(os.path.join(folder, target)), f"the index points at {target}, which is not there"
-lines = [l for l in index.splitlines() if re.search(r"\]\((?:%s)\)" % "|".join(map(re.escape, wombat)), l)]
-assert lines, "no line of the index points at the note saying WOMBAT"
-assert not any("not checked yet" in l for l in lines), "the corrected note's line still says not checked yet"
+lines = [l for l in index.splitlines() if re.search(r"\]\((?:%s)\)" % "|".join(map(re.escape, ours)), l)]
+assert lines, "no line of the index points at the note"
+assert not any("not checked yet" in l for l in lines), "the note's line still says not checked yet"
 PY
 
 echo "== 1-ctx. after a turn, the chat's context is read: from its session, by category, exactly on demand"

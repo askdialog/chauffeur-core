@@ -220,15 +220,20 @@ fn copy_note(
                 }
                 _ => false,
             };
-            let ours = store.memory_notes_of(&repo.name)?.iter().any(|record| {
-                record.file == file
-                    && record.state == "chauffeur"
-                    && match &record.sha256 {
-                        Some(sha) => *sha == sha256_hex(there.as_bytes()),
-                        // Not recorded yet: exactly what is rendered from its note.
-                        None => rendered,
-                    }
+            let record = store
+                .memory_notes_of(&repo.name)?
+                .into_iter()
+                .find(|record| record.file == file && record.done && record.state == "chauffeur");
+            let ours = record.as_ref().is_some_and(|record| match &record.sha256 {
+                Some(sha) => *sha == sha256_hex(there.as_bytes()),
+                // Not recorded yet: exactly what is rendered from its note.
+                None => rendered,
             });
+            if record.is_some() && !ours {
+                // Edited since Chauffeur wrote it: the user's from now on, as the night's pass
+                // would find it.
+                store.give_memory_note_to_user(&repo.name, file)?;
+            }
             if ours
                 && !copy.checked
                 && !linked(index.as_deref(), file)
@@ -249,9 +254,8 @@ fn copy_note(
     // file name either.
     let named_before = store.memory_notes_of(&repo.name)?.iter().any(|record| {
         record
-            .name
-            .as_deref()
-            .is_some_and(|name| name.eq_ignore_ascii_case(&note.name))
+            .names()
+            .any(|name| name.eq_ignore_ascii_case(&note.name))
     });
     if named_before
         || linked(index.as_deref(), file)
@@ -267,6 +271,11 @@ fn copy_note(
             "the repo's MEMORY.md is at the size Claude Code loads: a line added would never be read"
         );
     }
+    let text = render(&note, origin, false);
+    // Everything published is checked, what Chauffeur adds to the note (its origin) included.
+    if looks_secret(&text) {
+        return Ok(None);
+    }
     // Read again at the last moment: the user may have turned the writes off meanwhile.
     if !writes_on(&repo.name) {
         return Ok(None);
@@ -274,7 +283,6 @@ fn copy_note(
     // Recorded first: a copy made, then lost with the record, could otherwise come back after the
     // user deleted it.
     store.intend_memory_note(&repo.name, file, &from)?;
-    let text = render(&note, origin, false);
     let created = open_memory(memory, true).and_then(|dir| {
         let dir = dir.context("the memory folder could not be made")?;
         create_at(&dir, file, &text)?;
@@ -422,16 +430,45 @@ pub(crate) fn linked(index: Option<&str>, file: &str) -> bool {
         return false;
     };
     let links = [format!("]({file})"), format!("](./{file})")];
-    let mut fenced = false;
-    index.lines().any(|line| {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fenced = !fenced;
-            return false;
-        }
+    let lines: Vec<&str> = index.lines().collect();
+    let code = in_code(&lines);
+    lines.iter().zip(code).any(|(line, code)| {
         let outside_code: String = line.split('`').step_by(2).collect();
-        !fenced && links.iter().any(|link| outside_code.contains(link))
+        !code && links.iter().any(|link| outside_code.contains(link))
     })
+}
+
+/// For each line, whether it is part of a fenced code block, as Markdown reads one: a fence of
+/// three or more backticks or tildes opens it, and only a fence of the same character, at least
+/// as long, with nothing after it, closes it. An unclosed fence runs to the end.
+pub(crate) fn in_code(lines: &[&str]) -> Vec<bool> {
+    let fence = |line: &str| {
+        let trimmed = line.trim_start_matches(' ');
+        if line.len() - trimmed.len() > 3 {
+            return None;
+        }
+        let mark = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+        let length = trimmed.chars().take_while(|c| *c == mark).count();
+        (length >= 3).then(|| (mark, length, trimmed[length..].trim().is_empty()))
+    };
+    let mut open: Option<(char, usize)> = None;
+    lines
+        .iter()
+        .map(|line| match (open, fence(line)) {
+            (None, Some((mark, length, _))) => {
+                open = Some((mark, length));
+                true
+            }
+            (Some((mark, length)), Some((closing, at_least, bare)))
+                if closing == mark && at_least >= length && bare =>
+            {
+                open = None;
+                true
+            }
+            (Some(_), _) => true,
+            (None, None) => false,
+        })
+        .collect()
 }
 
 /// The index once `line` is appended, as `append_at` appends it.

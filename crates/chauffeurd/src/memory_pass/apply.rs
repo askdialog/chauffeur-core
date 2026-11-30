@@ -133,6 +133,9 @@ pub(crate) struct Applied {
     pub index_written: bool,
     /// The writes were turned off before the pass was done: what it read is read again next time.
     pub writes_off: bool,
+    /// Something changed while the pass wrote and an operation was left for next time: what it
+    /// read is read again then.
+    pub retry: bool,
 }
 
 /// Reads the repo's memory through `dir` and tells Chauffeur's notes from the user's. A note
@@ -173,7 +176,7 @@ pub(crate) fn survey(
                 store.give_memory_note_to_user(repo, &record.file)?;
                 continue;
             }
-            None => match adopted(record, &text, &note) {
+            None => match adopted(store, record, &text, &note)? {
                 Some(line) => {
                     store.set_memory_note_bytes(
                         repo,
@@ -227,17 +230,51 @@ pub(crate) fn survey(
 /// The line of a note written before its bytes were kept, when the note is exactly what was
 /// rendered for its recorded source: the note of the workspace's memory it was copied from, as
 /// that note is now, with the origin the copy names.
-fn adopted(record: &MemoryNoteRecord, text: &str, copy: &Note) -> Option<String> {
+fn adopted(
+    store: &Store,
+    record: &MemoryNoteRecord,
+    text: &str,
+    copy: &Note,
+) -> anyhow::Result<Option<String>> {
     if !copy.by_chauffeur {
-        return None;
+        return Ok(None);
+    }
+    let (Some(workspace), Some(chat), Some(date)) = (&copy.workspace, &copy.chat, &copy.date)
+    else {
+        return Ok(None);
+    };
+    // The origin the file states, checked against the daemon's own: the chat is of that
+    // workspace, and the day is the one the copy was recorded on. An edit of the origin alone
+    // makes the note the user's too.
+    let chat_of_workspace = match store.chat(chat)? {
+        Some(info) => store
+            .find_workspace(&info.workspace_id)?
+            .is_some_and(|row| row.slug == *workspace),
+        None => false,
+    };
+    let recorded_on = chrono::DateTime::parse_from_rfc3339(&record.at)
+        .map(|at| {
+            at.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d")
+                .to_string()
+        })
+        .ok();
+    if !chat_of_workspace || recorded_on.as_deref() != Some(date.as_str()) {
+        return Ok(None);
     }
     let origin = Origin {
-        workspace: copy.workspace.as_deref()?,
-        chat: copy.chat.as_deref()?,
-        date: copy.date.as_deref()?,
+        workspace,
+        chat,
+        date,
     };
-    let source = parse(&read_regular(Path::new(&record.source)).ok()??)?;
-    (render(&source, &origin, false) == text).then(|| index_line(&record.file, copy, false))
+    let Some(source) = read_regular(Path::new(&record.source))
+        .ok()
+        .flatten()
+        .and_then(|text| parse(&text))
+    else {
+        return Ok(None);
+    };
+    Ok((render(&source, &origin, false) == text).then(|| index_line(&record.file, copy, false)))
 }
 
 /// The index lines, each with its end (`\n` or `\r\n`, none for a last line without one).
@@ -345,12 +382,10 @@ type Want = (String, Option<String>, Option<String>);
 fn reconciled(index: &str, wants: &[Want]) -> (String, Vec<String>) {
     let mut out = String::new();
     let mut settled = Vec::new();
-    let mut fenced = false;
-    for (line, end) in segments(index) {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fenced = !fenced;
-        }
+    let lines = segments(index);
+    let code =
+        crate::memory_notes::in_code(&lines.iter().map(|(line, _)| *line).collect::<Vec<_>>());
+    for ((line, end), fenced) in lines.into_iter().zip(code) {
         // A line quoted in code is the user's, whatever it holds.
         let ours = (!fenced)
             .then(|| {
@@ -439,7 +474,7 @@ pub(crate) fn apply(
             survey
                 .records
                 .iter()
-                .filter_map(|r| r.name.as_ref().map(|n| n.to_lowercase())),
+                .flat_map(|r| r.names().map(str::to_lowercase)),
         )
         .collect();
     let mut index = survey.index.clone().unwrap_or_default();
@@ -580,6 +615,16 @@ pub(crate) fn apply(
                             date: owned.note.date.as_deref().unwrap_or(date),
                         };
                         let text = render(&owned.note, &origin, true);
+                        if parse(&text).is_none_or(|rendered| {
+                            !copyable(&rendered, &text, file) || looks_secret(&rendered.fields)
+                        }) {
+                            refuse(
+                                &mut applied,
+                                operation,
+                                "a note that seems to hold a credential",
+                            );
+                            continue;
+                        }
                         Some((
                             text,
                             index_line(file, &owned.note, true),
@@ -632,6 +677,7 @@ pub(crate) fn apply(
                 // makes it theirs to keep in step with the note.
                 if read_at(dir, INDEX)?.as_deref() != survey.index.as_deref() {
                     refuse(&mut applied, operation, "the index changed meanwhile");
+                    applied.retry = true;
                     continue;
                 }
                 match change {
@@ -731,6 +777,7 @@ pub(crate) fn write_index(
 mod tests {
     use super::*;
     use crate::memory_notes::{Repo, open_memory};
+    use chrono::TimeZone;
     use std::path::PathBuf;
 
     struct Fixture {
@@ -1050,9 +1097,25 @@ mod tests {
         let f = fixture();
         f.unchecked("project_a.md", "a", "A.");
         f.unchecked("project_b.md", "b", "B.");
-        // As the copy within minutes left them before it recorded bytes.
+        f.unchecked("project_c.md", "c", "C.");
+        // As the copy within minutes left them before it recorded bytes, on the day it copied them,
+        // from a chat of the workspace each says.
+        let recorded = chrono::Local
+            .with_ymd_and_hms(2026, 11, 29, 12, 0, 0)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339();
         f.store
-            .with(|c| c.execute("UPDATE memory_notes_written SET sha256 = NULL, line = NULL, want_line = NULL, name = NULL", []))
+            .with(|c| {
+                c.execute(
+                    "UPDATE memory_notes_written SET sha256 = NULL, line = NULL, want_line = NULL, name = NULL, at = ?1",
+                    [&recorded],
+                )?;
+                c.execute_batch(
+                    "INSERT INTO workspaces(id,slug,path,branch,state,created_at) VALUES ('w','fix-login','/tmp/w','b','archived','old');
+                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-1','w','claude','auto','closed','old');",
+                )
+            })
             .unwrap();
         // b's own note changed since: its copy is no longer what would be rendered from it.
         std::fs::write(
@@ -1060,6 +1123,12 @@ mod tests {
             "---\nname: b\ndescription: about b\nmetadata:\n  type: project\n---\n\nB, changed.\n",
         )
         .unwrap();
+        // c's origin alone was edited by hand: it still renders the same way from its note.
+        let c = f
+            .read("project_c.md")
+            .unwrap()
+            .replace("2026-11-29", "2026-11-28");
+        f.write("project_c.md", &c);
         let applied = f.run(&[
             Operation::Confirm {
                 source: "c1".into(),
@@ -1069,9 +1138,15 @@ mod tests {
                 source: "c1".into(),
                 file: "project_b.md".into(),
             },
+            Operation::Remove {
+                source: "c1".into(),
+                file: "project_c.md".into(),
+            },
         ]);
         assert_eq!(applied.confirmed, ["project_a.md"]);
         assert_eq!(f.state("project_b.md"), "user");
+        assert_eq!(f.state("project_c.md"), "user");
+        assert_eq!(f.read("project_c.md").unwrap(), c);
         assert!(f.read("project_b.md").unwrap().contains("checked: false"));
         let index = f.read("MEMORY.md").unwrap();
         assert!(index.contains("- [a](project_a.md) — about a\n"));
@@ -1254,7 +1329,7 @@ mod tests {
         f.unchecked("project_a.md", "a", "A.");
         let line = "- [a](project_a.md) — about a (not checked yet)";
         let index = f.read("MEMORY.md").unwrap();
-        let quoted = format!("{index}Example:\n```\n{line}\n```\n");
+        let quoted = format!("{index}Example:\n````\n```\n{line}\n```\n````\n");
         f.write("MEMORY.md", &quoted);
         // Its only live line is Chauffeur's: removed; the one in the example stays.
         let applied = f.run(&[Operation::Remove {
@@ -1264,7 +1339,7 @@ mod tests {
         assert_eq!(applied.removed, ["project_a.md"]);
         assert_eq!(
             f.read("MEMORY.md").unwrap(),
-            format!("Example:\n```\n{line}\n```\n")
+            format!("Example:\n````\n```\n{line}\n```\n````\n")
         );
     }
 
@@ -1330,5 +1405,30 @@ mod tests {
             &|_| true,
         );
         assert_eq!(f.read("MEMORY.md").unwrap(), "");
+    }
+
+    #[test]
+    fn a_correction_never_pushes_a_line_of_the_users_out_of_what_claude_code_loads() {
+        let f = fixture();
+        f.unchecked("project_a.md", "a", "A.");
+        let index = f.read("MEMORY.md").unwrap();
+        // The user's lines after Chauffeur's, up to a few units under the 25,000 loaded.
+        let mut full = index.clone();
+        while full.encode_utf16().count() < 24_990 - 60 {
+            full.push_str(&format!("- mine {}\n", "é".repeat(140)));
+        }
+        assert!(within_budget(&full) || full.trim().split('\n').count() <= 200);
+        f.write("MEMORY.md", &full);
+        let longer = NewNote {
+            description: "a description long enough to push the last line out".into(),
+            ..note("a", "A, corrected.")
+        };
+        let applied = f.run(&[Operation::Correct {
+            source: "c1".into(),
+            file: "project_a.md".into(),
+            note: longer,
+        }]);
+        assert!(applied.corrected.is_empty(), "{applied:?}");
+        assert_eq!(f.read("MEMORY.md").unwrap(), full);
     }
 }

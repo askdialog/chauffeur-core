@@ -465,7 +465,16 @@ pub struct MemoryNoteRecord {
     pub line: Option<String>,
     /// The line the index should hold for it; none once removed.
     pub want_line: Option<String>,
+    /// Every name the note had, one a line: a note removed never comes back under any of them.
     pub name: Option<String>,
+    /// When the record last changed (RFC 3339).
+    pub at: String,
+}
+
+impl MemoryNoteRecord {
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.name.as_deref().unwrap_or_default().lines()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -3063,7 +3072,7 @@ impl Store {
     pub fn memory_notes_of(&self, repo: &str) -> Result<Vec<MemoryNoteRecord>> {
         self.with(|c| {
             c.prepare(
-                "SELECT file, source, done, sha256, state, line, want_line, name
+                "SELECT file, source, done, sha256, state, line, want_line, name, at
                  FROM memory_notes_written WHERE repo = ?1 ORDER BY file",
             )?
             .query_map([repo], |r| {
@@ -3076,6 +3085,7 @@ impl Store {
                     line: r.get(5)?,
                     want_line: r.get(6)?,
                     name: r.get(7)?,
+                    at: r.get(8)?,
                 })
             })?
             .collect()
@@ -3096,7 +3106,11 @@ impl Store {
     ) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "UPDATE memory_notes_written SET sha256 = ?3, line = ?4, want_line = ?5, name = ?6, at = ?7
+                "UPDATE memory_notes_written SET sha256 = ?3, line = ?4, want_line = ?5, at = ?7,
+                   name = CASE
+                     WHEN name IS NULL OR name = '' THEN ?6
+                     WHEN instr(char(10) || name || char(10), char(10) || ?6 || char(10)) > 0 THEN name
+                     ELSE name || char(10) || ?6 END
                  WHERE repo = ?1 AND file = ?2 AND state = 'chauffeur'",
                 params![repo, file, sha256, line, want_line, name, now()],
             )

@@ -456,13 +456,13 @@ pub(crate) async fn pass(
             recorded.push(PathBuf::from(folder));
         }
     }
-    if by_workspace
+    let neighbours: Vec<PathBuf> = by_workspace
         .values()
         .filter_map(|h| h.memory.clone())
         .chain(recorded)
         .chain(other_memories.iter().cloned())
-        .any(|other| identity(&other) == mine)
-    {
+        .collect();
+    if neighbours.iter().any(|other| identity(other) == mine) {
         tracing::warn!(
             repo,
             "the repo's memory folder is also another repo's or a workspace's: the pass writes nothing there"
@@ -635,6 +635,11 @@ pub(crate) async fn pass(
         let Some(dir) = dir else {
             return anyhow::Ok(apply::Applied::default());
         };
+        // The folder as opened, whatever its path became since the check: never another repo's
+        // or a workspace's.
+        if shares_a_folder(&dir, &neighbours) {
+            anyhow::bail!("the folder opened is also another repo's or a workspace's memory");
+        }
         apply::apply(
             &dir,
             &folder,
@@ -652,8 +657,11 @@ pub(crate) async fn pass(
         // Turned off meanwhile: what was read is read again once they are back on.
         return Ok(Some(applied));
     }
-    for (chat, seq) in read_now {
-        d.store.set_memory_pass_read(repo, &chat, seq)?;
+    // An operation left for next time: the conversations it rests on are read again then.
+    if !applied.retry {
+        for (chat, seq) in read_now {
+            d.store.set_memory_pass_read(repo, &chat, seq)?;
+        }
     }
     if instructions > 0 {
         // Instructions go to the native instruction files, which the pass does not write yet.
@@ -689,6 +697,18 @@ pub(crate) async fn pass(
         .to_string(),
     )?;
     Ok(Some(applied))
+}
+
+/// Whether the folder opened as `dir` is one of `others`, by device and inode.
+fn shares_a_folder(dir: &std::fs::File, others: &[PathBuf]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(mine) = dir.metadata() else {
+        return true;
+    };
+    others.iter().any(|other| {
+        std::fs::metadata(other)
+            .is_ok_and(|theirs| theirs.dev() == mine.dev() && theirs.ino() == mine.ino())
+    })
 }
 
 /// A conversation as the model reads it, numbered `c<count + 1>`, within `budget`: `None` when it
