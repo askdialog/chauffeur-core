@@ -768,7 +768,7 @@ pub mod html {
 mod tests {
     use super::html::*;
     use super::*;
-    use crate::user_changes::with_user_changes;
+    use crate::user_changes::{told, with_user_changes};
 
     const SLIDE: &str = r#"<!doctype html>
 <html><head><title>Intro</title><style>h1 { color: red } /* <h1> */</style></head>
@@ -855,10 +855,11 @@ mod tests {
             folder: PathBuf::from("/nonexistent/pitch"),
         };
         changed_by_hand(&deck, Some("chat-hand"), "skipped slide 2".into());
-        let first = with_user_changes("chat-hand", "Hello");
+        let (first, said) = with_user_changes("chat-hand", "Hello");
         assert!(first.starts_with("Hello\n\n(Chauffeur:"));
         assert!(first.contains(".chauffeur/artifacts/pitch/deck.json — skipped slide 2"));
-        assert_eq!(with_user_changes("chat-hand", "Again"), "Again");
+        told("chat-hand", said);
+        assert_eq!(with_user_changes("chat-hand", "Again").0, "Again");
     }
 
     #[test]

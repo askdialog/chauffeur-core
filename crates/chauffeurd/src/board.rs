@@ -191,6 +191,11 @@ pub fn update(daemon: &Daemon, params: &BoardUpdateParams, writer: Writer) -> Re
     Ok(stored.board)
 }
 
+/// Whether a chat of this kind keeps its workspace's board: a design chat does not.
+pub(crate) fn kept_by(kind: ChatKind) -> bool {
+    kind != ChatKind::Design
+}
+
 /// Each open chat of the workspace that keeps the board reads `changes` after its next message.
 fn tell_chats(daemon: &Daemon, workspace_id: &str, changes: &[String]) {
     let chats = match daemon.store.chats_of(workspace_id) {
@@ -201,7 +206,7 @@ fn tell_chats(daemon: &Daemon, workspace_id: &str, changes: &[String]) {
         }
     };
     for chat in chats {
-        if chat.kind == ChatKind::Chat && !chat.closed {
+        if kept_by(chat.kind) && !chat.closed {
             user_changes::tell(&chat.id, About::Board, changes);
         }
     }
@@ -324,7 +329,7 @@ fn apply(stored: &mut Stored, op: &BoardOp, at: &str) -> Result<Vec<String>> {
             let changes = if step.status == *status {
                 Vec::new()
             } else {
-                vec![format!("marked '{}' {}", step.text, said(*status))]
+                vec![format!("marked '{}' {}", step.text, status_words(*status))]
             };
             step.status = *status;
             if *status == BoardStepStatus::InProgress && step.started_at.is_none() {
@@ -381,7 +386,7 @@ fn apply(stored: &mut Stored, op: &BoardOp, at: &str) -> Result<Vec<String>> {
 }
 
 /// A status as a change to it is told.
-fn said(status: BoardStepStatus) -> &'static str {
+fn status_words(status: BoardStepStatus) -> &'static str {
     match status {
         BoardStepStatus::Pending => "pending",
         BoardStepStatus::InProgress => "in progress",
@@ -468,6 +473,54 @@ fn within(position: u32, count: usize) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_change_is_told_in_a_line_naming_the_step_by_its_text_before_it() {
+        let mut stored = Stored::default();
+        let mut changes = Vec::new();
+        let ops: serde_json::Value = serde_json::json!([
+            { "op": "add", "text": "Write the doc" },
+            { "op": "add", "text": "Ship it" },
+            { "op": "add", "text": "Test on staging" },
+            { "op": "add", "text": "Old step" },
+            { "op": "add", "text": "Deploy to staging", "position": 3, "planned_on": "2026-12-02" },
+            { "op": "edit", "id": "s2", "text": "Ship it on Monday", "planned_on": "2026-12-04" },
+            { "op": "edit", "id": "s2", "text": "Ship it on Monday at 10", "planned_on": "" },
+            { "op": "set_status", "id": "s3", "status": "done" },
+            { "op": "set_status", "id": "s3", "status": "in_progress" },
+            { "op": "set_status", "id": "s3", "status": "blocked" },
+            { "op": "set_status", "id": "s3", "status": "pending" },
+            { "op": "move", "id": "s1", "position": 1 },
+            { "op": "remove", "id": "s4" },
+            { "op": "set_note", "text": "Staging first.", "version": 0 },
+            // What leaves the board as it was is no change.
+            { "op": "set_status", "id": "s3", "status": "pending" },
+            { "op": "move", "id": "s2", "position": 0 },
+            { "op": "edit", "id": "s2", "text": " Ship it on Monday at 10 ", "planned_on": "" },
+            { "op": "set_note", "text": "Staging first.", "version": 1 },
+        ]);
+        for op in serde_json::from_value::<Vec<BoardOp>>(ops).unwrap() {
+            changes.extend(apply(&mut stored, &op, "2026-11-30T12:00:00Z").unwrap());
+        }
+        assert_eq!(
+            changes[4..],
+            [
+                "added 'Deploy to staging' (position 3, planned for 2026-12-02)",
+                "changed 'Ship it' to 'Ship it on Monday'",
+                "planned 'Ship it' for 2026-12-04",
+                "changed 'Ship it on Monday' to 'Ship it on Monday at 10'",
+                "cleared the planned day of 'Ship it on Monday'",
+                "marked 'Test on staging' done",
+                "marked 'Test on staging' in progress",
+                "marked 'Test on staging' blocked",
+                "marked 'Test on staging' pending",
+                "moved 'Write the doc' to position 1",
+                "removed 'Old step'",
+                "rewrote the note",
+            ]
+        );
+        assert_eq!(changes[..4][3], "added 'Old step' (position 3)");
+    }
 
     #[test]
     fn a_board_file_is_read_again_only_once_it_changed() {
