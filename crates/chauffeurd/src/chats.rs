@@ -40,9 +40,6 @@ use crate::{Daemon, Error, Result, attachments, design};
 
 /// How long a workspace waits for its title before keeping its generated name.
 const TITLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
-/// How long a look at the memory waits for the sidecar to name its folders: the next turn looks
-/// again.
-const MEMORY_FOLDERS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A workspace Chauffeur named is named again from its conversation at its 3rd message from the
 /// user, then every 10 (SPEC, "Disk").
@@ -2096,17 +2093,16 @@ impl ChatManager {
                         .unwrap_or_default()
                 }))
                 .collect();
-            let call = d
+            // The sidecar module's own timeout ends a call it does not answer, and forgets it.
+            let folders = d
                 .chats
                 .sidecar
-                .call(SidecarCall::MemoryFolders(MemoryFoldersParams { dirs }));
-            let folders = match tokio::time::timeout(MEMORY_FOLDERS_TIMEOUT, call).await {
-                Ok(Ok(value)) => serde_json::from_value::<MemoryFoldersResult>(value)
-                    .map(|result| result.folders)
-                    .map_err(anyhow::Error::from),
-                Ok(Err(error)) => Err(error.into()),
-                Err(_) => Err(anyhow::anyhow!("the sidecar did not answer in time")),
-            };
+                .call(SidecarCall::MemoryFolders(MemoryFoldersParams { dirs }))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(
+                    |value| Ok(serde_json::from_value::<MemoryFoldersResult>(value)?.folders),
+                );
             let folders = match folders {
                 Ok(folders) => folders,
                 Err(error) => {

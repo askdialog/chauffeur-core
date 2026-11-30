@@ -227,7 +227,7 @@ done
 [ -n "$note" ] || { echo "the note did not reach alpha's memory"; ls -la "$ALPHA_MEMORY/memory"; exit 1; }
 cat "$note"
 grep -q '^  written_by: Chauffeur$' "$note"
-grep -q '^  workspace: memory-note$' "$note"
+grep -q '^  workspace: "memory-note"$' "$note"
 grep -q '^  checked: false$' "$note"
 cat "$ALPHA_MEMORY/memory/MEMORY.md"
 grep -q ZEBRAFISH "$ALPHA_MEMORY/memory/MEMORY.md"

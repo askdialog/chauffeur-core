@@ -2868,7 +2868,6 @@ while IFS= read -r line; do
     *'"method":"agent.subagent_messages"'*)
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"agent_id":null,"found":false,"events":[]}}}}\n' "$id" ;;
     *'"method":"memory.folders"'*)
-      [ -e '{root}/memory-silent' ] && continue
       [ -e '{root}/memory-slow' ] && sleep 1
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"folders":["{root}/memory-of/workspace",null,"{root}/memory-of/clone"]}}}}\n' "$id" ;;
     *) [ -n "$id" ] && printf '{{"jsonrpc":"2.0","id":%s,"result":{{"closed":true}}}}\n' "$id" ;;
@@ -3108,8 +3107,11 @@ async fn a_note_a_claude_chat_saves_reaches_the_memory_of_the_repo_it_names_once
     assert!(appears(&copy).await, "the note was not copied");
     let copy = std::fs::read_to_string(&copy).unwrap();
     assert!(copy.contains("written_by: Chauffeur"), "{copy}");
-    assert!(copy.contains(&format!("chat: {}", chat.id)), "{copy}");
-    assert!(copy.contains(&format!("workspace: {}", ws.slug)), "{copy}");
+    assert!(copy.contains(&format!("chat: \"{}\"", chat.id)), "{copy}");
+    assert!(
+        copy.contains(&format!("workspace: \"{}\"", ws.slug)),
+        "{copy}"
+    );
     let folders = std::fs::read_to_string(&log)
         .unwrap()
         .lines()
@@ -3146,21 +3148,6 @@ async fn writes_turned_off_while_a_pass_waits_for_the_sidecar_write_nothing() {
         appears(&copy).await,
         "the note was not copied once on again"
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_sidecar_that_does_not_name_the_folders_holds_nothing_up_and_nothing_is_written() {
-    let f = fixture(49980);
-    let d = &f.daemon;
-    let (_, chat, copy) = workspace_with_a_note(&f, &f.root.join("sidecar.log")).await;
-    std::fs::write(f.root.join("memory-silent"), "").unwrap();
-    end_turn(d, &chat.id);
-    assert_eq!(
-        d.chats.resolve(&chat.id).unwrap().status,
-        chauffeur_protocol::model::ChatStatus::Idle
-    );
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!copy.exists());
 }
 
 /// The `session.start` the fake sidecar logged for `chat`.

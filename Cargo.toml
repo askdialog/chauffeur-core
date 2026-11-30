@@ -12,6 +12,7 @@ publish = false
 chauffeurd = { path = "crates/chauffeurd" }
 shlex = "2"
 semver = "1"
+yaml-rust2 = { version = "0.13", default-features = false }
 chauffeur-protocol = { path = "crates/chauffeur-protocol" }
 chauffeur-design = { path = "crates/chauffeur-design" }
 anyhow = "1"

@@ -2962,9 +2962,9 @@ impl Store {
         Ok(())
     }
 
-    /// The note of the workspace's memory a repo's memory note was copied from, and whether its
-    /// writing was done; none for a note Chauffeur never wrote. A note done and gone from disk
-    /// was deleted by the user (docs/adr/memory-in-the-agents-own-files.md).
+    /// The note of the workspace's memory a repo's memory note was copied from, and whether it
+    /// was created; none for a note Chauffeur never wrote nor meant to. Recorded and gone from
+    /// disk, it is never written again (docs/adr/memory-in-the-agents-own-files.md).
     pub fn memory_note(&self, repo: &str, file: &str) -> Result<Option<(String, bool)>> {
         self.with(|c| {
             c.query_row(
@@ -2976,26 +2976,36 @@ impl Store {
         })
     }
 
-    /// Records that Chauffeur is writing `file` in `repo`'s memory, copied from `source`, before
-    /// it does: a daemon stopped in the middle finishes it at the next look, rather than taking
-    /// the file it never wrote for one the user deleted.
-    pub fn begin_memory_note(&self, repo: &str, file: &str, source: &str) -> Result<()> {
+    /// Records that Chauffeur is about to create `file` in `repo`'s memory, copied from `source`:
+    /// a daemon stopped before it knew whether the file was made never writes it again.
+    pub fn intend_memory_note(&self, repo: &str, file: &str, source: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO memory_notes_written (repo, file, source, done, at) VALUES (?1, ?2, ?3, 0, ?4)
-                 ON CONFLICT (repo, file) DO UPDATE SET done = 0, at = excluded.at",
+                "INSERT INTO memory_notes_written (repo, file, source, done, at) VALUES (?1, ?2, ?3, 0, ?4)",
                 params![repo, file, source, now()],
             )
         })?;
         Ok(())
     }
 
-    /// Records that the note and its index line are written.
-    pub fn finish_memory_note(&self, repo: &str, file: &str) -> Result<()> {
+    /// Forgets an intent whose creation failed before anything was made.
+    pub fn clear_memory_note(&self, repo: &str, file: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "UPDATE memory_notes_written SET done = 1, at = ?3 WHERE repo = ?1 AND file = ?2",
-                params![repo, file, now()],
+                "DELETE FROM memory_notes_written WHERE repo = ?1 AND file = ?2 AND done = 0",
+                params![repo, file],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Records that `file`, copied from `source`, is on disk: created, or found there and adopted.
+    pub fn finish_memory_note(&self, repo: &str, file: &str, source: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO memory_notes_written (repo, file, source, done, at) VALUES (?1, ?2, ?3, 1, ?4)
+                 ON CONFLICT (repo, file) DO UPDATE SET done = 1, at = excluded.at",
+                params![repo, file, source, now()],
             )
         })?;
         Ok(())

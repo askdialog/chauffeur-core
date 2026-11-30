@@ -29,6 +29,7 @@ tracing-subscriber.workspace = true
 libc.workspace = true
 rand.workspace = true
 regex.workspace = true
+yaml-rust2.workspace = true
 percent-encoding.workspace = true
 globset.workspace = true
 walkdir.workspace = true
