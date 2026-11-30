@@ -238,21 +238,33 @@ fn read_at(dir: &File, name: &str, shown: &str) -> State {
         return too_large();
     }
     match String::from_utf8(bytes) {
-        // A byte order mark hides what starts the first line from the reading here.
-        Ok(text) if text.starts_with('\u{feff}') => State::Problem(format!(
-            "{shown} starts with a byte order mark: Chauffeur leaves it to your editor"
-        )),
-        // Lines ended by a lone CR read as one line here, and as several in Markdown.
-        Ok(text) if text.replace("\r\n", "").contains('\r') => State::Problem(format!(
-            "{shown} ends lines with a lone carriage return: Chauffeur leaves it to your editor"
-        )),
-        Ok(text) => State::Text {
-            text,
-            mode: meta.mode() & 0o7777,
+        Ok(text) => match unreadable(&text) {
+            Some(why) => {
+                State::Problem(format!("{shown} {why}: Chauffeur leaves it to your editor"))
+            }
+            None => State::Text {
+                text,
+                mode: meta.mode() & 0o7777,
+            },
         },
         Err(_) => State::Problem(format!(
             "{shown} is not UTF-8 text: Chauffeur leaves it as it is. Save it as UTF-8 in your editor"
         )),
+    }
+}
+
+/// What makes a file's text one the page does not read: the same for what it would write.
+fn unreadable(text: &str) -> Option<&'static str> {
+    if text.len() as u64 > MAX_BYTES {
+        Some("is larger than 1024 KB")
+    } else if text.starts_with('\u{feff}') {
+        // A byte order mark hides what starts the first line from the reading here.
+        Some("starts with a byte order mark")
+    } else if text.replace("\r\n", "").contains('\r') {
+        // Lines ended by a lone CR read as one line here, and as several in Markdown.
+        Some("ends lines with a lone carriage return")
+    } else {
+        None
     }
 }
 
@@ -582,12 +594,12 @@ fn plan(
             }
         }
     }
+    // What is written is a file the page reads again.
     for (agent, text) in &planned {
-        if text.len() as u64 > MAX_BYTES {
+        if let Some(why) = unreadable(text) {
             return Err(Error::BadRequest(format!(
-                "{} would grow past {} KB: Chauffeur leaves a file that large to your editor",
-                file(*agent).path,
-                MAX_BYTES / 1024
+                "After this change {} {why}: make it in your editor",
+                file(*agent).path
             )));
         }
     }
@@ -896,6 +908,16 @@ fn comment(line: &str) -> bool {
     line.trim_start_matches([' ', '\t']).starts_with("<!--")
 }
 
+/// A link reference definition (`[label]: destination`).
+fn definition(line: &str) -> bool {
+    let rest = line.trim_start_matches([' ', '\t']);
+    width(line) <= 3
+        && rest.starts_with('[')
+        && rest
+            .find("]:")
+            .is_some_and(|end| end > 1 && !rest[1..end].contains(']'))
+}
+
 fn quote(line: &str) -> bool {
     width(line) <= 3 && line.trim_start_matches([' ', '\t']).starts_with('>')
 }
@@ -1025,6 +1047,23 @@ fn parse(text: &str) -> Parsed {
                         }
                     }
                 }
+                (None, None)
+            } else if width(current) >= 4 {
+                // Indented code, up to the first line less indented: left to the editor.
+                unsure = true;
+                i += 1;
+                while i < all.len() {
+                    let next = (i..all.len()).find(|&n| !blank(line(n)));
+                    match next {
+                        Some(n) if width(line(n)) >= 4 => i = n + 1,
+                        _ => break,
+                    }
+                }
+                (None, None)
+            } else if definition(current) {
+                // A link definition: a line of its own, left to the editor.
+                unsure = true;
+                i += 1;
                 (None, None)
             } else if let Some(mark) = fence(current) {
                 i += 1;
@@ -2753,7 +2792,7 @@ mod tests {
     #[test]
     fn an_instruction_the_page_cannot_bound_surely_is_left_to_the_editor() {
         let f = fixture();
-        let text = "- Item\nrunning on\n\n> A quote\n\n<pre>\n\necho keep\n\n</pre>\n\n```\nnever closed\n";
+        let text = "    indented code\n\n[docs]: https://example.test/\n\n- Item\nrunning on\n\n> A quote\n\n<pre>\n\necho keep\n\n</pre>\n\n```\nnever closed\n";
         std::fs::write(f.claude(), text).unwrap();
         for words in [
             "Item\nrunning on",
@@ -2839,6 +2878,19 @@ mod tests {
         std::fs::write(f.claude(), "\u{feff}<pre>\n\necho keep\n\n</pre>\n").unwrap();
         let all = get(&f.homes);
         assert!(all.claude.problem.unwrap().contains("byte order mark"));
+    }
+
+    #[test]
+    fn a_change_after_which_the_file_could_not_be_read_again_is_refused() {
+        let f = fixture();
+        let text = "Remove me\n\n\u{feff}Keep me\n";
+        std::fs::write(f.claude(), text).unwrap();
+        let refused = f.change(InstructionChange::Remove {
+            text: "Remove me".into(),
+            at: vec![at(Claude)],
+        });
+        assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
+        assert_eq!(read(&f.claude()), text);
     }
 
     #[test]
