@@ -60,7 +60,8 @@ export const READ_ONLY_NO_PLANS_DISALLOWED_TOOLS = ["Edit", "Write", "MultiEdit"
  * the plan guard), and in the exploration's own temporary folder (`CLAUDE_CODE_TMPDIR`, from the
  * daemon); no Unix socket (so no way to the daemon: a declared login goes through the
  * `session_ensure` tool, session-tool.ts), no network but GitHub (and the GitLab on an
- * installation set to it), the Jev key withheld.
+ * installation set to it, plus macOS's trustd so that `gh` can verify GitHub's certificate), the
+ * Jev key withheld.
  * A command that fails under the sandbox is never retried outside it, and a machine without the
  * sandbox's dependencies refuses the session rather than running unsandboxed. The read-only
  * guard (hooks.ts) still refuses git and GitHub writes by name, with a reason the agent can read.
@@ -75,6 +76,10 @@ export function readOnlySandbox(notesDir?: string, gitlabHost?: string): NonNull
     // Off, yet in plan mode Claude Code runs a command it can sandbox without asking: accepted, as
     // what it writes is removed afterwards (decided with Justin 2026-10-18).
     autoAllowBashIfSandboxed: false,
+    // macOS: lets the sandbox reach trustd, without which a Go program (`gh`) can verify no
+    // certificate (`x509: OSStatus -26276`). trustd may fetch a certificate's URLs outside the
+    // domain list: accepted, see docs/adr/exploration-sandbox-reaches-trustd.md.
+    enableWeakerNetworkIsolation: true,
     network: {
       allowedDomains: readOnlyAllowedDomains(gitlabHost),
       strictAllowlist: true,

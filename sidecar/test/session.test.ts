@@ -171,6 +171,8 @@ describe("starting", () => {
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: false,
+      // On macOS, `gh` (Go) verifies GitHub's certificate through trustd, refused without it.
+      enableWeakerNetworkIsolation: true,
       network: { allowedDomains: ["github.com", "*.github.com", "*.githubusercontent.com"], strictAllowlist: true },
       // Plans come through the Write tool and the plan guard, which the sandbox does not cover.
       filesystem: { denyWrite: ["/workspaces/ws-1/.chauffeur"] },
@@ -234,6 +236,7 @@ describe("starting", () => {
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
+      enableWeakerNetworkIsolation: true,
       network: {
         allowedDomains: ["github.com", "*.github.com", "*.githubusercontent.com"],
         strictAllowlist: true,
