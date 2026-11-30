@@ -125,9 +125,8 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::PromptsList(_) => to_value(crate::prompts::list(daemon)?),
         ClientCall::PromptsSave(p) => to_value(crate::prompts::save(daemon, &p)?),
         ClientCall::PromptsDelete(p) => to_value(crate::prompts::delete(daemon, &p.name)?),
-        ClientCall::InstructionsGet(_) => to_value(crate::global_instructions::get_for(daemon)?),
-        ClientCall::InstructionsChange(p) => {
-            to_value(crate::global_instructions::change_for(daemon, &p)?)
+        call @ (ClientCall::InstructionsGet(_) | ClientCall::InstructionsChange(_)) => {
+            handle_instructions(daemon, call)
         }
         ClientCall::CloudTransferStart(_) | ClientCall::CloudTransferCancel(_) => {
             unreachable!("reentrant transfer entry points are dispatched separately")
@@ -1127,6 +1126,19 @@ fn handle_deliverables(
             _ => unreachable!("only deliverable calls reach this handler"),
         }
     })
+}
+
+/// The global instruction files: out of `handle_other`, whose poll frame is at the edge of a
+/// worker's stack in a debug build; their locals stay in this frame, gone once it returns.
+#[inline(never)]
+fn handle_instructions(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
+    match call {
+        ClientCall::InstructionsGet(_) => to_value(crate::global_instructions::get_for(daemon)?),
+        ClientCall::InstructionsChange(params) => {
+            to_value(crate::global_instructions::change_for(daemon, &params)?)
+        }
+        _ => unreachable!("only global instruction calls reach this handler"),
+    }
 }
 
 /// Ollama and the Codex CLI: out of `handle_other`, whose poll frame is at the edge of a worker's
