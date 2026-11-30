@@ -34,6 +34,10 @@ pub(super) struct Stored {
     pub withdrawal: Option<ReviewWithdrawal>,
     pub first_proposed: String,
     pub last_proposed: String,
+    /// The decline this subject came back from, once worse: kept, so that it stays back when
+    /// the week before the decline leaves the counted weeks.
+    #[serde(default)]
+    pub returned_from: Option<String>,
 }
 
 /// The local instant a week of the measures ends: its Sunday at 18:00, when the weekly review runs.
@@ -234,6 +238,18 @@ fn worse(measure: &ReviewMeasure, declined_at: &str) -> Result<bool> {
     }))
 }
 
+/// Records that a declined subject got worse, against the decline standing.
+fn note_return(s: &mut Stored, decisions: &[ReviewDecision]) -> Result<()> {
+    if let Some(d) = standing(&s.id, decisions)
+        && d.action == ReviewDecisionAction::Decline
+        && s.returned_from.as_deref() != Some(d.id.as_str())
+        && worse(&s.measure, &d.recorded_at)?
+    {
+        s.returned_from = Some(d.id.clone());
+    }
+    Ok(())
+}
+
 fn state(s: &Stored, decisions: &[ReviewDecision]) -> Result<(ReviewSubjectState, bool)> {
     if s.withdrawal.is_some() {
         return Ok((ReviewSubjectState::Withdrawn, false));
@@ -244,7 +260,10 @@ fn state(s: &Stored, decisions: &[ReviewDecision]) -> Result<(ReviewSubjectState
             ReviewDecisionAction::Apply => (ReviewSubjectState::Applied, false),
             ReviewDecisionAction::Later => (ReviewSubjectState::Later, false),
             ReviewDecisionAction::Done => (ReviewSubjectState::Done, false),
-            ReviewDecisionAction::Decline if worse(&s.measure, &d.recorded_at)? => {
+            ReviewDecisionAction::Decline
+                if s.returned_from.as_deref() == Some(d.id.as_str())
+                    || worse(&s.measure, &d.recorded_at)? =>
+            {
                 (ReviewSubjectState::Open, true)
             }
             ReviewDecisionAction::Decline => (ReviewSubjectState::Declined, false),
@@ -267,8 +286,8 @@ fn weight(s: &Stored) -> ReviewWeight {
     }
 }
 
-/// The subjects to show, heaviest first: those of the latest refresh, and any applied or
-/// postponed one, or decided in the last 28 days.
+/// The subjects to show, heaviest first: those of the latest refresh, and any applied, postponed,
+/// back from a decline, or decided in the last 28 days.
 pub(super) fn list(store: &Store, now: DateTime<Local>) -> Result<Vec<ReviewSubject>> {
     let decisions = decisions(store)?;
     let latest = store.kv_get("reviews.subjects_at")?;
@@ -292,6 +311,7 @@ pub(super) fn list(store: &Store, now: DateTime<Local>) -> Result<Vec<ReviewSubj
                 ReviewSubjectState::Applied | ReviewSubjectState::Later
             )
             && !touched
+            && !worse_since_declined
         {
             continue;
         }
@@ -457,6 +477,7 @@ pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>
                     withdrawal: None,
                     first_proposed: at.clone(),
                     last_proposed: at.clone(),
+                    returned_from: None,
                 }
             }
         };
@@ -470,6 +491,9 @@ pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>
         .map(|(_, s)| &mut s.measure)
         .collect();
     count(store, &mut measures, now)?;
+    for s in &mut changed {
+        note_return(s, &decisions)?;
+    }
     save(store, &changed)?;
     let forgotten = stamp(now.with_timezone(&Utc) - chrono::Duration::days(FORGOTTEN_DAYS));
     let stale: Vec<String> = existing
@@ -506,9 +530,14 @@ pub(crate) fn weekly(store: &Store, sunday: NaiveDate) -> Result<()> {
     let now = week_end(sunday)?.with_timezone(&Local);
     let shown: HashSet<String> = list(store, now)?.into_iter().map(|s| s.id).collect();
     let decisions = decisions(store)?;
+    // A declined subject is counted even once no longer listed, so that it can come back.
     let mut subjects: Vec<Stored> = stored(store)?
         .into_iter()
-        .filter(|s| shown.contains(&s.id))
+        .filter(|s| {
+            shown.contains(&s.id)
+                || standing(&s.id, &decisions)
+                    .is_some_and(|d| d.action == ReviewDecisionAction::Decline)
+        })
         .collect();
     // A refresh during a catch-up may have counted later weeks already: those stay.
     let mut measures: Vec<&mut ReviewMeasure> = subjects
@@ -519,6 +548,7 @@ pub(crate) fn weekly(store: &Store, sunday: NaiveDate) -> Result<()> {
     count(store, &mut measures, now)?;
     let at = stamp(now.with_timezone(&Utc));
     for s in &mut subjects {
+        note_return(s, &decisions)?;
         if s.withdrawal.is_some() {
             continue;
         }
@@ -1442,6 +1472,55 @@ mod tests {
             ReviewSubjectState::Open,
             "worse on December 6, back to one since"
         );
+        assert!(s.worse_since_declined);
+    }
+
+    #[test]
+    fn a_subject_back_from_a_decline_stays_back_when_its_baseline_leaves_the_counted_weeks() {
+        let store = store();
+        typed(&store, at(2026, 11, 24, 9), "mergé");
+        typed(&store, at(2026, 11, 25, 9), "mergé");
+        merge(
+            &store,
+            vec![proposed(
+                "merged",
+                1,
+                instruction(),
+                phrases(&["mergé"], true),
+            )],
+            at(2026, 11, 29, 19),
+        )
+        .unwrap();
+        decide_as(&store, &["merged"], ReviewDecisionAction::Decline, None).unwrap();
+        // Long after the decline, no longer proposed nor listed, it gets worse.
+        merge(
+            &store,
+            vec![proposed("other", 1, external(), unknown())],
+            at(2026, 12, 20, 19),
+        )
+        .unwrap();
+        for day in 28..=31 {
+            typed(&store, at(2026, 12, day, 9), "mergé");
+        }
+        typed(&store, at(2027, 1, 1, 9), "mergé");
+        assert!(!by_id(&store, at(2027, 1, 3, 19)).contains_key("merged"));
+        weekly(&store, NaiveDate::from_ymd_opt(2027, 1, 3).unwrap()).unwrap();
+        assert_eq!(
+            by_id(&store, at(2027, 1, 3, 19))["merged"].state,
+            ReviewSubjectState::Open
+        );
+        // The week before the decline leaves the counted weeks.
+        let mut s = stored(&store)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == "merged")
+            .unwrap();
+        s.measure
+            .weeks
+            .retain(|w| w.week_end.as_str() > "2026-11-29");
+        save(&store, std::slice::from_ref(&s)).unwrap();
+        let s = &by_id(&store, at(2027, 1, 4, 9))["merged"];
+        assert_eq!(s.state, ReviewSubjectState::Open);
         assert!(s.worse_since_declined);
     }
 
