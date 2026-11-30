@@ -464,20 +464,10 @@ async fn step(
             memory: None,
         };
         let recorded = d.store.workspace_memory_folder(&row.id)?.map(PathBuf::from);
-        // A folder keyed from a path that another workspace's or a clone's gives too (Claude Code
-        // makes every character but letters and digits a `-`) may hold their notes.
-        let memory = match recorded {
-            Some(folder) => Some(folder),
-            None if known
-                .iter()
-                .filter(|other| claude_key(other) == claude_key(&row.path))
-                .count()
-                == 1 =>
-            {
-                named
-            }
-            None => None,
-        };
+        // Whether the night's pass can find the workspace's notes: its folder is there to be
+        // named, or its memory folder was recorded while it was.
+        let findable = recorded.is_some() || Path::new(&row.path).is_dir();
+        let memory = recorded.or(named);
         holders.insert(
             row.id.clone(),
             Holder {
@@ -499,7 +489,19 @@ async fn step(
                     .collect(),
             },
         );
-        if row.created_at.as_str() < since && !d.store.active_since(&row.id, since)? {
+        // The take-up reads the notes of a workspace from before the pass first ran that the
+        // night's pass does not: nothing new in it since, or its memory folder not findable. Never
+        // a folder another workspace's or a clone's path keys alike (Claude Code makes every
+        // character but letters and digits a `-`): it may hold their notes.
+        let alone = known
+            .iter()
+            .filter(|other| claude_key(other) == claude_key(&row.path))
+            .count()
+            == 1;
+        if alone
+            && row.created_at.as_str() < since
+            && (!findable || !d.store.active_since(&row.id, since)?)
+        {
             owners.insert(row.id.clone(), row.archived_at.clone());
         }
     }
@@ -829,15 +831,26 @@ fn old_notes(
             .as_deref()
             .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
             .map(|at| std::time::SystemTime::from(at.with_timezone(&Utc)));
-        let mut files: Vec<String> = entries
-            .flatten()
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|file| {
-                !file.eq_ignore_ascii_case(memory_notes::INDEX)
-                    && memory_notes::plain_file_name(file)
-            })
-            .collect();
+        let mut files: Vec<String> = Vec::new();
+        for entry in entries {
+            // A note missed now may be there tomorrow: the repo is not done meanwhile.
+            let Ok((entry, kind)) = entry
+                .and_then(|entry| Ok((entry.file_type()?, entry)))
+                .map(|(kind, entry)| (entry, kind))
+            else {
+                unreadable = true;
+                continue;
+            };
+            if !kind.is_file() {
+                continue;
+            }
+            if let Ok(file) = entry.file_name().into_string()
+                && !file.eq_ignore_ascii_case(memory_notes::INDEX)
+                && memory_notes::plain_file_name(&file)
+            {
+                files.push(file);
+            }
+        }
         files.sort();
         let repos: Vec<Repo> = std::iter::once(holder.this.clone())
             .chain(holder.others.iter().cloned())
@@ -1481,6 +1494,13 @@ mod tests {
             .unwrap();
         f.old_workspace("still-used");
         f.say("still-used", "user_message", "Something new.", noon());
+        // The night's pass finds its notes: recorded while the workspace was there.
+        f.d.store
+            .set_workspace_memory_folder(
+                "still-used",
+                &f.workspace_memory("still-used").display().to_string(),
+            )
+            .unwrap();
         for id in ["archived-long-ago", "still-used"] {
             let folder = f.workspace_memory(id);
             std::fs::create_dir_all(&folder).unwrap();
@@ -1525,6 +1545,10 @@ mod tests {
         f.old_workspace("a/b");
         let folder = f.workspace_memory("a-b");
         std::fs::create_dir_all(&folder).unwrap();
+        // Recorded while it was there: shared all the same.
+        f.d.store
+            .set_workspace_memory_folder("a-b", &folder.display().to_string())
+            .unwrap();
         std::fs::write(
             folder.join("project_x.md"),
             "---\nname: x\ndescription: x\nmetadata:\n  type: project\n---\n\nWhose fact?\n",
@@ -1532,5 +1556,27 @@ mod tests {
         .unwrap();
         night(&f.d, noon()).await.unwrap();
         assert!(!f.memory().join("project_x.md").exists());
+    }
+
+    #[tokio::test]
+    async fn notes_the_nights_pass_cannot_find_are_taken_up_though_the_workspace_was_used_since() {
+        let f = fixture("");
+        f.old_workspace("used-then-archived");
+        // A turn since the pass first ran, but its folder gone and its memory never recorded.
+        f.say(
+            "used-then-archived",
+            "user_message",
+            "Something new.",
+            noon(),
+        );
+        let folder = f.workspace_memory("used-then-archived");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("project_y.md"),
+            "---\nname: y\ndescription: y\nmetadata:\n  type: project\n---\n\nA fact.\n",
+        )
+        .unwrap();
+        night(&f.d, noon()).await.unwrap();
+        assert!(f.memory().join("project_y.md").exists());
     }
 }
