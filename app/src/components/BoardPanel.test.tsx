@@ -65,8 +65,8 @@ domTest("the tab reads the board once the history is out and shows its steps in 
     const planned = new Date(2026, 11, 2).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
     expect(steps()).toEqual([
       ["done", expect.stringMatching(/^Done: Ship ticket 1Done .+$/)],
-      ["in_progress", `In progress: Test on stagingPlanned ${planned}`],
-      ["blocked", "Blocked: <b>Wait</b> for the review"],
+      ["in_progress", `In progress: Test on stagingIn progress · Planned ${planned}`],
+      ["blocked", "Blocked: <b>Wait</b> for the reviewBlocked"],
       ["pending", "Pending: Ship ticket 2"],
     ]);
     // A step's text is text: its markup reads literally.

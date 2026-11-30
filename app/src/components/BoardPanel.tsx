@@ -13,11 +13,12 @@ import { Markdown } from "./Markdown";
 import { Button, cx, EmptyState, Spinner } from "./ui";
 import { useWorkspaceFileLinker } from "./WorkspaceFileLinker";
 
-const STATUS: Record<BoardStepStatus, { label: string; icon: ReactNode }> = {
+// A step in progress or blocked is also named in words, in its colour: they are the ones to look at.
+const STATUS: Record<BoardStepStatus, { label: string; icon: ReactNode; named?: string }> = {
   pending: { label: "Pending", icon: <Circle size={14} className="text-faint" /> },
-  in_progress: { label: "In progress", icon: <CircleDot size={14} className="text-working" /> },
+  in_progress: { label: "In progress", icon: <CircleDot size={14} className="text-working" />, named: "text-working" },
   done: { label: "Done", icon: <CircleCheck size={14} className="text-success" /> },
-  blocked: { label: "Blocked", icon: <CircleSlash size={14} className="text-attention" /> },
+  blocked: { label: "Blocked", icon: <CircleSlash size={14} className="text-attention" />, named: "text-attention" },
 };
 
 export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; session: WorkspaceSession }) {
@@ -89,7 +90,17 @@ function StepRow({ step, now }: { step: BoardStep; now: Date }) {
         <div className={cx("break-words text-[13px] leading-5 selectable", step.status === "done" ? "text-muted" : "text-fg")}>
           {step.text}
         </div>
-        {dates.length > 0 && <div className="text-[11.5px] text-muted">{dates.join(" · ")}</div>}
+        {(status.named || dates.length > 0) && (
+          <div className="text-[11.5px] text-muted">
+            {status.named && (
+              <span className={status.named} aria-hidden>
+                {status.label}
+                {dates.length > 0 && " · "}
+              </span>
+            )}
+            {dates.join(" · ")}
+          </div>
+        )}
       </div>
     </li>
   );
