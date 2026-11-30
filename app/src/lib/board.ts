@@ -1,6 +1,7 @@
 // A workspace's board as the Board tab shows it (docs/adr/workspace-board.md): read with
 // `board.get`, then replaced by each `board_updated`. Read-only here: the tab does not edit it.
-// And its progress on the workspace's sidebar row, from `WorkspaceInfo.board_progress`.
+// And its progress, `done/total`, on the tab's label and on the workspace's sidebar row (there
+// from `WorkspaceInfo.board_progress`).
 
 import type { Board, ChatProgress } from "@chauffeur/protocol";
 
@@ -16,9 +17,14 @@ export function plannedText(day: string, now: Date): string {
   return date.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) });
 }
 
+/** A board's done steps of all, as the daemon counts them into `WorkspaceInfo.board_progress`. */
+export function boardProgress(board: Board): ChatProgress {
+  return { done: board.steps.filter((step) => step.status === "done").length, total: board.steps.length };
+}
+
 export type BoardCount = { text: string; tip: string };
 
-/** The sidebar row's count: its done steps of all; nothing while the board has no steps. */
+/** The Board tab's and the sidebar row's count: done steps of all; nothing while the board has no steps. */
 export function boardCount(progress: ChatProgress | undefined): BoardCount | null {
   if (!progress || progress.total <= 0) return null;
   const { done, total } = progress;

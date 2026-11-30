@@ -82,7 +82,9 @@ pub fn after(event: &ChatEvent, tasks: &mut Tasks) -> Option<Option<ChatProgress
     }
 }
 
-fn counted(done: impl Iterator<Item = bool>) -> Option<ChatProgress> {
+/// Steps done of all, from whether each step is done; none without steps (a chat's plan, a
+/// workspace's board).
+pub(crate) fn counted(done: impl Iterator<Item = bool>) -> Option<ChatProgress> {
     let (mut total, mut finished) = (0, 0);
     for step in done {
         total += 1;

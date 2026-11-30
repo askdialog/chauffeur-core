@@ -106,14 +106,13 @@ fn progress_of(file: &Path) -> Option<ChatProgress> {
         return *progress;
     }
     let progress = match read(file) {
-        Ok(stored) => {
-            let steps = &stored.board.steps;
-            let done = steps.iter().filter(|s| s.status == BoardStepStatus::Done);
-            (!steps.is_empty()).then(|| ChatProgress {
-                done: done.count() as u32,
-                total: steps.len() as u32,
-            })
-        }
+        Ok(stored) => crate::plan_progress::counted(
+            stored
+                .board
+                .steps
+                .iter()
+                .map(|step| step.status == BoardStepStatus::Done),
+        ),
         Err(error) => {
             tracing::warn!(%error, file = %file.display(), "could not read a board's progress");
             None
