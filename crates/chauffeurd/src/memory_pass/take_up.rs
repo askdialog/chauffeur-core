@@ -1659,6 +1659,15 @@ mod tests {
         f.d.store
             .set_workspace_memory_folder("old", &other.display().to_string())
             .unwrap();
+        // That clone is the one path keyed so.
+        f.d.store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO worktrees(id,workspace_id,repo,clone_path,path,branch,base_branch,origin,created_at) VALUES ('w','someone','api','/elsewhere/clone','/elsewhere/ws/api','b','main','workspace','old')",
+                    [],
+                )
+            })
+            .unwrap();
         night(&f.d, noon()).await.unwrap();
         assert!(!f.memory().join("project_w.md").exists());
     }
