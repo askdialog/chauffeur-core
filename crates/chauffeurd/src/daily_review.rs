@@ -240,7 +240,11 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
         day = day + Days::new(1);
         d.store.kv_set(CURSOR, &day.to_string())?;
     }
-    run_weekly_due(d, &mut week, latest_due(&now), &settings).await?;
+    if run_weekly_due(d, &mut week, latest_due(&now), &settings).await?
+        && let Err(error) = crate::reviews::weekly_count(d, now)
+    {
+        tracing::warn!(%error, "could not count the review subjects' measures");
+    }
     Ok(())
 }
 

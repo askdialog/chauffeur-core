@@ -257,6 +257,18 @@ CREATE TABLE IF NOT EXISTS review_followups (
     recorded_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS review_followups_by_experiment ON review_followups(experiment_id, recorded_at);
+-- The subjects of the weekly reviews (docs/adr/reviews-subjects-and-decisions.md), kept across
+-- refreshes, and the user's decisions on them, which no refresh rewrites.
+CREATE TABLE IF NOT EXISTS review_subjects (
+    id TEXT PRIMARY KEY,
+    json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS review_decisions (
+    id TEXT PRIMARY KEY,
+    json TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS memory_given (
     chat_id TEXT NOT NULL,
     agent TEXT NOT NULL,

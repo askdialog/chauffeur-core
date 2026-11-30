@@ -15,6 +15,7 @@ use std::{
 
 mod analysis;
 mod data;
+mod subjects;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +26,8 @@ pub(crate) struct ReviewInsights {
 
 pub fn info(d: &Daemon) -> Result<ReviewsInfo> {
     let today = Local::now().date_naive();
+    let subjects = subjects::list(&d.store, Local::now())?;
+    let (counted_week, moved) = subjects::moved(&d.store, &subjects)?;
     let projection = data::projection(&d.store)?;
     let seq = data::source_seq(&d.store)?;
     let reports = data::reports(&d.store)?;
@@ -64,7 +67,31 @@ pub fn info(d: &Daemon) -> Result<ReviewsInfo> {
         } else {
             None
         },
+        moved,
+        counted_week,
+        subjects,
     })
+}
+
+/// Records a decision on subjects; it changes nothing outside the daemon's store.
+pub fn decide(d: &Daemon, params: ReviewDecideParams) -> Result<ReviewsInfo> {
+    subjects::decide(&d.store, params, &now())?;
+    info(d)
+}
+
+pub fn undo(d: &Daemon, params: ReviewUndoParams) -> Result<ReviewsInfo> {
+    subjects::undo(&d.store, &params.decision_id, &now())?;
+    info(d)
+}
+
+/// Counts the subjects' measures again once per weekly review, and withdraws applied fixes
+/// without effect.
+pub(crate) fn weekly_count(d: &Daemon, now: chrono::DateTime<Local>) -> Result<()> {
+    subjects::weekly(&d.store, now)
+}
+
+pub(crate) fn subject_decisions(store: &Store) -> Result<Vec<ReviewDecision>> {
+    subjects::decisions(store)
 }
 
 pub fn refresh(d: &Arc<Daemon>) -> Result<ReviewsInfo> {
@@ -116,7 +143,9 @@ pub fn refresh(d: &Arc<Daemon>) -> Result<ReviewsInfo> {
             };
             let answer:AgentAskResult=serde_json::from_value(answer)?;
             let projection=analysis::parse(&answer.text,&input,data::projection(&d.store)?.as_ref())?;
+            let proposed=analysis::subjects(&answer.text,&input,&subjects::stored(&d.store)?)?;
             d.store.kv_set("reviews.projection",&serde_json::to_string(&projection)?)?;
+            subjects::merge(&d.store,proposed,Local::now())?;
             Ok::<_,Error>(())
         }.await;
         if let Err(error) = result {

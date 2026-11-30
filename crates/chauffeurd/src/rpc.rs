@@ -309,6 +309,8 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::ReviewsInfo(_) => to_value(crate::reviews::info(daemon)?),
         ClientCall::ReviewsRefresh(_) => to_value(crate::reviews::refresh(daemon)?),
         ClientCall::ReviewsFollowUp(params) => to_value(crate::reviews::follow_up(daemon, params)?),
+        ClientCall::ReviewsDecide(params) => to_value(crate::reviews::decide(daemon, params)?),
+        ClientCall::ReviewsUndo(params) => to_value(crate::reviews::undo(daemon, params)?),
         ClientCall::ConductorImport(params) => {
             to_value(crate::conductor::import(daemon, params).await?)
         }

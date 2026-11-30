@@ -123,7 +123,9 @@ tried, observed effect, or effect unknown). Adoption requires an explicit user d
 observed action; an incident summarized in several reports counts once. Missing, incomplete
 and truncated evidence is stated. Reviews remain read-only analyses; follow-up and results
 stay in their conversations (decided with Justin 2026-11-14, see
-[reviews-learn-across-days](adr/reviews-learn-across-days.md)).
+[reviews-learn-across-days](adr/reviews-learn-across-days.md); "analysis only" and "one to three
+experiments" as what the screen shows are replaced, below, by
+[reviews-subjects-and-decisions](adr/reviews-subjects-and-decisions.md)).
 
 Reviews is also accessible from the Daily reviews section, independently of its name or folded
 state. Its Overview presents patterns and up to three experiments; pattern detail links original
@@ -148,6 +150,43 @@ naming the workspace once it is created (decided with Justin 2026-11-15, see
 [reviews-fix-with-an-agent](adr/reviews-fix-with-an-agent.md)).
 Settings explain the shared daily/weekly enablement, model, cadence and windows, without adding
 new controls (approved by Justin 2026-11-14, see [reviews-interface](adr/reviews-interface.md)).
+
+Reviews become subjects to decide, each arriving with its fix prepared (decided with Justin
+2026-11-27 and 2026-11-29, see [reviews-subjects-and-decisions](adr/reviews-subjects-and-decisions.md)):
+no cap on their number, sorted by weight; each with its evidence, a measure and a fix of one of four
+kinds (a personal instruction, a permission, code, external), which the user applies, declines or
+postpones, a one-line answer being the decision. A code subject's fix is a draft pull request an
+agent the review starts prepares; nothing is merged by a review. The weekly review stays on Sunday
+at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews screen unchanged):
+- The projection also returns subjects, with no cap, kept in `review_subjects` under a stable id
+  across refreshes (an earlier id is reused for the same id or title). Evidence names only source
+  events the daemon supplied, at most one per chat and local day; a subject with none, or whose fix
+  does not hold (an instruction for Claude or Codex only, a permission for one of them, code in
+  repos the daemon knows, external with steps), is dropped. A subject the user decided keeps the
+  fix and measure they decided on. Patterns, experiments and `reviews.follow_up` stay beside them.
+- A measure is counted by the daemon, never taken from the model: the user's own messages (as
+  activity and Find routines read them: not an agent's, not pasted text) containing one of its
+  phrases as whole words, case-insensitively, or made of nothing else. A week runs from one Sunday
+  18:00 to the next, local time; the series covers the last 26 weeks the event log holds whole. It
+  is counted when a subject is born, so it comes with its history, and again at each weekly
+  review. A measure the daemon cannot count is kept as described, with no week: unknown, never 0.
+- Weight, what subjects are sorted by: occurrences × minutes each, in minutes a week. Occurrences
+  are the measure's last week when counted, otherwise the evidence's chat-days (a lower bound);
+  minutes each is the model's estimate, 1–240, with its reason, not checked.
+- `reviews.decide` records apply, decline, later or done on one or several subjects, with an
+  optional note (a decline's is its reason) and an idempotency key; `reviews.undo` undoes a decision,
+  a second undo changing nothing. Apply is refused on every kind until applying is built; only
+  instructions may be applied together; done is for an external subject only. An applied subject is
+  undone before it is decided again. Decisions enter the next reviews' history.
+- A declined subject stays declined across refreshes unless its counted measure gets worse: the
+  last week counted after the decline at least twice the last week before it, and higher by 3 or
+  more. It is then shown open again, its decline kept.
+- An applied subject whose counted measure shows no effect is withdrawn by the daemon at the
+  weekly review: the first two weeks ending after it was applied add up to no fewer occurrences than
+  the two weeks before. The two series are kept as the reason. Unknown measures are never judged.
+- `reviews.info` returns the subjects of the latest refresh and any applied, postponed, or decided
+  in the last 28 days, heaviest first, with their series and decisions, and what moved at the latest
+  weekly count (new, up, down, withdrawn, returned).
 
 ## Implementation decisions
 

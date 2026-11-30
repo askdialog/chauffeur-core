@@ -26,6 +26,7 @@ fn repeated_report_mentions_and_same_day_events_do_not_inflate_observation_count
         request: String::new(),
         source_coverage: vec![],
         followed_ids: HashSet::new(),
+        repos: HashSet::new(),
     };
     let answer = r#"{"overview":"Recurring failure","patterns":[{"id":"ci-check","title":"CI check","summary":"Repeated attempts","trend":"recurring","confidence":"Limited","observation_ids":["e1","e2","e3","made-up"]}],"experiments":[]}"#;
     let p = analysis::parse(answer, &input, None).unwrap();
@@ -54,6 +55,7 @@ fn a_projection_cannot_create_sources_or_claim_an_agent_proposal_was_adopted() {
         request: String::new(),
         source_coverage: vec![],
         followed_ids: HashSet::new(),
+        repos: HashSet::new(),
     };
     let p=analysis::parse(r#"{"overview":"Try earlier validation","patterns":[],"experiments":[{"id":"earlier-validation","title":"Earlier validation","origin_report_id":"weekly:2026-11-08","experiment":"Run checks before review","expected_benefit":"Less rework","success_measure":"Count rework cycles","status":"decided","evidence_ids":["invented"]}]}"#,&input,None).unwrap();
     assert_eq!(
@@ -72,7 +74,7 @@ fn a_projection_cannot_create_sources_or_claim_an_agent_proposal_was_adopted() {
     assert_eq!(p2.experiments[0].origin_date, "2026-11-08");
 }
 
-async fn seed(root: &std::path::Path) -> Arc<Daemon> {
+pub(super) async fn seed(root: &std::path::Path) -> Arc<Daemon> {
     use chauffeur_protocol::client::{CreateChatParams, CreateWorkspaceParams};
     use chauffeur_protocol::events::ChatEvent;
     let repo = root.join("seed");
@@ -124,7 +126,7 @@ for line in sys.stdin:
    else:
     obs=[e['id'] for e in data['original_observations'] if 'schema-check' in e['quote']]
     report=data['reports'][0]['report']['id']
-    answer=json.dumps({'overview':'Validate before opening a review. Four original observations show avoidable rework.','gaps':['This is an isolated test fixture. Missing days are unknown.'],'patterns':[{'id':'late-validation','title':'Validation happens after opening the review','summary':'Run schema-check earlier to avoid CI rework.','trend':'recurring','confidence':'Repeated observations; causality remains uncertain.','observation_ids':obs,'counterexample_ids':[],'gaps':['Not every working day has a report.'],'report_ids':[report]}],'experiments':[{'id':'earlier-schema-check','title':'Run schema-check before opening the review','origin_report_id':report,'pattern_id':'late-validation','experiment':'Run the check before the next three eligible reviews.','expected_benefit':'Fewer CI rework cycles.','success_measure':'Count rework cycles over three reviews; compare with the preceding three.','effort':'Two minutes per review','next_check':None,'status':'proposed','evidence_ids':obs[:1]}]})
+    answer=json.dumps({'overview':'Validate before opening a review. Four original observations show avoidable rework.','gaps':['This is an isolated test fixture. Missing days are unknown.'],'patterns':[{'id':'late-validation','title':'Validation happens after opening the review','summary':'Run schema-check earlier to avoid CI rework.','trend':'recurring','confidence':'Repeated observations; causality remains uncertain.','observation_ids':obs,'counterexample_ids':[],'gaps':['Not every working day has a report.'],'report_ids':[report]}],'experiments':[{'id':'earlier-schema-check','title':'Run schema-check before opening the review','origin_report_id':report,'pattern_id':'late-validation','experiment':'Run the check before the next three eligible reviews.','expected_benefit':'Fewer CI rework cycles.','success_measure':'Count rework cycles over three reviews; compare with the preceding three.','effort':'Two minutes per review','next_check':None,'status':'proposed','evidence_ids':obs[:1]}],'subjects':[{'id':'schema-check-first','title':'Run schema-check before opening a review','summary':'The check fails after the review is open.','evidence_ids':obs+['invented'],'minutes_each':5,'cost_reason':'A CI round trip','measure':{'label':'schema-check failures you reported','phrases':['schema-check']},'fix':{'kind':'instruction','line':'Run schema-check before opening a review.','agents':['claude','codex']}}]})
    result={'text':answer}
   else: result={}
   print(json.dumps({'jsonrpc':'2.0','id':mid,'result':result}),flush=True)
@@ -235,6 +237,14 @@ async fn real_reports_refresh_with_grounded_sources_and_failed_refresh_keeps_pre
     assert_eq!(p.patterns[0].observations.len(), 4);
     assert!(!first.stale);
     assert!(p.patterns[0].observations.iter().all(|e| !e.from_review));
+    let subject = &first.subjects[0];
+    assert_eq!(subject.id, "schema-check-first");
+    assert_eq!(subject.evidence.len(), 4, "the invented source is left out");
+    assert!(matches!(
+        subject.measure.counting,
+        ReviewCounting::UserMessages { .. }
+    ));
+    assert!(subject.measure.counted_at.is_some());
     let mut expired = p.clone();
     expired.source_coverage.last_mut().unwrap().date =
         (Local::now().date_naive() - Days::new(1)).to_string();
@@ -256,6 +266,11 @@ async fn real_reports_refresh_with_grounded_sources_and_failed_refresh_keeps_pre
     let failed = wait(&d).await;
     assert!(failed.last_error.is_some());
     assert_eq!(failed.projection.unwrap().generated_at, p.generated_at);
+    assert_eq!(
+        failed.subjects.len(),
+        1,
+        "a failed refresh keeps the subjects"
+    );
     d.chats.sidecar.shutdown().await;
 }
 
@@ -470,6 +485,7 @@ async fn delegated_guest_and_system_messages_are_not_evidence_of_the_users_decis
         evidence: HashMap::from([(agent.id.clone(), agent)]),
         source_coverage: vec![],
         followed_ids: HashSet::new(),
+        repos: HashSet::new(),
         request: String::new(),
     };
     let answer = serde_json::json!({"overview":"Try the check","experiments":[{"id":"check","title":"Try the check","origin_report_id":report.id,"experiment":"Run it","expected_benefit":"Less rework","success_measure":"Count cycles","status":"decided","evidence_ids":[source.id]}]});
@@ -521,6 +537,7 @@ fn model_carryover_is_bounded_but_recorded_followups_keep_their_recommendations(
         evidence: HashMap::new(),
         source_coverage: vec![],
         followed_ids: HashSet::from(["experiment-149".into()]),
+        repos: HashSet::new(),
         request: String::new(),
     };
     let experiments = (0..150)

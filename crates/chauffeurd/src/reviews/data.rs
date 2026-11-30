@@ -198,6 +198,8 @@ pub(super) struct Input {
     pub evidence: HashMap<String, ReviewEvidence>,
     pub source_coverage: Vec<ReviewSourceCoverage>,
     pub followed_ids: HashSet<String>,
+    /// Repos a code subject may name.
+    pub repos: HashSet<String>,
     pub request: String,
 }
 
@@ -336,8 +338,26 @@ pub(super) fn input(d: &Daemon) -> Result<Input> {
             f
         })
         .collect::<Vec<_>>();
+    let decisions = super::subjects::decisions(&d.store)?;
+    let previous_subjects = super::subjects::stored(&d.store)?
+        .into_iter()
+        .rev()
+        .take(200)
+        .map(|s| {
+            let decision = decisions
+                .iter()
+                .rev()
+                .find(|x| x.undone_at.is_none() && x.subject_ids.contains(&s.id));
+            serde_json::json!({"id":s.id,"title":s.title,"kind":s.fix.kind(),
+                "decision":decision.map(|x|x.action),
+                "note":decision.and_then(|x|x.note.as_ref()).map(|n|n.chars().take(500).collect::<String>())})
+        })
+        .collect::<Vec<_>>();
+    let mut repos: Vec<String> = d.repos.known_names()?.into_iter().collect();
+    repos.sort();
+    repos.truncate(300);
     let request = serde_json::to_string(
-        &serde_json::json!({"today":today.to_string(),"coverage_start":start,
+        &serde_json::json!({"today":today.to_string(),"coverage_start":start,"previous_subjects":previous_subjects,"repos":repos,
         "reports":report_text,"original_observations":original,"source_coverage":source_coverage,
         "previous_recommendations":previous,"previous_patterns":previous_patterns,"user_followups":updates,
         "limits":"Completed report portions only, at most 80,000 report text characters. Original sources are sampled separately for each local day and chat: up to 32 events/day, 4/chat/day, 800 characters/excerpt and 100,000 characters overall. source_coverage says how much was omitted on each day. A sampled period never establishes zero incidents or a reliable failure rate. Messages with human:false are not the user's decision. A user follow-up with status:null is a note only, not adoption."}),
@@ -348,6 +368,7 @@ pub(super) fn input(d: &Daemon) -> Result<Input> {
         evidence,
         source_coverage,
         followed_ids,
+        repos: repos.into_iter().collect(),
         request,
     })
 }

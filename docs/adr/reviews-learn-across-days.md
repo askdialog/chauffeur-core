@@ -1,7 +1,7 @@
 # Reviews learn across days and follow their recommendations
 
 - **Date:** 2026-11-14
-- **Status:** accepted
+- **Status:** accepted; "one to three experiments" as what the screen shows, and "analysis only" (no code changes or agent delegation), superseded by [reviews-subjects-and-decisions](reviews-subjects-and-decisions.md)
 
 ## Context
 
