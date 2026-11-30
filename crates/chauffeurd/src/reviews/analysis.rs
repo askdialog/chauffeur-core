@@ -16,8 +16,9 @@ struct Answer {
     patterns: Vec<Pattern>,
     #[serde(default)]
     experiments: Vec<Experiment>,
+    /// Read apart, so that no shape of it can fail the patterns and experiments.
     #[serde(default)]
-    subjects: Option<Vec<serde_json::Value>>,
+    subjects: serde_json::Value,
 }
 #[derive(Deserialize)]
 struct Measure {
@@ -204,7 +205,10 @@ pub(super) fn subjects(
     previous: &[subjects::Stored],
 ) -> Result<Vec<subjects::Proposed>> {
     let mut out: Vec<subjects::Proposed> = Vec::new();
-    for value in read(answer)?.subjects.unwrap_or_default() {
+    let serde_json::Value::Array(values) = read(answer)?.subjects else {
+        return Ok(Vec::new());
+    };
+    for value in values {
         let Ok(s) = serde_json::from_value::<Subject>(value) else {
             continue;
         };

@@ -34,7 +34,7 @@ Proposed and not decided; nothing is built that depends on them:
 
 ## Consequences
 
-- It ships in pieces. The first is the daemon's data and methods: subjects with a stable id, their measures counted from the event log, decisions and their undo, withdrawal. It changes nothing the user sees. Then the screen; then applying an instruction and a permission (the daemon's first writes for Reviews outside `~/.chauffeur`); then the agent a code subject starts.
+- It ships in pieces. The first is the daemon's data and methods: subjects with a stable id, their measures counted from the event log, decisions and their undo, withdrawal. It changes nothing the user sees. Then the screen; then applying an instruction and a permission (the daemon's first writes for Reviews to the user's own instruction files and agent settings); then the agent a code subject starts.
 - Until applying is built, `reviews.decide` refuses Apply with a message saying so, rather than record a fix that was not made.
 - The model proposes, the daemon checks and counts. A subject's evidence names only source events the daemon supplied, as for patterns; a measure is counted by the daemon, never taken from the model; a measure it cannot count is unknown, never zero.
 - Patterns, experiments and `reviews.follow_up` stay, and what they recorded stays readable, while the present screen shows them. Subjects sit beside them.

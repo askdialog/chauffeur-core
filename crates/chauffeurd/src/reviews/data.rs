@@ -256,6 +256,26 @@ fn sample_day(
     ))
 }
 
+/// What the model is told of the subjects it proposed before: their ids, and the user's standing
+/// decision with its note, the reason of a decline.
+fn previous_subjects(store: &Store) -> Result<Vec<serde_json::Value>> {
+    let decisions = super::subjects::decisions(store)?;
+    Ok(super::subjects::stored(store)?
+        .into_iter()
+        .rev()
+        .take(200)
+        .map(|s| {
+            let decision = decisions
+                .iter()
+                .rev()
+                .find(|x| x.undone_at.is_none() && x.subject_ids.contains(&s.id));
+            serde_json::json!({"id":s.id,"title":s.title,"kind":s.fix.kind(),
+                "decision":decision.map(|x|x.action),
+                "note":decision.and_then(|x|x.note.as_ref()).map(|n|n.chars().take(500).collect::<String>())})
+        })
+        .collect())
+}
+
 pub(super) fn input(d: &Daemon) -> Result<Input> {
     let seq = source_seq(&d.store)?;
     let today = Local::now().date_naive();
@@ -338,21 +358,10 @@ pub(super) fn input(d: &Daemon) -> Result<Input> {
             f
         })
         .collect::<Vec<_>>();
-    let decisions = super::subjects::decisions(&d.store)?;
-    let previous_subjects = super::subjects::stored(&d.store)?
-        .into_iter()
-        .rev()
-        .take(200)
-        .map(|s| {
-            let decision = decisions
-                .iter()
-                .rev()
-                .find(|x| x.undone_at.is_none() && x.subject_ids.contains(&s.id));
-            serde_json::json!({"id":s.id,"title":s.title,"kind":s.fix.kind(),
-                "decision":decision.map(|x|x.action),
-                "note":decision.and_then(|x|x.note.as_ref()).map(|n|n.chars().take(500).collect::<String>())})
-        })
-        .collect::<Vec<_>>();
+    let previous_subjects = previous_subjects(&d.store).unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not read the review subjects for a refresh");
+        Vec::new()
+    });
     let mut repos: Vec<String> = d.repos.known_names()?.into_iter().collect();
     repos.sort();
     repos.truncate(300);

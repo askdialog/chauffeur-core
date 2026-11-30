@@ -259,7 +259,8 @@ async fn run_weekly_due(
         {
             return Ok(false);
         }
-        // A failed count is not retried: the next week's counts every week again.
+        // A failed count is not retried: the next one counts every week again, and what a
+        // subject's state depends on is read from the whole series.
         if let Err(error) = crate::reviews::weekly_count(d, *week) {
             tracing::warn!(%error, week = %week, "could not count the review subjects' measures");
         }

@@ -218,19 +218,20 @@ fn around<'a>(
     Ok((before, after))
 }
 
-/// A declined subject is worse when the last week counted since the decline is at least twice
-/// the last week before it, and higher by 3 or more. An unknown measure is never worse.
+/// A declined subject is worse when a week counted since the decline is at least twice the last
+/// week before it, and higher by 3 or more. It stays so: once back, a subject does not hide again
+/// at a quieter week, and a weekly count that failed loses nothing, the next one counting every
+/// week again. An unknown measure is never worse.
 fn worse(measure: &ReviewMeasure, declined_at: &str) -> Result<bool> {
     if !matches!(measure.counting, ReviewCounting::UserMessages { .. }) {
         return Ok(false);
     }
     let (before, after) = around(&measure.weeks, declined_at)?;
-    Ok(match (before.last(), after.last()) {
-        (Some(before), Some(after)) => {
+    Ok(before.last().is_some_and(|before| {
+        after.iter().any(|after| {
             after.count >= before.count.saturating_mul(2) && after.count >= before.count + 3
-        }
-        _ => false,
-    })
+        })
+    }))
 }
 
 fn state(s: &Stored, decisions: &[ReviewDecision]) -> Result<(ReviewSubjectState, bool)> {
@@ -509,8 +510,12 @@ pub(crate) fn weekly(store: &Store, sunday: NaiveDate) -> Result<()> {
         .into_iter()
         .filter(|s| shown.contains(&s.id))
         .collect();
-    let mut measures: Vec<&mut ReviewMeasure> =
-        subjects.iter_mut().map(|s| &mut s.measure).collect();
+    // A refresh during a catch-up may have counted later weeks already: those stay.
+    let mut measures: Vec<&mut ReviewMeasure> = subjects
+        .iter_mut()
+        .map(|s| &mut s.measure)
+        .filter(|m| m.weeks.last().is_none_or(|w| w.week_end <= week))
+        .collect();
     count(store, &mut measures, now)?;
     let at = stamp(now.with_timezone(&Utc));
     for s in &mut subjects {
@@ -907,6 +912,9 @@ mod tests {
     fn an_answer_with_no_subjects_still_makes_a_projection() {
         let input = input(&[]);
         let answer = r#"{"overview":"Nothing new","patterns":[],"experiments":[],"subjects":null}"#;
+        assert!(analysis::parse(answer, &input, None).is_ok());
+        assert!(analysis::subjects(answer, &input, &[]).unwrap().is_empty());
+        let answer = r#"{"overview":"Nothing new","subjects":{"not":"a list"}}"#;
         assert!(analysis::parse(answer, &input, None).is_ok());
         assert!(analysis::subjects(answer, &input, &[]).unwrap().is_empty());
     }
@@ -1403,6 +1411,81 @@ mod tests {
             store.kv_get("reviews.counted_week").unwrap().as_deref(),
             Some("2026-11-29")
         );
+    }
+
+    #[test]
+    fn a_subject_stays_back_once_worse_even_when_that_weeks_count_was_missed() {
+        let store = store();
+        typed(&store, at(2026, 11, 24, 9), "mergé");
+        typed(&store, at(2026, 11, 25, 9), "mergé");
+        merge(
+            &store,
+            vec![proposed(
+                "merged",
+                1,
+                instruction(),
+                phrases(&["mergé"], true),
+            )],
+            at(2026, 11, 29, 19),
+        )
+        .unwrap();
+        decide_as(&store, &["merged"], ReviewDecisionAction::Decline, None).unwrap();
+        for day in 1..=5 {
+            typed(&store, at(2026, 12, day, 9), "mergé");
+        }
+        typed(&store, at(2026, 12, 8, 9), "mergé");
+        // The count of December 6 failed; the next one counts every week again.
+        weekly(&store, sunday(12, 13)).unwrap();
+        let s = &list(&store, at(2026, 12, 13, 19)).unwrap()[0];
+        assert_eq!(
+            s.state,
+            ReviewSubjectState::Open,
+            "worse on December 6, back to one since"
+        );
+        assert!(s.worse_since_declined);
+    }
+
+    #[test]
+    fn a_catch_up_count_keeps_the_later_weeks_a_refresh_counted() {
+        let store = store();
+        typed(&store, at(2026, 12, 2, 9), "traduis");
+        merge(
+            &store,
+            vec![proposed(
+                "french",
+                1,
+                instruction(),
+                phrases(&["traduis"], false),
+            )],
+            at(2026, 12, 9, 9),
+        )
+        .unwrap();
+        weekly(&store, sunday(11, 29)).unwrap();
+        let s = &list(&store, at(2026, 12, 9, 9)).unwrap()[0];
+        assert_eq!(
+            s.measure
+                .weeks
+                .last()
+                .map(|w| (w.week_end.as_str(), w.count)),
+            Some(("2026-12-06", 1))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_subject_the_daemon_cannot_read_does_not_stop_the_present_reviews() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = super::super::tests::seed(dir.path()).await;
+        d.store
+            .with(|c| {
+                c.execute_batch(
+                    "INSERT INTO review_subjects(id,json,updated_at) VALUES('broken','{not json','2026-11-29T19:00:00.000Z');
+                     INSERT INTO review_decisions(id,json,recorded_at) VALUES('broken','{not json','2026-11-29T19:00:00.000Z');",
+                )
+            })
+            .unwrap();
+        assert!(info(&d).unwrap().subjects.is_empty());
+        assert!(data::input(&d).is_ok(), "a refresh still gets its input");
+        d.chats.sidecar.shutdown().await;
     }
 
     #[tokio::test]

@@ -183,8 +183,8 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
   instructions may be applied together; done is for an external subject only. An applied subject is
   undone before it is decided again. Decisions enter the next reviews' history.
 - A declined subject stays declined across refreshes unless its counted measure gets worse: the
-  last week counted after the decline at least twice the last week before it, and higher by 3 or
-  more. It is then shown open again, its decline kept. A week ending after a decision counts as
+  a week counted since the decline at least twice the last week before it, and higher by 3 or more.
+  It is then shown open again, its decline kept, and stays so. A week ending after a decision counts as
   after it.
 - An applied subject whose counted measure shows no effect is withdrawn by the daemon at the
   weekly review: the first two weeks ending after it was applied add up to no fewer occurrences than
