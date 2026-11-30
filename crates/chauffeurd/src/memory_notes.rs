@@ -585,8 +585,9 @@ fn read_regular(path: &Path) -> io::Result<Option<String>> {
 
 /// Creates `name` in the memory folder with `text`, only where no file is: written whole and
 /// synced in a hidden temporary file of the folder, then hard-linked to its name, which fails if
-/// anything has it. A reader sees no file, then the whole one; never a part. Nothing existing is
-/// replaced; only the temporary file, made here, is removed.
+/// anything has it. A reader sees no file, then the whole one; never a part. The file is the
+/// user's alone (0600). Nothing existing is replaced, nor its mode changed; only the temporary
+/// file, made here, is removed.
 fn create_at(dir: &File, name: &str, text: &str) -> io::Result<()> {
     static MADE: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
@@ -601,7 +602,8 @@ fn create_at(dir: &File, name: &str, text: &str) -> io::Result<()> {
         dir,
         &temp,
         libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-        0o644,
+        // Private, as Claude Code's own memory files: no other account reads what is learned.
+        0o600,
     )?;
     let (from, to) = (c_name(&temp)?, c_name(name)?);
     let linked = file
@@ -663,6 +665,14 @@ fn append_at(dir: &File, read: Option<&str>, line: &str) -> io::Result<()> {
 fn repo_of<'r>(text: &str, repos: &'r [Repo]) -> Option<&'r Repo> {
     if let [only] = repos {
         return Some(only);
+    }
+    // Through a link, a path with `..` may lead into any repo, and the names in it say nothing:
+    // the note waits for the night's pass.
+    if text
+        .split(ends_path)
+        .any(|token| token.contains('/') && token.split('/').any(|part| part == ".."))
+    {
+        return None;
     }
     let mut named = repos.iter().filter(|repo| names(text, repo));
     match (named.next(), named.next()) {
@@ -1721,11 +1731,48 @@ mod tests {
         let (web, api) = (f.repo("web"), f.repo("api"));
         let through = format!("{}/link/../README.md", api.worktree.display());
         assert!(repo_of(&format!("Read {through}."), &[web.clone(), api.clone()]).is_none());
-        // Other evidence still counts.
-        assert_eq!(
-            repo_of(&format!("The `api` repo: read {through}."), &[web, api])
-                .map(|repo| repo.name.as_str()),
-            Some("api")
+        // Nor anything else in the note: a name inside such a path proves nothing either.
+        assert!(
+            repo_of(
+                &format!("The `api` repo: read {through}."),
+                &[web.clone(), api.clone()]
+            )
+            .is_none()
         );
+        let core = f.repo("chauffeur-core");
+        let named = format!("Read {}/../other/README.md.", core.worktree.display());
+        assert!(repo_of(&named, &[web.clone(), core.clone()]).is_none());
+        assert!(
+            repo_of(
+                "Read chauffeur-core/../other/README.md.",
+                &[web, core.clone()]
+            )
+            .is_none()
+        );
+        // One repo: the note is its, whatever it says.
+        assert!(repo_of(&named, &[core]).is_some());
+    }
+
+    #[test]
+    fn a_note_and_an_index_chauffeur_creates_are_private_and_an_existing_index_keeps_its_mode() {
+        let f = fixture();
+        let web = f.repo("web");
+        f.note("project_a.md", "project", "A.");
+        f.copy(std::slice::from_ref(&web));
+        let mode = |file: &str| {
+            std::fs::metadata(memory(&web).join(file))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!((mode("project_a.md"), mode("MEMORY.md")), (0o600, 0o600));
+        // An index already there keeps its own.
+        let index = memory(&web).join("MEMORY.md");
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o644)).unwrap();
+        f.note("project_b.md", "project", "B.");
+        f.copy(std::slice::from_ref(&web));
+        assert!(read(&web, "MEMORY.md").unwrap().contains("project_b.md"));
+        assert_eq!((mode("project_b.md"), mode("MEMORY.md")), (0o600, 0o644));
     }
 }
