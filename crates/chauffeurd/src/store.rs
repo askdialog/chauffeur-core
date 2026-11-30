@@ -266,6 +266,14 @@ CREATE TABLE IF NOT EXISTS memory_given (
     at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS memory_given_by_date ON memory_given(at);
+CREATE TABLE IF NOT EXISTS memory_notes_written (
+    repo TEXT NOT NULL,
+    file TEXT NOT NULL,
+    source TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,
+    at TEXT NOT NULL,
+    PRIMARY KEY (repo, file)
+);
 CREATE INDEX IF NOT EXISTS events_by_date ON events(ts);
 CREATE TABLE IF NOT EXISTS news_read (
     id TEXT PRIMARY KEY,
@@ -2949,6 +2957,55 @@ impl Store {
             c.execute(
                 "INSERT INTO memory_given (chat_id, agent, repo, chars, cut, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![chat_id, agent.as_str(), repo, chars, cut, now()],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The note of the workspace's memory a repo's memory note was copied from, and whether it
+    /// was created; none for a note Chauffeur never wrote nor meant to. Recorded and gone from
+    /// disk, it is never written again (docs/adr/memory-in-the-agents-own-files.md).
+    pub fn memory_note(&self, repo: &str, file: &str) -> Result<Option<(String, bool)>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT source, done FROM memory_notes_written WHERE repo = ?1 AND file = ?2",
+                params![repo, file],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+        })
+    }
+
+    /// Records that Chauffeur is about to create `file` in `repo`'s memory, copied from `source`:
+    /// a daemon stopped before it knew whether the file was made never writes it again.
+    pub fn intend_memory_note(&self, repo: &str, file: &str, source: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO memory_notes_written (repo, file, source, done, at) VALUES (?1, ?2, ?3, 0, ?4)",
+                params![repo, file, source, now()],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Forgets an intent whose creation failed before anything was made.
+    pub fn clear_memory_note(&self, repo: &str, file: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM memory_notes_written WHERE repo = ?1 AND file = ?2 AND done = 0",
+                params![repo, file],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Records that `file`, copied from `source`, is on disk: created, or found there and adopted.
+    pub fn finish_memory_note(&self, repo: &str, file: &str, source: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO memory_notes_written (repo, file, source, done, at) VALUES (?1, ?2, ?3, 1, ?4)
+                 ON CONFLICT (repo, file) DO UPDATE SET done = 1, at = excluded.at",
+                params![repo, file, source, now()],
             )
         })?;
         Ok(())

@@ -27,9 +27,12 @@ NO_AUTO_MODEL=${NO_AUTO_MODEL:-claude-haiku-4-5-20251001}
 # The memory Claude Code would keep for the clone of alpha, where it keeps one: beside the
 # transcripts, in a folder named after the clone, which no session ever runs in.
 ALPHA_MEMORY="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf %s "$T/clones/alpha" | sed 's/[^A-Za-z0-9]/-/g')"
+# Run on any exit, an interrupted run's (INT, TERM, HUP) included; only a SIGKILL skips it.
 cleanup() {
+  # The daemon first: a note it is copying would land after the folder is gone.
   "$BIN/chauffeur" daemon stop >/dev/null 2>&1 || true
-  # Only the folder made below for this run's clone, whatever KEEP says: it holds no conversation.
+  # Only the folder made below for this run's clone, whatever KEEP says: it holds no conversation,
+  # and the notes Chauffeur copies there (step 1-mem-note) go with it.
   case "$ALPHA_MEMORY" in */projects/-*-clones-alpha) rm -rf "$ALPHA_MEMORY" ;; esac
   [ -n "${KEEP:-}" ] || { "$ROOT/scripts/forget-transcripts.sh" "$T" >/dev/null || true; rm -rf "$T"; }
 }
@@ -74,8 +77,13 @@ linear_enabled = false
 daily_review = { enabled = false }
 # The developer's own Ollama is never started for search.
 search = { semantic = false }
+# Chauffeur writes notes into the real Claude config's folders: alpha's clone alone, whose folder
+# the cleanup removes, so that no run leaves a clone memory of its own behind.
+clone_claude_memory_writes = false
 [office]
 url = ""
+[repos.alpha]
+clone_claude_memory_writes = true
 TOML
 c() { "$BIN/chauffeur" "$@"; }
 source scripts/e2e-lib.sh
@@ -201,6 +209,30 @@ c --json wait chat-one --timeout 180 | python3 -c 'import sys,json; t=json.load(
 
 echo "== 1-mem. a chat starts with the memory of its repos' clones, and its size is recorded"
 check_clone_memory memory-claude claude "$MODEL"
+
+echo "== 1-mem-note. a note a Claude chat saves about one of its repos reaches that repo's memory, not checked yet"
+# Two repos: the note names alpha, so it goes to alpha's clone memory, merged with its index.
+c new --name memory-note --model "$MODEL" --permission-mode bypass-permissions --prompt \
+  "Save a memory of type project about repo alpha: the e2e deploy word of repo alpha is QUOKKA. Write it in your auto memory as your memory instructions say: its own file, then its line in MEMORY.md. Then reply with the single word saved." >/dev/null
+c --json wait memory-note --timeout 180 >/dev/null
+# The copy is made in the background once the turn has ended.
+note=
+for _ in $(seq 1 50); do
+  for file in "$ALPHA_MEMORY/memory/"*.md; do
+    if [ "$(basename "$file")" != MEMORY.md ] && grep -q QUOKKA "$file" 2>/dev/null; then note=$file; fi
+  done
+  [ -n "$note" ] && break
+  sleep 0.2
+done
+[ -n "$note" ] || { echo "the note did not reach alpha's memory"; ls -la "$ALPHA_MEMORY/memory"; exit 1; }
+cat "$note"
+grep -q '^  written_by: Chauffeur$' "$note"
+grep -q '^  workspace: "memory-note"$' "$note"
+grep -q '^  checked: false$' "$note"
+cat "$ALPHA_MEMORY/memory/MEMORY.md"
+grep -q ZEBRAFISH "$ALPHA_MEMORY/memory/MEMORY.md"
+has "($(basename "$note")).*(not checked yet)\$" < "$ALPHA_MEMORY/memory/MEMORY.md"
+c archive memory-note --force >/dev/null
 
 echo "== 1-ctx. after a turn, the chat's context is read: from its session, by category, exactly on demand"
 c --json context chat-one --full | python3 -c '

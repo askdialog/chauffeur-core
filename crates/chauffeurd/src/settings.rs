@@ -80,6 +80,10 @@ pub struct UserSettings {
     /// (docs/adr/memory-in-the-agents-own-files.md); `[repos.<name>]` can say otherwise for one
     /// repo.
     pub clone_claude_memory: bool,
+    /// Chauffeur copies the notes a workspace's chats save in their memory to the Claude Code
+    /// memory of the repo's clone (docs/adr/memory-in-the-agents-own-files.md); `[repos.<name>]`
+    /// can say otherwise for one repo. Reading stays as `clone_claude_memory` says.
+    pub clone_claude_memory_writes: bool,
     /// Explicit clone paths and default branches, by repo name.
     pub repos: BTreeMap<String, RepoOverride>,
     /// The app's fonts.
@@ -115,6 +119,14 @@ impl UserSettings {
             .get(repo)
             .and_then(|o| o.clone_claude_memory)
             .unwrap_or(self.clone_claude_memory)
+    }
+
+    /// Whether Chauffeur writes the notes of a workspace's chats to `repo`'s clone's memory.
+    pub fn clone_claude_memory_writes_of(&self, repo: &str) -> bool {
+        self.repos
+            .get(repo)
+            .and_then(|o| o.clone_claude_memory_writes)
+            .unwrap_or(self.clone_claude_memory_writes)
     }
 }
 
@@ -430,6 +442,8 @@ pub struct RepoOverride {
     pub clone_local_claude_settings: Option<bool>,
     /// Over the global `clone_claude_memory`, for this repo.
     pub clone_claude_memory: Option<bool>,
+    /// Over the global `clone_claude_memory_writes`, for this repo.
+    pub clone_claude_memory_writes: Option<bool>,
     /// `[repos.<name>.sessions.<session>]`, over the repo's own declarations.
     pub sessions: BTreeMap<String, SessionDecl>,
 }
@@ -569,6 +583,7 @@ impl Default for UserSettings {
             linear_start_tickets: true,
             clone_local_claude_settings: true,
             clone_claude_memory: true,
+            clone_claude_memory_writes: true,
             repos: BTreeMap::new(),
             sessions: BTreeMap::new(),
             appearance: AppearanceSettings::default(),
@@ -1000,6 +1015,26 @@ mod tests {
         assert_eq!(configured.default_repos, ["my-app"]);
         assert_eq!(configured.clone_roots, ["~/code"]);
         assert_eq!(configured.workers.project, "my-cloud-project");
+    }
+
+    #[test]
+    fn a_clones_claude_memory_is_written_unless_turned_off_globally_or_for_the_repo_whatever_reads_it()
+     {
+        let default: UserSettings = toml::from_str("").unwrap();
+        assert!(default.clone_claude_memory_writes_of("web"));
+
+        let settings: UserSettings = toml::from_str(
+            r#"clone_claude_memory_writes = false
+                [repos.web]
+                clone_claude_memory_writes = true
+                [repos.api]
+                clone_claude_memory = true
+            "#,
+        )
+        .unwrap();
+        assert!(settings.clone_claude_memory_writes_of("web"));
+        assert!(!settings.clone_claude_memory_writes_of("api"));
+        assert!(settings.clone_claude_memory_of("api"));
     }
 
     #[test]

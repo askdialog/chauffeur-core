@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Settings } from "@anthropic-ai/claude-agent-sdk";
-import { indexHead, memoriesGiven, memoriesPrompt, readCloneMemories, readCloneMemory, withinBudget } from "../src/agents/clone-memory.ts";
+import { indexHead, memoriesGiven, memoriesPrompt, memoryFolders, readCloneMemories, readCloneMemory, withinBudget } from "../src/agents/clone-memory.ts";
 import { buildClaudeOptions } from "../src/agents/claude/options.ts";
 import { appended, memoryDir, optionDeps as deps, startParams as start } from "./support/claude-options.ts";
 
@@ -74,6 +74,17 @@ describe("a clone's memory", () => {
     writeFileSync(join(memoryDir(config, clone), "MEMORY.md"), "\n \n");
     expect(await readCloneMemory(clone, { CLAUDE_CONFIG_DIR: config })).toBeUndefined();
     expect(await readCloneMemory(join(clone, "gone"), { CLAUDE_CONFIG_DIR: config })).toBeUndefined();
+  });
+});
+
+describe("the memory folders the daemon writes notes to", () => {
+  test("are where Claude Code keeps each folder's memory, whether it exists yet or not; none without the folder", async () => {
+    const workspace = folder();
+    const clone = folder();
+    const config = folder();
+    expect(await memoryFolders([workspace, join(clone, "gone"), clone], { CLAUDE_CONFIG_DIR: config })).toEqual({
+      folders: [memoryDir(config, workspace), null, memoryDir(config, clone)],
+    });
   });
 });
 

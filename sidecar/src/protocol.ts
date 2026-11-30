@@ -33,6 +33,8 @@ export type {
   AgentForkParams,
   AgentForkResult,
   ContextCaptureParams,
+  MemoryFoldersParams,
+  MemoryFoldersResult,
   ContextRestoreParams,
   ContextRestoreResult,
   PackageCryptParams,
