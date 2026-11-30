@@ -187,6 +187,8 @@ export class WorkspaceSession {
         this.readBoard();
       }
       if (e.type === "board_updated") this.boardTurn += 1;
+      // Its machine does not answer: no `replayed` comes until it does, `board.get` says why.
+      if (e.type === "relay" && !e.connected && this.state.board.status === "loading") this.readBoard();
       if (e.type === "terminal_output") {
         const listeners = this.terminals.get(e.terminal_id);
         if (listeners?.size) {
@@ -230,7 +232,8 @@ export class WorkspaceSession {
 
   /**
    * Reads the board: once the history is out, at the first subscription and again after each
-   * reconnection (`board_updated` is not kept, so one sent meanwhile was missed), and on demand.
+   * reconnection (`board_updated` is not kept, so one sent meanwhile was missed), when the
+   * machine a workspace runs on does not answer, and on demand.
    */
   readBoard() {
     const turn = ++this.boardTurn;

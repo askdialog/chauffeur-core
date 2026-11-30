@@ -119,7 +119,7 @@ export function WorkspaceViews({
       title: plural(Object.keys(terminals).length, "terminal", "open"),
     },
     processes: { badge: viewBadge(processes), title: plural(processes, "process", "running") },
-    board: { badge: boardProgress, title: `${boardProgress.text} steps done` },
+    board: { badge: boardProgress, title: "Steps done, out of all the board's steps" },
   };
   // The Chat tab counts the open chats before the Chat view first shows (it lists them too).
   useEffect(() => loadChats(id), [id]);
