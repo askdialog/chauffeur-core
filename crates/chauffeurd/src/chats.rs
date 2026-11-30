@@ -3315,10 +3315,13 @@ impl ChatManager {
 
     fn set_closed(&self, chat_id: &str, closed: bool) -> Result<ChatInfo> {
         let d = self.d();
-        d.store.set_chat_closed(chat_id, closed)?;
-        // A closed chat is told no change of the board: none it was not told yet either.
         if closed {
+            // A closed chat is told no change of the board: none it was not told yet either.
+            let _no_change = crate::board::closing_chat();
+            d.store.set_chat_closed(chat_id, true)?;
             crate::user_changes::forget(chat_id, crate::user_changes::About::Board);
+        } else {
+            d.store.set_chat_closed(chat_id, false)?;
         }
         let chat = self.current(chat_id)?;
         d.events

@@ -41,6 +41,12 @@ pub(crate) fn moving_notes() -> std::sync::MutexGuard<'static, ()> {
     WRITING.lock().unwrap()
 }
 
+/// Held while a chat closes: a user's change either reads it closed, or is told to it before, and
+/// then forgotten with what else it was not told (`user_changes::forget`).
+pub(crate) fn closing_chat() -> std::sync::MutexGuard<'static, ()> {
+    WRITING.lock().unwrap()
+}
+
 /// Each board file's progress as last read, with what its metadata was then: a workspace list
 /// reads a file again only once it changed. The daemon's writes replace the file, so each gives it
 /// a new inode.
