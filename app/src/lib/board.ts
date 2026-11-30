@@ -10,16 +10,17 @@ import { errorMessage, RpcCallError } from "./rpc";
 export type BoardLoad = { status: "loading" } | { status: "ready"; board: Board } | { status: "error"; message: string };
 
 /**
- * The note as the user edits it: their text, the note's version it replaces, and why the last
- * Save was refused: `changed` holds the note an agent or another window saved meanwhile.
+ * The note as the user edits it: their text, the note's version it replaces, whether its Save is
+ * on its way, and why the last one was refused: `changed` holds the note an agent or another
+ * window saved meanwhile.
  */
-export type NoteDraft = { text: string; version: number; changed: BoardNote | null; error: string | null };
+export type NoteDraft = { text: string; version: number; saving: boolean; changed: BoardNote | null; error: string | null };
 
 /** The draft once a Save was refused: the user's text kept, at the current note's version when the note changed meanwhile, so that Save again replaces it. */
 export function refusedNote(draft: NoteDraft, error: unknown): NoteDraft {
   const current = error instanceof RpcCallError && error.code === ErrorCode.CONFLICT ? noteOf(error.data) : null;
-  if (current) return { ...draft, version: current.version, changed: current, error: null };
-  return { ...draft, error: errorMessage(error) };
+  if (current) return { ...draft, saving: false, version: current.version, changed: current, error: null };
+  return { ...draft, saving: false, error: errorMessage(error) };
 }
 
 /** The note `set_note`'s stale-version refusal carries (`{note}`), or null. */

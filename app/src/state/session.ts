@@ -61,7 +61,7 @@ export class WorkspaceSession {
   private viewedTerminal: string | null = null;
   /** Bumped by each `board.get` sent, each `board_updated` and each `board.update` answered: only the latest of them is shown. */
   private boardTurn = 0;
-  /** The note being edited in the Board tab, kept while the tab is hidden. */
+  /** The note being edited in the Board tab, kept while the tab is hidden (`setNoteDraft`). */
   noteDraft: NoteDraft | null = null;
   refs = 0;
 
@@ -254,6 +254,12 @@ export class WorkspaceSession {
     const turn = this.boardTurn;
     const board = await client.call("board.update", { workspace: this.workspaceId, ops });
     if (turn === this.boardTurn) this.setBoard(++this.boardTurn, { status: "ready", board });
+  }
+
+  /** Told at once, not at the next frame: the editor's text follows each key. */
+  setNoteDraft(draft: NoteDraft | null) {
+    this.noteDraft = draft;
+    for (const listener of this.listeners) listener();
   }
 
   private setBoard(turn: number, board: BoardLoad) {

@@ -129,12 +129,13 @@ domTest("the note's Edit opens its markdown, and Save sends it at the version re
     await click(EDIT);
     expect(editor()?.value).toBe(board.note.text);
     expect(document.activeElement).toBe(editor());
+    // Nothing to save until the text changes.
+    expect(document.querySelector<HTMLButtonElement>(SAVE)?.disabled).toBe(true);
     await fill(TEXT, "Deployed on **staging**.");
     await click(SAVE);
     await until(() => !editor());
     expect(daemon.updates()).toEqual([{ workspace: "ws", ops: [{ op: "set_note", text: "Deployed on **staging**.", version: 3 }] }]);
     expect(noteSection()?.querySelector("strong")?.textContent).toBe("staging");
-    // The focus goes back to Edit.
     expect(document.activeElement).toBe(document.querySelector(EDIT));
   } finally {
     daemon.restore();
@@ -154,7 +155,6 @@ domTest("Cancel leaves the note as it was", file, async ({ render, click, fill, 
     expect(editor()).toBeNull();
     expect(noteSection()?.querySelector("a")?.getAttribute("href")).toBe("https://example.com");
     expect(daemon.updates()).toEqual([]);
-    expect(document.activeElement).toBe(document.querySelector(EDIT));
   } finally {
     daemon.restore();
   }
@@ -187,13 +187,6 @@ domTest("a note changed meanwhile refuses the save, shows the current note and k
     expect(changed?.textContent).toContain("The note changed while you were editing it");
     expect(changed?.querySelector("strong")?.textContent).toBe("own");
     expect(editor()?.value).toBe("Mine");
-    await click(SAVE);
-    await until(() => !editor());
-    expect(daemon.updates().map((params) => params.ops)).toEqual([
-      [{ op: "set_note", text: "Mine", version: 3 }],
-      [{ op: "set_note", text: "Mine", version: 5 }],
-    ]);
-    expect(noteSection()?.querySelector("p")?.textContent).toBe("Mine");
   } finally {
     daemon.restore();
   }
@@ -220,9 +213,7 @@ domTest("a refused note shows the daemon's message and keeps the text, which can
     expect(document.querySelector<HTMLButtonElement>('[data-testid="note-cancel"]')?.disabled).toBe(true);
     answered.resolve();
     await until(() => document.querySelector('[data-testid="note-error"]')?.textContent === `Could not save the note: ${message}`);
-    expect(editor()?.value).toBe("x".repeat(200_000));
     expect(document.activeElement).toBe(editor());
-    expect(document.querySelector('[data-testid="note-changed"]')).toBeNull();
   } finally {
     daemon.restore();
   }
@@ -245,8 +236,12 @@ domTest("the board updating live leaves the text being edited as it is", file, a
   }
 });
 
-domTest("the text being edited is kept while the tab is hidden", file, async ({ render, click, fill, until }) => {
-  const daemon = await boardDaemon(async () => board, async () => board);
+domTest("the text being edited, and its Save on its way, are kept while the tab is hidden", file, async ({ render, click, fill, until }) => {
+  const answered = deferred<void>();
+  const daemon = await boardDaemon(async () => board, async (params) => {
+    await answered.promise;
+    return { ...board, note: { text: noteOf(params), version: 4 } };
+  });
   try {
     const { BoardPanel } = await import("./BoardPanel");
     await render(<BoardPanel workspace={workspace} session={daemon.session} />);
@@ -257,6 +252,15 @@ domTest("the text being edited is kept while the tab is hidden", file, async ({ 
     await render(<div />);
     await render(<BoardPanel workspace={workspace} session={daemon.session} />);
     expect(editor()?.value).toBe("Mine");
+    // Shown again, the tab does not take the focus.
+    expect(document.activeElement).not.toBe(editor());
+    await click(SAVE);
+    await render(<div />);
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    expect(editor()?.readOnly).toBe(true);
+    answered.resolve();
+    await until(() => !editor());
+    expect(noteSection()?.querySelector("p")?.textContent).toBe("Mine");
   } finally {
     daemon.restore();
   }

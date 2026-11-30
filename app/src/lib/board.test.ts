@@ -47,19 +47,19 @@ describe("the Board tab's and a workspace row's count", () => {
 });
 
 describe("a refused Save of the note", () => {
-  const draft: NoteDraft = { text: "Mine", version: 3, changed: null, error: null };
+  const draft: NoteDraft = { text: "Mine", version: 3, saving: true, changed: null, error: null };
   const stale = (data: unknown) =>
     new RpcCallError("board.update", { code: 409, message: "operation 1 (set_note): the note is no longer at version 3", data });
 
   test("because the note changed meanwhile keeps the text and takes the current note's version, so that Save again replaces it", () => {
     const current = { text: "The agent's", version: 5 };
-    expect(refusedNote(draft, stale({ note: current }))).toEqual({ text: "Mine", version: 5, changed: current, error: null });
+    expect(refusedNote(draft, stale({ note: current }))).toEqual({ text: "Mine", version: 5, saving: false, changed: current, error: null });
   });
 
   test("for any other reason keeps the text and its version, with the daemon's message", () => {
     const tooLong = new RpcCallError("board.update", { code: 400, message: "a note holds at most 100 KB" });
-    expect(refusedNote(draft, tooLong)).toEqual({ ...draft, error: "a note holds at most 100 KB" });
+    expect(refusedNote(draft, tooLong)).toEqual({ ...draft, saving: false, error: "a note holds at most 100 KB" });
     // An archived workspace's refusal is a conflict too, without a note.
-    expect(refusedNote(draft, stale(null))).toEqual({ ...draft, error: "operation 1 (set_note): the note is no longer at version 3" });
+    expect(refusedNote(draft, stale(null))).toEqual({ ...draft, saving: false, error: "operation 1 (set_note): the note is no longer at version 3" });
   });
 });
