@@ -272,16 +272,16 @@ fn adopted(
             let to = at
                 .with_timezone(&chrono::Utc)
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            // The only chat of its workspace that did: with two, the copy's could be either.
+            // The only chat anywhere that did: with two, the copy's origin could be either, its
+            // workspace too.
             store
                 .with(|c| {
                     c.prepare(
-                        "SELECT DISTINCT e.chat_id FROM events e JOIN chats c ON c.id = e.chat_id
-                     WHERE c.workspace_id = (SELECT workspace_id FROM chats WHERE id = ?1)
-                     AND e.ts >= ?2 AND e.ts <= ?3
-                     AND json_extract(e.payload, '$.event.event.type') = 'turn_ended'",
+                        "SELECT DISTINCT chat_id FROM events WHERE chat_id IS NOT NULL
+                     AND ts >= ?1 AND ts <= ?2
+                     AND json_extract(payload, '$.event.event.type') = 'turn_ended'",
                     )?
-                    .query_map(rusqlite::params![chat, from, to], |r| r.get::<_, String>(0))?
+                    .query_map(rusqlite::params![from, to], |r| r.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<String>>>()
                 })
                 .map(|ended| ended == [chat.clone()])
@@ -326,9 +326,14 @@ fn lines_are_ours(index: Option<&str>, file: &str, record: &MemoryNoteRecord) ->
     let Some(index) = index else {
         return true;
     };
-    segments(index)
-        .iter()
-        .all(|(line, _)| !linked(Some(line), file) || record.line.as_deref() == Some(*line))
+    // The index without Chauffeur's own line for it, read whole: any other link to the note, in
+    // whatever form Markdown writes one, even over two lines, is the user's.
+    let others: String = segments(index)
+        .into_iter()
+        .filter(|(line, _)| record.line.as_deref() != Some(*line))
+        .map(|(line, end)| format!("{line}{end}"))
+        .collect();
+    !linked(Some(&others), file)
 }
 
 /// The note as it should be, once its fields are checked: one line each, of a note's size, a
@@ -1529,7 +1534,7 @@ mod tests {
         let f = fixture();
         f.unchecked("project_a.md", "a", "A.");
         let note = f.read("project_a.md").unwrap();
-        let index = "- [Deployment][deploy]\n\n[deploy]: ./project_a.md\n";
+        let index = "- [Deployment][deploy]\n\n[deploy]:\n   ./project_a.md\n";
         f.write("MEMORY.md", index);
         let applied = f.run(&[Operation::Remove {
             source: "c1".into(),
@@ -1562,9 +1567,10 @@ mod tests {
                 c.execute_batch(
                     "INSERT INTO workspaces(id,slug,path,branch,state,created_at) VALUES ('w','fix-login','/tmp/w','b','archived','old');
                      INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-1','w','claude','auto','closed','old');
-                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-2','w','claude','auto','closed','old');",
+                     INSERT INTO workspaces(id,slug,path,branch,state,created_at) VALUES ('v','other','/tmp/v','b','archived','old');
+                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-2','v','claude','auto','closed','old');",
                 )?;
-                // Both ended a turn in the minutes before the copy was recorded.
+                // Both ended a turn in the minutes before the copy was recorded, in two workspaces.
                 for (chat, seconds) in [("chat-1", 2), ("chat-2", 180)] {
                     c.execute(
                         "INSERT INTO events(ts,workspace_id,chat_id,payload) VALUES (?1,'w',?2,?3)",
