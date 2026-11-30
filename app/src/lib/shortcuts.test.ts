@@ -349,6 +349,15 @@ describe("view shortcuts", () => {
     expect(viewKey(press("1", { code: "Digit1", ctrlKey: true }), "chat", false)).toBeNull();
   });
 
+  test("⌥⌘7 shows the Board (Alt+7 outside macOS, from the terminal too), and keys given to it replace them", () => {
+    expect(viewKey(press("¶", { code: "Digit7", metaKey: true, altKey: true }), "chat", true)).toBe("board");
+    expect(viewKey(press("7", { code: "Digit7", altKey: true, target: xterm }), "terminal", false)).toBe("board");
+    expect(labelOf(viewShortcut("board"), true, {})).toBe("⌥⌘7");
+    expect(labelOf(viewShortcut("board"), false, {})).toBe("Alt+7");
+    expect(viewKey(press("b", { code: "KeyB", metaKey: true, altKey: true }), "chat", true, { "view.board": "⌥⌘B" })).toBe("board");
+    expect(viewKey(press("¶", { code: "Digit7", metaKey: true, altKey: true }), "chat", true, { "view.board": "⌥⌘B" })).toBeNull();
+  });
+
   test("each view tab names its shortcut", () => {
     expect(viewShortcut("files")).toBe("view.files");
     expect(labelOf(viewShortcut("processes"), false, {})).toBe("Alt+5");

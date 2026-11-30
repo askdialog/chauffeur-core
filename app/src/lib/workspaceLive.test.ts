@@ -154,6 +154,16 @@ describe("reduceWorkspace", () => {
   });
 });
 
+describe("the board", () => {
+  test("waits for the session's read, then each board_updated replaces it whole", () => {
+    expect(emptyWorkspaceLive.board).toEqual({ status: "loading" });
+    const first = { steps: [{ id: "s1", text: "Ship it", status: "pending" as const, created_at: "2026-11-30T09:00:00Z" }], note: { text: "", version: 0 } };
+    const second = { steps: [], note: { text: "Moved on", version: 1 } };
+    const state = run([w({ type: "board_updated", board: first }, false), w({ type: "board_updated", board: second }, false)]);
+    expect(state.board).toEqual({ status: "ready", board: second });
+  });
+});
+
 describe("mergeProcessList", () => {
   test("fills processes and tails that were not seen live", () => {
     const state = mergeProcessList(emptyWorkspaceLive, [

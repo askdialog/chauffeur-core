@@ -8,8 +8,9 @@
 
 import type { EventEnvelope, LoginSessionInfo, ProcessInfo, TerminalInfo } from "@chauffeur/protocol";
 import { useEffect, useSyncExternalStore } from "react";
+import type { BoardLoad } from "@/lib/board";
 import { base64ToBytes } from "@/lib/format";
-import type { Subscription } from "@/lib/rpc";
+import { errorMessage, type Subscription } from "@/lib/rpc";
 import {
   commandChanged,
   listedTerminals,
@@ -58,6 +59,8 @@ export class WorkspaceSession {
   private scheduled = false;
   /** The terminal on screen: a command finishing there is seen at once. */
   private viewedTerminal: string | null = null;
+  /** Bumped by each `board.get` sent and each `board_updated`: only the latest of them is shown. */
+  private boardTurn = 0;
   refs = 0;
 
   constructor(readonly workspaceId: string) {
@@ -162,6 +165,7 @@ export class WorkspaceSession {
     this.subscription.close();
     this.stopHead();
     this.state = { ...emptyWorkspaceLive, terminals: this.state.terminals };
+    this.boardTurn += 1;
     this.follow();
     this.schedule();
   }
@@ -178,7 +182,13 @@ export class WorkspaceSession {
     }
     if (event.scope === "workspace") {
       const e = event.event;
-      if (e.type === "replayed") this.readHead();
+      if (e.type === "replayed") {
+        this.readHead();
+        this.readBoard();
+      }
+      if (e.type === "board_updated") this.boardTurn += 1;
+      // Its machine does not answer: no `replayed` comes until it does, `board.get` says why.
+      if (e.type === "relay" && !e.connected && this.state.board.status === "loading") this.readBoard();
       if (e.type === "terminal_output") {
         const listeners = this.terminals.get(e.terminal_id);
         if (listeners?.size) {
@@ -218,6 +228,26 @@ export class WorkspaceSession {
     } else {
       setTimeout(flush, 16);
     }
+  }
+
+  /**
+   * Reads the board: once the history is out, at the first subscription and again after each
+   * reconnection (`board_updated` is not kept, so one sent meanwhile was missed), when the
+   * machine a workspace runs on does not answer, and on demand.
+   */
+  readBoard() {
+    const turn = ++this.boardTurn;
+    if (this.state.board.status === "error") this.setBoard(turn, { status: "loading" });
+    client.call("board.get", { workspace: this.workspaceId }).then(
+      (board) => this.setBoard(turn, { status: "ready", board }),
+      (error) => this.setBoard(turn, { status: "error", message: errorMessage(error) }),
+    );
+  }
+
+  private setBoard(turn: number, board: BoardLoad) {
+    if (turn !== this.boardTurn) return;
+    this.state = { ...this.state, board };
+    this.schedule();
   }
 
   mergeProcesses(processes: ProcessInfo[]) {

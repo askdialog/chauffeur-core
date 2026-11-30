@@ -156,6 +156,13 @@ describe("kept per workspace", () => {
     expect(LAYOUTS_KEY).toBe("chauffeur.splitLayouts");
   });
 
+  test("the Board view is kept on the side and as the view ⌘\\ reopens; a layout saved before it still loads", () => {
+    const board = { ...withSide("board", "right"), last: "board" as const };
+    expect(parseLayouts(serializeLayouts({ ws: board }))).toEqual({ ws: board });
+    const before = '{"ws":{"side":"terminal","last":"terminal","position":"bottom","size":{"right":0.5,"bottom":0.3}}}';
+    expect(parseLayouts(before)).toEqual({ ws: { side: "terminal", last: "terminal", position: "bottom", size: { right: 0.5, bottom: 0.3 } } });
+  });
+
   test("anything unreadable falls back to the defaults", () => {
     expect(parseLayouts("not json")).toEqual({});
     expect(parseLayouts("[1]")).toEqual({});

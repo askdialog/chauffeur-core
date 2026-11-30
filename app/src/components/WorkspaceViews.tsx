@@ -1,11 +1,11 @@
-// The workspace's views (Chat, Diff, Files, Terminal, Processes): the tab bar and the view area,
+// The workspace's views (Chat, Board, Diff, Files, Terminal, Processes): the tab bar and the view area,
 // split as in VS Code into the main pane and at most one side pane, on the right or at the bottom.
 // A tab goes to the side from its right-click menu, by dragging it to the area's right or bottom
 // edge, or with ⌘\ (the last side view, Terminal at first). Every view keeps one place in the React
 // tree whatever pane shows it, only its box moves: a terminal moved between panes keeps its xterm
 // instance, its shell and its scrollback. While the main pane shows a design chat (story 47), the
 // side pane waits (it does not open over the canvas) and ⌘\ hides or shows the design chat's chat
-// column instead. ⌥⌘1–5 show a view as clicking its tab does (focused in the side pane when that one
+// column instead. ⌥⌘1–7 show a view as clicking its tab does (focused in the side pane when that one
 // shows it), ⌃` the Terminal and from there the Chat.
 
 import type { WorkspaceInfo } from "@chauffeur/protocol";
@@ -29,10 +29,11 @@ import {
 } from "@/lib/splitLayout";
 import { routineOfWorkspace } from "@/lib/routines";
 import { terminalsIndicator } from "@/lib/terminalActivity";
-import { type ViewBadge, viewBadge } from "@/lib/viewBadge";
+import { boardBadge, type ViewBadge, viewBadge } from "@/lib/viewBadge";
 import { chatsOf, designChatShown, loadChats, mainView, setTab, splitOf, toast, toggleDesignChat, useApp } from "@/state/app";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import { closeSplit, moveToMainArea, openOnSide, placeSplit, resizeSplit, setSplitNarrow, toggleSplit } from "@/state/split";
+import { BoardPanel } from "./BoardPanel";
 import { ChatPanel } from "./chat/ChatPanel";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { DiffPanel } from "./DiffPanel";
@@ -50,6 +51,7 @@ const TerminalPanel = lazy(() => import("./TerminalPanel").then((module) => ({ d
 
 const TABS: Array<{ id: ViewId; label: string }> = [
   { id: "chat", label: "Chat" },
+  { id: "board", label: "Board" },
   { id: "diff", label: "Diff" },
   { id: "files", label: "Files" },
   { id: "terminal", label: "Terminal" },
@@ -108,6 +110,8 @@ export function WorkspaceViews({
   const chatActivity = useApp((s) => chatsIndicator(openChats(chatsOf(s.chats, id))));
   const terminals = useWorkspaceSelector(session, (s) => s.terminals);
   const processes = useWorkspaceSelector(session, (s) => Object.values(s.processes).filter((p) => p.running).length);
+  const board = useWorkspaceSelector(session, (s) => s.board);
+  const boardProgress = boardBadge(board.status === "ready" ? board.board : null);
   const badges: Partial<Record<ViewId, { badge: ViewBadge; title: string }>> = {
     chat: { badge: viewBadge(chats, chatActivity), title: plural(chats, "chat", "open") },
     terminal: {
@@ -115,6 +119,7 @@ export function WorkspaceViews({
       title: plural(Object.keys(terminals).length, "terminal", "open"),
     },
     processes: { badge: viewBadge(processes), title: plural(processes, "process", "running") },
+    board: { badge: boardProgress, title: "Steps done, out of all the board's steps" },
   };
   // The Chat tab counts the open chats before the Chat view first shows (it lists them too).
   useEffect(() => loadChats(id), [id]);
@@ -403,6 +408,7 @@ export function WorkspaceViews({
             "chat",
             <ChatPanel workspace={workspace} session={session} setup={setup} inUse={inUse === "chat"} terminalInUse={terminalInUse} />,
           )}
+        {shown("board") && slot("board", <BoardPanel workspace={workspace} session={session} />)}
         {shown("diff") && slot("diff", <DiffPanel workspace={workspace} session={session} />)}
         <WorkspaceExtensionViews extensions={extensions} workspace={workspace} main={main} side={side} slot={slot} />
         {shown("processes") && slot("processes", <ProcessesPanel workspace={workspace} session={session} />)}
@@ -512,10 +518,10 @@ function plural(n: number, noun: string, state: string): string {
 
 /** After a view tab's label: what is open in the view, faint, and a terminal's activity in colour. */
 function ViewTabBadge({ view, badge, title }: { view: ViewId; badge: ViewBadge; title: string }) {
-  if (!badge.count && !badge.dot) return null;
+  if (!badge.text && !badge.dot) return null;
   return (
     <span className="flex items-center gap-1" title={title} data-testid={`view-badge-${view}`}>
-      {badge.count != null && <span className="text-[10.5px] tabular-nums text-faint">{badge.count}</span>}
+      {badge.text != null && <span className="text-[10.5px] tabular-nums text-faint">{badge.text}</span>}
       {badge.dot === "faint" && <span className="h-1 w-1 rounded-full bg-faint/70" />}
       {badge.dot === "unseen" && (
         <span title="A command finished" className="h-1.5 w-1.5 rounded-full bg-accent" data-testid="terminal-finished" />

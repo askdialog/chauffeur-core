@@ -11,6 +11,7 @@ import type {
   TransferInfo,
   WorkspaceState,
 } from "@chauffeur/protocol";
+import type { BoardLoad } from "./board";
 import { type ChatView, emptyChatView, reduceChat } from "./chat";
 import type { TerminalsActivity } from "./terminalActivity";
 
@@ -68,6 +69,8 @@ export type WorkspaceLive = {
   transfer: TransferInfo | null;
   /** Moved to another machine: whether this daemon reaches it, as its last event told. */
   relay: RelayStatus | null;
+  /** Read by the session (`board.get`), then replaced by each `board_updated`. */
+  board: BoardLoad;
 };
 
 export type RelayStatus = { machine: string; connected: boolean; error: string | null };
@@ -124,6 +127,7 @@ export const emptyWorkspaceLive: WorkspaceLive = {
   partial: false,
   transfer: null,
   relay: null,
+  board: { status: "loading" },
 };
 
 export function reduceWorkspace(state: WorkspaceLive, envelope: EventEnvelope): WorkspaceLive {
@@ -227,9 +231,9 @@ function apply(state: WorkspaceLive, envelope: EventEnvelope): WorkspaceLive {
     case "terminal_activity":
     case "share":
     case "file_share":
-    // Nothing in the app shows the board yet.
-    case "board_updated":
       return state;
+    case "board_updated":
+      return { ...state, board: { status: "ready", board: e.board } };
   }
 }
 
