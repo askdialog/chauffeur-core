@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { GlobalInstructions } from "@chauffeur/protocol";
-import { changedMeanwhile, changeParams, holders, instructionParts, place, placesOf, rowKey, writable } from "./globalInstructions";
+import { changedMeanwhile, changeParams, holders, instructionParts, place, placesOf, repeatedWords, rowKey, writable } from "./globalInstructions";
 import { RpcCallError } from "./rpc";
 
 const all: GlobalInstructions = {
@@ -26,11 +26,13 @@ test("the page shows what both files hold, then what only Claude's holds, then w
 test("a change names each place of the instruction, and a row keeps its key when others move", () => {
   expect(placesOf(all.instructions[0]!)).toEqual([{ agent: "claude", nth: 0 }, { agent: "codex", nth: 1 }]);
   const moved = { ...all, instructions: [{ text: "New", claude: { headings: [], nth: 0 } }, ...all.instructions] };
-  expect(rowKey(moved.instructions[1]!, moved)).toBe(rowKey(all.instructions[0]!, all));
-  // Words written twice: once a file changed, no row keeps the other's key, nor its draft.
-  const twice = { ...all, instructions: [...all.instructions, { text: "Answer in French.", claude: { headings: ["CI"], nth: 1 } }] };
-  const changed = { ...twice, claude: { ...twice.claude, version: "c2" }, instructions: twice.instructions.slice(1) };
-  expect(changed.instructions.map((i) => rowKey(i, changed))).not.toContain(rowKey(twice.instructions[0]!, twice));
+  expect(rowKey(moved.instructions[1]!, moved, repeatedWords(moved))).toBe(rowKey(all.instructions[0]!, all, repeatedWords(all)));
+  // Words written twice, whatever the spacing: once a file changed, no row keeps the other's key,
+  // nor its draft.
+  const twice = { ...all, instructions: [...all.instructions, { text: "Answer  in French.", codex: { headings: [], nth: 1 } }] };
+  expect([...repeatedWords(twice)]).toEqual(["Answer in French."]);
+  const changed = { ...twice, codex: { ...twice.codex, version: "x2" }, instructions: twice.instructions.slice(1) };
+  expect(changed.instructions.map((i) => rowKey(i, changed, repeatedWords(changed)))).not.toContain(rowKey(twice.instructions[0]!, twice, repeatedWords(twice)));
 });
 
 test("a file that cannot be read is not offered for a change", () => {

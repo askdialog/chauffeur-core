@@ -798,19 +798,27 @@ fn item(line: &str) -> Option<(usize, usize)> {
     };
     let after = &rest[mark..];
     let column = width(line) + mark;
-    if after.is_empty() {
+    if after.trim().is_empty() {
         return Some((column + 1, line.len()));
     }
-    let spaces = after.len() - after.trim_start_matches(' ').len();
-    if spaces > 0 {
-        let spaces = spaces.clamp(1, 4);
-        Some((column + spaces, indent + mark + spaces))
-    } else if after.starts_with('\t') {
-        // A tab after the mark reaches the next multiple of 4 columns.
-        Some((column + 4 - column % 4, indent + mark + 1))
-    } else {
-        None
+    if !after.starts_with([' ', '\t']) {
+        return None;
     }
+    // The whitespace after the mark, in columns, a tab reaching the next multiple of 4: up to 4
+    // columns of it lead to the text; more, and the text is indented code one column on.
+    let (mut col, mut bytes) = (column, indent + mark);
+    for c in after.chars().take_while(|c| matches!(c, ' ' | '\t')) {
+        col = if c == '\t' {
+            col + 4 - col % 4
+        } else {
+            col + 1
+        };
+        bytes += 1;
+    }
+    if col - column > 4 {
+        return Some((column + 1, indent + mark + 1));
+    }
+    Some((col, bytes))
 }
 
 /// A list item that may interrupt a paragraph: one with text, numbered from 1 when numbered.
@@ -887,6 +895,10 @@ fn parse(text: &str) -> Parsed {
                 i = (i + 1).min(all.len());
                 (None, None)
             } else if let Some((column, bytes)) = item(current) {
+                // A fence opened inside the item, and whether its last line was paragraph text,
+                // which alone continues on a line less indented (a lazy line).
+                let mut open: Option<String> = None;
+                let mut lazy = follow(&mut open, &current[bytes.min(current.len())..]);
                 i += 1;
                 while i < all.len() {
                     let next = line(i);
@@ -897,10 +909,13 @@ fn parse(text: &str) -> Parsed {
                             Some(n) if width(line(n)) >= column => i = n,
                             _ => break,
                         }
+                        // No lazy line after a blank one.
+                        lazy = false;
                     } else if width(next) >= column {
                         // Indented under its text, a comment or a fence line is the item's own.
+                        lazy = follow(&mut open, &next[after_columns(next, column)..]);
                         i += 1;
-                    } else if interrupts(next) {
+                    } else if !lazy || interrupts(next) {
                         break;
                     } else {
                         i += 1;
@@ -965,6 +980,22 @@ fn parse(text: &str) -> Parsed {
     Parsed {
         blocks,
         headings: found,
+    }
+}
+
+/// Follows the fences of an item's own text, line by line (`own`, without the item's
+/// indentation): whether the line is paragraph text, which a lazy line may continue.
+fn follow(open: &mut Option<String>, own: &str) -> bool {
+    match open.take() {
+        Some(mark) if closes(own, &mark) => false,
+        Some(mark) => {
+            *open = Some(mark);
+            false
+        }
+        None => {
+            *open = fence(own);
+            open.is_none()
+        }
     }
 }
 
@@ -1227,20 +1258,28 @@ fn stage(file: &Loaded, text: String) -> Result<Staged> {
         mode.unwrap_or(0o644),
     )
     .with_context(|| format!("could not write beside {}", file.path))?;
-    let written = (|| -> io::Result<()> {
+    let written = (|| -> io::Result<u32> {
         if let Some(mode) = mode {
             out.set_permissions(std::fs::Permissions::from_mode(mode))?;
         }
         out.write_all(text.as_bytes())?;
-        out.sync_all()
+        out.sync_all()?;
+        // A new file's mode is what the umask made of it.
+        Ok(out.metadata()?.mode() & 0o7777)
     })();
-    if let Err(error) = written {
-        discard(file, &temp);
-        return Err(anyhow::Error::from(error)
-            .context(format!("could not write {}", file.path))
-            .into());
+    match written {
+        Ok(mode) => Ok(Staged {
+            temp,
+            text,
+            mode: Some(mode),
+        }),
+        Err(error) => {
+            discard(file, &temp);
+            Err(anyhow::Error::from(error)
+                .context(format!("could not write {}", file.path))
+                .into())
+        }
     }
-    Ok(Staged { temp, text, mode })
 }
 
 /// Removes a temporary name of the folder. Called only on a name known to hold Chauffeur's own
@@ -1415,22 +1454,30 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
             let (Ok(name), Ok(moved)) = (name, moved) else {
                 return Err(kept());
             };
-            // SAFETY: both names are NUL-terminated strings that outlive the call.
-            if unsafe {
-                libc::renameat(
-                    folder.as_raw_fd(),
-                    name.as_ptr(),
-                    folder.as_raw_fd(),
-                    moved.as_ptr(),
-                )
-            } < 0
-            {
-                // Gone already: the staged file is Chauffeur's alone again.
-                discard_if_ours(file, folder, staged, &staged.temp);
-                return Err(changed(file));
+            match move_new(folder, &name, &moved) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    // Gone already: the staged file is Chauffeur's alone again.
+                    discard_if_ours(file, folder, staged, &staged.temp);
+                    return Err(changed(file));
+                }
+                // The name aside is taken, or the system cannot move without replacing: what
+                // was made stays, said.
+                Err(_) => {
+                    return Err(Error::ConflictWith(
+                        format!(
+                            "{} was made, but could not be taken back after the other file \
+                             changed: check it in your editor",
+                            file.path
+                        ),
+                        json!({ "changed": file.agent }),
+                    ));
+                }
             }
-            if inode(folder, &aside).is_some()
-                && inode(folder, &aside) == inode(folder, &staged.temp)
+            let made = stat_of(folder, &staged.temp);
+            if made.is_some()
+                && stat_of(folder, &aside) == made
+                && made.map(|(_, _, mode)| mode) == staged.mode
                 && raw_holds(folder, &staged.temp, &staged.text)
             {
                 discard(file, &aside);
@@ -1485,8 +1532,8 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
     }
 }
 
-/// The device and inode `name` in the folder names, not following a link.
-fn inode(folder: &File, name: &str) -> Option<(libc::dev_t, libc::ino_t)> {
+/// The device, inode and mode of what `name` in the folder names, not following a link.
+fn stat_of(folder: &File, name: &str) -> Option<(libc::dev_t, libc::ino_t, u32)> {
     let at = c_name(name).ok()?;
     let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: a NUL-terminated name, and a buffer the call fills.
@@ -1500,7 +1547,43 @@ fn inode(folder: &File, name: &str) -> Option<(libc::dev_t, libc::ino_t)> {
     } == 0;
     // SAFETY: filled by a successful call.
     ok.then(|| unsafe { stat.assume_init() })
-        .map(|stat| (stat.st_dev, stat.st_ino))
+        .map(|stat| (stat.st_dev, stat.st_ino, u32::from(stat.st_mode) & 0o7777))
+}
+
+/// Moves `from` to `to` in the folder in one step, failing when `to` exists.
+fn move_new(folder: &File, from: &CString, to: &CString) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    // SAFETY: both names are NUL-terminated strings that outlive the call.
+    let done = unsafe {
+        libc::renameatx_np(
+            folder.as_raw_fd(),
+            from.as_ptr(),
+            folder.as_raw_fd(),
+            to.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: both names are NUL-terminated strings that outlive the call.
+    let done = unsafe {
+        libc::renameat2(
+            folder.as_raw_fd(),
+            from.as_ptr(),
+            folder.as_raw_fd(),
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+    let done = {
+        let _ = (folder, from, to);
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// Whether `name` holds `text`, read past the guard against hard links: a file just linked to
@@ -2058,6 +2141,34 @@ mod tests {
     }
 
     #[test]
+    fn a_file_just_made_is_not_taken_back_once_the_user_changed_its_mode() {
+        let f = fixture();
+        std::fs::write(f.codex(), "- One\n").unwrap();
+        let (claude, codex) = (f.claude(), f.codex());
+        let mut steps = 0;
+        at_step(move |step| {
+            steps += 1;
+            if step == "exchange" && steps == 2 {
+                std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o600)).unwrap();
+                std::fs::write(&codex, "- One\n- Typed\n").unwrap();
+            }
+        });
+        let refused = f.change(InstructionChange::Add {
+            text: "New".into(),
+            agents: vec![Claude, Codex],
+        });
+        no_step();
+        assert!(
+            matches!(refused, Err(Error::ConflictWith(..))),
+            "{refused:?}"
+        );
+        assert_eq!(read(&f.claude()), "- New\n");
+        let mode = std::fs::metadata(f.claude()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(read(&f.codex()), "- One\n- Typed\n");
+    }
+
+    #[test]
     fn sharing_from_a_file_changed_since_it_was_shown_is_refused() {
         let f = fixture();
         std::fs::write(f.claude(), "# Local\n\n- Run tests\n").unwrap();
@@ -2315,6 +2426,16 @@ mod tests {
             vec!["Paragraph\n2. continued"]
         );
         assert_eq!(texts("Paragraph\n1. a list\n"), vec!["Paragraph", "a list"]);
+        // Spaces then a tab after the mark: the text is at column 4, the line below a sibling.
+        assert_eq!(
+            texts("- \tParent\n   - Sibling\n"),
+            vec!["Parent", "Sibling"]
+        );
+        // After a fence inside an item closes, a line less indented is a paragraph of its own.
+        assert_eq!(
+            texts("- ```sh\n  echo keep\n  ```\nOutside paragraph\n"),
+            vec!["```sh\necho keep\n```", "Outside paragraph"]
+        );
         // A tab after the mark sets the item's text column: the line below is its sibling.
         assert_eq!(texts("-\tParent\n   - Child\n"), vec!["Parent", "Child"]);
         // A comment at the item's own column ends it; indented under its text, it is the item's.
