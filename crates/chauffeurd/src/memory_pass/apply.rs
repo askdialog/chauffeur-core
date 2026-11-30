@@ -272,14 +272,19 @@ fn adopted(
             let to = at
                 .with_timezone(&chrono::Utc)
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            store.with(|c| {
-                c.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM events WHERE chat_id = ?1 AND ts >= ?2 AND ts <= ?3
-                     AND json_extract(payload, '$.event.event.type') = 'turn_ended')",
-                    rusqlite::params![chat, from, to],
-                    |r| r.get::<_, bool>(0),
-                )
-            })
+            // The only chat of its workspace that did: with two, the copy's could be either.
+            store
+                .with(|c| {
+                    c.prepare(
+                        "SELECT DISTINCT e.chat_id FROM events e JOIN chats c ON c.id = e.chat_id
+                     WHERE c.workspace_id = (SELECT workspace_id FROM chats WHERE id = ?1)
+                     AND e.ts >= ?2 AND e.ts <= ?3
+                     AND json_extract(e.payload, '$.event.event.type') = 'turn_ended'",
+                    )?
+                    .query_map(rusqlite::params![chat, from, to], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()
+                })
+                .map(|ended| ended == [chat.clone()])
         })
         .transpose()?
         .unwrap_or(false);
@@ -1533,5 +1538,59 @@ mod tests {
         assert_eq!(applied.refused.len(), 1, "{applied:?}");
         assert_eq!(f.read("project_a.md").unwrap(), note);
         assert_eq!(f.read("MEMORY.md").unwrap(), index);
+    }
+
+    #[test]
+    fn an_older_note_is_not_adopted_when_two_chats_could_have_copied_it() {
+        let f = fixture();
+        f.unchecked("project_a.md", "a", "A.");
+        let recorded = chrono::Local
+            .with_ymd_and_hms(2026, 11, 29, 12, 0, 0)
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let at = |seconds: i64| {
+            (recorded - chrono::Duration::seconds(seconds))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        };
+        let ended = r#"{"event":{"scope":"chat","event":{"type":"turn_ended"}}}"#;
+        f.store
+            .with(|c| {
+                c.execute(
+                    "UPDATE memory_notes_written SET sha256 = NULL, line = NULL, want_line = NULL, name = NULL, at = ?1",
+                    [recorded.to_rfc3339()],
+                )?;
+                c.execute_batch(
+                    "INSERT INTO workspaces(id,slug,path,branch,state,created_at) VALUES ('w','fix-login','/tmp/w','b','archived','old');
+                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-1','w','claude','auto','closed','old');
+                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('chat-2','w','claude','auto','closed','old');",
+                )?;
+                // Both ended a turn in the minutes before the copy was recorded.
+                for (chat, seconds) in [("chat-1", 2), ("chat-2", 180)] {
+                    c.execute(
+                        "INSERT INTO events(ts,workspace_id,chat_id,payload) VALUES (?1,'w',?2,?3)",
+                        rusqlite::params![at(seconds), chat, ended],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let note = f.read("project_a.md").unwrap();
+        let applied = f.run(&[Operation::Remove {
+            source: "c1".into(),
+            file: "project_a.md".into(),
+        }]);
+        assert!(applied.removed.is_empty(), "{applied:?}");
+        assert_eq!(f.state("project_a.md"), "user");
+        assert_eq!(f.read("project_a.md").unwrap(), note);
+    }
+
+    #[test]
+    fn a_reference_whose_destination_is_on_the_next_line_links_the_note_too() {
+        let index = "- [Deployment][deploy]\n\n[deploy]:\n   ./project_a.md\n";
+        assert!(linked(Some(index), "project_a.md"));
+        assert!(!linked(
+            Some("[deploy]:\n\n./project_a.md\n"),
+            "project_a.md"
+        ));
     }
 }

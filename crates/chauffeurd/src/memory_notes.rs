@@ -457,11 +457,29 @@ pub(crate) fn linked(index: Option<&str>, file: &str) -> bool {
     )) else {
         return true;
     };
+    // Its destination may also be on the line after the label (`[deploy]:`, then the file).
+    let Ok(label) = Regex::new(r"^ {0,3}\[[^\]]+\]:\s*$") else {
+        return true;
+    };
+    let Ok(destination) = Regex::new(&format!(
+        r#"^\s*(?:<\s*)?(?:\./)?{}(?:\s*>)?(?:\s|$)"#,
+        regex::escape(file)
+    )) else {
+        return true;
+    };
     let lines: Vec<&str> = index.lines().collect();
     let code = in_code(&lines);
-    lines.iter().zip(code).any(|(line, code)| {
+    lines.iter().enumerate().any(|(at, line)| {
+        if code[at] {
+            return false;
+        }
         let outside_code: String = line.split('`').step_by(2).collect();
-        !code && (link.is_match(&outside_code) || reference.is_match(line))
+        link.is_match(&outside_code)
+            || reference.is_match(line)
+            || (label.is_match(line)
+                && lines
+                    .get(at + 1)
+                    .is_some_and(|next| !code[at + 1] && destination.is_match(next)))
     })
 }
 
