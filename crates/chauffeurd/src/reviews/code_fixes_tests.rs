@@ -13,6 +13,8 @@ a=sys.argv[1:]
 with open(root/'gh-calls','a') as f: f.write(' '.join(a)+'\n')
 db=root/'gh-prs.json'
 prs=json.loads(db.read_text()) if db.exists() else []
+if a[:2]==['api','user']:
+  print((root/'gh-user').read_text() if (root/'gh-user').exists() else 'octocat'); sys.exit(0)
 if a[:2]==['pr','list']:
   head=a[a.index('--head')+1]; state=a[a.index('--state')+1]
   print(json.dumps([dict(p,isCrossRepository=False) for p in prs if p['headRefName']==head and (state=='all' or p['state'].lower()==state)]))
@@ -62,8 +64,6 @@ impl Fixture {
             vars.insert("HOME".into(), home);
         }
         d.shell_env.set_vars(vars);
-        // The user the agents run as on GitHub, as `gh api user` would say.
-        d.store.kv_set("gh_login", "octocat").unwrap();
         Self {
             d,
             gh,
@@ -1035,5 +1035,25 @@ async fn a_colleagues_draft_opened_since_is_never_taken_for_its_draft() {
         .await
         .unwrap();
     assert!(!f.calls().contains("pr close"));
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_draft_opened_after_the_user_switched_accounts_is_still_its_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    f.d.store.kv_set("gh_login", "octocat").unwrap();
+    prepare_due(&f.d).await.unwrap();
+    // `gh auth switch` since Chauffeur read the login.
+    std::fs::write(f.gh.join("gh-user"), "hubot").unwrap();
+    let workspace = f.fix("schema").workspace_id.unwrap();
+    let branch = f.d.store.worktrees_of(&workspace).unwrap()[0]
+        .branch
+        .clone();
+    let prs = serde_json::json!([{"number":4,"url":"https://github.com/acme/repo/pull/4","isDraft":true,"state":"OPEN","headRefName":branch,"createdAt":chrono::Utc::now().to_rfc3339(),"author":{"login":"hubot"}}]);
+    std::fs::write(f.gh.join("gh-prs.json"), prs.to_string()).unwrap();
+    f.turn_ends("schema", None).await;
+    assert_eq!(f.fix("schema").state, ReviewCodeFixState::DraftReady);
     f.d.chats.sidecar.shutdown().await;
 }

@@ -584,7 +584,7 @@ async fn settle(
         }
         return save(&d.store, subject, &fix);
     }
-    let login = d.workspaces.github_login().await;
+    let login = login(d).await;
     let mut prs = Vec::new();
     for (tree, found) in found(d, &workspace, "all", Trees::Present).await {
         match found {
@@ -679,6 +679,15 @@ fn forge_args(forge: Forge, verb: &[&str], number: u64, url: &str) -> Vec<String
 fn agents(pr: &Value, login: Option<&str>, since: Option<&str>) -> bool {
     login.is_none_or(|login| pr["author"]["login"].as_str() == Some(login))
         && created_since(pr, since)
+}
+
+/// The login the agents run as, read again from the forge rather than from the cache: the user may
+/// have switched accounts since.
+async fn login(d: &Daemon) -> Option<String> {
+    if let Err(error) = d.store.kv_delete("gh_login") {
+        tracing::warn!(%error, "could not forget the github login");
+    }
+    d.workspaces.github_login().await
 }
 
 fn created_since(pr: &Value, since: Option<&str>) -> bool {
@@ -999,11 +1008,8 @@ async fn decline(
         fix.closed_by = Some(decision.to_string());
         return save(&d.store, subject, fix);
     };
-    // The branches its agent may have switched to, while the workspace has its worktrees.
-    if row.state != WorkspaceState::Archived {
-        sync_branches(d, &row.id).await;
-    }
-    let begun = match begun {
+    // Written before anything is awaited: a stop after the decision was recorded finds it.
+    let mut begun = match begun {
         Some(begun) => begun,
         None => {
             let begun = Declining {
@@ -1030,6 +1036,21 @@ async fn decline(
             begun
         }
     };
+    // The branches its agent may have switched to, and the worktrees it made with plain git, while
+    // the workspace has its worktrees.
+    if row.state != WorkspaceState::Archived {
+        sync_branches(d, &row.id).await;
+        let mut more = false;
+        for tree in d.store.worktrees_of(&row.id)? {
+            if !tree.removed && !begun.worktrees.contains(&tree.id) {
+                begun.worktrees.push(tree.id);
+                more = true;
+            }
+        }
+        if more {
+            set_declining(&d.store, subject, Some(&begun))?;
+        }
+    }
     for chat in d.store.chats_of(&row.id).unwrap_or_default() {
         if matches!(
             chat.status,
@@ -1162,7 +1183,7 @@ async fn close(
         crate::prs::forget_status(workspace);
         return;
     };
-    let login = d.workspaces.github_login().await;
+    let login = login(d).await;
     for (tree, found) in found(d, workspace, "open", Trees::Ids(worktrees)).await {
         let (number, pr) = match found {
             Ok(Some(pr)) => pr,
