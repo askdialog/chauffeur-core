@@ -3,8 +3,8 @@
 //!
 //! The model proposes a subject; the daemon keeps it under a stable id, counts its measure, sorts
 //! by weight and records decisions. Applying a personal instruction or a permission writes it in
-//! the agent's own files first (`fixes`), and its undo or withdrawal takes back that alone; no
-//! agent is started.
+//! the agent's own files first (`fixes`), and its undo or withdrawal takes back that alone. A
+//! code subject's fix, its agent and draft pull request, are `code_fixes`'.
 use super::fixes;
 use super::*;
 use crate::global_instructions::{Homes, Taken};
@@ -38,7 +38,8 @@ pub(super) struct Stored {
     pub first_proposed: String,
     pub last_proposed: String,
     /// The declines this subject came back from, once worse: kept, so that it stays back when
-    /// the week before a decline leaves the counted weeks, or a later decline is undone.
+    /// the week before a decline leaves the counted weeks, or a later decline is undone. Also the
+    /// postponements it came back from at the next weekly review.
     #[serde(default)]
     pub returned_from: Vec<String>,
 }
@@ -261,6 +262,9 @@ fn state(s: &Stored, decisions: &[ReviewDecision]) -> Result<(ReviewSubjectState
         None => (ReviewSubjectState::Open, false),
         Some(d) => match d.action {
             ReviewDecisionAction::Apply => (ReviewSubjectState::Applied, false),
+            ReviewDecisionAction::Later if s.returned_from.contains(&d.id) => {
+                (ReviewSubjectState::Open, false)
+            }
             ReviewDecisionAction::Later => (ReviewSubjectState::Later, false),
             ReviewDecisionAction::Done => (ReviewSubjectState::Done, false),
             ReviewDecisionAction::Decline
@@ -271,6 +275,30 @@ fn state(s: &Stored, decisions: &[ReviewDecision]) -> Result<(ReviewSubjectState
             ReviewDecisionAction::Decline => (ReviewSubjectState::Declined, false),
         },
     })
+}
+
+/// Runs `then` on a subject and its state with the subjects' writes held, so that no refresh or
+/// decision changes them meanwhile; with what it returned and the subject as read. None when the
+/// subject is gone or `then` returns none.
+pub(super) fn claim<T>(
+    store: &Store,
+    id: &str,
+    then: impl FnOnce(&Stored, ReviewSubjectState) -> Result<Option<T>>,
+) -> Result<Option<(Stored, T)>> {
+    let _writing = WRITES.lock().unwrap();
+    let Some(s) = stored(store)?.into_iter().find(|s| s.id == id) else {
+        return Ok(None);
+    };
+    let state = state_of(store, &s)?;
+    Ok(then(&s, state)?.map(|t| (s, t)))
+}
+
+pub(super) fn state_of(store: &Store, s: &Stored) -> Result<ReviewSubjectState> {
+    Ok(state(s, &decisions(store)?)?.0)
+}
+
+pub(super) fn standing_decision(store: &Store, id: &str) -> Result<Option<ReviewDecision>> {
+    Ok(standing(id, &decisions(store)?).cloned())
 }
 
 /// Distinct chat-days among the evidence: the evidence is already deduplicated that way.
@@ -292,6 +320,7 @@ fn weight(s: &Stored) -> ReviewWeight {
 /// back from a decline, or decided in the last 28 days.
 pub(super) fn list(store: &Store, now: DateTime<Local>) -> Result<Vec<ReviewSubject>> {
     let decisions = decisions(store)?;
+    let mut fixes = super::code_fixes::all(store)?;
     let latest = store.kv_get("reviews.subjects_at")?;
     let recent = stamp(now.with_timezone(&Utc) - chrono::Duration::days(LISTED_DAYS));
     let mut out = Vec::new();
@@ -318,6 +347,7 @@ pub(super) fn list(store: &Store, now: DateTime<Local>) -> Result<Vec<ReviewSubj
             continue;
         }
         out.push(ReviewSubject {
+            code_fix: fixes.remove(&s.id),
             weight: weight(&s),
             id: s.id,
             title: s.title,
@@ -429,13 +459,16 @@ pub(super) struct Proposed {
     pub counting: ReviewCounting,
 }
 
-/// Keeps the refresh's subjects under their ids. A subject with a decision standing keeps the fix
-/// and the measure it was decided on; a new or changed measure is counted at once, so a subject
-/// is born with its past weeks. Subjects never decided and not proposed for 90 days are forgotten.
+/// Keeps the refresh's subjects under their ids. A subject with a decision standing, or whose code
+/// fix an agent prepares, keeps the fix and the measure it was decided or prepared on; a new or changed measure is counted at once, so a subject
+/// is born with its past weeks. Subjects never decided, never prepared and not proposed for 90 days
+/// are forgotten.
 pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>) -> Result<()> {
     let _writing = WRITES.lock().unwrap();
     let at = stamp(now.with_timezone(&Utc));
     let decisions = decisions(store)?;
+    // A code fix being or already prepared was made from the subject's fix as it was.
+    let prepared = super::code_fixes::all(store)?;
     let mut existing: HashMap<String, Stored> = stored(store)?
         .into_iter()
         .map(|s| (s.id.clone(), s))
@@ -445,7 +478,10 @@ pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>
     for p in proposed {
         let mut s = match existing.remove(&p.id) {
             Some(mut s) => {
-                if s.withdrawal.is_none() && standing(&s.id, &decisions).is_none() {
+                if s.withdrawal.is_none()
+                    && standing(&s.id, &decisions).is_none()
+                    && !prepared.contains_key(&s.id)
+                {
                     if s.measure.counting != p.counting {
                         recount.push(changed.len());
                         s.measure.counting = p.counting;
@@ -503,6 +539,7 @@ pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>
         .filter(|s| {
             s.last_proposed < forgotten
                 && s.withdrawal.is_none()
+                && !prepared.contains_key(&s.id)
                 && !decisions.iter().any(|d| d.subject_ids.contains(&s.id))
         })
         .map(|s| s.id)
@@ -552,7 +589,16 @@ pub(crate) fn weekly(store: &Store, files: Files, sunday: NaiveDate) -> Result<(
     let at = stamp(now.with_timezone(&Utc));
     for s in &mut subjects {
         note_return(s, &decisions)?;
-        if s.withdrawal.is_some() {
+        // Postponed before this review: back at it, its counts brought up to date above.
+        if let Some(d) = standing(&s.id, &decisions)
+            && d.action == ReviewDecisionAction::Later
+            && d.recorded_at <= at
+            && !s.returned_from.contains(&d.id)
+        {
+            s.returned_from.push(d.id.clone());
+        }
+        // A code fix is merged by the user: the daemon has nothing it could take back.
+        if s.withdrawal.is_some() || s.fix.kind() == ReviewSubjectKind::Code {
             continue;
         }
         let Some(applied) = standing(&s.id, &decisions)
@@ -610,12 +656,14 @@ fn no_effect(
 /// Where the agents' files are, found only when a decision writes them.
 pub(super) type Files<'a> = &'a dyn Fn() -> Result<Homes>;
 
+/// Records a decision; the decision when it is a new one, which a code subject's then carries out
+/// (`code_fixes::after_decision`), none when the same request was recorded already.
 pub(super) fn decide(
     store: &Store,
     files: Files,
     params: ReviewDecideParams,
     at: &str,
-) -> Result<()> {
+) -> Result<Option<ReviewDecision>> {
     let _writing = WRITES.lock().unwrap();
     if uuid::Uuid::parse_str(&params.idempotency_key).is_err() {
         return Err(Error::BadRequest(
@@ -661,7 +709,7 @@ pub(super) fn decide(
     let decisions = decisions(store)?;
     if let Some(old) = decisions.iter().find(|d| d.id == decision.id) {
         return if same(old, &decision) {
-            Ok(())
+            Ok(None)
         } else {
             Err(used())
         };
@@ -687,9 +735,7 @@ pub(super) fn decide(
                 ));
             }
             match kinds[0] {
-                ReviewSubjectKind::Code => return Err(Error::Unavailable(
-                    "A review does not prepare a code fix yet, so there is no draft pull request to apply; decline it or choose Later".into(),
-                )),
+                ReviewSubjectKind::Code => super::code_fixes::check_apply(store, chosen[0])?,
                 ReviewSubjectKind::External => return Err(Error::BadRequest(
                     "Chauffeur never changes an external system: make the change yourself, then mark it done".into(),
                 )),
@@ -720,11 +766,11 @@ pub(super) fn decide(
             _ => {}
         }
     }
-    if decision.action != ReviewDecisionAction::Apply {
+    if decision.action != ReviewDecisionAction::Apply || kinds[0] == ReviewSubjectKind::Code {
         return if record(store, &decision)? {
             Err(used())
         } else {
-            Ok(())
+            Ok(Some(decision))
         };
     }
     // The decision is recorded with what will be written before anything is: a write is never
@@ -754,7 +800,7 @@ pub(super) fn decide(
         w.confirmed = true;
     }
     let Err(error) = put(store, &confirmed) else {
-        return Ok(());
+        return Ok(Some(confirmed));
     };
     // Written but not confirmed: taken back while still there as written, and forgotten.
     let writes: Vec<&ReviewWrite> = decision.writes.iter().collect();
@@ -796,6 +842,11 @@ pub(super) fn decide(
 /// Whether `old` is the decision `new` asks for again.
 fn same(old: &ReviewDecision, new: &ReviewDecision) -> bool {
     old.subject_ids == new.subject_ids && old.action == new.action && old.note == new.note
+}
+
+pub(super) fn forget_decision(store: &Store, id: &str) -> Result<()> {
+    let _writing = WRITES.lock().unwrap();
+    forget(store, id)
 }
 
 fn forget(store: &Store, id: &str) -> Result<()> {
@@ -1079,7 +1130,7 @@ mod tests {
             },
             &stamp(at(2026, 11, 29, 20).with_timezone(&Utc)),
         )
-        .map(|()| key)
+        .map(|_| key)
     }
 
     fn by_id(store: &Store, now: DateTime<Local>) -> HashMap<String, ReviewSubject> {
@@ -1414,7 +1465,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             decide_as(&store, &["code"], ReviewDecisionAction::Apply, None),
-            Err(Error::Unavailable(m)) if m.contains("not prepare")
+            Err(Error::Conflict(m)) if m.contains("not prepared yet")
         ));
         assert!(matches!(
             decide_as(&store, &["instruction", "permission"], ReviewDecisionAction::Apply, None),
@@ -1464,6 +1515,87 @@ mod tests {
         assert_eq!(s.fix, instruction());
         assert_eq!(s.measure.counting, unknown());
         assert_eq!(s.weight.minutes_each, 1);
+    }
+
+    #[test]
+    fn a_postponed_subject_comes_back_at_the_next_weekly_review_with_its_counts_up_to_date() {
+        let store = store();
+        merge(
+            &store,
+            vec![proposed(
+                "later",
+                1,
+                instruction(),
+                phrases(&["traduis"], false),
+            )],
+            at(2026, 11, 29, 19),
+        )
+        .unwrap();
+        let postponed = decide_as(&store, &["later"], ReviewDecisionAction::Later, None).unwrap();
+        // Postponed on Sunday evening, after that review: it waits for the next one.
+        weekly(&store, &no_files, sunday(11, 29)).unwrap();
+        assert_eq!(
+            by_id(&store, at(2026, 11, 30, 9))["later"].state,
+            ReviewSubjectState::Later
+        );
+        typed(&store, at(2026, 12, 2, 9), "traduis");
+        typed(&store, at(2026, 12, 3, 9), "traduis");
+        weekly(&store, &no_files, sunday(12, 6)).unwrap();
+        let back = &by_id(&store, at(2026, 12, 7, 9))["later"];
+        assert_eq!(back.state, ReviewSubjectState::Open);
+        assert_eq!(
+            back.measure
+                .weeks
+                .last()
+                .map(|w| (w.week_end.as_str(), w.count)),
+            Some(("2026-12-06", 2))
+        );
+        assert_eq!(back.decisions[0].id, postponed, "its Later is kept");
+        weekly(&store, &no_files, sunday(12, 13)).unwrap();
+        assert_eq!(
+            by_id(&store, at(2026, 12, 14, 9))["later"].state,
+            ReviewSubjectState::Open,
+            "it stays back"
+        );
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_fix_a_code_fix_is_prepared_on() {
+        let store = store();
+        let code = |brief: &str| ReviewFix::Code {
+            repos: vec!["web".into()],
+            brief: brief.into(),
+        };
+        merge(
+            &store,
+            vec![proposed("code", 1, code("first"), unknown())],
+            at(2026, 11, 29, 19),
+        )
+        .unwrap();
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO review_fixes(subject_id, json) VALUES ('code', ?1)",
+                    [serde_json::json!({"state":"preparing","agent":"claude"}).to_string()],
+                )
+            })
+            .unwrap();
+        merge(
+            &store,
+            vec![proposed("code", 1, code("second"), unknown())],
+            at(2026, 11, 30, 9),
+        )
+        .unwrap();
+        assert_eq!(
+            list(&store, at(2026, 11, 30, 9)).unwrap()[0].fix,
+            code("first")
+        );
+        merge(&store, vec![], at(2027, 3, 30, 9)).unwrap();
+        assert_eq!(
+            stored(&store).unwrap().len(),
+            1,
+            "a prepared subject is never forgotten"
+        );
     }
 
     #[test]
@@ -1896,7 +2028,7 @@ mod tests {
                 },
                 &stamp(at(2026, 11, 29, 20).with_timezone(&Utc)),
             )
-            .map(|()| key)
+            .map(|_| key)
         }
         fn undo(&self, store: &Store, id: &str) -> Result<()> {
             let homes = self.homes.clone();

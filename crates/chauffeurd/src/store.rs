@@ -269,6 +269,16 @@ CREATE TABLE IF NOT EXISTS review_decisions (
     json TEXT NOT NULL,
     recorded_at TEXT NOT NULL
 );
+-- A code subject's fix: at most one per subject. Its workspace is claimed in the transaction
+-- that inserts the workspace, so that a subject never gets two.
+CREATE TABLE IF NOT EXISTS review_fixes (
+    subject_id TEXT PRIMARY KEY,
+    workspace_id TEXT,
+    chat_id TEXT,
+    json TEXT NOT NULL,
+    -- A decline under way, until its steps are done (`reviews::code_fixes`).
+    declining TEXT
+);
 CREATE TABLE IF NOT EXISTS memory_given (
     chat_id TEXT NOT NULL,
     agent TEXT NOT NULL,
@@ -452,6 +462,15 @@ pub struct WorkspaceShareRow {
     pub team: bool,
     pub created_at: String,
     pub stopped_at: Option<String>,
+}
+
+/// What a workspace the daemon makes by itself is for, claimed with its insertion.
+#[derive(Clone, Copy)]
+pub(crate) enum Claim<'a> {
+    /// The daily or weekly review of a day.
+    Review(&'a str, crate::daily_review::ReviewKind),
+    /// The fix of a code subject, whose `review_fixes` row exists without a workspace.
+    Fix(&'a str),
 }
 
 #[derive(Clone, Debug)]
@@ -1152,13 +1171,23 @@ impl Store {
     pub(crate) fn insert_review_workspace(
         &self,
         row: &WorkspaceRow,
-        review: Option<(&str, crate::daily_review::ReviewKind)>,
+        claim: Option<Claim<'_>>,
     ) -> Result<()> {
         let tickets = serde_json::to_string(&row.tickets)?;
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
-            if let Some((day, kind)) = review {
-                tx.execute(&format!("INSERT INTO {} (day, workspace_id) VALUES (?1, ?2)", kind.table()), params![day, row.id])?;
+            match claim {
+                Some(Claim::Review(day, kind)) => {
+                    tx.execute(&format!("INSERT INTO {} (day, workspace_id) VALUES (?1, ?2)", kind.table()), params![day, row.id])?;
+                }
+                // Another workspace claimed it first: this one is not made.
+                Some(Claim::Fix(subject))
+                    if tx.execute("UPDATE review_fixes SET workspace_id = ?2 WHERE subject_id = ?1 AND workspace_id IS NULL", params![subject, row.id])? != 1 =>
+                {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+                Some(Claim::Fix(_)) => {}
+                None => {}
             }
             tx.execute(
                 "INSERT INTO workspaces (id, slug, path, branch, parent_id, state, tickets, created_at, archived_at, last_error, explore, title, auto_title, title_source, section_id, position)

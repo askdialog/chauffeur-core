@@ -181,6 +181,9 @@ pub fn spawn(d: Arc<Daemon>) {
         return;
     }
     tokio::spawn(async move {
+        if let Err(error) = Box::pin(crate::reviews::resume_fixes(&d)).await {
+            tracing::warn!(%error, "could not carry on the review fixes a stop interrupted");
+        }
         loop {
             if let Err(error) = run_due(&d, Local::now()).await {
                 let _ = d.store.kv_set("daily_review.error", &error.to_string());
@@ -263,6 +266,10 @@ async fn run_weekly_due(
         // subject's state depends on is read from the whole series.
         if let Err(error) = crate::reviews::weekly_count(d, *week) {
             tracing::warn!(%error, week = %week, "could not count the review subjects' measures");
+        }
+        // After the count: a subject postponed is back, and prepared, at this review.
+        if let Err(error) = Box::pin(crate::reviews::prepare_fixes(d)).await {
+            tracing::warn!(%error, week = %week, "could not prepare the review's code fixes");
         }
         *week = *week + Days::new(7);
         d.store.kv_set(WEEKLY_CURSOR, &week.to_string())?;
@@ -402,7 +409,7 @@ async fn run(
                         explore: true,
                         ..Default::default()
                     },
-                    Some((&date, kind)),
+                    Some(crate::store::Claim::Review(&date, kind)),
                     Some(section(d)?),
                 )
                 .await;
@@ -600,7 +607,13 @@ mod tests {
         row.slug = "duplicate".into();
         assert!(
             store
-                .insert_review_workspace(&row, Some(("2026-11-15", ReviewKind::Weekly)))
+                .insert_review_workspace(
+                    &row,
+                    Some(crate::store::Claim::Review(
+                        "2026-11-15",
+                        ReviewKind::Weekly
+                    ))
+                )
                 .is_err()
         );
         assert!(store.find_workspace("duplicate").unwrap().is_none());
@@ -648,7 +661,10 @@ mod tests {
         row.slug = "duplicate".into();
         assert!(
             store
-                .insert_review_workspace(&row, Some(("2026-10-29", ReviewKind::Daily)))
+                .insert_review_workspace(
+                    &row,
+                    Some(crate::store::Claim::Review("2026-10-29", ReviewKind::Daily))
+                )
                 .is_err()
         );
         assert!(store.find_workspace("duplicate").unwrap().is_none());

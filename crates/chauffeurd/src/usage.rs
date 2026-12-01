@@ -156,7 +156,7 @@ impl Usage {
     }
 
     /// Records whether an agent is logged in, and tells clients when it changed.
-    fn set_account(
+    pub(crate) fn set_account(
         &self,
         daemon: &Daemon,
         agent: AgentKind,

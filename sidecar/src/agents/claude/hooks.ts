@@ -17,6 +17,7 @@ import { DESIGN_READ_ONLY_DENIAL, READ_ONLY_DENIAL, writesOutsideTheCheckout } f
 import { boardWriteRefusal } from "../../guard/board-guard.ts";
 import { cloneCommandRefusal, cloneWriteRefusal, withRealPaths } from "../../guard/clone-guard.ts";
 import { ADD_REPO_DENIAL, runsChauffeurAddRepo, runsGitWorktreeAdd, WORKTREE_ADD_DENIAL } from "../../guard/worktree-guard.ts";
+import { unattendedRefusal, unattendedToolRefusal } from "../../guard/unattended-guard.ts";
 import { errorMessage } from "../../log.ts";
 import type { SourceClone } from "../../protocol.ts";
 import type { SessionHost } from "../agent.ts";
@@ -48,6 +49,7 @@ export function buildHooks(
   folder?: WriteFolder,
   sources?: { clones: SourceClone[]; cwd: string },
   board?: string,
+  unattended?: string[],
 ): Hooks {
   const worktreeCreate: HookCallback = async (input) => {
     if (input.hook_event_name !== "WorktreeCreate") return {};
@@ -76,7 +78,10 @@ export function buildHooks(
       : confinement === "exploration"
         ? [guardWorktreeAdd, guardAddRepo, guardReadOnly]
         : [guardWorktreeAdd, guardAddRepo];
+  if (unattended) bash.push(guardUnattended(unattended));
   const preToolUse: HookCallbackMatcher[] = [{ matcher: "Bash", hooks: bash }];
+  // A review fix's chat: no MCP tool but Chauffeur's, whatever the permission mode allows.
+  if (unattended) preToolUse.push({ hooks: [guardUnattendedTools] });
   // Every tool, no matcher: the guards pick the file-writing ones (and Bash) by name themselves.
   // A confined session's guard says why the board is refused, rather than why its own folder
   // is the only one it writes.
@@ -98,6 +103,23 @@ export const guardWorktreeAdd: HookCallback = bashGuard(runsGitWorktreeAdd, WORK
 
 /** PreToolUse on Bash: denies `chauffeur add-repo`, which would skip the user's say; names the tool. */
 export const guardAddRepo: HookCallback = bashGuard(runsChauffeurAddRepo, ADD_REPO_DENIAL);
+
+/** PreToolUse on Bash, in a review fix's chat: denies merges, pushes to a base branch and forge writes but a draft. */
+export function guardUnattended(protectedBranches: string[]): HookCallback {
+  return async (input) => {
+    if (input.hook_event_name !== "PreToolUse") return {};
+    const command = commandOf(input.tool_input);
+    const refusal = command === undefined ? undefined : unattendedRefusal(command, protectedBranches);
+    return refusal === undefined ? {} : denied(refusal);
+  };
+}
+
+/** PreToolUse on every tool, in a review fix's chat: denies MCP tools that are not Chauffeur's. */
+export const guardUnattendedTools: HookCallback = async (input) => {
+  if (input.hook_event_name !== "PreToolUse") return {};
+  const refusal = unattendedToolRefusal(input.tool_name);
+  return refusal === undefined ? {} : denied(refusal);
+};
 
 /** PreToolUse on Bash, in an exploration: denies git and GitHub writes, even once approved. */
 export const guardReadOnly: HookCallback = bashGuard(writesOutsideTheCheckout, READ_ONLY_DENIAL);

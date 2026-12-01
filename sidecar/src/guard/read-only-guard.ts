@@ -198,7 +198,8 @@ const TOKEN = /GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|gh auth token|authoriza
 /** A GitLab's REST or GraphQL API, whatever its host. */
 const GITLAB_API = /\/api\/(v4|graphql)\b/i;
 
-function writes(simple: SimpleCommand, command: string): boolean {
+/** Whether one simple command of `command` writes outside the checkout, as `writesOutsideTheCheckout` reads it. */
+export function writes(simple: SimpleCommand, command: string): boolean {
   const { program, args } = simple;
   // A program named by a variable: nobody can tell what runs.
   if (program.includes("$")) return true;

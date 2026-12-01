@@ -867,10 +867,25 @@ pub struct SessionStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub gitlab_host: Option<String>,
+    /// A chat of a workspace a review made to prepare a code fix, without the user: its shell
+    /// commands never merge, mark a pull request ready, close one, push to a base branch, nor
+    /// write to GitHub or GitLab beyond opening a draft; its MCP tools are Chauffeur's only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unattended: Option<UnattendedGuard>,
     // Daemon-owned dispatch intent, absent for legacy callers; never a transfer permit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub launch_id: Option<String>,
+}
+
+/// What the guard of an unattended chat needs: the branches it never pushes to.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct UnattendedGuard {
+    /// The base branches of the workspace's worktrees and the branches shared by everyone
+    /// (`main`, `master`…).
+    pub protected_branches: Vec<String>,
 }
 
 /// Compaction through Jev (TypeSafe): what Jev keeps of the conversation replaces the agent's own

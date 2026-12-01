@@ -99,7 +99,10 @@ Subjects to decide (2026-11-27, [decision](adr/reviews-subjects-and-decisions.md
    instructions' code) and a Claude Code permission (`permissions.allow` of its `settings.json`),
    recorded with what was written; undo and the withdrawal take back that alone, while it is still
    there as written. Not yet: Codex's rules.
-4. the agent a code subject starts at the weekly review, and its draft pull request.
+4. done (daemon, before the screen): the agent a code subject starts at the weekly review, in a
+   workspace of its own, and its draft pull request; Apply marks it ready, Decline closes it and
+   archives the workspace; its agents guarded from merging and pushing to a base branch;
+   `reviews.prepare_fix`. A postponed subject comes back at the next weekly review.
 
 ### Routines (story 56, 2026-11-08)
 

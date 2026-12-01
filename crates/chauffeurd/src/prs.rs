@@ -360,7 +360,7 @@ const IDENTITY_FIELDS: &str =
 
 /// Branches shared by everyone, whatever the repo: a worktree tracking one of them (cut from
 /// `origin/main`, say) has not been pushed there, and their PRs are nobody's in particular.
-const SHARED_BRANCHES: &[&str] = &[
+pub(crate) const SHARED_BRANCHES: &[&str] = &[
     "main",
     "master",
     "staging",
@@ -961,7 +961,7 @@ pub async fn merge(daemon: &Arc<Daemon>, params: &MergePrsParams) -> Result<Vec<
 
 /// Runs the forge's CLI (`gh` or `glab`) in a clone; its error is the last line it printed,
 /// without its "X " or "! " mark.
-async fn forge_cli(
+pub(crate) async fn forge_cli(
     daemon: &Daemon,
     forge: Forge,
     clone: &Path,

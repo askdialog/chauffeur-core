@@ -152,11 +152,13 @@ Settings explain the shared daily/weekly enablement, model, cadence and windows,
 new controls (approved by Justin 2026-11-14, see [reviews-interface](adr/reviews-interface.md)).
 
 Reviews become subjects to decide, each arriving with its fix prepared (decided with Justin
-2026-11-27 and 2026-11-29, see [reviews-subjects-and-decisions](adr/reviews-subjects-and-decisions.md)):
+2026-11-27, 2026-11-29 and 2026-12-01, see [reviews-subjects-and-decisions](adr/reviews-subjects-and-decisions.md)):
 no cap on their number, sorted by weight; each with its evidence, a measure and a fix of one of four
 kinds (a personal instruction, a permission, code, external), which the user applies, declines or
 postpones, a one-line answer being the decision. A code subject's fix is a draft pull request an
-agent the review starts prepares; nothing is merged by a review. The weekly review stays on Sunday
+agent the review starts prepares, the first review after the update included; Apply marks it ready
+for review, Decline closes it, archives its workspace and stops its agent; nothing is merged by a
+review. A postponed subject comes back at the next weekly review. The weekly review stays on Sunday
 at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews screen unchanged):
 - The projection also returns subjects, with no cap, kept in `review_subjects` under a stable id
   across refreshes (an earlier id is reused for the same id or title). Evidence names only source
@@ -181,8 +183,79 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
   optional note (a decline's is its reason) and an idempotency key; `reviews.undo` undoes a decision,
   a second undo changing nothing. Only instructions may be applied together; a permission is
   applied alone; done is for an external subject only, nothing being executed for it; Apply on a code
-  subject is refused until a review prepares its draft pull request. An applied subject is undone
-  before it is decided again. Decisions enter the next reviews' history.
+  subject is refused, with why, until its draft pull request is open (preparing, failed, not
+  started). An applied subject is undone before it is decided again. Decisions enter the next
+  reviews' history.
+- A postponed subject (Later) comes back at the next weekly review, open again, its Later kept: at
+  that review's count, a Later recorded before its Sunday 18:00 is marked returned, its measure
+  counted up to that week (postponed subjects are listed, so counted). Later itself changes nothing
+  else: a code subject's workspace and draft stay as they are.
+- A code subject's fix: at each weekly review, after its count, the daemon prepares the fix of each
+  code subject listed and open (never decided, or back from Later or from a decline) that has none
+  yet, or whose agent could not start; no cap, the first review after the update as any other. It
+  makes a workspace on the subject's repos (`review-fix-<subject>`, filed in a "Review fixes"
+  section) and starts a chat there, on the reviews' agent and model, with a brief made from the
+  subject: its evidence (as data), its measure, the fix proposed, and what to do: change the repos,
+  commit, push its own branch, open one draft pull request per changed repo (with an `open-pr` skill
+  when there is one), then stop; never merge, mark ready, push to a base branch or change another
+  system. `reviews.info` gives each code subject's fix (`code_fix`): preparing, draft ready (its pull
+  requests), failed (its agent ended without one, or its workspace was archived, with why), or not
+  started (its agent signed out or out of its plan's limits, its workspace not made: with why), its
+  workspace, chat, agent, model, when it started and finished, and the session's cost as its agent's
+  last turn reported it. `reviews.prepare_fix` starts one not prepared or not started, in the
+  background; one started, failed or decided is refused.
+  - One workspace and one agent per subject, ever: the subject's row in `review_fixes` is written
+    before each step, and its workspace is claimed in the transaction that inserts it; a fix is
+    started only while its subject is open, read again under its lock. At start, the daemon carries
+    each fix on, by its subject's state: a creation cut short is given up by the daemon's start and
+    made again at the next weekly review; a chat made but not recorded is taken as the fix's when
+    its first message is the brief (or, cut short before the message was logged, it has none and the
+    fix's title), never a chat the user opened there (the brief sent again only
+    when that chat never had a session: one that did went with the stopped daemon's sidecar); a
+    brief the agent refused is not a start; a fix still preparing whose agent is not at work has
+    its pull requests read again, at start and at each weekly review (a failed one's workspace is
+    the user's to work in: only its agent's next turn reads it again); a decision recorded but not carried out (below) is, an Apply as
+    the next bullet says.
+  - The pull requests are those `find_pr` finds on the workspace's own worktree branches, synced
+    with git, that are recorded already or were opened by the user its agent runs as (the forge
+    login Chauffeur knows) since its agent started: never one there before, nor a colleague's on a
+    branch checked out there; when a turn of the fix's own chat ends they are
+    read: one or more, the fix is draft ready; none, it
+    failed (the turn's error, or "ended without a draft"); a forge that cannot be read changes
+    nothing; a workspace archived before its draft was found fails it, and so do drafts all found
+    closed. A pull request's state is kept as last read: closed, merged by the user (Apply then
+    records the decision, marking nothing), or open again. A failed fix is not prepared
+    again: the user carries on with its agent. A refresh keeps the fix a code fix was prepared on
+    (its row saved and the subject read with the subjects' writes held), and a subject with a code
+    fix is never forgotten.
+  - Apply marks each of its pull requests ready for review (`gh pr ready`, `glab mr update
+    --ready`), the decision recorded first; each only while it is still the open pull request of
+    one of its worktrees' branches under the number and address recorded, named to `gh` by its
+    address. One that cannot be marked puts the others back
+    to draft and forgets the decision, the reason reaching the caller. Undo puts them back to draft
+    first, the undo refused when one cannot be.
+  - Decline is recorded, then its three steps are each tried whatever became of the others: the
+    agent stopped if it is working; the open pull requests of the workspace's branches closed; the
+    workspace archived, which ends its session for good; then its pull requests read and closed
+    again, once nothing can open another. Each recorded one not merged is closed by its address,
+    whatever branch the workspace is on now and whatever state it was last seen in (a GitLab merge request by its number in the project its
+    address names); an open one its agent opened but not recorded yet (as the user its agent runs
+    as, read again from the forge, since its agent started) is closed too: on the worktrees the workspace had when the
+    decline began (their branches synced with git, as the pull requests' status does). No other
+    pull request is the fix's. The decline's
+    progress is kept until done: a stop in the middle is carried on at start, an archive cut short
+    included; an archive of the user's running at that moment is waited for (ten minutes at most). A workspace
+    the user archived before leaves its drafts, said. What could not be done is kept on
+    the fix (`left`), the decision standing; a decline whose steps ran cannot be undone.
+  - A subject the next review no longer proposes, never decided, keeps its workspace and draft as
+    they are: nothing cleans them up. A code fix is never withdrawn by the daemon.
+  - The agents of a fix's workspace are guarded, whoever talks to them: their shell commands are
+    refused a merge, marking ready, closing, any GitHub or GitLab write but opening a draft or
+    editing its title and description, a `git push` to a base branch (the worktrees' and the shared
+    ones: `main`, `master`…), deleting a remote ref, pushing them all, GitLab's `merge_request.`
+    push options, a refspec pattern, `--draft=false`, and `chauffeur merge`; their MCP tools are Chauffeur's only (Claude and Vibe;
+    Codex's MCP calls are not seen); the daemon refuses `chauffeur merge` of a fix's workspace from
+    any agent. The rest is asked in the brief.
 - Applying writes in the agents' own files, and the decision keeps what was written (`writes`:
   subject, agent, file, its folder's identity, the instruction or rule, and the exact bytes
   inserted). The change is planned whole, the decision recorded with it, and only then are the

@@ -297,6 +297,7 @@ import type { RespondParams } from "./RespondParams";
 import type { RetitleWorkspaceParams } from "./RetitleWorkspaceParams";
 import type { ReviewDecideParams } from "./ReviewDecideParams";
 import type { ReviewFollowUpParams } from "./ReviewFollowUpParams";
+import type { ReviewPrepareFixParams } from "./ReviewPrepareFixParams";
 import type { ReviewUndoParams } from "./ReviewUndoParams";
 import type { ReviewsInfo } from "./ReviewsInfo";
 import type { RoutineCreateByHandParams } from "./RoutineCreateByHandParams";
@@ -519,6 +520,7 @@ export type ClientMethods = {
   "reviews.follow_up": [ReviewFollowUpParams, ReviewsInfo];
   "reviews.decide": [ReviewDecideParams, ReviewsInfo];
   "reviews.undo": [ReviewUndoParams, ReviewsInfo];
+  "reviews.prepare_fix": [ReviewPrepareFixParams, ReviewsInfo];
   "activity.list": [ActivityParams, ActivityResult];
   "routine.suggestions": [EmptyParams, RoutineFindInfo];
   "routine.find": [RoutineFindParams, RoutineFindInfo];
@@ -955,6 +957,7 @@ export const METHOD_NAMES = [
   "reviews.follow_up",
   "reviews.decide",
   "reviews.undo",
+  "reviews.prepare_fix",
   "activity.list",
   "routine.suggestions",
   "routine.find",

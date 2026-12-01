@@ -15,6 +15,7 @@ use std::{
 
 mod allow_rules;
 mod analysis;
+mod code_fixes;
 mod data;
 mod fixes;
 mod subjects;
@@ -84,19 +85,32 @@ pub fn info(d: &Daemon) -> Result<ReviewsInfo> {
 }
 
 /// Records a decision on subjects; applying a personal instruction or a permission writes it in
-/// the agent's own files first.
-pub fn decide(d: &Daemon, params: ReviewDecideParams) -> Result<ReviewsInfo> {
-    subjects::decide(
+/// the agent's own files first. On a code subject, Apply marks its draft pull requests ready for
+/// review and Decline stops its agent, closes them and archives its workspace.
+pub async fn decide(d: &Arc<Daemon>, params: ReviewDecideParams) -> Result<ReviewsInfo> {
+    let _fixes = code_fixes::lock().await;
+    let recorded = subjects::decide(
         &d.store,
         &|| crate::global_instructions::Homes::of(d),
         params,
         &now(),
     )?;
+    if let Some(decision) = recorded {
+        Box::pin(code_fixes::after_decision(d, &decision)).await?;
+    }
     info(d)
 }
 
-/// Undoes a decision, taking back what applying it wrote while it is still there as written.
-pub fn undo(d: &Daemon, params: ReviewUndoParams) -> Result<ReviewsInfo> {
+/// Undoes a decision, taking back what applying it wrote while it is still there as written; a
+/// code subject's pull requests go back to draft.
+pub async fn undo(d: &Arc<Daemon>, params: ReviewUndoParams) -> Result<ReviewsInfo> {
+    let _fixes = code_fixes::lock().await;
+    if let Some(decision) = subjects::decisions(&d.store)?
+        .into_iter()
+        .find(|decision| decision.id == params.decision_id)
+    {
+        Box::pin(code_fixes::before_undo(d, &decision)).await?;
+    }
     subjects::undo(
         &d.store,
         &|| crate::global_instructions::Homes::of(d),
@@ -105,6 +119,24 @@ pub fn undo(d: &Daemon, params: ReviewUndoParams) -> Result<ReviewsInfo> {
     )?;
     info(d)
 }
+
+/// Starts preparing a code subject's fix that was never prepared or could not start.
+pub async fn prepare_fix(d: &Arc<Daemon>, params: ReviewPrepareFixParams) -> Result<ReviewsInfo> {
+    Box::pin(code_fixes::request(d, &params.subject_id)).await?;
+    info(d)
+}
+
+/// The weekly review's preparation of code fixes, after its count.
+pub(crate) async fn prepare_fixes(d: &Arc<Daemon>) -> Result<()> {
+    code_fixes::prepare_due(d).await
+}
+
+/// At start, carries each code fix on from where a stopped daemon left it.
+pub(crate) async fn resume_fixes(d: &Arc<Daemon>) -> Result<()> {
+    code_fixes::resume(d).await
+}
+
+pub(crate) use code_fixes::{turn_ended as fix_turn_ended, unattended};
 
 /// Counts the subjects' measures again for the weekly review of `sunday`, and withdraws applied
 /// fixes without effect.

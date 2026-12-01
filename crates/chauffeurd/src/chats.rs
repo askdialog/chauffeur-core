@@ -1203,6 +1203,7 @@ impl ChatManager {
             fast: chat.fast,
             permission_mode: chat.permission_mode,
             read_only: workspace.explore,
+            unattended: crate::reviews::unattended(&d, &workspace.id),
             plans_dir: match chat.agent {
                 AgentKind::Claude if design_dir.is_none() => plans_dir(&workspace),
                 _ => None,
@@ -1939,7 +1940,12 @@ impl ChatManager {
                 ..
             }
         );
-        let turn_ended = matches!(event, ChatEvent::TurnEnded { .. });
+        let turn_ended = match &event {
+            ChatEvent::TurnEnded {
+                error, cost_usd, ..
+            } => Some((error.clone(), *cost_usd)),
+            _ => None,
+        };
         let next = {
             let mut pending = self.pending.lock().unwrap();
             let open = pending.entry(chat.id.clone()).or_default();
@@ -2021,9 +2027,10 @@ impl ChatManager {
         if turn_done {
             self.name_workspace_again(&chat.workspace_id);
         }
-        if turn_ended {
+        if let Some((error, cost)) = turn_ended {
             self.forget_auto_resume(&chat.id);
             self.after_turn(&chat);
+            crate::reviews::fix_turn_ended(&d, &chat.id, &chat.workspace_id, error, cost);
         }
         if let Some(status) = next
             && status != chat.status
