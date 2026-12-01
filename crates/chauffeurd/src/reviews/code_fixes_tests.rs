@@ -946,16 +946,70 @@ async fn a_draft_merged_by_hand_is_applied_without_being_marked() {
     f.subject("schema", code());
     prepare_due(&f.d).await.unwrap();
     f.open_pr("schema", 7);
+    f.turn_ends("schema", None).await;
+    assert_eq!(f.fix("schema").state, ReviewCodeFixState::DraftReady);
+    // Merged by hand after it was recorded.
     let mut prs: Vec<Value> =
         serde_json::from_slice(&std::fs::read(f.gh.join("gh-prs.json")).unwrap()).unwrap();
     prs[0]["state"] = "MERGED".into();
     std::fs::write(f.gh.join("gh-prs.json"), serde_json::to_vec(&prs).unwrap()).unwrap();
-    f.turn_ends("schema", None).await;
-    assert_eq!(f.fix("schema").state, ReviewCodeFixState::DraftReady);
     f.decide("schema", ReviewDecisionAction::Apply)
         .await
         .unwrap();
     assert_eq!(f.state("schema"), ReviewSubjectState::Applied);
     assert!(!f.calls().contains("pr ready"));
+    assert!(f.fix("schema").pull_requests[0].merged_at.is_some());
     f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_pull_request_older_than_its_agent_is_never_taken_for_its_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    prepare_due(&f.d).await.unwrap();
+    let workspace = f.fix("schema").workspace_id.unwrap();
+    let branch = f.d.store.worktrees_of(&workspace).unwrap()[0]
+        .branch
+        .clone();
+    let prs = serde_json::json!([{"number":2,"url":"https://github.com/acme/repo/pull/2","isDraft":true,"state":"OPEN","headRefName":branch,"createdAt":"2026-01-01T00:00:00Z"}]);
+    std::fs::write(f.gh.join("gh-prs.json"), prs.to_string()).unwrap();
+    f.turn_ends("schema", None).await;
+    let fix = f.fix("schema");
+    assert_eq!(fix.state, ReviewCodeFixState::Failed);
+    assert!(fix.pull_requests.is_empty());
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[test]
+fn a_gitlab_merge_request_is_named_in_its_own_project() {
+    assert_eq!(
+        forge_args(
+            Forge::Gitlab,
+            &["close"],
+            42,
+            "https://gitlab.example.com/group/sub/web/-/merge_requests/42"
+        ),
+        [
+            "mr",
+            "close",
+            "42",
+            "-R",
+            "https://gitlab.example.com/group/sub/web"
+        ]
+    );
+    assert_eq!(
+        forge_args(
+            Forge::Github,
+            &["ready", "--undo"],
+            7,
+            "https://github.com/acme/web/pull/7"
+        ),
+        [
+            "pr",
+            "ready",
+            "https://github.com/acme/web/pull/7",
+            "--undo"
+        ]
+    );
 }

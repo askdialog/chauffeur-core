@@ -587,7 +587,18 @@ async fn settle(
     let mut prs = Vec::new();
     for (tree, found) in found(d, &workspace, "all", Trees::Present).await {
         match found {
-            Ok(Some(pr)) => prs.push((tree, pr)),
+            // One recorded, or one its agent opened: never one there before it started (a
+            // colleague's branch the user checked out, say).
+            Ok(Some((number, pr)))
+                if fix
+                    .pull_requests
+                    .iter()
+                    .any(|p| is_recorded(p, &tree, number, &pr))
+                    || created_since(&pr, fix.started_at.as_deref()) =>
+            {
+                prs.push((tree, (number, pr)))
+            }
+            Ok(Some(_)) => {}
             Ok(None) => {}
             Err(why) => {
                 tracing::warn!(why, subject, "could not read a review fix's pull requests");
@@ -643,8 +654,9 @@ async fn settle(
     save(&d.store, subject, &fix)
 }
 
-/// `gh` and `glab` arguments acting on one pull request: GitHub's named by its address, so that
-/// it is that one whatever repo the clone points at now; GitLab's by its number.
+/// `gh` and `glab` arguments acting on one pull request, so that it is that one whatever repo the
+/// clone points at now: GitHub's named by its address; GitLab's by its number in the project its
+/// address names (`-R`).
 fn forge_args(forge: Forge, verb: &[&str], number: u64, url: &str) -> Vec<String> {
     let (cli, target) = match forge {
         Forge::Github => ("pr", url.to_string()),
@@ -652,7 +664,22 @@ fn forge_args(forge: Forge, verb: &[&str], number: u64, url: &str) -> Vec<String
     };
     let mut args = vec![cli.to_string(), verb[0].to_string(), target];
     args.extend(verb[1..].iter().map(|v| v.to_string()));
+    if forge == Forge::Gitlab
+        && let Some((project, _)) = url.split_once("/-/merge_requests/")
+    {
+        args.extend(["-R".to_string(), project.to_string()]);
+    }
     args
+}
+
+/// Whether a pull request found was created at or after `since`: a draft of the fix's agent, not
+/// one that was there before it started.
+fn created_since(pr: &Value, since: Option<&str>) -> bool {
+    pr["createdAt"]
+        .as_str()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .zip(since.and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()))
+        .is_some_and(|(created, since)| created >= since)
 }
 
 fn recorded(tree: &WorktreeRow, number: u64, pr: &Value) -> ReviewFixPullRequest {
@@ -743,13 +770,15 @@ fn is_recorded(
 }
 
 /// Marks the fix's pull requests ready for review, or back to draft, each only while it is the
-/// open pull request of one of its workspace's branches, as recorded. What could not be done.
+/// open pull request of one of its workspace's branches, as recorded; one merged since is noted
+/// so, and left. What could not be done.
 async fn mark(d: &Arc<Daemon>, fix: &mut ReviewCodeFix, ready: bool) -> Vec<String> {
     let mut failed = Vec::new();
     let Some(workspace) = fix.workspace_id.clone() else {
         return vec!["it has no workspace".into()];
     };
-    let open = found(d, &workspace, "open", Trees::Present).await;
+    // Every state: one merged since it was recorded is merged, not missing.
+    let open = found(d, &workspace, "all", Trees::Present).await;
     let forge = d.settings.get().forge;
     for pr in fix
         .pull_requests
@@ -764,7 +793,18 @@ async fn mark(d: &Arc<Daemon>, fix: &mut ReviewCodeFix, ready: bool) -> Vec<Stri
             _ => None,
         });
         let tree = match (here, unread) {
-            (Some((tree, _)), _) => tree,
+            (Some((tree, Ok(Some((_, found))))), _) => match found["state"].as_str() {
+                Some("OPEN") => tree,
+                Some("MERGED") => {
+                    pr.merged_at.get_or_insert_with(now);
+                    continue;
+                }
+                _ => {
+                    failed.push(format!("{} was closed: left as it is", pr.url));
+                    continue;
+                }
+            },
+            (Some(_), _) => continue,
             (None, Some(why)) => {
                 failed.push(why);
                 continue;
@@ -969,6 +1009,17 @@ async fn decline(
             begun
         }
     };
+    // Its agent at work (a turn after a failure, say) may have opened a draft not recorded yet.
+    let at_work = fix
+        .chat_id
+        .as_deref()
+        .and_then(|chat| d.store.chat(chat).ok().flatten())
+        .is_some_and(|chat| {
+            matches!(
+                chat.status,
+                ChatStatus::Working | ChatStatus::Starting | ChatStatus::NeedsInput
+            )
+        });
     for chat in d.store.chats_of(&row.id).unwrap_or_default() {
         if matches!(
             chat.status,
@@ -982,7 +1033,7 @@ async fn decline(
     if row.state != WorkspaceState::Archived {
         sync_branches(d, &row.id).await;
     }
-    close(d, fix, &row.id, &begun.worktrees, &mut Vec::new()).await;
+    close(d, fix, &row.id, &begun.worktrees, at_work, &mut Vec::new()).await;
     save(&d.store, subject, fix)?;
     let mut row = d.store.find_workspace(&row.id)?.unwrap_or(row);
     // The user's own archive at work: waited for (it ends the agent's session as well), the
@@ -1025,7 +1076,7 @@ async fn decline(
             )),
         }
     }
-    close(d, fix, &row.id, &begun.worktrees, &mut left).await;
+    close(d, fix, &row.id, &begun.worktrees, at_work, &mut left).await;
     for why in &left {
         tracing::warn!(why, "a step of declining a review fix was not done");
     }
@@ -1045,14 +1096,16 @@ async fn sync_branches(d: &Arc<Daemon>, workspace: &str) {
 }
 
 /// Closes the fix's pull requests: each recorded one still open, named by its address whatever
-/// its workspace's branches are now; then, while the fix is still preparing (its agent may have
-/// opened one not recorded yet), the open ones of `worktrees` created since its agent started.
+/// its workspace's branches are now; then, while the fix is still preparing or its agent was at
+/// work when the decline began (it may have opened one not recorded yet), the open ones of
+/// `worktrees` created since its agent started.
 /// What it could not close, in `left`. Another pull request is never the fix's.
 async fn close(
     d: &Arc<Daemon>,
     fix: &mut ReviewCodeFix,
     workspace: &str,
     worktrees: &[String],
+    agent_at_work: bool,
     left: &mut Vec<String>,
 ) {
     let forge = d.settings.get().forge;
@@ -1078,7 +1131,7 @@ async fn close(
     let Some(started) = fix
         .started_at
         .clone()
-        .filter(|_| fix.state == ReviewCodeFixState::Preparing)
+        .filter(|_| fix.state == ReviewCodeFixState::Preparing || agent_at_work)
     else {
         crate::prs::forget_status(workspace);
         return;
@@ -1096,12 +1149,10 @@ async fn close(
             }
         };
         let url = pr["url"].as_str().unwrap_or_default().to_string();
-        let since = pr["createdAt"]
-            .as_str()
-            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-            .zip(chrono::DateTime::parse_from_rfc3339(&started).ok())
-            .is_some_and(|(created, started)| created >= started);
-        if url.is_empty() || !since || fix.pull_requests.iter().any(|p| p.url == url) {
+        if url.is_empty()
+            || !created_since(&pr, Some(&started))
+            || fix.pull_requests.iter().any(|p| p.url == url)
+        {
             continue;
         }
         let args = forge_args(forge, &["close"], number, &url);

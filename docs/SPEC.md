@@ -216,8 +216,10 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
     its pull requests read again, at start and at each weekly review (a failed one's workspace is
     the user's to work in: only its agent's next turn reads it again); a decision recorded but not carried out (below) is, an Apply as
     the next bullet says.
-  - The pull requests are those `find_pr` finds on the workspace's own worktree branches; when a
-    turn of the fix's own chat ends they are read: one or more, the fix is draft ready; none, it
+  - The pull requests are those `find_pr` finds on the workspace's own worktree branches, synced
+    with git, that are recorded already or were created since its agent started (never one there
+    before, a colleague's branch checked out, say); when a turn of the fix's own chat ends they are
+    read: one or more, the fix is draft ready; none, it
     failed (the turn's error, or "ended without a draft"); a forge that cannot be read changes
     nothing; a workspace archived before its draft was found fails it, and so do drafts all found
     closed. A pull request's state is kept as last read: closed, merged by the user (Apply then
@@ -235,8 +237,9 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
     agent stopped if it is working; the open pull requests of the workspace's branches closed; the
     workspace archived, which ends its session for good; then its pull requests read and closed
     again, once nothing can open another. Each recorded one still open is closed by its address,
-    whatever branch the workspace is on now; while the fix is still preparing, an open one its
-    agent opened but not recorded yet is closed too: on the worktrees the workspace had when the
+    whatever branch the workspace is on now (a GitLab merge request by its number in the project its
+    address names); while the fix is still preparing, or its chat was at work when the decline
+    began, an open one its agent opened but not recorded yet is closed too: on the worktrees the workspace had when the
     decline began (their branches synced with git, as the pull requests' status does), created
     since its agent started. No other pull request is the fix's. The decline's
     progress is kept until done: a stop in the middle is carried on at start, an archive cut short
