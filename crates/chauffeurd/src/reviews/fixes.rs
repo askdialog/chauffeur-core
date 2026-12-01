@@ -41,6 +41,7 @@ fn written(
         path: file.path,
         place: file.place,
         text,
+        confirmed: false,
         taken_back_at: None,
         left: None,
     }

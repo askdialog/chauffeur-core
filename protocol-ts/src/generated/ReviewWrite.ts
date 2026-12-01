@@ -20,6 +20,12 @@ place: string,
  */
 text: string, 
 /**
+ * Chauffeur's text is in the file, as far as it knows: set once the file is written, cleared
+ * once it is taken back. A write never confirmed (the daemon stopped between recording and
+ * writing it) is never taken back: what the file holds may be the user's.
+ */
+confirmed: boolean, 
+/**
  * When an undo or a withdrawal took it back.
  */
 taken_back_at: string | null, 

@@ -188,9 +188,11 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
   recorded with it, and only then are the files written: a write is never made without its record.
   A write refused (a link, a file that is not UTF-8 or not valid JSON, a file changed while it was
   written) leaves every file as it was, forgets the decision, and leaves the subjects undecided,
-  the reason reaching the caller. Undo and the withdrawal likewise save what will become of each
-  write before writing, and put the decision back when the write fails. A daemon stopped between
-  the two can leave a record of a write not made, whose undo then changes nothing.
+  the reason reaching the caller. A write is confirmed once the files are written; one never
+  confirmed (the daemon stopped in between) is never taken back, its text left in the file and said
+  so. Undo and the withdrawal save what will become of each write before writing, put the decision
+  back when the write fails, and mark it undone or withdrawn only once the files are written: a
+  take-back cut short is finished by the next undo or weekly count.
   - A personal instruction goes through Settings › Global instructions' code: added as a list item
     at the end of `~/.claude/CLAUDE.md` and Codex's file (`AGENTS.md`, or the override Codex reads),
     in each named agent's file that does not already hold its words, several instructions in one
@@ -207,14 +209,14 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
     write Codex's rules: a permission for Codex is refused, to be added by the user.
   - Undo, and the withdrawal, take back what the decision wrote and nothing else: an instruction is
     removed only while the file the agent reads now is the one it went to and holds its words once,
-    with the same text, as plain text Settings can change; a rule only while `permissions.allow`
+    with the same text and list mark as written, as plain text Settings can change; a rule only while `permissions.allow`
     still holds it written as Chauffeur wrote it, the same bytes (its last copy is removed; a copy the
     user had, or wrote otherwise, stays). A file whose folder is another one now (a link pointed at
     another profile) is left as it is. Otherwise the file is left
     as it is and the decision says why on that write (`left`): the user changed, copied or removed
     it. An emptied `allow` list stays, with the blanks it held; an empty list or object keeps its blanks
-    when a rule goes in it. The blank line set before an instruction is removed with it only when it
-    holds nothing else. A file that cannot be written refuses the undo, the
+    when a rule goes in it. A rule goes with the separator before it, which Chauffeur wrote with
+    it. An instruction goes with the empty line Chauffeur put before it, and no other blank line. A file that cannot be written refuses the undo, the
     decision standing.
 - A declined subject stays declined across refreshes unless its counted measure gets worse: the
   a week counted since the decline at least twice the last week before it, and higher by 3 or more.

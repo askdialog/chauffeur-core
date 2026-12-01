@@ -119,8 +119,9 @@ pub(super) fn remove(path: &str, text: &str, rule: &str) -> Result<Option<String
             };
             (from, items[0].end)
         }
-        _ if k + 1 < items.len() => (items[k].start, items[k + 1].start),
-        _ => (items[k - 1].end, items[k].end),
+        // The separator before it, which `append` wrote with it; a first one takes the one after.
+        _ if k > 0 => (items[k - 1].end, items[k].end),
+        _ => (items[k].start, items[k + 1].start),
     };
     let new = format!("{}{}", &text[..from], &text[to..]);
     checked(path, &new, &expected).map(Some)
@@ -494,6 +495,16 @@ mod tests {
             "a copy the user had stays"
         );
         assert_eq!(remove(PATH, list, "D").unwrap(), None);
+        let mine = added(
+            "{\"allow\": 0, \"permissions\": {\"allow\": [\"Read\"]}}",
+            "WebSearch",
+        )
+        .replace("]}}", ",\r\n\t\"Write\"]}}");
+        assert_eq!(
+            removed(&mine, "WebSearch"),
+            "{\"allow\": 0, \"permissions\": {\"allow\": [\"Read\",\r\n\t\"Write\"]}}",
+            "what the user typed after it stays"
+        );
         assert_eq!(remove(PATH, "{}", "A").unwrap(), None);
     }
 

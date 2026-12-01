@@ -630,7 +630,7 @@ fn plan(
             for at in places(change)? {
                 let loaded = file(at.agent);
                 let block = changeable(find(loaded, text, at.nth)?, loaded)?;
-                planned.push((at.agent, remove(loaded, &block, false)?));
+                planned.push((at.agent, remove(loaded, &block)?));
             }
         }
     }
@@ -1486,24 +1486,39 @@ fn replace(file: &Loaded, block: &Block, text: &str) -> Result<String> {
     Ok(new)
 }
 
-/// The text without `block`, and without the blank line that set it apart; with `empty_only`, only
-/// a line holding nothing but its line ending is taken as one, as `insert` writes it.
-fn remove(file: &Loaded, block: &Block, empty_only: bool) -> Result<String> {
+/// The text without `block`, and without the blank line that set it apart.
+fn remove(file: &Loaded, block: &Block) -> Result<String> {
     let old = file.text();
     let all = lines(old);
-    let blank = |n: usize| {
-        if empty_only {
-            all[n].trim_end_matches(['\r', '\n']).is_empty()
-        } else {
-            blank(content(all[n]))
-        }
-    };
+    let blank = |n: usize| blank(content(all[n]));
     let (mut start, mut end) = (block.start, block.end);
     if (start == 0 || blank(start - 1)) && end < all.len() && blank(end) {
         end += 1;
     } else if end == all.len() && start > 0 && blank(start - 1) {
         start -= 1;
     }
+    without(file, block, start, end)
+}
+
+/// The text without the instruction `insert` added as `block`: its lines, and the empty line it
+/// put before them when the line above was text. Every other line, blank or not, is the user's.
+fn remove_added(file: &Loaded, block: &Block) -> Result<String> {
+    let all = lines(file.text());
+    let mut start = block.start;
+    if start >= 2
+        && all[start - 1].trim_end_matches(['\r', '\n']).is_empty()
+        && !blank(content(all[start - 2]))
+    {
+        start -= 1;
+    }
+    without(file, block, start, block.end)
+}
+
+/// The text without its lines `start..end`, holding `block`, once it reads back as the same file
+/// without that instruction.
+fn without(file: &Loaded, block: &Block, start: usize, end: usize) -> Result<String> {
+    let old = file.text();
+    let all = lines(old);
     let parsed = parse(old);
     let expected = parsed
         .blocks
@@ -1883,9 +1898,17 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
             if holds(file, folder, &staged.temp, staged) {
                 discard(file, &staged.temp);
                 Ok(())
-            } else {
-                let _ = swap(file, folder, &from, &to);
+            } else if swap(file, folder, &from, &to).is_ok() {
                 Err(kept())
+            } else {
+                Err(Error::ConflictWith(
+                    format!(
+                        "{} changed while Chauffeur wrote it: its version from before is back at \
+                         its name, and what was saved meanwhile is kept as {} in the same folder",
+                        file.path, staged.temp
+                    ),
+                    json!({ "changed": file.agent }),
+                ))
             }
         }
     }
@@ -2012,8 +2035,16 @@ impl Loaded {
 pub(crate) struct Added {
     pub agent: InstructionAgent,
     pub file: FileAt,
-    /// The instruction as written, without its list mark.
+    /// The instruction's lines as written, its list mark included, without the last line ending.
     pub text: String,
+}
+
+/// `block`'s lines as `insert` writes them.
+fn as_written(block: &Block) -> String {
+    let first = block.item.clone().unwrap_or_else(|| block.indent.clone());
+    render(&block.text, &first, &block.indent, "\n")
+        .trim_end_matches('\n')
+        .to_string()
 }
 
 /// What becomes of an instruction or a rule Reviews takes back.
@@ -2119,23 +2150,23 @@ pub(crate) fn add_instructions(
             }
             let end = lines(now.text()).len();
             let new = insert(&now, &parsed, (0, end), &text, true)?;
-            let plain = parse(&new)
+            let block = parse(&new)
                 .blocks
                 .into_iter()
                 .find(|b| b.key == key)
-                .is_some_and(|b| !b.unsure && b.text == text && confirmed(&new, b.start, b.end));
-            if !plain {
+                .filter(|b| !b.unsure && b.text == text && confirmed(&new, b.start, b.end));
+            let Some(block) = block else {
                 return Err(Error::BadRequest(format!(
                     "“{text}” would not read as one plain instruction in {} (HTML, a link \
                      definition or a quote): add it in your editor",
                     file.path
                 )));
-            }
+            };
             texts[i] = Some(new);
             added.push(Added {
                 agent,
                 file: file.at(),
-                text: text.clone(),
+                text: as_written(&block),
             });
         }
         if !absent.is_empty() && absent.len() == agents.len() {
@@ -2207,9 +2238,11 @@ pub(crate) fn remove_instructions(
     write_planned(&files, texts)
 }
 
-/// `file`'s text without the instruction `text`, or why it stays.
-fn removal(file: &Loaded, text: &str) -> std::result::Result<String, String> {
-    let key = key_of(text);
+/// `file`'s text without the instruction written as `written`, or why it stays.
+fn removal(file: &Loaded, written: &str) -> std::result::Result<String, String> {
+    let Some(key) = parse(written).blocks.first().map(|b| b.key.clone()) else {
+        return Err(format!("{} was left as it is", file.path));
+    };
     let same: Vec<Block> = parse(file.text())
         .blocks
         .into_iter()
@@ -2230,14 +2263,14 @@ fn removal(file: &Loaded, text: &str) -> std::result::Result<String, String> {
             )
         });
     };
-    if block.text != text {
+    if as_written(block) != written {
         return Err(format!(
             "{} holds it as you rewrote it: left as you wrote it",
             file.path
         ));
     }
     changeable(block.clone(), file)
-        .and_then(|block| remove(file, &block, true))
+        .and_then(|block| remove_added(file, &block))
         .map_err(|_| {
             format!(
                 "{} holds it among text Chauffeur does not change (a quote, a sub-list, HTML): \

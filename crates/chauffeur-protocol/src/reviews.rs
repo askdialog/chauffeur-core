@@ -327,6 +327,11 @@ pub struct ReviewWrite {
     pub place: String,
     /// The instruction or the rule, as written.
     pub text: String,
+    /// Chauffeur's text is in the file, as far as it knows: set once the file is written, cleared
+    /// once it is taken back. A write never confirmed (the daemon stopped between recording and
+    /// writing it) is never taken back: what the file holds may be the user's.
+    #[serde(default)]
+    pub confirmed: bool,
     /// When an undo or a withdrawal took it back.
     pub taken_back_at: Option<String>,
     /// Why it was left in the file when taken back: the user changed or removed it since, or the

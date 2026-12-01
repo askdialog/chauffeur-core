@@ -746,6 +746,13 @@ pub(super) fn decide(
         }
         return Err(error);
     }
+    // Written: confirmed, so that its undo may take it back. Unconfirmed, it stays in the files.
+    for w in &mut decision.writes {
+        w.confirmed = true;
+    }
+    if let Err(error) = put(store, &decision) {
+        tracing::warn!(%error, decision = %decision.id, "could not confirm the writes of an applied fix");
+    }
     Ok(())
 }
 
@@ -821,9 +828,11 @@ pub(super) fn undo(store: &Store, files: Files, decision_id: &str, at: &str) -> 
     )
 }
 
-/// Takes back the writes of `decision` that `which` names and were not taken back yet, and saves
-/// the decision, each write marked with what became of it and changed by `then`, before any file
-/// is written. A failure leaves the files and the decision as they were.
+/// Takes back the writes of `decision` that `which` names and are still confirmed in the files,
+/// then changes the decision by `then`. What will become of each write is saved before any file
+/// is written, and the decision is changed only once they are: a daemon stopped in between leaves
+/// them confirmed, taken back again by the next undo or weekly count. A write never confirmed is
+/// left in the files and said so. A failure leaves the files and the decision as they were.
 fn take_back(
     store: &Store,
     files: Files,
@@ -832,45 +841,53 @@ fn take_back(
     which: impl Fn(&ReviewWrite) -> bool,
     then: impl FnOnce(&mut ReviewDecision),
 ) -> Result<()> {
-    let pending: Vec<usize> = (0..decision.writes.len())
-        .filter(|&i| {
-            let w = &decision.writes[i];
-            w.taken_back_at.is_none() && which(w)
-        })
-        .collect();
-    if pending.is_empty() {
-        then(decision);
-        return put(store, decision);
-    }
     let before = decision.clone();
-    let writes: Vec<&ReviewWrite> = pending.iter().map(|&i| &before.writes[i]).collect();
-    let mut saved = false;
-    let mut then = Some(then);
-    let taken = files().and_then(|homes| {
-        fixes::take_back(&homes, &writes, &mut |taken| {
-            for (&i, taken) in pending.iter().zip(taken) {
-                let w = &mut decision.writes[i];
-                w.taken_back_at = Some(at.into());
-                if let Taken::Left(why) = taken {
-                    w.left = Some(why.clone());
+    let pending: Vec<usize> = (0..decision.writes.len())
+        .filter(|&i| decision.writes[i].confirmed && which(&decision.writes[i]))
+        .collect();
+    if !pending.is_empty() {
+        let writes: Vec<&ReviewWrite> = pending.iter().map(|&i| &before.writes[i]).collect();
+        let mut saved = false;
+        let taken = files().and_then(|homes| {
+            fixes::take_back(&homes, &writes, &mut |taken| {
+                for (&i, taken) in pending.iter().zip(taken) {
+                    let w = &mut decision.writes[i];
+                    let removed_before = w.taken_back_at.is_some() && w.left.is_none();
+                    w.taken_back_at = Some(at.into());
+                    // A retry after a stop finds gone what it removed then.
+                    if let Taken::Left(why) = taken
+                        && !removed_before
+                    {
+                        w.left = Some(why.clone());
+                    }
                 }
+                put(store, decision)?;
+                saved = true;
+                Ok(())
+            })
+        });
+        if let Err(error) = taken {
+            if saved && let Err(error) = put(store, &before) {
+                tracing::warn!(%error, decision = %before.id, "could not put back a decision whose fix stayed");
             }
-            if let Some(then) = then.take() {
-                then(decision);
-            }
-            put(store, decision)?;
-            saved = true;
-            Ok(())
-        })
-    });
-    if let Err(error) = taken {
-        if saved && let Err(error) = put(store, &before) {
-            tracing::warn!(%error, decision = %before.id, "could not put back a decision whose fix stayed");
+            *decision = before;
+            return Err(error);
         }
-        *decision = before;
-        return Err(error);
+        for &i in &pending {
+            decision.writes[i].confirmed = false;
+        }
     }
-    Ok(())
+    for w in decision.writes.iter_mut() {
+        if !w.confirmed && w.taken_back_at.is_none() && which(w) {
+            w.taken_back_at = Some(at.into());
+            w.left = Some(format!(
+                "Chauffeur never saw it written (the daemon stopped meanwhile): {} was left as it is",
+                w.path
+            ));
+        }
+    }
+    then(decision);
+    put(store, decision)
 }
 
 /// Writes a decision again, as changed by an undo or a withdrawal.
@@ -2304,7 +2321,14 @@ mod tests {
     #[test]
     fn an_instruction_is_taken_back_without_the_blanks_the_user_had() {
         let f = folders();
-        for before in [" \t\r\n", "Intro.\n\n  \n", "- a\n"] {
+        for before in [
+            " \t\r\n",
+            "\r\n",
+            "Intro.\n\n",
+            "Intro.\n\n  \n",
+            "- a\n",
+            "Intro.\n",
+        ] {
             std::fs::write(f.claude(), before).unwrap();
             std::fs::write(f.codex(), before).unwrap();
             let store = store();
@@ -2378,5 +2402,72 @@ mod tests {
             assert!(matches!(refused, Err(Error::Unavailable(_))), "{id}");
         }
         assert!(!f.claude().exists() && !f.codex().exists() && !f.settings().exists());
+    }
+
+    #[test]
+    fn undo_leaves_an_instruction_whose_list_mark_the_user_changed() {
+        let f = folders();
+        let store = store();
+        merge(
+            &store,
+            vec![proposed("notes", 1, line("Keep notes."), unknown())],
+            at(2026, 11, 29, 19),
+        )
+        .unwrap();
+        let id = f
+            .decide(&store, &["notes"], ReviewDecisionAction::Apply)
+            .unwrap();
+        assert_eq!(decision(&store, &id).writes[0].text, "- Keep notes.");
+        std::fs::write(f.claude(), "* Keep notes.\n").unwrap();
+        f.undo(&store, &id).unwrap();
+        assert_eq!(read(&f.claude()), "* Keep notes.\n");
+        assert_eq!(read(&f.codex()), "");
+    }
+
+    #[test]
+    fn a_write_never_confirmed_is_left_and_a_take_back_cut_short_is_finished_by_the_next_undo() {
+        let f = folders();
+        let store = store();
+        merge(
+            &store,
+            vec![
+                proposed("a", 1, line("Answer in French."), unknown()),
+                proposed("b", 1, line("Be brief."), unknown()),
+            ],
+            at(2026, 11, 29, 19),
+        )
+        .unwrap();
+        let first = f
+            .decide(&store, &["a"], ReviewDecisionAction::Apply)
+            .unwrap();
+        let mut d = decision(&store, &first);
+        assert!(d.writes.iter().all(|w| w.confirmed));
+        // Stopped before the writes were confirmed: what the files hold may be the user's.
+        for w in &mut d.writes {
+            w.confirmed = false;
+        }
+        put(&store, &d).unwrap();
+        f.undo(&store, &first).unwrap();
+        assert_eq!(read(&f.claude()), "- Answer in French.\n");
+        assert!(
+            decision(&store, &first).writes[0]
+                .left
+                .as_deref()
+                .is_some_and(|l| l.contains("never saw it written"))
+        );
+        // Stopped after the take-back was saved, before the files were written.
+        let second = f
+            .decide(&store, &["b"], ReviewDecisionAction::Apply)
+            .unwrap();
+        let mut d = decision(&store, &second);
+        for w in &mut d.writes {
+            w.taken_back_at = Some(now());
+        }
+        put(&store, &d).unwrap();
+        f.undo(&store, &second).unwrap();
+        assert_eq!(read(&f.claude()), "- Answer in French.\n");
+        let d = decision(&store, &second);
+        assert!(d.undone_at.is_some());
+        assert!(d.writes.iter().all(|w| !w.confirmed && w.left.is_none()));
     }
 }
