@@ -87,6 +87,16 @@ bounded conversation snapshots including archived follow-ups, and persistent wee
 Visual Reviews (2026-11-14): Overview, pattern evidence, experiments with durable dated follow-up,
 and report history; bounded tool-free projection of existing reports, original source links and
 explicit coverage; shared settings with weekly explanation ([decision](adr/reviews-interface.md)).
+Subjects to decide (2026-11-27, [decision](adr/reviews-subjects-and-decisions.md)), in pieces:
+1. done: the daemon's data and methods: subjects with stable ids and four kinds of fix beside
+   patterns and experiments, measures counted from the event log with their past weeks, weight,
+   `reviews.decide` and `reviews.undo` (state only, Apply refused), declined subjects kept declined
+   unless worse, withdrawal of an applied fix without effect after two weeks.
+2. the Reviews screen of subjects, replacing patterns and experiments. The phone's screen is an open
+   question of the decision; if it is built, the phone's copy of the protocol and its allowlist
+   need `reviews.decide` and `reviews.undo`.
+3. applying a personal instruction and a permission, and their undo, in the agents' own files.
+4. the agent a code subject starts at the weekly review, and its draft pull request.
 
 ### Routines (story 56, 2026-11-08)
 

@@ -15,6 +15,7 @@ use std::{
 
 mod analysis;
 mod data;
+mod subjects;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +26,16 @@ pub(crate) struct ReviewInsights {
 
 pub fn info(d: &Daemon) -> Result<ReviewsInfo> {
     let today = Local::now().date_naive();
+    // The present screen reads none of the subjects: an error reading them must not hide it.
+    let (subjects, counted_week, moved) = subjects::list(&d.store, Local::now())
+        .and_then(|subjects| {
+            let (week, moved) = subjects::moved(&d.store, &subjects)?;
+            Ok((subjects, week, moved))
+        })
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not read the review subjects");
+            (Vec::new(), None, Vec::new())
+        });
     let projection = data::projection(&d.store)?;
     let seq = data::source_seq(&d.store)?;
     let reports = data::reports(&d.store)?;
@@ -64,7 +75,31 @@ pub fn info(d: &Daemon) -> Result<ReviewsInfo> {
         } else {
             None
         },
+        moved,
+        counted_week,
+        subjects,
     })
+}
+
+/// Records a decision on subjects; it changes nothing outside the daemon's store.
+pub fn decide(d: &Daemon, params: ReviewDecideParams) -> Result<ReviewsInfo> {
+    subjects::decide(&d.store, params, &now())?;
+    info(d)
+}
+
+pub fn undo(d: &Daemon, params: ReviewUndoParams) -> Result<ReviewsInfo> {
+    subjects::undo(&d.store, &params.decision_id, &now())?;
+    info(d)
+}
+
+/// Counts the subjects' measures again for the weekly review of `sunday`, and withdraws applied
+/// fixes without effect.
+pub(crate) fn weekly_count(d: &Daemon, sunday: NaiveDate) -> Result<()> {
+    subjects::weekly(&d.store, sunday)
+}
+
+pub(crate) fn subject_decisions(store: &Store) -> Result<Vec<ReviewDecision>> {
+    subjects::decisions(store)
 }
 
 pub fn refresh(d: &Arc<Daemon>) -> Result<ReviewsInfo> {
@@ -117,6 +152,13 @@ pub fn refresh(d: &Arc<Daemon>) -> Result<ReviewsInfo> {
             let answer:AgentAskResult=serde_json::from_value(answer)?;
             let projection=analysis::parse(&answer.text,&input,data::projection(&d.store)?.as_ref())?;
             d.store.kv_set("reviews.projection",&serde_json::to_string(&projection)?)?;
+            // The subjects are not shown yet: failing to keep them must not fail the projection.
+            let kept=subjects::stored(&d.store)
+                .and_then(|previous|analysis::subjects(&answer.text,&input,&previous))
+                .and_then(|proposed|subjects::merge(&d.store,proposed,Local::now()));
+            if let Err(error)=kept {
+                tracing::warn!(%error,"could not keep the review subjects");
+            }
             Ok::<_,Error>(())
         }.await;
         if let Err(error) = result {

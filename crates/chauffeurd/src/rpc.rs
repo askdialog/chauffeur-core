@@ -306,9 +306,11 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::RoutineSuggestionCreate(_)
         | ClientCall::RoutineSuggestionSet(_)) => handle_routine(daemon, call).await,
         ClientCall::ActivityList(params) => to_value(crate::activity::list(&daemon.store, params)?),
-        ClientCall::ReviewsInfo(_) => to_value(crate::reviews::info(daemon)?),
-        ClientCall::ReviewsRefresh(_) => to_value(crate::reviews::refresh(daemon)?),
-        ClientCall::ReviewsFollowUp(params) => to_value(crate::reviews::follow_up(daemon, params)?),
+        call @ (ClientCall::ReviewsInfo(_)
+        | ClientCall::ReviewsRefresh(_)
+        | ClientCall::ReviewsFollowUp(_)
+        | ClientCall::ReviewsDecide(_)
+        | ClientCall::ReviewsUndo(_)) => handle_reviews(daemon, call),
         ClientCall::ConductorImport(params) => {
             to_value(crate::conductor::import(daemon, params).await?)
         }
@@ -1138,6 +1140,20 @@ fn handle_instructions(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> 
             to_value(crate::global_instructions::change_for(daemon, &params)?)
         }
         _ => unreachable!("only global instruction calls reach this handler"),
+    }
+}
+
+/// Reviews: out of `handle_other`, whose poll frame is at the edge of a worker's stack when a
+/// transfer reenters it (each arm left there grows it in a debug build).
+#[inline(never)]
+fn handle_reviews(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
+    match call {
+        ClientCall::ReviewsInfo(_) => to_value(crate::reviews::info(daemon)?),
+        ClientCall::ReviewsRefresh(_) => to_value(crate::reviews::refresh(daemon)?),
+        ClientCall::ReviewsFollowUp(params) => to_value(crate::reviews::follow_up(daemon, params)?),
+        ClientCall::ReviewsDecide(params) => to_value(crate::reviews::decide(daemon, params)?),
+        ClientCall::ReviewsUndo(params) => to_value(crate::reviews::undo(daemon, params)?),
+        _ => unreachable!("only Reviews calls reach this handler"),
     }
 }
 

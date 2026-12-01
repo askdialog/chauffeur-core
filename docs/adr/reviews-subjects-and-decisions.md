@@ -1,0 +1,41 @@
+# Reviews are subjects to decide, each arriving with its fix prepared
+
+- **Date:** 2026-11-27 (also 2026-11-29)
+- **Status:** accepted; four questions left open
+
+## Context
+
+[reviews-interface](reviews-interface.md) and [reviews-fix-with-an-agent](reviews-fix-with-an-agent.md) made Reviews a place to read patterns and experiments and to record follow-up by hand. Looked at on 2026-11-27, after a month: 8 patterns and 6 experiments were shown, one follow-up had been recorded, and the last five reports had not been read. A list to read is not acted on.
+
+## Decision
+
+Decided with Justin:
+
+- **Agentic, not a list nobody reads** (2026-11-27). The review arrives with the work prepared.
+- **No cap on the number of subjects** (2026-11-27). Every subject of the week is shown, sorted by weight. This replaces "one to three experiments" of [reviews-learn-across-days](reviews-learn-across-days.md) as what the screen shows.
+- **Evidence, a measure and a prepared fix** (2026-11-27). Each subject carries its evidence, a measure, and a prepared fix. The user applies, declines or postpones it, and an answer of one line is a decision, recorded as the follow-up.
+- **Four kinds of fix** (2026-11-29).
+  - *A personal instruction*: a line for the user's own instruction files (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, see [memory-in-the-agents-own-files](memory-in-the-agents-own-files.md)), applied in one click and undone; several can be applied together.
+  - *A permission*: a right granted to an agent (an allow rule), never grouped with instructions, applied by a click of its own, undone.
+  - *Code*: a change to a repo.
+  - *External*: a change in a system Chauffeur does not write (a tracker, a chat tool): proposed only, never done by Chauffeur; the user says when they did it.
+- **A code subject is prepared by an agent the review starts** (2026-11-29, option A). For a code subject the review starts an agent on its own, in a workspace, and the user finds a draft pull request; nothing is ever merged by a review. This replaces "Reviews remain analysis only: no code changes, … or agent delegation" of [reviews-learn-across-days](reviews-learn-across-days.md).
+- **The weekly review stays on Sunday at 18:00 local** (2026-11-29).
+- **The daemon measures, and withdraws what does not work** (2026-11-27, in principle). The daemon counts the measures again by itself each week, and an experiment with no effect after two weeks is withdrawn without the user.
+
+### Open, not decided
+
+Proposed and not decided; nothing is built that depends on them:
+
+- What Decline does to a code subject's draft pull request and workspace.
+- When a postponed subject comes back.
+- Whether the first review after the change prepares code fixes, or only the other kinds.
+- A notification on Monday, and the phone's screen.
+
+## Consequences
+
+- It ships in pieces. The first is the daemon's data and methods: subjects with a stable id, their measures counted from the event log, decisions and their undo, withdrawal. It changes nothing the user sees. Then the screen; then applying an instruction and a permission (the daemon's first writes for Reviews to the user's own instruction files and agent settings); then the agent a code subject starts.
+- Until applying is built, `reviews.decide` refuses Apply with a message saying so, rather than record a fix that was not made.
+- The model proposes, the daemon checks and counts. A subject's evidence names only source events the daemon supplied, as for patterns; a measure is counted by the daemon, never taken from the model; a measure it cannot count is unknown, never zero.
+- Patterns, experiments and `reviews.follow_up` stay, and what they recorded stays readable, while the present screen shows them. Subjects sit beside them.
+- How a subject is weighed, what "worse" means for a declined subject and "no effect" for an applied one, are the implementation's (`docs/SPEC.md`, Reviews across days), not decisions of this record.

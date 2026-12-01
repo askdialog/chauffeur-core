@@ -472,6 +472,17 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         ReviewsFollowUp(crate::reviews::ReviewFollowUpParams) -> crate::reviews::ReviewsInfo,
+        /// Records the user's decision on one or several subjects: apply, decline, later, or done
+        /// for an external one. Records state only; applying is refused until it is built.
+        #[serde(rename = "reviews.decide")]
+        #[access(User)]
+        #[relay(Local)]
+        ReviewsDecide(crate::reviews::ReviewDecideParams) -> crate::reviews::ReviewsInfo,
+        /// Undoes a recorded decision; undoing it again changes nothing.
+        #[serde(rename = "reviews.undo")]
+        #[access(User)]
+        #[relay(Local)]
+        ReviewsUndo(crate::reviews::ReviewUndoParams) -> crate::reviews::ReviewsInfo,
 
         /// The user's activity between two instants, every workspace included, archived ones
         /// too: the workspaces and chats they wrote in, their messages and each chat's last

@@ -154,6 +154,15 @@ pub struct ReviewsInfo {
     pub coverage_start: String,
     pub coverage_end: String,
     pub next_weekly: Option<String>,
+    /// The subjects of the latest weekly review and every decided one, heaviest first.
+    #[serde(default)]
+    pub subjects: Vec<ReviewSubject>,
+    /// What changed at the latest weekly review, compared with the one before.
+    #[serde(default)]
+    pub moved: Vec<ReviewMove>,
+    /// The Sunday of the latest weekly count of the measures.
+    #[serde(default)]
+    pub counted_week: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
@@ -166,4 +175,203 @@ pub struct ReviewFollowUpParams {
     pub source_seq: Option<i64>,
     /// Retrying the same user action saves it once.
     pub idempotency_key: String,
+}
+
+/// What a subject's fix changes, which also says how it is decided (docs/adr/reviews-subjects-and-decisions.md).
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReviewFix {
+    /// A line for the user's own instruction files (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`).
+    Instruction {
+        line: String,
+        agents: Vec<crate::model::AgentKind>,
+    },
+    /// A right granted to one agent: an allow rule in its settings.
+    Permission {
+        rule: String,
+        agent: crate::model::AgentKind,
+    },
+    /// A change to repos, prepared by an agent in a workspace of its own.
+    Code { repos: Vec<String>, brief: String },
+    /// A change in a system Chauffeur does not write; the user makes it and says so.
+    External { system: String, steps: Vec<String> },
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReviewSubjectKind {
+    Instruction,
+    Permission,
+    Code,
+    External,
+}
+
+impl ReviewFix {
+    pub fn kind(&self) -> ReviewSubjectKind {
+        match self {
+            Self::Instruction { .. } => ReviewSubjectKind::Instruction,
+            Self::Permission { .. } => ReviewSubjectKind::Permission,
+            Self::Code { .. } => ReviewSubjectKind::Code,
+            Self::External { .. } => ReviewSubjectKind::External,
+        }
+    }
+}
+
+/// How a measure is counted. Only what the daemon can count again from its event log is
+/// counted; anything else is kept as the model described it and shown as unknown.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReviewCounting {
+    /// The user's own messages (not an agent's, not pasted text) containing one of the phrases,
+    /// case-insensitively and as whole words; with `whole_message`, made of nothing else.
+    UserMessages {
+        phrases: Vec<String>,
+        whole_message: bool,
+    },
+    /// The daemon cannot count it: no value, never zero.
+    Unknown { description: String },
+}
+
+/// One week of a measure: from the Sunday 18:00 before `week_end` to `week_end`'s 18:00, local time,
+/// the span between two weekly reviews.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ReviewMeasureWeek {
+    pub week_end: String,
+    pub count: u32,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ReviewMeasure {
+    /// What is counted, as the user reads it ("“traduis” you typed").
+    pub label: String,
+    pub counting: ReviewCounting,
+    /// Oldest first; only weeks the event log covers whole. Empty for an unknown measure.
+    pub weeks: Vec<ReviewMeasureWeek>,
+    pub counted_at: Option<String>,
+}
+
+/// What a subject is sorted by: `value` = `occurrences` × `minutes_each`, minutes of the user's
+/// time a week.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ReviewWeight {
+    pub value: u32,
+    /// The measure's last counted week when the daemon can count it; otherwise the number of
+    /// distinct chat-days among the subject's evidence, a lower bound.
+    pub occurrences: u32,
+    pub counted: bool,
+    /// The model's estimate of what one occurrence costs the user, 1–240 minutes; not checked.
+    pub minutes_each: u32,
+    pub cost_reason: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReviewSubjectState {
+    Open,
+    Applied,
+    Declined,
+    Later,
+    /// An external fix the user said they made.
+    Done,
+    /// Applied, then withdrawn by the daemon after two weeks without effect.
+    Withdrawn,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReviewDecisionAction {
+    Apply,
+    Decline,
+    Later,
+    /// For an external subject only: the user made the change themselves.
+    Done,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ReviewDecision {
+    /// The idempotency key of the request that recorded it.
+    pub id: String,
+    pub subject_ids: Vec<String>,
+    pub action: ReviewDecisionAction,
+    /// The user's line; for a decline, its reason.
+    pub note: Option<String>,
+    pub recorded_at: String,
+    pub undone_at: Option<String>,
+}
+
+/// Why the daemon withdrew an applied fix: the weeks before and after it, as counted.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ReviewWithdrawal {
+    pub at: String,
+    pub before: Vec<ReviewMeasureWeek>,
+    pub after: Vec<ReviewMeasureWeek>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct ReviewSubject {
+    /// Stable across weeks.
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub fix: ReviewFix,
+    /// Source events the daemon supplied, at most one per chat and local day.
+    pub evidence: Vec<ReviewEvidence>,
+    pub weight: ReviewWeight,
+    pub measure: ReviewMeasure,
+    pub state: ReviewSubjectState,
+    /// Declined, then worse: shown again as open, its decline kept in `decisions`.
+    pub worse_since_declined: bool,
+    /// The decisions naming it, oldest first, undone ones included.
+    pub decisions: Vec<ReviewDecision>,
+    pub withdrawal: Option<ReviewWithdrawal>,
+    pub first_proposed: String,
+    pub last_proposed: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReviewMoveKind {
+    New,
+    Up,
+    Down,
+    Withdrawn,
+    Returned,
+}
+
+/// A change since the previous weekly review.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ReviewMove {
+    pub subject_id: String,
+    pub kind: ReviewMoveKind,
+    pub from: Option<u32>,
+    pub to: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct ReviewDecideParams {
+    pub subject_ids: Vec<String>,
+    pub action: ReviewDecisionAction,
+    pub note: Option<String>,
+    /// Retrying the same user action records it once.
+    pub idempotency_key: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct ReviewUndoParams {
+    pub decision_id: String,
 }

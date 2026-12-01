@@ -102,6 +102,9 @@ const report = (date: string, more: Partial<ReviewReport> = {}): ReviewReport =>
 });
 
 const info = (more: Partial<ReviewsInfo> = {}): ReviewsInfo => ({
+  subjects: [],
+  moved: [],
+  counted_week: null,
   source_seq: 1,
   auto_refresh_enabled: true,
   projection: null,

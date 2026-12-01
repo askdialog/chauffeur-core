@@ -23,16 +23,16 @@ const MESSAGE_CHARS: usize = 800;
 const ANSWER_CHARS: usize = 2_000;
 
 /// A user message as the event log keeps it.
-struct Written {
-    at: String,
+pub(crate) struct Written {
+    pub(crate) at: String,
     workspace_id: String,
     chat_id: String,
-    text: String,
+    pub(crate) text: String,
 }
 
 impl Store {
     /// The user's own messages in `[since, until)`, oldest first.
-    fn written_between(&self, since: &str, until: &str) -> Result<Vec<Written>> {
+    pub(crate) fn written_between(&self, since: &str, until: &str) -> Result<Vec<Written>> {
         self.read(|c| {
             c.prepare(
                 "SELECT e.ts, e.workspace_id, e.chat_id, json_extract(e.payload, '$.event.event.text')

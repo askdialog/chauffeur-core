@@ -156,7 +156,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A child workspace's requests reach its parent, where the user or the parent's agent answers them](child-questions-reach-the-parent.md) | 2026-11-14 | accepted |
 | [Deliverables keep their versions](deliverable-versions.md) | 2026-11-14 | accepted |
 | [Reviews has an overview, evidence and dated recommendation follow-up](reviews-interface.md) | 2026-11-14 | accepted |
-| [Reviews learn across days and follow their recommendations](reviews-learn-across-days.md) | 2026-11-14 | accepted |
+| [Reviews learn across days and follow their recommendations](reviews-learn-across-days.md) | 2026-11-14 | accepted; "one to three experiments" as what the screen shows, and "analysis only" (no code changes or agent delegation), superseded by [reviews-subjects-and-decisions](reviews-subjects-and-decisions.md) |
 | [Slide decks are chat deliverables with a reader, presenting and text editing](slide-decks.md) | 2026-11-14 | accepted |
 | [The phone creates a workspace on the Mac](mobile-workspace-creation.md) | 2026-11-15 | accepted |
 | [Reviews starts a fix in a new workspace and records the decision](reviews-fix-with-an-agent.md) | 2026-11-15 | accepted |
@@ -203,5 +203,6 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Codex is updated from Chauffeur, in Settings › Agents and beside the error it causes](update-codex-from-chauffeur.md) | 2026-11-26 | accepted |
 | [A design share's link shows a preview of the design to anyone who has it](design-link-previews.md) | 2026-11-27 | accepted |
 | [Memory and global instructions stay in the agents' own files](memory-in-the-agents-own-files.md) | 2026-11-27 | accepted |
+| [Reviews are subjects to decide, each arriving with its fix prepared](reviews-subjects-and-decisions.md) | 2026-11-27 | accepted; four questions left open |
 | [Each workspace has a board its agent keeps: steps and a note](workspace-board.md) | 2026-11-28 | accepted |
 | [A Claude exploration's sandbox reaches macOS's trustd, so that `gh` verifies GitHub's certificate](exploration-sandbox-reaches-trustd.md) | 2026-11-30 | accepted |
