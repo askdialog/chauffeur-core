@@ -60,9 +60,18 @@ type OpenSource = (workspaceId: string, chatId: string, sourceSeq?: number) => P
 type Filter = "all" | ReviewSubjectKind;
 export type ReviewsTab = "week" | "patterns" | "experiments" | "history";
 
-// What the user typed on the cards and the refusals shown outlive the page: opening an evidence
-// conversation unmounts it, and a refusal may arrive meanwhile. Maps: a subject id is any string.
-const kept = { answers: new Map<string, string>(), errors: new Map<string, string>() };
+// What the user typed on the cards, the refusals shown and the requests under way outlive the page:
+// opening an evidence conversation unmounts it, and an answer may arrive meanwhile. A request still
+// under way is not sent twice, and a retry sends its key again, so the daemon records it once. Maps:
+// a subject id is any string.
+const kept = {
+  answers: new Map<string, string>(),
+  errors: new Map<string, string>(),
+  keys: new Map<string, string>(),
+  pending: null as string | null,
+  pages: new Set<() => void>(),
+};
+const keptChanged = () => kept.pages.forEach((render) => render());
 
 /** How many observations the evidence panel lists before "Show more". */
 const EVIDENCE_PAGE = 12;
@@ -100,11 +109,13 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
   const [focused, setFocused] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [, setKeptVersion] = useState(0);
-  const keptChanged = useCallback(() => setKeptVersion((n) => n + 1), []);
-  const [busy, setBusy] = useState<string | null>(null);
+  useEffect(() => {
+    const render = () => setKeptVersion((n) => n + 1);
+    kept.pages.add(render);
+    return () => void kept.pages.delete(render);
+  }, []);
+  const busy = kept.pending;
   const [evidenceOf, setEvidenceOf] = useState<string | null>(null);
-  // A request retried after a failure sends the same key: the daemon records it once.
-  const keys = useRef(new Map<string, string>());
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const answerFields = useRef(new Map<string, HTMLInputElement>());
   const now = useNow(info.subjects.some((s) => s.code_fix?.state === "preparing"));
@@ -135,7 +146,7 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
       }
       keptChanged();
     },
-    [keptChanged],
+    [],
   );
 
   /**
@@ -150,20 +161,19 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
       done: string,
       { errorAt = ids, sentNote = null }: { errorAt?: string[]; sentNote?: { id: string; note: string } | null } = {},
     ): Promise<ReviewsInfo | null> => {
-      if (gate.mutating) return null;
-      const key = keys.current.get(busyKey) ?? crypto.randomUUID();
-      keys.current.set(busyKey, key);
-      setBusy(busyKey);
+      if (gate.mutating || kept.pending) return null;
+      const key = kept.keys.get(busyKey) ?? crypto.randomUUID();
+      kept.keys.set(busyKey, key);
+      kept.pending = busyKey;
       setError(errorAt, null);
       const ticket = gate.beginMutation();
       try {
         const next = await request(key);
         onSaved(ticket, next);
-        keys.current.delete(busyKey);
+        kept.keys.delete(busyKey);
         // Cleared only while it is still what was sent: an edit made meanwhile stays.
         if (sentNote && (kept.answers.get(sentNote.id) ?? "").trim() === sentNote.note) {
           kept.answers.delete(sentNote.id);
-          keptChanged();
         }
         toast(done);
         return next;
@@ -172,10 +182,11 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
         return null;
       } finally {
         gate.endMutation();
-        setBusy(null);
+        kept.pending = null;
+        keptChanged();
       }
     },
-    [gate, onSaved, setError, keptChanged],
+    [gate, onSaved, setError],
   );
 
   const decide = useCallback(
@@ -186,7 +197,7 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
         `${action}:${ids.join(",")}:${note}`,
         (key) => client.call("reviews.decide", { subject_ids: ids, action, note: note || null, idempotency_key: key }),
         done,
-        ids.length > 1 ? { errorAt: [bulkKey(ids)] } : { sentNote: { id: ids[0]!, note } },
+        ids.length > 1 ? { errorAt: [bulkKey(ids), ...ids] } : { sentNote: { id: ids[0]!, note } },
       );
       if (ok) setSelected((all) => new Set([...all].filter((id) => !ids.includes(id))));
     },
@@ -299,7 +310,8 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
     focused: focused === s.id,
     expanded: expanded === s.id,
     busy,
-    error: kept.errors.get(s.id) ?? null,
+    // A refusal of the selected instructions shows once, above their diff, while they stay selected.
+    error: chosen.some((c) => c.id === s.id) && kept.errors.has(bulkKey(chosen.map((c) => c.id))) ? null : kept.errors.get(s.id) ?? null,
     answer: kept.answers.get(s.id) ?? "",
     onAnswer: (text: string) => {
       kept.answers.set(s.id, text);
@@ -659,6 +671,7 @@ function Card({ subject: s, now, busy, error, answer, onAnswer, answerRef, onAct
   const kind = kindOf(s);
   const primary = primaryAction(s);
   const decision = standingDecision(s);
+  const laterTogether = s.state === "later" ? decision?.subject_ids.length ?? 1 : 1;
   return (
     <div className="border-t border-line px-4 pb-4 pt-3 @3xl:pl-[150px]" data-testid="reviews-card">
       {s.summary && <h4 className="text-[14px] font-medium leading-snug">{s.summary}</h4>}
@@ -721,7 +734,7 @@ function Card({ subject: s, now, busy, error, answer, onAnswer, answerRef, onAct
             </Button>
             {s.state === "later" && (
               <Button variant="ghost" onClick={onUndo} disabled={busy !== null} data-testid="reviews-undo-later">
-                <Undo2 size={12} /> Undo Later
+                <Undo2 size={12} /> Undo Later{laterTogether > 1 ? ` for all ${laterTogether}` : ""}
               </Button>
             )}
             {s.state === "open" && (
