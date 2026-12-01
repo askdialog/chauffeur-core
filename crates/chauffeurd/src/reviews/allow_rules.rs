@@ -605,7 +605,7 @@ mod tests {
             removed("{\"permissions\": {\"allow\": [\n  \"A\"\n]}}", "A"),
             "{\"permissions\": {\"allow\": [\n  \n]}}"
         );
-        assert_eq!(
+        assert!(
             remove(
                 PATH,
                 "{\"permissions\": {\"allow\": [\"B\\u0061sh\"]}}",
@@ -614,7 +614,6 @@ mod tests {
             )
             .unwrap()
             .is_err(),
-            true,
             "a rule the user wrote otherwise is theirs"
         );
         assert_eq!(
