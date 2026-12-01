@@ -497,7 +497,10 @@ async fn a_multi_repo_workspace_is_created_archived_and_restored() {
     let setup = a.join("setup-ran.txt");
     eventually("the setup script", || setup.exists()).await;
     let setup_out = std::fs::read_to_string(&setup).unwrap();
-    assert!(setup_out.starts_with("46100 "), "{setup_out}");
+    assert!(
+        setup_out.starts_with(&format!("{} ", ws.port_base)),
+        "{setup_out}"
+    );
     assert!(setup_out.trim_end().ends_with("repo-b"), "{setup_out}");
 
     // An agent worktree group, cut from the workspace's HEAD.
