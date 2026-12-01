@@ -1103,3 +1103,30 @@ async fn a_grouped_decline_closes_each_draft_a_retry_turn_included() {
     }
     f.d.chats.sidecar.shutdown().await;
 }
+
+#[tokio::test]
+async fn decline_closes_a_draft_reopened_since_it_was_seen_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    prepare_due(&f.d).await.unwrap();
+    f.open_pr("schema", 5);
+    let set = |state: &str| {
+        let mut prs: Vec<Value> =
+            serde_json::from_slice(&std::fs::read(f.gh.join("gh-prs.json")).unwrap()).unwrap();
+        prs[0]["state"] = state.into();
+        std::fs::write(f.gh.join("gh-prs.json"), serde_json::to_vec(&prs).unwrap()).unwrap();
+    };
+    set("CLOSED");
+    f.turn_ends("schema", None).await;
+    assert!(f.fix("schema").pull_requests[0].closed_at.is_some());
+    set("OPEN");
+    f.decide("schema", ReviewDecisionAction::Decline)
+        .await
+        .unwrap();
+    assert!(
+        f.calls()
+            .contains("pr close https://github.com/acme/repo/pull/5\n")
+    );
+    f.d.chats.sidecar.shutdown().await;
+}

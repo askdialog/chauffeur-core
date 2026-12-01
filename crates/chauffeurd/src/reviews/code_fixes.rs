@@ -1139,7 +1139,8 @@ fn begin(d: &Daemon, subject: &str, decision: &str, workspace: &str) -> Result<D
 
 /// Closes the fix's pull requests: each recorded one still open, named by its address whatever
 /// its workspace's branches are now; then the open ones of `worktrees` its agent opened but that
-/// are not recorded yet (`agents`: as the user it runs as, since it started). What it could not
+/// are not recorded yet (`agents`: as the user it runs as, since it started), or that were seen
+/// closed and are open again. What it could not
 /// close, in `left`. Another pull request is never the fix's.
 async fn close(
     d: &Arc<Daemon>,
@@ -1186,19 +1187,25 @@ async fn close(
             }
         };
         let url = pr["url"].as_str().unwrap_or_default().to_string();
+        let known = fix.pull_requests.iter().position(|p| p.url == url);
+        let reopened = known.is_some_and(|i| fix.pull_requests[i].closed_at.is_some());
+        // Recorded and open: closed by the pass above. Recorded closed, open again: reopened.
         if url.is_empty()
-            || !agents(&pr, login.as_deref(), Some(&started))
-            || fix.pull_requests.iter().any(|p| p.url == url)
+            || (known.is_some() && !reopened)
+            || (known.is_none() && !agents(&pr, login.as_deref(), Some(&started)))
         {
             continue;
         }
         let args = forge_args(forge, &["close"], number, &url);
         match crate::prs::forge_cli(d, forge, std::path::Path::new(&tree.clone_path), &args).await {
-            Ok(()) => {
-                let mut closed = recorded(&tree, number, &pr);
-                closed.closed_at = Some(now());
-                fix.pull_requests.push(closed);
-            }
+            Ok(()) => match known {
+                Some(i) => fix.pull_requests[i].closed_at = Some(now()),
+                None => {
+                    let mut closed = recorded(&tree, number, &pr);
+                    closed.closed_at = Some(now());
+                    fix.pull_requests.push(closed);
+                }
+            },
             Err(error) => left.push(format!("{url} was not closed: {error}")),
         }
     }
