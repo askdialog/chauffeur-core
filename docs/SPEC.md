@@ -159,7 +159,15 @@ postpones, a one-line answer being the decision. A code subject's fix is a draft
 agent the review starts prepares, the first review after the update included; Apply marks it ready
 for review, Decline closes it, archives its workspace and stops its agent; nothing is merged by a
 review. A postponed subject comes back at the next weekly review. The weekly review stays on Sunday
-at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews screen unchanged):
+at 18:00. The Reviews screen opens on This week: one row per subject, heaviest first, with its kind,
+this week's measure and its fix's state, Apply (Allow for a permission, I did it for an external one,
+Prepare now for a code fix not started), Decline and Later on the row, the row unfolding into the whole
+card (evidence, measure by week, weight, the fix, the agent of a code fix, the risk); personal
+instructions alone are selected and applied together, with one diff; a refusal of the daemon shows
+on the card, which stays as it was; a line typed on a card is the decision's note (↵ declines with
+it); decided subjects are listed below with Undo, Reopen or Decide now; then What moved. Patterns,
+Experiments and Report history are its other tabs. J/K, ↵, A, D, L, R and X act on the list, never
+while typing. In the daemon:
 - The projection also returns subjects, with no cap, kept in `review_subjects` under a stable id
   across refreshes (an earlier id is reused for the same id or title). Evidence names only source
   events the daemon supplied, at most one per chat and local day; a subject with none, or whose fix
