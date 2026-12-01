@@ -770,6 +770,9 @@ pub(super) fn decide(
         Ok(())
     });
     if cleaned.is_ok() && !left.is_empty() {
+        if let Err(error) = forget(store, &decision.id) {
+            tracing::warn!(%error, decision = %decision.id, "could not forget a decision whose fix was taken back");
+        }
         return Err(Error::Conflict(format!(
             "Chauffeur wrote the fix but could not record it ({error}), and left it where it was \
              changed meanwhile: {}",

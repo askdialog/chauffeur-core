@@ -102,6 +102,12 @@ pub(super) fn apply(
             .iter()
             .filter_map(|a| instruction_agent(*a))
             .collect();
+        if agents.is_empty() {
+            return Err(Error::BadRequest(format!(
+                "“{}” names no agent with an instruction file (Claude Code or Codex): decline it",
+                subject.title
+            )));
+        }
         wanted.push((line.clone(), agents));
     }
     files::add_instructions(homes, &wanted, &mut |added| {

@@ -116,8 +116,9 @@ pub(super) fn remove(
         .collect();
     // Where the bytes inserted are all still around it, that copy is Chauffeur's.
     let exact = |k: usize| {
+        // The rule is what `inserted` ends with, past any key it made.
         inserted
-            .find(&written)
+            .rfind(&written)
             .and_then(|before| items[k].start.checked_sub(before))
             .filter(|&from| text.get(from..from + inserted.len()) == Some(inserted))
     };
