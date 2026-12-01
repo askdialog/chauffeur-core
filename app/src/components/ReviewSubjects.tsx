@@ -60,6 +60,10 @@ type OpenSource = (workspaceId: string, chatId: string, sourceSeq?: number) => P
 type Filter = "all" | ReviewSubjectKind;
 export type ReviewsTab = "week" | "patterns" | "experiments" | "history";
 
+// What the user typed on the cards and the refusals shown outlive the page: opening an evidence
+// conversation unmounts it, and a refusal may arrive meanwhile. Maps: a subject id is any string.
+const kept = { answers: new Map<string, string>(), errors: new Map<string, string>() };
+
 /** How many observations the evidence panel lists before "Show more". */
 const EVIDENCE_PAGE = 12;
 
@@ -95,8 +99,8 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
   const [expanded, setExpanded] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [, setKeptVersion] = useState(0);
+  const keptChanged = useCallback(() => setKeptVersion((n) => n + 1), []);
   const [busy, setBusy] = useState<string | null>(null);
   const [evidenceOf, setEvidenceOf] = useState<string | null>(null);
   // A request retried after a failure sends the same key: the daemon records it once.
@@ -123,15 +127,16 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
     setSelected((all) => ([...all].every((id) => open.has(id)) ? all : new Set([...all].filter((id) => open.has(id)))));
   }, [instructionIds]);
 
-  const setError = (ids: string[], message: string | null) =>
-    setErrors((all) => {
-      const next = { ...all };
+  const setError = useCallback(
+    (ids: string[], message: string | null) => {
       for (const id of ids) {
-        if (message) next[id] = message;
-        else delete next[id];
+        if (message) kept.errors.set(id, message);
+        else kept.errors.delete(id);
       }
-      return next;
-    });
+      keptChanged();
+    },
+    [keptChanged],
+  );
 
   /**
    * Sends one write; the daemon's answer replaces the page, its refusal stays where `errorAt` is
@@ -143,7 +148,7 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
       busyKey: string,
       request: (key: string) => Promise<ReviewsInfo>,
       done: string,
-      { errorAt = ids, sentNote = null }: { errorAt?: string[]; sentNote?: string | null } = {},
+      { errorAt = ids, sentNote = null }: { errorAt?: string[]; sentNote?: { id: string; note: string } | null } = {},
     ): Promise<ReviewsInfo | null> => {
       if (gate.mutating) return null;
       const key = keys.current.get(busyKey) ?? crypto.randomUUID();
@@ -155,11 +160,10 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
         const next = await request(key);
         onSaved(ticket, next);
         keys.current.delete(busyKey);
-        if (sentNote) {
-          setAnswers((all) => {
-            const { [sentNote]: _sent, ...rest } = all;
-            return rest;
-          });
+        // Cleared only while it is still what was sent: an edit made meanwhile stays.
+        if (sentNote && (kept.answers.get(sentNote.id) ?? "").trim() === sentNote.note) {
+          kept.answers.delete(sentNote.id);
+          keptChanged();
         }
         toast(done);
         return next;
@@ -171,22 +175,22 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
         setBusy(null);
       }
     },
-    [gate, onSaved],
+    [gate, onSaved, setError, keptChanged],
   );
 
   const decide = useCallback(
     async (ids: string[], action: ReviewDecisionAction, done: string) => {
-      const note = ids.length === 1 ? (answers[ids[0]!] ?? "").trim() : "";
+      const note = ids.length === 1 ? (kept.answers.get(ids[0]!) ?? "").trim() : "";
       const ok = await send(
         ids,
         `${action}:${ids.join(",")}:${note}`,
         (key) => client.call("reviews.decide", { subject_ids: ids, action, note: note || null, idempotency_key: key }),
         done,
-        ids.length > 1 ? { errorAt: [bulkKey(ids)] } : { sentNote: ids[0]! },
+        ids.length > 1 ? { errorAt: [bulkKey(ids)] } : { sentNote: { id: ids[0]!, note } },
       );
       if (ok) setSelected((all) => new Set([...all].filter((id) => !ids.includes(id))));
     },
-    [answers, send],
+    [send],
   );
 
   const act = useCallback(
@@ -212,7 +216,7 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
         if (left) setError([s.id], left);
       });
     },
-    [send],
+    [send, setError],
   );
 
   const toggleSelected = useCallback((id: string) => {
@@ -295,9 +299,12 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
     focused: focused === s.id,
     expanded: expanded === s.id,
     busy,
-    error: errors[s.id] ?? null,
-    answer: answers[s.id] ?? "",
-    onAnswer: (text: string) => setAnswers((all) => ({ ...all, [s.id]: text })),
+    error: kept.errors.get(s.id) ?? null,
+    answer: kept.answers.get(s.id) ?? "",
+    onAnswer: (text: string) => {
+      kept.answers.set(s.id, text);
+      keptChanged();
+    },
     onToggle: () => setExpanded((id) => (id === s.id ? null : s.id)),
     onFocus: () => setFocused(s.id),
     rowRef: (el: HTMLButtonElement | null) => (el ? rows.current.set(s.id, el) : rows.current.delete(s.id)),
@@ -343,7 +350,7 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
               chosen={chosen}
               permissions={openSubjects.some((s) => kindOf(s) === "permission")}
               busy={busy === `apply:${chosen.map((s) => s.id).join(",")}:`}
-              error={errors[bulkKey(chosen.map((s) => s.id))] ?? null}
+              error={kept.errors.get(bulkKey(chosen.map((s) => s.id))) ?? null}
               onClear={() => setSelected(new Set())}
               onApply={() => void decide(chosen.map((s) => s.id), "apply", `Applied ${plural(chosen.length, "personal instruction")}`)}
             />
@@ -389,10 +396,15 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
         </>
       )}
 
-      <Moved info={info} onSubject={(id) => {
-        setExpanded(id);
-        focusRow(id);
-      }} />
+      <Moved
+        info={info}
+        onSubject={(id) => {
+          // Its row may be one a filter hides: show every kind before moving to it.
+          setFilter("all");
+          setExpanded(id);
+          window.setTimeout(() => focusRow(id), 0);
+        }}
+      />
       <Footer info={info} onTab={onTab} />
 
       <Modal open={evidenceSubject !== null} onClose={() => setEvidenceOf(null)} title="Evidence" side width={560}>
@@ -575,6 +587,7 @@ function DecidedRow(props: RowProps) {
   const line = decidedLine(s);
   const action = decidedAction(s);
   const decision = standingDecision(s);
+  const together = decision?.subject_ids.length ?? 1;
   return (
     <div
       className={cx("border-b border-l-2 border-b-line last:border-b-0", focused ? "border-l-accent bg-hover/60" : "border-l-transparent")}
@@ -609,8 +622,16 @@ function DecidedRow(props: RowProps) {
         <span className="flex justify-end">
           {action &&
             (action.kind === "undo" ? (
-              <Button size="sm" variant={s.state === "applied" ? "secondary" : "ghost"} onClick={onUndo} disabled={busy !== null} busy={decision ? busy === `undo:${decision.id}` : false} data-testid="reviews-undo">
-                {s.state === "applied" && <Undo2 size={12} />} {action.label}
+              <Button
+                size="sm"
+                variant={s.state === "applied" ? "secondary" : "ghost"}
+                onClick={onUndo}
+                disabled={busy !== null}
+                busy={decision ? busy === `undo:${decision.id}` : false}
+                title={together > 1 ? `Decided together with ${plural(together - 1, "other subject")}: this undoes all ${together}` : undefined}
+                data-testid="reviews-undo"
+              >
+                {s.state === "applied" && <Undo2 size={12} />} {together > 1 ? `${action.label} all ${together}` : action.label}
               </Button>
             ) : (
               <Button size="sm" variant="ghost" onClick={onToggle} data-testid="reviews-decide-now">
@@ -1044,11 +1065,14 @@ function Risk({ subject: s }: { subject: ReviewSubject }) {
 function DecisionFacts({ subject: s }: { subject: ReviewSubject }) {
   const decision = standingDecision(s);
   if (!decision) return null;
-  const writes = decision.writes ?? [];
+  // A decision on several instructions wrote each of them: this card names its own.
+  const writes = (decision.writes ?? []).filter((w) => w.subject_id === s.id);
+  const others = decision.subject_ids.length - 1;
   return (
     <Fact label="Decision">
       {decidedLine(s).label} {shortDay(decision.recorded_at)} {localTime(decision.recorded_at)}
       {decision.note && <span className="text-muted"> · “{decision.note}”</span>}
+      {others > 0 && <span className="block text-[12px] text-muted">Decided together with {plural(others, "other subject")}: Undo takes them all back.</span>}
       {writes.length > 0 && (
         <span className="block text-[12px] text-muted">
           Written in {[...new Set(writes.map((w) => w.path))].join(" and ")}.
