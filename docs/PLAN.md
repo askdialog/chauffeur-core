@@ -95,7 +95,10 @@ Subjects to decide (2026-11-27, [decision](adr/reviews-subjects-and-decisions.md
 2. the Reviews screen of subjects, replacing patterns and experiments. The phone's screen is an open
    question of the decision; if it is built, the phone's copy of the protocol and its allowlist
    need `reviews.decide` and `reviews.undo`.
-3. applying a personal instruction and a permission, and their undo, in the agents' own files.
+3. done (daemon, before the screen): applying a personal instruction (Settings › Global
+   instructions' code) and a Claude Code permission (`permissions.allow` of its `settings.json`),
+   recorded with what was written; undo and the withdrawal take back that alone, while it is still
+   there as written. Not yet: Codex's rules.
 4. the agent a code subject starts at the weekly review, and its draft pull request.
 
 ### Routines (story 56, 2026-11-08)

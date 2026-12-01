@@ -10,8 +10,10 @@
 //!
 //! A file is written only when it is still the one shown, whole and atomically through a
 //! temporary file of its folder, keeping its mode. A symbolic link, a file with another hard
-//! link, a file that is not regular or not UTF-8 is neither read nor written. Nothing else of
-//! Claude Code's or Codex's folders is read or written.
+//! link, a file that is not regular or not UTF-8 is neither read nor written. Reviews writes
+//! through here too: the instructions a subject adds and removes, and the allow rules of Claude
+//! Code's `settings.json`, with the same checks. Nothing else of Claude Code's or Codex's folders
+//! is read or written.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
@@ -104,6 +106,8 @@ fn agent_name(agent: InstructionAgent) -> &'static str {
 struct Loaded {
     agent: InstructionAgent,
     folder: Option<File>,
+    /// The agent's folder does not exist: it has not run on this machine.
+    no_folder: bool,
     /// The folder's device and inode: a dotfiles link pointed elsewhere is another file.
     place: Option<(u64, u64)>,
     name: &'static str,
@@ -296,19 +300,41 @@ fn load(homes: &Homes, agent: InstructionAgent) -> Loaded {
         InstructionAgent::Claude => (&homes.claude, CLAUDE_FILE),
         InstructionAgent::Codex => (&homes.codex, CODEX_FILE),
     };
+    let mut loaded = load_at(homes, agent, folder_path, name);
     let shown = |name: &str| homes.shown(&folder_path.join(name));
+    if agent == InstructionAgent::Codex
+        && let Some(folder) = &loaded.folder
+        && let Some(state) = codex_reads_override(folder, &shown(CODEX_OVERRIDE))
+    {
+        loaded.name = CODEX_OVERRIDE;
+        loaded.path = shown(CODEX_OVERRIDE);
+        loaded.replaces = Some(shown(CODEX_FILE));
+        loaded.state = state;
+    }
+    loaded
+}
+
+/// The file `name` of an agent's folder, as read now.
+fn load_at(
+    homes: &Homes,
+    agent: InstructionAgent,
+    folder_path: &Path,
+    name: &'static str,
+) -> Loaded {
     let mut loaded = Loaded {
         agent,
         folder: None,
+        no_folder: false,
         place: None,
         name,
-        path: shown(name),
+        path: homes.shown(&folder_path.join(name)),
         replaces: None,
         state: State::Missing,
     };
     let folder = match open_folder(folder_path) {
         Ok(Some(folder)) => folder,
         Ok(None) => {
+            loaded.no_folder = true;
             loaded.state = State::Problem(format!(
                 "{} has no folder {}: it has not run on this machine",
                 agent_name(agent),
@@ -325,16 +351,6 @@ fn load(homes: &Homes, agent: InstructionAgent) -> Loaded {
         }
     };
     loaded.place = folder.metadata().ok().map(|meta| (meta.dev(), meta.ino()));
-    if agent == InstructionAgent::Codex
-        && let Some(state) = codex_reads_override(&folder, &shown(CODEX_OVERRIDE))
-    {
-        loaded.name = CODEX_OVERRIDE;
-        loaded.path = shown(CODEX_OVERRIDE);
-        loaded.replaces = Some(shown(CODEX_FILE));
-        loaded.state = state;
-        loaded.folder = Some(folder);
-        return loaded;
-    }
     loaded.state = read_at(&folder, loaded.name, &loaded.path);
     loaded.folder = Some(folder);
     loaded
@@ -455,10 +471,34 @@ pub fn change(homes: &Homes, params: &InstructionChangeParams) -> Result<GlobalI
         }
     }
     let planned = plan(&files, &params.change)?;
+    let first = planned.first().map(|(agent, _)| *agent);
+    let left = write(
+        planned
+            .into_iter()
+            .map(|(agent, text)| (file(agent), text))
+            .collect(),
+    )?;
+    if !left.is_empty() {
+        return Err(Error::ConflictWith(
+            format!(
+                "The change was made, but Chauffeur could not remove its temporary file {}: \
+                 remove it by hand",
+                left.join(" and ")
+            ),
+            json!({ "changed": first }),
+        ));
+    }
+    Ok(get(homes))
+}
+
+/// Writes each file its new text: all are staged before any is put in place, and a file that
+/// cannot be puts the ones before back as they were.
+/// Returns, the change being made, the temporary files it could not remove.
+fn write(planned: Vec<(&Loaded, String)>) -> Result<Vec<String>> {
     let mut staged: Vec<(&Loaded, Staged)> = Vec::new();
-    for (agent, text) in planned {
-        match stage(file(agent), text) {
-            Ok(one) => staged.push((file(agent), one)),
+    for (file, text) in planned {
+        match stage(file, text) {
+            Ok(one) => staged.push((file, one)),
             Err(error) => {
                 for (file, one) in &staged {
                     discard(file, &one.temp);
@@ -489,34 +529,15 @@ pub fn change(homes: &Homes, params: &InstructionChangeParams) -> Result<GlobalI
                 }
                 return Err(Error::ConflictWith(
                     format!("{error}. {}", kept.join(". ")),
-                    json!({ "changed": file.agent }),
+                    json!({ "changed": file.agent, "kept": true }),
                 ));
             }
         }
     }
-    let left: Vec<String> = done
+    Ok(done
         .iter()
         .filter_map(|(file, one, _)| finish(file, one))
-        .collect();
-    if !left.is_empty() {
-        return Err(Error::ConflictWith(
-            format!(
-                "The change was made, but Chauffeur could not remove its temporary file {}: \
-                 remove it by hand",
-                left.join(" and ")
-            ),
-            json!({ "changed": params_agent(&params.change) }),
-        ));
-    }
-    Ok(get(homes))
-}
-
-/// An agent a change writes to, for the page to read the files again.
-fn params_agent(change: &InstructionChange) -> InstructionAgent {
-    touched(change)
-        .first()
-        .copied()
-        .unwrap_or(InstructionAgent::Claude)
+        .collect())
 }
 
 /// The files a change may write.
@@ -1349,6 +1370,17 @@ fn insert(
     text: &str,
     as_item: bool,
 ) -> Result<String> {
+    inserting(file, parsed, range, text, as_item).map(|(new, _)| new)
+}
+
+/// [`insert`], with the bytes it inserts.
+fn inserting(
+    file: &Loaded,
+    parsed: &Parsed,
+    range: (usize, usize),
+    text: &str,
+    as_item: bool,
+) -> Result<(String, String)> {
     let old = file.text();
     let all = lines(old);
     let eol = eol(old);
@@ -1393,7 +1425,7 @@ fn insert(
     let index = parsed.blocks.iter().filter(|b| b.start < at).count();
     let mut expected = keys(&parsed.blocks);
     expected.insert(index, key_of(text));
-    checked(file, parsed, splice(&all, at, at, &new), expected)
+    checked(file, parsed, splice(&all, at, at, &new), expected).map(|text| (text, new))
 }
 
 /// The mark of the item after one marked `mark`: the same, or the next number.
@@ -1768,7 +1800,7 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
                  from before is kept as {} in the same folder",
                 file.path, staged.temp
             ),
-            json!({ "changed": file.agent }),
+            json!({ "changed": file.agent, "kept": true }),
         )
     };
     before("undo");
@@ -1798,7 +1830,7 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
                              changed: check it in your editor",
                             file.path
                         ),
-                        json!({ "changed": file.agent }),
+                        json!({ "changed": file.agent, "kept": true }),
                     ));
                 }
             }
@@ -1836,7 +1868,7 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
                          earlier version is kept as {aside} in the same folder",
                         file.path
                     ),
-                    json!({ "changed": file.agent }),
+                    json!({ "changed": file.agent, "kept": true }),
                 ))
             }
         }
@@ -1849,12 +1881,23 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
             if swap(file, folder, &from, &to).is_err() {
                 return Err(kept());
             }
-            // Chauffeur's text is back under the temporary name, unless something saved again.
+            // Chauffeur's text is back under the temporary name, unless something saved again
+            // between the check and the exchange: that save goes back to the file's name, the
+            // version from before staying under the temporary one.
             if holds(file, folder, &staged.temp, staged) {
                 discard(file, &staged.temp);
                 Ok(())
-            } else {
+            } else if swap(file, folder, &from, &to).is_ok() {
                 Err(kept())
+            } else {
+                Err(Error::ConflictWith(
+                    format!(
+                        "{} changed while Chauffeur wrote it: its version from before is back at \
+                         its name, and what was saved meanwhile is kept as {} in the same folder",
+                        file.path, staged.temp
+                    ),
+                    json!({ "changed": file.agent, "kept": true }),
+                ))
             }
         }
     }
@@ -1945,6 +1988,339 @@ fn finish(file: &Loaded, staged: &Staged) -> Option<String> {
         || io::Error::last_os_error().kind() == io::ErrorKind::NotFound;
     let _ = folder.sync_all();
     (!removed).then(|| format!("{} in the folder of {}", staged.temp, file.path))
+}
+
+// ---- Reviews' writes (docs/adr/reviews-subjects-and-decisions.md) ----
+//
+// Each of them plans its change whole, then calls `ready` with what it will write before writing
+// anything: the caller records it there, so that a write is never made without its record. A
+// `ready` that fails writes nothing.
+
+/// Whether a write that failed may have left its new text in a file: one could not be put back.
+pub(crate) fn kept(error: &Error) -> bool {
+    matches!(error, Error::ConflictWith(_, data) if data.get("kept") == Some(&json!(true)))
+}
+
+/// Claude Code's settings, where its allow rules are.
+const CLAUDE_SETTINGS: &str = "settings.json";
+
+/// A file Reviews writes: as the user would type it, and its folder's identity, so that a folder
+/// linked to another profile since is another file.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FileAt {
+    pub path: String,
+    pub place: String,
+}
+
+impl Loaded {
+    fn at(&self) -> FileAt {
+        FileAt {
+            path: self.path.clone(),
+            place: self
+                .place
+                .map(|(dev, ino)| format!("{dev}:{ino}"))
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// An instruction Reviews added to one file.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Added {
+    pub agent: InstructionAgent,
+    pub file: FileAt,
+    /// The instruction.
+    pub text: String,
+    /// The bytes inserted, exactly: its lines with their list mark and line endings, and the
+    /// line breaks set around them.
+    pub inserted: String,
+}
+
+/// What becomes of an instruction or a rule Reviews takes back.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Taken {
+    Removed,
+    /// The file is left as it is, for this reason.
+    Left(String),
+}
+
+fn index(agent: InstructionAgent) -> usize {
+    match agent {
+        InstructionAgent::Claude => 0,
+        InstructionAgent::Codex => 1,
+    }
+}
+
+/// `file` as if it held `text`, to plan a second change on top of a first: never written.
+fn holding(file: &Loaded, text: &str) -> Loaded {
+    Loaded {
+        agent: file.agent,
+        folder: None,
+        no_folder: file.no_folder,
+        place: file.place,
+        name: file.name,
+        path: file.path.clone(),
+        replaces: file.replaces.clone(),
+        state: State::Text {
+            text: text.to_string(),
+            mode: 0,
+        },
+    }
+}
+
+/// Checks the files' new texts read as files the page can show.
+fn readable(files: &[&Loaded], texts: &[Option<String>]) -> Result<()> {
+    for (file, text) in files.iter().zip(texts) {
+        if let Some(why) = text.as_deref().and_then(unreadable) {
+            return Err(Error::BadRequest(format!(
+                "After this change {} {why}: make it in your editor",
+                file.path
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Writes the planned texts; the change being made, a temporary file left behind is only logged.
+fn write_planned(files: &[&Loaded], texts: Vec<Option<String>>) -> Result<()> {
+    let planned: Vec<(&Loaded, String)> = files
+        .iter()
+        .zip(texts)
+        .filter_map(|(file, text)| Some((*file, text?)))
+        .collect();
+    for left in write(planned)? {
+        tracing::warn!(file = %left, "could not remove a temporary file after a review's write");
+    }
+    Ok(())
+}
+
+/// Adds each instruction as a list item at the end of the files of its agents that do not hold
+/// its words yet: one write per file, every file or none. An agent that has not run on this
+/// machine is passed over, unless none of the instruction's has; any other file that cannot be
+/// written refuses them all, and so does an instruction that would not read as plain text there,
+/// which its undo could not take back. `ready` gets, for each instruction, where it will be added:
+/// nowhere when its files already hold it.
+pub(crate) fn add_instructions(
+    homes: &Homes,
+    wanted: &[(String, Vec<InstructionAgent>)],
+    ready: &mut dyn FnMut(&[Vec<Added>]) -> Result<()>,
+) -> Result<()> {
+    let _writes = WRITES.lock().unwrap();
+    let files = [
+        load(homes, InstructionAgent::Claude),
+        load(homes, InstructionAgent::Codex),
+    ];
+    let mut texts: Vec<Option<String>> = vec![None, None];
+    let mut out = Vec::new();
+    for (text, agents) in wanted {
+        let text = new_text(text)?;
+        let key = key_of(&text);
+        let mut added: Vec<Added> = Vec::new();
+        let mut absent = Vec::new();
+        for &agent in agents {
+            let i = index(agent);
+            let file = &files[i];
+            if file.no_folder {
+                if let State::Problem(why) = &file.state {
+                    absent.push(why.clone());
+                }
+                continue;
+            }
+            if let State::Problem(why) = &file.state {
+                return Err(Error::Conflict(why.clone()));
+            }
+            if added.iter().any(|a| a.agent == agent) {
+                continue;
+            }
+            let now = holding(file, texts[i].as_deref().unwrap_or(file.text()));
+            let parsed = parse(now.text());
+            if parsed.blocks.iter().any(|b| b.key == key) {
+                continue;
+            }
+            let end = lines(now.text()).len();
+            let (new, chunk) = inserting(&now, &parsed, (0, end), &text, true)?;
+            let plain = parse(&new)
+                .blocks
+                .into_iter()
+                .find(|b| b.key == key)
+                .is_some_and(|b| !b.unsure && b.text == text && confirmed(&new, b.start, b.end));
+            if !plain {
+                return Err(Error::BadRequest(format!(
+                    "“{text}” would not read as one plain instruction in {} (HTML, a link \
+                     definition or a quote): add it in your editor",
+                    file.path
+                )));
+            }
+            added.push(Added {
+                agent,
+                file: file.at(),
+                text: text.clone(),
+                inserted: chunk,
+            });
+            texts[i] = Some(new);
+        }
+        if !absent.is_empty() && absent.len() == agents.len() {
+            return Err(Error::Unavailable(absent.join("; ")));
+        }
+        out.push(added);
+    }
+    let files: Vec<&Loaded> = files.iter().collect();
+    readable(&files, &texts)?;
+    ready(&out)?;
+    write_planned(&files, texts)
+}
+
+/// Removes each instruction Reviews added, only where the file its agent reads now is the one it
+/// was added to and holds its words once, with the same text, as a plain instruction: anything
+/// else is the user's, and the file is left as it is, saying why. One write per file, every file
+/// or none; a file that cannot be read refuses them all. `ready` gets what will become of each.
+pub(crate) fn remove_instructions(
+    homes: &Homes,
+    added: &[Added],
+    ready: &mut dyn FnMut(&[Taken]) -> Result<()>,
+) -> Result<()> {
+    let _writes = WRITES.lock().unwrap();
+    let files = [
+        load(homes, InstructionAgent::Claude),
+        load(homes, InstructionAgent::Codex),
+    ];
+    let mut texts: Vec<Option<String>> = vec![None, None];
+    let mut out = Vec::new();
+    // Last added first: each is taken back from the file as it was right after it was added.
+    for one in added.iter().rev() {
+        let i = index(one.agent);
+        let file = &files[i];
+        let taken = if file.path != one.file.path {
+            Taken::Left(format!(
+                "{} reads {} now: {} was left as it is",
+                agent_name(one.agent),
+                file.path,
+                one.file.path
+            ))
+        } else {
+            match &file.state {
+                State::Problem(_) if file.no_folder => {
+                    Taken::Left(format!("{} is gone with its folder", one.file.path))
+                }
+                State::Problem(why) => return Err(Error::Conflict(why.clone())),
+                _ if file.at().place != one.file.place => Taken::Left(format!(
+                    "The folder of {} is another one now (a link pointed elsewhere?): it was left \
+                     as it is",
+                    one.file.path
+                )),
+                State::Missing => Taken::Left(format!("{} is gone", one.file.path)),
+                State::Text { .. } => {
+                    let now = holding(file, texts[i].as_deref().unwrap_or(file.text()));
+                    match removal(&now, &one.inserted) {
+                        Ok(text) => {
+                            texts[i] = Some(text);
+                            Taken::Removed
+                        }
+                        Err(why) => Taken::Left(why),
+                    }
+                }
+            }
+        };
+        out.push(taken);
+    }
+    out.reverse();
+    let files: Vec<&Loaded> = files.iter().collect();
+    readable(&files, &texts)?;
+    ready(&out)?;
+    write_planned(&files, texts)
+}
+
+/// `file`'s text without the bytes `inserted` added around one instruction, when they are all
+/// still there, around it and unchanged; else why it stays.
+fn removal(file: &Loaded, inserted: &str) -> std::result::Result<String, String> {
+    let Some(key) = parse(inserted).blocks.first().map(|b| b.key.clone()) else {
+        return Err(format!("{} was left as it is", file.path));
+    };
+    let text = file.text();
+    let parsed = parse(text);
+    let same: Vec<&Block> = parsed.blocks.iter().filter(|b| b.key == key).collect();
+    let [block] = same.as_slice() else {
+        return Err(if same.is_empty() {
+            format!(
+                "{} no longer holds it: you changed or removed it",
+                file.path
+            )
+        } else {
+            format!(
+                "{} holds it {} times now: remove the copy you do not want in Settings › Global \
+                 instructions",
+                file.path,
+                same.len()
+            )
+        });
+    };
+    let all = lines(text);
+    let offset = |line: usize| all[..line].iter().map(|l| l.len()).sum::<usize>();
+    let (start, end) = (offset(block.start), offset(block.end));
+    let from = inserted
+        .find(&text[start..end])
+        .and_then(|before| start.checked_sub(before));
+    let Some(from) = from.filter(|&from| text.get(from..from + inserted.len()) == Some(inserted))
+    else {
+        return Err(format!(
+            "{} holds it as you rewrote it: left as you wrote it",
+            file.path
+        ));
+    };
+    let among = || {
+        format!(
+            "{} holds it among text Chauffeur does not change (a quote, a sub-list, HTML): left \
+             as it is",
+            file.path
+        )
+    };
+    changeable((*block).clone(), file).map_err(|_| among())?;
+    let expected = parsed
+        .blocks
+        .iter()
+        .filter(|b| b.start != block.start)
+        .map(|b| b.key.clone())
+        .collect();
+    // The line break that ended a last line without one stays once text follows: it is that
+    // text's line break now.
+    let to = from + inserted.len();
+    let ended = if !text[..from].ends_with('\n') && to < text.len() {
+        ["\r\n", "\n"]
+            .into_iter()
+            .find(|eol| inserted.starts_with(eol))
+            .map_or(0, str::len)
+    } else {
+        0
+    };
+    let new = format!("{}{}", &text[..from + ended], &text[to..]);
+    checked(file, &parsed, new, expected).map_err(|_| among())
+}
+
+/// Rewrites Claude Code's `settings.json` as the instruction files are written: never through
+/// a link, only while it is what was read, exchanged in one step. `edit` gets the file and its
+/// text (None when there is none) and returns its new text, or None to leave it; `ready` is
+/// called once `edit` is done, before anything is written.
+pub(crate) fn rewrite_claude_settings(
+    homes: &Homes,
+    edit: impl FnOnce(&FileAt, Option<&str>) -> Result<Option<String>>,
+    ready: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let _writes = WRITES.lock().unwrap();
+    let file = load_at(
+        homes,
+        InstructionAgent::Claude,
+        &homes.claude,
+        CLAUDE_SETTINGS,
+    );
+    let text = match &file.state {
+        State::Text { text, .. } => Some(text.as_str()),
+        State::Missing => None,
+        State::Problem(why) => return Err(Error::Conflict(why.clone())),
+    };
+    let new = edit(&file.at(), text)?;
+    readable(&[&file], std::slice::from_ref(&new))?;
+    ready()?;
+    write_planned(&[&file], vec![new])
 }
 
 pub fn get_for(daemon: &Daemon) -> Result<GlobalInstructions> {

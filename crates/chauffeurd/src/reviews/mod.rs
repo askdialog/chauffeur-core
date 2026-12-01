@@ -13,8 +13,10 @@ use std::{
     time::Duration,
 };
 
+mod allow_rules;
 mod analysis;
 mod data;
+mod fixes;
 mod subjects;
 #[cfg(test)]
 mod tests;
@@ -81,21 +83,37 @@ pub fn info(d: &Daemon) -> Result<ReviewsInfo> {
     })
 }
 
-/// Records a decision on subjects; it changes nothing outside the daemon's store.
+/// Records a decision on subjects; applying a personal instruction or a permission writes it in
+/// the agent's own files first.
 pub fn decide(d: &Daemon, params: ReviewDecideParams) -> Result<ReviewsInfo> {
-    subjects::decide(&d.store, params, &now())?;
+    subjects::decide(
+        &d.store,
+        &|| crate::global_instructions::Homes::of(d),
+        params,
+        &now(),
+    )?;
     info(d)
 }
 
+/// Undoes a decision, taking back what applying it wrote while it is still there as written.
 pub fn undo(d: &Daemon, params: ReviewUndoParams) -> Result<ReviewsInfo> {
-    subjects::undo(&d.store, &params.decision_id, &now())?;
+    subjects::undo(
+        &d.store,
+        &|| crate::global_instructions::Homes::of(d),
+        &params.decision_id,
+        &now(),
+    )?;
     info(d)
 }
 
 /// Counts the subjects' measures again for the weekly review of `sunday`, and withdraws applied
 /// fixes without effect.
 pub(crate) fn weekly_count(d: &Daemon, sunday: NaiveDate) -> Result<()> {
-    subjects::weekly(&d.store, sunday)
+    subjects::weekly(
+        &d.store,
+        &|| crate::global_instructions::Homes::of(d),
+        sunday,
+    )
 }
 
 pub(crate) fn subject_decisions(store: &Store) -> Result<Vec<ReviewDecision>> {

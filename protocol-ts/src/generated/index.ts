@@ -533,6 +533,7 @@ export type { ReviewTrend } from "./ReviewTrend";
 export type { ReviewUndoParams } from "./ReviewUndoParams";
 export type { ReviewWeight } from "./ReviewWeight";
 export type { ReviewWithdrawal } from "./ReviewWithdrawal";
+export type { ReviewWrite } from "./ReviewWrite";
 export type { ReviewerComment } from "./ReviewerComment";
 export type { ReviewsInfo } from "./ReviewsInfo";
 export type { RoutineCreateByHandParams } from "./RoutineCreateByHandParams";

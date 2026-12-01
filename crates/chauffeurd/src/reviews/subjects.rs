@@ -2,9 +2,12 @@
 //! from the event log, a prepared fix and the user's decisions (docs/adr/reviews-subjects-and-decisions.md).
 //!
 //! The model proposes a subject; the daemon keeps it under a stable id, counts its measure, sorts
-//! by weight and records decisions. Deciding only records state here: nothing is written outside
-//! the daemon's store and no agent is started.
+//! by weight and records decisions. Applying a personal instruction or a permission writes it in
+//! the agent's own files first (`fixes`), and its undo or withdrawal takes back that alone; no
+//! agent is started.
+use super::fixes;
 use super::*;
+use crate::global_instructions::{Homes, Taken};
 use chrono::{DateTime, Utc};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -515,9 +518,10 @@ pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>
 }
 
 /// The count of the weekly review of `sunday`, as of its 18:00: counts the measures of the subjects
-/// shown again, then withdraws each applied fix whose measure shows no effect after two weeks.
+/// shown again, then withdraws each applied fix whose measure shows no effect after two weeks,
+/// taking back what it wrote as an undo does.
 /// A Sunday already counted, or older than one, is left as it is.
-pub(crate) fn weekly(store: &Store, sunday: NaiveDate) -> Result<()> {
+pub(crate) fn weekly(store: &Store, files: Files, sunday: NaiveDate) -> Result<()> {
     let _writing = WRITES.lock().unwrap();
     let week = sunday.to_string();
     if store
@@ -528,7 +532,7 @@ pub(crate) fn weekly(store: &Store, sunday: NaiveDate) -> Result<()> {
     }
     let now = week_end(sunday)?.with_timezone(&Local);
     let shown: HashSet<String> = list(store, now)?.into_iter().map(|s| s.id).collect();
-    let decisions = decisions(store)?;
+    let mut decisions = decisions(store)?;
     // A declined subject is counted even once no longer listed, so that it can come back.
     let mut subjects: Vec<Stored> = stored(store)?
         .into_iter()
@@ -551,18 +555,31 @@ pub(crate) fn weekly(store: &Store, sunday: NaiveDate) -> Result<()> {
         if s.withdrawal.is_some() {
             continue;
         }
-        let Some(applied) =
-            standing(&s.id, &decisions).filter(|d| d.action == ReviewDecisionAction::Apply)
+        let Some(applied) = standing(&s.id, &decisions)
+            .filter(|d| d.action == ReviewDecisionAction::Apply)
+            .map(|d| d.id.clone())
         else {
             continue;
         };
-        if let Some((before, after)) = no_effect(&s.measure, &applied.recorded_at)? {
-            s.withdrawal = Some(ReviewWithdrawal {
-                at: at.clone(),
-                before,
-                after,
-            });
+        let applied = decisions
+            .iter_mut()
+            .find(|d| d.id == applied)
+            .expect("standing among them");
+        let Some((before, after)) = no_effect(&s.measure, &applied.recorded_at)? else {
+            continue;
+        };
+        // Withdrawn only once what it wrote is taken back; else tried again at the next count.
+        // The decision is changed in place: a second withdrawal of its group keeps the first.
+        if let Err(error) = take_back(store, files, applied, &at, |w| w.subject_id == s.id, |_| {})
+        {
+            tracing::warn!(%error, subject = %s.id, "could not withdraw an applied fix");
+            continue;
         }
+        s.withdrawal = Some(ReviewWithdrawal {
+            at: at.clone(),
+            before,
+            after,
+        });
     }
     save(store, &subjects)?;
     store.kv_set("reviews.counted_week", &week)
@@ -590,24 +607,15 @@ fn no_effect(
     Ok((total(&after) >= total(&before)).then_some((before, after)))
 }
 
-fn refusal(kind: ReviewSubjectKind) -> Error {
-    match kind {
-        ReviewSubjectKind::Instruction => Error::Unavailable(
-            "Applying a personal instruction from Reviews is not built yet: Chauffeur does not write your instruction files from here; decline it or choose Later".into(),
-        ),
-        ReviewSubjectKind::Permission => Error::Unavailable(
-            "Granting a permission from Reviews is not built yet; decline it or choose Later".into(),
-        ),
-        ReviewSubjectKind::Code => Error::Unavailable(
-            "A review does not prepare a code fix yet, so there is no draft pull request to apply; decline it or choose Later".into(),
-        ),
-        ReviewSubjectKind::External => Error::BadRequest(
-            "Chauffeur never changes an external system: make the change yourself, then mark it done".into(),
-        ),
-    }
-}
+/// Where the agents' files are, found only when a decision writes them.
+pub(super) type Files<'a> = &'a dyn Fn() -> Result<Homes>;
 
-pub(super) fn decide(store: &Store, params: ReviewDecideParams, at: &str) -> Result<()> {
+pub(super) fn decide(
+    store: &Store,
+    files: Files,
+    params: ReviewDecideParams,
+    at: &str,
+) -> Result<()> {
     let _writing = WRITES.lock().unwrap();
     if uuid::Uuid::parse_str(&params.idempotency_key).is_err() {
         return Err(Error::BadRequest(
@@ -636,18 +644,14 @@ pub(super) fn decide(store: &Store, params: ReviewDecideParams, at: &str) -> Res
             "Choose between 1 and 100 subjects to decide on".into(),
         ));
     }
-    let decision = ReviewDecision {
+    let mut decision = ReviewDecision {
         id: params.idempotency_key,
         subject_ids: ids,
         action: params.action,
         note,
         recorded_at: at.into(),
         undone_at: None,
-    };
-    let same = |old: &ReviewDecision| {
-        old.subject_ids == decision.subject_ids
-            && old.action == decision.action
-            && old.note == decision.note
+        writes: Vec::new(),
     };
     let used = || {
         Error::Conflict(
@@ -656,7 +660,11 @@ pub(super) fn decide(store: &Store, params: ReviewDecideParams, at: &str) -> Res
     };
     let decisions = decisions(store)?;
     if let Some(old) = decisions.iter().find(|d| d.id == decision.id) {
-        return if same(old) { Ok(()) } else { Err(used()) };
+        return if same(old, &decision) {
+            Ok(())
+        } else {
+            Err(used())
+        };
     }
     let subjects: HashMap<String, Stored> = stored(store)?
         .into_iter()
@@ -678,7 +686,15 @@ pub(super) fn decide(store: &Store, params: ReviewDecideParams, at: &str) -> Res
                     "Only personal instructions are applied together: apply a permission, a code change or an external change on its own".into(),
                 ));
             }
-            return Err(refusal(kinds[0]));
+            match kinds[0] {
+                ReviewSubjectKind::Code => return Err(Error::Unavailable(
+                    "A review does not prepare a code fix yet, so there is no draft pull request to apply; decline it or choose Later".into(),
+                )),
+                ReviewSubjectKind::External => return Err(Error::BadRequest(
+                    "Chauffeur never changes an external system: make the change yourself, then mark it done".into(),
+                )),
+                ReviewSubjectKind::Instruction | ReviewSubjectKind::Permission => {}
+            }
         }
         ReviewDecisionAction::Done if kinds.iter().any(|k| *k != ReviewSubjectKind::External) => {
             return Err(Error::BadRequest(
@@ -704,8 +720,93 @@ pub(super) fn decide(store: &Store, params: ReviewDecideParams, at: &str) -> Res
             _ => {}
         }
     }
-    let json = serde_json::to_string(&decision)?;
-    let conflict = store.with(|c| {
+    if decision.action != ReviewDecisionAction::Apply {
+        return if record(store, &decision)? {
+            Err(used())
+        } else {
+            Ok(())
+        };
+    }
+    // The decision is recorded with what will be written before anything is: a write is never
+    // made without its record. A write refused then forgets it, the subjects staying undecided
+    // and the reason reaching the caller.
+    let homes = files()?;
+    let mut recorded = false;
+    let applied = fixes::apply(&homes, &chosen, &mut |writes| {
+        decision.writes = writes.to_vec();
+        if record(store, &decision)? {
+            return Err(used());
+        }
+        recorded = true;
+        Ok(())
+    });
+    if let Err(error) = applied {
+        // Refused: the files are as they were, unless one could not be put back, which the
+        // error names. Nothing is taken back on a guess.
+        if recorded && let Err(error) = forget(store, &decision.id) {
+            tracing::warn!(%error, decision = %decision.id, "could not forget a decision whose fix was not written");
+        }
+        return Err(error);
+    }
+    // Written: confirmed, so that its undo may take it back.
+    let mut confirmed = decision.clone();
+    for w in &mut confirmed.writes {
+        w.confirmed = true;
+    }
+    let Err(error) = put(store, &confirmed) else {
+        return Ok(());
+    };
+    // Written but not confirmed: taken back while still there as written, and forgotten.
+    let writes: Vec<&ReviewWrite> = decision.writes.iter().collect();
+    let mut left = Vec::new();
+    let cleaned = fixes::take_back(&homes, &writes, &mut |taken| {
+        left = taken
+            .iter()
+            .filter_map(|t| match t {
+                Taken::Left(why) => Some(why.clone()),
+                Taken::Removed => None,
+            })
+            .collect();
+        Ok(())
+    });
+    if cleaned.is_ok() && !left.is_empty() {
+        if let Err(error) = forget(store, &decision.id) {
+            tracing::warn!(%error, decision = %decision.id, "could not forget a decision whose fix was taken back");
+        }
+        return Err(Error::Conflict(format!(
+            "Chauffeur wrote the fix but could not record it ({error}), and left it where it was \
+             changed meanwhile: {}",
+            left.join("; ")
+        )));
+    }
+    if let Err(stays) = cleaned {
+        let paths: Vec<&str> = decision.writes.iter().map(|w| w.path.as_str()).collect();
+        return Err(Error::Conflict(format!(
+            "Chauffeur wrote the fix in {} but could not record it ({error}), nor take it back \
+             ({stays}): remove it there by hand",
+            paths.join(" and ")
+        )));
+    }
+    if let Err(error) = forget(store, &decision.id) {
+        tracing::warn!(%error, decision = %decision.id, "could not forget a decision whose fix was taken back");
+    }
+    Err(error)
+}
+
+/// Whether `old` is the decision `new` asks for again.
+fn same(old: &ReviewDecision, new: &ReviewDecision) -> bool {
+    old.subject_ids == new.subject_ids && old.action == new.action && old.note == new.note
+}
+
+fn forget(store: &Store, id: &str) -> Result<()> {
+    store.with(|c| c.execute("DELETE FROM review_decisions WHERE id=?1", [id]))?;
+    Ok(())
+}
+
+/// Inserts a new decision; true when its id is taken by another one.
+fn record(store: &Store, decision: &ReviewDecision) -> Result<bool> {
+    let json = serde_json::to_string(decision)?;
+    store.with(|c| {
         let tx = c.unchecked_transaction()?;
         let existing: Option<String> = tx
             .query_row(
@@ -716,7 +817,7 @@ pub(super) fn decide(store: &Store, params: ReviewDecideParams, at: &str) -> Res
             .optional()?;
         let conflict = match existing {
             Some(existing) => serde_json::from_str::<ReviewDecision>(&existing)
-                .map(|old| !same(&old))
+                .map(|old| !same(&old, decision))
                 .unwrap_or(true),
             None => {
                 tx.execute(
@@ -728,11 +829,13 @@ pub(super) fn decide(store: &Store, params: ReviewDecideParams, at: &str) -> Res
         };
         tx.commit()?;
         Ok(conflict)
-    })?;
-    if conflict { Err(used()) } else { Ok(()) }
+    })
 }
 
-pub(super) fn undo(store: &Store, decision_id: &str, at: &str) -> Result<()> {
+/// Undoes a decision. An applied one first takes back what it wrote and is still there: what a
+/// withdrawal took back already is left, so a group of instructions one of which was withdrawn
+/// undoes the others.
+pub(super) fn undo(store: &Store, files: Files, decision_id: &str, at: &str) -> Result<()> {
     let _writing = WRITES.lock().unwrap();
     let mut decision = decisions(store)?
         .into_iter()
@@ -741,20 +844,108 @@ pub(super) fn undo(store: &Store, decision_id: &str, at: &str) -> Result<()> {
     if decision.undone_at.is_some() {
         return Ok(());
     }
-    if stored(store)?
-        .iter()
-        .any(|s| s.withdrawal.is_some() && decision.subject_ids.contains(&s.id))
-    {
+    let withdrawn: HashSet<String> = stored(store)?
+        .into_iter()
+        .filter(|s| s.withdrawal.is_some())
+        .map(|s| s.id)
+        .collect();
+    if decision.subject_ids.iter().all(|id| withdrawn.contains(id)) {
         return Err(Error::Conflict(
             "This fix was withdrawn after two weeks without effect; there is nothing to undo"
                 .into(),
         ));
     }
-    decision.undone_at = Some(at.into());
-    let json = serde_json::to_string(&decision)?;
+    take_back(
+        store,
+        files,
+        &mut decision,
+        at,
+        |w| !withdrawn.contains(&w.subject_id),
+        |d| d.undone_at = Some(at.into()),
+    )
+}
+
+/// Takes back the writes of `decision` that `which` names and are confirmed in the files, then
+/// changes the decision by `then`. What will become of each write is saved before any file is
+/// written, and the decision is changed only once they are. A write never confirmed, or whose
+/// take-back was cut short (the daemon stopped between saving it and writing), is left in the
+/// files and said so: what they hold may then be the user's. A failure leaves the files and the
+/// decision as they were.
+fn take_back(
+    store: &Store,
+    files: Files,
+    decision: &mut ReviewDecision,
+    at: &str,
+    which: impl Fn(&ReviewWrite) -> bool,
+    then: impl FnOnce(&mut ReviewDecision),
+) -> Result<()> {
+    let before = decision.clone();
+    let pending: Vec<usize> = (0..decision.writes.len())
+        .filter(|&i| {
+            let w = &decision.writes[i];
+            w.confirmed && w.taken_back_at.is_none() && which(w)
+        })
+        .collect();
+    if !pending.is_empty() {
+        let writes: Vec<&ReviewWrite> = pending.iter().map(|&i| &before.writes[i]).collect();
+        let mut saved = false;
+        let taken = files().and_then(|homes| {
+            fixes::take_back(&homes, &writes, &mut |taken| {
+                for (&i, taken) in pending.iter().zip(taken) {
+                    let w = &mut decision.writes[i];
+                    w.taken_back_at = Some(at.into());
+                    if let Taken::Left(why) = taken {
+                        w.left = Some(why.clone());
+                    }
+                }
+                put(store, decision)?;
+                saved = true;
+                Ok(())
+            })
+        });
+        if let Err(error) = taken {
+            // A file that could not be put back may be without the text, or hold the user's: the
+            // marks stay, as for a take-back cut short, and nothing is taken back on a guess.
+            if saved && crate::global_instructions::kept(&error) {
+                return Err(error);
+            }
+            if saved && let Err(error) = put(store, &before) {
+                tracing::warn!(%error, decision = %before.id, "could not put back a decision whose fix stayed");
+            }
+            *decision = before;
+            return Err(error);
+        }
+        for &i in &pending {
+            decision.writes[i].confirmed = false;
+        }
+    }
+    for w in decision.writes.iter_mut().filter(|w| which(w)) {
+        if !w.confirmed && w.taken_back_at.is_none() {
+            w.taken_back_at = Some(at.into());
+            w.left = Some(format!(
+                "Chauffeur never saw it written (the daemon stopped meanwhile): {} was left as it is",
+                w.path
+            ));
+        } else if w.confirmed {
+            // Saved as taken back by an attempt cut short: it may hold it still, or the user's.
+            w.confirmed = false;
+            w.left = Some(format!(
+                "Taking it back was cut short (the daemon stopped): check {} and remove it there \
+                 if it is still in it",
+                w.path
+            ));
+        }
+    }
+    then(decision);
+    put(store, decision)
+}
+
+/// Writes a decision again, as changed by an undo or a withdrawal.
+fn put(store: &Store, decision: &ReviewDecision) -> Result<()> {
+    let json = serde_json::to_string(decision)?;
     store.with(|c| {
         c.execute(
-            "UPDATE review_decisions SET json=?2 WHERE id=?1 AND json_extract(json,'$.undone_at') IS NULL",
+            "UPDATE review_decisions SET json=?2 WHERE id=?1",
             params![decision.id, json],
         )
     })?;
@@ -765,6 +956,10 @@ pub(super) fn undo(store: &Store, decision_id: &str, at: &str) -> Result<()> {
 mod tests {
     use super::*;
     use chauffeur_protocol::model::AgentKind;
+
+    fn no_files() -> Result<Homes> {
+        Err(Error::Unavailable("this test writes no file".into()))
+    }
 
     fn at(y: i32, m: u32, d: u32, h: u32) -> DateTime<Local> {
         Local.with_ymd_and_hms(y, m, d, h, 0, 0).earliest().unwrap()
@@ -875,6 +1070,7 @@ mod tests {
         let key = uuid::Uuid::new_v4().to_string();
         decide(
             store,
+            &no_files,
             ReviewDecideParams {
                 subject_ids: ids.iter().map(|s| s.to_string()).collect(),
                 action,
@@ -1130,8 +1326,20 @@ mod tests {
             note: Some("  After the release  ".into()),
             idempotency_key: uuid::Uuid::new_v4().to_string(),
         };
-        decide(&store, params.clone(), "2026-11-29T19:00:00.000Z").unwrap();
-        decide(&store, params.clone(), "2026-11-29T19:00:05.000Z").unwrap();
+        decide(
+            &store,
+            &no_files,
+            params.clone(),
+            "2026-11-29T19:00:00.000Z",
+        )
+        .unwrap();
+        decide(
+            &store,
+            &no_files,
+            params.clone(),
+            "2026-11-29T19:00:05.000Z",
+        )
+        .unwrap();
         let s = &list(&store, now).unwrap()[0];
         assert_eq!(s.state, ReviewSubjectState::Later);
         assert_eq!(s.decisions.len(), 1);
@@ -1142,11 +1350,23 @@ mod tests {
             ..params.clone()
         };
         assert!(matches!(
-            decide(&store, other, "2026-11-29T19:00:06.000Z"),
+            decide(&store, &no_files, other, "2026-11-29T19:00:06.000Z"),
             Err(Error::Conflict(_))
         ));
-        undo(&store, &params.idempotency_key, "2026-11-29T19:01:00.000Z").unwrap();
-        undo(&store, &params.idempotency_key, "2026-11-29T19:02:00.000Z").unwrap();
+        undo(
+            &store,
+            &no_files,
+            &params.idempotency_key,
+            "2026-11-29T19:01:00.000Z",
+        )
+        .unwrap();
+        undo(
+            &store,
+            &no_files,
+            &params.idempotency_key,
+            "2026-11-29T19:02:00.000Z",
+        )
+        .unwrap();
         let s = &list(&store, now).unwrap()[0];
         assert_eq!(s.state, ReviewSubjectState::Open);
         assert_eq!(
@@ -1155,13 +1375,13 @@ mod tests {
             "a second undo changes nothing"
         );
         assert!(matches!(
-            undo(&store, "unknown", "2026-11-29T19:03:00.000Z"),
+            undo(&store, &no_files, "unknown", "2026-11-29T19:03:00.000Z"),
             Err(Error::NotFound(_))
         ));
     }
 
     #[test]
-    fn apply_is_refused_on_the_kinds_not_built_and_done_is_for_external_ones() {
+    fn apply_is_refused_on_code_and_external_subjects_and_done_is_for_external_ones() {
         let store = store();
         let now = at(2026, 11, 29, 19);
         merge(
@@ -1192,21 +1412,9 @@ mod tests {
             now,
         )
         .unwrap();
-        for id in ["instruction", "permission", "code"] {
-            let refused = decide_as(&store, &[id], ReviewDecisionAction::Apply, None);
-            assert!(
-                matches!(refused, Err(Error::Unavailable(ref m)) if m.contains("not built yet") || m.contains("not prepare")),
-                "{id}: {refused:?}"
-            );
-        }
         assert!(matches!(
-            decide_as(
-                &store,
-                &["instruction", "instruction-2"],
-                ReviewDecisionAction::Apply,
-                None
-            ),
-            Err(Error::Unavailable(_))
+            decide_as(&store, &["code"], ReviewDecisionAction::Apply, None),
+            Err(Error::Unavailable(m)) if m.contains("not prepare")
         ));
         assert!(matches!(
             decide_as(&store, &["instruction", "permission"], ReviewDecisionAction::Apply, None),
@@ -1274,7 +1482,7 @@ mod tests {
             at(2026, 11, 29, 19),
         )
         .unwrap();
-        weekly(&store, sunday(11, 29)).unwrap();
+        weekly(&store, &no_files, sunday(11, 29)).unwrap();
         decide_as(
             &store,
             &["merged"],
@@ -1297,7 +1505,7 @@ mod tests {
         for day in 1..=5 {
             typed(&store, at(2026, 12, day, 9), "mergé");
         }
-        weekly(&store, sunday(12, 6)).unwrap();
+        weekly(&store, &no_files, sunday(12, 6)).unwrap();
         let s = &list(&store, at(2026, 12, 6, 19)).unwrap()[0];
         assert_eq!(
             s.state,
@@ -1312,7 +1520,7 @@ mod tests {
         for day in 7..=11 {
             typed(&store, at(2026, 12, day, 9), "mergé");
         }
-        weekly(&store, sunday(12, 13)).unwrap();
+        weekly(&store, &no_files, sunday(12, 13)).unwrap();
         let s = &list(&store, at(2026, 12, 13, 19)).unwrap()[0];
         let (_, changes) = moved(&store, std::slice::from_ref(s)).unwrap();
         assert!(
@@ -1350,7 +1558,7 @@ mod tests {
             at(2026, 11, 29, 18),
         )
         .unwrap();
-        // Applying is not built: the test sets the state a later piece will record.
+        // Decisions that wrote nothing: the files are another test's.
         for id in ["no-effect", "effect"] {
             let applied = ReviewDecision {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -1359,6 +1567,7 @@ mod tests {
                 note: None,
                 recorded_at: stamp(at(2026, 11, 29, 19).with_timezone(&Utc)),
                 undone_at: None,
+                writes: Vec::new(),
             };
             store
                 .with(|c| {
@@ -1373,13 +1582,13 @@ mod tests {
                 })
                 .unwrap();
         }
-        weekly(&store, sunday(12, 6)).unwrap();
+        weekly(&store, &no_files, sunday(12, 6)).unwrap();
         assert_eq!(
             by_id(&store, at(2026, 12, 6, 19))["no-effect"].state,
             ReviewSubjectState::Applied,
             "one week after is not two"
         );
-        weekly(&store, sunday(12, 13)).unwrap();
+        weekly(&store, &no_files, sunday(12, 13)).unwrap();
         let subjects = by_id(&store, at(2026, 12, 13, 19));
         let withdrawn = &subjects["no-effect"];
         assert_eq!(withdrawn.state, ReviewSubjectState::Withdrawn);
@@ -1401,7 +1610,7 @@ mod tests {
         assert_eq!(subjects["effect"].state, ReviewSubjectState::Applied);
         let applied = withdrawn.decisions[0].id.clone();
         assert!(matches!(
-            undo(&store, &applied, &now()),
+            undo(&store, &no_files, &applied, &now()),
             Err(Error::Conflict(_))
         ));
         assert!(matches!(
@@ -1424,10 +1633,10 @@ mod tests {
             at(2026, 11, 22, 19),
         )
         .unwrap();
-        weekly(&store, sunday(11, 29)).unwrap();
+        weekly(&store, &no_files, sunday(11, 29)).unwrap();
         typed(&store, at(2026, 11, 25, 9), "traduis");
-        weekly(&store, sunday(11, 29)).unwrap();
-        weekly(&store, sunday(11, 22)).unwrap();
+        weekly(&store, &no_files, sunday(11, 29)).unwrap();
+        weekly(&store, &no_files, sunday(11, 22)).unwrap();
         let s = &list(&store, at(2026, 11, 30, 9)).unwrap()[0];
         assert_eq!(
             s.measure
@@ -1464,7 +1673,7 @@ mod tests {
         }
         typed(&store, at(2026, 12, 8, 9), "mergé");
         // The count of December 6 failed; the next one counts every week again.
-        weekly(&store, sunday(12, 13)).unwrap();
+        weekly(&store, &no_files, sunday(12, 13)).unwrap();
         let s = &list(&store, at(2026, 12, 13, 19)).unwrap()[0];
         assert_eq!(
             s.state,
@@ -1503,7 +1712,12 @@ mod tests {
         }
         typed(&store, at(2027, 1, 1, 9), "mergé");
         assert!(!by_id(&store, at(2027, 1, 3, 19)).contains_key("merged"));
-        weekly(&store, NaiveDate::from_ymd_opt(2027, 1, 3).unwrap()).unwrap();
+        weekly(
+            &store,
+            &no_files,
+            NaiveDate::from_ymd_opt(2027, 1, 3).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             by_id(&store, at(2027, 1, 3, 19))["merged"].state,
             ReviewSubjectState::Open
@@ -1543,7 +1757,7 @@ mod tests {
         for day in 1..=5 {
             typed(&store, at(2026, 12, day, 9), "mergé");
         }
-        weekly(&store, sunday(12, 6)).unwrap();
+        weekly(&store, &no_files, sunday(12, 6)).unwrap();
         let second = uuid::Uuid::new_v4().to_string();
         let params = ReviewDecideParams {
             subject_ids: vec!["merged".into()],
@@ -1553,6 +1767,7 @@ mod tests {
         };
         decide(
             &store,
+            &no_files,
             params,
             &stamp(at(2026, 12, 6, 20).with_timezone(&Utc)),
         )
@@ -1561,14 +1776,14 @@ mod tests {
             typed(&store, at(2026, 12, day, 9), "mergé");
             typed(&store, at(2026, 12, day, 10), "mergé");
         }
-        weekly(&store, sunday(12, 13)).unwrap();
+        weekly(&store, &no_files, sunday(12, 13)).unwrap();
         let mut s = stored(&store).unwrap().remove(0);
         assert_eq!(s.returned_from.len(), 2);
         s.measure
             .weeks
             .retain(|w| w.week_end.as_str() > "2026-12-06");
         save(&store, std::slice::from_ref(&s)).unwrap();
-        undo(&store, &second, &now()).unwrap();
+        undo(&store, &no_files, &second, &now()).unwrap();
         assert_eq!(
             list(&store, at(2026, 12, 14, 9)).unwrap()[0].state,
             ReviewSubjectState::Open
@@ -1590,7 +1805,7 @@ mod tests {
             at(2026, 12, 9, 9),
         )
         .unwrap();
-        weekly(&store, sunday(11, 29)).unwrap();
+        weekly(&store, &no_files, sunday(11, 29)).unwrap();
         let s = &list(&store, at(2026, 12, 9, 9)).unwrap()[0];
         assert_eq!(
             s.measure
@@ -1632,5 +1847,776 @@ mod tests {
             "followups":[],"running":false,"stale":false,"last_error":null,"coverage_start":"2026-11-01","coverage_end":"2026-11-28","next_weekly":null})).unwrap();
         assert!(old.subjects.is_empty());
         d.chats.sidecar.shutdown().await;
+    }
+
+    /// Agents' folders of a test, never the user's.
+    struct Folders {
+        _dir: tempfile::TempDir,
+        homes: Homes,
+    }
+
+    fn folders() -> Folders {
+        let dir = tempfile::tempdir().unwrap();
+        let homes = Homes {
+            claude: dir.path().join(".claude"),
+            codex: dir.path().join(".codex"),
+            home: Some(dir.path().to_path_buf()),
+        };
+        std::fs::create_dir(&homes.claude).unwrap();
+        std::fs::create_dir(&homes.codex).unwrap();
+        Folders { _dir: dir, homes }
+    }
+
+    impl Folders {
+        fn claude(&self) -> std::path::PathBuf {
+            self.homes.claude.join("CLAUDE.md")
+        }
+        fn codex(&self) -> std::path::PathBuf {
+            self.homes.codex.join("AGENTS.md")
+        }
+        fn settings(&self) -> std::path::PathBuf {
+            self.homes.claude.join("settings.json")
+        }
+        fn decide(
+            &self,
+            store: &Store,
+            ids: &[&str],
+            action: ReviewDecisionAction,
+        ) -> Result<String> {
+            let key = uuid::Uuid::new_v4().to_string();
+            let homes = self.homes.clone();
+            decide(
+                store,
+                &move || Ok(homes.clone()),
+                ReviewDecideParams {
+                    subject_ids: ids.iter().map(|s| s.to_string()).collect(),
+                    action,
+                    note: None,
+                    idempotency_key: key.clone(),
+                },
+                &stamp(at(2026, 11, 29, 20).with_timezone(&Utc)),
+            )
+            .map(|()| key)
+        }
+        fn undo(&self, store: &Store, id: &str) -> Result<()> {
+            let homes = self.homes.clone();
+            undo(store, &move || Ok(homes.clone()), id, &now())
+        }
+        fn weekly(&self, store: &Store, sunday: NaiveDate) {
+            let homes = self.homes.clone();
+            weekly(store, &move || Ok(homes.clone()), sunday).unwrap();
+        }
+    }
+
+    fn read(path: &std::path::Path) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    fn line(text: &str) -> ReviewFix {
+        ReviewFix::Instruction {
+            line: text.into(),
+            agents: vec![AgentKind::Claude, AgentKind::Codex],
+        }
+    }
+
+    fn permission(rule: &str, agent: AgentKind) -> ReviewFix {
+        ReviewFix::Permission {
+            rule: rule.into(),
+            agent,
+        }
+    }
+
+    fn decision(store: &Store, id: &str) -> ReviewDecision {
+        decisions(store)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.id == id)
+            .unwrap()
+    }
+
+    #[test]
+    fn instructions_applied_together_are_written_once_each_and_their_undo_gives_the_files_back() {
+        let f = folders();
+        let claude = "# Me\r\n\r\n- Be brief.\r\n";
+        std::fs::write(f.claude(), claude).unwrap();
+        let store = store();
+        let now = at(2026, 11, 29, 19);
+        merge(
+            &store,
+            vec![
+                proposed("french", 1, line("Answer in French."), unknown()),
+                proposed(
+                    "tests",
+                    1,
+                    line("Run the tests before a commit."),
+                    unknown(),
+                ),
+            ],
+            now,
+        )
+        .unwrap();
+        let id = f
+            .decide(&store, &["french", "tests"], ReviewDecisionAction::Apply)
+            .unwrap();
+        assert_eq!(
+            read(&f.claude()),
+            "# Me\r\n\r\n- Be brief.\r\n- Answer in French.\r\n- Run the tests before a commit.\r\n"
+        );
+        assert_eq!(
+            read(&f.codex()),
+            "- Answer in French.\n- Run the tests before a commit.\n",
+            "a missing file is made"
+        );
+        let applied = decision(&store, &id);
+        let written: Vec<(&str, AgentKind, &str)> = applied
+            .writes
+            .iter()
+            .map(|w| (w.subject_id.as_str(), w.agent, w.path.as_str()))
+            .collect();
+        assert_eq!(
+            written,
+            [
+                ("french", AgentKind::Claude, "~/.claude/CLAUDE.md"),
+                ("french", AgentKind::Codex, "~/.codex/AGENTS.md"),
+                ("tests", AgentKind::Claude, "~/.claude/CLAUDE.md"),
+                ("tests", AgentKind::Codex, "~/.codex/AGENTS.md"),
+            ]
+        );
+        assert!(
+            by_id(&store, now)
+                .values()
+                .all(|s| s.state == ReviewSubjectState::Applied)
+        );
+        f.undo(&store, &id).unwrap();
+        assert_eq!(read(&f.claude()), claude);
+        assert_eq!(read(&f.codex()), "");
+        let undone = decision(&store, &id);
+        assert!(undone.undone_at.is_some());
+        assert!(
+            undone
+                .writes
+                .iter()
+                .all(|w| w.taken_back_at.is_some() && w.left.is_none())
+        );
+        assert!(
+            by_id(&store, now)
+                .values()
+                .all(|s| s.state == ReviewSubjectState::Open)
+        );
+    }
+
+    #[test]
+    fn undo_leaves_an_instruction_the_user_changed_or_copied_and_says_why() {
+        let f = folders();
+        let store = store();
+        let now = at(2026, 11, 29, 19);
+        merge(
+            &store,
+            vec![proposed("french", 1, line("Answer in French."), unknown())],
+            now,
+        )
+        .unwrap();
+        let id = f
+            .decide(&store, &["french"], ReviewDecisionAction::Apply)
+            .unwrap();
+        let claude = "- Answer in French, always.\n";
+        std::fs::write(f.claude(), claude).unwrap();
+        let codex = "- Answer in French.\n\n- Answer in French.\n";
+        std::fs::write(f.codex(), codex).unwrap();
+        f.undo(&store, &id).unwrap();
+        assert_eq!(read(&f.claude()), claude);
+        assert_eq!(read(&f.codex()), codex);
+        let left: Vec<String> = decision(&store, &id)
+            .writes
+            .into_iter()
+            .map(|w| w.left.unwrap())
+            .collect();
+        assert!(left[0].contains("no longer holds it"), "{}", left[0]);
+        assert!(left[1].contains("2 times"), "{}", left[1]);
+        assert_eq!(by_id(&store, now)["french"].state, ReviewSubjectState::Open);
+    }
+
+    #[test]
+    fn a_write_refused_leaves_every_file_and_the_subject_undecided() {
+        let f = folders();
+        let target = f.homes.claude.join("elsewhere.md");
+        std::fs::write(&target, "- Mine.\n").unwrap();
+        std::os::unix::fs::symlink(&target, f.claude()).unwrap();
+        let store = store();
+        let now = at(2026, 11, 29, 19);
+        merge(
+            &store,
+            vec![proposed("french", 1, line("Answer in French."), unknown())],
+            now,
+        )
+        .unwrap();
+        let refused = f.decide(&store, &["french"], ReviewDecisionAction::Apply);
+        assert!(
+            matches!(&refused, Err(Error::Conflict(m)) if m.contains("symbolic link")),
+            "{refused:?}"
+        );
+        assert!(!f.codex().exists(), "both files or neither");
+        assert_eq!(read(&target), "- Mine.\n");
+        let s = &by_id(&store, now)["french"];
+        assert_eq!(s.state, ReviewSubjectState::Open);
+        assert!(s.decisions.is_empty());
+    }
+
+    #[test]
+    fn an_agent_not_on_this_machine_is_passed_over_and_an_instruction_there_already_is_not_written()
+    {
+        let f = folders();
+        std::fs::remove_dir(&f.homes.codex).unwrap();
+        std::fs::write(f.claude(), "Answer   in French.\n").unwrap();
+        let store = store();
+        let now = at(2026, 11, 29, 19);
+        merge(
+            &store,
+            vec![
+                proposed("french", 1, line("Answer in French."), unknown()),
+                proposed("brief", 1, line("Be brief."), unknown()),
+            ],
+            now,
+        )
+        .unwrap();
+        let id = f
+            .decide(&store, &["french", "brief"], ReviewDecisionAction::Apply)
+            .unwrap();
+        assert_eq!(read(&f.claude()), "Answer   in French.\n\n- Be brief.\n");
+        let written: Vec<(String, AgentKind)> = decision(&store, &id)
+            .writes
+            .into_iter()
+            .map(|w| (w.subject_id, w.agent))
+            .collect();
+        assert_eq!(written, [("brief".to_string(), AgentKind::Claude)]);
+        f.undo(&store, &id).unwrap();
+        assert_eq!(
+            read(&f.claude()),
+            "Answer   in French.\n",
+            "the user's own stays"
+        );
+    }
+
+    #[test]
+    fn a_permission_is_added_to_claude_codes_settings_and_its_undo_gives_the_file_back() {
+        let f = folders();
+        let settings = "{\n  \"model\": \"opus\",\n  \"permissions\": {\n    \"allow\": [\n      \"Bash(ls:*)\"\n    ]\n  }\n}\n";
+        std::fs::write(f.settings(), settings).unwrap();
+        let store = store();
+        let now = at(2026, 11, 29, 19);
+        merge(
+            &store,
+            vec![
+                proposed(
+                    "tests",
+                    1,
+                    permission("Bash(npm test:*)", AgentKind::Claude),
+                    unknown(),
+                ),
+                proposed(
+                    "codex",
+                    1,
+                    permission("npm test", AgentKind::Codex),
+                    unknown(),
+                ),
+                proposed(
+                    "bad",
+                    1,
+                    permission("run the tests", AgentKind::Claude),
+                    unknown(),
+                ),
+                proposed("french", 1, line("Answer in French."), unknown()),
+            ],
+            now,
+        )
+        .unwrap();
+        assert!(matches!(
+            f.decide(&store, &["tests", "french"], ReviewDecisionAction::Apply),
+            Err(Error::BadRequest(m)) if m.contains("on its own")
+        ));
+        assert!(matches!(
+            f.decide(&store, &["codex"], ReviewDecisionAction::Apply),
+            Err(Error::Unavailable(m)) if m.contains("Claude Code only")
+        ));
+        assert!(matches!(
+            f.decide(&store, &["bad"], ReviewDecisionAction::Apply),
+            Err(Error::BadRequest(_))
+        ));
+        assert_eq!(read(&f.settings()), settings);
+        let id = f
+            .decide(&store, &["tests"], ReviewDecisionAction::Apply)
+            .unwrap();
+        assert_eq!(
+            read(&f.settings()),
+            "{\n  \"model\": \"opus\",\n  \"permissions\": {\n    \"allow\": [\n      \"Bash(ls:*)\",\n      \"Bash(npm test:*)\"\n    ]\n  }\n}\n"
+        );
+        assert_eq!(
+            by_id(&store, now)["tests"].state,
+            ReviewSubjectState::Applied
+        );
+        f.undo(&store, &id).unwrap();
+        assert_eq!(read(&f.settings()), settings);
+        assert_eq!(by_id(&store, now)["tests"].state, ReviewSubjectState::Open);
+    }
+
+    #[test]
+    fn a_permission_is_refused_on_settings_that_are_a_link_or_not_json_and_left_when_the_user_removed_it()
+     {
+        let f = folders();
+        let store = store();
+        let now = at(2026, 11, 29, 19);
+        merge(
+            &store,
+            vec![proposed(
+                "tests",
+                1,
+                permission("Bash(npm test:*)", AgentKind::Claude),
+                unknown(),
+            )],
+            now,
+        )
+        .unwrap();
+        std::fs::write(f.settings(), "{\"model\": \"opus\",}").unwrap();
+        assert!(matches!(
+            f.decide(&store, &["tests"], ReviewDecisionAction::Apply),
+            Err(Error::Conflict(m)) if m.contains("not valid JSON")
+        ));
+        assert_eq!(read(&f.settings()), "{\"model\": \"opus\",}");
+        std::fs::remove_file(f.settings()).unwrap();
+        let real = f.homes.claude.join("dotfiles.json");
+        std::fs::write(&real, "{}").unwrap();
+        std::os::unix::fs::symlink(&real, f.settings()).unwrap();
+        assert!(matches!(
+            f.decide(&store, &["tests"], ReviewDecisionAction::Apply),
+            Err(Error::Conflict(m)) if m.contains("symbolic link")
+        ));
+        assert_eq!(read(&real), "{}");
+        assert!(by_id(&store, now)["tests"].decisions.is_empty());
+        std::fs::remove_file(f.settings()).unwrap();
+        let id = f
+            .decide(&store, &["tests"], ReviewDecisionAction::Apply)
+            .unwrap();
+        let mine = "{\"permissions\": {\"allow\": [\"Bash(ls:*)\"]}}";
+        std::fs::write(f.settings(), mine).unwrap();
+        f.undo(&store, &id).unwrap();
+        assert_eq!(read(&f.settings()), mine);
+        let left = decision(&store, &id).writes[0].left.clone().unwrap();
+        assert!(left.contains("no longer allows"), "{left}");
+    }
+
+    #[test]
+    fn a_withdrawal_takes_back_its_instruction_and_undoing_its_group_takes_back_the_others() {
+        let f = folders();
+        let store = store();
+        // Two a week before the fixes in both measures; after them, two a week of the first and
+        // none of the second.
+        for (month, day) in [
+            (11, 17),
+            (11, 18),
+            (11, 24),
+            (11, 25),
+            (12, 1),
+            (12, 2),
+            (12, 8),
+            (12, 9),
+        ] {
+            typed(&store, at(2026, month, day, 9), "traduis");
+        }
+        for (month, day) in [(11, 17), (11, 18), (11, 24), (11, 25)] {
+            typed(&store, at(2026, month, day, 10), "mergé");
+        }
+        merge(
+            &store,
+            vec![
+                proposed(
+                    "no-effect",
+                    1,
+                    line("Answer in French."),
+                    phrases(&["traduis"], false),
+                ),
+                proposed(
+                    "effect",
+                    1,
+                    line("Merge when green."),
+                    phrases(&["mergé"], false),
+                ),
+            ],
+            at(2026, 11, 29, 18),
+        )
+        .unwrap();
+        let id = f
+            .decide(
+                &store,
+                &["no-effect", "effect"],
+                ReviewDecisionAction::Apply,
+            )
+            .unwrap();
+        // A withdrawal that cannot write is tried again at the next count.
+        let codex = read(&f.codex());
+        std::fs::remove_file(f.codex()).unwrap();
+        std::fs::write(f.homes.codex.join("real.md"), &codex).unwrap();
+        std::os::unix::fs::symlink(f.homes.codex.join("real.md"), f.codex()).unwrap();
+        f.weekly(&store, sunday(12, 6));
+        f.weekly(&store, sunday(12, 13));
+        assert_eq!(
+            by_id(&store, at(2026, 12, 13, 19))["no-effect"].state,
+            ReviewSubjectState::Applied
+        );
+        assert_eq!(
+            read(&f.claude()),
+            "- Answer in French.\n- Merge when green.\n"
+        );
+        std::fs::remove_file(f.codex()).unwrap();
+        std::fs::rename(f.homes.codex.join("real.md"), f.codex()).unwrap();
+        f.weekly(&store, sunday(12, 20));
+        let subjects = by_id(&store, at(2026, 12, 20, 19));
+        assert_eq!(subjects["no-effect"].state, ReviewSubjectState::Withdrawn);
+        assert_eq!(subjects["effect"].state, ReviewSubjectState::Applied);
+        assert_eq!(read(&f.claude()), "- Merge when green.\n");
+        assert_eq!(read(&f.codex()), "- Merge when green.\n");
+        f.undo(&store, &id).unwrap();
+        assert_eq!(read(&f.claude()), "");
+        assert_eq!(read(&f.codex()), "");
+        let subjects = by_id(&store, at(2026, 12, 20, 19));
+        assert_eq!(subjects["no-effect"].state, ReviewSubjectState::Withdrawn);
+        assert_eq!(subjects["effect"].state, ReviewSubjectState::Open);
+        assert!(
+            decision(&store, &id)
+                .writes
+                .iter()
+                .all(|w| w.taken_back_at.is_some() && w.left.is_none())
+        );
+    }
+
+    #[test]
+    fn two_withdrawals_of_one_group_on_one_sunday_are_both_kept() {
+        let f = folders();
+        let store = store();
+        for (month, day) in [
+            (11, 17),
+            (11, 18),
+            (11, 24),
+            (11, 25),
+            (12, 1),
+            (12, 2),
+            (12, 8),
+            (12, 9),
+        ] {
+            typed(&store, at(2026, month, day, 9), "traduis");
+        }
+        merge(
+            &store,
+            vec![
+                proposed(
+                    "a",
+                    1,
+                    line("Answer in French."),
+                    phrases(&["traduis"], false),
+                ),
+                proposed("b", 1, line("Say done."), phrases(&["traduis"], false)),
+                proposed("c", 1, line("Merge when green."), unknown()),
+            ],
+            at(2026, 11, 29, 18),
+        )
+        .unwrap();
+        let id = f
+            .decide(&store, &["a", "b", "c"], ReviewDecisionAction::Apply)
+            .unwrap();
+        f.weekly(&store, sunday(12, 6));
+        f.weekly(&store, sunday(12, 13));
+        let subjects = by_id(&store, at(2026, 12, 13, 19));
+        assert_eq!(subjects["a"].state, ReviewSubjectState::Withdrawn);
+        assert_eq!(subjects["b"].state, ReviewSubjectState::Withdrawn);
+        assert_eq!(read(&f.claude()), "- Merge when green.\n");
+        let taken: Vec<bool> = decision(&store, &id)
+            .writes
+            .iter()
+            .map(|w| w.taken_back_at.is_some())
+            .collect();
+        assert_eq!(taken, [true, true, true, true, false, false]);
+        f.undo(&store, &id).unwrap();
+        assert_eq!(read(&f.claude()), "");
+        assert_eq!(read(&f.codex()), "");
+    }
+
+    #[test]
+    fn undo_leaves_a_file_whose_folder_is_another_profile_now() {
+        let f = folders();
+        let store = store();
+        let now = at(2026, 11, 29, 19);
+        merge(
+            &store,
+            vec![proposed("french", 1, line("Answer in French."), unknown())],
+            now,
+        )
+        .unwrap();
+        let id = f
+            .decide(&store, &["french"], ReviewDecisionAction::Apply)
+            .unwrap();
+        let other = f.homes.codex.with_file_name("codex-a");
+        std::fs::rename(&f.homes.codex, &other).unwrap();
+        std::fs::create_dir(&f.homes.codex).unwrap();
+        std::fs::write(f.codex(), "- Answer in French.\n").unwrap();
+        f.undo(&store, &id).unwrap();
+        assert_eq!(
+            read(&f.codex()),
+            "- Answer in French.\n",
+            "the other profile's own"
+        );
+        assert_eq!(read(&f.claude()), "");
+        let left = decision(&store, &id).writes[1].left.clone().unwrap();
+        assert!(left.contains("another one now"), "{left}");
+    }
+
+    #[test]
+    fn an_instruction_is_taken_back_without_the_blanks_the_user_had() {
+        let f = folders();
+        for before in [
+            " \t\r\n",
+            "\r\n",
+            "Intro.\n\n",
+            "Intro.\n\n  \n",
+            "- a\n",
+            "Intro.\n",
+        ] {
+            std::fs::write(f.claude(), before).unwrap();
+            std::fs::write(f.codex(), before).unwrap();
+            let store = store();
+            merge(
+                &store,
+                vec![proposed("french", 1, line("Answer in French."), unknown())],
+                at(2026, 11, 29, 19),
+            )
+            .unwrap();
+            let id = f
+                .decide(&store, &["french"], ReviewDecisionAction::Apply)
+                .unwrap();
+            assert_ne!(read(&f.claude()), before);
+            f.undo(&store, &id).unwrap();
+            assert_eq!(read(&f.claude()), before);
+            assert_eq!(read(&f.codex()), before);
+        }
+    }
+
+    #[test]
+    fn an_instruction_its_undo_could_not_take_back_is_not_applied() {
+        let f = folders();
+        let store = store();
+        let now = at(2026, 11, 29, 19);
+        merge(
+            &store,
+            vec![proposed(
+                "notes",
+                1,
+                line("<em>Keep notes.</em>"),
+                unknown(),
+            )],
+            now,
+        )
+        .unwrap();
+        assert!(matches!(
+            f.decide(&store, &["notes"], ReviewDecisionAction::Apply),
+            Err(Error::BadRequest(m)) if m.contains("plain instruction")
+        ));
+        assert!(!f.claude().exists() && !f.codex().exists());
+        assert_eq!(by_id(&store, now)["notes"].state, ReviewSubjectState::Open);
+    }
+
+    #[test]
+    fn nothing_is_written_when_the_decision_cannot_be_recorded_first() {
+        let f = folders();
+        let store = store();
+        merge(
+            &store,
+            vec![
+                proposed("french", 1, line("Answer in French."), unknown()),
+                proposed(
+                    "tests",
+                    1,
+                    permission("Bash(npm test:*)", AgentKind::Claude),
+                    unknown(),
+                ),
+            ],
+            at(2026, 11, 29, 19),
+        )
+        .unwrap();
+        let subjects: HashMap<String, Stored> = stored(&store)
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.id.clone(), s))
+            .collect();
+        for id in ["french", "tests"] {
+            let refused = fixes::apply(&f.homes, &[&subjects[id]], &mut |_| {
+                Err(Error::Unavailable("the store is gone".into()))
+            });
+            assert!(matches!(refused, Err(Error::Unavailable(_))), "{id}");
+        }
+        assert!(!f.claude().exists() && !f.codex().exists() && !f.settings().exists());
+    }
+
+    #[test]
+    fn undo_leaves_an_instruction_whose_list_mark_the_user_changed() {
+        let f = folders();
+        let store = store();
+        merge(
+            &store,
+            vec![proposed("notes", 1, line("Keep notes."), unknown())],
+            at(2026, 11, 29, 19),
+        )
+        .unwrap();
+        let id = f
+            .decide(&store, &["notes"], ReviewDecisionAction::Apply)
+            .unwrap();
+        assert_eq!(decision(&store, &id).writes[0].inserted, "- Keep notes.\n");
+        std::fs::write(f.claude(), "* Keep notes.\n").unwrap();
+        f.undo(&store, &id).unwrap();
+        assert_eq!(read(&f.claude()), "* Keep notes.\n");
+        assert_eq!(read(&f.codex()), "");
+    }
+
+    #[test]
+    fn a_write_never_confirmed_or_a_take_back_cut_short_is_left_and_said() {
+        let f = folders();
+        let store = store();
+        merge(
+            &store,
+            vec![
+                proposed("a", 1, line("Answer in French."), unknown()),
+                proposed("b", 1, line("Be brief."), unknown()),
+            ],
+            at(2026, 11, 29, 19),
+        )
+        .unwrap();
+        let first = f
+            .decide(&store, &["a"], ReviewDecisionAction::Apply)
+            .unwrap();
+        let mut d = decision(&store, &first);
+        assert!(d.writes.iter().all(|w| w.confirmed));
+        // Stopped before the writes were confirmed: what the files hold may be the user's.
+        for w in &mut d.writes {
+            w.confirmed = false;
+        }
+        put(&store, &d).unwrap();
+        f.undo(&store, &first).unwrap();
+        assert_eq!(read(&f.claude()), "- Answer in French.\n");
+        assert!(
+            decision(&store, &first).writes[0]
+                .left
+                .as_deref()
+                .is_some_and(|l| l.contains("never saw it written"))
+        );
+        // Stopped after the take-back was saved, before the files were written.
+        let second = f
+            .decide(&store, &["b"], ReviewDecisionAction::Apply)
+            .unwrap();
+        let mut d = decision(&store, &second);
+        for w in &mut d.writes {
+            w.taken_back_at = Some(now());
+        }
+        put(&store, &d).unwrap();
+        f.undo(&store, &second).unwrap();
+        assert_eq!(
+            read(&f.claude()),
+            "- Answer in French.\n- Be brief.\n",
+            "never removed on a guess: the user may have put it back"
+        );
+        let d = decision(&store, &second);
+        assert!(d.undone_at.is_some());
+        assert!(d.writes.iter().all(|w| {
+            !w.confirmed && w.left.as_deref().is_some_and(|l| l.contains("cut short"))
+        }));
+    }
+
+    #[test]
+    fn undo_takes_back_the_bytes_it_inserted_and_nothing_the_user_typed_around_them() {
+        let f = folders();
+        // (file before, the user's edit after Apply as (from, to), the file expected after undo)
+        let cases = [
+            (
+                "- Mine.\n",
+                ("- Keep notes.", "\n- Keep notes."),
+                "- Mine.\n\n",
+            ),
+            ("- Mine.", ("", ""), "- Mine."),
+            ("- Mine.\r\n", ("", ""), "- Mine.\r\n"),
+            (
+                "- Mine.\n",
+                ("Keep notes.", "Keep notes.  "),
+                "- Mine.\n- Keep notes.  \n",
+            ),
+            (
+                "- Mine.\n",
+                ("Keep notes.\n", "Keep notes.\r\n"),
+                "- Mine.\n- Keep notes.\r\n",
+            ),
+        ];
+        for (before, (from, to), after) in cases {
+            std::fs::write(f.claude(), before).unwrap();
+            std::fs::write(f.codex(), "").unwrap();
+            let store = store();
+            merge(
+                &store,
+                vec![proposed("notes", 1, line("Keep notes."), unknown())],
+                at(2026, 11, 29, 19),
+            )
+            .unwrap();
+            let id = f
+                .decide(&store, &["notes"], ReviewDecisionAction::Apply)
+                .unwrap();
+            if !from.is_empty() {
+                let edited = read(&f.claude()).replacen(from, to, 1);
+                std::fs::write(f.claude(), edited).unwrap();
+            }
+            f.undo(&store, &id).unwrap();
+            assert_eq!(read(&f.claude()), after, "{before:?} edited {to:?}");
+        }
+    }
+
+    #[test]
+    fn instructions_applied_together_are_each_taken_back_whole_alone_or_together() {
+        let f = folders();
+        for before in ["Intro.\n\n", "Intro.", "- a\n\n\n"] {
+            for withdraw_first in [false, true] {
+                std::fs::write(f.claude(), before).unwrap();
+                std::fs::write(f.codex(), before).unwrap();
+                let store = store();
+                merge(
+                    &store,
+                    vec![
+                        proposed("a", 1, line("A."), unknown()),
+                        proposed("b", 1, line("B."), unknown()),
+                    ],
+                    at(2026, 11, 29, 19),
+                )
+                .unwrap();
+                let id = f
+                    .decide(&store, &["a", "b"], ReviewDecisionAction::Apply)
+                    .unwrap();
+                let mut d = decision(&store, &id);
+                if withdraw_first {
+                    // As a withdrawal of A does, then the group's undo.
+                    take_back(
+                        &store,
+                        &|| Ok(f.homes.clone()),
+                        &mut d,
+                        &now(),
+                        |w| w.subject_id == "a",
+                        |_| {},
+                    )
+                    .unwrap();
+                    assert!(!read(&f.claude()).contains("A."), "{before:?}");
+                    assert!(read(&f.claude()).contains("- B."), "{before:?}");
+                }
+                f.undo(&store, &id).unwrap();
+                // The line break that ended "Intro." went to B once A was taken back alone.
+                let after = if before == "Intro." && withdraw_first {
+                    "Intro.\n"
+                } else {
+                    before
+                };
+                assert_eq!(read(&f.claude()), after, "{before:?} {withdraw_first}");
+                assert_eq!(read(&f.codex()), after, "{before:?} {withdraw_first}");
+            }
+        }
     }
 }
