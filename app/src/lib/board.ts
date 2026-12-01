@@ -23,6 +23,14 @@ export function refusedNote(draft: NoteDraft, error: unknown): NoteDraft {
   return { ...draft, saving: false, error: errorMessage(error) };
 }
 
+/**
+ * Whether the draft reads as the note, leaving Save nothing to replace: the newest note known, by
+ * version, the board's or the one a stale-version refusal brought back before its `board_updated`.
+ */
+export function noteUnchanged(draft: NoteDraft, note: BoardNote): boolean {
+  return draft.text === (draft.changed && draft.changed.version > note.version ? draft.changed : note).text;
+}
+
 /** The note `set_note`'s stale-version refusal carries (`{note}`), or null. */
 function noteOf(data: unknown): BoardNote | null {
   const note = typeof data === "object" && data !== null && "note" in data ? data.note : null;
