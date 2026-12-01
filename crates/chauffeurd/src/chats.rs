@@ -2031,7 +2031,7 @@ impl ChatManager {
         if let Some((error, cost)) = turn_ended {
             self.forget_auto_resume(&chat.id);
             self.after_turn(&chat);
-            crate::reviews::fix_turn_ended(&d, &chat.id, error, cost);
+            crate::reviews::fix_turn_ended(&d, &chat.id, &chat.workspace_id, error, cost);
         }
         if let Some(status) = next
             && status != chat.status

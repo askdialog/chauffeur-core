@@ -24,6 +24,8 @@ static FIXES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// The sidebar section the fixes' workspaces are filed in.
 const SECTION: &str = "reviews.fixes_section";
 const SECTION_NAME: &str = "Review fixes";
+/// How a fix's brief begins: what tells its chat from one the user opened in its workspace.
+const BRIEF_OPENING: &str = "Chauffeur's weekly review made this workspace to prepare one fix";
 
 pub(super) async fn lock() -> tokio::sync::MutexGuard<'static, ()> {
     FIXES.lock().await
@@ -77,17 +79,6 @@ fn release(store: &Store, subject: &str) -> Result<()> {
         )
     })?;
     Ok(())
-}
-
-fn of_chat(store: &Store, chat: &str) -> Result<Option<String>> {
-    store.with(|c| {
-        c.query_row(
-            "SELECT subject_id FROM review_fixes WHERE chat_id = ?1",
-            [chat],
-            |r| r.get(0),
-        )
-        .optional()
-    })
 }
 
 /// What the agents of a fix's workspace are kept from, whoever talks to them: none for any other
@@ -164,7 +155,7 @@ fn brief(s: &Stored) -> String {
         format!("{}: {}", s.measure.label, weeks.join(", "))
     };
     format!(
-        r#"Chauffeur's weekly review made this workspace to prepare one fix, without the user watching: nobody answers a question before they read your result, so decide within this brief by yourself and say what you assumed.
+        r#"{BRIEF_OPENING}, without the user watching: nobody answers a question before they read your result, so decide within this brief by yourself and say what you assumed.
 
 # The subject: {title}
 
@@ -220,12 +211,39 @@ fn startable(fix: Option<&ReviewCodeFix>) -> bool {
     fix.is_none_or(|f| f.started_at.is_none() && f.state != ReviewCodeFixState::Failed)
 }
 
+/// The chat an earlier attempt made for the brief, its first message the brief: never a chat the
+/// user opened in the workspace meanwhile.
+fn brief_chat(d: &Daemon, workspace: &str) -> Result<Option<chauffeur_protocol::model::ChatInfo>> {
+    for chat in d.store.chats_of(workspace)? {
+        let first = d
+            .store
+            .events_of_chat(&chat.id)?
+            .into_iter()
+            .find_map(|e| match e.event {
+                chauffeur_protocol::events::Event::Chat {
+                    event: chauffeur_protocol::events::ChatEvent::UserMessage { text, .. },
+                    ..
+                } => Some(text),
+                _ => None,
+            });
+        if first.is_some_and(|text| text.starts_with(BRIEF_OPENING)) {
+            return Ok(Some(chat));
+        }
+    }
+    Ok(None)
+}
+
 /// Makes the subject's workspace if it has none, then starts its agent if none was given the
-/// brief. Whatever stops it is recorded on the fix (could not start, or failed), never raised.
+/// brief, while the subject is open. Whatever stops it is recorded on the fix (could not start,
+/// or failed), never raised.
 async fn prepare(d: &Arc<Daemon>, s: &Stored) -> Result<()> {
     let ReviewFix::Code { repos, .. } = &s.fix else {
         return Ok(());
     };
+    // Read under the lock: a decision taken since the request or the pass began wins.
+    if subjects::state_of(&d.store, s)? != ReviewSubjectState::Open {
+        return Ok(());
+    }
     let mut fix = match load(&d.store, &s.id)? {
         Some(fix) => fix,
         None => {
@@ -255,7 +273,7 @@ async fn prepare(d: &Arc<Daemon>, s: &Stored) -> Result<()> {
     };
     fix.workspace_id = Some(workspace.id.clone());
     // A chat made by an earlier attempt keeps its agent; else the reviews' agent, chosen again.
-    let earlier = d.store.chats_of(&workspace.id)?.into_iter().next();
+    let earlier = brief_chat(d, &workspace.id)?;
     let (agent, model) = match &earlier {
         Some(chat) => (chat.agent, chat.model.clone()),
         None => choice(d)?,
@@ -269,7 +287,8 @@ async fn prepare(d: &Arc<Daemon>, s: &Stored) -> Result<()> {
     }
     let prompt = brief(s);
     let started = match &earlier {
-        // Started again only when it never had a session: see `retry_first_message`.
+        // Sent again only when that chat never had a session. A session without its id recorded
+        // went with the daemon that stopped: the sidecar and its agents end with it.
         Some(chat) => d.chats.retry_first_message(&chat.id, &prompt).await,
         None => {
             d.chats
@@ -285,6 +304,14 @@ async fn prepare(d: &Arc<Daemon>, s: &Stored) -> Result<()> {
         }
     };
     match started {
+        // A first message the agent refused leaves the chat in error: not started.
+        Ok(chat) if chat.status == ChatStatus::Error => {
+            fix.chat_id = Some(chat.id);
+            fix.state = ReviewCodeFixState::NotStarted;
+            fix.reason = Some(
+                "Its agent refused the brief: its chat says why, in the fix's workspace".into(),
+            );
+        }
         Ok(chat) => {
             fix.chat_id = Some(chat.id);
             fix.model = chat.model.or(fix.model);
@@ -306,7 +333,8 @@ enum Gone {
 }
 
 /// The fix's workspace: the one claimed when it is ready, else a new one claimed with its
-/// insertion. One whose creation a stopped daemon cut short is given up first, as at start.
+/// insertion, once the one claimed is gone. One whose creation a stopped daemon cut short is
+/// given up by the daemon's start (`recover_after_restart`), not here: made again once gone.
 async fn workspace(
     d: &Arc<Daemon>,
     subject: &str,
@@ -326,12 +354,10 @@ async fn workspace(
         match d.store.find_workspace(&id).map_err(Gone::NotMade)? {
             Some(row) if row.state == WorkspaceState::Ready => return Ok(row),
             Some(row) if row.state == WorkspaceState::Creating => {
-                d.workspaces
-                    .abandon(
-                        &row,
-                        Error::Unavailable("the creation of a review fix was cut short".into()),
-                    )
-                    .await;
+                return Err(Gone::NotMade(Error::Unavailable(format!(
+                    "the creation of {} was cut short; it is made again at the next weekly review",
+                    row.slug
+                ))));
             }
             Some(row) => {
                 return Err(Gone::Archived(format!(
@@ -340,9 +366,8 @@ async fn workspace(
                     row.state.as_str()
                 )));
             }
-            None => {}
+            None => release(&d.store, subject).map_err(Gone::NotMade)?,
         }
-        release(&d.store, subject).map_err(Gone::NotMade)?;
     }
     let section = crate::sections::owned(d, SECTION, SECTION_NAME, false).map_err(Gone::NotMade)?;
     let created = d
@@ -461,108 +486,155 @@ pub(super) async fn request(d: &Arc<Daemon>, subject: &str) -> Result<()> {
     Ok(())
 }
 
-/// After a turn of a chat: when it is a fix's, records the pull requests its agent opened, or why
-/// there is none.
-pub(crate) fn turn_ended(d: &Arc<Daemon>, chat: &str, error: Option<String>, cost: Option<f64>) {
-    let subject = match of_chat(&d.store, chat) {
-        Ok(Some(subject)) => subject,
-        Ok(None) => return,
+/// After a turn of a chat of a fix's workspace: when it is the fix's own chat, records the pull
+/// requests its agent opened, or why there is none. Read once the fix's lock is free, so that a
+/// turn ending before its start was recorded is not missed.
+pub(crate) fn turn_ended(
+    d: &Arc<Daemon>,
+    chat: &str,
+    workspace: &str,
+    error: Option<String>,
+    cost: Option<f64>,
+) {
+    let subject: Option<String> = match d.store.with(|c| {
+        c.query_row(
+            "SELECT subject_id FROM review_fixes WHERE workspace_id = ?1",
+            [workspace],
+            |r| r.get(0),
+        )
+        .optional()
+    }) {
+        Ok(subject) => subject,
         Err(error) => {
             tracing::warn!(%error, chat, "could not tell whether a chat prepares a review fix");
             return;
         }
     };
+    let Some(subject) = subject else {
+        return;
+    };
     let d = d.clone();
+    let chat = chat.to_string();
     tokio::spawn(async move {
         let _fixes = FIXES.lock().await;
-        if let Err(error) = settle(&d, &subject, error, cost).await {
+        if let Err(error) = settle(&d, &subject, Some(&chat), error, cost).await {
             tracing::warn!(%error, subject, "could not record a review fix's pull request");
         }
     });
 }
 
-/// Records the pull requests of the fix's workspace branch: draft ready when there is one (any
-/// state: a merged one is still its own), failed when its agent ended without one. A forge that
-/// cannot be read changes nothing. A workspace archived is left as its decision made it.
+/// Records the pull requests of the fix's workspace branches: draft ready when there is one (any
+/// state: a merged one is still its own), failed when its agent ended without one. A turn of
+/// another chat than the fix's own changes nothing; nor does a forge that cannot be read. A fix
+/// whose workspace was archived before its draft was found failed.
 async fn settle(
     d: &Arc<Daemon>,
     subject: &str,
+    chat: Option<&str>,
     error: Option<String>,
     cost: Option<f64>,
 ) -> Result<()> {
     let Some(mut fix) = load(&d.store, subject)? else {
         return Ok(());
     };
+    if chat.is_some() && fix.chat_id.as_deref() != chat {
+        return Ok(());
+    }
     let Some(workspace) = fix.workspace_id.clone() else {
         return Ok(());
     };
-    if d.store
-        .find_workspace(&workspace)?
-        .is_none_or(|row| row.state != WorkspaceState::Ready)
-    {
-        return Ok(());
-    }
     if cost.is_some() {
         fix.cost_usd = cost;
     }
-    match found(d, &workspace, "all").await {
-        Err(why) => tracing::warn!(why, subject, "could not read a review fix's pull requests"),
-        Ok(prs) if !prs.is_empty() => {
-            for (tree, number, pr) in prs {
-                let draft = pr["isDraft"].as_bool().unwrap_or(false);
-                match fix
-                    .pull_requests
-                    .iter_mut()
-                    .find(|p| p.repo == tree.repo && p.number == number)
-                {
-                    Some(known) => known.draft = draft,
-                    None => fix.pull_requests.push(ReviewFixPullRequest {
-                        repo: tree.repo,
-                        number,
-                        url: pr["url"].as_str().unwrap_or_default().to_string(),
-                        draft,
-                        ready_at: None,
-                        closed_at: None,
-                    }),
-                }
-            }
-            fix.state = ReviewCodeFixState::DraftReady;
-            fix.reason = None;
-            fix.finished_at.get_or_insert_with(now);
-        }
-        Ok(_) => {
+    let row = d.store.find_workspace(&workspace)?;
+    if row
+        .as_ref()
+        .is_none_or(|row| row.state != WorkspaceState::Ready)
+    {
+        if fix.state == ReviewCodeFixState::Preparing && fix.started_at.is_some() {
             fix.state = ReviewCodeFixState::Failed;
-            fix.reason = Some(match error {
-                Some(error) => format!(
-                    "Its agent stopped on an error without opening a draft pull request: {error}"
+            fix.reason = Some(match row {
+                Some(row) => format!(
+                    "Its workspace {} is {} and its draft was never found",
+                    row.slug,
+                    row.state.as_str()
                 ),
-                None => "Its agent ended without opening a draft pull request: read why in its chat, and carry on there".into(),
+                None => "Its workspace was deleted before its draft was found".into(),
             });
             fix.finished_at = Some(now());
         }
+        return save(&d.store, subject, &fix);
     }
+    let mut prs = Vec::new();
+    for (tree, found) in found(d, &workspace, "all").await {
+        match found {
+            Ok(Some(pr)) => prs.push((tree, pr)),
+            Ok(None) => {}
+            Err(why) => {
+                tracing::warn!(why, subject, "could not read a review fix's pull requests");
+                return save(&d.store, subject, &fix);
+            }
+        }
+    }
+    if prs.is_empty() {
+        fix.state = ReviewCodeFixState::Failed;
+        fix.reason = Some(match error {
+            Some(error) => {
+                format!("Its agent stopped on an error without opening a draft pull request: {error}")
+            }
+            None => "Its agent ended without opening a draft pull request: read why in its chat, and carry on there".into(),
+        });
+        fix.finished_at = Some(now());
+        return save(&d.store, subject, &fix);
+    }
+    for (tree, (number, pr)) in prs {
+        let draft = pr["isDraft"].as_bool().unwrap_or(false);
+        match fix
+            .pull_requests
+            .iter_mut()
+            .find(|p| p.repo == tree.repo && p.number == number)
+        {
+            Some(known) => known.draft = draft,
+            None => fix.pull_requests.push(recorded(&tree, number, &pr)),
+        }
+    }
+    fix.state = ReviewCodeFixState::DraftReady;
+    fix.reason = None;
+    fix.finished_at.get_or_insert_with(now);
     save(&d.store, subject, &fix)
 }
 
-/// The pull request of each worktree of the workspace in `state`, as `prs::find_pr` finds them:
-/// only the workspace's own. Why not, when the forge cannot be read.
-async fn found(
-    d: &Daemon,
-    workspace: &str,
-    state: &str,
-) -> std::result::Result<Vec<(WorktreeRow, u64, Value)>, String> {
+fn recorded(tree: &WorktreeRow, number: u64, pr: &Value) -> ReviewFixPullRequest {
+    ReviewFixPullRequest {
+        repo: tree.repo.clone(),
+        number,
+        url: pr["url"].as_str().unwrap_or_default().to_string(),
+        draft: pr["isDraft"].as_bool().unwrap_or(false),
+        ready_at: None,
+        closed_at: None,
+    }
+}
+
+type Found = std::result::Result<Option<(u64, Value)>, String>;
+
+/// The pull request of each worktree of the workspace in `state`, as `prs::find_pr` finds them
+/// (only the workspace's own), or why its forge could not be read, each worktree on its own.
+async fn found(d: &Daemon, workspace: &str, state: &str) -> Vec<(WorktreeRow, Found)> {
     let git = crate::git::Git::new(d.shell_env.clone());
     let forge = d.settings.get().forge;
+    let trees = match d.store.worktrees_of(workspace) {
+        Ok(trees) => trees,
+        Err(error) => {
+            tracing::warn!(%error, workspace, "could not read a review fix's worktrees");
+            return Vec::new();
+        }
+    };
     let mut out = Vec::new();
-    let trees = d
-        .store
-        .worktrees_of(workspace)
-        .map_err(|error| error.to_string())?;
     for tree in trees
         .into_iter()
         .filter(|t| !t.removed && !t.branch.is_empty())
     {
-        match crate::prs::find_pr_checked(
+        let found = crate::prs::find_pr_checked(
             forge,
             &d.store,
             &git,
@@ -571,46 +643,58 @@ async fn found(
             state,
             "number,url,isDraft,state",
         )
-        .await
-        {
-            Ok(Some((pr, _))) => {
-                if let Some(number) = pr["number"].as_u64() {
-                    out.push((tree, number, pr));
-                }
-            }
-            Ok(None) => {}
-            Err(()) => return Err(format!("could not read the pull requests of {}", tree.repo)),
-        }
+        .await;
+        let found = match found {
+            Ok(pr) => Ok(pr.and_then(|(pr, _)| pr["number"].as_u64().map(|n| (n, pr)))),
+            Err(()) => Err(format!("could not read the pull requests of {}", tree.repo)),
+        };
+        out.push((tree, found));
     }
-    Ok(out)
+    out
+}
+
+/// Whether a pull request found is the one recorded: same repo, number and address.
+fn is_recorded(
+    recorded: &ReviewFixPullRequest,
+    tree: &WorktreeRow,
+    number: u64,
+    pr: &Value,
+) -> bool {
+    recorded.repo == tree.repo
+        && recorded.number == number
+        && pr["url"].as_str().is_none_or(|url| url == recorded.url)
 }
 
 /// Marks the fix's pull requests ready for review, or back to draft, each only while it is the
-/// open pull request of its workspace's branch under the number recorded. What could not be done.
+/// open pull request of its workspace's branch, as recorded. What could not be done.
 async fn mark(d: &Daemon, fix: &mut ReviewCodeFix, ready: bool) -> Vec<String> {
     let mut failed = Vec::new();
     let Some(workspace) = fix.workspace_id.clone() else {
         return vec!["it has no workspace".into()];
     };
-    let open = match found(d, &workspace, "open").await {
-        Ok(open) => open,
-        Err(why) => return vec![why],
-    };
+    let open = found(d, &workspace, "open").await;
     let forge = d.settings.get().forge;
     for pr in fix
         .pull_requests
         .iter_mut()
         .filter(|p| p.closed_at.is_none() && p.ready_at.is_some() != ready)
     {
-        let Some((tree, _, _)) = open
-            .iter()
-            .find(|(tree, number, _)| tree.repo == pr.repo && *number == pr.number)
-        else {
-            failed.push(format!(
-                "{} #{} is no longer the open pull request of its workspace: left as it is",
-                pr.repo, pr.number
-            ));
-            continue;
+        let here = open.iter().find(|(tree, _)| tree.repo == pr.repo);
+        let tree = match here {
+            Some((tree, Ok(Some((number, found))))) if is_recorded(pr, tree, *number, found) => {
+                tree
+            }
+            Some((_, Err(why))) => {
+                failed.push(why.clone());
+                continue;
+            }
+            _ => {
+                failed.push(format!(
+                    "{} #{} is no longer the open pull request of its workspace: left as it is",
+                    pr.repo, pr.number
+                ));
+                continue;
+            }
         };
         let number = pr.number.to_string();
         let args: Vec<String> = match (forge, ready) {
@@ -662,40 +746,20 @@ pub(super) fn check_apply(store: &Store, s: &Stored) -> Result<()> {
     )))
 }
 
-/// Carries out a decision just recorded on code subjects. Apply marks each draft ready for review;
-/// one that cannot be marked puts back those that were and forgets the decision, the reason
-/// reaching the caller. Decline runs its steps; what could not be done is kept on the fix, the
-/// decision standing.
+/// Carries out a decision just recorded on code subjects: Apply (`apply`), or Decline's steps,
+/// what they could not do kept on the fix, the decision standing.
 pub(super) async fn after_decision(d: &Arc<Daemon>, decision: &ReviewDecision) -> Result<()> {
-    for subject in &decision.subject_ids {
+    let code: HashSet<String> = subjects::stored(&d.store)?
+        .into_iter()
+        .filter(|s| s.fix.kind() == ReviewSubjectKind::Code)
+        .map(|s| s.id)
+        .collect();
+    for subject in decision.subject_ids.iter().filter(|id| code.contains(*id)) {
         let Some(mut fix) = load(&d.store, subject)? else {
             continue;
         };
         match decision.action {
-            ReviewDecisionAction::Apply => {
-                let failed = mark(d, &mut fix, true).await;
-                save(&d.store, subject, &fix)?;
-                if failed.is_empty() {
-                    continue;
-                }
-                let stays = mark(d, &mut fix, false).await;
-                if stays.is_empty() {
-                    save(&d.store, subject, &fix)?;
-                    subjects::forget_decision(&d.store, &decision.id)?;
-                    return Err(Error::Conflict(format!(
-                        "Chauffeur could not mark its draft ready for review: {}",
-                        failed.join("; ")
-                    )));
-                }
-                let left = format!(
-                    "Applying it could not mark every draft ready ({}) nor put back the others ({}): undo it to try again",
-                    failed.join("; "),
-                    stays.join("; ")
-                );
-                fix.left.push(left.clone());
-                save(&d.store, subject, &fix)?;
-                return Err(Error::Conflict(left));
-            }
+            ReviewDecisionAction::Apply => apply(d, subject, &mut fix, &decision.id).await?,
             ReviewDecisionAction::Decline => {
                 decline(d, &mut fix, &decision.id).await;
                 save(&d.store, subject, &fix)?;
@@ -706,66 +770,127 @@ pub(super) async fn after_decision(d: &Arc<Daemon>, decision: &ReviewDecision) -
     Ok(())
 }
 
-/// Decline's three steps, each tried whatever became of the others: its agent stopped, the open
-/// pull requests of its workspace's branch closed, its workspace archived.
+/// Marks each draft ready for review. One that cannot be marked puts back those that were and
+/// forgets the decision, the subject undecided and the reason reaching the caller; when they
+/// cannot be put back, the decision stands and says so.
+async fn apply(d: &Daemon, subject: &str, fix: &mut ReviewCodeFix, decision: &str) -> Result<()> {
+    let failed = mark(d, fix, true).await;
+    save(&d.store, subject, fix)?;
+    if failed.is_empty() {
+        return Ok(());
+    }
+    let stays = mark(d, fix, false).await;
+    if stays.is_empty() {
+        save(&d.store, subject, fix)?;
+        subjects::forget_decision(&d.store, decision)?;
+        return Err(Error::Conflict(format!(
+            "Chauffeur could not mark its draft ready for review: {}",
+            failed.join("; ")
+        )));
+    }
+    let left = format!(
+        "Applying it could not mark every draft ready ({}) nor put back the others ({}): undo it to try again",
+        failed.join("; "),
+        stays.join("; ")
+    );
+    fix.left.push(left.clone());
+    save(&d.store, subject, fix)?;
+    Err(Error::Conflict(left))
+}
+
+/// Decline's three steps, each tried whatever became of the others: its agent stopped, its open
+/// pull requests closed, its workspace archived. A pull request is closed when it is the one
+/// recorded, or, in a repo with none recorded, the one its agent opened on the workspace's branch
+/// before it was recorded. A workspace already archived leaves its recorded drafts to the user,
+/// and says so.
 async fn decline(d: &Arc<Daemon>, fix: &mut ReviewCodeFix, decision: &str) {
     let mut left = Vec::new();
-    if let Some(workspace) = fix.workspace_id.clone()
-        && let Ok(Some(row)) = d.store.find_workspace(&workspace)
-        && row.state != WorkspaceState::Archived
-    {
-        for chat in d.store.chats_of(&workspace).unwrap_or_default() {
-            if matches!(
-                chat.status,
-                ChatStatus::Working | ChatStatus::Starting | ChatStatus::NeedsInput
-            ) && let Err(error) = d.chats.interrupt(&chat.id).await
-            {
-                left.push(format!("Its agent was not stopped: {error}"));
+    let row = fix
+        .workspace_id
+        .as_deref()
+        .and_then(|id| d.store.find_workspace(id).ok().flatten());
+    match row {
+        Some(row)
+            if !matches!(
+                row.state,
+                WorkspaceState::Archived | WorkspaceState::Archiving
+            ) =>
+        {
+            for chat in d.store.chats_of(&row.id).unwrap_or_default() {
+                if matches!(
+                    chat.status,
+                    ChatStatus::Working | ChatStatus::Starting | ChatStatus::NeedsInput
+                ) && let Err(error) = d.chats.interrupt(&chat.id).await
+                {
+                    left.push(format!("Its agent was not stopped: {error}"));
+                }
             }
-        }
-        // Read after the agent stopped: a pull request it opened meanwhile is closed too.
-        match found(d, &workspace, "open").await {
-            Err(why) => left.push(format!("Its pull requests were not closed: {why}")),
-            Ok(open) => {
-                let forge = d.settings.get().forge;
-                for (tree, number, pr) in open {
-                    let args: Vec<String> = match forge {
-                        Forge::Github => vec!["pr".into(), "close".into(), number.to_string()],
-                        Forge::Gitlab => vec!["mr".into(), "close".into(), number.to_string()],
-                    };
-                    let clone = std::path::Path::new(&tree.clone_path);
-                    match crate::prs::forge_cli(d, forge, clone, &args).await {
-                        Ok(()) => {
-                            let at = Some(now());
-                            match fix
-                                .pull_requests
-                                .iter_mut()
-                                .find(|p| p.repo == tree.repo && p.number == number)
-                            {
-                                Some(known) => known.closed_at = at,
-                                None => fix.pull_requests.push(ReviewFixPullRequest {
-                                    repo: tree.repo.clone(),
-                                    number,
-                                    url: pr["url"].as_str().unwrap_or_default().to_string(),
-                                    draft: pr["isDraft"].as_bool().unwrap_or(false),
-                                    ready_at: None,
-                                    closed_at: at,
-                                }),
-                            }
-                        }
-                        Err(error) => {
-                            left.push(format!("{} #{number} was not closed: {error}", tree.repo))
-                        }
+            // Read after the agent stopped: a draft it opened meanwhile is closed too.
+            let forge = d.settings.get().forge;
+            for (tree, found) in found(d, &row.id, "open").await {
+                let (number, pr) = match found {
+                    Ok(Some(pr)) => pr,
+                    Ok(None) => continue,
+                    Err(why) => {
+                        left.push(format!(
+                            "Its pull request in {} was not closed: {why}",
+                            tree.repo
+                        ));
+                        continue;
+                    }
+                };
+                let known = fix.pull_requests.iter().position(|p| p.repo == tree.repo);
+                if let Some(i) = known
+                    && !is_recorded(&fix.pull_requests[i], &tree, number, &pr)
+                {
+                    left.push(format!(
+                        "{} #{number} is not the pull request its agent opened (#{}): left open",
+                        tree.repo, fix.pull_requests[i].number
+                    ));
+                    continue;
+                }
+                let args: Vec<String> = match forge {
+                    Forge::Github => vec!["pr".into(), "close".into(), number.to_string()],
+                    Forge::Gitlab => vec!["mr".into(), "close".into(), number.to_string()],
+                };
+                let clone = std::path::Path::new(&tree.clone_path);
+                match crate::prs::forge_cli(d, forge, clone, &args).await {
+                    Ok(()) => {
+                        let i = known.unwrap_or_else(|| {
+                            fix.pull_requests.push(recorded(&tree, number, &pr));
+                            fix.pull_requests.len() - 1
+                        });
+                        fix.pull_requests[i].closed_at = Some(now());
+                    }
+                    Err(error) => {
+                        left.push(format!("{} #{number} was not closed: {error}", tree.repo));
                     }
                 }
-                crate::prs::forget_status(&workspace);
+            }
+            crate::prs::forget_status(&row.id);
+            match d.workspaces.archive(&row.id, true).await {
+                Ok(info) if info.state == WorkspaceState::Archived => {}
+                Ok(info) => left.push(format!(
+                    "Its workspace {} was not archived ({}){}",
+                    row.slug,
+                    info.state.as_str(),
+                    info.last_error
+                        .map(|e| format!(": {e}"))
+                        .unwrap_or_default()
+                )),
+                Err(error) => left.push(format!(
+                    "Its workspace {} was not archived: {error}",
+                    row.slug
+                )),
             }
         }
-        if let Err(error) = d.workspaces.archive(&workspace, true).await {
-            left.push(format!(
-                "Its workspace {} was not archived: {error}",
-                row.slug
-            ));
+        _ => {
+            for pr in fix.pull_requests.iter().filter(|p| p.closed_at.is_none()) {
+                left.push(format!(
+                    "Its workspace was archived before: {} was left as it is; close it yourself if it is still open",
+                    pr.url
+                ));
+            }
         }
     }
     for why in &left {
@@ -808,10 +933,11 @@ pub(super) async fn before_undo(d: &Arc<Daemon>, decision: &ReviewDecision) -> R
     Ok(())
 }
 
-/// At start: carries on from where a stopped daemon left each fix. A decline whose steps did not
-/// run runs them; an Apply whose drafts were not all marked marks the rest; a fix whose agent
-/// never got its brief is started; one whose agent is not at work has its pull requests read
-/// again, a turn's end having been missed.
+/// At start: carries on from where a stopped daemon left each fix, by its subject's state. A
+/// declined subject whose decline's steps did not run has them run; an applied one whose drafts
+/// were not all marked is applied as `apply` does; an open one whose agent never got its brief is
+/// started; a fix preparing or failed whose agent is not at work has its pull requests read
+/// again, a turn's end (or a draft opened just before the stop) having been missed.
 pub(crate) async fn resume(d: &Arc<Daemon>) -> Result<()> {
     let _fixes = FIXES.lock().await;
     let stored: HashMap<String, Stored> = subjects::stored(&d.store)?
@@ -822,32 +948,36 @@ pub(crate) async fn resume(d: &Arc<Daemon>) -> Result<()> {
         let Some(s) = stored.get(&subject) else {
             continue;
         };
-        match subjects::standing_decision(&d.store, &subject)? {
-            Some(decision)
-                if decision.action == ReviewDecisionAction::Decline
-                    && fix.closed_by.as_deref() != Some(&decision.id) =>
+        let state = subjects::state_of(&d.store, s)?;
+        let standing = subjects::standing_decision(&d.store, &subject)?;
+        match (state, standing) {
+            (ReviewSubjectState::Declined, Some(decision))
+                if fix.closed_by.as_deref() != Some(&decision.id) =>
             {
                 decline(d, &mut fix, &decision.id).await;
                 save(&d.store, &subject, &fix)?;
             }
-            Some(decision)
-                if decision.action == ReviewDecisionAction::Apply
-                    && fix
-                        .pull_requests
-                        .iter()
-                        .any(|p| p.closed_at.is_none() && p.ready_at.is_none()) =>
+            (ReviewSubjectState::Applied, Some(decision))
+                if fix
+                    .pull_requests
+                    .iter()
+                    .any(|p| p.closed_at.is_none() && p.ready_at.is_none()) =>
             {
-                let failed = mark(d, &mut fix, true).await;
-                fix.left.extend(failed);
-                save(&d.store, &subject, &fix)?;
+                if let Err(error) = apply(d, &subject, &mut fix, &decision.id).await {
+                    tracing::warn!(%error, subject, "could not carry on applying a review fix");
+                }
             }
-            None if startable(Some(&fix))
-                && fix.state == ReviewCodeFixState::Preparing
-                && subjects::state_of(&d.store, s)? == ReviewSubjectState::Open =>
+            (ReviewSubjectState::Open, _)
+                if startable(Some(&fix)) && fix.state == ReviewCodeFixState::Preparing =>
             {
                 prepare(d, s).await?;
             }
-            _ if fix.state == ReviewCodeFixState::Preparing && fix.started_at.is_some() => {
+            _ if fix.started_at.is_some()
+                && matches!(
+                    fix.state,
+                    ReviewCodeFixState::Preparing | ReviewCodeFixState::Failed
+                ) =>
+            {
                 let busy = fix
                     .chat_id
                     .as_deref()
@@ -857,7 +987,7 @@ pub(crate) async fn resume(d: &Arc<Daemon>) -> Result<()> {
                             || matches!(chat.status, ChatStatus::Working | ChatStatus::Starting)
                     });
                 if !busy {
-                    settle(d, &subject, None, None).await?;
+                    settle(d, &subject, None, None, None).await?;
                 }
             }
             _ => {}

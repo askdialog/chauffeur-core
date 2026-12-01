@@ -118,6 +118,7 @@ for line in sys.stdin:
  try:
   q=json.loads(line); mid=q.get('id')
   if mid is None: continue
+  if q['method']=='session.start' and (pathlib.Path(__file__).parent/'refuse-sessions').exists(): raise Exception('the agent refused to start')
   if q['method']=='agent.models': result={'models':[]}
   elif q['method']=='agent.ask':
    data=json.loads(q['params']['request']); root=pathlib.Path(__file__).parent

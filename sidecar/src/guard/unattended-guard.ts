@@ -28,6 +28,8 @@ export function unattendedRefusal(command: string, protectedBranches: string[]):
       if (pushesToProtected(args, protectedBranches)) return UNATTENDED_DENIAL;
       continue;
     }
+    // The daemon refuses it too for this workspace; any other workspace is not the agent's to merge.
+    if (program === "chauffeur" && args.find((a) => !a.startsWith("-")) === "merge") return UNATTENDED_DENIAL;
     if ((program === "gh" || program === "glab") && allowedForgeWrite(program, args)) continue;
     if (writes(simple, command)) return UNATTENDED_DENIAL;
   }
@@ -51,26 +53,38 @@ function allowedForgeWrite(program: string, args: string[]): boolean {
 }
 
 /**
- * `git push` that names a protected branch as a destination, deletes a ref, or pushes every
- * branch. A push without a refspec pushes the checked-out branch, the workspace's own.
+ * `git push` that names a protected branch as a destination, deletes a ref, pushes every branch,
+ * or asks GitLab to make or merge a merge request (`-o merge_request.…`). A push without a refspec
+ * pushes the checked-out branch, the workspace's own.
  */
 function pushesToProtected(all: string[], protectedBranches: string[]): boolean {
   const { name, args } = gitSubcommand(all);
   if (name !== "push") return false;
-  const withValue = new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);
+  const withValue = new Set(["--receive-pack", "--exec"]);
   const positional: string[] = [];
+  // With `--repo`, the remote is named there: every word is a refspec.
+  let remoteNamed = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] as string;
     if (arg === "--") {
       positional.push(...args.slice(i + 1));
       break;
     }
-    if (withValue.has(arg)) i++;
+    const pushOption = arg === "-o" || arg === "--push-option" ? args[++i] : /^(?:-o|--push-option=)(.+)$/.exec(arg)?.[1];
+    if (pushOption !== undefined) {
+      if (/^merge_request\./i.test(pushOption)) return true;
+      continue;
+    }
+    if (arg === "--repo") {
+      remoteNamed = true;
+      i++;
+    } else if (arg.startsWith("--repo=")) remoteNamed = true;
+    else if (withValue.has(arg)) i++;
     else if (["--all", "--branches", "--mirror", "--delete", "--prune"].includes(arg)) return true;
     else if (/^-[A-Za-z]*d/.test(arg) && !arg.startsWith("--")) return true;
     else if (!arg.startsWith("-")) positional.push(arg);
   }
-  return positional.slice(1).some((refspec) => {
+  return positional.slice(remoteNamed ? 0 : 1).some((refspec) => {
     const spec = refspec.replace(/^\+/, "");
     if (spec.startsWith(":")) return true;
     const destination = (spec.includes(":") ? spec.slice(spec.indexOf(":") + 1) : spec).replace(/^refs\/heads\//, "");

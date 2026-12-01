@@ -150,7 +150,7 @@ impl Fixture {
         }))
         .unwrap();
         self.d.chats.on_event(&chat, event);
-        for _ in 0..200 {
+        for _ in 0..1500 {
             if self.fix(id) != before {
                 return;
             }
@@ -305,7 +305,7 @@ async fn a_fix_whose_agent_could_not_start_says_why_and_a_request_starts_it_in_t
     );
     request(&f.d, "schema").await.unwrap();
     assert_eq!(f.fix("schema").state, ReviewCodeFixState::Preparing);
-    for _ in 0..200 {
+    for _ in 0..1500 {
         if f.fix("schema").started_at.is_some() {
             break;
         }
@@ -504,8 +504,62 @@ async fn a_daemon_stopped_between_two_steps_is_carried_on_without_a_second_works
             )
         })
         .unwrap();
+    // Its workspace ready and a chat of the user's opened there, the fix's never recorded.
+    f.subject("adopted", code());
+    prepare_due(&f.d).await.unwrap();
+    let adopted = f.fix("adopted");
+    let adopted_workspace = adopted.workspace_id.clone().unwrap();
+    let theirs =
+        f.d.chats
+            .create(chauffeur_protocol::client::CreateChatParams {
+                workspace: adopted_workspace.clone(),
+                prompt: Some("What does this repo do?".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    f.d.store
+        .with(|c| {
+            c.execute(
+                "DELETE FROM chats WHERE id = ?1",
+                [adopted.chat_id.as_deref().unwrap()],
+            )
+        })
+        .unwrap();
+    let mut forgotten = adopted.clone();
+    forgotten.chat_id = None;
+    forgotten.started_at = None;
+    save(&f.d.store, "adopted", &forgotten).unwrap();
+    f.d.store
+        .with(|c| {
+            c.execute(
+                "UPDATE review_fixes SET chat_id = NULL WHERE subject_id = 'adopted'",
+                [],
+            )
+        })
+        .unwrap();
     f = f.restart().await;
+    // As at the daemon's start: an unfinished creation is given up first.
+    f.d.workspaces.recover_after_restart();
+    for _ in 0..1500 {
+        if f.d.store.find_workspace(&ws.id).unwrap().is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     resume(&f.d).await.unwrap();
+    let adopted = f.fix("adopted");
+    assert_ne!(
+        adopted.chat_id.as_deref(),
+        Some(theirs.id.as_str()),
+        "never the user's chat"
+    );
+    assert_eq!(f.d.store.chats_of(&adopted_workspace).unwrap().len(), 2);
+    // The weekly pass above found its creation cut short: not started, made again at the next.
+    let cut = f.fix("cut");
+    assert_eq!(cut.state, ReviewCodeFixState::NotStarted);
+    assert!(cut.reason.unwrap().contains("cut short"));
+    prepare_due(&f.d).await.unwrap();
     let cut = f.fix("cut");
     assert!(cut.started_at.is_some());
     assert_ne!(cut.workspace_id.as_deref(), Some(ws.id.as_str()));
@@ -545,5 +599,152 @@ async fn a_daemon_stopped_between_two_steps_is_carried_on_without_a_second_works
     assert!(f.calls().contains("pr close 9\n"));
     resume(&f.d).await.unwrap();
     assert_eq!(f.calls().matches("pr close 9").count(), 1);
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_brief_the_agent_refused_is_not_a_start_and_a_request_sends_it_again_in_the_same_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    std::fs::write(dir.path().join("refuse-sessions"), "").unwrap();
+    prepare_due(&f.d).await.unwrap();
+    let refused = f.fix("schema");
+    assert_eq!(refused.state, ReviewCodeFixState::NotStarted, "{refused:?}");
+    assert!(refused.started_at.is_none());
+    let workspace = refused.workspace_id.clone().unwrap();
+    std::fs::remove_file(dir.path().join("refuse-sessions")).unwrap();
+    request(&f.d, "schema").await.unwrap();
+    for _ in 0..1500 {
+        if f.fix("schema").started_at.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let started = f.fix("schema");
+    assert!(started.started_at.is_some());
+    assert_eq!(started.chat_id, refused.chat_id, "the same chat");
+    assert_eq!(f.d.store.chats_of(&workspace).unwrap().len(), 1);
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_subject_decided_before_its_preparation_ran_is_never_prepared() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    // As `reviews.prepare_fix` leaves it before its task runs.
+    save(&f.d.store, "schema", &empty(AgentKind::Claude, None)).unwrap();
+    f.decide("schema", ReviewDecisionAction::Decline)
+        .await
+        .unwrap();
+    prepare_due(&f.d).await.unwrap();
+    f = f.restart().await;
+    resume(&f.d).await.unwrap();
+    let s = subjects::stored(&f.d.store).unwrap().remove(0);
+    prepare(&f.d, &s).await.unwrap();
+    assert_eq!(f.workspaces_of("schema"), 0);
+    assert!(f.fix("schema").started_at.is_none());
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_subject_back_from_a_decline_gets_a_fix_that_decline_never_touches() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    let declined = f
+        .decide("schema", ReviewDecisionAction::Decline)
+        .await
+        .unwrap();
+    // Worse since: back, open, its decline kept.
+    let mut s = subjects::stored(&f.d.store).unwrap().remove(0);
+    s.returned_from.push(declined);
+    f.d.store
+        .with(|c| {
+            c.execute(
+                "UPDATE review_subjects SET json = ?2 WHERE id = ?1",
+                params!["schema", serde_json::to_string(&s).unwrap()],
+            )
+        })
+        .unwrap();
+    prepare_due(&f.d).await.unwrap();
+    assert!(f.fix("schema").started_at.is_some());
+    f.open_pr("schema", 5);
+    f = f.restart().await;
+    resume(&f.d).await.unwrap();
+    let fix = f.fix("schema");
+    assert!(fix.closed_by.is_none(), "{fix:?}");
+    assert_eq!(fix.state, ReviewCodeFixState::DraftReady);
+    assert!(!f.calls().contains("pr close"));
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_turn_of_another_chat_in_its_workspace_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    prepare_due(&f.d).await.unwrap();
+    let workspace = f.fix("schema").workspace_id.unwrap();
+    let theirs =
+        f.d.chats
+            .create(chauffeur_protocol::client::CreateChatParams {
+                workspace: workspace.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    let event: ChatEvent =
+        serde_json::from_value(serde_json::json!({"type": "turn_ended", "outcome": "success"}))
+            .unwrap();
+    f.d.chats.on_event(&theirs.id, event);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let _settled = lock().await;
+    assert_eq!(f.fix("schema").state, ReviewCodeFixState::Preparing);
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn decline_leaves_a_pull_request_its_agent_did_not_open_and_says_what_an_archive_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    for id in ["replaced", "archived"] {
+        f.subject(id, code());
+    }
+    prepare_due(&f.d).await.unwrap();
+    f.open_pr("replaced", 7);
+    f.open_pr("archived", 8);
+    f.turn_ends("replaced", None).await;
+    f.turn_ends("archived", None).await;
+    // #7 closed on GitHub, #9 opened from the same branch by someone else.
+    let mut prs: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(f.gh.join("gh-prs.json")).unwrap()).unwrap();
+    prs[0]["state"] = "CLOSED".into();
+    std::fs::write(f.gh.join("gh-prs.json"), serde_json::to_vec(&prs).unwrap()).unwrap();
+    f.open_pr("replaced", 9);
+    f.decide("replaced", ReviewDecisionAction::Decline)
+        .await
+        .unwrap();
+    assert!(!f.calls().contains("pr close 9"));
+    assert!(
+        f.fix("replaced")
+            .left
+            .iter()
+            .any(|l| l.contains("#9 is not the pull request its agent opened"))
+    );
+    let workspace = f.fix("archived").workspace_id.unwrap();
+    f.d.workspaces.archive(&workspace, true).await.unwrap();
+    f.decide("archived", ReviewDecisionAction::Decline)
+        .await
+        .unwrap();
+    let archived = f.fix("archived");
+    assert!(
+        archived
+            .left
+            .iter()
+            .any(|l| l.contains("pull/8 was left as it is")),
+        "{archived:?}"
+    );
     f.d.chats.sidecar.shutdown().await;
 }

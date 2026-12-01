@@ -443,13 +443,15 @@ pub(super) struct Proposed {
     pub counting: ReviewCounting,
 }
 
-/// Keeps the refresh's subjects under their ids. A subject with a decision standing keeps the fix
-/// and the measure it was decided on; a new or changed measure is counted at once, so a subject
+/// Keeps the refresh's subjects under their ids. A subject with a decision standing, or whose code
+/// fix an agent prepares, keeps the fix and the measure it was decided or prepared on; a new or changed measure is counted at once, so a subject
 /// is born with its past weeks. Subjects never decided and not proposed for 90 days are forgotten.
 pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>) -> Result<()> {
     let _writing = WRITES.lock().unwrap();
     let at = stamp(now.with_timezone(&Utc));
     let decisions = decisions(store)?;
+    // A code fix being or already prepared was made from the subject's fix as it was.
+    let prepared = super::code_fixes::all(store)?;
     let mut existing: HashMap<String, Stored> = stored(store)?
         .into_iter()
         .map(|s| (s.id.clone(), s))
@@ -459,7 +461,10 @@ pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>
     for p in proposed {
         let mut s = match existing.remove(&p.id) {
             Some(mut s) => {
-                if s.withdrawal.is_none() && standing(&s.id, &decisions).is_none() {
+                if s.withdrawal.is_none()
+                    && standing(&s.id, &decisions).is_none()
+                    && !prepared.contains_key(&s.id)
+                {
                     if s.measure.counting != p.counting {
                         recount.push(changed.len());
                         s.measure.counting = p.counting;
@@ -1533,6 +1538,39 @@ mod tests {
             by_id(&store, at(2026, 12, 14, 9))["later"].state,
             ReviewSubjectState::Open,
             "it stays back"
+        );
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_fix_a_code_fix_is_prepared_on() {
+        let store = store();
+        let code = |brief: &str| ReviewFix::Code {
+            repos: vec!["web".into()],
+            brief: brief.into(),
+        };
+        merge(
+            &store,
+            vec![proposed("code", 1, code("first"), unknown())],
+            at(2026, 11, 29, 19),
+        )
+        .unwrap();
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO review_fixes(subject_id, json) VALUES ('code', ?1)",
+                    [serde_json::json!({"state":"preparing","agent":"claude"}).to_string()],
+                )
+            })
+            .unwrap();
+        merge(
+            &store,
+            vec![proposed("code", 1, code("second"), unknown())],
+            at(2026, 11, 30, 9),
+        )
+        .unwrap();
+        assert_eq!(
+            list(&store, at(2026, 11, 30, 9)).unwrap()[0].fix,
+            code("first")
         );
     }
 
