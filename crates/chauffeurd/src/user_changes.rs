@@ -54,23 +54,16 @@ pub(crate) fn tell(chat: &str, about: About, lines: &[String]) {
     if lines.is_empty() {
         return;
     }
-    let mut waiting = WAITING.lock().unwrap();
-    let mut seq = waiting.last_seq;
-    let changes = lines.iter().map(|line| {
-        seq += 1;
-        Change {
-            seq,
+    let Waiting { last_seq, chats } = &mut *WAITING.lock().unwrap();
+    let changes = chats.entry(chat.to_string()).or_default();
+    for line in lines {
+        *last_seq += 1;
+        changes.push(Change {
+            seq: *last_seq,
             about,
             line: line.clone(),
-        }
-    });
-    let changes: Vec<Change> = changes.collect();
-    waiting.last_seq = seq;
-    waiting
-        .chats
-        .entry(chat.to_string())
-        .or_default()
-        .extend(changes);
+        });
+    }
 }
 
 /// A message followed by what the user changed since the agent's last message, with how far it
@@ -103,22 +96,22 @@ pub(crate) fn with_user_changes(chat: &str, text: &str) -> (String, Option<u64>)
 
 /// The agent read a message saying the changes up to `said`: they are not told again.
 pub(crate) fn told(chat: &str, said: Option<u64>) {
-    let Some(said) = said else { return };
-    let mut waiting = WAITING.lock().unwrap();
-    if let Some(changes) = waiting.chats.get_mut(chat) {
-        changes.retain(|change| change.seq > said);
-        if changes.is_empty() {
-            waiting.chats.remove(chat);
-        }
+    if let Some(said) = said {
+        keep(chat, |change| change.seq > said);
     }
 }
 
 /// Drops what the chat was not told yet `about`: a closed chat is told no change of the board, and
 /// those from before it closed would read, once it is reopened, as all that changed.
 pub(crate) fn forget(chat: &str, about: About) {
+    keep(chat, |change| change.about != about);
+}
+
+/// Keeps, of what the chat was not told yet, the changes `kept`; the chat goes once none is left.
+fn keep(chat: &str, kept: impl Fn(&Change) -> bool) {
     let mut waiting = WAITING.lock().unwrap();
     if let Some(changes) = waiting.chats.get_mut(chat) {
-        changes.retain(|change| change.about != about);
+        changes.retain(kept);
         if changes.is_empty() {
             waiting.chats.remove(chat);
         }
