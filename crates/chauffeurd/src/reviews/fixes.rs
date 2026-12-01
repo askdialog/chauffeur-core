@@ -1,15 +1,16 @@
 //! Applying a subject's fix in the user's own files, and taking it back
 //! (docs/adr/reviews-subjects-and-decisions.md): personal instructions in `~/.claude/CLAUDE.md`
 //! and `~/.codex/AGENTS.md`, through Settings › Global instructions' code; an allow rule in Claude
-//! Code's `settings.json`. What is written is recorded, and taking it back removes that alone,
-//! only while it is still there as written.
+//! Code's `settings.json`. What will be written is given to `record` before anything is written,
+//! and taking it back removes that alone, only while it is still there as written.
 use super::allow_rules;
 use super::subjects::Stored;
-use crate::global_instructions::{self as files, Added, Homes, Taken};
+use crate::global_instructions::{self as files, Added, FileAt, Homes, Taken};
 use crate::{Error, Result};
 use chauffeur_protocol::instructions::InstructionAgent;
 use chauffeur_protocol::model::AgentKind;
 use chauffeur_protocol::reviews::{ReviewFix, ReviewSubjectKind, ReviewWrite};
+use std::cell::RefCell;
 
 fn instruction_agent(agent: AgentKind) -> Option<InstructionAgent> {
     match agent {
@@ -26,18 +27,33 @@ fn agent_kind(agent: InstructionAgent) -> AgentKind {
     }
 }
 
-/// Writes the fixes of `subjects`: personal instructions, all in one write per file, or one
-/// permission. Returns what was written; nothing for a fix the files already held.
-pub(super) fn apply(homes: &Homes, subjects: &[&Stored]) -> Result<Vec<ReviewWrite>> {
-    let write = |subject: &Stored, kind, agent, path: String, text: String| ReviewWrite {
+fn written(
+    subject: &Stored,
+    kind: ReviewSubjectKind,
+    agent: AgentKind,
+    file: FileAt,
+    text: String,
+) -> ReviewWrite {
+    ReviewWrite {
         subject_id: subject.id.clone(),
         kind,
         agent,
-        path,
+        path: file.path,
+        place: file.place,
         text,
         taken_back_at: None,
         left: None,
-    };
+    }
+}
+
+/// Writes the fixes of `subjects`: personal instructions, all in one write per file, or one
+/// permission. `record` gets what will be written (nothing for a fix the files hold already)
+/// before anything is; when it fails, nothing is written.
+pub(super) fn apply(
+    homes: &Homes,
+    subjects: &[&Stored],
+    record: &mut dyn FnMut(&[ReviewWrite]) -> Result<()>,
+) -> Result<()> {
     if let [subject] = subjects
         && let ReviewFix::Permission { rule, agent } = &subject.fix
     {
@@ -51,24 +67,24 @@ pub(super) fn apply(homes: &Homes, subjects: &[&Stored]) -> Result<Vec<ReviewWri
                 "“{rule}” is not a Claude Code permission rule (a tool, with what it applies to in parentheses): decline this subject"
             )));
         }
-        let mut wrote = false;
-        let path = files::rewrite_claude_settings(homes, |path, text| {
-            let new = allow_rules::add(path, text, rule)?;
-            wrote = new.is_some();
-            Ok(new)
-        })?;
-        return Ok(wrote
-            .then(|| {
-                write(
-                    subject,
-                    ReviewSubjectKind::Permission,
-                    AgentKind::Claude,
-                    path,
-                    rule.clone(),
-                )
-            })
-            .into_iter()
-            .collect());
+        let writes = RefCell::new(Vec::new());
+        return files::rewrite_claude_settings(
+            homes,
+            |file, text| {
+                let new = allow_rules::add(&file.path, text, rule)?;
+                if new.is_some() {
+                    writes.borrow_mut().push(written(
+                        subject,
+                        ReviewSubjectKind::Permission,
+                        AgentKind::Claude,
+                        file.clone(),
+                        rule.clone(),
+                    ));
+                }
+                Ok(new)
+            },
+            || record(&writes.borrow()),
+        );
     }
     let mut wanted = Vec::new();
     for subject in subjects {
@@ -84,86 +100,91 @@ pub(super) fn apply(homes: &Homes, subjects: &[&Stored]) -> Result<Vec<ReviewWri
             .collect();
         wanted.push((line.clone(), agents));
     }
-    let added = files::add_instructions(homes, &wanted)?;
-    Ok(subjects
-        .iter()
-        .zip(added)
-        .flat_map(|(subject, added)| {
-            added.into_iter().map(|a| {
-                write(
-                    subject,
-                    ReviewSubjectKind::Instruction,
-                    agent_kind(a.agent),
-                    a.path,
-                    a.text,
-                )
+    files::add_instructions(homes, &wanted, &mut |added| {
+        let writes: Vec<ReviewWrite> = subjects
+            .iter()
+            .zip(added)
+            .flat_map(|(subject, added)| {
+                added.iter().map(|a| {
+                    written(
+                        subject,
+                        ReviewSubjectKind::Instruction,
+                        agent_kind(a.agent),
+                        a.file.clone(),
+                        a.text.clone(),
+                    )
+                })
             })
-        })
-        .collect())
+            .collect();
+        record(&writes)
+    })
 }
 
-/// Takes back what applying wrote, in order: each removed, or left with why (the user changed
-/// or removed it since). An error leaves every file as it was.
-pub(super) fn take_back(homes: &Homes, writes: &[&ReviewWrite]) -> Result<Vec<Taken>> {
-    let mut out: Vec<Option<Taken>> = vec![None; writes.len()];
-    let instructions: Vec<(usize, Added)> = writes
-        .iter()
-        .enumerate()
-        .filter(|(_, w)| w.kind == ReviewSubjectKind::Instruction)
-        .filter_map(|(i, w)| {
-            let agent = instruction_agent(w.agent)?;
-            Some((
-                i,
-                Added {
-                    agent,
-                    path: w.path.clone(),
-                    text: w.text.clone(),
-                },
-            ))
-        })
-        .collect();
-    if !instructions.is_empty() {
-        let added: Vec<Added> = instructions.iter().map(|(_, a)| a.clone()).collect();
-        for ((i, _), taken) in instructions
-            .iter()
-            .zip(files::remove_instructions(homes, &added)?)
-        {
-            out[*i] = Some(taken);
-        }
+/// Takes back what applying wrote: the instructions of one decision, or its one rule. `record`
+/// gets what will become of each, in order (removed, or left with why: the user changed or
+/// removed it since), before anything is written; when it fails, or a file cannot be written,
+/// every file stays as it was.
+pub(super) fn take_back(
+    homes: &Homes,
+    writes: &[&ReviewWrite],
+    record: &mut dyn FnMut(&[Taken]) -> Result<()>,
+) -> Result<()> {
+    let file = |w: &ReviewWrite| FileAt {
+        path: w.path.clone(),
+        place: w.place.clone(),
+    };
+    if let [w] = writes
+        && w.kind == ReviewSubjectKind::Permission
+    {
+        let taken = RefCell::new(Taken::Removed);
+        return files::rewrite_claude_settings(
+            homes,
+            |now, text| {
+                let was = file(w);
+                let new = if now.path != was.path {
+                    *taken.borrow_mut() = Taken::Left(format!(
+                        "Claude Code reads {} now: {} was left as it is",
+                        now.path, was.path
+                    ));
+                    None
+                } else if now.place != was.place {
+                    *taken.borrow_mut() = Taken::Left(format!(
+                        "The folder of {} is another one now (a link pointed elsewhere?): it was left as it is",
+                        was.path
+                    ));
+                    None
+                } else {
+                    let new = match text {
+                        Some(text) => allow_rules::remove(&now.path, text, &w.text)?,
+                        None => None,
+                    };
+                    if new.is_none() {
+                        *taken.borrow_mut() = Taken::Left(format!(
+                            "{} no longer allows “{}” as Chauffeur wrote it: you changed or removed it",
+                            now.path, w.text
+                        ));
+                    }
+                    new
+                };
+                Ok(new)
+            },
+            || record(std::slice::from_ref(&taken.borrow())),
+        );
     }
-    for (i, w) in writes.iter().enumerate() {
-        if w.kind != ReviewSubjectKind::Permission {
-            continue;
-        }
-        let mut taken = Taken::Removed;
-        files::rewrite_claude_settings(homes, |path, text| {
-            if path != w.path {
-                taken = Taken::Left(format!(
-                    "Claude Code reads {path} now: {} was left as it is",
-                    w.path
-                ));
-                return Ok(None);
-            }
-            let new = match text {
-                Some(text) => allow_rules::remove(path, text, &w.text)?,
-                None => None,
-            };
-            if new.is_none() {
-                taken = Taken::Left(format!(
-                    "{path} no longer allows “{}”: you removed it",
-                    w.text
-                ));
-            }
-            Ok(new)
-        })?;
-        out[i] = Some(taken);
+    let mut added = Vec::new();
+    for w in writes {
+        let agent = instruction_agent(w.agent)
+            .filter(|_| w.kind == ReviewSubjectKind::Instruction)
+            .ok_or_else(|| {
+                Error::Internal(anyhow::anyhow!(
+                    "a decision's writes mix a permission with other writes"
+                ))
+            })?;
+        added.push(Added {
+            agent,
+            file: file(w),
+            text: w.text.clone(),
+        });
     }
-    Ok(out
-        .into_iter()
-        .map(|taken| {
-            taken.unwrap_or_else(|| {
-                Taken::Left("Chauffeur does not write this agent's files".into())
-            })
-        })
-        .collect())
+    files::remove_instructions(homes, &added, record)
 }

@@ -35,6 +35,12 @@ pub(super) fn add(path: &str, text: Option<&str>, rule: &str) -> Result<Option<S
         return Ok(Some(fresh(rule)));
     };
     let (mut expected, root) = read(path, text)?;
+    // Keys held twice are refused before anything else: readers take them differently.
+    let permissions = member(path, &root, "permissions")?;
+    let allow_node = permissions
+        .map(|permissions| member(path, permissions, "allow"))
+        .transpose()?
+        .flatten();
     let allow = expected
         .as_object_mut()
         .expect("checked an object")
@@ -52,7 +58,7 @@ pub(super) fn add(path: &str, text: Option<&str>, rule: &str) -> Result<Option<S
     allow.push(Value::String(rule.into()));
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let rule = quoted(rule);
-    let new = match member(path, &root, "permissions")? {
+    let new = match permissions {
         None => append(text, &root, eol, |l| match &l.indent {
             Some(at) => {
                 let (u, e) = (&l.unit, eol);
@@ -62,7 +68,7 @@ pub(super) fn add(path: &str, text: Option<&str>, rule: &str) -> Result<Option<S
             }
             None => format!("\"permissions\": {{\"allow\": [{rule}]}}"),
         }),
-        Some(permissions) => match member(path, permissions, "allow")? {
+        Some(permissions) => match allow_node {
             None => append(text, permissions, eol, |l| match &l.indent {
                 Some(at) => {
                     let (u, e) = (&l.unit, eol);
@@ -76,7 +82,8 @@ pub(super) fn add(path: &str, text: Option<&str>, rule: &str) -> Result<Option<S
     checked(path, &new, &expected).map(Some)
 }
 
-/// `text` without the last `rule` of `permissions.allow`; None when the list does not hold it.
+/// `text` without the last `rule` of `permissions.allow` written as Chauffeur writes it (the same
+/// bytes: a rule the user rewrote, escapes included, is theirs); None when the list does not hold it.
 pub(super) fn remove(path: &str, text: &str, rule: &str) -> Result<Option<String>> {
     let (mut expected, root) = read(path, text)?;
     let Some(allow) = member(path, &root, "permissions")?
@@ -89,9 +96,10 @@ pub(super) fn remove(path: &str, text: &str, rule: &str) -> Result<Option<String
     let Kind::Array(items) = &allow.kind else {
         return Err(not_what(path, "permissions.allow"));
     };
+    let written = quoted(rule);
     let Some(k) = items
         .iter()
-        .rposition(|item| matches!(&item.kind, Kind::String(s) if s == rule))
+        .rposition(|item| text[item.start..item.end] == written)
     else {
         return Ok(None);
     };
@@ -100,7 +108,17 @@ pub(super) fn remove(path: &str, text: &str, rule: &str) -> Result<Option<String
         .expect("read as a list")
         .remove(k);
     let (from, to) = match items.len() {
-        1 => (allow.start + 1, allow.end - 1),
+        // The line break `append` put before an only element goes with it.
+        1 => {
+            let before = &text[allow.start + 1..items[0].start];
+            let from = match before.rfind('\n') {
+                Some(n) if before.trim().is_empty() => {
+                    allow.start + 1 + n - usize::from(before[..n].ends_with('\r'))
+                }
+                _ => items[0].start,
+            };
+            (from, items[0].end)
+        }
         _ if k + 1 < items.len() => (items[k].start, items[k + 1].start),
         _ => (items[k - 1].end, items[k].end),
     };
@@ -182,18 +200,32 @@ fn append(text: &str, node: &Node, eol: &str, piece: impl FnOnce(&Layout) -> Str
         _ => unreachable!("only lists and objects get elements"),
     };
     let (open, close) = (node.start, node.end - 1);
+    let list = matches!(node.kind, Kind::Array(_));
     let outer = line_indent(text, open);
     let Some(&(last_start, last_end)) = spans.last() else {
+        // An empty list or object keeps the blanks it holds: the element goes before them, on
+        // a line of its own when they end one; an empty list holds it on one line.
+        let inner = &text[open + 1..close];
         let unit = "  ".to_string();
         let indent = format!("{outer}{unit}");
+        let (before, layout) = if inner.contains('\n') || (inner.is_empty() && !list) {
+            (format!("{eol}{indent}"), Some(indent))
+        } else {
+            (String::new(), None)
+        };
+        let after = if inner.is_empty() && !list {
+            format!("{eol}{outer}")
+        } else {
+            String::new()
+        };
         let piece = piece(&Layout {
-            indent: Some(indent.clone()),
+            indent: layout,
             unit,
         });
         return format!(
-            "{}{eol}{indent}{piece}{eol}{outer}{}",
+            "{}{before}{piece}{after}{}",
             &text[..=open],
-            &text[close..]
+            &text[open + 1..]
         );
     };
     let sep = match spans.len() {
@@ -239,7 +271,6 @@ struct Node {
 enum Kind {
     Object(Vec<Member>),
     Array(Vec<Node>),
-    String(String),
     Other,
 }
 
@@ -295,7 +326,10 @@ impl Parser<'_> {
                 }
                 Kind::Array(items)
             }
-            b'"' => Kind::String(self.string()?),
+            b'"' => {
+                self.string()?;
+                Kind::Other
+            }
             _ => {
                 while !matches!(
                     self.byte(),
@@ -386,8 +420,13 @@ mod tests {
         );
         assert_eq!(
             added("{\"permissions\":{\"allow\":[]}}", "WebSearch"),
-            "{\"permissions\":{\"allow\":[\n  \"WebSearch\"\n]}}"
+            "{\"permissions\":{\"allow\":[\"WebSearch\"]}}"
         );
+        for empty in ["[ \t]", "[\r\n    ]", "[]"] {
+            let text = format!("{{\"permissions\": {{\"allow\": {empty}}}}}");
+            let after = added(&text, "WebSearch");
+            assert_eq!(removed(&after, "WebSearch"), text, "the user's blanks stay");
+        }
         assert_eq!(
             added(
                 "{\"a\": 1, \"permissions\": {\"allow\": [\"Read\"]}}",
@@ -437,7 +476,17 @@ mod tests {
         );
         assert_eq!(
             removed("{\"permissions\": {\"allow\": [\n  \"A\"\n]}}", "A"),
-            "{\"permissions\": {\"allow\": []}}"
+            "{\"permissions\": {\"allow\": [\n]}}"
+        );
+        assert_eq!(
+            remove(
+                PATH,
+                "{\"permissions\": {\"allow\": [\"B\\u0061sh\"]}}",
+                "Bash"
+            )
+            .unwrap(),
+            None,
+            "a rule the user wrote otherwise is theirs"
         );
         assert_eq!(
             removed("{\"permissions\": {\"allow\": [\"A\", \"B\", \"A\"]}}", "A"),
@@ -458,6 +507,7 @@ mod tests {
             "{\"permissions\": {\"allow\": \"A\"}}",
             "{\"permissions\": {\"allow\": []}, \"permissions\": {}}",
             "{\"permissions\": {\"allow\": [], \"allow\": [\"A\"]}}",
+            "{\"permissions\": {\"allow\": []}, \"permissions\": {\"allow\": [\"B\"]}}",
         ] {
             assert!(
                 matches!(add(PATH, Some(text), "B"), Err(Error::Conflict(_))),

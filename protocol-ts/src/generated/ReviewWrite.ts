@@ -11,6 +11,11 @@ export type ReviewWrite = { subject_id: string, kind: ReviewSubjectKind, agent: 
  */
 path: string, 
 /**
+ * Its folder's identity when written: a folder linked to another profile since is another
+ * file, left as it is.
+ */
+place: string, 
+/**
  * The instruction or the rule, as written.
  */
 text: string, 

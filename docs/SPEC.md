@@ -183,15 +183,19 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
   applied alone; done is for an external subject only, nothing being executed for it; Apply on a code
   subject is refused until a review prepares its draft pull request. An applied subject is undone
   before it is decided again. Decisions enter the next reviews' history.
-- Applying writes in the agents' own files before the decision is recorded, and the decision keeps
-  what was written (`writes`: subject, agent, file, text). A write refused (a link, a file that is
-  not UTF-8 or not valid JSON, a file changed while it was written) leaves every file as it was and
-  the subjects undecided, and the reason reaches the caller; a decision that cannot be recorded
-  takes back what was written.
+- Applying writes in the agents' own files, and the decision keeps what was written (`writes`:
+  subject, agent, file, its folder's identity, text). The change is planned whole, the decision
+  recorded with it, and only then are the files written: a write is never made without its record.
+  A write refused (a link, a file that is not UTF-8 or not valid JSON, a file changed while it was
+  written) leaves every file as it was, forgets the decision, and leaves the subjects undecided,
+  the reason reaching the caller. Undo and the withdrawal likewise save what will become of each
+  write before writing, and put the decision back when the write fails. A daemon stopped between
+  the two can leave a record of a write not made, whose undo then changes nothing.
   - A personal instruction goes through Settings › Global instructions' code: added as a list item
     at the end of `~/.claude/CLAUDE.md` and Codex's file (`AGENTS.md`, or the override Codex reads),
     in each named agent's file that does not already hold its words, several instructions in one
-    write per file, both files or neither. An agent whose folder does not exist (it has not run on
+    write per file, both files or neither. An instruction that would not read there as one plain
+    instruction (HTML, a link definition), which its undo could not take back, is refused. An agent whose folder does not exist (it has not run on
     this machine) is passed over, unless none of the instruction's agents has one. A file already
     holding it is not written, and its undo removes nothing there.
   - A permission is an allow rule for Claude Code, added at the end of `permissions.allow` of its
@@ -204,9 +208,13 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
   - Undo, and the withdrawal, take back what the decision wrote and nothing else: an instruction is
     removed only while the file the agent reads now is the one it went to and holds its words once,
     with the same text, as plain text Settings can change; a rule only while `permissions.allow`
-    still holds it (its last copy is removed, a copy the user had stays). Otherwise the file is left
+    still holds it written as Chauffeur wrote it, the same bytes (its last copy is removed; a copy the
+    user had, or wrote otherwise, stays). A file whose folder is another one now (a link pointed at
+    another profile) is left as it is. Otherwise the file is left
     as it is and the decision says why on that write (`left`): the user changed, copied or removed
-    it. An emptied `allow` list stays as `[]`. A file that cannot be written refuses the undo, the
+    it. An emptied `allow` list stays, with the blanks it held; an empty list or object keeps its blanks
+    when a rule goes in it. The blank line set before an instruction is removed with it only when it
+    holds nothing else. A file that cannot be written refuses the undo, the
     decision standing.
 - A declined subject stays declined across refreshes unless its counted measure gets worse: the
   a week counted since the decline at least twice the last week before it, and higher by 3 or more.

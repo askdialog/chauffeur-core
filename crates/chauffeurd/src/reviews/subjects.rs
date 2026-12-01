@@ -532,7 +532,7 @@ pub(crate) fn weekly(store: &Store, files: Files, sunday: NaiveDate) -> Result<(
     }
     let now = week_end(sunday)?.with_timezone(&Local);
     let shown: HashSet<String> = list(store, now)?.into_iter().map(|s| s.id).collect();
-    let decisions = decisions(store)?;
+    let mut decisions = decisions(store)?;
     // A declined subject is counted even once no longer listed, so that it can come back.
     let mut subjects: Vec<Stored> = stored(store)?
         .into_iter()
@@ -555,18 +555,22 @@ pub(crate) fn weekly(store: &Store, files: Files, sunday: NaiveDate) -> Result<(
         if s.withdrawal.is_some() {
             continue;
         }
-        let Some(mut applied) = standing(&s.id, &decisions)
+        let Some(applied) = standing(&s.id, &decisions)
             .filter(|d| d.action == ReviewDecisionAction::Apply)
-            .cloned()
+            .map(|d| d.id.clone())
         else {
             continue;
         };
+        let applied = decisions
+            .iter_mut()
+            .find(|d| d.id == applied)
+            .expect("standing among them");
         let Some((before, after)) = no_effect(&s.measure, &applied.recorded_at)? else {
             continue;
         };
         // Withdrawn only once what it wrote is taken back; else tried again at the next count.
-        if let Err(error) = take_back(files, &mut applied, &at, |w| w.subject_id == s.id)
-            .and_then(|()| put(store, &applied))
+        // The decision is changed in place: a second withdrawal of its group keeps the first.
+        if let Err(error) = take_back(store, files, applied, &at, |w| w.subject_id == s.id, |_| {})
         {
             tracing::warn!(%error, subject = %s.id, "could not withdraw an applied fix");
             continue;
@@ -649,11 +653,6 @@ pub(super) fn decide(
         undone_at: None,
         writes: Vec::new(),
     };
-    let same = |old: &ReviewDecision| {
-        old.subject_ids == decision.subject_ids
-            && old.action == decision.action
-            && old.note == decision.note
-    };
     let used = || {
         Error::Conflict(
             "This decision request was already used for another decision; decide again".into(),
@@ -661,7 +660,11 @@ pub(super) fn decide(
     };
     let decisions = decisions(store)?;
     if let Some(old) = decisions.iter().find(|d| d.id == decision.id) {
-        return if same(old) { Ok(()) } else { Err(used()) };
+        return if same(old, &decision) {
+            Ok(())
+        } else {
+            Err(used())
+        };
     }
     let subjects: HashMap<String, Stored> = stored(store)?
         .into_iter()
@@ -717,27 +720,47 @@ pub(super) fn decide(
             _ => {}
         }
     }
-    // The files first: a write refused leaves the subjects undecided, and the reason reaches the
-    // caller. A decision that cannot be recorded takes back what was written.
-    if decision.action == ReviewDecisionAction::Apply {
-        decision.writes = fixes::apply(&files()?, &chosen)?;
+    if decision.action != ReviewDecisionAction::Apply {
+        return if record(store, &decision)? {
+            Err(used())
+        } else {
+            Ok(())
+        };
     }
-    let recorded = record(store, &decision, &same);
-    if !matches!(recorded, Ok(false)) && !decision.writes.is_empty() {
-        let writes: Vec<&ReviewWrite> = decision.writes.iter().collect();
-        if let Err(error) = files().and_then(|homes| fixes::take_back(&homes, &writes)) {
-            tracing::warn!(%error, decision = %decision.id, "could not take back the fix of a decision not recorded");
+    // The decision is recorded with what will be written before anything is: a write is never
+    // made without its record. A write refused then forgets it, the subjects staying undecided
+    // and the reason reaching the caller.
+    let homes = files()?;
+    let mut recorded = false;
+    let applied = fixes::apply(&homes, &chosen, &mut |writes| {
+        decision.writes = writes.to_vec();
+        if record(store, &decision)? {
+            return Err(used());
         }
+        recorded = true;
+        Ok(())
+    });
+    if let Err(error) = applied {
+        if recorded && let Err(error) = forget(store, &decision.id) {
+            tracing::warn!(%error, decision = %decision.id, "could not forget a decision whose fix was not written");
+        }
+        return Err(error);
     }
-    if recorded? { Err(used()) } else { Ok(()) }
+    Ok(())
+}
+
+/// Whether `old` is the decision `new` asks for again.
+fn same(old: &ReviewDecision, new: &ReviewDecision) -> bool {
+    old.subject_ids == new.subject_ids && old.action == new.action && old.note == new.note
+}
+
+fn forget(store: &Store, id: &str) -> Result<()> {
+    store.with(|c| c.execute("DELETE FROM review_decisions WHERE id=?1", [id]))?;
+    Ok(())
 }
 
 /// Inserts a new decision; true when its id is taken by another one.
-fn record(
-    store: &Store,
-    decision: &ReviewDecision,
-    same: &dyn Fn(&ReviewDecision) -> bool,
-) -> Result<bool> {
+fn record(store: &Store, decision: &ReviewDecision) -> Result<bool> {
     let json = serde_json::to_string(decision)?;
     store.with(|c| {
         let tx = c.unchecked_transaction()?;
@@ -750,7 +773,7 @@ fn record(
             .optional()?;
         let conflict = match existing {
             Some(existing) => serde_json::from_str::<ReviewDecision>(&existing)
-                .map(|old| !same(&old))
+                .map(|old| !same(&old, decision))
                 .unwrap_or(true),
             None => {
                 tx.execute(
@@ -788,20 +811,26 @@ pub(super) fn undo(store: &Store, files: Files, decision_id: &str, at: &str) -> 
                 .into(),
         ));
     }
-    take_back(files, &mut decision, at, |w| {
-        !withdrawn.contains(&w.subject_id)
-    })?;
-    decision.undone_at = Some(at.into());
-    put(store, &decision)
+    take_back(
+        store,
+        files,
+        &mut decision,
+        at,
+        |w| !withdrawn.contains(&w.subject_id),
+        |d| d.undone_at = Some(at.into()),
+    )
 }
 
-/// Takes back the writes of `decision` that `which` names and were not taken back yet, marking
-/// each with what became of it. An error leaves the files and the decision as they were.
+/// Takes back the writes of `decision` that `which` names and were not taken back yet, and saves
+/// the decision, each write marked with what became of it and changed by `then`, before any file
+/// is written. A failure leaves the files and the decision as they were.
 fn take_back(
+    store: &Store,
     files: Files,
     decision: &mut ReviewDecision,
     at: &str,
     which: impl Fn(&ReviewWrite) -> bool,
+    then: impl FnOnce(&mut ReviewDecision),
 ) -> Result<()> {
     let pending: Vec<usize> = (0..decision.writes.len())
         .filter(|&i| {
@@ -810,16 +839,36 @@ fn take_back(
         })
         .collect();
     if pending.is_empty() {
-        return Ok(());
+        then(decision);
+        return put(store, decision);
     }
-    let writes: Vec<&ReviewWrite> = pending.iter().map(|&i| &decision.writes[i]).collect();
-    let taken = fixes::take_back(&files()?, &writes)?;
-    for (i, taken) in pending.into_iter().zip(taken) {
-        let w = &mut decision.writes[i];
-        w.taken_back_at = Some(at.into());
-        if let Taken::Left(why) = taken {
-            w.left = Some(why);
+    let before = decision.clone();
+    let writes: Vec<&ReviewWrite> = pending.iter().map(|&i| &before.writes[i]).collect();
+    let mut saved = false;
+    let mut then = Some(then);
+    let taken = files().and_then(|homes| {
+        fixes::take_back(&homes, &writes, &mut |taken| {
+            for (&i, taken) in pending.iter().zip(taken) {
+                let w = &mut decision.writes[i];
+                w.taken_back_at = Some(at.into());
+                if let Taken::Left(why) = taken {
+                    w.left = Some(why.clone());
+                }
+            }
+            if let Some(then) = then.take() {
+                then(decision);
+            }
+            put(store, decision)?;
+            saved = true;
+            Ok(())
+        })
+    });
+    if let Err(error) = taken {
+        if saved && let Err(error) = put(store, &before) {
+            tracing::warn!(%error, decision = %before.id, "could not put back a decision whose fix stayed");
         }
+        *decision = before;
+        return Err(error);
     }
     Ok(())
 }
@@ -2170,5 +2219,164 @@ mod tests {
                 .iter()
                 .all(|w| w.taken_back_at.is_some() && w.left.is_none())
         );
+    }
+
+    #[test]
+    fn two_withdrawals_of_one_group_on_one_sunday_are_both_kept() {
+        let f = folders();
+        let store = store();
+        for (month, day) in [
+            (11, 17),
+            (11, 18),
+            (11, 24),
+            (11, 25),
+            (12, 1),
+            (12, 2),
+            (12, 8),
+            (12, 9),
+        ] {
+            typed(&store, at(2026, month, day, 9), "traduis");
+        }
+        merge(
+            &store,
+            vec![
+                proposed(
+                    "a",
+                    1,
+                    line("Answer in French."),
+                    phrases(&["traduis"], false),
+                ),
+                proposed("b", 1, line("Say done."), phrases(&["traduis"], false)),
+                proposed("c", 1, line("Merge when green."), unknown()),
+            ],
+            at(2026, 11, 29, 18),
+        )
+        .unwrap();
+        let id = f
+            .decide(&store, &["a", "b", "c"], ReviewDecisionAction::Apply)
+            .unwrap();
+        f.weekly(&store, sunday(12, 6));
+        f.weekly(&store, sunday(12, 13));
+        let subjects = by_id(&store, at(2026, 12, 13, 19));
+        assert_eq!(subjects["a"].state, ReviewSubjectState::Withdrawn);
+        assert_eq!(subjects["b"].state, ReviewSubjectState::Withdrawn);
+        assert_eq!(read(&f.claude()), "- Merge when green.\n");
+        let taken: Vec<bool> = decision(&store, &id)
+            .writes
+            .iter()
+            .map(|w| w.taken_back_at.is_some())
+            .collect();
+        assert_eq!(taken, [true, true, true, true, false, false]);
+        f.undo(&store, &id).unwrap();
+        assert_eq!(read(&f.claude()), "");
+        assert_eq!(read(&f.codex()), "");
+    }
+
+    #[test]
+    fn undo_leaves_a_file_whose_folder_is_another_profile_now() {
+        let f = folders();
+        let store = store();
+        let now = at(2026, 11, 29, 19);
+        merge(
+            &store,
+            vec![proposed("french", 1, line("Answer in French."), unknown())],
+            now,
+        )
+        .unwrap();
+        let id = f
+            .decide(&store, &["french"], ReviewDecisionAction::Apply)
+            .unwrap();
+        let other = f.homes.codex.with_file_name("codex-a");
+        std::fs::rename(&f.homes.codex, &other).unwrap();
+        std::fs::create_dir(&f.homes.codex).unwrap();
+        std::fs::write(f.codex(), "- Answer in French.\n").unwrap();
+        f.undo(&store, &id).unwrap();
+        assert_eq!(
+            read(&f.codex()),
+            "- Answer in French.\n",
+            "the other profile's own"
+        );
+        assert_eq!(read(&f.claude()), "");
+        let left = decision(&store, &id).writes[1].left.clone().unwrap();
+        assert!(left.contains("another one now"), "{left}");
+    }
+
+    #[test]
+    fn an_instruction_is_taken_back_without_the_blanks_the_user_had() {
+        let f = folders();
+        for before in [" \t\r\n", "Intro.\n\n  \n", "- a\n"] {
+            std::fs::write(f.claude(), before).unwrap();
+            std::fs::write(f.codex(), before).unwrap();
+            let store = store();
+            merge(
+                &store,
+                vec![proposed("french", 1, line("Answer in French."), unknown())],
+                at(2026, 11, 29, 19),
+            )
+            .unwrap();
+            let id = f
+                .decide(&store, &["french"], ReviewDecisionAction::Apply)
+                .unwrap();
+            assert_ne!(read(&f.claude()), before);
+            f.undo(&store, &id).unwrap();
+            assert_eq!(read(&f.claude()), before);
+            assert_eq!(read(&f.codex()), before);
+        }
+    }
+
+    #[test]
+    fn an_instruction_its_undo_could_not_take_back_is_not_applied() {
+        let f = folders();
+        let store = store();
+        let now = at(2026, 11, 29, 19);
+        merge(
+            &store,
+            vec![proposed(
+                "notes",
+                1,
+                line("<em>Keep notes.</em>"),
+                unknown(),
+            )],
+            now,
+        )
+        .unwrap();
+        assert!(matches!(
+            f.decide(&store, &["notes"], ReviewDecisionAction::Apply),
+            Err(Error::BadRequest(m)) if m.contains("plain instruction")
+        ));
+        assert!(!f.claude().exists() && !f.codex().exists());
+        assert_eq!(by_id(&store, now)["notes"].state, ReviewSubjectState::Open);
+    }
+
+    #[test]
+    fn nothing_is_written_when_the_decision_cannot_be_recorded_first() {
+        let f = folders();
+        let store = store();
+        merge(
+            &store,
+            vec![
+                proposed("french", 1, line("Answer in French."), unknown()),
+                proposed(
+                    "tests",
+                    1,
+                    permission("Bash(npm test:*)", AgentKind::Claude),
+                    unknown(),
+                ),
+            ],
+            at(2026, 11, 29, 19),
+        )
+        .unwrap();
+        let subjects: HashMap<String, Stored> = stored(&store)
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.id.clone(), s))
+            .collect();
+        for id in ["french", "tests"] {
+            let refused = fixes::apply(&f.homes, &[&subjects[id]], &mut |_| {
+                Err(Error::Unavailable("the store is gone".into()))
+            });
+            assert!(matches!(refused, Err(Error::Unavailable(_))), "{id}");
+        }
+        assert!(!f.claude().exists() && !f.codex().exists() && !f.settings().exists());
     }
 }

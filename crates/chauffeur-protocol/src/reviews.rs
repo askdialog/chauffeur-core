@@ -322,6 +322,9 @@ pub struct ReviewWrite {
     pub agent: crate::model::AgentKind,
     /// The file, as the user would type it (`~/` for the home folder).
     pub path: String,
+    /// Its folder's identity when written: a folder linked to another profile since is another
+    /// file, left as it is.
+    pub place: String,
     /// The instruction or the rule, as written.
     pub text: String,
     /// When an undo or a withdrawal took it back.
