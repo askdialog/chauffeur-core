@@ -74,18 +74,18 @@ pub(super) fn apply(
         return files::rewrite_claude_settings(
             homes,
             |file, text| {
-                let new = allow_rules::add(&file.path, text, rule)?;
-                if let Some(new) = &new {
-                    writes.borrow_mut().push(written(
-                        subject,
-                        ReviewSubjectKind::Permission,
-                        AgentKind::Claude,
-                        file.clone(),
-                        rule.clone(),
-                        files::inserted(text.unwrap_or(""), new),
-                    ));
-                }
-                Ok(new)
+                let Some((new, inserted)) = allow_rules::add(&file.path, text, rule)? else {
+                    return Ok(None);
+                };
+                writes.borrow_mut().push(written(
+                    subject,
+                    ReviewSubjectKind::Permission,
+                    AgentKind::Claude,
+                    file.clone(),
+                    rule.clone(),
+                    inserted,
+                ));
+                Ok(Some(new))
             },
             || record(&writes.borrow()),
         );

@@ -529,7 +529,7 @@ fn write(planned: Vec<(&Loaded, String)>) -> Result<Vec<String>> {
                 }
                 return Err(Error::ConflictWith(
                     format!("{error}. {}", kept.join(". ")),
-                    json!({ "changed": file.agent }),
+                    json!({ "changed": file.agent, "kept": true }),
                 ));
             }
         }
@@ -1370,6 +1370,17 @@ fn insert(
     text: &str,
     as_item: bool,
 ) -> Result<String> {
+    inserting(file, parsed, range, text, as_item).map(|(new, _)| new)
+}
+
+/// [`insert`], with the bytes it inserts.
+fn inserting(
+    file: &Loaded,
+    parsed: &Parsed,
+    range: (usize, usize),
+    text: &str,
+    as_item: bool,
+) -> Result<(String, String)> {
     let old = file.text();
     let all = lines(old);
     let eol = eol(old);
@@ -1414,7 +1425,7 @@ fn insert(
     let index = parsed.blocks.iter().filter(|b| b.start < at).count();
     let mut expected = keys(&parsed.blocks);
     expected.insert(index, key_of(text));
-    checked(file, parsed, splice(&all, at, at, &new), expected)
+    checked(file, parsed, splice(&all, at, at, &new), expected).map(|text| (text, new))
 }
 
 /// The mark of the item after one marked `mark`: the same, or the next number.
@@ -1789,7 +1800,7 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
                  from before is kept as {} in the same folder",
                 file.path, staged.temp
             ),
-            json!({ "changed": file.agent }),
+            json!({ "changed": file.agent, "kept": true }),
         )
     };
     before("undo");
@@ -1819,7 +1830,7 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
                              changed: check it in your editor",
                             file.path
                         ),
-                        json!({ "changed": file.agent }),
+                        json!({ "changed": file.agent, "kept": true }),
                     ));
                 }
             }
@@ -1857,7 +1868,7 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
                          earlier version is kept as {aside} in the same folder",
                         file.path
                     ),
-                    json!({ "changed": file.agent }),
+                    json!({ "changed": file.agent, "kept": true }),
                 ))
             }
         }
@@ -1985,6 +1996,11 @@ fn finish(file: &Loaded, staged: &Staged) -> Option<String> {
 // anything: the caller records it there, so that a write is never made without its record. A
 // `ready` that fails writes nothing.
 
+/// Whether a write that failed may have left its new text in a file: one could not be put back.
+pub(crate) fn kept(error: &Error) -> bool {
+    matches!(error, Error::ConflictWith(_, data) if data.get("kept") == Some(&json!(true)))
+}
+
 /// Claude Code's settings, where its allow rules are.
 const CLAUDE_SETTINGS: &str = "settings.json";
 
@@ -2018,30 +2034,6 @@ pub(crate) struct Added {
     /// The bytes inserted, exactly: its lines with their list mark and line endings, and the
     /// line breaks set around them.
     pub inserted: String,
-}
-
-/// What `new` holds that `old` does not, when `new` is `old` with bytes inserted at one place:
-/// the bytes, from the first that differs.
-pub(crate) fn inserted(old: &str, new: &str) -> String {
-    let mut start = old
-        .bytes()
-        .zip(new.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !new.is_char_boundary(start) {
-        start -= 1;
-    }
-    let mut end = new.len()
-        - old.as_bytes()[start..]
-            .iter()
-            .rev()
-            .zip(new.as_bytes()[start..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-    while !new.is_char_boundary(end) {
-        end += 1;
-    }
-    new[start..end].to_string()
 }
 
 /// What becomes of an instruction or a rule Reviews takes back.
@@ -2146,7 +2138,7 @@ pub(crate) fn add_instructions(
                 continue;
             }
             let end = lines(now.text()).len();
-            let new = insert(&now, &parsed, (0, end), &text, true)?;
+            let (new, chunk) = inserting(&now, &parsed, (0, end), &text, true)?;
             let plain = parse(&new)
                 .blocks
                 .into_iter()
@@ -2163,7 +2155,7 @@ pub(crate) fn add_instructions(
                 agent,
                 file: file.at(),
                 text: text.clone(),
-                inserted: inserted(now.text(), &new),
+                inserted: chunk,
             });
             texts[i] = Some(new);
         }
@@ -2194,7 +2186,8 @@ pub(crate) fn remove_instructions(
     ];
     let mut texts: Vec<Option<String>> = vec![None, None];
     let mut out = Vec::new();
-    for one in added {
+    // Last added first: each is taken back from the file as it was right after it was added.
+    for one in added.iter().rev() {
         let i = index(one.agent);
         let file = &files[i];
         let taken = if file.path != one.file.path {
@@ -2230,6 +2223,7 @@ pub(crate) fn remove_instructions(
         };
         out.push(taken);
     }
+    out.reverse();
     let files: Vec<&Loaded> = files.iter().collect();
     readable(&files, &texts)?;
     ready(&out)?;
@@ -2287,7 +2281,18 @@ fn removal(file: &Loaded, inserted: &str) -> std::result::Result<String, String>
         .filter(|b| b.start != block.start)
         .map(|b| b.key.clone())
         .collect();
-    let new = format!("{}{}", &text[..from], &text[from + inserted.len()..]);
+    // The line break that ended a last line without one stays once text follows: it is that
+    // text's line break now.
+    let to = from + inserted.len();
+    let ended = if !text[..from].ends_with('\n') && to < text.len() {
+        ["\r\n", "\n"]
+            .into_iter()
+            .find(|eol| inserted.starts_with(eol))
+            .map_or(0, str::len)
+    } else {
+        0
+    };
+    let new = format!("{}{}", &text[..from + ended], &text[to..]);
     checked(file, &parsed, new, expected).map_err(|_| among())
 }
 

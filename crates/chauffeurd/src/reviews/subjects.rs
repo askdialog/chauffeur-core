@@ -740,29 +740,36 @@ pub(super) fn decide(
         recorded = true;
         Ok(())
     });
-    // Written: confirmed, so that its undo may take it back.
-    let confirmed = applied.and_then(|()| {
-        let mut confirmed = decision.clone();
-        for w in &mut confirmed.writes {
-            w.confirmed = true;
-        }
-        put(store, &confirmed)
-    });
-    if let Err(error) = confirmed {
-        // Refused, or written but not confirmed: what is still there as written is taken back
-        // (a file kept after a failed exchange may hold it), and the decision forgotten.
-        if recorded {
-            let writes: Vec<&ReviewWrite> = decision.writes.iter().collect();
-            if let Err(error) = fixes::take_back(&homes, &writes, &mut |_| Ok(())) {
-                tracing::warn!(%error, decision = %decision.id, "could not take back the fix of a decision not recorded");
-            }
-            if let Err(error) = forget(store, &decision.id) {
-                tracing::warn!(%error, decision = %decision.id, "could not forget a decision whose fix was not written");
-            }
+    if let Err(error) = applied {
+        // Refused: the files are as they were, unless one could not be put back, which the
+        // error names. Nothing is taken back on a guess.
+        if recorded && let Err(error) = forget(store, &decision.id) {
+            tracing::warn!(%error, decision = %decision.id, "could not forget a decision whose fix was not written");
         }
         return Err(error);
     }
-    Ok(())
+    // Written: confirmed, so that its undo may take it back.
+    let mut confirmed = decision.clone();
+    for w in &mut confirmed.writes {
+        w.confirmed = true;
+    }
+    let Err(error) = put(store, &confirmed) else {
+        return Ok(());
+    };
+    // Written but not confirmed: taken back while still there as written, and forgotten.
+    let writes: Vec<&ReviewWrite> = decision.writes.iter().collect();
+    if let Err(stays) = fixes::take_back(&homes, &writes, &mut |_| Ok(())) {
+        let paths: Vec<&str> = decision.writes.iter().map(|w| w.path.as_str()).collect();
+        return Err(Error::Conflict(format!(
+            "Chauffeur wrote the fix in {} but could not record it ({error}), nor take it back \
+             ({stays}): remove it there by hand",
+            paths.join(" and ")
+        )));
+    }
+    if let Err(error) = forget(store, &decision.id) {
+        tracing::warn!(%error, decision = %decision.id, "could not forget a decision whose fix was taken back");
+    }
+    Err(error)
 }
 
 /// Whether `old` is the decision `new` asks for again.
@@ -876,6 +883,11 @@ fn take_back(
             })
         });
         if let Err(error) = taken {
+            // A file that could not be put back may be without the text, or hold the user's: the
+            // marks stay, as for a take-back cut short, and nothing is taken back on a guess.
+            if saved && crate::global_instructions::kept(&error) {
+                return Err(error);
+            }
             if saved && let Err(error) = put(store, &before) {
                 tracing::warn!(%error, decision = %before.id, "could not put back a decision whose fix stayed");
             }
@@ -2536,6 +2548,54 @@ mod tests {
             }
             f.undo(&store, &id).unwrap();
             assert_eq!(read(&f.claude()), after, "{before:?} edited {to:?}");
+        }
+    }
+
+    #[test]
+    fn instructions_applied_together_are_each_taken_back_whole_alone_or_together() {
+        let f = folders();
+        for before in ["Intro.\n\n", "Intro.", "- a\n\n\n"] {
+            for withdraw_first in [false, true] {
+                std::fs::write(f.claude(), before).unwrap();
+                std::fs::write(f.codex(), before).unwrap();
+                let store = store();
+                merge(
+                    &store,
+                    vec![
+                        proposed("a", 1, line("A."), unknown()),
+                        proposed("b", 1, line("B."), unknown()),
+                    ],
+                    at(2026, 11, 29, 19),
+                )
+                .unwrap();
+                let id = f
+                    .decide(&store, &["a", "b"], ReviewDecisionAction::Apply)
+                    .unwrap();
+                let mut d = decision(&store, &id);
+                if withdraw_first {
+                    // As a withdrawal of A does, then the group's undo.
+                    take_back(
+                        &store,
+                        &|| Ok(f.homes.clone()),
+                        &mut d,
+                        &now(),
+                        |w| w.subject_id == "a",
+                        |_| {},
+                    )
+                    .unwrap();
+                    assert!(!read(&f.claude()).contains("A."), "{before:?}");
+                    assert!(read(&f.claude()).contains("- B."), "{before:?}");
+                }
+                f.undo(&store, &id).unwrap();
+                // The line break that ended "Intro." went to B once A was taken back alone.
+                let after = if before == "Intro." && withdraw_first {
+                    "Intro.\n"
+                } else {
+                    before
+                };
+                assert_eq!(read(&f.claude()), after, "{before:?} {withdraw_first}");
+                assert_eq!(read(&f.codex()), after, "{before:?} {withdraw_first}");
+            }
         }
     }
 }

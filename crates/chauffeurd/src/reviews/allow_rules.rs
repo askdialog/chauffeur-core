@@ -29,10 +29,11 @@ fn quoted(rule: &str) -> String {
 }
 
 /// `text` (None for no file) with `rule` added at the end of `permissions.allow`, the object and
-/// the list made when missing; None when the list holds it already.
-pub(super) fn add(path: &str, text: Option<&str>, rule: &str) -> Result<Option<String>> {
+/// the list made when missing, and the bytes inserted; None when the list holds it already.
+pub(super) fn add(path: &str, text: Option<&str>, rule: &str) -> Result<Option<(String, String)>> {
     let Some(text) = text else {
-        return Ok(Some(fresh(rule)));
+        let made = fresh(rule);
+        return Ok(Some((made.clone(), made)));
     };
     let (mut expected, root) = read(path, text)?;
     // Keys held twice are refused before anything else: readers take them differently.
@@ -58,7 +59,7 @@ pub(super) fn add(path: &str, text: Option<&str>, rule: &str) -> Result<Option<S
     allow.push(Value::String(rule.into()));
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let rule = quoted(rule);
-    let new = match permissions {
+    let (new, inserted) = match permissions {
         None => append(text, &root, eol, |l| match &l.indent {
             Some(at) => {
                 let (u, e) = (&l.unit, eol);
@@ -79,7 +80,7 @@ pub(super) fn add(path: &str, text: Option<&str>, rule: &str) -> Result<Option<S
             Some(allow) => append(text, allow, eol, |_| rule.clone()),
         },
     };
-    checked(path, &new, &expected).map(Some)
+    checked(path, &new, &expected).map(|new| Some((new, inserted)))
 }
 
 /// `text` without the rule Chauffeur wrote as the bytes `inserted`, found as the same bytes in
@@ -139,19 +140,23 @@ pub(super) fn remove(path: &str, text: &str, rule: &str, inserted: &str) -> Resu
             return Ok(Some(new));
         }
     }
-    let comma = |from: usize, to: usize| text[from..to].rfind(',').map(|c| from + c);
-    let (from, to) = match items.len() {
-        1 => (item.start, item.end),
-        _ if k > 0 => (
-            comma(items[k - 1].end, item.start).unwrap_or(item.start),
-            item.end,
-        ),
-        _ => (
-            item.start,
-            comma(item.end, items[1].start).map_or(item.end, |c| c + 1),
-        ),
+    // The rule's bytes and one comma, as two spans: the blanks between them stay.
+    let comma = |from: usize, to: usize| text[from..to].find(',').map(|c| from + c);
+    let comma = match items.len() {
+        1 => None,
+        _ if k > 0 => comma(items[k - 1].end, item.start),
+        _ => comma(item.end, items[1].start),
     };
-    let new = format!("{}{}", &text[..from], &text[to..]);
+    let mut spans = vec![(item.start, item.end)];
+    spans.extend(comma.map(|c| (c, c + 1)));
+    spans.sort();
+    let mut new = String::new();
+    let mut at = 0;
+    for (from, to) in spans {
+        new.push_str(&text[at..from]);
+        at = to;
+    }
+    new.push_str(&text[at..]);
     checked(path, &new, &expected).map(Some)
 }
 
@@ -222,7 +227,12 @@ fn line_indent(text: &str, at: usize) -> &str {
 
 /// `text` with `piece` as the last element of the list or object `node`, laid out as the
 /// elements before it are; in an empty one, on a line of its own.
-fn append(text: &str, node: &Node, eol: &str, piece: impl FnOnce(&Layout) -> String) -> String {
+fn append(
+    text: &str,
+    node: &Node,
+    eol: &str,
+    piece: impl FnOnce(&Layout) -> String,
+) -> (String, String) {
     let spans: Vec<(usize, usize)> = match &node.kind {
         Kind::Object(members) => members.iter().map(|m| (m.key, m.value.end)).collect(),
         Kind::Array(items) => items.iter().map(|item| (item.start, item.end)).collect(),
@@ -251,10 +261,10 @@ fn append(text: &str, node: &Node, eol: &str, piece: impl FnOnce(&Layout) -> Str
             indent: layout,
             unit,
         });
-        return format!(
-            "{}{before}{piece}{after}{}",
-            &text[..=open],
-            &text[open + 1..]
+        let inserted = format!("{before}{piece}{after}");
+        return (
+            format!("{}{inserted}{}", &text[..=open], &text[open + 1..]),
+            inserted,
         );
     };
     let sep = match spans.len() {
@@ -282,11 +292,10 @@ fn append(text: &str, node: &Node, eol: &str, piece: impl FnOnce(&Layout) -> Str
         },
     };
     let sep = if sep.is_empty() { " " } else { sep };
-    format!(
-        "{},{sep}{}{}",
-        &text[..last_end],
-        piece(&layout),
-        &text[last_end..]
+    let inserted = format!(",{sep}{}", piece(&layout));
+    (
+        format!("{}{inserted}{}", &text[..last_end], &text[last_end..]),
+        inserted,
     )
 }
 
@@ -416,7 +425,7 @@ mod tests {
     const PATH: &str = "~/.claude/settings.json";
 
     fn added(text: &str, rule: &str) -> String {
-        add(PATH, Some(text), rule).unwrap().unwrap()
+        add(PATH, Some(text), rule).unwrap().unwrap().0
     }
 
     /// Without `rule`, as if Chauffeur had written it into a list it found holding others.
@@ -428,8 +437,7 @@ mod tests {
 
     /// Added to `text`, then taken back.
     fn round_trip(text: &str, rule: &str) -> String {
-        let after = added(text, rule);
-        let inserted = crate::global_instructions::inserted(text, &after);
+        let (after, inserted) = add(PATH, Some(text), rule).unwrap().unwrap();
         remove(PATH, &after, rule, &inserted).unwrap().unwrap()
     }
 
@@ -492,6 +500,21 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_the_user_moved_goes_with_one_comma_and_no_blank() {
+        let inserted = ", \"WebSearch\"";
+        let text = "{\"permissions\": {\"allow\": [\"Read\",\r\n\t\"WebSearch\"]}}";
+        assert_eq!(
+            remove(PATH, text, "WebSearch", inserted).unwrap().unwrap(),
+            "{\"permissions\": {\"allow\": [\"Read\"\r\n\t]}}"
+        );
+        let text = "{\"permissions\": {\"allow\": [\"WebSearch\" ,\n \"Read\"]}}";
+        assert_eq!(
+            remove(PATH, text, "WebSearch", inserted).unwrap().unwrap(),
+            "{\"permissions\": {\"allow\": [ \n \"Read\"]}}"
+        );
+    }
+
+    #[test]
     fn what_chauffeur_made_goes_with_its_rule_when_untouched() {
         for text in [
             "{\n  \"model\": \"opus\"\n}\n",
@@ -501,7 +524,7 @@ mod tests {
         ] {
             assert_eq!(round_trip(text, "WebSearch"), text);
         }
-        let made = add(PATH, None, "WebSearch").unwrap().unwrap();
+        let made = add(PATH, None, "WebSearch").unwrap().unwrap().0;
         let back = remove(PATH, &made, "WebSearch", &made).unwrap().unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&back).unwrap(),
@@ -512,7 +535,7 @@ mod tests {
 
     #[test]
     fn no_file_gets_one_holding_the_rule_and_a_rule_allowed_already_is_not_added_again() {
-        let made = add(PATH, None, "Bash(git status)").unwrap().unwrap();
+        let made = add(PATH, None, "Bash(git status)").unwrap().unwrap().0;
         let value: Value = serde_json::from_str(&made).unwrap();
         assert_eq!(
             value,
