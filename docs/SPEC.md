@@ -212,13 +212,15 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
     its first message is the brief (or, cut short before the message was logged, it has none and the
     fix's title), never a chat the user opened there (the brief sent again only
     when that chat never had a session: one that did went with the stopped daemon's sidecar); a
-    brief the agent refused is not a start; a fix preparing or failed whose agent is not at work has
-    its pull requests read again, at start and at each weekly review; a decision recorded but not carried out (below) is, an Apply as
+    brief the agent refused is not a start; a fix still preparing whose agent is not at work has
+    its pull requests read again, at start and at each weekly review (a failed one's workspace is
+    the user's to work in: only its agent's next turn reads it again); a decision recorded but not carried out (below) is, an Apply as
     the next bullet says.
   - The pull requests are those `find_pr` finds on the workspace's own worktree branches; when a
     turn of the fix's own chat ends they are read: one or more, the fix is draft ready; none, it
     failed (the turn's error, or "ended without a draft"); a forge that cannot be read changes
-    nothing; a workspace archived before its draft was found fails it. A failed fix is not prepared
+    nothing; a workspace archived before its draft was found fails it, and so do drafts all found
+    closed. A failed fix is not prepared
     again: the user carries on with its agent. A refresh keeps the fix a code fix was prepared on
     (its row saved and the subject read with the subjects' writes held), and a subject with a code
     fix is never forgotten.
@@ -236,7 +238,8 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
     request closed is one recorded or, in a repo with none recorded, one its agent opened before it
     was recorded (only when it got its brief), any other left open and said. The decline's
     progress is kept until done: a stop in the middle is carried on at start, an archive cut short
-    included. A workspace the user archived before leaves its drafts, said. What could not be done is kept on
+    included; a workspace the user is archiving at that moment is left to that archive. A workspace
+    the user archived before leaves its drafts, said. What could not be done is kept on
     the fix (`left`), the decision standing; a decline whose steps ran cannot be undone.
   - A subject the next review no longer proposes, never decided, keeps its workspace and draft as
     they are: nothing cleans them up. A code fix is never withdrawn by the daemon.

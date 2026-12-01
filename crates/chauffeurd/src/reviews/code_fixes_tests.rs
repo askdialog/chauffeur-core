@@ -551,6 +551,8 @@ async fn a_daemon_stopped_between_two_steps_is_carried_on_without_a_second_works
             )
         })
         .unwrap();
+    // Its agent opened its draft just before the stop, its turn's end never seen.
+    f.open_pr("unrecorded", 9);
     f = f.restart().await;
     // As at the daemon's start: an unfinished creation is given up first.
     f.d.workspaces.recover_after_restart();
@@ -583,10 +585,7 @@ async fn a_daemon_stopped_between_two_steps_is_carried_on_without_a_second_works
     let workspace = unrecorded.workspace_id.unwrap();
     assert_eq!(f.d.store.chats_of(&workspace).unwrap().len(), 1);
     assert_eq!(f.workspaces_of("unrecorded"), 1);
-    // Its pull request opened, its turn's end never seen: read at the next start.
-    f.open_pr("unrecorded", 9);
-    f = f.restart().await;
-    resume(&f.d).await.unwrap();
+    // Read at that start.
     assert_eq!(
         f.fix("unrecorded").state,
         ReviewCodeFixState::DraftReady,
@@ -877,5 +876,50 @@ async fn the_draft_is_found_on_the_branch_its_agent_switched_to() {
     let fix = f.fix("schema");
     assert_eq!(fix.state, ReviewCodeFixState::DraftReady, "{fix:?}");
     assert_eq!(fix.pull_requests[0].number, 6);
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn decline_closes_the_draft_on_a_branch_its_agent_switched_to_before_its_turn_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    prepare_due(&f.d).await.unwrap();
+    let workspace = f.fix("schema").workspace_id.unwrap();
+    let tree = f.d.store.worktrees_of(&workspace).unwrap().remove(0);
+    assert!(
+        std::process::Command::new("git")
+            .args(["-C", &tree.path, "switch", "-q", "-c", "fix/schema"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let prs = serde_json::json!([{"number":6,"url":"https://github.com/acme/repo/pull/6","isDraft":true,"state":"OPEN","headRefName":"fix/schema"}]);
+    std::fs::write(f.gh.join("gh-prs.json"), prs.to_string()).unwrap();
+    f.decide("schema", ReviewDecisionAction::Decline)
+        .await
+        .unwrap();
+    assert!(
+        f.calls()
+            .contains("pr close https://github.com/acme/repo/pull/6\n")
+    );
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_draft_found_closed_is_not_one_to_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    prepare_due(&f.d).await.unwrap();
+    f.open_pr("schema", 2);
+    let mut prs: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(f.gh.join("gh-prs.json")).unwrap()).unwrap();
+    prs[0]["state"] = "CLOSED".into();
+    std::fs::write(f.gh.join("gh-prs.json"), serde_json::to_vec(&prs).unwrap()).unwrap();
+    f.turn_ends("schema", None).await;
+    let fix = f.fix("schema");
+    assert_eq!(fix.state, ReviewCodeFixState::Failed);
+    assert!(fix.reason.unwrap().contains("was closed"));
     f.d.chats.sidecar.shutdown().await;
 }

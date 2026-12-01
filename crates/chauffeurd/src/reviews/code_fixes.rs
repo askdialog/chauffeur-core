@@ -417,19 +417,18 @@ async fn workspace(
 
 /// At the weekly review: prepares the fix of each code subject listed, open (never decided, or
 /// back from Later or from a decline that got worse) and not prepared yet, a fix that could not
-/// start included; no cap. Reads again the pull requests of a fix preparing or failed whose agent
-/// is not at work.
+/// start included; no cap. Reads again the pull requests of a fix still preparing whose agent is
+/// not at work (a failed one's workspace is the user's to work in: only its agent's next turn
+/// reads it again).
 pub(crate) async fn prepare_due(d: &Arc<Daemon>) -> Result<()> {
     let _fixes = FIXES.lock().await;
     for listed in subjects::list(&d.store, Local::now())? {
         // A draft whose reading failed (the forge down when its turn ended) is read again.
-        if listed.code_fix.as_ref().is_some_and(|f| {
-            f.started_at.is_some()
-                && matches!(
-                    f.state,
-                    ReviewCodeFixState::Preparing | ReviewCodeFixState::Failed
-                )
-        }) && !busy(d, &listed.id)?
+        if listed
+            .code_fix
+            .as_ref()
+            .is_some_and(|f| f.started_at.is_some() && f.state == ReviewCodeFixState::Preparing)
+            && !busy(d, &listed.id)?
             && let Err(error) = settle(d, &listed.id, None, None, None).await
         {
             tracing::warn!(%error, subject = %listed.id, "could not read a review fix's pull requests");
@@ -609,18 +608,32 @@ async fn settle(
     }
     for (tree, (number, pr)) in prs {
         let draft = pr["isDraft"].as_bool().unwrap_or(false);
-        match fix
+        let i = match fix
             .pull_requests
-            .iter_mut()
-            .find(|p| p.repo == tree.repo && p.number == number)
+            .iter()
+            .position(|p| p.repo == tree.repo && p.number == number)
         {
-            Some(known) => known.draft = draft,
-            None => fix.pull_requests.push(recorded(&tree, number, &pr)),
+            Some(i) => i,
+            None => {
+                fix.pull_requests.push(recorded(&tree, number, &pr));
+                fix.pull_requests.len() - 1
+            }
+        };
+        let known = &mut fix.pull_requests[i];
+        known.draft = draft;
+        // Closed by someone since: not one to apply.
+        if pr["state"].as_str() == Some("CLOSED") {
+            known.closed_at.get_or_insert_with(now);
         }
     }
-    fix.state = ReviewCodeFixState::DraftReady;
-    fix.reason = None;
     fix.finished_at.get_or_insert_with(now);
+    if fix.pull_requests.iter().all(|p| p.closed_at.is_some()) {
+        fix.state = ReviewCodeFixState::Failed;
+        fix.reason = Some("Its draft pull request was closed: carry on with its agent in its workspace, or decline it".into());
+    } else {
+        fix.state = ReviewCodeFixState::DraftReady;
+        fix.reason = None;
+    }
     save(&d.store, subject, &fix)
 }
 
@@ -821,7 +834,9 @@ pub(super) async fn after_decision(d: &Arc<Daemon>, decision: &ReviewDecision) -
         };
         match decision.action {
             ReviewDecisionAction::Apply => apply(d, subject, &mut fix, &decision.id).await?,
-            ReviewDecisionAction::Decline => decline(d, subject, &mut fix, &decision.id).await?,
+            ReviewDecisionAction::Decline => {
+                decline(d, subject, &mut fix, &decision.id, false).await?
+            }
             ReviewDecisionAction::Later | ReviewDecisionAction::Done => {}
         }
     }
@@ -906,6 +921,7 @@ async fn decline(
     subject: &str,
     fix: &mut ReviewCodeFix,
     decision: &str,
+    at_start: bool,
 ) -> Result<()> {
     let mut left = Vec::new();
     let row = fix
@@ -925,6 +941,10 @@ async fn decline(
         fix.closed_by = Some(decision.to_string());
         return save(&d.store, subject, fix);
     };
+    // The branches its agent may have switched to, while the workspace has its worktrees.
+    if row.state != WorkspaceState::Archived {
+        sync_branches(d, &row.id).await;
+    }
     let begun = match begun {
         Some(begun) => begun,
         None => {
@@ -951,11 +971,22 @@ async fn decline(
             left.push(format!("Its agent was not stopped: {error}"));
         }
     }
+    let row = d.store.find_workspace(&row.id)?.unwrap_or(row);
+    if row.state != WorkspaceState::Archived {
+        sync_branches(d, &row.id).await;
+    }
     close(d, fix, &row.id, &begun.worktrees, &mut Vec::new()).await;
     save(&d.store, subject, fix)?;
     let row = d.store.find_workspace(&row.id)?.unwrap_or(row);
-    if row.state != WorkspaceState::Archived {
-        // An archive a stop cut short stays `archiving`, which an archive refuses: given back first.
+    if row.state == WorkspaceState::Archiving && !at_start {
+        // The user's own archive at work: it ends the agent's session as well.
+        left.push(format!(
+            "Its workspace {} was being archived already: Chauffeur let that archive finish",
+            row.slug
+        ));
+    } else if row.state != WorkspaceState::Archived {
+        // At start, an archive a stop cut short stays `archiving`, which an archive refuses:
+        // given back first.
         if row.state == WorkspaceState::Archiving {
             d.workspaces.set_state(
                 &row.id,
@@ -987,6 +1018,15 @@ async fn decline(
     fix.closed_by = Some(decision.to_string());
     save(&d.store, subject, fix)?;
     set_declining(&d.store, subject, None)
+}
+
+async fn sync_branches(d: &Arc<Daemon>, workspace: &str) {
+    if let Err(error) = crate::worktree_sync::sync(d, workspace).await {
+        tracing::warn!(
+            workspace,
+            "could not sync a review fix's worktrees: {error:#}"
+        );
+    }
 }
 
 /// Closes the open pull requests of `worktrees` that are the fix's; what it could not, in `left`.
@@ -1089,8 +1129,8 @@ fn busy(d: &Daemon, subject: &str) -> Result<bool> {
 /// At start: carries on from where a stopped daemon left each fix, by its subject's state. A
 /// declined subject whose decline's steps did not run has them run; an applied one whose drafts
 /// were not all marked is applied as `apply` does; an open one whose agent never got its brief is
-/// started; a fix preparing or failed whose agent is not at work has its pull requests read
-/// again, a turn's end (or a draft opened just before the stop) having been missed.
+/// started; a fix preparing whose agent is not at work has its pull requests read again, a turn's
+/// end having been missed. A decline cut short is carried on (`at_start`).
 pub(crate) async fn resume(d: &Arc<Daemon>) -> Result<()> {
     let _fixes = FIXES.lock().await;
     let stored: HashMap<String, Stored> = subjects::stored(&d.store)?
@@ -1107,7 +1147,7 @@ pub(crate) async fn resume(d: &Arc<Daemon>) -> Result<()> {
             (ReviewSubjectState::Declined, Some(decision))
                 if fix.closed_by.as_deref() != Some(&decision.id) =>
             {
-                decline(d, &subject, &mut fix, &decision.id).await?;
+                decline(d, &subject, &mut fix, &decision.id, true).await?;
             }
             (ReviewSubjectState::Applied, Some(decision))
                 if fix
@@ -1131,10 +1171,7 @@ pub(crate) async fn resume(d: &Arc<Daemon>) -> Result<()> {
                 }
             }
             _ if fix.started_at.is_some()
-                && matches!(
-                    fix.state,
-                    ReviewCodeFixState::Preparing | ReviewCodeFixState::Failed
-                )
+                && fix.state == ReviewCodeFixState::Preparing
                 && !busy(d, &subject)? =>
             {
                 settle(d, &subject, None, None, None).await?;
