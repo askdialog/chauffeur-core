@@ -740,18 +740,27 @@ pub(super) fn decide(
         recorded = true;
         Ok(())
     });
-    if let Err(error) = applied {
-        if recorded && let Err(error) = forget(store, &decision.id) {
-            tracing::warn!(%error, decision = %decision.id, "could not forget a decision whose fix was not written");
+    // Written: confirmed, so that its undo may take it back.
+    let confirmed = applied.and_then(|()| {
+        let mut confirmed = decision.clone();
+        for w in &mut confirmed.writes {
+            w.confirmed = true;
+        }
+        put(store, &confirmed)
+    });
+    if let Err(error) = confirmed {
+        // Refused, or written but not confirmed: what is still there as written is taken back
+        // (a file kept after a failed exchange may hold it), and the decision forgotten.
+        if recorded {
+            let writes: Vec<&ReviewWrite> = decision.writes.iter().collect();
+            if let Err(error) = fixes::take_back(&homes, &writes, &mut |_| Ok(())) {
+                tracing::warn!(%error, decision = %decision.id, "could not take back the fix of a decision not recorded");
+            }
+            if let Err(error) = forget(store, &decision.id) {
+                tracing::warn!(%error, decision = %decision.id, "could not forget a decision whose fix was not written");
+            }
         }
         return Err(error);
-    }
-    // Written: confirmed, so that its undo may take it back. Unconfirmed, it stays in the files.
-    for w in &mut decision.writes {
-        w.confirmed = true;
-    }
-    if let Err(error) = put(store, &decision) {
-        tracing::warn!(%error, decision = %decision.id, "could not confirm the writes of an applied fix");
     }
     Ok(())
 }
@@ -828,11 +837,12 @@ pub(super) fn undo(store: &Store, files: Files, decision_id: &str, at: &str) -> 
     )
 }
 
-/// Takes back the writes of `decision` that `which` names and are still confirmed in the files,
-/// then changes the decision by `then`. What will become of each write is saved before any file
-/// is written, and the decision is changed only once they are: a daemon stopped in between leaves
-/// them confirmed, taken back again by the next undo or weekly count. A write never confirmed is
-/// left in the files and said so. A failure leaves the files and the decision as they were.
+/// Takes back the writes of `decision` that `which` names and are confirmed in the files, then
+/// changes the decision by `then`. What will become of each write is saved before any file is
+/// written, and the decision is changed only once they are. A write never confirmed, or whose
+/// take-back was cut short (the daemon stopped between saving it and writing), is left in the
+/// files and said so: what they hold may then be the user's. A failure leaves the files and the
+/// decision as they were.
 fn take_back(
     store: &Store,
     files: Files,
@@ -843,7 +853,10 @@ fn take_back(
 ) -> Result<()> {
     let before = decision.clone();
     let pending: Vec<usize> = (0..decision.writes.len())
-        .filter(|&i| decision.writes[i].confirmed && which(&decision.writes[i]))
+        .filter(|&i| {
+            let w = &decision.writes[i];
+            w.confirmed && w.taken_back_at.is_none() && which(w)
+        })
         .collect();
     if !pending.is_empty() {
         let writes: Vec<&ReviewWrite> = pending.iter().map(|&i| &before.writes[i]).collect();
@@ -852,12 +865,8 @@ fn take_back(
             fixes::take_back(&homes, &writes, &mut |taken| {
                 for (&i, taken) in pending.iter().zip(taken) {
                     let w = &mut decision.writes[i];
-                    let removed_before = w.taken_back_at.is_some() && w.left.is_none();
                     w.taken_back_at = Some(at.into());
-                    // A retry after a stop finds gone what it removed then.
-                    if let Taken::Left(why) = taken
-                        && !removed_before
-                    {
+                    if let Taken::Left(why) = taken {
                         w.left = Some(why.clone());
                     }
                 }
@@ -877,11 +886,19 @@ fn take_back(
             decision.writes[i].confirmed = false;
         }
     }
-    for w in decision.writes.iter_mut() {
-        if !w.confirmed && w.taken_back_at.is_none() && which(w) {
+    for w in decision.writes.iter_mut().filter(|w| which(w)) {
+        if !w.confirmed && w.taken_back_at.is_none() {
             w.taken_back_at = Some(at.into());
             w.left = Some(format!(
                 "Chauffeur never saw it written (the daemon stopped meanwhile): {} was left as it is",
+                w.path
+            ));
+        } else if w.confirmed {
+            // Saved as taken back by an attempt cut short: it may hold it still, or the user's.
+            w.confirmed = false;
+            w.left = Some(format!(
+                "Taking it back was cut short (the daemon stopped): check {} and remove it there \
+                 if it is still in it",
                 w.path
             ));
         }
@@ -2417,7 +2434,7 @@ mod tests {
         let id = f
             .decide(&store, &["notes"], ReviewDecisionAction::Apply)
             .unwrap();
-        assert_eq!(decision(&store, &id).writes[0].text, "- Keep notes.");
+        assert_eq!(decision(&store, &id).writes[0].inserted, "- Keep notes.\n");
         std::fs::write(f.claude(), "* Keep notes.\n").unwrap();
         f.undo(&store, &id).unwrap();
         assert_eq!(read(&f.claude()), "* Keep notes.\n");
@@ -2425,7 +2442,7 @@ mod tests {
     }
 
     #[test]
-    fn a_write_never_confirmed_is_left_and_a_take_back_cut_short_is_finished_by_the_next_undo() {
+    fn a_write_never_confirmed_or_a_take_back_cut_short_is_left_and_said() {
         let f = folders();
         let store = store();
         merge(
@@ -2465,9 +2482,60 @@ mod tests {
         }
         put(&store, &d).unwrap();
         f.undo(&store, &second).unwrap();
-        assert_eq!(read(&f.claude()), "- Answer in French.\n");
+        assert_eq!(
+            read(&f.claude()),
+            "- Answer in French.\n- Be brief.\n",
+            "never removed on a guess: the user may have put it back"
+        );
         let d = decision(&store, &second);
         assert!(d.undone_at.is_some());
-        assert!(d.writes.iter().all(|w| !w.confirmed && w.left.is_none()));
+        assert!(d.writes.iter().all(|w| {
+            !w.confirmed && w.left.as_deref().is_some_and(|l| l.contains("cut short"))
+        }));
+    }
+
+    #[test]
+    fn undo_takes_back_the_bytes_it_inserted_and_nothing_the_user_typed_around_them() {
+        let f = folders();
+        // (file before, the user's edit after Apply as (from, to), the file expected after undo)
+        let cases = [
+            (
+                "- Mine.\n",
+                ("- Keep notes.", "\n- Keep notes."),
+                "- Mine.\n\n",
+            ),
+            ("- Mine.", ("", ""), "- Mine."),
+            ("- Mine.\r\n", ("", ""), "- Mine.\r\n"),
+            (
+                "- Mine.\n",
+                ("Keep notes.", "Keep notes.  "),
+                "- Mine.\n- Keep notes.  \n",
+            ),
+            (
+                "- Mine.\n",
+                ("Keep notes.\n", "Keep notes.\r\n"),
+                "- Mine.\n- Keep notes.\r\n",
+            ),
+        ];
+        for (before, (from, to), after) in cases {
+            std::fs::write(f.claude(), before).unwrap();
+            std::fs::write(f.codex(), "").unwrap();
+            let store = store();
+            merge(
+                &store,
+                vec![proposed("notes", 1, line("Keep notes."), unknown())],
+                at(2026, 11, 29, 19),
+            )
+            .unwrap();
+            let id = f
+                .decide(&store, &["notes"], ReviewDecisionAction::Apply)
+                .unwrap();
+            if !from.is_empty() {
+                let edited = read(&f.claude()).replacen(from, to, 1);
+                std::fs::write(f.claude(), edited).unwrap();
+            }
+            f.undo(&store, &id).unwrap();
+            assert_eq!(read(&f.claude()), after, "{before:?} edited {to:?}");
+        }
     }
 }

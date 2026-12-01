@@ -82,9 +82,11 @@ pub(super) fn add(path: &str, text: Option<&str>, rule: &str) -> Result<Option<S
     checked(path, &new, &expected).map(Some)
 }
 
-/// `text` without the last `rule` of `permissions.allow` written as Chauffeur writes it (the same
-/// bytes: a rule the user rewrote, escapes included, is theirs); None when the list does not hold it.
-pub(super) fn remove(path: &str, text: &str, rule: &str) -> Result<Option<String>> {
+/// `text` without the rule Chauffeur wrote as the bytes `inserted`, found as the same bytes in
+/// `permissions.allow` (a rule the user rewrote, escapes included, is theirs): those very bytes
+/// when all are still there around it, which takes back a list or an object they made; else the
+/// rule alone with one comma, every blank staying. None when the list does not hold it.
+pub(super) fn remove(path: &str, text: &str, rule: &str, inserted: &str) -> Result<Option<String>> {
     let (mut expected, root) = read(path, text)?;
     let Some(allow) = member(path, &root, "permissions")?
         .map(|permissions| member(path, permissions, "allow"))
@@ -107,21 +109,47 @@ pub(super) fn remove(path: &str, text: &str, rule: &str) -> Result<Option<String
         .as_array_mut()
         .expect("read as a list")
         .remove(k);
-    let (from, to) = match items.len() {
-        // The line break `append` put before an only element goes with it.
-        1 => {
-            let before = &text[allow.start + 1..items[0].start];
-            let from = match before.rfind('\n') {
-                Some(n) if before.trim().is_empty() => {
-                    allow.start + 1 + n - usize::from(before[..n].ends_with('\r'))
-                }
-                _ => items[0].start,
-            };
-            (from, items[0].end)
+    let item = &items[k];
+    if let Some(from) = inserted
+        .find(&written)
+        .and_then(|before| item.start.checked_sub(before))
+        && text.get(from..from + inserted.len()) == Some(inserted)
+    {
+        let new = format!("{}{}", &text[..from], &text[from + inserted.len()..]);
+        // What it made goes with it, once empty.
+        let mut emptied = expected.clone();
+        let permissions = emptied["permissions"]
+            .as_object_mut()
+            .expect("read as an object");
+        if permissions["allow"].as_array().is_some_and(Vec::is_empty) {
+            permissions.remove("allow");
         }
-        // The separator before it, which `append` wrote with it; a first one takes the one after.
-        _ if k > 0 => (items[k - 1].end, items[k].end),
-        _ => (items[k].start, items[k + 1].start),
+        let mut none = emptied.clone();
+        if none["permissions"]
+            .as_object()
+            .is_some_and(|p| p.is_empty())
+        {
+            none.as_object_mut()
+                .expect("an object")
+                .remove("permissions");
+        }
+        if let Ok(value) = serde_json::from_str::<Value>(&new)
+            && [&expected, &emptied, &none].contains(&&value)
+        {
+            return Ok(Some(new));
+        }
+    }
+    let comma = |from: usize, to: usize| text[from..to].rfind(',').map(|c| from + c);
+    let (from, to) = match items.len() {
+        1 => (item.start, item.end),
+        _ if k > 0 => (
+            comma(items[k - 1].end, item.start).unwrap_or(item.start),
+            item.end,
+        ),
+        _ => (
+            item.start,
+            comma(item.end, items[1].start).map_or(item.end, |c| c + 1),
+        ),
     };
     let new = format!("{}{}", &text[..from], &text[to..]);
     checked(path, &new, &expected).map(Some)
@@ -391,8 +419,18 @@ mod tests {
         add(PATH, Some(text), rule).unwrap().unwrap()
     }
 
+    /// Without `rule`, as if Chauffeur had written it into a list it found holding others.
     fn removed(text: &str, rule: &str) -> String {
-        remove(PATH, text, rule).unwrap().unwrap()
+        remove(PATH, text, rule, &format!(", {}", quoted(rule)))
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Added to `text`, then taken back.
+    fn round_trip(text: &str, rule: &str) -> String {
+        let after = added(text, rule);
+        let inserted = crate::global_instructions::inserted(text, &after);
+        remove(PATH, &after, rule, &inserted).unwrap().unwrap()
     }
 
     #[test]
@@ -403,7 +441,8 @@ mod tests {
             after,
             "{\n    \"model\": \"opus\",\n    \"permissions\": {\n        \"allow\": [\n            \"Bash(ls:*)\",\n            \"Read(~/é/**)\",\n            \"Bash(npm test:*)\"\n        ],\n        \"deny\": []\n    },\n    \"env\": {\"A\": \"1\"}\n}"
         );
-        assert_eq!(removed(&after, "Bash(npm test:*)"), before);
+        assert_eq!(round_trip(before, "Bash(npm test:*)"), before);
+        let _ = after;
     }
 
     #[test]
@@ -425,8 +464,11 @@ mod tests {
         );
         for empty in ["[ \t]", "[\r\n    ]", "[]"] {
             let text = format!("{{\"permissions\": {{\"allow\": {empty}}}}}");
-            let after = added(&text, "WebSearch");
-            assert_eq!(removed(&after, "WebSearch"), text, "the user's blanks stay");
+            assert_eq!(
+                round_trip(&text, "WebSearch"),
+                text,
+                "the user's blanks stay"
+            );
         }
         assert_eq!(
             added(
@@ -450,6 +492,25 @@ mod tests {
     }
 
     #[test]
+    fn what_chauffeur_made_goes_with_its_rule_when_untouched() {
+        for text in [
+            "{\n  \"model\": \"opus\"\n}\n",
+            "{\"a\": 1}",
+            "{\"permissions\": {\"deny\": []}}",
+            "{\"permissions\": {\"allow\": []}}",
+        ] {
+            assert_eq!(round_trip(text, "WebSearch"), text);
+        }
+        let made = add(PATH, None, "WebSearch").unwrap().unwrap();
+        let back = remove(PATH, &made, "WebSearch", &made).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&back).unwrap(),
+            serde_json::json!({"permissions": {"allow": []}}),
+            "a file it made stays valid JSON"
+        );
+    }
+
+    #[test]
     fn no_file_gets_one_holding_the_rule_and_a_rule_allowed_already_is_not_added_again() {
         let made = add(PATH, None, "Bash(git status)").unwrap().unwrap();
         let value: Value = serde_json::from_str(&made).unwrap();
@@ -465,7 +526,8 @@ mod tests {
         let list = "{\"permissions\": {\"allow\": [\"A\", \"B\", \"C\"]}}";
         assert_eq!(
             removed(list, "A"),
-            "{\"permissions\": {\"allow\": [\"B\", \"C\"]}}"
+            "{\"permissions\": {\"allow\": [ \"B\", \"C\"]}}",
+            "a first rule goes with its comma, the blank after it staying"
         );
         assert_eq!(
             removed(list, "B"),
@@ -477,13 +539,14 @@ mod tests {
         );
         assert_eq!(
             removed("{\"permissions\": {\"allow\": [\n  \"A\"\n]}}", "A"),
-            "{\"permissions\": {\"allow\": [\n]}}"
+            "{\"permissions\": {\"allow\": [\n  \n]}}"
         );
         assert_eq!(
             remove(
                 PATH,
                 "{\"permissions\": {\"allow\": [\"B\\u0061sh\"]}}",
-                "Bash"
+                "Bash",
+                ""
             )
             .unwrap(),
             None,
@@ -494,7 +557,7 @@ mod tests {
             "{\"permissions\": {\"allow\": [\"A\", \"B\"]}}",
             "a copy the user had stays"
         );
-        assert_eq!(remove(PATH, list, "D").unwrap(), None);
+        assert_eq!(remove(PATH, list, "D", "").unwrap(), None);
         let mine = added(
             "{\"allow\": 0, \"permissions\": {\"allow\": [\"Read\"]}}",
             "WebSearch",
@@ -505,7 +568,7 @@ mod tests {
             "{\"allow\": 0, \"permissions\": {\"allow\": [\"Read\",\r\n\t\"Write\"]}}",
             "what the user typed after it stays"
         );
-        assert_eq!(remove(PATH, "{}", "A").unwrap(), None);
+        assert_eq!(remove(PATH, "{}", "A", "").unwrap(), None);
     }
 
     #[test]
@@ -526,7 +589,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            remove(PATH, "{\"permissions\": {\"allow\": \"A\"}}", "A"),
+            remove(PATH, "{\"permissions\": {\"allow\": \"A\"}}", "A", ""),
             Err(Error::Conflict(_))
         ));
     }

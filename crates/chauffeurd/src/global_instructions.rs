@@ -1497,28 +1497,6 @@ fn remove(file: &Loaded, block: &Block) -> Result<String> {
     } else if end == all.len() && start > 0 && blank(start - 1) {
         start -= 1;
     }
-    without(file, block, start, end)
-}
-
-/// The text without the instruction `insert` added as `block`: its lines, and the empty line it
-/// put before them when the line above was text. Every other line, blank or not, is the user's.
-fn remove_added(file: &Loaded, block: &Block) -> Result<String> {
-    let all = lines(file.text());
-    let mut start = block.start;
-    if start >= 2
-        && all[start - 1].trim_end_matches(['\r', '\n']).is_empty()
-        && !blank(content(all[start - 2]))
-    {
-        start -= 1;
-    }
-    without(file, block, start, block.end)
-}
-
-/// The text without its lines `start..end`, holding `block`, once it reads back as the same file
-/// without that instruction.
-fn without(file: &Loaded, block: &Block, start: usize, end: usize) -> Result<String> {
-    let old = file.text();
-    let all = lines(old);
     let parsed = parse(old);
     let expected = parsed
         .blocks
@@ -2035,16 +2013,35 @@ impl Loaded {
 pub(crate) struct Added {
     pub agent: InstructionAgent,
     pub file: FileAt,
-    /// The instruction's lines as written, its list mark included, without the last line ending.
+    /// The instruction.
     pub text: String,
+    /// The bytes inserted, exactly: its lines with their list mark and line endings, and the
+    /// line breaks set around them.
+    pub inserted: String,
 }
 
-/// `block`'s lines as `insert` writes them.
-fn as_written(block: &Block) -> String {
-    let first = block.item.clone().unwrap_or_else(|| block.indent.clone());
-    render(&block.text, &first, &block.indent, "\n")
-        .trim_end_matches('\n')
-        .to_string()
+/// What `new` holds that `old` does not, when `new` is `old` with bytes inserted at one place:
+/// the bytes, from the first that differs.
+pub(crate) fn inserted(old: &str, new: &str) -> String {
+    let mut start = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !new.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = new.len()
+        - old.as_bytes()[start..]
+            .iter()
+            .rev()
+            .zip(new.as_bytes()[start..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+    while !new.is_char_boundary(end) {
+        end += 1;
+    }
+    new[start..end].to_string()
 }
 
 /// What becomes of an instruction or a rule Reviews takes back.
@@ -2150,24 +2147,25 @@ pub(crate) fn add_instructions(
             }
             let end = lines(now.text()).len();
             let new = insert(&now, &parsed, (0, end), &text, true)?;
-            let block = parse(&new)
+            let plain = parse(&new)
                 .blocks
                 .into_iter()
                 .find(|b| b.key == key)
-                .filter(|b| !b.unsure && b.text == text && confirmed(&new, b.start, b.end));
-            let Some(block) = block else {
+                .is_some_and(|b| !b.unsure && b.text == text && confirmed(&new, b.start, b.end));
+            if !plain {
                 return Err(Error::BadRequest(format!(
                     "“{text}” would not read as one plain instruction in {} (HTML, a link \
                      definition or a quote): add it in your editor",
                     file.path
                 )));
-            };
-            texts[i] = Some(new);
+            }
             added.push(Added {
                 agent,
                 file: file.at(),
-                text: as_written(&block),
+                text: text.clone(),
+                inserted: inserted(now.text(), &new),
             });
+            texts[i] = Some(new);
         }
         if !absent.is_empty() && absent.len() == agents.len() {
             return Err(Error::Unavailable(absent.join("; ")));
@@ -2220,7 +2218,7 @@ pub(crate) fn remove_instructions(
                 State::Missing => Taken::Left(format!("{} is gone", one.file.path)),
                 State::Text { .. } => {
                     let now = holding(file, texts[i].as_deref().unwrap_or(file.text()));
-                    match removal(&now, &one.text) {
+                    match removal(&now, &one.inserted) {
                         Ok(text) => {
                             texts[i] = Some(text);
                             Taken::Removed
@@ -2238,16 +2236,15 @@ pub(crate) fn remove_instructions(
     write_planned(&files, texts)
 }
 
-/// `file`'s text without the instruction written as `written`, or why it stays.
-fn removal(file: &Loaded, written: &str) -> std::result::Result<String, String> {
-    let Some(key) = parse(written).blocks.first().map(|b| b.key.clone()) else {
+/// `file`'s text without the bytes `inserted` added around one instruction, when they are all
+/// still there, around it and unchanged; else why it stays.
+fn removal(file: &Loaded, inserted: &str) -> std::result::Result<String, String> {
+    let Some(key) = parse(inserted).blocks.first().map(|b| b.key.clone()) else {
         return Err(format!("{} was left as it is", file.path));
     };
-    let same: Vec<Block> = parse(file.text())
-        .blocks
-        .into_iter()
-        .filter(|b| b.key == key)
-        .collect();
+    let text = file.text();
+    let parsed = parse(text);
+    let same: Vec<&Block> = parsed.blocks.iter().filter(|b| b.key == key).collect();
     let [block] = same.as_slice() else {
         return Err(if same.is_empty() {
             format!(
@@ -2263,21 +2260,35 @@ fn removal(file: &Loaded, written: &str) -> std::result::Result<String, String> 
             )
         });
     };
-    if as_written(block) != written {
+    let all = lines(text);
+    let offset = |line: usize| all[..line].iter().map(|l| l.len()).sum::<usize>();
+    let (start, end) = (offset(block.start), offset(block.end));
+    let from = inserted
+        .find(&text[start..end])
+        .and_then(|before| start.checked_sub(before));
+    let Some(from) = from.filter(|&from| text.get(from..from + inserted.len()) == Some(inserted))
+    else {
         return Err(format!(
             "{} holds it as you rewrote it: left as you wrote it",
             file.path
         ));
-    }
-    changeable(block.clone(), file)
-        .and_then(|block| remove_added(file, &block))
-        .map_err(|_| {
-            format!(
-                "{} holds it among text Chauffeur does not change (a quote, a sub-list, HTML): \
-                 left as it is",
-                file.path
-            )
-        })
+    };
+    let among = || {
+        format!(
+            "{} holds it among text Chauffeur does not change (a quote, a sub-list, HTML): left \
+             as it is",
+            file.path
+        )
+    };
+    changeable((*block).clone(), file).map_err(|_| among())?;
+    let expected = parsed
+        .blocks
+        .iter()
+        .filter(|b| b.start != block.start)
+        .map(|b| b.key.clone())
+        .collect();
+    let new = format!("{}{}", &text[..from], &text[from + inserted.len()..]);
+    checked(file, &parsed, new, expected).map_err(|_| among())
 }
 
 /// Rewrites Claude Code's `settings.json` as the instruction files are written: never through

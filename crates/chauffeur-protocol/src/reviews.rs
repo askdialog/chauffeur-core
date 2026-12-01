@@ -325,8 +325,11 @@ pub struct ReviewWrite {
     /// Its folder's identity when written: a folder linked to another profile since is another
     /// file, left as it is.
     pub place: String,
-    /// The instruction or the rule, as written.
+    /// The instruction or the rule.
     pub text: String,
+    /// The bytes inserted in the file, exactly (its list mark or separator, line breaks around
+    /// it): what is taken back, only while all of them are still there unchanged.
+    pub inserted: String,
     /// Chauffeur's text is in the file, as far as it knows: set once the file is written, cleared
     /// once it is taken back. A write never confirmed (the daemon stopped between recording and
     /// writing it) is never taken back: what the file holds may be the user's.

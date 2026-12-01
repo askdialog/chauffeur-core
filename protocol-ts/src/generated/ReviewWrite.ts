@@ -16,9 +16,14 @@ path: string,
  */
 place: string, 
 /**
- * The instruction or the rule, as written.
+ * The instruction or the rule.
  */
 text: string, 
+/**
+ * The bytes inserted in the file, exactly (its list mark or separator, line breaks around
+ * it): what is taken back, only while all of them are still there unchanged.
+ */
+inserted: string, 
 /**
  * Chauffeur's text is in the file, as far as it knows: set once the file is written, cleared
  * once it is taken back. A write never confirmed (the daemon stopped between recording and

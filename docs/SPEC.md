@@ -184,40 +184,42 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
   subject is refused until a review prepares its draft pull request. An applied subject is undone
   before it is decided again. Decisions enter the next reviews' history.
 - Applying writes in the agents' own files, and the decision keeps what was written (`writes`:
-  subject, agent, file, its folder's identity, text). The change is planned whole, the decision
-  recorded with it, and only then are the files written: a write is never made without its record.
-  A write refused (a link, a file that is not UTF-8 or not valid JSON, a file changed while it was
-  written) leaves every file as it was, forgets the decision, and leaves the subjects undecided,
-  the reason reaching the caller. A write is confirmed once the files are written; one never
-  confirmed (the daemon stopped in between) is never taken back, its text left in the file and said
-  so. Undo and the withdrawal save what will become of each write before writing, put the decision
-  back when the write fails, and mark it undone or withdrawn only once the files are written: a
-  take-back cut short is finished by the next undo or weekly count.
+  subject, agent, file, its folder's identity, the instruction or rule, and the exact bytes
+  inserted). The change is planned whole, the decision recorded with it, and only then are the
+  files written: a write is never made without its record. A write is confirmed once the files are
+  written. A write refused (a link, a file that is not UTF-8 or not valid JSON, a file changed while
+  it was written), or one that cannot be confirmed, takes back what is still there as written,
+  forgets the decision and leaves the subjects undecided, the reason reaching the caller.
   - A personal instruction goes through Settings › Global instructions' code: added as a list item
     at the end of `~/.claude/CLAUDE.md` and Codex's file (`AGENTS.md`, or the override Codex reads),
     in each named agent's file that does not already hold its words, several instructions in one
     write per file, both files or neither. An instruction that would not read there as one plain
-    instruction (HTML, a link definition), which its undo could not take back, is refused. An agent whose folder does not exist (it has not run on
-    this machine) is passed over, unless none of the instruction's agents has one. A file already
-    holding it is not written, and its undo removes nothing there.
+    instruction (HTML, a link definition), which its undo could not take back, is refused. An agent
+    whose folder does not exist (it has not run on this machine) is passed over, unless none of the
+    instruction's agents has one. A file already holding it is not written, and its undo removes
+    nothing there.
   - A permission is an allow rule for Claude Code, added at the end of `permissions.allow` of its
     `settings.json` (`CLAUDE_CONFIG_DIR` respected), the object and the list made when missing and
-    laid out as the file lays out its own; every other byte stays as it was, and the file must read
-    back as before plus the rule. A file that is not strict JSON, holds `permissions` or `allow`
-    twice or of another type, or is a link, is refused with why. A rule that does not read as a
-    Claude Code rule (a tool, with what it applies to in parentheses) is refused. Chauffeur does not
-    write Codex's rules: a permission for Codex is refused, to be added by the user.
-  - Undo, and the withdrawal, take back what the decision wrote and nothing else: an instruction is
-    removed only while the file the agent reads now is the one it went to and holds its words once,
-    with the same text and list mark as written, as plain text Settings can change; a rule only while `permissions.allow`
-    still holds it written as Chauffeur wrote it, the same bytes (its last copy is removed; a copy the
-    user had, or wrote otherwise, stays). A file whose folder is another one now (a link pointed at
-    another profile) is left as it is. Otherwise the file is left
-    as it is and the decision says why on that write (`left`): the user changed, copied or removed
-    it. An emptied `allow` list stays, with the blanks it held; an empty list or object keeps its blanks
-    when a rule goes in it. A rule goes with the separator before it, which Chauffeur wrote with
-    it. An instruction goes with the empty line Chauffeur put before it, and no other blank line. A file that cannot be written refuses the undo, the
-    decision standing.
+    laid out as the file lays out its own, an empty one keeping its blanks; every other byte stays
+    as it was, and the file must read back as before plus the rule. A file that is not strict JSON,
+    holds `permissions` or `allow` twice or of another type, or is a link, is refused with why. A
+    rule that does not read as a Claude Code rule (a tool, with what it applies to in parentheses)
+    is refused. Chauffeur does not write Codex's rules: a permission for Codex is refused, to be
+    added by the user.
+  - Undo, and the withdrawal, take back what the decision wrote and nothing else, only from the file
+    the agent reads now, in the folder it was written to (a link pointed at another profile since is
+    left). An instruction goes only while its words are there once and the bytes inserted are all
+    still there around it, unchanged, as plain text Settings can change: those bytes go, and every
+    byte the user typed around them stays. A rule goes only while `permissions.allow` holds it as
+    the same bytes (a rule the user wrote otherwise is theirs): the bytes inserted when all are still
+    there around it, which takes back a list or an object they made; else the rule and one comma,
+    every blank staying. Otherwise the file is left as it is and the decision says why on that write
+    (`left`): the user changed, copied or removed it. A file that cannot be written refuses the
+    undo, the decision standing.
+  - What will become of each write is saved before the files are written, the decision put back
+    when the write fails, and marked undone or withdrawn only once the files are written. A write
+    never confirmed, or whose take-back was cut short by the daemon stopping, is never taken back on
+    a guess: it is left and said so, what the file holds then maybe being the user's.
 - A declined subject stays declined across refreshes unless its counted measure gets worse: the
   a week counted since the decline at least twice the last week before it, and higher by 3 or more.
   It is then shown open again, its decline kept, and stays so: the return is recorded against

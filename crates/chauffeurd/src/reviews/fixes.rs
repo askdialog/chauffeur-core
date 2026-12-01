@@ -33,6 +33,7 @@ fn written(
     agent: AgentKind,
     file: FileAt,
     text: String,
+    inserted: String,
 ) -> ReviewWrite {
     ReviewWrite {
         subject_id: subject.id.clone(),
@@ -41,6 +42,7 @@ fn written(
         path: file.path,
         place: file.place,
         text,
+        inserted,
         confirmed: false,
         taken_back_at: None,
         left: None,
@@ -73,13 +75,14 @@ pub(super) fn apply(
             homes,
             |file, text| {
                 let new = allow_rules::add(&file.path, text, rule)?;
-                if new.is_some() {
+                if let Some(new) = &new {
                     writes.borrow_mut().push(written(
                         subject,
                         ReviewSubjectKind::Permission,
                         AgentKind::Claude,
                         file.clone(),
                         rule.clone(),
+                        files::inserted(text.unwrap_or(""), new),
                     ));
                 }
                 Ok(new)
@@ -113,6 +116,7 @@ pub(super) fn apply(
                         agent_kind(a.agent),
                         a.file.clone(),
                         a.text.clone(),
+                        a.inserted.clone(),
                     )
                 })
             })
@@ -156,7 +160,7 @@ pub(super) fn take_back(
                     None
                 } else {
                     let new = match text {
-                        Some(text) => allow_rules::remove(&now.path, text, &w.text)?,
+                        Some(text) => allow_rules::remove(&now.path, text, &w.text, &w.inserted)?,
                         None => None,
                     };
                     if new.is_none() {
@@ -185,6 +189,7 @@ pub(super) fn take_back(
             agent,
             file: file(w),
             text: w.text.clone(),
+            inserted: w.inserted.clone(),
         });
     }
     files::remove_instructions(homes, &added, record)
