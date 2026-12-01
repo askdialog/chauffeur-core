@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Board, BoardStep } from "@chauffeur/protocol";
-import { boardCount, boardLock, boardProgress, dropSide, editOp, moveOp, type NoteDraft, plannedText, refusalText, refusedNote, tickOp } from "./board";
+import { boardCount, boardLock, boardProgress, dropSide, editOp, moveOp, type NoteDraft, noteUnchanged, plannedText, refusalText, refusedNote, tickOp } from "./board";
 import { RpcCallError } from "./rpc";
 
 const step = (id: string, status: BoardStep["status"]): BoardStep => ({ id, text: id, status, created_at: "2026-11-30T09:00:00Z" });
@@ -61,6 +61,24 @@ describe("a refused Save of the note", () => {
     expect(refusedNote(draft, tooLong)).toEqual({ ...draft, saving: false, error: "a note holds at most 100 KB" });
     // An archived workspace's refusal is a conflict too, without a note.
     expect(refusedNote(draft, stale(null))).toEqual({ ...draft, saving: false, error: "operation 1 (set_note): the note is no longer at version 3" });
+  });
+});
+
+describe("a note being edited", () => {
+  const draft: NoteDraft = { text: "Mine", version: 3, saving: false, changed: null, error: null };
+
+  test("is unchanged while it reads as the note shown", () => {
+    expect(noteUnchanged(draft, { text: "Mine", version: 3 })).toBe(true);
+    expect(noteUnchanged(draft, { text: "The note", version: 3 })).toBe(false);
+  });
+
+  test("once refused for a stale version, is compared with the newest note known, the refusal's or the board's", () => {
+    const refused = { ...draft, text: "The agent's", version: 5, changed: { text: "The agent's", version: 5 } };
+    // The board shown is still the older note: the text put back to it differs from the newest.
+    expect(noteUnchanged({ ...refused, text: "The note" }, { text: "The note", version: 3 })).toBe(false);
+    expect(noteUnchanged(refused, { text: "The note", version: 3 })).toBe(true);
+    // The board then shows a newer note still.
+    expect(noteUnchanged(refused, { text: "Newer", version: 6 })).toBe(false);
   });
 });
 

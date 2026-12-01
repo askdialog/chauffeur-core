@@ -34,6 +34,16 @@ const noteOf = (params: BoardUpdateParams) => {
 };
 
 const steps = () => [...document.querySelectorAll("[data-step]")].map((row) => [row.getAttribute("data-status"), row.textContent]);
+/** The operations of each `board.update` the tab sent, in order. */
+const sent = (daemon: { updates: () => BoardUpdateParams[] }) => daemon.updates().map((params) => params.ops);
+const answered = (change: (steps: Board["steps"]) => Board["steps"]): Board => ({ ...board, steps: change(board.steps) });
+const key = (selector: string, key: string) => {
+  const target = document.querySelector(selector);
+  if (!target) throw new Error(`Missing: ${selector}`);
+  target.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
+};
+const menuItem = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.trim() === label);
 
 domTest("the tab waits for the board, then shows its steps in order and its note", file, async ({ render, until }) => {
   const daemon = await boardDaemon(async () => board);
@@ -296,17 +306,6 @@ domTest("an archived workspace's note, or a board that could not be read, offers
     daemon.restore();
   }
 });
-
-/** The operations of each `board.update` the tab sent, in order. */
-const sent = (daemon: { updates: () => BoardUpdateParams[] }) => daemon.updates().map((params) => params.ops);
-const answered = (change: (steps: Board["steps"]) => Board["steps"]): Board => ({ ...board, steps: change(board.steps) });
-const key = (selector: string, key: string) => {
-  const target = document.querySelector(selector);
-  if (!target) throw new Error(`Missing: ${selector}`);
-  target.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
-};
-const menuItem = (label: string) =>
-  [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.trim() === label);
 
 domTest("a step's checkbox marks it done or pending, and the tab shows the board board.update answers", file, async ({ render, click, until }) => {
   const daemon = await boardDaemon(async () => board, async ({ ops: [op] }) =>

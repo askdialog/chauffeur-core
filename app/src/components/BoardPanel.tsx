@@ -33,7 +33,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { boardLock, dropSide, editOp, moveOp, type NoteDraft, plannedText, refusalText, refusedNote, tickOp } from "@/lib/board";
+import { boardLock, dropSide, editOp, moveOp, type NoteDraft, noteUnchanged, plannedText, refusalText, refusedNote, tickOp } from "@/lib/board";
 import { whenText } from "@/lib/routines";
 import { errorMessage } from "@/lib/rpc";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
@@ -125,6 +125,8 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
       return false;
     }
   };
+  const refusalAt = (at: string) => (refusal?.at === at ? refusal.message : null);
+  const dismiss = (at: string) => setRefusal((current) => (current?.at === at ? null : current));
   const edit = () => {
     noteFocus.current = "field";
     session.setNoteDraft({ text: note.text, version: note.version, changed: null, error: null, saving: false });
@@ -135,7 +137,6 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
   };
   // The session's draft, not this tab's: the tab may be hidden and shown again meanwhile.
   const saveNote = async (sent: NoteDraft) => {
-    if (lock) return;
     session.setNoteDraft({ ...sent, saving: true });
     try {
       await session.updateBoard([{ op: "set_note", text: sent.text, version: sent.version }]);
@@ -145,9 +146,10 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
       session.setNoteDraft(refusedNote(sent, error));
     }
   };
+  const hasNote = !!note.text.trim();
   const editButton = (variant: "secondary" | "ghost") => (
     <Button ref={opener} variant={variant} size="sm" onClick={edit} data-testid="note-edit">
-      {note.text.trim() ? <Pencil size={12} /> : <Plus size={12} />} {note.text.trim() ? "Edit" : "Add a note"}
+      {hasNote ? <Pencil size={12} /> : <Plus size={12} />} {hasNote ? "Edit" : "Add a note"}
     </Button>
   );
   const endDrag = () => {
@@ -156,7 +158,7 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
   };
   // A refused change of a step no longer on the board: said above them.
   const gone = refusal && refusal.at !== ADD && !steps.some((step) => step.id === refusal.at) ? refusal.message : null;
-  const empty = steps.length === 0 && !note.text.trim() && !draft;
+  const empty = steps.length === 0 && !hasNote && !draft;
   const now = new Date();
   return (
     <FileLinkContext.Provider value={linker}>
@@ -186,8 +188,8 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
                       steps={steps}
                       now={now}
                       editable={!lock}
-                      refusal={refusal?.at === step.id ? refusal.message : null}
-                      onDismiss={() => setRefusal((current) => (current?.at === step.id ? null : current))}
+                      refusal={refusalAt(step.id)}
+                      onDismiss={() => dismiss(step.id)}
                       change={change}
                       drag={{
                         active: dragged !== null,
@@ -210,11 +212,11 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
                 <AddStep
                   inList={!empty}
                   adding={adding}
-                  refusal={refusal?.at === ADD ? refusal.message : null}
+                  refusal={refusalAt(ADD)}
                   onOpen={() => setAdding(true)}
                   onClose={() => {
                     setAdding(false);
-                    setRefusal((current) => (current?.at === ADD ? null : current));
+                    dismiss(ADD);
                   }}
                   onAdd={(text) => change(ADD, "Could not add the step", [{ op: "add", text }])}
                 />
@@ -225,7 +227,7 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
           {draft ? (
             <NoteEditor
               draft={draft}
-              unchanged={draft.text === (draft.changed && draft.changed.version > note.version ? draft.changed : note).text}
+              unchanged={noteUnchanged(draft, note)}
               field={field}
               onChange={(text) => session.setNoteDraft({ ...draft, text })}
               onSave={() => void saveNote(draft)}
@@ -233,7 +235,7 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
               divided={steps.length > 0}
               locked={!!lock}
             />
-          ) : note.text.trim() ? (
+          ) : hasNote ? (
             <section aria-label="Note" className={cx(steps.length > 0 && "border-t border-line pt-4")}>
               <NoteHeading>{!lock && editButton("ghost")}</NoteHeading>
               <Markdown text={note.text} />
@@ -276,11 +278,7 @@ function StepRow({ step, index, steps, now, editable, refusal, onDismiss, change
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   // The editor closed, the focus goes back to the step's text it replaced.
   const text = useRef<HTMLButtonElement>(null);
-  const wasEditing = useRef(editing);
-  useLayoutEffect(() => {
-    if (wasEditing.current && !editing) text.current?.focus();
-    wasEditing.current = editing;
-  }, [editing]);
+  useFocusOnClose(editing, text);
   const status = STATUS[step.status];
   const dates = [
     step.planned_on && `Planned ${plannedText(step.planned_on, now)}`,
@@ -539,11 +537,7 @@ function AddStep({ inList, adding, refusal, onOpen, onClose, onAdd }: {
 }) {
   const [text, setText] = useState("");
   const button = useRef<HTMLButtonElement>(null);
-  const wasAdding = useRef(adding);
-  useLayoutEffect(() => {
-    if (wasAdding.current && !adding) button.current?.focus();
-    wasAdding.current = adding;
-  }, [adding]);
+  useFocusOnClose(adding, button);
   if (!adding) {
     return (
       <div className={cx(!inList && "-mt-5")}>
@@ -591,6 +585,15 @@ function AddStep({ inList, adding, refusal, onOpen, onClose, onAdd }: {
       {refusal && <Refusal message={refusal} />}
     </div>
   );
+}
+
+/** Once `open` turns false (an editor or a field closed), the focus goes to `target`. */
+function useFocusOnClose(open: boolean, target: RefObject<HTMLElement | null>) {
+  const wasOpen = useRef(open);
+  useLayoutEffect(() => {
+    if (wasOpen.current && !open) target.current?.focus();
+    wasOpen.current = open;
+  }, [open, target]);
 }
 
 function Refusal({ message }: { message: string }) {
