@@ -96,7 +96,7 @@ pub async fn decide(d: &Arc<Daemon>, params: ReviewDecideParams) -> Result<Revie
         &now(),
     )?;
     if let Some(decision) = recorded {
-        code_fixes::after_decision(d, &decision).await?;
+        Box::pin(code_fixes::after_decision(d, &decision)).await?;
     }
     info(d)
 }
@@ -109,7 +109,7 @@ pub async fn undo(d: &Arc<Daemon>, params: ReviewUndoParams) -> Result<ReviewsIn
         .into_iter()
         .find(|decision| decision.id == params.decision_id)
     {
-        code_fixes::before_undo(d, &decision).await?;
+        Box::pin(code_fixes::before_undo(d, &decision)).await?;
     }
     subjects::undo(
         &d.store,
@@ -122,7 +122,7 @@ pub async fn undo(d: &Arc<Daemon>, params: ReviewUndoParams) -> Result<ReviewsIn
 
 /// Starts preparing a code subject's fix that was never prepared or could not start.
 pub async fn prepare_fix(d: &Arc<Daemon>, params: ReviewPrepareFixParams) -> Result<ReviewsInfo> {
-    code_fixes::request(d, &params.subject_id).await?;
+    Box::pin(code_fixes::request(d, &params.subject_id)).await?;
     info(d)
 }
 

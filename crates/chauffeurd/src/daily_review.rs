@@ -181,7 +181,7 @@ pub fn spawn(d: Arc<Daemon>) {
         return;
     }
     tokio::spawn(async move {
-        if let Err(error) = crate::reviews::resume_fixes(&d).await {
+        if let Err(error) = Box::pin(crate::reviews::resume_fixes(&d)).await {
             tracing::warn!(%error, "could not carry on the review fixes a stop interrupted");
         }
         loop {
@@ -268,7 +268,7 @@ async fn run_weekly_due(
             tracing::warn!(%error, week = %week, "could not count the review subjects' measures");
         }
         // After the count: a subject postponed is back, and prepared, at this review.
-        if let Err(error) = crate::reviews::prepare_fixes(d).await {
+        if let Err(error) = Box::pin(crate::reviews::prepare_fixes(d)).await {
             tracing::warn!(%error, week = %week, "could not prepare the review's code fixes");
         }
         *week = *week + Days::new(7);

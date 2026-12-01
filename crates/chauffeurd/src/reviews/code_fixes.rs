@@ -270,7 +270,7 @@ async fn prepare(d: &Arc<Daemon>, id: &str) -> Result<()> {
     let ReviewFix::Code { repos, .. } = &s.fix else {
         return Ok(());
     };
-    let workspace = match workspace(d, &s.id, repos).await {
+    let workspace = match Box::pin(workspace(d, &s.id, repos)).await {
         Ok(workspace) => workspace,
         Err(Gone::Archived(why)) => {
             fix.state = ReviewCodeFixState::Failed;
@@ -303,18 +303,17 @@ async fn prepare(d: &Arc<Daemon>, id: &str) -> Result<()> {
     let started = match &earlier {
         // Sent again only when that chat never had a session. A session without its id recorded
         // went with the daemon that stopped: the sidecar and its agents end with it.
-        Some(chat) => d.chats.retry_first_message(&chat.id, &prompt).await,
+        Some(chat) => Box::pin(d.chats.retry_first_message(&chat.id, &prompt)).await,
         None => {
-            d.chats
-                .create(CreateChatParams {
-                    workspace: workspace.id.clone(),
-                    title: Some(title),
-                    agent: Some(agent),
-                    model,
-                    prompt: Some(prompt),
-                    ..Default::default()
-                })
-                .await
+            Box::pin(d.chats.create(CreateChatParams {
+                workspace: workspace.id.clone(),
+                title: Some(title),
+                agent: Some(agent),
+                model,
+                prompt: Some(prompt),
+                ..Default::default()
+            }))
+            .await
         }
     };
     match started {
@@ -384,18 +383,16 @@ async fn workspace(
         }
     }
     let section = crate::sections::owned(d, SECTION, SECTION_NAME, false).map_err(Gone::NotMade)?;
-    let created = d
-        .workspaces
-        .create_for_review(
-            CreateWorkspaceParams {
-                name: Some(format!("review-fix-{subject}")),
-                repos: repos.to_vec(),
-                ..Default::default()
-            },
-            Some(Claim::Fix(subject)),
-            Some(section),
-        )
-        .await;
+    let created = Box::pin(d.workspaces.create_for_review(
+        CreateWorkspaceParams {
+            name: Some(format!("review-fix-{subject}")),
+            repos: repos.to_vec(),
+            ..Default::default()
+        },
+        Some(Claim::Fix(subject)),
+        Some(section),
+    ))
+    .await;
     match created {
         Ok(created) => d
             .workspaces
@@ -429,7 +426,7 @@ pub(crate) async fn prepare_due(d: &Arc<Daemon>) -> Result<()> {
             .as_ref()
             .is_some_and(|f| f.started_at.is_some() && f.state == ReviewCodeFixState::Preparing)
             && !busy(d, &listed.id)?
-            && let Err(error) = settle(d, &listed.id, None, None, None).await
+            && let Err(error) = Box::pin(settle(d, &listed.id, None, None, None)).await
         {
             tracing::warn!(%error, subject = %listed.id, "could not read a review fix's pull requests");
         }
@@ -440,7 +437,7 @@ pub(crate) async fn prepare_due(d: &Arc<Daemon>) -> Result<()> {
         {
             continue;
         }
-        if let Err(error) = prepare(d, &listed.id).await {
+        if let Err(error) = Box::pin(prepare(d, &listed.id)).await {
             tracing::warn!(%error, subject = %listed.id, "could not prepare a review fix");
         }
     }
@@ -498,7 +495,7 @@ pub(super) async fn request(d: &Arc<Daemon>, subject: &str) -> Result<()> {
     let d = d.clone();
     tokio::spawn(async move {
         let _fixes = FIXES.lock().await;
-        if let Err(error) = prepare(&d, &s.id).await {
+        if let Err(error) = Box::pin(prepare(&d, &s.id)).await {
             tracing::warn!(%error, subject = %s.id, "could not prepare a review fix");
         }
     });
@@ -919,7 +916,7 @@ pub(super) async fn after_decision(d: &Arc<Daemon>, decision: &ReviewDecision) -
         match decision.action {
             ReviewDecisionAction::Apply => apply(d, subject, &mut fix, &decision.id).await?,
             ReviewDecisionAction::Decline => {
-                decline(d, subject, &mut fix, &decision.id, false).await?
+                Box::pin(decline(d, subject, &mut fix, &decision.id, false)).await?
             }
             ReviewDecisionAction::Later | ReviewDecisionAction::Done => {}
         }
@@ -1086,7 +1083,7 @@ async fn decline(
                 Some("its archive was cut short by a stop".into()),
             )?;
         }
-        match d.workspaces.archive(&row.id, true).await {
+        match Box::pin(d.workspaces.archive(&row.id, true)).await {
             Ok(info) if info.state == WorkspaceState::Archived => {}
             Ok(info) => left.push(format!(
                 "Its workspace {} was not archived ({}){}",
@@ -1331,7 +1328,7 @@ pub(crate) async fn resume(d: &Arc<Daemon>) -> Result<()> {
             (ReviewSubjectState::Declined, Some(decision))
                 if fix.closed_by.as_deref() != Some(&decision.id) =>
             {
-                decline(d, &subject, &mut fix, &decision.id, true).await?;
+                Box::pin(decline(d, &subject, &mut fix, &decision.id, true)).await?;
             }
             (ReviewSubjectState::Applied, Some(decision))
                 if fix
@@ -1346,19 +1343,19 @@ pub(crate) async fn resume(d: &Arc<Daemon>) -> Result<()> {
             (ReviewSubjectState::Open, _)
                 if startable(Some(&fix)) && fix.state == ReviewCodeFixState::Preparing =>
             {
-                prepare(d, &subject).await?;
+                Box::pin(prepare(d, &subject)).await?;
                 // A chat adopted that had its session already may have ended its work.
                 if load(&d.store, &subject)?.is_some_and(|f| f.started_at.is_some())
                     && !busy(d, &subject)?
                 {
-                    settle(d, &subject, None, None, None).await?;
+                    Box::pin(settle(d, &subject, None, None, None)).await?;
                 }
             }
             _ if fix.started_at.is_some()
                 && fix.state == ReviewCodeFixState::Preparing
                 && !busy(d, &subject)? =>
             {
-                settle(d, &subject, None, None, None).await?;
+                Box::pin(settle(d, &subject, None, None, None)).await?;
             }
             _ => {}
         }
