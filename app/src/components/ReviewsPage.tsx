@@ -92,7 +92,7 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
 
   const load = useCallback(async () => {
     // A page shown while a write is under way reads once it settles, refused or not.
-    if (gate.current.mutating) return gate.current.whenFree(() => void load());
+    if (gate.current.mutating) return gate.current.whenFree(load);
     const ticket = gate.current.issue();
     try {
       accept(ticket, await client.call("reviews.info", {}));

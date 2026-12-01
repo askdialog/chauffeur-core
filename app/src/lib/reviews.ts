@@ -289,7 +289,7 @@ export class SnapshotGate {
   private issued = 0;
   private applied = 0;
   private floor = 0;
-  private waiting: Array<() => void> = [];
+  private waiting: Array<() => unknown> = [];
   mutating = false;
 
   issue(): number {
@@ -314,7 +314,7 @@ export class SnapshotGate {
   }
 
   /** Runs `read` now, or once the write under way settles: a read skipped meanwhile is not lost. */
-  whenFree(read: () => void): void {
+  whenFree(read: () => unknown): void {
     if (this.mutating) {
       if (!this.waiting.includes(read)) this.waiting.push(read);
     } else read();
