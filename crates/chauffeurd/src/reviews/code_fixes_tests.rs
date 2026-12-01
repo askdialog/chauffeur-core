@@ -1121,6 +1121,16 @@ async fn decline_closes_a_draft_reopened_since_it_was_seen_closed() {
     f.turn_ends("schema", None).await;
     assert!(f.fix("schema").pull_requests[0].closed_at.is_some());
     set("OPEN");
+    // The workspace on another branch meanwhile.
+    let workspace = f.fix("schema").workspace_id.unwrap();
+    let tree = f.d.store.worktrees_of(&workspace).unwrap().remove(0);
+    assert!(
+        std::process::Command::new("git")
+            .args(["-C", &tree.path, "switch", "-q", "-c", "elsewhere"])
+            .status()
+            .unwrap()
+            .success()
+    );
     f.decide("schema", ReviewDecisionAction::Decline)
         .await
         .unwrap();

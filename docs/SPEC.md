@@ -237,8 +237,8 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
   - Decline is recorded, then its three steps are each tried whatever became of the others: the
     agent stopped if it is working; the open pull requests of the workspace's branches closed; the
     workspace archived, which ends its session for good; then its pull requests read and closed
-    again, once nothing can open another. Each recorded one still open is closed by its address,
-    whatever branch the workspace is on now (a GitLab merge request by its number in the project its
+    again, once nothing can open another. Each recorded one not merged is closed by its address,
+    whatever branch the workspace is on now and whatever state it was last seen in (a GitLab merge request by its number in the project its
     address names); an open one its agent opened but not recorded yet (as the user its agent runs
     as, read again from the forge, since its agent started) is closed too: on the worktrees the workspace had when the
     decline began (their branches synced with git, as the pull requests' status does). No other
