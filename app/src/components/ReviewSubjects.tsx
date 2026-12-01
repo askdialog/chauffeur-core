@@ -71,7 +71,7 @@ const kept = {
   pending: null as string | null,
   pages: new Set<Page>(),
 };
-type Page = { render: () => void; reload: () => void };
+type Page = { render: () => void; adopt: (info: ReviewsInfo) => void };
 const keptChanged = () => kept.pages.forEach((page) => page.render());
 
 /** How many observations the evidence panel lists before "Show more". */
@@ -102,18 +102,18 @@ interface Props {
   coverage: ReactNode;
   /** Whether the keyboard acts on this list: its tab is shown. */
   active: boolean;
-  /** Reads `reviews.info` again. */
-  reload: () => void;
+  /** Shows a snapshot of `reviews.info` a write answered, sent from a page left meanwhile. */
+  adopt: (info: ReviewsInfo) => void;
 }
 
-export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active, reload }: Props) {
+export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active, adopt }: Props) {
   const [filter, setFilter] = useState<Filter>("all");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [, setKeptVersion] = useState(0);
-  const page = useRef<Page>({ render: () => setKeptVersion((n) => n + 1), reload });
-  page.current.reload = reload;
+  const page = useRef<Page>({ render: () => setKeptVersion((n) => n + 1), adopt });
+  page.current.adopt = adopt;
   useEffect(() => {
     const self = page.current;
     kept.pages.add(self);
@@ -178,8 +178,10 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active, r
       kept.pending = busyKey;
       setError(errorAt, null);
       const ticket = gate.beginMutation();
+      let settled: ReviewsInfo | null = null;
       try {
         const next = await request(key);
+        settled = next;
         onSaved(ticket, next);
         kept.keys.delete(busyKey);
         // Cleared only while it is still what was sent: an edit made meanwhile stays.
@@ -192,11 +194,12 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active, r
         setError(errorAt, errorMessage(error));
         return null;
       } finally {
+        // A page shown since this one was left read the subjects before the write: it takes the
+        // daemon's answer before its controls are enabled again.
+        if (settled) for (const other of kept.pages) if (other !== page.current) other.adopt(settled);
         gate.endMutation();
         kept.pending = null;
         keptChanged();
-        // A page shown since this one was left asked before the write: it reads the result again.
-        for (const other of kept.pages) if (other !== page.current) other.reload();
       }
     },
     [gate, onSaved, setError],

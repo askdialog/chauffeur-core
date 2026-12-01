@@ -230,7 +230,7 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
                   open={open}
                   onTab={showTab}
                   active={tab === "week"}
-                  reload={() => void load()}
+                  adopt={(next) => accept(gate.current.issue(), next)}
                   coverage={
                     info.projection ? (
                       <SourceCoverageNote coverage={coverageSummary(info.projection.source_coverage)} />
