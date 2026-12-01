@@ -20,7 +20,7 @@
     "jose": "^6",
     "qrcode": "1.5.4",
     "qrcode-terminal": "0.12.0",
-    "ws": "^8.23.0",
+    "ws": "^8.23.1",
     "ws-unix": "npm:ws@8.22.0"
   },
   "devDependencies": {
