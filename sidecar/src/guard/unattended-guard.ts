@@ -1,0 +1,79 @@
+// The guard of a chat in a workspace a weekly review made to prepare a code fix without the user
+// (docs/adr/reviews-subjects-and-decisions.md). Its agent commits and pushes its own branch and
+// opens a draft pull request; it never merges, never marks a pull request ready, never closes one,
+// never pushes to a base branch, and never writes to GitHub or GitLab otherwise; its MCP tools are
+// Chauffeur's only. The read-only guard's reading of GitHub and GitLab writes is reused.
+//
+// A guard rail on what the agent writes, not a sandbox: a program that reaches GitHub by itself (a
+// script of the repo, a `git push` with no destination from a base branch checked out) is not seen.
+
+import { writes } from "./read-only-guard.ts";
+import { gitSubcommand, simpleCommands } from "./worktree-guard.ts";
+
+export const UNATTENDED_DENIAL =
+  "This workspace prepares a review's fix without the user: open its pull request as a draft (`gh pr create --draft`, `glab mr create --draft`) and stop there. " +
+  "Merging, marking a pull request ready, closing one, pushing to a base branch and any other change on GitHub, GitLab or another system are the user's: say in your last message what you would have done.";
+
+export const UNATTENDED_TOOL_DENIAL =
+  "This workspace prepares a review's fix without the user: tools that reach other systems are not used here. Say in your last message what you would have done with it.";
+
+/** `gh pr edit` options that change only the pull request's own text. */
+const TEXT_ONLY = new Set(["-t", "--title", "-b", "--body", "-F", "--body-file"]);
+
+/** The refusal of a shell command, or undefined to let it run. */
+export function unattendedRefusal(command: string, protectedBranches: string[]): string | undefined {
+  for (const simple of simpleCommands(command)) {
+    const { program, args } = simple;
+    if (program === "git") {
+      if (pushesToProtected(args, protectedBranches)) return UNATTENDED_DENIAL;
+      continue;
+    }
+    if ((program === "gh" || program === "glab") && allowedForgeWrite(program, args)) continue;
+    if (writes(simple, command)) return UNATTENDED_DENIAL;
+  }
+  return undefined;
+}
+
+/** The refusal of a tool by its name: an MCP tool that is not Chauffeur's own. */
+export function unattendedToolRefusal(toolName: string): string | undefined {
+  return toolName.startsWith("mcp__") && !toolName.startsWith("mcp__chauffeur__") ? UNATTENDED_TOOL_DENIAL : undefined;
+}
+
+/** A draft opened, or its own title and description edited. */
+function allowedForgeWrite(program: string, args: string[]): boolean {
+  const [group, verb] = args.filter((a) => !a.startsWith("-"));
+  const options = args.filter((a) => a.startsWith("-")).map((a) => a.split("=")[0] as string);
+  const request = program === "gh" ? "pr" : "mr";
+  if (group !== request) return false;
+  if (verb === "create") return options.includes("--draft") || (program === "gh" && options.includes("-d"));
+  if (verb === "edit" && program === "gh") return options.length > 0 && options.every((o) => TEXT_ONLY.has(o));
+  return false;
+}
+
+/**
+ * `git push` that names a protected branch as a destination, deletes a ref, or pushes every
+ * branch. A push without a refspec pushes the checked-out branch, the workspace's own.
+ */
+function pushesToProtected(all: string[], protectedBranches: string[]): boolean {
+  const { name, args } = gitSubcommand(all);
+  if (name !== "push") return false;
+  const withValue = new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] as string;
+    if (arg === "--") {
+      positional.push(...args.slice(i + 1));
+      break;
+    }
+    if (withValue.has(arg)) i++;
+    else if (["--all", "--branches", "--mirror", "--delete", "--prune"].includes(arg)) return true;
+    else if (/^-[A-Za-z]*d/.test(arg) && !arg.startsWith("--")) return true;
+    else if (!arg.startsWith("-")) positional.push(arg);
+  }
+  return positional.slice(1).some((refspec) => {
+    const spec = refspec.replace(/^\+/, "");
+    if (spec.startsWith(":")) return true;
+    const destination = (spec.includes(":") ? spec.slice(spec.indexOf(":") + 1) : spec).replace(/^refs\/heads\//, "");
+    return destination.includes("$") || protectedBranches.includes(destination);
+  });
+}

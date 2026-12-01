@@ -184,7 +184,7 @@ for line in sys.stdin:
                     explore: true,
                     ..Default::default()
                 },
-                Some((&day, kind)),
+                Some(crate::store::Claim::Review(&day, kind)),
                 Some(crate::daily_review::section(&d).unwrap()),
             )
             .await

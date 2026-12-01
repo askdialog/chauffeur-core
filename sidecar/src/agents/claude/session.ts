@@ -236,6 +236,7 @@ export class ClaudeSession implements AgentSession {
           folder,
           { clones: this.params.source_clones ?? [], cwd },
           this.params.board_file,
+          this.params.unattended?.protected_branches,
         ),
         abortController: this.abortController,
         stderr: (data) => this.host.log.debug(`claude: ${data.trimEnd()}`),

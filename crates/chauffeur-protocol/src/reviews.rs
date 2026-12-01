@@ -371,6 +371,100 @@ pub struct ReviewSubject {
     pub withdrawal: Option<ReviewWithdrawal>,
     pub first_proposed: String,
     pub last_proposed: String,
+    /// A code subject's fix, once a review started preparing it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub code_fix: Option<ReviewCodeFix>,
+}
+
+/// Where the preparation of a code subject's fix stands.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReviewCodeFixState {
+    /// Its workspace is being made, or its agent works.
+    Preparing,
+    /// Its agent opened its draft pull request(s): the user applies, declines or postpones it.
+    DraftReady,
+    /// Its agent ended without a pull request, or its workspace is gone; `reason` says why. The
+    /// user carries on with the agent in its workspace.
+    Failed,
+    /// Its agent could not start (signed out, its plan's limit reached…); `reason` says why. The
+    /// next weekly review, or `reviews.prepare_fix`, starts it.
+    NotStarted,
+}
+
+/// A pull request a code fix's agent opened, found on its workspace's branch.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ReviewFixPullRequest {
+    pub repo: String,
+    #[ts(type = "number")]
+    pub number: u64,
+    pub url: String,
+    pub draft: bool,
+    /// When Apply marked it ready for review, as far as Chauffeur saw it done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ready_at: Option<String>,
+    /// When Decline closed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub closed_at: Option<String>,
+}
+
+/// The fix of a code subject, prepared by an agent the weekly review starts in a workspace of its
+/// own, and what it cost as far as the daemon knows it.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ReviewCodeFix {
+    pub state: ReviewCodeFixState,
+    /// Why it failed or could not start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub chat_id: Option<String>,
+    pub agent: crate::model::AgentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    /// When its agent got the brief.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub started_at: Option<String>,
+    /// When its draft was found, or it failed: with `started_at`, how long it took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub finished_at: Option<String>,
+    /// The agent session's cost so far, as its last turn reported it (Claude Code's API-equivalent
+    /// figure, not the plan's bill); none when the agent reports none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub pull_requests: Vec<ReviewFixPullRequest>,
+    /// The decline whose steps ran (its agent stopped, its pull requests closed, its workspace
+    /// archived), as far as they could: a decline without it is carried out at the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub closed_by: Option<String>,
+    /// What Decline or Apply could not do (a pull request left open, a workspace not archived),
+    /// newest last: the decision stands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub left: Vec<String>,
+}
+
+/// Starts the fix of a code subject the weekly review could not start, or has not prepared yet.
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct ReviewPrepareFixParams {
+    pub subject_id: String,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]

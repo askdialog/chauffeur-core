@@ -541,6 +541,7 @@ export class VibeSession implements AgentSession {
     const decision = decide(tool, {
       mode: this.mode,
       readOnly: this.params.read_only,
+      unattended: this.params.unattended?.protected_branches,
       designDir: this.params.design_dir ?? undefined,
       cwd: this.params.design_dir ?? this.params.cwd,
       roots: [this.params.cwd, ...this.params.additional_directories],

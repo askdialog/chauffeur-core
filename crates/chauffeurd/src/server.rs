@@ -908,6 +908,20 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, access: Access) 
             send(&tx, &Response::err(id, error.to_rpc()));
             continue;
         }
+        // A review fix's agent prepares a draft for the user to merge, never merges it.
+        if access == crate::access::Access::Agent
+            && let ClientCall::PrMerge(params) = &call
+            && daemon
+                .workspaces
+                .row(&params.workspace)
+                .is_ok_and(|row| crate::reviews::unattended(&daemon, &row.id).is_some())
+        {
+            let refusal = crate::Error::BadRequest(
+                "This workspace prepares a review's fix: its pull requests are merged by the user, never by an agent".into(),
+            );
+            send(&tx, &Response::err(id, refusal.to_rpc()));
+            continue;
+        }
         match call {
             ClientCall::DesignViewport(params) => {
                 let response = match daemon.shares.viewport(canvas_connection, params) {

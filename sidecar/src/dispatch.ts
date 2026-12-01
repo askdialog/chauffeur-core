@@ -292,6 +292,9 @@ export function parseStartParams(params: unknown): SessionStartParams {
   if (local.length > 0) start.local_allow = local;
   const sources = sourceClones(p.source_clones);
   if (sources.length > 0) start.source_clones = sources;
+  if (p.unattended !== undefined && p.unattended !== null) {
+    start.unattended = { protected_branches: strings(object(p.unattended, "unattended").protected_branches, "unattended.protected_branches") };
+  }
   return start;
 }
 

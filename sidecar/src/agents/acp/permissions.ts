@@ -25,6 +25,7 @@ import { clonePathRefusal, cloneCommandRefusal, type GuardedClone } from "../../
 import { designGuardDenial, planPathRefusal } from "../../guard/plan-guard.ts";
 import { DESIGN_READ_ONLY_DENIAL, READ_ONLY_DENIAL, writesOutsideTheCheckout } from "../../guard/read-only-guard.ts";
 import { ADD_REPO_DENIAL, runsChauffeurAddRepo, runsGitWorktreeAdd, WORKTREE_ADD_DENIAL } from "../../guard/worktree-guard.ts";
+import { unattendedRefusal, unattendedToolRefusal } from "../../guard/unattended-guard.ts";
 import type { AcpToolCall } from "./events.ts";
 
 export type Decision = { type: "allow" } | { type: "deny"; reason: string } | { type: "ask" };
@@ -41,6 +42,8 @@ export interface PermissionContext {
   clones: GuardedClone[];
   /** The workspace's board, which the agent's edits never write (none in a design chat). */
   board?: string;
+  /** A review fix's chat: the branches its pushes never reach (see `unattended-guard.ts`). */
+  unattended?: string[];
 }
 
 const EXPLORATION_EDIT_DENIAL =
@@ -57,6 +60,8 @@ const ASK: Decision = { type: "ask" };
 const CHAUFFEUR_TOOL_PREFIX = "mcp__chauffeur__";
 
 export function decide(tool: AcpToolCall, context: PermissionContext): Decision {
+  const external = context.unattended && unattendedToolRefusal(tool.name);
+  if (external) return deny(external);
   if (tool.name.startsWith(CHAUFFEUR_TOOL_PREFIX) && !context.designDir) return ALLOW;
   // A call the agent said nothing of (Vibe names one by its tool alone when it has not announced
   // it): no guard can read it, so the user decides.
@@ -75,6 +80,8 @@ export function decide(tool: AcpToolCall, context: PermissionContext): Decision 
     const line = assigned.length > 0 ? `export${assigned.join("")}; ${command}` : command;
     const intoClone = cloneCommandRefusal(line, from, context.clones);
     if (intoClone) return deny(intoClone);
+    const unattended = context.unattended && unattendedRefusal(command, context.unattended);
+    if (unattended) return deny(unattended);
   }
   const edits = tool.kind === "edit" || tool.kind === "delete" || tool.kind === "move";
   if (edits) {

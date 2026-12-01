@@ -4,6 +4,7 @@ import type { Attachment } from "./Attachment";
 import type { JevParams } from "./JevParams";
 import type { PermissionMode } from "./PermissionMode";
 import type { SourceClone } from "./SourceClone";
+import type { UnattendedGuard } from "./UnattendedGuard";
 
 export type SessionStartParams = { chat_id: string, workspace_id: string, agent: AgentKind, 
 /**
@@ -120,4 +121,10 @@ always_allow?: Array<string>,
  * The GitLab's host on an installation set to GitLab: an exploration's or a design chat's
  * sandbox lets its commands reach it, as it lets them reach GitHub.
  */
-gitlab_host?: string, launch_id?: string, };
+gitlab_host?: string, 
+/**
+ * A chat of a workspace a review made to prepare a code fix, without the user: its shell
+ * commands never merge, mark a pull request ready, close one, push to a base branch, nor
+ * write to GitHub or GitLab beyond opening a draft; its MCP tools are Chauffeur's only.
+ */
+unattended?: UnattendedGuard, launch_id?: string, };

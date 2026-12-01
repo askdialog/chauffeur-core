@@ -238,6 +238,7 @@ export class CodexSession implements AgentSession {
         guard: this.params.design_dir ? "design" : this.params.read_only ? "read-only" : undefined,
         clones: this.params.source_clones ?? [],
         board: this.params.board_file,
+        unattended: this.params.unattended?.protected_branches,
       });
       server = this.deps.spawn({
         executable,

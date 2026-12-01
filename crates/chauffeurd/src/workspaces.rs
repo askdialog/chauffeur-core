@@ -805,11 +805,12 @@ impl WorkspaceManager {
         self.row(&row.id)
     }
 
-    /// Claims the daily or weekly review atomically with its workspace, filed in `section`.
+    /// Claims what the workspace is for (a daily or weekly review, a code subject's fix)
+    /// atomically with its insertion, filed in `section`.
     pub(crate) async fn create_for_review(
         &self,
         mut params: CreateWorkspaceParams,
-        review: Option<(&str, crate::daily_review::ReviewKind)>,
+        claim: Option<crate::store::Claim<'_>>,
         section: Option<String>,
     ) -> Result<CreateWorkspaceResult> {
         let d = self.d();
@@ -1020,7 +1021,7 @@ impl WorkspaceManager {
                 .or(section),
             house_position: None,
         };
-        d.store.insert_review_workspace(&row, review)?;
+        d.store.insert_review_workspace(&row, claim)?;
         self.publish(&row.id);
         for warning in ticket_warnings {
             self.warn(&row.id, warning);

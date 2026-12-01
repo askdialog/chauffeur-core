@@ -473,7 +473,9 @@ methods! {
         #[relay(Local)]
         ReviewsFollowUp(crate::reviews::ReviewFollowUpParams) -> crate::reviews::ReviewsInfo,
         /// Records the user's decision on one or several subjects: apply, decline, later, or done
-        /// for an external one. Records state only; applying is refused until it is built.
+        /// for an external one. Applying an instruction or a permission writes it; applying a code
+        /// subject marks its draft pull requests ready for review; declining one closes them and
+        /// archives its workspace.
         #[serde(rename = "reviews.decide")]
         #[access(User)]
         #[relay(Local)]
@@ -483,6 +485,12 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         ReviewsUndo(crate::reviews::ReviewUndoParams) -> crate::reviews::ReviewsInfo,
+        /// Starts preparing a code subject's fix: one never prepared, or whose agent could not
+        /// start. Returns at once, the fix preparing.
+        #[serde(rename = "reviews.prepare_fix")]
+        #[access(User)]
+        #[relay(Local)]
+        ReviewsPrepareFix(crate::reviews::ReviewPrepareFixParams) -> crate::reviews::ReviewsInfo,
 
         /// The user's activity between two instants, every workspace included, archived ones
         /// too: the workspaces and chats they wrote in, their messages and each chat's last
