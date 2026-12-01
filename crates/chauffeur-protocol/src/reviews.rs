@@ -306,6 +306,29 @@ pub struct ReviewDecision {
     pub note: Option<String>,
     pub recorded_at: String,
     pub undone_at: Option<String>,
+    /// What applying it wrote in the user's own files: what its undo, or a withdrawal, takes
+    /// back, and nothing else. None for a decision that wrote nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ReviewWrite>>", optional)]
+    pub writes: Vec<ReviewWrite>,
+}
+
+/// A personal instruction or an allow rule that applying a subject wrote in one file.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ReviewWrite {
+    pub subject_id: String,
+    pub kind: ReviewSubjectKind,
+    pub agent: crate::model::AgentKind,
+    /// The file, as the user would type it (`~/` for the home folder).
+    pub path: String,
+    /// The instruction or the rule, as written.
+    pub text: String,
+    /// When an undo or a withdrawal took it back.
+    pub taken_back_at: Option<String>,
+    /// Why it was left in the file when taken back: the user changed or removed it since, or the
+    /// agent reads another file now.
+    pub left: Option<String>,
 }
 
 /// Why the daemon withdrew an applied fix: the weeks before and after it, as counted.

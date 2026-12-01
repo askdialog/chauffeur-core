@@ -1,0 +1,495 @@
+//! Claude Code's allow rules, `permissions.allow` in its `settings.json`, added and removed by
+//! splicing the file's text: every other byte stays as it was. A file that is not strict JSON, or
+//! whose `permissions` or `allow` is not what Claude Code reads, is refused rather than repaired.
+use crate::{Error, Result};
+use serde_json::Value;
+
+/// Whether `rule` reads as a Claude Code permission rule: a tool's name, with what it applies
+/// to in parentheses (`Bash(npm test:*)`, `WebFetch(domain:docs.rs)`, `mcp__server__tool`).
+pub(super) fn valid(rule: &str) -> bool {
+    let (tool, rest) = match rule.find('(') {
+        Some(open) => (&rule[..open], Some(&rule[open..])),
+        None => (rule, None),
+    };
+    let mut chars = tool.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && rest.is_none_or(|rest| rest.len() > 2 && rest.ends_with(')'))
+        && !rule.chars().any(char::is_control)
+}
+
+/// The text of a settings file holding only `rule`.
+fn fresh(rule: &str) -> String {
+    let rule = quoted(rule);
+    format!("{{\n  \"permissions\": {{\n    \"allow\": [\n      {rule}\n    ]\n  }}\n}}\n")
+}
+
+fn quoted(rule: &str) -> String {
+    serde_json::to_string(rule).expect("a string serializes")
+}
+
+/// `text` (None for no file) with `rule` added at the end of `permissions.allow`, the object and
+/// the list made when missing; None when the list holds it already.
+pub(super) fn add(path: &str, text: Option<&str>, rule: &str) -> Result<Option<String>> {
+    let Some(text) = text else {
+        return Ok(Some(fresh(rule)));
+    };
+    let (mut expected, root) = read(path, text)?;
+    let allow = expected
+        .as_object_mut()
+        .expect("checked an object")
+        .entry("permissions")
+        .or_insert_with(|| Value::Object(Default::default()))
+        .as_object_mut()
+        .ok_or_else(|| not_what(path, "permissions"))?
+        .entry("allow")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or_else(|| not_what(path, "permissions.allow"))?;
+    if allow.iter().any(|v| v.as_str() == Some(rule)) {
+        return Ok(None);
+    }
+    allow.push(Value::String(rule.into()));
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let rule = quoted(rule);
+    let new = match member(path, &root, "permissions")? {
+        None => append(text, &root, eol, |l| match &l.indent {
+            Some(at) => {
+                let (u, e) = (&l.unit, eol);
+                format!(
+                    "\"permissions\": {{{e}{at}{u}\"allow\": [{e}{at}{u}{u}{rule}{e}{at}{u}]{e}{at}}}"
+                )
+            }
+            None => format!("\"permissions\": {{\"allow\": [{rule}]}}"),
+        }),
+        Some(permissions) => match member(path, permissions, "allow")? {
+            None => append(text, permissions, eol, |l| match &l.indent {
+                Some(at) => {
+                    let (u, e) = (&l.unit, eol);
+                    format!("\"allow\": [{e}{at}{u}{rule}{e}{at}]")
+                }
+                None => format!("\"allow\": [{rule}]"),
+            }),
+            Some(allow) => append(text, allow, eol, |_| rule.clone()),
+        },
+    };
+    checked(path, &new, &expected).map(Some)
+}
+
+/// `text` without the last `rule` of `permissions.allow`; None when the list does not hold it.
+pub(super) fn remove(path: &str, text: &str, rule: &str) -> Result<Option<String>> {
+    let (mut expected, root) = read(path, text)?;
+    let Some(allow) = member(path, &root, "permissions")?
+        .map(|permissions| member(path, permissions, "allow"))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    let Kind::Array(items) = &allow.kind else {
+        return Err(not_what(path, "permissions.allow"));
+    };
+    let Some(k) = items
+        .iter()
+        .rposition(|item| matches!(&item.kind, Kind::String(s) if s == rule))
+    else {
+        return Ok(None);
+    };
+    expected["permissions"]["allow"]
+        .as_array_mut()
+        .expect("read as a list")
+        .remove(k);
+    let (from, to) = match items.len() {
+        1 => (allow.start + 1, allow.end - 1),
+        _ if k + 1 < items.len() => (items[k].start, items[k + 1].start),
+        _ => (items[k - 1].end, items[k].end),
+    };
+    let new = format!("{}{}", &text[..from], &text[to..]);
+    checked(path, &new, &expected).map(Some)
+}
+
+fn not_what(path: &str, key: &str) -> Error {
+    Error::Conflict(format!(
+        "{key} in {path} is not what Claude Code reads (an object of lists): fix it in your editor"
+    ))
+}
+
+/// The file's value and its layout, when it is a JSON object.
+fn read(path: &str, text: &str) -> Result<(Value, Node)> {
+    let value: Value = serde_json::from_str(text).map_err(|error| {
+        Error::Conflict(format!(
+            "{path} is not valid JSON ({error}): Chauffeur leaves it to your editor"
+        ))
+    })?;
+    match (Parser { text, at: 0 }).value() {
+        Some(root) if matches!(root.kind, Kind::Object(_)) && value.is_object() => {
+            Ok((value, root))
+        }
+        _ => Err(Error::Conflict(format!(
+            "{path} does not hold a JSON object: Chauffeur leaves it to your editor"
+        ))),
+    }
+}
+
+/// `new`, once it reads as `expected`: the splice changed the rule and nothing else.
+fn checked(path: &str, new: &str, expected: &Value) -> Result<String> {
+    match serde_json::from_str::<Value>(new) {
+        Ok(value) if value == *expected => Ok(new.to_string()),
+        _ => Err(Error::Conflict(format!(
+            "Chauffeur could not change the allow rules of {path} without changing more of it: \
+             add or remove the rule in your editor"
+        ))),
+    }
+}
+
+/// The value of `key` in the object `node`; refused when the object holds it twice, which
+/// readers take differently.
+fn member<'a>(path: &str, node: &'a Node, key: &str) -> Result<Option<&'a Node>> {
+    let Kind::Object(members) = &node.kind else {
+        return Err(not_what(path, key));
+    };
+    let mut found = members.iter().filter(|m| m.name == key);
+    let first = found.next().map(|m| &m.value);
+    if found.next().is_some() {
+        return Err(Error::Conflict(format!(
+            "{path} holds “{key}” twice: keep one in your editor"
+        )));
+    }
+    Ok(first)
+}
+
+/// How the elements of a list or an object are laid out.
+struct Layout {
+    /// The indentation of an element on its own line; None when they share one line.
+    indent: Option<String>,
+    /// One level of indentation.
+    unit: String,
+}
+
+/// The indentation of the line `at` is on.
+fn line_indent(text: &str, at: usize) -> &str {
+    let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+    let line = &text[start..at];
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+}
+
+/// `text` with `piece` as the last element of the list or object `node`, laid out as the
+/// elements before it are; in an empty one, on a line of its own.
+fn append(text: &str, node: &Node, eol: &str, piece: impl FnOnce(&Layout) -> String) -> String {
+    let spans: Vec<(usize, usize)> = match &node.kind {
+        Kind::Object(members) => members.iter().map(|m| (m.key, m.value.end)).collect(),
+        Kind::Array(items) => items.iter().map(|item| (item.start, item.end)).collect(),
+        _ => unreachable!("only lists and objects get elements"),
+    };
+    let (open, close) = (node.start, node.end - 1);
+    let outer = line_indent(text, open);
+    let Some(&(last_start, last_end)) = spans.last() else {
+        let unit = "  ".to_string();
+        let indent = format!("{outer}{unit}");
+        let piece = piece(&Layout {
+            indent: Some(indent.clone()),
+            unit,
+        });
+        return format!(
+            "{}{eol}{indent}{piece}{eol}{outer}{}",
+            &text[..=open],
+            &text[close..]
+        );
+    };
+    let sep = match spans.len() {
+        1 => &text[open + 1..last_start],
+        n => {
+            let between = &text[spans[n - 2].1..last_start];
+            &between[between.find(',').map_or(0, |c| c + 1)..]
+        }
+    };
+    let layout = match sep.rfind('\n') {
+        Some(n) => {
+            let indent = &sep[n + 1..];
+            let unit = indent
+                .strip_prefix(outer)
+                .filter(|unit| !unit.is_empty())
+                .unwrap_or("  ");
+            Layout {
+                indent: Some(indent.to_string()),
+                unit: unit.to_string(),
+            }
+        }
+        None => Layout {
+            indent: None,
+            unit: String::new(),
+        },
+    };
+    let sep = if sep.is_empty() { " " } else { sep };
+    format!(
+        "{},{sep}{}{}",
+        &text[..last_end],
+        piece(&layout),
+        &text[last_end..]
+    )
+}
+
+/// A JSON value and its bytes `start..end` in the text.
+struct Node {
+    start: usize,
+    end: usize,
+    kind: Kind,
+}
+
+enum Kind {
+    Object(Vec<Member>),
+    Array(Vec<Node>),
+    String(String),
+    Other,
+}
+
+struct Member {
+    name: String,
+    /// Where its key starts.
+    key: usize,
+    value: Node,
+}
+
+/// Reads the spans of a text serde_json already accepted: it checks nothing more.
+struct Parser<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl Parser<'_> {
+    fn byte(&self) -> Option<u8> {
+        self.text.as_bytes().get(self.at).copied()
+    }
+
+    fn blank(&mut self) {
+        while matches!(self.byte(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.at += 1;
+        }
+    }
+
+    fn value(&mut self) -> Option<Node> {
+        self.blank();
+        let start = self.at;
+        let kind = match self.byte()? {
+            b'{' => {
+                self.at += 1;
+                let mut members = Vec::new();
+                while self.next_element(b'}')? {
+                    let key = self.at;
+                    let name = self.string()?;
+                    self.blank();
+                    if self.byte()? != b':' {
+                        return None;
+                    }
+                    self.at += 1;
+                    let value = self.value()?;
+                    members.push(Member { name, key, value });
+                }
+                Kind::Object(members)
+            }
+            b'[' => {
+                self.at += 1;
+                let mut items = Vec::new();
+                while self.next_element(b']')? {
+                    items.push(self.value()?);
+                }
+                Kind::Array(items)
+            }
+            b'"' => Kind::String(self.string()?),
+            _ => {
+                while !matches!(
+                    self.byte(),
+                    None | Some(b',' | b']' | b'}' | b' ' | b'\t' | b'\n' | b'\r')
+                ) {
+                    self.at += 1;
+                }
+                Kind::Other
+            }
+        };
+        Some(Node {
+            start,
+            end: self.at,
+            kind,
+        })
+    }
+
+    /// Whether another element follows, past its comma; false past the `close` that ends them.
+    fn next_element(&mut self, close: u8) -> Option<bool> {
+        self.blank();
+        if self.byte()? == b',' {
+            self.at += 1;
+            self.blank();
+        }
+        if self.byte()? == close {
+            self.at += 1;
+            return Some(false);
+        }
+        Some(true)
+    }
+
+    /// The string at `at`, decoded.
+    fn string(&mut self) -> Option<String> {
+        let start = self.at;
+        if self.byte()? != b'"' {
+            return None;
+        }
+        self.at += 1;
+        loop {
+            match self.byte()? {
+                b'\\' => self.at += 2,
+                b'"' => break,
+                _ => self.at += 1,
+            }
+        }
+        self.at += 1;
+        serde_json::from_str(&self.text[start..self.at]).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PATH: &str = "~/.claude/settings.json";
+
+    fn added(text: &str, rule: &str) -> String {
+        add(PATH, Some(text), rule).unwrap().unwrap()
+    }
+
+    fn removed(text: &str, rule: &str) -> String {
+        remove(PATH, text, rule).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_rule_goes_at_the_end_of_the_list_and_every_other_byte_stays() {
+        let before = "{\n    \"model\": \"opus\",\n    \"permissions\": {\n        \"allow\": [\n            \"Bash(ls:*)\",\n            \"Read(~/é/**)\"\n        ],\n        \"deny\": []\n    },\n    \"env\": {\"A\": \"1\"}\n}";
+        let after = added(before, "Bash(npm test:*)");
+        assert_eq!(
+            after,
+            "{\n    \"model\": \"opus\",\n    \"permissions\": {\n        \"allow\": [\n            \"Bash(ls:*)\",\n            \"Read(~/é/**)\",\n            \"Bash(npm test:*)\"\n        ],\n        \"deny\": []\n    },\n    \"env\": {\"A\": \"1\"}\n}"
+        );
+        assert_eq!(removed(&after, "Bash(npm test:*)"), before);
+    }
+
+    #[test]
+    fn a_missing_list_or_object_is_made_as_the_file_lays_out_its_own() {
+        assert_eq!(
+            added("{\n  \"model\": \"opus\"\n}\n", "WebSearch"),
+            "{\n  \"model\": \"opus\",\n  \"permissions\": {\n    \"allow\": [\n      \"WebSearch\"\n    ]\n  }\n}\n"
+        );
+        assert_eq!(
+            added(
+                "{\n\t\"permissions\": {\n\t\t\"deny\": []\n\t}\n}",
+                "WebSearch"
+            ),
+            "{\n\t\"permissions\": {\n\t\t\"deny\": [],\n\t\t\"allow\": [\n\t\t\t\"WebSearch\"\n\t\t]\n\t}\n}"
+        );
+        assert_eq!(
+            added("{\"permissions\":{\"allow\":[]}}", "WebSearch"),
+            "{\"permissions\":{\"allow\":[\n  \"WebSearch\"\n]}}"
+        );
+        assert_eq!(
+            added(
+                "{\"a\": 1, \"permissions\": {\"allow\": [\"Read\"]}}",
+                "WebSearch"
+            ),
+            "{\"a\": 1, \"permissions\": {\"allow\": [\"Read\", \"WebSearch\"]}}"
+        );
+        assert_eq!(
+            added("{\"a\": 1}", "WebSearch"),
+            "{\"a\": 1, \"permissions\": {\"allow\": [\"WebSearch\"]}}"
+        );
+        assert_eq!(
+            added("{}\n", "WebSearch"),
+            "{\n  \"permissions\": {\n    \"allow\": [\n      \"WebSearch\"\n    ]\n  }\n}\n"
+        );
+        assert_eq!(
+            added("{\r\n  \"a\": 1\r\n}\r\n", "WebSearch"),
+            "{\r\n  \"a\": 1,\r\n  \"permissions\": {\r\n    \"allow\": [\r\n      \"WebSearch\"\r\n    ]\r\n  }\r\n}\r\n"
+        );
+    }
+
+    #[test]
+    fn no_file_gets_one_holding_the_rule_and_a_rule_allowed_already_is_not_added_again() {
+        let made = add(PATH, None, "Bash(git status)").unwrap().unwrap();
+        let value: Value = serde_json::from_str(&made).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"permissions": {"allow": ["Bash(git status)"]}})
+        );
+        assert_eq!(add(PATH, Some(&made), "Bash(git status)").unwrap(), None);
+    }
+
+    #[test]
+    fn removing_takes_the_rule_and_its_separator_only() {
+        let list = "{\"permissions\": {\"allow\": [\"A\", \"B\", \"C\"]}}";
+        assert_eq!(
+            removed(list, "A"),
+            "{\"permissions\": {\"allow\": [\"B\", \"C\"]}}"
+        );
+        assert_eq!(
+            removed(list, "B"),
+            "{\"permissions\": {\"allow\": [\"A\", \"C\"]}}"
+        );
+        assert_eq!(
+            removed(list, "C"),
+            "{\"permissions\": {\"allow\": [\"A\", \"B\"]}}"
+        );
+        assert_eq!(
+            removed("{\"permissions\": {\"allow\": [\n  \"A\"\n]}}", "A"),
+            "{\"permissions\": {\"allow\": []}}"
+        );
+        assert_eq!(
+            removed("{\"permissions\": {\"allow\": [\"A\", \"B\", \"A\"]}}", "A"),
+            "{\"permissions\": {\"allow\": [\"A\", \"B\"]}}",
+            "a copy the user had stays"
+        );
+        assert_eq!(remove(PATH, list, "D").unwrap(), None);
+        assert_eq!(remove(PATH, "{}", "A").unwrap(), None);
+    }
+
+    #[test]
+    fn a_file_claude_code_would_not_read_as_meant_is_refused() {
+        for text in [
+            "{\"permissions\": {\"allow\": [\"A\",]}}",
+            "// a comment\n{}",
+            "[]",
+            "{\"permissions\": []}",
+            "{\"permissions\": {\"allow\": \"A\"}}",
+            "{\"permissions\": {\"allow\": []}, \"permissions\": {}}",
+            "{\"permissions\": {\"allow\": [], \"allow\": [\"A\"]}}",
+        ] {
+            assert!(
+                matches!(add(PATH, Some(text), "B"), Err(Error::Conflict(_))),
+                "{text}"
+            );
+        }
+        assert!(matches!(
+            remove(PATH, "{\"permissions\": {\"allow\": \"A\"}}", "A"),
+            Err(Error::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn only_a_tool_with_what_it_applies_to_reads_as_a_rule() {
+        for rule in [
+            "Bash(npm test:*)",
+            "WebSearch",
+            "mcp__chauffeur__delegate",
+            "Read(~/.zshrc)",
+        ] {
+            assert!(valid(rule), "{rule}");
+        }
+        for rule in [
+            "",
+            "npm test",
+            "Bash(",
+            "Bash()",
+            "(x)",
+            "Bash(a)\n",
+            "1Tool",
+        ] {
+            assert!(!valid(rule), "{rule}");
+        }
+    }
+}
