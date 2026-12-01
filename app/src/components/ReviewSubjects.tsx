@@ -69,10 +69,9 @@ const kept = {
   errors: new Map<string, string>(),
   keys: new Map<string, string>(),
   pending: null as string | null,
-  pages: new Set<Page>(),
+  pages: new Set<() => void>(),
 };
-type Page = { render: () => void; adopt: (info: ReviewsInfo) => void };
-const keptChanged = () => kept.pages.forEach((page) => page.render());
+const keptChanged = () => kept.pages.forEach((render) => render());
 
 /** How many observations the evidence panel lists before "Show more". */
 const EVIDENCE_PAGE = 12;
@@ -102,22 +101,18 @@ interface Props {
   coverage: ReactNode;
   /** Whether the keyboard acts on this list: its tab is shown. */
   active: boolean;
-  /** Shows a snapshot of `reviews.info` a write answered, sent from a page left meanwhile. */
-  adopt: (info: ReviewsInfo) => void;
 }
 
-export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active, adopt }: Props) {
+export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }: Props) {
   const [filter, setFilter] = useState<Filter>("all");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [, setKeptVersion] = useState(0);
-  const page = useRef<Page>({ render: () => setKeptVersion((n) => n + 1), adopt });
-  page.current.adopt = adopt;
   useEffect(() => {
-    const self = page.current;
-    kept.pages.add(self);
-    return () => void kept.pages.delete(self);
+    const render = () => setKeptVersion((n) => n + 1);
+    kept.pages.add(render);
+    return () => void kept.pages.delete(render);
   }, []);
 
   // A retry key whose decision the daemon recorded is retired: deciding the same again later is a new decision.
@@ -178,10 +173,8 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active, a
       kept.pending = busyKey;
       setError(errorAt, null);
       const ticket = gate.beginMutation();
-      let settled: ReviewsInfo | null = null;
       try {
         const next = await request(key);
-        settled = next;
         onSaved(ticket, next);
         kept.keys.delete(busyKey);
         // Cleared only while it is still what was sent: an edit made meanwhile stays.
@@ -194,9 +187,6 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active, a
         setError(errorAt, errorMessage(error));
         return null;
       } finally {
-        // A page shown since this one was left read the subjects before the write: it takes the
-        // daemon's answer before its controls are enabled again.
-        if (settled) for (const other of kept.pages) if (other !== page.current) other.adopt(settled);
         gate.endMutation();
         kept.pending = null;
         keptChanged();

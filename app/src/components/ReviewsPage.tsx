@@ -58,6 +58,10 @@ const POLL_MS = 3000;
 
 // Opening an evidence conversation must not discard the unsaved notes in this window.
 const sessionDrafts = new FollowUpDrafts();
+// One gate for every mount of the page: a write sent before the page was left still orders the
+// reads of the page shown since, which waits for its answer rather than show what it replaces.
+const sessionGate = new SnapshotGate();
+const shownPages = new Set<(info: ReviewsInfo) => void>();
 
 export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
   const [info, setInfo] = useState<ReviewsInfo | null>(null);
@@ -67,14 +71,23 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
   const [patternId, setPatternId] = useState<string | null>(null);
   const [experimentId, setExperimentId] = useState<string | null>(null);
   const [scope, setScope] = useState<string | null>(null);
-  const gate = useRef(new SnapshotGate());
+  const gate = useRef(sessionGate);
   const attempted = useRef(new Set<string>());
   const drafts = useRef(sessionDrafts);
 
-  const accept = useCallback((ticket: number, next: ReviewsInfo) => {
-    if (!gate.current.accept(ticket)) return;
+  const show = useCallback((next: ReviewsInfo) => {
     setInfo(next);
     setLoadError(null);
+  }, []);
+  // Registered before the first read: a write answered meanwhile reaches this page.
+  useEffect(() => {
+    shownPages.add(show);
+    return () => void shownPages.delete(show);
+  }, [show]);
+
+  const accept = useCallback((ticket: number, next: ReviewsInfo) => {
+    if (!gate.current.accept(ticket)) return;
+    for (const page of shownPages) page(next);
   }, []);
 
   const load = useCallback(async () => {
@@ -230,7 +243,6 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
                   open={open}
                   onTab={showTab}
                   active={tab === "week"}
-                  adopt={(next) => accept(gate.current.issue(), next)}
                   coverage={
                     info.projection ? (
                       <SourceCoverageNote coverage={coverageSummary(info.projection.source_coverage)} />
