@@ -86,36 +86,61 @@ pub(super) fn add(path: &str, text: Option<&str>, rule: &str) -> Result<Option<(
 /// `text` without the rule Chauffeur wrote as the bytes `inserted`, found as the same bytes in
 /// `permissions.allow` (a rule the user rewrote, escapes included, is theirs): those very bytes
 /// when all are still there around it, which takes back a list or an object they made; else the
-/// rule alone with one comma, every blank staying. None when the list does not hold it.
-pub(super) fn remove(path: &str, text: &str, rule: &str, inserted: &str) -> Result<Option<String>> {
+/// rule alone with one comma, every blank staying. When the list does not hold it, or holds it
+/// several times none of which is the bytes inserted, the file stays: `Ok(Err(why))`.
+pub(super) fn remove(
+    path: &str,
+    text: &str,
+    rule: &str,
+    inserted: &str,
+) -> Result<std::result::Result<String, String>> {
+    let gone = || {
+        Ok(Err(format!(
+            "{path} no longer allows “{rule}” as Chauffeur wrote it: you changed or removed it"
+        )))
+    };
     let (mut expected, root) = read(path, text)?;
     let Some(allow) = member(path, &root, "permissions")?
         .map(|permissions| member(path, permissions, "allow"))
         .transpose()?
         .flatten()
     else {
-        return Ok(None);
+        return gone();
     };
     let Kind::Array(items) = &allow.kind else {
         return Err(not_what(path, "permissions.allow"));
     };
     let written = quoted(rule);
-    let Some(k) = items
-        .iter()
-        .rposition(|item| text[item.start..item.end] == written)
-    else {
-        return Ok(None);
+    let same: Vec<usize> = (0..items.len())
+        .filter(|&k| text[items[k].start..items[k].end] == written)
+        .collect();
+    // Where the bytes inserted are all still around it, that copy is Chauffeur's.
+    let exact = |k: usize| {
+        inserted
+            .find(&written)
+            .and_then(|before| items[k].start.checked_sub(before))
+            .filter(|&from| text.get(from..from + inserted.len()) == Some(inserted))
+    };
+    let k = match (
+        same.iter().rev().find(|&&k| exact(k).is_some()),
+        same.as_slice(),
+    ) {
+        (Some(&k), _) => k,
+        (None, []) => return gone(),
+        (None, [k]) => *k,
+        (None, _) => {
+            return Ok(Err(format!(
+                "{path} allows “{rule}” {} times now, none as Chauffeur wrote it: remove the copy you do not want there",
+                same.len()
+            )));
+        }
     };
     expected["permissions"]["allow"]
         .as_array_mut()
         .expect("read as a list")
         .remove(k);
     let item = &items[k];
-    if let Some(from) = inserted
-        .find(&written)
-        .and_then(|before| item.start.checked_sub(before))
-        && text.get(from..from + inserted.len()) == Some(inserted)
-    {
+    if let Some(from) = exact(k) {
         let new = format!("{}{}", &text[..from], &text[from + inserted.len()..]);
         // What it made goes with it, once empty.
         let mut emptied = expected.clone();
@@ -137,7 +162,7 @@ pub(super) fn remove(path: &str, text: &str, rule: &str, inserted: &str) -> Resu
         if let Ok(value) = serde_json::from_str::<Value>(&new)
             && [&expected, &emptied, &none].contains(&&value)
         {
-            return Ok(Some(new));
+            return Ok(Ok(new));
         }
     }
     // The rule's bytes and one comma, as two spans: the blanks between them stay.
@@ -157,7 +182,7 @@ pub(super) fn remove(path: &str, text: &str, rule: &str, inserted: &str) -> Resu
         at = to;
     }
     new.push_str(&text[at..]);
-    checked(path, &new, &expected).map(Some)
+    checked(path, &new, &expected).map(Ok)
 }
 
 fn not_what(path: &str, key: &str) -> Error {
@@ -500,6 +525,22 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_the_user_added_stays_and_chauffeurs_goes() {
+        let inserted = ", \"WebSearch\"";
+        let text = "{\"permissions\": {\"allow\": [\"Read\", \"WebSearch\",\n\"WebSearch\"]}}";
+        assert_eq!(
+            remove(PATH, text, "WebSearch", inserted).unwrap().unwrap(),
+            "{\"permissions\": {\"allow\": [\"Read\",\n\"WebSearch\"]}}"
+        );
+        let text = "{\"permissions\": {\"allow\": [\"WebSearch\",\n\"WebSearch\"]}}";
+        assert!(
+            remove(PATH, text, "WebSearch", inserted)
+                .unwrap()
+                .is_err_and(|why| why.contains("2 times"))
+        );
+    }
+
+    #[test]
     fn a_rule_the_user_moved_goes_with_one_comma_and_no_blank() {
         let inserted = ", \"WebSearch\"";
         let text = "{\"permissions\": {\"allow\": [\"Read\",\r\n\t\"WebSearch\"]}}";
@@ -571,8 +612,9 @@ mod tests {
                 "Bash",
                 ""
             )
-            .unwrap(),
-            None,
+            .unwrap()
+            .is_err(),
+            true,
             "a rule the user wrote otherwise is theirs"
         );
         assert_eq!(
@@ -580,7 +622,7 @@ mod tests {
             "{\"permissions\": {\"allow\": [\"A\", \"B\"]}}",
             "a copy the user had stays"
         );
-        assert_eq!(remove(PATH, list, "D", "").unwrap(), None);
+        assert!(remove(PATH, list, "D", "").unwrap().is_err());
         let mine = added(
             "{\"allow\": 0, \"permissions\": {\"allow\": [\"Read\"]}}",
             "WebSearch",
@@ -591,7 +633,7 @@ mod tests {
             "{\"allow\": 0, \"permissions\": {\"allow\": [\"Read\",\r\n\t\"Write\"]}}",
             "what the user typed after it stays"
         );
-        assert_eq!(remove(PATH, "{}", "A", "").unwrap(), None);
+        assert!(remove(PATH, "{}", "A", "").unwrap().is_err());
     }
 
     #[test]

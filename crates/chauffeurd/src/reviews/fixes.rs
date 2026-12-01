@@ -159,17 +159,17 @@ pub(super) fn take_back(
                     ));
                     None
                 } else {
-                    let new = match text {
+                    let removed = match text {
                         Some(text) => allow_rules::remove(&now.path, text, &w.text, &w.inserted)?,
-                        None => None,
+                        None => Err(format!("{} is gone", now.path)),
                     };
-                    if new.is_none() {
-                        *taken.borrow_mut() = Taken::Left(format!(
-                            "{} no longer allows “{}” as Chauffeur wrote it: you changed or removed it",
-                            now.path, w.text
-                        ));
+                    match removed {
+                        Ok(new) => Some(new),
+                        Err(why) => {
+                            *taken.borrow_mut() = Taken::Left(why);
+                            None
+                        }
                     }
-                    new
                 };
                 Ok(new)
             },

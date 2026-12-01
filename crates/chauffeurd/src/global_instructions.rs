@@ -1896,7 +1896,7 @@ fn undo(file: &Loaded, staged: &Staged, how: Done) -> Result<()> {
                          its name, and what was saved meanwhile is kept as {} in the same folder",
                         file.path, staged.temp
                     ),
-                    json!({ "changed": file.agent }),
+                    json!({ "changed": file.agent, "kept": true }),
                 ))
             }
         }

@@ -758,7 +758,25 @@ pub(super) fn decide(
     };
     // Written but not confirmed: taken back while still there as written, and forgotten.
     let writes: Vec<&ReviewWrite> = decision.writes.iter().collect();
-    if let Err(stays) = fixes::take_back(&homes, &writes, &mut |_| Ok(())) {
+    let mut left = Vec::new();
+    let cleaned = fixes::take_back(&homes, &writes, &mut |taken| {
+        left = taken
+            .iter()
+            .filter_map(|t| match t {
+                Taken::Left(why) => Some(why.clone()),
+                Taken::Removed => None,
+            })
+            .collect();
+        Ok(())
+    });
+    if cleaned.is_ok() && !left.is_empty() {
+        return Err(Error::Conflict(format!(
+            "Chauffeur wrote the fix but could not record it ({error}), and left it where it was \
+             changed meanwhile: {}",
+            left.join("; ")
+        )));
+    }
+    if let Err(stays) = cleaned {
         let paths: Vec<&str> = decision.writes.iter().map(|w| w.path.as_str()).collect();
         return Err(Error::Conflict(format!(
             "Chauffeur wrote the fix in {} but could not record it ({error}), nor take it back \
