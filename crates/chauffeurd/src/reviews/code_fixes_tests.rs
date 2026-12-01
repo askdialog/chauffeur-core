@@ -19,7 +19,7 @@ if a[:2]==['pr','list']:
   sys.exit(0)
 if (root/('fail-'+a[1])).exists():
   print('X GitHub refused it',file=sys.stderr); sys.exit(1)
-p=next(p for p in prs if p['number']==int(a[2]))
+p=next(p for p in prs if str(p['number'])==a[2].rsplit('/',1)[-1])
 if a[1]=='ready': p['isDraft']='--undo' in a
 elif a[1]=='close': p['state']='CLOSED'
 db.write_text(json.dumps(prs))
@@ -357,7 +357,10 @@ async fn apply_is_refused_until_the_draft_is_open_then_marks_it_ready_and_undo_p
         .decide("schema", ReviewDecisionAction::Apply)
         .await
         .unwrap();
-    assert!(f.calls().contains("pr ready 7\n"));
+    assert!(
+        f.calls()
+            .contains("pr ready https://github.com/acme/repo/pull/7\n")
+    );
     assert_eq!(f.state("schema"), ReviewSubjectState::Applied);
     assert!(f.fix("schema").pull_requests[0].ready_at.is_some());
     super::super::undo(
@@ -368,7 +371,10 @@ async fn apply_is_refused_until_the_draft_is_open_then_marks_it_ready_and_undo_p
     )
     .await
     .unwrap();
-    assert!(f.calls().contains("pr ready 7 --undo"));
+    assert!(
+        f.calls()
+            .contains("pr ready https://github.com/acme/repo/pull/7 --undo")
+    );
     assert_eq!(f.state("schema"), ReviewSubjectState::Open);
     assert!(!f.calls().contains("merge"), "nothing is ever merged");
     f.d.chats.sidecar.shutdown().await;
@@ -451,8 +457,15 @@ async fn decline_closes_the_draft_and_later_leaves_it() {
     f.decide("closed", ReviewDecisionAction::Decline)
         .await
         .unwrap();
-    assert!(f.calls().contains("pr close 8\n"));
-    assert!(!f.calls().contains("pr close 7"), "only its own");
+    assert!(
+        f.calls()
+            .contains("pr close https://github.com/acme/repo/pull/8\n")
+    );
+    assert!(
+        !f.calls()
+            .contains("pr close https://github.com/acme/repo/pull/7"),
+        "only its own"
+    );
     let kept = f.fix("kept");
     assert!(kept.closed_by.is_none());
     let workspace =
@@ -596,9 +609,17 @@ async fn a_daemon_stopped_between_two_steps_is_carried_on_without_a_second_works
     f = f.restart().await;
     resume(&f.d).await.unwrap();
     assert!(f.fix("unrecorded").closed_by.is_some());
-    assert!(f.calls().contains("pr close 9\n"));
+    assert!(
+        f.calls()
+            .contains("pr close https://github.com/acme/repo/pull/9\n")
+    );
     resume(&f.d).await.unwrap();
-    assert_eq!(f.calls().matches("pr close 9").count(), 1);
+    assert_eq!(
+        f.calls()
+            .matches("pr close https://github.com/acme/repo/pull/9")
+            .count(),
+        1
+    );
     f.d.chats.sidecar.shutdown().await;
 }
 
@@ -641,8 +662,7 @@ async fn a_subject_decided_before_its_preparation_ran_is_never_prepared() {
     prepare_due(&f.d).await.unwrap();
     f = f.restart().await;
     resume(&f.d).await.unwrap();
-    let s = subjects::stored(&f.d.store).unwrap().remove(0);
-    prepare(&f.d, &s).await.unwrap();
+    prepare(&f.d, "schema").await.unwrap();
     assert_eq!(f.workspaces_of("schema"), 0);
     assert!(f.fix("schema").started_at.is_none());
     f.d.chats.sidecar.shutdown().await;
@@ -726,12 +746,15 @@ async fn decline_leaves_a_pull_request_its_agent_did_not_open_and_says_what_an_a
     f.decide("replaced", ReviewDecisionAction::Decline)
         .await
         .unwrap();
-    assert!(!f.calls().contains("pr close 9"));
+    assert!(
+        !f.calls()
+            .contains("pr close https://github.com/acme/repo/pull/9")
+    );
     assert!(
         f.fix("replaced")
             .left
             .iter()
-            .any(|l| l.contains("#9 is not the pull request its agent opened"))
+            .any(|l| l.contains("#9 is not a pull request its agent opened"))
     );
     let workspace = f.fix("archived").workspace_id.unwrap();
     f.d.workspaces.archive(&workspace, true).await.unwrap();
@@ -745,6 +768,30 @@ async fn decline_leaves_a_pull_request_its_agent_did_not_open_and_says_what_an_a
             .iter()
             .any(|l| l.contains("pull/8 was left as it is")),
         "{archived:?}"
+    );
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn decline_leaves_a_pull_request_on_the_branch_of_a_fix_whose_agent_never_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    let agent = crate::chats::default_choice(&f.d).unwrap().agent;
+    f.d.usage.account_lost(&f.d, agent, "token expired".into());
+    prepare_due(&f.d).await.unwrap();
+    assert_eq!(f.fix("schema").state, ReviewCodeFixState::NotStarted);
+    // The user opened one from its workspace's branch.
+    f.open_pr("schema", 3);
+    f.decide("schema", ReviewDecisionAction::Decline)
+        .await
+        .unwrap();
+    assert!(!f.calls().contains("pr close"));
+    assert!(
+        f.fix("schema")
+            .left
+            .iter()
+            .any(|l| l.contains("#3 is not a pull request its agent opened"))
     );
     f.d.chats.sidecar.shutdown().await;
 }

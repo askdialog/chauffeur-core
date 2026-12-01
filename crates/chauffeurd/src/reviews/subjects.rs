@@ -277,6 +277,22 @@ fn state(s: &Stored, decisions: &[ReviewDecision]) -> Result<(ReviewSubjectState
     })
 }
 
+/// Runs `then` on a subject and its state with the subjects' writes held, so that no refresh or
+/// decision changes them meanwhile; with what it returned and the subject as read. None when the
+/// subject is gone or `then` returns none.
+pub(super) fn claim<T>(
+    store: &Store,
+    id: &str,
+    then: impl FnOnce(&Stored, ReviewSubjectState) -> Result<Option<T>>,
+) -> Result<Option<(Stored, T)>> {
+    let _writing = WRITES.lock().unwrap();
+    let Some(s) = stored(store)?.into_iter().find(|s| s.id == id) else {
+        return Ok(None);
+    };
+    let state = state_of(store, &s)?;
+    Ok(then(&s, state)?.map(|t| (s, t)))
+}
+
 pub(super) fn state_of(store: &Store, s: &Stored) -> Result<ReviewSubjectState> {
     Ok(state(s, &decisions(store)?)?.0)
 }
@@ -445,7 +461,8 @@ pub(super) struct Proposed {
 
 /// Keeps the refresh's subjects under their ids. A subject with a decision standing, or whose code
 /// fix an agent prepares, keeps the fix and the measure it was decided or prepared on; a new or changed measure is counted at once, so a subject
-/// is born with its past weeks. Subjects never decided and not proposed for 90 days are forgotten.
+/// is born with its past weeks. Subjects never decided, never prepared and not proposed for 90 days
+/// are forgotten.
 pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>) -> Result<()> {
     let _writing = WRITES.lock().unwrap();
     let at = stamp(now.with_timezone(&Utc));
@@ -522,6 +539,7 @@ pub(super) fn merge(store: &Store, proposed: Vec<Proposed>, now: DateTime<Local>
         .filter(|s| {
             s.last_proposed < forgotten
                 && s.withdrawal.is_none()
+                && !prepared.contains_key(&s.id)
                 && !decisions.iter().any(|d| d.subject_ids.contains(&s.id))
         })
         .map(|s| s.id)
@@ -1571,6 +1589,12 @@ mod tests {
         assert_eq!(
             list(&store, at(2026, 11, 30, 9)).unwrap()[0].fix,
             code("first")
+        );
+        merge(&store, vec![], at(2027, 3, 30, 9)).unwrap();
+        assert_eq!(
+            stored(&store).unwrap().len(),
+            1,
+            "a prepared subject is never forgotten"
         );
     }
 

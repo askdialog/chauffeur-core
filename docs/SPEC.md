@@ -209,7 +209,8 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
     started only while its subject is open, read again under its lock. At start, the daemon carries
     each fix on, by its subject's state: a creation cut short is given up by the daemon's start and
     made again at the next weekly review; a chat made but not recorded is taken as the fix's when
-    its first message is the brief, never a chat the user opened there (the brief sent again only
+    its first message is the brief (or, cut short before the message was logged, it has none and the
+    fix's title), never a chat the user opened there (the brief sent again only
     when that chat never had a session: one that did went with the stopped daemon's sidecar); a
     brief the agent refused is not a start; a fix preparing or failed whose agent is not at work has
     its pull requests read again; a decision recorded but not carried out (below) is, an Apply as
@@ -218,17 +219,21 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
     turn of the fix's own chat ends they are read: one or more, the fix is draft ready; none, it
     failed (the turn's error, or "ended without a draft"); a forge that cannot be read changes
     nothing; a workspace archived before its draft was found fails it. A failed fix is not prepared
-    again: the user carries on with its agent. A refresh keeps the fix a code fix was prepared on.
+    again: the user carries on with its agent. A refresh keeps the fix a code fix was prepared on
+    (its row saved and the subject read with the subjects' writes held), and a subject with a code
+    fix is never forgotten.
   - Apply marks each of its pull requests ready for review (`gh pr ready`, `glab mr update
     --ready`), the decision recorded first; each only while it is still the open pull request of
-    its worktree's branch under the number and address recorded. One that cannot be marked puts the others back
+    one of its worktrees' branches under the number and address recorded, named to `gh` by its
+    address. One that cannot be marked puts the others back
     to draft and forgets the decision, the reason reaching the caller. Undo puts them back to draft
     first, the undo refused when one cannot be.
   - Decline is recorded, then its three steps are each tried whatever became of the others: the
-    agent stopped if it is working; the open pull requests of the workspace's branches closed (read
-    after the agent stopped), each the one recorded or, in a repo with none recorded, the one its
-    agent opened before it was recorded, another left open and said; the workspace archived. A
-    workspace the user archived before leaves its drafts, said. What could not be done is kept on
+    agent stopped if it is working; the workspace archived, which ends its session for good; then
+    the open pull requests of the workspace's branches closed, read once nothing can open another,
+    each one recorded or, in a repo with none recorded, one its agent opened before it was recorded
+    (only when it got its brief), any other left open and said. A workspace the user archived
+    before leaves its drafts, said. What could not be done is kept on
     the fix (`left`), the decision standing; a decline whose steps ran cannot be undone.
   - A subject the next review no longer proposes, never decided, keeps its workspace and draft as
     they are: nothing cleans them up. A code fix is never withdrawn by the daemon.
@@ -236,7 +241,7 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
     refused a merge, marking ready, closing, any GitHub or GitLab write but opening a draft or
     editing its title and description, a `git push` to a base branch (the worktrees' and the shared
     ones: `main`, `master`…), deleting a remote ref, pushing them all, GitLab's `merge_request.`
-    push options, and `chauffeur merge`; their MCP tools are Chauffeur's only (Claude and Vibe;
+    push options, a refspec pattern, `--draft=false`, and `chauffeur merge`; their MCP tools are Chauffeur's only (Claude and Vibe;
     Codex's MCP calls are not seen); the daemon refuses `chauffeur merge` of a fix's workspace from
     any agent. The rest is asked in the brief.
 - Applying writes in the agents' own files, and the decision keeps what was written (`writes`:

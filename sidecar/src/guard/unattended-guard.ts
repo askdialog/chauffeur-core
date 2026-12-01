@@ -47,7 +47,8 @@ function allowedForgeWrite(program: string, args: string[]): boolean {
   const options = args.filter((a) => a.startsWith("-")).map((a) => a.split("=")[0] as string);
   const request = program === "gh" ? "pr" : "mr";
   if (group !== request) return false;
-  if (verb === "create") return options.includes("--draft") || (program === "gh" && options.includes("-d"));
+  // `--draft=false` is a ready one: only the bare flag, or `=true`, opens a draft.
+  if (verb === "create") return args.some((a) => a === "--draft" || a === "--draft=true" || (program === "gh" && a === "-d"));
   if (verb === "edit" && program === "gh") return options.length > 0 && options.every((o) => TEXT_ONLY.has(o));
   return false;
 }
@@ -88,6 +89,7 @@ function pushesToProtected(all: string[], protectedBranches: string[]): boolean 
     const spec = refspec.replace(/^\+/, "");
     if (spec.startsWith(":")) return true;
     const destination = (spec.includes(":") ? spec.slice(spec.indexOf(":") + 1) : spec).replace(/^refs\/heads\//, "");
-    return destination.includes("$") || protectedBranches.includes(destination);
+    // A pattern (`refs/heads/*`) may reach a protected branch: refused, as a variable is.
+    return /[$*?[]/.test(destination) || protectedBranches.includes(destination);
   });
 }
