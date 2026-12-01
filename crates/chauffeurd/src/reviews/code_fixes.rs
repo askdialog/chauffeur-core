@@ -908,7 +908,7 @@ pub(super) async fn after_decision(d: &Arc<Daemon>, decision: &ReviewDecision) -
                 .and_then(|id| d.store.find_workspace(id).ok().flatten())
                 .filter(|row| row.state != WorkspaceState::Archived);
             if let Some(workspace) = workspace {
-                begin(d, subject, &fix, &decision.id, &workspace.id)?;
+                begin(d, subject, &decision.id, &workspace.id)?;
             }
         }
     }
@@ -966,10 +966,6 @@ async fn apply(
 struct Declining {
     decision: String,
     worktrees: Vec<String>,
-    /// Its chat was at work when it began (a turn after a failure, say): a draft it opened, not
-    /// recorded yet, is closed too.
-    #[serde(default)]
-    agent_at_work: bool,
 }
 
 fn declining(store: &Store, subject: &str) -> Result<Option<Declining>> {
@@ -1033,7 +1029,7 @@ async fn decline(
     // after the decision was recorded finds it.
     let mut begun = match begun {
         Some(begun) => begun,
-        None => begin(d, subject, fix, decision, &row.id)?,
+        None => begin(d, subject, decision, &row.id)?,
     };
     // The branches its agent may have switched to, and the worktrees it made with plain git, while
     // the workspace has its worktrees.
@@ -1063,15 +1059,7 @@ async fn decline(
     if row.state != WorkspaceState::Archived {
         sync_branches(d, &row.id).await;
     }
-    close(
-        d,
-        fix,
-        &row.id,
-        &begun.worktrees,
-        begun.agent_at_work,
-        &mut Vec::new(),
-    )
-    .await;
+    close(d, fix, &row.id, &begun.worktrees, &mut Vec::new()).await;
     save(&d.store, subject, fix)?;
     let mut row = d.store.find_workspace(&row.id)?.unwrap_or(row);
     // The user's own archive at work: waited for (it ends the agent's session as well), the
@@ -1114,15 +1102,7 @@ async fn decline(
             )),
         }
     }
-    close(
-        d,
-        fix,
-        &row.id,
-        &begun.worktrees,
-        begun.agent_at_work,
-        &mut left,
-    )
-    .await;
+    close(d, fix, &row.id, &begun.worktrees, &mut left).await;
     for why in &left {
         tracing::warn!(why, "a step of declining a review fix was not done");
     }
@@ -1141,27 +1121,10 @@ async fn sync_branches(d: &Arc<Daemon>, workspace: &str) {
     }
 }
 
-/// Writes a decline's progress as it begins: whether the fix's chat is at work, and the
-/// worktrees its workspace has.
-fn begin(
-    d: &Daemon,
-    subject: &str,
-    fix: &ReviewCodeFix,
-    decision: &str,
-    workspace: &str,
-) -> Result<Declining> {
+/// Writes a decline's progress as it begins: the worktrees its workspace has.
+fn begin(d: &Daemon, subject: &str, decision: &str, workspace: &str) -> Result<Declining> {
     let begun = Declining {
         decision: decision.to_string(),
-        agent_at_work: fix
-            .chat_id
-            .as_deref()
-            .and_then(|chat| d.store.chat(chat).ok().flatten())
-            .is_some_and(|chat| {
-                matches!(
-                    chat.status,
-                    ChatStatus::Working | ChatStatus::Starting | ChatStatus::NeedsInput
-                )
-            }),
         worktrees: d
             .store
             .worktrees_of(workspace)?
@@ -1175,16 +1138,14 @@ fn begin(
 }
 
 /// Closes the fix's pull requests: each recorded one still open, named by its address whatever
-/// its workspace's branches are now; then, while the fix is still preparing or its agent was at
-/// work when the decline began (it may have opened one not recorded yet), the open ones of
-/// `worktrees` created since its agent started.
-/// What it could not close, in `left`. Another pull request is never the fix's.
+/// its workspace's branches are now; then the open ones of `worktrees` its agent opened but that
+/// are not recorded yet (`agents`: as the user it runs as, since it started). What it could not
+/// close, in `left`. Another pull request is never the fix's.
 async fn close(
     d: &Arc<Daemon>,
     fix: &mut ReviewCodeFix,
     workspace: &str,
     worktrees: &[String],
-    agent_at_work: bool,
     left: &mut Vec<String>,
 ) {
     let forge = d.settings.get().forge;
@@ -1207,11 +1168,7 @@ async fn close(
             Err(error) => left.push(format!("{} was not closed: {error}", pr.url)),
         }
     }
-    let Some(started) = fix
-        .started_at
-        .clone()
-        .filter(|_| fix.state == ReviewCodeFixState::Preparing || agent_at_work)
-    else {
+    let Some(started) = fix.started_at.clone() else {
         crate::prs::forget_status(workspace);
         return;
     };

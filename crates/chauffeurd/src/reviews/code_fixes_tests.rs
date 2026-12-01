@@ -744,6 +744,10 @@ async fn decline_leaves_a_pull_request_its_agent_did_not_open_and_says_what_an_a
     prs[0]["state"] = "CLOSED".into();
     std::fs::write(f.gh.join("gh-prs.json"), serde_json::to_vec(&prs).unwrap()).unwrap();
     f.open_pr("replaced", 9);
+    let mut prs: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(f.gh.join("gh-prs.json")).unwrap()).unwrap();
+    prs.last_mut().unwrap()["author"]["login"] = "colleague".into();
+    std::fs::write(f.gh.join("gh-prs.json"), serde_json::to_vec(&prs).unwrap()).unwrap();
     f.decide("replaced", ReviewDecisionAction::Decline)
         .await
         .unwrap();
@@ -821,7 +825,6 @@ async fn a_decline_cut_short_after_its_archive_closes_the_draft_at_the_next_star
         Some(&Declining {
             decision: decision.id.clone(),
             worktrees: trees,
-            agent_at_work: false,
         }),
     )
     .unwrap();

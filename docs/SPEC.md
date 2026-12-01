@@ -239,11 +239,10 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
     workspace archived, which ends its session for good; then its pull requests read and closed
     again, once nothing can open another. Each recorded one still open is closed by its address,
     whatever branch the workspace is on now (a GitLab merge request by its number in the project its
-    address names); while the fix is still preparing, or its chat was at work when the decline
-    began (kept with its progress), an open one its agent opened but not recorded yet is closed
-    too, as the user its agent runs as: on the worktrees the workspace had when the
-    decline began (their branches synced with git, as the pull requests' status does), created
-    since its agent started. No other pull request is the fix's. The decline's
+    address names); an open one its agent opened but not recorded yet (as the user its agent runs
+    as, read again from the forge, since its agent started) is closed too: on the worktrees the workspace had when the
+    decline began (their branches synced with git, as the pull requests' status does). No other
+    pull request is the fix's. The decline's
     progress is kept until done: a stop in the middle is carried on at start, an archive cut short
     included; an archive of the user's running at that moment is waited for (ten minutes at most). A workspace
     the user archived before leaves its drafts, said. What could not be done is kept on
