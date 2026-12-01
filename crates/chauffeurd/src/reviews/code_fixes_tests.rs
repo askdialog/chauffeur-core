@@ -15,6 +15,9 @@ db=root/'gh-prs.json'
 prs=json.loads(db.read_text()) if db.exists() else []
 if a[:2]==['api','user']:
   print((root/'gh-user').read_text() if (root/'gh-user').exists() else 'octocat'); sys.exit(0)
+if a[:2]==['pr','view']:
+  p=next(p for p in prs if str(p['number'])==a[2].rsplit('/',1)[-1])
+  print(json.dumps({'state':p['state']})); sys.exit(0)
 if a[:2]==['pr','list']:
   head=a[a.index('--head')+1]; state=a[a.index('--state')+1]
   print(json.dumps([dict(p,isCrossRepository=False) for p in prs if p['headRefName']==head and (state=='all' or p['state'].lower()==state)]))
@@ -1137,6 +1140,35 @@ async fn decline_closes_a_draft_reopened_since_it_was_seen_closed() {
     assert!(
         f.calls()
             .contains("pr close https://github.com/acme/repo/pull/5\n")
+    );
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn decline_says_when_a_reopened_draft_could_not_be_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    prepare_due(&f.d).await.unwrap();
+    f.open_pr("schema", 5);
+    let set = |state: &str| {
+        let mut prs: Vec<Value> =
+            serde_json::from_slice(&std::fs::read(f.gh.join("gh-prs.json")).unwrap()).unwrap();
+        prs[0]["state"] = state.into();
+        std::fs::write(f.gh.join("gh-prs.json"), serde_json::to_vec(&prs).unwrap()).unwrap();
+    };
+    set("CLOSED");
+    f.turn_ends("schema", None).await;
+    set("OPEN");
+    std::fs::write(f.gh.join("fail-close"), "").unwrap();
+    f.decide("schema", ReviewDecisionAction::Decline)
+        .await
+        .unwrap();
+    assert!(
+        f.fix("schema")
+            .left
+            .iter()
+            .any(|l| l.contains("pull/5 was not closed"))
     );
     f.d.chats.sidecar.shutdown().await;
 }

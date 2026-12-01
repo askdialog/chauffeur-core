@@ -1161,19 +1161,31 @@ async fn close(
     {
         let was_closed = pr.closed_at.is_some();
         let Some(tree) = trees.iter().find(|t| t.repo == pr.repo) else {
-            if !was_closed {
-                left.push(format!(
-                    "{} was not closed: its repo has no clone here",
-                    pr.url
-                ));
-            }
+            left.push(format!(
+                "{} was not closed: its repo has no clone here",
+                pr.url
+            ));
             continue;
         };
+        let clone = std::path::Path::new(&tree.clone_path);
+        // Seen closed: closed again only when it is open now (reopened since).
+        if was_closed {
+            match state_of(d, forge, clone, pr).await {
+                Some(state) if state == "OPEN" => {}
+                Some(_) => continue,
+                None => {
+                    left.push(format!(
+                        "Chauffeur could not tell whether {} is still closed: check it",
+                        pr.url
+                    ));
+                    continue;
+                }
+            }
+        }
         let args = forge_args(forge, &["close"], pr.number, &pr.url);
-        match crate::prs::forge_cli(d, forge, std::path::Path::new(&tree.clone_path), &args).await {
+        match crate::prs::forge_cli(d, forge, clone, &args).await {
             Ok(()) => pr.closed_at = Some(now()),
-            Err(error) if !was_closed => left.push(format!("{} was not closed: {error}", pr.url)),
-            Err(_) => {}
+            Err(error) => left.push(format!("{} was not closed: {error}", pr.url)),
         }
     }
     let Some(started) = fix.started_at.clone() else {
@@ -1185,11 +1197,14 @@ async fn close(
         let (number, pr) = match found {
             Ok(Some(pr)) => pr,
             Ok(None) => continue,
+            // Reported by the second pass, which reads it again.
             Err(why) => {
-                left.push(format!(
-                    "Its pull request in {} was not closed: {why}",
-                    tree.repo
-                ));
+                if !recorded_too {
+                    left.push(format!(
+                        "Its pull request in {} was not closed: {why}",
+                        tree.repo
+                    ));
+                }
                 continue;
             }
         };
@@ -1208,10 +1223,47 @@ async fn close(
                 closed.closed_at = Some(now());
                 fix.pull_requests.push(closed);
             }
-            Err(error) => left.push(format!("{url} was not closed: {error}")),
+            Err(error) if !recorded_too => left.push(format!("{url} was not closed: {error}")),
+            Err(_) => {}
         }
     }
     crate::prs::forget_status(workspace);
+}
+
+/// A recorded pull request's state now, as `prs` spells it (`OPEN`, `CLOSED`, `MERGED`); none
+/// when the forge cannot say.
+async fn state_of(
+    d: &Daemon,
+    forge: Forge,
+    clone: &std::path::Path,
+    pr: &ReviewFixPullRequest,
+) -> Option<String> {
+    let (cli, args) = match forge {
+        Forge::Github => (
+            "gh",
+            forge_args(forge, &["view", "--json", "state"], pr.number, &pr.url),
+        ),
+        Forge::Gitlab => (
+            "glab",
+            forge_args(forge, &["view", "--output", "json"], pr.number, &pr.url),
+        ),
+    };
+    let output = tokio::process::Command::new(cli)
+        .args(&args)
+        .current_dir(clone)
+        .env_clear()
+        .envs(d.shell_env.vars())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .ok()
+        .filter(|output| output.status.success())?;
+    let read: Value = serde_json::from_slice(&output.stdout).ok()?;
+    Some(match read["state"].as_str()? {
+        "opened" | "OPEN" => "OPEN".into(),
+        "merged" | "MERGED" => "MERGED".into(),
+        _ => "CLOSED".into(),
+    })
 }
 
 /// Before undoing a decision on code subjects: an Apply puts its pull requests back to draft (the
