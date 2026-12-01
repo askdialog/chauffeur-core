@@ -62,6 +62,8 @@ impl Fixture {
             vars.insert("HOME".into(), home);
         }
         d.shell_env.set_vars(vars);
+        // The user the agents run as on GitHub, as `gh api user` would say.
+        d.store.kv_set("gh_login", "octocat").unwrap();
         Self {
             d,
             gh,
@@ -136,7 +138,7 @@ impl Fixture {
             .ok()
             .map(|b| serde_json::from_slice(&b).unwrap())
             .unwrap_or_default();
-        prs.push(serde_json::json!({"number":number,"url":format!("https://github.com/acme/repo/pull/{number}"),"isDraft":true,"state":"OPEN","headRefName":branch,"createdAt":chrono::Utc::now().to_rfc3339()}));
+        prs.push(serde_json::json!({"number":number,"url":format!("https://github.com/acme/repo/pull/{number}"),"isDraft":true,"state":"OPEN","headRefName":branch,"createdAt":chrono::Utc::now().to_rfc3339(),"author":{"login":"octocat"}}));
         std::fs::write(db, serde_json::to_vec(&prs).unwrap()).unwrap();
     }
 
@@ -819,6 +821,7 @@ async fn a_decline_cut_short_after_its_archive_closes_the_draft_at_the_next_star
         Some(&Declining {
             decision: decision.id.clone(),
             worktrees: trees,
+            agent_at_work: false,
         }),
     )
     .unwrap();
@@ -858,7 +861,7 @@ async fn the_draft_is_found_on_the_branch_its_agent_switched_to() {
             .success()
     );
     let mut prs: Vec<Value> = Vec::new();
-    prs.push(serde_json::json!({"number":6,"url":"https://github.com/acme/repo/pull/6","isDraft":true,"state":"OPEN","headRefName":"fix/schema-check-first","createdAt":chrono::Utc::now().to_rfc3339()}));
+    prs.push(serde_json::json!({"number":6,"url":"https://github.com/acme/repo/pull/6","isDraft":true,"state":"OPEN","headRefName":"fix/schema-check-first","createdAt":chrono::Utc::now().to_rfc3339(),"author":{"login":"octocat"}}));
     std::fs::write(f.gh.join("gh-prs.json"), serde_json::to_vec(&prs).unwrap()).unwrap();
     f.turn_ends("schema", None).await;
     let fix = f.fix("schema");
@@ -882,7 +885,7 @@ async fn decline_closes_the_draft_on_a_branch_its_agent_switched_to_before_its_t
             .unwrap()
             .success()
     );
-    let prs = serde_json::json!([{"number":6,"url":"https://github.com/acme/repo/pull/6","isDraft":true,"state":"OPEN","headRefName":"fix/schema","createdAt":chrono::Utc::now().to_rfc3339()}]);
+    let prs = serde_json::json!([{"number":6,"url":"https://github.com/acme/repo/pull/6","isDraft":true,"state":"OPEN","headRefName":"fix/schema","createdAt":chrono::Utc::now().to_rfc3339(),"author":{"login":"octocat"}}]);
     std::fs::write(f.gh.join("gh-prs.json"), prs.to_string()).unwrap();
     f.decide("schema", ReviewDecisionAction::Decline)
         .await
@@ -972,7 +975,7 @@ async fn a_pull_request_older_than_its_agent_is_never_taken_for_its_draft() {
     let branch = f.d.store.worktrees_of(&workspace).unwrap()[0]
         .branch
         .clone();
-    let prs = serde_json::json!([{"number":2,"url":"https://github.com/acme/repo/pull/2","isDraft":true,"state":"OPEN","headRefName":branch,"createdAt":"2026-01-01T00:00:00Z"}]);
+    let prs = serde_json::json!([{"number":2,"url":"https://github.com/acme/repo/pull/2","isDraft":true,"state":"OPEN","headRefName":branch,"createdAt":"2026-01-01T00:00:00Z","author":{"login":"octocat"}}]);
     std::fs::write(f.gh.join("gh-prs.json"), prs.to_string()).unwrap();
     f.turn_ends("schema", None).await;
     let fix = f.fix("schema");
@@ -1012,4 +1015,25 @@ fn a_gitlab_merge_request_is_named_in_its_own_project() {
             "--undo"
         ]
     );
+}
+
+#[tokio::test]
+async fn a_colleagues_draft_opened_since_is_never_taken_for_its_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    prepare_due(&f.d).await.unwrap();
+    let workspace = f.fix("schema").workspace_id.unwrap();
+    let branch = f.d.store.worktrees_of(&workspace).unwrap()[0]
+        .branch
+        .clone();
+    let prs = serde_json::json!([{"number":3,"url":"https://github.com/acme/repo/pull/3","isDraft":true,"state":"OPEN","headRefName":branch,"createdAt":chrono::Utc::now().to_rfc3339(),"author":{"login":"colleague"}}]);
+    std::fs::write(f.gh.join("gh-prs.json"), prs.to_string()).unwrap();
+    f.turn_ends("schema", None).await;
+    assert!(f.fix("schema").pull_requests.is_empty());
+    f.decide("schema", ReviewDecisionAction::Decline)
+        .await
+        .unwrap();
+    assert!(!f.calls().contains("pr close"));
+    f.d.chats.sidecar.shutdown().await;
 }

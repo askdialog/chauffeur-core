@@ -128,6 +128,7 @@ fn as_pull_request(mr: &Value) -> Value {
         "isDraft": mr["draft"].as_bool().unwrap_or(false),
         "headRefName": mr["source_branch"],
         "createdAt": mr["created_at"],
+        "author": { "login": mr["author"]["username"] },
         "headRefOid": mr["sha"],
         "isCrossRepository": mr["source_project_id"] != mr["target_project_id"],
         "reviewDecision": match status {

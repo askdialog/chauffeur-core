@@ -584,6 +584,7 @@ async fn settle(
         }
         return save(&d.store, subject, &fix);
     }
+    let login = d.workspaces.github_login().await;
     let mut prs = Vec::new();
     for (tree, found) in found(d, &workspace, "all", Trees::Present).await {
         match found {
@@ -594,7 +595,7 @@ async fn settle(
                     .pull_requests
                     .iter()
                     .any(|p| is_recorded(p, &tree, number, &pr))
-                    || created_since(&pr, fix.started_at.as_deref()) =>
+                    || agents(&pr, login.as_deref(), fix.started_at.as_deref()) =>
             {
                 prs.push((tree, (number, pr)))
             }
@@ -672,8 +673,14 @@ fn forge_args(forge: Forge, verb: &[&str], number: u64, url: &str) -> Vec<String
     args
 }
 
-/// Whether a pull request found was created at or after `since`: a draft of the fix's agent, not
-/// one that was there before it started.
+/// Whether a pull request found can be a draft of the fix's agent: opened as the user it runs as
+/// (`login`, when known), at or after `since`, when the agent started; never one that was there
+/// before, nor a colleague's on a branch checked out in its workspace.
+fn agents(pr: &Value, login: Option<&str>, since: Option<&str>) -> bool {
+    login.is_none_or(|login| pr["author"]["login"].as_str() == Some(login))
+        && created_since(pr, since)
+}
+
 fn created_since(pr: &Value, since: Option<&str>) -> bool {
     pr["createdAt"]
         .as_str()
@@ -744,7 +751,7 @@ async fn found(
             &d.shell_env,
             &tree,
             state,
-            "number,url,isDraft,state,createdAt",
+            "number,url,isDraft,state,createdAt,author",
         )
         .await;
         let found = match found {
@@ -929,6 +936,10 @@ async fn apply(
 struct Declining {
     decision: String,
     worktrees: Vec<String>,
+    /// Its chat was at work when it began (a turn after a failure, say): a draft it opened, not
+    /// recorded yet, is closed too.
+    #[serde(default)]
+    agent_at_work: bool,
 }
 
 fn declining(store: &Store, subject: &str) -> Result<Option<Declining>> {
@@ -997,6 +1008,16 @@ async fn decline(
         None => {
             let begun = Declining {
                 decision: decision.to_string(),
+                agent_at_work: fix
+                    .chat_id
+                    .as_deref()
+                    .and_then(|chat| d.store.chat(chat).ok().flatten())
+                    .is_some_and(|chat| {
+                        matches!(
+                            chat.status,
+                            ChatStatus::Working | ChatStatus::Starting | ChatStatus::NeedsInput
+                        )
+                    }),
                 worktrees: d
                     .store
                     .worktrees_of(&row.id)?
@@ -1009,17 +1030,6 @@ async fn decline(
             begun
         }
     };
-    // Its agent at work (a turn after a failure, say) may have opened a draft not recorded yet.
-    let at_work = fix
-        .chat_id
-        .as_deref()
-        .and_then(|chat| d.store.chat(chat).ok().flatten())
-        .is_some_and(|chat| {
-            matches!(
-                chat.status,
-                ChatStatus::Working | ChatStatus::Starting | ChatStatus::NeedsInput
-            )
-        });
     for chat in d.store.chats_of(&row.id).unwrap_or_default() {
         if matches!(
             chat.status,
@@ -1033,7 +1043,15 @@ async fn decline(
     if row.state != WorkspaceState::Archived {
         sync_branches(d, &row.id).await;
     }
-    close(d, fix, &row.id, &begun.worktrees, at_work, &mut Vec::new()).await;
+    close(
+        d,
+        fix,
+        &row.id,
+        &begun.worktrees,
+        begun.agent_at_work,
+        &mut Vec::new(),
+    )
+    .await;
     save(&d.store, subject, fix)?;
     let mut row = d.store.find_workspace(&row.id)?.unwrap_or(row);
     // The user's own archive at work: waited for (it ends the agent's session as well), the
@@ -1076,7 +1094,15 @@ async fn decline(
             )),
         }
     }
-    close(d, fix, &row.id, &begun.worktrees, at_work, &mut left).await;
+    close(
+        d,
+        fix,
+        &row.id,
+        &begun.worktrees,
+        begun.agent_at_work,
+        &mut left,
+    )
+    .await;
     for why in &left {
         tracing::warn!(why, "a step of declining a review fix was not done");
     }
@@ -1136,6 +1162,7 @@ async fn close(
         crate::prs::forget_status(workspace);
         return;
     };
+    let login = d.workspaces.github_login().await;
     for (tree, found) in found(d, workspace, "open", Trees::Ids(worktrees)).await {
         let (number, pr) = match found {
             Ok(Some(pr)) => pr,
@@ -1150,7 +1177,7 @@ async fn close(
         };
         let url = pr["url"].as_str().unwrap_or_default().to_string();
         if url.is_empty()
-            || !created_since(&pr, Some(&started))
+            || !agents(&pr, login.as_deref(), Some(&started))
             || fix.pull_requests.iter().any(|p| p.url == url)
         {
             continue;
