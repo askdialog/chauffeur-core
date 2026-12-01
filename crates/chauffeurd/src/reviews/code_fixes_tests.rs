@@ -795,3 +795,87 @@ async fn decline_leaves_a_pull_request_on_the_branch_of_a_fix_whose_agent_never_
     );
     f.d.chats.sidecar.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_decline_cut_short_after_its_archive_closes_the_draft_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    prepare_due(&f.d).await.unwrap();
+    // Its agent opened #4, its turn's end never seen.
+    f.open_pr("schema", 4);
+    let workspace = f.fix("schema").workspace_id.unwrap();
+    let trees: Vec<String> =
+        f.d.store
+            .worktrees_of(&workspace)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+    // Recorded, begun, archived: then the stop.
+    let decision = subjects::decide(
+        &f.d.store,
+        &|| unreachable!("a code subject writes no file"),
+        ReviewDecideParams {
+            subject_ids: vec!["schema".into()],
+            action: ReviewDecisionAction::Decline,
+            note: None,
+            idempotency_key: uuid::Uuid::now_v7().to_string(),
+        },
+        &now(),
+    )
+    .unwrap()
+    .unwrap();
+    set_declining(
+        &f.d.store,
+        "schema",
+        Some(&Declining {
+            decision: decision.id.clone(),
+            worktrees: trees,
+        }),
+    )
+    .unwrap();
+    f.d.workspaces.archive(&workspace, true).await.unwrap();
+    f = f.restart().await;
+    resume(&f.d).await.unwrap();
+    assert!(
+        f.calls()
+            .contains("pr close https://github.com/acme/repo/pull/4\n")
+    );
+    let fix = f.fix("schema");
+    assert_eq!(fix.closed_by.as_deref(), Some(decision.id.as_str()));
+    assert!(declining(&f.d.store, "schema").unwrap().is_none());
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_draft_is_found_on_the_branch_its_agent_switched_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    prepare_due(&f.d).await.unwrap();
+    let workspace = f.fix("schema").workspace_id.unwrap();
+    let tree = f.d.store.worktrees_of(&workspace).unwrap().remove(0);
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "-C",
+                &tree.path,
+                "switch",
+                "-q",
+                "-c",
+                "fix/schema-check-first"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut prs: Vec<Value> = Vec::new();
+    prs.push(serde_json::json!({"number":6,"url":"https://github.com/acme/repo/pull/6","isDraft":true,"state":"OPEN","headRefName":"fix/schema-check-first"}));
+    std::fs::write(f.gh.join("gh-prs.json"), serde_json::to_vec(&prs).unwrap()).unwrap();
+    f.turn_ends("schema", None).await;
+    let fix = f.fix("schema");
+    assert_eq!(fix.state, ReviewCodeFixState::DraftReady, "{fix:?}");
+    assert_eq!(fix.pull_requests[0].number, 6);
+    f.d.chats.sidecar.shutdown().await;
+}

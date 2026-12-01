@@ -213,7 +213,7 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
     fix's title), never a chat the user opened there (the brief sent again only
     when that chat never had a session: one that did went with the stopped daemon's sidecar); a
     brief the agent refused is not a start; a fix preparing or failed whose agent is not at work has
-    its pull requests read again; a decision recorded but not carried out (below) is, an Apply as
+    its pull requests read again, at start and at each weekly review; a decision recorded but not carried out (below) is, an Apply as
     the next bullet says.
   - The pull requests are those `find_pr` finds on the workspace's own worktree branches; when a
     turn of the fix's own chat ends they are read: one or more, the fix is draft ready; none, it
@@ -229,11 +229,14 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
     to draft and forgets the decision, the reason reaching the caller. Undo puts them back to draft
     first, the undo refused when one cannot be.
   - Decline is recorded, then its three steps are each tried whatever became of the others: the
-    agent stopped if it is working; the workspace archived, which ends its session for good; then
-    the open pull requests of the workspace's branches closed, read once nothing can open another,
-    each one recorded or, in a repo with none recorded, one its agent opened before it was recorded
-    (only when it got its brief), any other left open and said. A workspace the user archived
-    before leaves its drafts, said. What could not be done is kept on
+    agent stopped if it is working; the open pull requests of the workspace's branches closed; the
+    workspace archived, which ends its session for good; then its pull requests read and closed
+    again, once nothing can open another. Only the worktrees the workspace had when the decline
+    began are read (their branches synced with git, as the pull requests' status does); a pull
+    request closed is one recorded or, in a repo with none recorded, one its agent opened before it
+    was recorded (only when it got its brief), any other left open and said. The decline's
+    progress is kept until done: a stop in the middle is carried on at start, an archive cut short
+    included. A workspace the user archived before leaves its drafts, said. What could not be done is kept on
     the fix (`left`), the decision standing; a decline whose steps ran cannot be undone.
   - A subject the next review no longer proposes, never decided, keeps its workspace and draft as
     they are: nothing cleans them up. A code fix is never withdrawn by the daemon.

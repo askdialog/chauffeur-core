@@ -698,7 +698,12 @@ impl WorkspaceManager {
         }
     }
 
-    fn set_state(&self, id: &str, state: WorkspaceState, error: Option<String>) -> Result<()> {
+    pub(crate) fn set_state(
+        &self,
+        id: &str,
+        state: WorkspaceState,
+        error: Option<String>,
+    ) -> Result<()> {
         let d = self.d();
         d.store.set_workspace_state(id, state, error.as_deref())?;
         d.events

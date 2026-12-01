@@ -275,7 +275,9 @@ CREATE TABLE IF NOT EXISTS review_fixes (
     subject_id TEXT PRIMARY KEY,
     workspace_id TEXT,
     chat_id TEXT,
-    json TEXT NOT NULL
+    json TEXT NOT NULL,
+    -- A decline under way, until its steps are done (`reviews::code_fixes`).
+    declining TEXT
 );
 CREATE TABLE IF NOT EXISTS memory_given (
     chat_id TEXT NOT NULL,
