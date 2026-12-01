@@ -1,9 +1,9 @@
 // A workspace's board as the Board tab shows it (docs/adr/workspace-board.md): read with
-// `board.get`, then replaced by each `board_updated`; and its note as the user edits it. And its
-// progress, `done/total`, on the tab's label and on the workspace's sidebar row (there
-// from `WorkspaceInfo.board_progress`).
+// `board.get`, then replaced by each `board_updated`; the operation of `board.update` each of the
+// tab's gestures on a step sends, and its note as the user edits it. And its progress, `done/total`,
+// on the tab's label and on the workspace's sidebar row (there from `WorkspaceInfo.board_progress`).
 
-import { type Board, type BoardNote, type ChatProgress, ErrorCode } from "@chauffeur/protocol";
+import { type Board, type BoardNote, type BoardOp, type BoardStep, type ChatProgress, ErrorCode, type WorkspaceState } from "@chauffeur/protocol";
 import { errorMessage, RpcCallError } from "./rpc";
 
 /** The board as last read: on its way, read, or why it could not be. */
@@ -51,4 +51,53 @@ export function boardCount(progress: ChatProgress | undefined): BoardCount | nul
   if (!progress || progress.total <= 0) return null;
   const { done, total } = progress;
   return { text: `${done}/${total}`, tip: `Board: ${done} of ${total} ${total === 1 ? "step" : "steps"} done` };
+}
+
+/**
+ * Why the board cannot be changed in the tab: the daemon refuses it unless the workspace is ready,
+ * and a moved workspace's board is changed on its machine, which must answer (`unreachable`).
+ */
+export function boardLock(state: WorkspaceState, unreachable: boolean): string | null {
+  if (state === "creating") return "This workspace is not ready yet: its board can be changed once it is.";
+  if (state !== "ready") return "This workspace is archived: restore it to change its board.";
+  if (unreachable) return "The machine this workspace runs on does not answer: its board can be changed once it does.";
+  return null;
+}
+
+/** A step's checkbox: ticked, the step is done; unticked, pending, whatever it was before. */
+export function tickOp(step: BoardStep): BoardOp {
+  return { op: "set_status", id: step.id, status: step.status === "done" ? "pending" : "done" };
+}
+
+/**
+ * A step's editor saved: what changed (the daemon trims the text and refuses it empty, saying
+ * why), an emptied planned day clearing it; nothing when nothing changed.
+ */
+export function editOp(step: BoardStep, text: string, plannedOn: string): BoardOp | null {
+  const op: BoardOp = { op: "edit", id: step.id };
+  if (text.trim() !== step.text) op.text = text;
+  if (plannedOn !== (step.planned_on ?? "")) op.planned_on = plannedOn;
+  return op.text === undefined && op.planned_on === undefined ? null : op;
+}
+
+/** Where a step dragged over another would land, as `moveOp` puts it: above it coming from below, else below. */
+export function dropSide(steps: BoardStep[], dragged: string | null, over: string): "above" | "below" | null {
+  if (!dragged || dragged === over) return null;
+  const index = (id: string) => steps.findIndex((step) => step.id === id);
+  return index(dragged) > index(over) ? "above" : "below";
+}
+
+/** A step moved up, down or dropped on another: to that place; nothing when it would not move. */
+export function moveOp(steps: BoardStep[], id: string, to: number): BoardOp | null {
+  const from = steps.findIndex((step) => step.id === id);
+  if (from < 0 || to < 0 || to >= steps.length || to === from) return null;
+  return { op: "move", id, position: to };
+}
+
+/**
+ * A refused change as the tab says it: what failed, then the daemon's reason, without the number
+ * of the operation in its batch (`operation 1 (edit): `), since the tab sends one at a time.
+ */
+export function refusalText(what: string, message: string): string {
+  return `${what}: ${message.replace(/^operation \d+ \([a-z_]+\): /, "")}`;
 }
