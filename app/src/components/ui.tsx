@@ -178,6 +178,7 @@ export function Modal({
   width = 560,
   height,
   dismissable = true,
+  side = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -187,6 +188,8 @@ export function Modal({
   width?: number;
   height?: number;
   dismissable?: boolean;
+  /** A panel along the window's right edge, its full height, rather than a centred dialog. */
+  side?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
@@ -250,8 +253,8 @@ export function Modal({
   return createPortal(
     <div
       ref={overlay}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55"
-      style={{ paddingTop: "max(10vh, calc(var(--global-feedback-height, 0px) + 12px))" }}
+      className={cx("fixed inset-0 z-50 flex bg-black/55", side ? "items-stretch justify-end" : "items-start justify-center")}
+      style={side ? undefined : { paddingTop: "max(10vh, calc(var(--global-feedback-height, 0px) + 12px))" }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && dismissable) onClose();
       }}
@@ -262,8 +265,15 @@ export function Modal({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="flex flex-col overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl shadow-black/60"
-        style={{ width, height, maxWidth: "calc(100vw - 32px)", maxHeight: "min(80vh, calc(100dvh - max(10vh, calc(var(--global-feedback-height, 0px) + 12px)) - 16px))" }}
+        className={cx(
+          "flex flex-col overflow-hidden border-line-strong bg-panel shadow-2xl shadow-black/60",
+          side ? "h-full border-l" : "rounded-lg border",
+        )}
+        style={
+          side
+            ? { width, maxWidth: "calc(100vw - 48px)" }
+            : { width, height, maxWidth: "calc(100vw - 32px)", maxHeight: "min(80vh, calc(100dvh - max(10vh, calc(var(--global-feedback-height, 0px) + 12px)) - 16px))" }
+        }
       >
         <div className="flex h-10 shrink-0 items-center justify-between border-b border-line px-4">
           <div id={titleId} className="font-semibold text-fg">{title}</div>

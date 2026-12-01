@@ -1,6 +1,7 @@
-// The Reviews page: what repeats across the daily and weekly review reports, the experiments
-// they propose, the user's dated follow-ups, and the reports themselves. The source
-// conversations stay the evidence: every claim links back to one through `onOpenSource`.
+// The Reviews page: this week's subjects to decide first (`ReviewSubjects`), then what repeats
+// across the daily and weekly review reports, the experiments they propose, the user's dated
+// follow-ups, and the reports themselves. The source conversations stay the evidence: every claim
+// links back to one through `onOpenSource`.
 import type { ReviewEvidence, ReviewExperiment, ReviewPattern, ReviewReport, ReviewsInfo } from "@chauffeur/protocol";
 import { ChevronLeft, ChevronRight, ClipboardList, RefreshCw, Settings, Wrench } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -44,38 +45,54 @@ import {
   fixPrompt,
 } from "@/lib/reviews";
 import { client, openSettings, startReviewFix, toast, useApp } from "@/state/app";
+import { weekLabel } from "@/lib/reviewSubjects";
+import { type ReviewsTab, ThisWeek } from "./ReviewSubjects";
 import { ShowSidebarButton } from "./ShowSidebarButton";
 import { Badge, Button, EmptyState, IconButton, Select, type SelectOption, Spinner, cx, inputClass } from "./ui";
 
 type OpenSource = (workspaceId: string, chatId: string, sourceSeq?: number) => Promise<void>;
-type Tab = "overview" | "experiments" | "history";
+type Tab = ReviewsTab;
 
 /** How often the page asks for news while an analysis runs. */
 const POLL_MS = 3000;
 
 // Opening an evidence conversation must not discard the unsaved notes in this window.
 const sessionDrafts = new FollowUpDrafts();
+// One gate for every mount of the page: a write sent before the page was left still orders the
+// reads of the page shown since, which waits for its answer rather than show what it replaces.
+const sessionGate = new SnapshotGate();
+const shownPages = new Set<(info: ReviewsInfo) => void>();
 
 export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
   const [info, setInfo] = useState<ReviewsInfo | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = useState<Tab>("week");
   const [patternId, setPatternId] = useState<string | null>(null);
   const [experimentId, setExperimentId] = useState<string | null>(null);
   const [scope, setScope] = useState<string | null>(null);
-  const gate = useRef(new SnapshotGate());
+  const gate = useRef(sessionGate);
   const attempted = useRef(new Set<string>());
   const drafts = useRef(sessionDrafts);
 
-  const accept = useCallback((ticket: number, next: ReviewsInfo) => {
-    if (!gate.current.accept(ticket)) return;
+  const show = useCallback((next: ReviewsInfo) => {
     setInfo(next);
     setLoadError(null);
   }, []);
+  // Registered before the first read: a write answered meanwhile reaches this page.
+  useEffect(() => {
+    shownPages.add(show);
+    return () => void shownPages.delete(show);
+  }, [show]);
+
+  const accept = useCallback((ticket: number, next: ReviewsInfo) => {
+    if (!gate.current.accept(ticket)) return;
+    for (const page of shownPages) page(next);
+  }, []);
 
   const load = useCallback(async () => {
-    if (gate.current.mutating) return;
+    // A page shown while a write is under way reads once it settles, refused or not.
+    if (gate.current.mutating) return gate.current.whenFree(load);
     const ticket = gate.current.issue();
     try {
       accept(ticket, await client.call("reviews.info", {}));
@@ -107,11 +124,13 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
     void refresh();
   }, [info, refresh]);
 
+  // An analysis running, or an agent preparing a code fix, changes the page within minutes.
+  const busy = (info?.running ?? false) || (info?.subjects.some((s) => s.code_fix?.state === "preparing") ?? false);
   const running = info?.running ?? false;
   useEffect(() => {
-    const timer = window.setInterval(() => void load(), running ? POLL_MS : 15000);
+    const timer = window.setInterval(() => void load(), busy ? POLL_MS : 15000);
     return () => window.clearInterval(timer);
-  }, [running, load]);
+  }, [busy, load]);
 
   // A review workspace that appears, ends or is archived may bring a report: read the info again.
   const reviewSignature = useApp((s) =>
@@ -145,6 +164,7 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
     setPatternId(null);
   };
   const pattern = info?.projection?.patterns.find((p) => p.id === patternId) ?? null;
+  const toDecide = info?.subjects.filter((s) => s.state === "open").length ?? 0;
 
   return (
     <section className="flex min-h-0 flex-1 flex-col" data-testid="reviews-page">
@@ -155,6 +175,7 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
           Reviews{pattern && <span className="text-muted"> / Pattern</span>}
         </h1>
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {info?.counted_week && <span className="hidden text-[12px] text-muted md:inline">Week of {weekLabel(info.counted_week)}</span>}
           {running && (
             <span className="flex items-center gap-1.5 text-[12px] text-muted" data-testid="reviews-running">
               <Spinner size={11} /> <span className="hidden sm:inline">Analyzing reports…</span>
@@ -178,7 +199,8 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
       <nav className="flex h-9 shrink-0 items-stretch gap-5 border-b border-line px-4" aria-label="Reviews sections">
         {(
           [
-            ["overview", "Overview"],
+            ["week", "This week"],
+            ["patterns", "Patterns"],
             ["experiments", "Experiments"],
             ["history", "Report history"],
           ] as const
@@ -195,11 +217,12 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
             )}
           >
             {label}
+            {value === "week" && toDecide > 0 && <Badge tone="accent" className="ml-1.5">{toDecide}</Badge>}
           </button>
         ))}
       </nav>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[1000px] px-4 py-6 sm:px-8">
+        <div className={cx("mx-auto w-full px-4 py-6 sm:px-8", tab === "week" ? "max-w-[1080px]" : "max-w-[1000px]")}>
           {!info ? (
             loadError ? (
               <div role="alert" className="rounded-lg border border-line p-4 text-[12.5px]" data-testid="reviews-load-error">
@@ -212,7 +235,25 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
           ) : (
             <>
               <Notices info={info} loadError={loadError} requesting={requesting} onRetryLoad={load} onRefresh={refresh} />
-              {tab === "overview" && pattern ? (
+              {/* Kept mounted on the other tabs: a refusal or a typed answer outlives a look at Patterns. */}
+              <div hidden={tab !== "week"}>
+                <ThisWeek
+                  info={info}
+                  gate={gate.current}
+                  onSaved={accept}
+                  open={open}
+                  onTab={showTab}
+                  active={tab === "week"}
+                  coverage={
+                    info.projection ? (
+                      <SourceCoverageNote coverage={coverageSummary(info.projection.source_coverage)} />
+                    ) : (
+                      <p className="text-[12px] text-muted">No analysis has read the sessions yet: what they hold is unknown.</p>
+                    )
+                  }
+                />
+              </div>
+              {tab === "week" ? null : tab === "patterns" && pattern ? (
                 <PatternView
                   info={info}
                   pattern={pattern}
@@ -223,7 +264,7 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
                     showTab("experiments");
                   }}
                 />
-              ) : tab === "overview" ? (
+              ) : tab === "patterns" ? (
                 <Overview
                   info={info}
                   scope={scope}
@@ -422,7 +463,7 @@ function Overview({
     ...workspaces.map((w) => ({ value: w.id, label: w.name })),
   ];
   const title = (
-    <PageTitle title="Overview" subtitle="What repeats, what to try, and what actually changed.">
+    <PageTitle title="Patterns" subtitle="What repeats across the review reports, what to try, and what actually changed.">
       {workspaces.length > 1 && (
         <Select
           value={scope ?? ""}

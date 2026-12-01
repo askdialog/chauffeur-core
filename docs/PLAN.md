@@ -92,7 +92,7 @@ Subjects to decide (2026-11-27, [decision](adr/reviews-subjects-and-decisions.md
    patterns and experiments, measures counted from the event log with their past weeks, weight,
    `reviews.decide` and `reviews.undo` (state only, Apply refused), declined subjects kept declined
    unless worse, withdrawal of an applied fix without effect after two weeks.
-2. the Reviews screen of subjects, replacing patterns and experiments. The phone's screen is an open
+2. done: the Reviews screen of subjects, This week before patterns and experiments, which stay as tabs. The phone's screen is an open
    question of the decision; if it is built, the phone's copy of the protocol and its allowlist
    need `reviews.decide` and `reviews.undo`.
 3. done (daemon, before the screen): applying a personal instruction (Settings › Global

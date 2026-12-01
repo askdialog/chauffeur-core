@@ -289,6 +289,7 @@ export class SnapshotGate {
   private issued = 0;
   private applied = 0;
   private floor = 0;
+  private waiting: Array<() => unknown> = [];
   mutating = false;
 
   issue(): number {
@@ -307,7 +308,17 @@ export class SnapshotGate {
     return this.floor;
   }
 
-  endMutation(): void { this.mutating = false; }
+  endMutation(): void {
+    this.mutating = false;
+    for (const read of this.waiting.splice(0)) read();
+  }
+
+  /** Runs `read` now, or once the write under way settles: a read skipped meanwhile is not lost. */
+  whenFree(read: () => unknown): void {
+    if (this.mutating) {
+      if (!this.waiting.includes(read)) this.waiting.push(read);
+    } else read();
+  }
 
   /** Whether the answer to request `ticket` may replace the data; it then becomes the latest. */
   accept(ticket: number): boolean {
