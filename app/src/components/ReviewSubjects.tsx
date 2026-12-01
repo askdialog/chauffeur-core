@@ -69,9 +69,10 @@ const kept = {
   errors: new Map<string, string>(),
   keys: new Map<string, string>(),
   pending: null as string | null,
-  pages: new Set<() => void>(),
+  pages: new Set<Page>(),
 };
-const keptChanged = () => kept.pages.forEach((render) => render());
+type Page = { render: () => void; reload: () => void };
+const keptChanged = () => kept.pages.forEach((page) => page.render());
 
 /** How many observations the evidence panel lists before "Show more". */
 const EVIDENCE_PAGE = 12;
@@ -101,19 +102,29 @@ interface Props {
   coverage: ReactNode;
   /** Whether the keyboard acts on this list: its tab is shown. */
   active: boolean;
+  /** Reads `reviews.info` again. */
+  reload: () => void;
 }
 
-export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }: Props) {
+export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active, reload }: Props) {
   const [filter, setFilter] = useState<Filter>("all");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [, setKeptVersion] = useState(0);
+  const page = useRef<Page>({ render: () => setKeptVersion((n) => n + 1), reload });
+  page.current.reload = reload;
   useEffect(() => {
-    const render = () => setKeptVersion((n) => n + 1);
-    kept.pages.add(render);
-    return () => void kept.pages.delete(render);
+    const self = page.current;
+    kept.pages.add(self);
+    return () => void kept.pages.delete(self);
   }, []);
+
+  // A retry key whose decision the daemon recorded is retired: deciding the same again later is a new decision.
+  useEffect(() => {
+    const recorded = new Set(info.subjects.flatMap((s) => s.decisions.map((d) => d.id)));
+    for (const [request, key] of kept.keys) if (recorded.has(key)) kept.keys.delete(request);
+  }, [info.subjects]);
   const busy = kept.pending;
   const [evidenceOf, setEvidenceOf] = useState<string | null>(null);
   const rows = useRef(new Map<string, HTMLButtonElement>());
@@ -184,6 +195,8 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
         gate.endMutation();
         kept.pending = null;
         keptChanged();
+        // A page shown since this one was left asked before the write: it reads the result again.
+        for (const other of kept.pages) if (other !== page.current) other.reload();
       }
     },
     [gate, onSaved, setError],
@@ -311,7 +324,10 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
     expanded: expanded === s.id,
     busy,
     // A refusal of the selected instructions shows once, above their diff, while they stay selected.
-    error: chosen.some((c) => c.id === s.id) && kept.errors.has(bulkKey(chosen.map((c) => c.id))) ? null : kept.errors.get(s.id) ?? null,
+    error:
+      chosen.some((c) => c.id === s.id) && kept.errors.get(bulkKey(chosen.map((c) => c.id))) === kept.errors.get(s.id)
+        ? null
+        : kept.errors.get(s.id) ?? null,
     answer: kept.answers.get(s.id) ?? "",
     onAnswer: (text: string) => {
       kept.answers.set(s.id, text);
