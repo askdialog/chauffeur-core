@@ -38,6 +38,7 @@ import {
   isOpen,
   kindCounts,
   kindOf,
+  leftAfterUndo,
   measureNow,
   movedRows,
   permissionLine,
@@ -65,8 +66,8 @@ const EVIDENCE_PAGE = 12;
 // The columns of a row: selection, kind, subject, this week, fix (wide windows only), decide.
 const GRID = "grid items-center gap-x-3 grid-cols-[18px_88px_minmax(0,1fr)_96px_128px] @3xl:grid-cols-[18px_96px_minmax(0,1fr)_120px_168px_128px]";
 
-/** Where the refusal of instructions applied together is shown: above their one diff. */
-const BULK = "\u0000selected";
+/** Where the refusal of instructions applied together is shown: above their one diff, for those same instructions. */
+const bulkKey = (ids: string[]) => `\u0000selected:${[...ids].sort().join(",")}`;
 
 const FIX_ICONS: Record<FixIcon, ReactNode> = {
   file: <File size={12} />,
@@ -114,6 +115,13 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
   const chosen = instructions.filter((s) => selected.has(s.id));
   const order = useMemo(() => [...shown, ...decided].map((s) => s.id), [shown, decided]);
   const byId = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
+  const instructionIds = instructions.map((s) => s.id).join(",");
+
+  // A selection holds open instructions only: one decided or gone meanwhile is never applied later.
+  useEffect(() => {
+    const open = new Set(instructionIds.split(","));
+    setSelected((all) => ([...all].every((id) => open.has(id)) ? all : new Set([...all].filter((id) => open.has(id)))));
+  }, [instructionIds]);
 
   const setError = (ids: string[], message: string | null) =>
     setErrors((all) => {
@@ -125,28 +133,39 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
       return next;
     });
 
-  /** Sends one write; the daemon's answer replaces the page, its refusal stays on the card. */
+  /**
+   * Sends one write; the daemon's answer replaces the page, its refusal stays where `errorAt` is
+   * shown. The answer typed on `sentNote`'s card is cleared once its decision is recorded.
+   */
   const send = useCallback(
-    async (ids: string[], busyKey: string, request: (key: string) => Promise<ReviewsInfo>, done: string, errorAt: string[] = ids) => {
-      if (gate.mutating) return;
+    async (
+      ids: string[],
+      busyKey: string,
+      request: (key: string) => Promise<ReviewsInfo>,
+      done: string,
+      { errorAt = ids, sentNote = null }: { errorAt?: string[]; sentNote?: string | null } = {},
+    ): Promise<ReviewsInfo | null> => {
+      if (gate.mutating) return null;
       const key = keys.current.get(busyKey) ?? crypto.randomUUID();
       keys.current.set(busyKey, key);
       setBusy(busyKey);
       setError(errorAt, null);
       const ticket = gate.beginMutation();
       try {
-        onSaved(ticket, await request(key));
+        const next = await request(key);
+        onSaved(ticket, next);
         keys.current.delete(busyKey);
-        setAnswers((all) => {
-          const next = { ...all };
-          for (const id of ids) delete next[id];
-          return next;
-        });
+        if (sentNote) {
+          setAnswers((all) => {
+            const { [sentNote]: _sent, ...rest } = all;
+            return rest;
+          });
+        }
         toast(done);
-        return true;
+        return next;
       } catch (error) {
         setError(errorAt, errorMessage(error));
-        return false;
+        return null;
       } finally {
         gate.endMutation();
         setBusy(null);
@@ -163,7 +182,7 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
         `${action}:${ids.join(",")}:${note}`,
         (key) => client.call("reviews.decide", { subject_ids: ids, action, note: note || null, idempotency_key: key }),
         done,
-        ids.length > 1 ? [BULK] : ids,
+        ids.length > 1 ? { errorAt: [bulkKey(ids)] } : { sentNote: ids[0]! },
       );
       if (ok) setSelected((all) => new Set([...all].filter((id) => !ids.includes(id))));
     },
@@ -188,7 +207,10 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
     (s: ReviewSubject) => {
       const decision = standingDecision(s);
       if (!decision) return;
-      void send([s.id], `undo:${decision.id}`, () => client.call("reviews.undo", { decision_id: decision.id }), `Undone: ${s.title}`);
+      void send([s.id], `undo:${decision.id}`, () => client.call("reviews.undo", { decision_id: decision.id }), `Undone: ${s.title}`).then((next) => {
+        const left = next && leftAfterUndo(next, decision.id);
+        if (left) setError([s.id], left);
+      });
     },
     [send],
   );
@@ -215,9 +237,10 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (target?.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']")) return;
-      if (document.querySelector("[aria-modal='true'], [data-popover]")) return;
+      if (document.querySelector("[role='dialog'], [aria-modal='true'], [data-popover]")) return;
       const key = event.key.toLowerCase();
-      const subject = focused ? byId.get(focused) : undefined;
+      // Only a row on screen is acted on: one a filter hides keeps no decision under the keys.
+      const subject = focused && order.includes(focused) ? byId.get(focused) : undefined;
       const handled = () => event.preventDefault();
       if (key === "j" || key === "k") {
         handled();
@@ -320,7 +343,7 @@ export function ThisWeek({ info, gate, onSaved, open, onTab, coverage, active }:
               chosen={chosen}
               permissions={openSubjects.some((s) => kindOf(s) === "permission")}
               busy={busy === `apply:${chosen.map((s) => s.id).join(",")}:`}
-              error={errors[BULK] ?? null}
+              error={errors[bulkKey(chosen.map((s) => s.id))] ?? null}
               onClear={() => setSelected(new Set())}
               onApply={() => void decide(chosen.map((s) => s.id), "apply", `Applied ${plural(chosen.length, "personal instruction")}`)}
             />
@@ -482,6 +505,7 @@ function SubjectRow(props: RowProps & { checked: boolean; onCheck: () => void })
   return (
     <div
       className={cx("border-b border-l-2 border-b-line last:border-b-0", focused ? "border-l-accent bg-hover/60" : "border-l-transparent", expanded && "bg-hover/40")}
+      onFocus={onFocus}
       data-testid="reviews-subject"
       data-subject={s.id}
       data-kind={kindOf(s)}
@@ -499,7 +523,6 @@ function SubjectRow(props: RowProps & { checked: boolean; onCheck: () => void })
           type="button"
           ref={rowRef}
           onClick={onToggle}
-          onFocus={onFocus}
           aria-expanded={expanded}
           className="min-w-0 rounded text-left focus-visible:outline-2 focus-visible:outline-accent"
           data-testid="reviews-subject-toggle"
@@ -555,6 +578,7 @@ function DecidedRow(props: RowProps) {
   return (
     <div
       className={cx("border-b border-l-2 border-b-line last:border-b-0", focused ? "border-l-accent bg-hover/60" : "border-l-transparent")}
+      onFocus={onFocus}
       data-testid="reviews-decided-row"
       data-subject={s.id}
       data-state={s.state}
@@ -568,7 +592,6 @@ function DecidedRow(props: RowProps) {
           type="button"
           ref={rowRef}
           onClick={onToggle}
-          onFocus={onFocus}
           aria-expanded={expanded}
           className="min-w-0 rounded text-left text-[13px] leading-snug text-muted focus-visible:outline-2 focus-visible:outline-accent"
         >
@@ -611,7 +634,7 @@ function Refusal({ text, className }: { text: string; className?: string }) {
 }
 
 /** A subject unfolded: its evidence, measure, fix, risk, and the decision. */
-function Card({ subject: s, now, busy, error, answer, onAnswer, answerRef, onAct, onEvidence, open, decided }: RowProps & { decided: boolean }) {
+function Card({ subject: s, now, busy, error, answer, onAnswer, answerRef, onAct, onUndo, onEvidence, open, decided }: RowProps & { decided: boolean }) {
   const kind = kindOf(s);
   const primary = primaryAction(s);
   const decision = standingDecision(s);
@@ -675,6 +698,11 @@ function Card({ subject: s, now, busy, error, answer, onAnswer, answerRef, onAct
             <Button onClick={() => onAct("decline")} disabled={busy !== null} busy={busyWith(busy, "decline", s.id)} data-testid="reviews-card-decline">
               Decline
             </Button>
+            {s.state === "later" && (
+              <Button variant="ghost" onClick={onUndo} disabled={busy !== null} data-testid="reviews-undo-later">
+                <Undo2 size={12} /> Undo Later
+              </Button>
+            )}
             {s.state === "open" && (
               <Button variant="ghost" onClick={() => onAct("later")} disabled={busy !== null} busy={busyWith(busy, "later", s.id)} data-testid="reviews-card-later">
                 <Clock size={12} /> Later
@@ -688,7 +716,7 @@ function Card({ subject: s, now, busy, error, answer, onAnswer, answerRef, onAct
                 maxLength={2000}
                 onChange={(event) => onAnswer(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && answer.trim()) {
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing && answer.trim()) {
                     event.preventDefault();
                     onAct("decline");
                   } else if (event.key === "Escape") {
@@ -746,6 +774,9 @@ function hintOf(s: ReviewSubject): string {
     case "code": {
       const code = s.code_fix;
       if (!code || code.state === "not_started") return "Prepare now starts the agent in a workspace of its own; the subject then shows Preparing.";
+      if (code.state === "draft_ready" && code.pull_requests.length > 0 && code.pull_requests.every((p) => p.merged_at)) {
+        return "You merged it already: Apply records the decision and marks nothing.";
+      }
       if (code.state === "draft_ready") return "Apply marks its draft pull request ready for review; you merge it yourself. Decline closes it, archives its workspace and stops its agent.";
       return "Apply is available once its draft pull request is open. Decline stops its agent, closes its draft and archives its workspace.";
     }

@@ -221,14 +221,15 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
           ) : (
             <>
               <Notices info={info} loadError={loadError} requesting={requesting} onRetryLoad={load} onRefresh={refresh} />
-              {tab === "week" ? (
+              {/* Kept mounted on the other tabs: a refusal or a typed answer outlives a look at Patterns. */}
+              <div hidden={tab !== "week"}>
                 <ThisWeek
                   info={info}
                   gate={gate.current}
                   onSaved={accept}
                   open={open}
                   onTab={showTab}
-                  active
+                  active={tab === "week"}
                   coverage={
                     info.projection ? (
                       <SourceCoverageNote coverage={coverageSummary(info.projection.source_coverage)} />
@@ -237,7 +238,8 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
                     )
                   }
                 />
-              ) : tab === "patterns" && pattern ? (
+              </div>
+              {tab === "week" ? null : tab === "patterns" && pattern ? (
                 <PatternView
                   info={info}
                   pattern={pattern}

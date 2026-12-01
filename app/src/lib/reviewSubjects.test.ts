@@ -5,6 +5,7 @@ import {
   decidedAction,
   decidedLine,
   duration,
+  leftAfterUndo,
   fixSummary,
   instructionDiff,
   kindCounts,
@@ -100,6 +101,11 @@ describe("what a subject offers", () => {
     expect(primaryAction(subject({ fix: code, code_fix: codeFix() })).disabled).toBeNull();
   });
 
+  test("a postponed code subject is prepared only once its Later is undone", () => {
+    const later = subject({ fix: code, state: "later", decisions: [decision({ action: "later" })] });
+    expect(primaryAction(later)).toMatchObject({ action: "prepare", disabled: expect.stringContaining("undo Later") });
+  });
+
   test("a code row names its draft pull request, or how long its agent has been preparing", () => {
     expect(fixSummary(subject({ fix: code, code_fix: codeFix() }), "2026-11-30T00:00:00Z").text).toBe("PR #418 · draft");
     expect(fixSummary(subject({ fix: code, code_fix: codeFix({ state: "preparing", finished_at: undefined }) }), "2026-11-29T17:56:00Z").text).toBe("Preparing · 52 min");
@@ -147,6 +153,13 @@ describe("decided subjects", () => {
     expect(decidedAction(subject({ state: "later", decisions: [decision({ action: "later" })] }))?.kind).toBe("open");
     expect(decidedAction(subject({ state: "withdrawn" }))).toBeNull();
   });
+});
+
+test("an undo that left a write in a file says where and why", () => {
+  const write = { subject_id: "s1", kind: "permission" as const, agent: "claude" as const, path: "~/.claude/settings.json", place: "p", text: "Bash(ls)", inserted: "x", confirmed: true, taken_back_at: null };
+  const undone = (left: string | null) => ({ subjects: [subject({ decisions: [decision({ undone_at: "2026-12-01T10:00:00Z", writes: [{ ...write, left }] })] })] });
+  expect(leftAfterUndo(undone("you changed the rule"), "d1")).toContain("~/.claude/settings.json: you changed the rule");
+  expect(leftAfterUndo(undone(null), "d1")).toBeNull();
 });
 
 test("J and K stay on the ends of the list", () => {

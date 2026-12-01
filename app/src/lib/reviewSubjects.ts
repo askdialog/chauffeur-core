@@ -86,7 +86,7 @@ export function weekMeasure(s: ReviewSubject): { text: string; title: string } {
   if (now.count !== null) return { text: String(now.count), title: `${s.measure.label}, the last week the review counted` };
   return {
     text: `≥ ${s.weight.occurrences}`,
-    title: `The review cannot count “${s.measure.label}”: at least ${plural(s.weight.occurrences, "day")} with it in the evidence`,
+    title: `The review cannot count “${s.measure.label}”: at least ${plural(s.weight.occurrences, "chat-day")} with it in the evidence`,
   };
 }
 
@@ -157,6 +157,10 @@ export type Primary = { action: "apply" | "done" | "prepare"; label: string; dis
  * by the user with its agent, so its Apply stays unavailable.
  */
 export function primaryAction(s: ReviewSubject): Primary {
+  const prepare = (): Primary =>
+    s.state === "later"
+      ? { action: "prepare", label: "Prepare now", disabled: "It is postponed: undo Later to prepare its fix now" }
+      : { action: "prepare", label: "Prepare now", disabled: null };
   switch (s.fix.kind) {
     case "instruction":
       return { action: "apply", label: "Apply", disabled: null };
@@ -166,7 +170,7 @@ export function primaryAction(s: ReviewSubject): Primary {
       return { action: "done", label: "I did it", disabled: null };
     case "code": {
       const code = s.code_fix;
-      if (!code || code.state === "not_started") return { action: "prepare", label: "Prepare now", disabled: null };
+      if (!code || code.state === "not_started") return prepare();
       if (code.state === "preparing") return { action: "apply", label: "Apply", disabled: "Its agent is still preparing the draft pull request" };
       if (code.state === "failed") return { action: "apply", label: "Apply", disabled: "No draft pull request to apply: carry on with its agent in its workspace" };
       return { action: "apply", label: "Apply", disabled: null };
@@ -182,6 +186,17 @@ export function instructionDiff(subjects: ReviewSubject[]): Array<{ agent: Agent
     for (const agent of s.fix.agents) files.set(agent, [...(files.get(agent) ?? []), s.fix.line]);
   }
   return [...files].map(([agent, lines]) => ({ agent, path: INSTRUCTION_FILES[agent], lines }));
+}
+
+/**
+ * Why an undo left something in the user's files: its decision's writes the daemon could not take
+ * back (the user changed them, or the agent reads another file now). Null when all were taken back.
+ */
+export function leftAfterUndo(info: Pick<ReviewsInfo, "subjects">, decisionId: string): string | null {
+  const decision = info.subjects.flatMap((s) => s.decisions).find((d) => d.id === decisionId);
+  const left = (decision?.writes ?? []).filter((w) => w.left);
+  if (!left.length) return null;
+  return `Undone, but left in ${left.map((w) => `${w.path}: ${w.left}`).join("; ")}. Remove it there by hand if you want it gone.`;
 }
 
 /** The subjects shown in one kind, and how many of each kind are open. */
