@@ -684,8 +684,13 @@ fn agents(pr: &Value, login: Option<&str>, since: Option<&str>) -> bool {
 /// The login the agents run as, read again from the forge rather than from the cache: the user may
 /// have switched accounts since.
 async fn login(d: &Daemon) -> Option<String> {
-    if let Err(error) = d.store.kv_delete("gh_login") {
-        tracing::warn!(%error, "could not forget the github login");
+    let settings = d.settings.get();
+    let key = match settings.forge {
+        Forge::Github => "gh_login".to_string(),
+        Forge::Gitlab => crate::gitlab::login_key(&settings.gitlab_host),
+    };
+    if let Err(error) = d.store.kv_delete(&key) {
+        tracing::warn!(%error, "could not forget the forge login");
     }
     d.workspaces.github_login().await
 }
@@ -891,6 +896,22 @@ pub(super) async fn after_decision(d: &Arc<Daemon>, decision: &ReviewDecision) -
         .filter(|s| s.fix.kind() == ReviewSubjectKind::Code)
         .map(|s| s.id)
         .collect();
+    // Every decline's progress first, before any is carried out (each awaits its cleanup).
+    if decision.action == ReviewDecisionAction::Decline {
+        for subject in decision.subject_ids.iter().filter(|id| code.contains(*id)) {
+            let Some(fix) = load(&d.store, subject)? else {
+                continue;
+            };
+            let workspace = fix
+                .workspace_id
+                .as_deref()
+                .and_then(|id| d.store.find_workspace(id).ok().flatten())
+                .filter(|row| row.state != WorkspaceState::Archived);
+            if let Some(workspace) = workspace {
+                begin(d, subject, &fix, &decision.id, &workspace.id)?;
+            }
+        }
+    }
     for subject in decision.subject_ids.iter().filter(|id| code.contains(*id)) {
         let Some(mut fix) = load(&d.store, subject)? else {
             continue;
@@ -1008,33 +1029,11 @@ async fn decline(
         fix.closed_by = Some(decision.to_string());
         return save(&d.store, subject, fix);
     };
-    // Written before anything is awaited: a stop after the decision was recorded finds it.
+    // Written before anything is awaited (by `after_decision` for all its subjects first): a stop
+    // after the decision was recorded finds it.
     let mut begun = match begun {
         Some(begun) => begun,
-        None => {
-            let begun = Declining {
-                decision: decision.to_string(),
-                agent_at_work: fix
-                    .chat_id
-                    .as_deref()
-                    .and_then(|chat| d.store.chat(chat).ok().flatten())
-                    .is_some_and(|chat| {
-                        matches!(
-                            chat.status,
-                            ChatStatus::Working | ChatStatus::Starting | ChatStatus::NeedsInput
-                        )
-                    }),
-                worktrees: d
-                    .store
-                    .worktrees_of(&row.id)?
-                    .into_iter()
-                    .filter(|t| !t.removed)
-                    .map(|t| t.id)
-                    .collect(),
-            };
-            set_declining(&d.store, subject, Some(&begun))?;
-            begun
-        }
+        None => begin(d, subject, fix, decision, &row.id)?,
     };
     // The branches its agent may have switched to, and the worktrees it made with plain git, while
     // the workspace has its worktrees.
@@ -1140,6 +1139,39 @@ async fn sync_branches(d: &Arc<Daemon>, workspace: &str) {
             "could not sync a review fix's worktrees: {error:#}"
         );
     }
+}
+
+/// Writes a decline's progress as it begins: whether the fix's chat is at work, and the
+/// worktrees its workspace has.
+fn begin(
+    d: &Daemon,
+    subject: &str,
+    fix: &ReviewCodeFix,
+    decision: &str,
+    workspace: &str,
+) -> Result<Declining> {
+    let begun = Declining {
+        decision: decision.to_string(),
+        agent_at_work: fix
+            .chat_id
+            .as_deref()
+            .and_then(|chat| d.store.chat(chat).ok().flatten())
+            .is_some_and(|chat| {
+                matches!(
+                    chat.status,
+                    ChatStatus::Working | ChatStatus::Starting | ChatStatus::NeedsInput
+                )
+            }),
+        worktrees: d
+            .store
+            .worktrees_of(workspace)?
+            .into_iter()
+            .filter(|t| !t.removed)
+            .map(|t| t.id)
+            .collect(),
+    };
+    set_declining(&d.store, subject, Some(&begun))?;
+    Ok(begun)
 }
 
 /// Closes the fix's pull requests: each recorded one still open, named by its address whatever

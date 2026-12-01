@@ -1057,3 +1057,46 @@ async fn a_draft_opened_after_the_user_switched_accounts_is_still_its_agents() {
     assert_eq!(f.fix("schema").state, ReviewCodeFixState::DraftReady);
     f.d.chats.sidecar.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_grouped_decline_closes_each_draft_a_retry_turn_included() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    for id in ["first", "retried"] {
+        f.subject(id, code());
+    }
+    prepare_due(&f.d).await.unwrap();
+    f.open_pr("first", 7);
+    f.turn_ends("first", None).await;
+    f.turn_ends("retried", None).await;
+    assert_eq!(f.fix("retried").state, ReviewCodeFixState::Failed);
+    // The user asked its agent to carry on: it opened its draft, its turn not ended.
+    let chat = f.fix("retried").chat_id.unwrap();
+    f.d.chats.on_event(&chat, ChatEvent::TurnStarted);
+    f.open_pr("retried", 8);
+    let key = uuid::Uuid::now_v7().to_string();
+    super::super::decide(
+        &f.d,
+        ReviewDecideParams {
+            subject_ids: vec!["first".into(), "retried".into()],
+            action: ReviewDecisionAction::Decline,
+            note: None,
+            idempotency_key: key,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        f.calls()
+            .contains("pr close https://github.com/acme/repo/pull/7\n")
+    );
+    assert!(
+        f.calls()
+            .contains("pr close https://github.com/acme/repo/pull/8\n")
+    );
+    for id in ["first", "retried"] {
+        assert!(f.fix(id).closed_by.is_some());
+        assert!(declining(&f.d.store, id).unwrap().is_none());
+    }
+    f.d.chats.sidecar.shutdown().await;
+}
