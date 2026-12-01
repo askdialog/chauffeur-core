@@ -188,8 +188,10 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
   inserted). The change is planned whole, the decision recorded with it, and only then are the
   files written: a write is never made without its record. A write is confirmed once the files are
   written. A write refused (a link, a file that is not UTF-8 or not valid JSON, a file changed while
-  it was written), or one that cannot be confirmed, takes back what is still there as written,
-  forgets the decision and leaves the subjects undecided, the reason reaching the caller.
+  it was written) forgets the decision and leaves the subjects undecided, the reason reaching the
+  caller; the files are as they were, unless one could not be put back, which the reason names.
+  A write made but that cannot be confirmed is taken back while still there as written and
+  forgotten; when it cannot be, the reason says where it stays.
   - A personal instruction goes through Settings › Global instructions' code: added as a list item
     at the end of `~/.claude/CLAUDE.md` and Codex's file (`AGENTS.md`, or the override Codex reads),
     in each named agent's file that does not already hold its words, several instructions in one
@@ -210,7 +212,8 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
     the agent reads now, in the folder it was written to (a link pointed at another profile since is
     left). An instruction goes only while its words are there once and the bytes inserted are all
     still there around it, unchanged, as plain text Settings can change: those bytes go, and every
-    byte the user typed around them stays. A rule goes only while `permissions.allow` holds it as
+    byte the user typed around them stays. Instructions applied together go last first; the line
+    break that ended a last line without one stays once another instruction follows it. A rule goes only while `permissions.allow` holds it as
     the same bytes (a rule the user wrote otherwise is theirs): the bytes inserted when all are still
     there around it, which takes back a list or an object they made; else the rule and one comma,
     every blank staying. Otherwise the file is left as it is and the decision says why on that write
@@ -219,7 +222,8 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
   - What will become of each write is saved before the files are written, the decision put back
     when the write fails, and marked undone or withdrawn only once the files are written. A write
     never confirmed, or whose take-back was cut short by the daemon stopping, is never taken back on
-    a guess: it is left and said so, what the file holds then maybe being the user's.
+    a guess: it is left and said so, what the file holds then maybe being the user's. So is a write
+    whose take-back failed leaving a file that could not be put back.
 - A declined subject stays declined across refreshes unless its counted measure gets worse: the
   a week counted since the decline at least twice the last week before it, and higher by 3 or more.
   It is then shown open again, its decline kept, and stays so: the return is recorded against
