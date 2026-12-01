@@ -62,9 +62,10 @@ domTest("a page shown again while a decision is under way waits for its answer a
   const { client } = await import("@/state/app");
   const { ReviewsPage } = await import("./ReviewsPage");
   const decided = deferred<ReviewsInfo>();
+  let current = info("open");
   const rpc = spyOn(client, "call").mockImplementation(async (method) => {
-    if (method === "reviews.info") return info("open");
-    if (method === "reviews.decide") return decided.promise;
+    if (method === "reviews.info") return current;
+    if (method === "reviews.decide") return decided.promise.then((next) => (current = next));
     return {};
   });
   try {
@@ -79,6 +80,29 @@ domTest("a page shown again while a decision is under way waits for its answer a
     decided.resolve(info("later"));
     await until(() => document.querySelector('[data-testid="reviews-decided-row"][data-state="later"]') !== null);
     expect(rpc.mock.calls.filter(([method]) => method === "reviews.decide")).toHaveLength(1);
+  } finally {
+    rpc.mockRestore();
+  }
+});
+
+domTest("a page shown again while a decision is under way reads the subjects once it is refused", import.meta.path, async ({ render, click, until }) => {
+  const { client } = await import("@/state/app");
+  const { ReviewsPage } = await import("./ReviewsPage");
+  const decided = deferred<ReviewsInfo>();
+  const rpc = spyOn(client, "call").mockImplementation(async (method) => {
+    if (method === "reviews.info") return info("open");
+    if (method === "reviews.decide") return decided.promise.then(() => Promise.reject(new Error("This subject is no longer in Reviews")));
+    return {};
+  });
+  try {
+    await render(<ReviewsPage onOpenSource={noSource} />);
+    await until(() => document.querySelector('[data-testid="reviews-row-later"]') !== null);
+    await click('[data-testid="reviews-row-later"]');
+    await render(<div />);
+    await render(<ReviewsPage key="again" onOpenSource={noSource} />);
+    decided.resolve(info("open"));
+    await until(() => document.querySelector('[data-testid="reviews-refusal"]') !== null);
+    expect(document.querySelector('[data-testid="reviews-refusal"]')?.textContent).toContain("no longer in Reviews");
   } finally {
     rpc.mockRestore();
   }

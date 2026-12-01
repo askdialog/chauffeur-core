@@ -119,6 +119,20 @@ const info = (more: Partial<ReviewsInfo> = {}): ReviewsInfo => ({
   ...more,
 });
 
+test("a read asked while a write is under way runs once it settles, once", () => {
+  const gate = new SnapshotGate();
+  let reads = 0;
+  const read = () => void reads++;
+  gate.beginMutation();
+  gate.whenFree(read);
+  gate.whenFree(read);
+  expect(reads).toBe(0);
+  gate.endMutation();
+  expect(reads).toBe(1);
+  gate.whenFree(read);
+  expect(reads).toBe(2);
+});
+
 describe("reviews", () => {
   test("a poll cannot cross an in-flight user save or overwrite its result", () => {
     const gate = new SnapshotGate();
