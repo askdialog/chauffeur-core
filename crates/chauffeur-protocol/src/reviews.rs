@@ -407,10 +407,14 @@ pub struct ReviewFixPullRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ready_at: Option<String>,
-    /// When Decline closed it.
+    /// When it was seen closed (by Decline, or by someone), while it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub closed_at: Option<String>,
+    /// When it was seen merged (by the user: never by Chauffeur).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub merged_at: Option<String>,
 }
 
 /// The fix of a code subject, prepared by an agent the weekly review starts in a workspace of its

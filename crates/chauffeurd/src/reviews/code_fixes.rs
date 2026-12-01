@@ -621,9 +621,15 @@ async fn settle(
         };
         let known = &mut fix.pull_requests[i];
         known.draft = draft;
-        // Closed by someone since: not one to apply.
-        if pr["state"].as_str() == Some("CLOSED") {
-            known.closed_at.get_or_insert_with(now);
+        // As it is now: reopened, closed or merged by someone since.
+        match pr["state"].as_str() {
+            Some("CLOSED") => {
+                known.closed_at.get_or_insert_with(now);
+            }
+            Some("MERGED") => {
+                known.merged_at.get_or_insert_with(now);
+            }
+            _ => known.closed_at = None,
         }
     }
     fix.finished_at.get_or_insert_with(now);
@@ -657,6 +663,7 @@ fn recorded(tree: &WorktreeRow, number: u64, pr: &Value) -> ReviewFixPullRequest
         draft: pr["isDraft"].as_bool().unwrap_or(false),
         ready_at: None,
         closed_at: None,
+        merged_at: None,
     }
 }
 
@@ -710,7 +717,7 @@ async fn found(
             &d.shell_env,
             &tree,
             state,
-            "number,url,isDraft,state",
+            "number,url,isDraft,state,createdAt",
         )
         .await;
         let found = match found {
@@ -747,7 +754,7 @@ async fn mark(d: &Arc<Daemon>, fix: &mut ReviewCodeFix, ready: bool) -> Vec<Stri
     for pr in fix
         .pull_requests
         .iter_mut()
-        .filter(|p| p.closed_at.is_none() && p.ready_at.is_some() != ready)
+        .filter(|p| p.closed_at.is_none() && p.merged_at.is_none() && p.ready_at.is_some() != ready)
     {
         let here = open.iter().find(|(tree, found)| {
             matches!(found, Ok(Some((number, found))) if is_recorded(pr, tree, *number, found))
@@ -977,11 +984,19 @@ async fn decline(
     }
     close(d, fix, &row.id, &begun.worktrees, &mut Vec::new()).await;
     save(&d.store, subject, fix)?;
-    let row = d.store.find_workspace(&row.id)?.unwrap_or(row);
+    let mut row = d.store.find_workspace(&row.id)?.unwrap_or(row);
+    // The user's own archive at work: waited for (it ends the agent's session as well), the
+    // decline's progress kept meanwhile.
+    for _ in 0..1200 {
+        if at_start || row.state != WorkspaceState::Archiving {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        row = d.store.find_workspace(&row.id)?.unwrap_or(row);
+    }
     if row.state == WorkspaceState::Archiving && !at_start {
-        // The user's own archive at work: it ends the agent's session as well.
         left.push(format!(
-            "Its workspace {} was being archived already: Chauffeur let that archive finish",
+            "Its workspace {} was still being archived after ten minutes: left to that archive",
             row.slug
         ));
     } else if row.state != WorkspaceState::Archived {
@@ -1029,7 +1044,10 @@ async fn sync_branches(d: &Arc<Daemon>, workspace: &str) {
     }
 }
 
-/// Closes the open pull requests of `worktrees` that are the fix's; what it could not, in `left`.
+/// Closes the fix's pull requests: each recorded one still open, named by its address whatever
+/// its workspace's branches are now; then, while the fix is still preparing (its agent may have
+/// opened one not recorded yet), the open ones of `worktrees` created since its agent started.
+/// What it could not close, in `left`. Another pull request is never the fix's.
 async fn close(
     d: &Arc<Daemon>,
     fix: &mut ReviewCodeFix,
@@ -1038,6 +1056,33 @@ async fn close(
     left: &mut Vec<String>,
 ) {
     let forge = d.settings.get().forge;
+    let trees = d.store.worktrees_of(workspace).unwrap_or_default();
+    for pr in fix
+        .pull_requests
+        .iter_mut()
+        .filter(|p| p.closed_at.is_none() && p.merged_at.is_none())
+    {
+        let Some(tree) = trees.iter().find(|t| t.repo == pr.repo) else {
+            left.push(format!(
+                "{} was not closed: its repo has no clone here",
+                pr.url
+            ));
+            continue;
+        };
+        let args = forge_args(forge, &["close"], pr.number, &pr.url);
+        match crate::prs::forge_cli(d, forge, std::path::Path::new(&tree.clone_path), &args).await {
+            Ok(()) => pr.closed_at = Some(now()),
+            Err(error) => left.push(format!("{} was not closed: {error}", pr.url)),
+        }
+    }
+    let Some(started) = fix
+        .started_at
+        .clone()
+        .filter(|_| fix.state == ReviewCodeFixState::Preparing)
+    else {
+        crate::prs::forget_status(workspace);
+        return;
+    };
     for (tree, found) in found(d, workspace, "open", Trees::Ids(worktrees)).await {
         let (number, pr) = match found {
             Ok(Some(pr)) => pr,
@@ -1050,33 +1095,23 @@ async fn close(
                 continue;
             }
         };
-        let known = fix
-            .pull_requests
-            .iter()
-            .position(|p| is_recorded(p, &tree, number, &pr));
-        let other_known = fix.pull_requests.iter().any(|p| p.repo == tree.repo);
-        if known.is_none() && (other_known || fix.started_at.is_none()) {
-            left.push(format!(
-                "{} #{number} is not a pull request its agent opened: left open",
-                tree.repo
-            ));
-            continue;
-        }
         let url = pr["url"].as_str().unwrap_or_default().to_string();
-        if url.is_empty() {
-            left.push(format!("{} #{number} has no address: left open", tree.repo));
+        let since = pr["createdAt"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .zip(chrono::DateTime::parse_from_rfc3339(&started).ok())
+            .is_some_and(|(created, started)| created >= started);
+        if url.is_empty() || !since || fix.pull_requests.iter().any(|p| p.url == url) {
             continue;
         }
         let args = forge_args(forge, &["close"], number, &url);
         match crate::prs::forge_cli(d, forge, std::path::Path::new(&tree.clone_path), &args).await {
             Ok(()) => {
-                let i = known.unwrap_or_else(|| {
-                    fix.pull_requests.push(recorded(&tree, number, &pr));
-                    fix.pull_requests.len() - 1
-                });
-                fix.pull_requests[i].closed_at = Some(now());
+                let mut closed = recorded(&tree, number, &pr);
+                closed.closed_at = Some(now());
+                fix.pull_requests.push(closed);
             }
-            Err(error) => left.push(format!("{} #{number} was not closed: {error}", tree.repo)),
+            Err(error) => left.push(format!("{url} was not closed: {error}")),
         }
     }
     crate::prs::forget_status(workspace);

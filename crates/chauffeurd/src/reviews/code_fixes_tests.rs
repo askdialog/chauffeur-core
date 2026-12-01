@@ -136,7 +136,7 @@ impl Fixture {
             .ok()
             .map(|b| serde_json::from_slice(&b).unwrap())
             .unwrap_or_default();
-        prs.push(serde_json::json!({"number":number,"url":format!("https://github.com/acme/repo/pull/{number}"),"isDraft":true,"state":"OPEN","headRefName":branch}));
+        prs.push(serde_json::json!({"number":number,"url":format!("https://github.com/acme/repo/pull/{number}"),"isDraft":true,"state":"OPEN","headRefName":branch,"createdAt":chrono::Utc::now().to_rfc3339()}));
         std::fs::write(db, serde_json::to_vec(&prs).unwrap()).unwrap();
     }
 
@@ -419,7 +419,7 @@ async fn decline_tries_each_step_says_what_failed_and_stands() {
     assert_eq!(f.state("schema"), ReviewSubjectState::Declined);
     let fix = f.fix("schema");
     assert_eq!(fix.closed_by.as_deref(), Some(decision.as_str()));
-    assert!(fix.left.iter().any(|l| l.contains("#7 was not closed")));
+    assert!(fix.left.iter().any(|l| l.contains("pull/7 was not closed")));
     let workspace =
         f.d.store
             .find_workspace(fix.workspace_id.as_deref().unwrap())
@@ -749,12 +749,6 @@ async fn decline_leaves_a_pull_request_its_agent_did_not_open_and_says_what_an_a
         !f.calls()
             .contains("pr close https://github.com/acme/repo/pull/9")
     );
-    assert!(
-        f.fix("replaced")
-            .left
-            .iter()
-            .any(|l| l.contains("#9 is not a pull request its agent opened"))
-    );
     let workspace = f.fix("archived").workspace_id.unwrap();
     f.d.workspaces.archive(&workspace, true).await.unwrap();
     f.decide("archived", ReviewDecisionAction::Decline)
@@ -786,12 +780,6 @@ async fn decline_leaves_a_pull_request_on_the_branch_of_a_fix_whose_agent_never_
         .await
         .unwrap();
     assert!(!f.calls().contains("pr close"));
-    assert!(
-        f.fix("schema")
-            .left
-            .iter()
-            .any(|l| l.contains("#3 is not a pull request its agent opened"))
-    );
     f.d.chats.sidecar.shutdown().await;
 }
 
@@ -870,7 +858,7 @@ async fn the_draft_is_found_on_the_branch_its_agent_switched_to() {
             .success()
     );
     let mut prs: Vec<Value> = Vec::new();
-    prs.push(serde_json::json!({"number":6,"url":"https://github.com/acme/repo/pull/6","isDraft":true,"state":"OPEN","headRefName":"fix/schema-check-first"}));
+    prs.push(serde_json::json!({"number":6,"url":"https://github.com/acme/repo/pull/6","isDraft":true,"state":"OPEN","headRefName":"fix/schema-check-first","createdAt":chrono::Utc::now().to_rfc3339()}));
     std::fs::write(f.gh.join("gh-prs.json"), serde_json::to_vec(&prs).unwrap()).unwrap();
     f.turn_ends("schema", None).await;
     let fix = f.fix("schema");
@@ -894,7 +882,7 @@ async fn decline_closes_the_draft_on_a_branch_its_agent_switched_to_before_its_t
             .unwrap()
             .success()
     );
-    let prs = serde_json::json!([{"number":6,"url":"https://github.com/acme/repo/pull/6","isDraft":true,"state":"OPEN","headRefName":"fix/schema"}]);
+    let prs = serde_json::json!([{"number":6,"url":"https://github.com/acme/repo/pull/6","isDraft":true,"state":"OPEN","headRefName":"fix/schema","createdAt":chrono::Utc::now().to_rfc3339()}]);
     std::fs::write(f.gh.join("gh-prs.json"), prs.to_string()).unwrap();
     f.decide("schema", ReviewDecisionAction::Decline)
         .await
@@ -921,5 +909,53 @@ async fn a_draft_found_closed_is_not_one_to_apply() {
     let fix = f.fix("schema");
     assert_eq!(fix.state, ReviewCodeFixState::Failed);
     assert!(fix.reason.unwrap().contains("was closed"));
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn decline_closes_its_recorded_draft_whatever_branch_the_workspace_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    prepare_due(&f.d).await.unwrap();
+    f.open_pr("schema", 7);
+    f.turn_ends("schema", None).await;
+    let workspace = f.fix("schema").workspace_id.unwrap();
+    let tree = f.d.store.worktrees_of(&workspace).unwrap().remove(0);
+    assert!(
+        std::process::Command::new("git")
+            .args(["-C", &tree.path, "switch", "-q", "-c", "elsewhere"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    f.decide("schema", ReviewDecisionAction::Decline)
+        .await
+        .unwrap();
+    assert!(
+        f.calls()
+            .contains("pr close https://github.com/acme/repo/pull/7\n")
+    );
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_draft_merged_by_hand_is_applied_without_being_marked() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    prepare_due(&f.d).await.unwrap();
+    f.open_pr("schema", 7);
+    let mut prs: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(f.gh.join("gh-prs.json")).unwrap()).unwrap();
+    prs[0]["state"] = "MERGED".into();
+    std::fs::write(f.gh.join("gh-prs.json"), serde_json::to_vec(&prs).unwrap()).unwrap();
+    f.turn_ends("schema", None).await;
+    assert_eq!(f.fix("schema").state, ReviewCodeFixState::DraftReady);
+    f.decide("schema", ReviewDecisionAction::Apply)
+        .await
+        .unwrap();
+    assert_eq!(f.state("schema"), ReviewSubjectState::Applied);
+    assert!(!f.calls().contains("pr ready"));
     f.d.chats.sidecar.shutdown().await;
 }

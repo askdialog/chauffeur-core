@@ -220,7 +220,8 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
     turn of the fix's own chat ends they are read: one or more, the fix is draft ready; none, it
     failed (the turn's error, or "ended without a draft"); a forge that cannot be read changes
     nothing; a workspace archived before its draft was found fails it, and so do drafts all found
-    closed. A failed fix is not prepared
+    closed. A pull request's state is kept as last read: closed, merged by the user (Apply then
+    records the decision, marking nothing), or open again. A failed fix is not prepared
     again: the user carries on with its agent. A refresh keeps the fix a code fix was prepared on
     (its row saved and the subject read with the subjects' writes held), and a subject with a code
     fix is never forgotten.
@@ -233,12 +234,13 @@ at 18:00. Built so far, in the daemon only (no screen yet, the present Reviews s
   - Decline is recorded, then its three steps are each tried whatever became of the others: the
     agent stopped if it is working; the open pull requests of the workspace's branches closed; the
     workspace archived, which ends its session for good; then its pull requests read and closed
-    again, once nothing can open another. Only the worktrees the workspace had when the decline
-    began are read (their branches synced with git, as the pull requests' status does); a pull
-    request closed is one recorded or, in a repo with none recorded, one its agent opened before it
-    was recorded (only when it got its brief), any other left open and said. The decline's
+    again, once nothing can open another. Each recorded one still open is closed by its address,
+    whatever branch the workspace is on now; while the fix is still preparing, an open one its
+    agent opened but not recorded yet is closed too: on the worktrees the workspace had when the
+    decline began (their branches synced with git, as the pull requests' status does), created
+    since its agent started. No other pull request is the fix's. The decline's
     progress is kept until done: a stop in the middle is carried on at start, an archive cut short
-    included; a workspace the user is archiving at that moment is left to that archive. A workspace
+    included; an archive of the user's running at that moment is waited for (ten minutes at most). A workspace
     the user archived before leaves its drafts, said. What could not be done is kept on
     the fix (`left`), the decision standing; a decline whose steps ran cannot be undone.
   - A subject the next review no longer proposes, never decided, keeps its workspace and draft as

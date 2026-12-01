@@ -9,6 +9,10 @@ export type ReviewFixPullRequest = { repo: string, number: number, url: string, 
  */
 ready_at?: string, 
 /**
- * When Decline closed it.
+ * When it was seen closed (by Decline, or by someone), while it is.
  */
-closed_at?: string, };
+closed_at?: string, 
+/**
+ * When it was seen merged (by the user: never by Chauffeur).
+ */
+merged_at?: string, };
