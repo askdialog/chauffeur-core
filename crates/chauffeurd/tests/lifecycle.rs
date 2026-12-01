@@ -24453,6 +24453,164 @@ async fn a_workspaces_board_progress_is_in_its_info_and_published_at_each_change
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn each_chat_of_the_workspace_is_told_the_users_changes_to_the_board_once_at_its_next_message()
+ {
+    use chauffeur_protocol::board::BoardOp;
+    use chauffeur_protocol::model::ChatKind;
+    use serde_json::{Value, json};
+    let f = fixture(49770);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let create = |name: &str, explore: bool| {
+        d.workspaces.create(CreateWorkspaceParams {
+            name: Some(name.into()),
+            explore,
+            ..Default::default()
+        })
+    };
+    let ws = create("told", false).await.unwrap().workspace;
+    let exploration = create("looked", true).await.unwrap().workspace;
+    let chat_of = |workspace: &str, agent: AgentKind, kind: ChatKind| {
+        d.chats.create(CreateChatParams {
+            workspace: workspace.to_string(),
+            agent: Some(agent),
+            model: None,
+            effort: None,
+            fast: None,
+            permission_mode: None,
+            prompt: None,
+            images: None,
+            title: None,
+            kind: Some(kind),
+            source_chat: None,
+        })
+    };
+    let claude = chat_of(&ws.id, AgentKind::Claude, ChatKind::Chat)
+        .await
+        .unwrap();
+    let codex = chat_of(&ws.id, AgentKind::Codex, ChatKind::Chat)
+        .await
+        .unwrap();
+    let vibe = chat_of(&ws.id, AgentKind::Vibe, ChatKind::Chat)
+        .await
+        .unwrap();
+    let design = chat_of(&ws.id, AgentKind::Claude, ChatKind::Design)
+        .await
+        .unwrap();
+    let closed = chat_of(&ws.id, AgentKind::Claude, ChatKind::Chat)
+        .await
+        .unwrap();
+    d.chats.close(&closed.id, true).await.unwrap();
+    let explorer = chat_of(&exploration.id, AgentKind::Claude, ChatKind::Chat)
+        .await
+        .unwrap();
+    // The text the agent of `chat` last read.
+    let read_by = |chat: &str| {
+        let line = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .rfind(|l| {
+                (l.contains("session.start") || l.contains("session.send")) && l.contains(chat)
+            })
+            .unwrap()
+            .to_string();
+        let call: Value = serde_json::from_str(&line).unwrap();
+        let params = &call["params"];
+        params["text"]
+            .as_str()
+            .or(params["prompt"].as_str())
+            .unwrap()
+            .to_string()
+    };
+    let call = |params: Value| {
+        let call: chauffeur_protocol::client::ClientCall =
+            serde_json::from_value(json!({ "method": "board.update", "params": params })).unwrap();
+        let daemon = f.daemon.clone();
+        async move { Box::pin(chauffeurd::rpc::handle(&daemon, call)).await }
+    };
+    let update = |ops: Value| call(json!({ "workspace": ws.slug, "ops": ops }));
+
+    // The agents' own changes are told to no chat: they read the board.
+    let add = |text: &str| BoardOp::Add {
+        text: text.into(),
+        position: None,
+        planned_on: None,
+    };
+    d.chats
+        .tool_update_board(
+            &claude.id,
+            vec![add("Write the doc"), add("Ship it"), add("Test on staging")],
+        )
+        .unwrap();
+
+    // The user's, through `board.update`: two batches, then refused ones, which change nothing.
+    update(json!([
+        { "op": "add", "text": "Deploy to staging", "position": 3, "planned_on": "2026-12-02" },
+    ]))
+    .await
+    .unwrap();
+    update(json!([
+        { "op": "set_status", "id": "s3", "status": "done" },
+        { "op": "set_note", "text": "Staging first.", "version": 0 },
+    ]))
+    .await
+    .unwrap();
+    update(json!([
+        { "op": "add", "text": "Never added" },
+        { "op": "remove", "id": "s99" },
+    ]))
+    .await
+    .unwrap_err();
+    update(json!([{ "op": "set_note", "text": "Stale", "version": 0 }]))
+        .await
+        .unwrap_err();
+    d.chats
+        .tool_update_board(&codex.id, vec![add("The agent's step")])
+        .unwrap();
+
+    // Each open chat of the workspace, whatever its agent, reads them after its next message, in
+    // the order made, once.
+    for chat in [&claude, &codex, &vibe] {
+        d.chats.send(&chat.id, "Go on").await.unwrap();
+        let read = read_by(&chat.id);
+        assert!(
+            read.starts_with("Go on\n\n(Chauffeur: since your last message, the user changed the workspace's board;")
+                && read.ends_with(
+                    ":\n- added 'Deploy to staging' (position 3, planned for 2026-12-02)\n\
+                     - marked 'Test on staging' done\n\
+                     - rewrote the note)"
+                ),
+            "{:?}: {read}",
+            chat.agent
+        );
+        d.chats.send(&chat.id, "And then?").await.unwrap();
+        assert_eq!(read_by(&chat.id), "And then?", "{:?}", chat.agent);
+    }
+    // Not a design chat, which keeps no board, nor one the user had closed, nor another
+    // workspace's.
+    for chat in [&design, &closed, &explorer] {
+        d.chats.send(&chat.id, "Go on").await.unwrap();
+        let read = read_by(&chat.id);
+        assert!(!read.contains("board"), "{read}");
+    }
+
+    // An exploration's chats are told their own board's changes.
+    call(json!({
+        "workspace": exploration.slug,
+        "ops": [{ "op": "set_note", "text": "Read the export code.", "version": 0 }],
+    }))
+    .await
+    .unwrap();
+    d.chats.send(&explorer.id, "Go on").await.unwrap();
+    assert!(
+        read_by(&explorer.id).ends_with("before changing it:\n- rewrote the note)"),
+        "{}",
+        read_by(&explorer.id)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_vibe_chat_is_told_to_keep_the_board_beside_its_own_plan_but_no_design_chat_is() {
     use chauffeur_protocol::model::ChatKind;
     let f = fixture(49790);

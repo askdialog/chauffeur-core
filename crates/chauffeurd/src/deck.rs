@@ -3,9 +3,8 @@
 //! the slides, keeps a version, and tells the deck's chat at its next message what the user
 //! changed by hand.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use chauffeur_protocol::deck::{
     DeckChange, DeckChangeParams, DeckEditTextParams, DeckParams, DeckResult, DeckSlide,
@@ -13,6 +12,7 @@ use chauffeur_protocol::deck::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::user_changes::{self, About};
 use crate::versions;
 use crate::{Daemon, Error, Result};
 
@@ -25,9 +25,6 @@ const SLIDES_MAX: usize = 200;
 const TEXT_MAX: usize = 5_000;
 /// Added to a slide's URL for the reader: the daemon appends the script for comments and editing.
 pub const READER_QUERY: &str = "deck=1";
-
-/// What the user changed by hand in a chat's decks since its agent last read a message.
-static HAND_EDITS: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Manifest {
@@ -282,32 +279,8 @@ fn changed_by_hand(deck: &Deck, chat: Option<&str>, what: String) {
         tracing::warn!(%error, deck = deck.path, "could not keep a version of the deck");
     }
     if let Some(chat) = chat {
-        let mut edits = HAND_EDITS.lock().unwrap();
-        edits
-            .get_or_insert_with(HashMap::new)
-            .entry(chat.to_string())
-            .or_default()
-            .push(format!("{} — {what}", deck.path));
+        user_changes::tell(chat, About::Decks, &[format!("{} — {what}", deck.path)]);
     }
-}
-
-/// A message followed by what the user changed by hand in the chat's decks since the agent's
-/// last message, so that it keeps those changes; the list is then forgotten.
-pub fn with_hand_edits(chat: &str, text: &str) -> String {
-    let edits = HAND_EDITS
-        .lock()
-        .unwrap()
-        .as_mut()
-        .and_then(|all| all.remove(chat))
-        .unwrap_or_default();
-    if edits.is_empty() {
-        return text.to_string();
-    }
-    let lines: Vec<String> = edits.iter().map(|e| format!("- {e}")).collect();
-    format!(
-        "{text}\n\n(Chauffeur: since your last message, the user changed decks by hand; keep these changes, read the files again before editing them:\n{})",
-        lines.join("\n")
-    )
 }
 
 fn label(manifest: &Manifest, file: &str) -> String {
@@ -795,6 +768,7 @@ pub mod html {
 mod tests {
     use super::html::*;
     use super::*;
+    use crate::user_changes::{told, with_user_changes};
 
     const SLIDE: &str = r#"<!doctype html>
 <html><head><title>Intro</title><style>h1 { color: red } /* <h1> */</style></head>
@@ -881,10 +855,11 @@ mod tests {
             folder: PathBuf::from("/nonexistent/pitch"),
         };
         changed_by_hand(&deck, Some("chat-hand"), "skipped slide 2".into());
-        let first = with_hand_edits("chat-hand", "Hello");
+        let (first, said) = with_user_changes("chat-hand", "Hello");
         assert!(first.starts_with("Hello\n\n(Chauffeur:"));
         assert!(first.contains(".chauffeur/artifacts/pitch/deck.json — skipped slide 2"));
-        assert_eq!(with_hand_edits("chat-hand", "Again"), "Again");
+        told("chat-hand", said);
+        assert_eq!(with_user_changes("chat-hand", "Again").0, "Again");
     }
 
     #[test]

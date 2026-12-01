@@ -118,6 +118,7 @@ pub mod terminals;
 pub mod transfer_controller;
 pub mod update;
 pub mod usage;
+pub mod user_changes;
 pub mod versions;
 mod worker_claude_config;
 pub mod worker_credentials;

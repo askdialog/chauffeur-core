@@ -834,13 +834,11 @@ impl ChatManager {
         }
         // What the agent reads: a fork's conversation its agent never had, where an imported
         // chat's repos now live, what moved since a reactivated exploration's archive, the user's
-        // shell commands the message hands over, the message, and a design chat's invalid
-        // canvas.json.
+        // shell commands the message hands over, the message, and what the user changed of the
+        // chat's decks and board or a design chat's invalid canvas.json.
+        let (text, said) = self.with_notes(&chat, text);
         let (text, moved) = self
-            .with_moved(
-                &chat,
-                crate::chat_shell::with_commands(&commands, &self.with_canvas_note(&chat, text)),
-            )
+            .with_moved(&chat, crate::chat_shell::with_commands(&commands, &text))
             .await;
         let (text, imported) = self.with_import_note(&chat, text);
         let text = self.with_handoff(&chat, text, message.sent)?;
@@ -875,6 +873,7 @@ impl ChatManager {
         }
         self.told_what_moved(&chat, moved);
         self.told_where_it_lives(&chat, imported);
+        crate::user_changes::told(&chat.id, said);
         self.current(&chat.id)
     }
 
@@ -2578,14 +2577,12 @@ impl ChatManager {
             let resumed = async {
                 let chat = d.chats.current(&chat_id)?;
                 let admission = d.execution.admit(&chat.workspace_id)?;
+                let (prompt, said) = d.chats.with_notes(&chat, RESUME_PROMPT);
                 d.chats
-                    .start_session_admitted(
-                        &chat,
-                        Some(RESUME_PROMPT.to_string()),
-                        Vec::new(),
-                        admission,
-                    )
-                    .await
+                    .start_session_admitted(&chat, Some(prompt), Vec::new(), admission)
+                    .await?;
+                crate::user_changes::told(&chat.id, said);
+                Ok::<_, Error>(())
             }
             .await;
             let Err(error) = resumed else { return };
@@ -2668,6 +2665,7 @@ impl ChatManager {
             let resumed = async {
                 let chat = d.chats.current(&chat_id)?;
                 let admission = d.execution.admit(&chat.workspace_id)?;
+                let (prompt, said) = d.chats.with_notes(&chat, &prompt);
                 let (prompt, moved) = d.chats.with_moved(&chat, prompt).await;
                 let (prompt, imported) = d.chats.with_import_note(&chat, prompt);
                 d.chats
@@ -2675,6 +2673,7 @@ impl ChatManager {
                     .await?;
                 d.chats.told_what_moved(&chat, moved);
                 d.chats.told_where_it_lives(&chat, imported);
+                crate::user_changes::told(&chat.id, said);
                 Ok::<_, Error>(())
             }
             .await;
@@ -3316,7 +3315,14 @@ impl ChatManager {
 
     fn set_closed(&self, chat_id: &str, closed: bool) -> Result<ChatInfo> {
         let d = self.d();
-        d.store.set_chat_closed(chat_id, closed)?;
+        if closed {
+            // A closed chat is told no change of the board: none it was not told yet either.
+            let _no_change = crate::board::closing_chat();
+            d.store.set_chat_closed(chat_id, true)?;
+            crate::user_changes::forget(chat_id, crate::user_changes::About::Board);
+        } else {
+            d.store.set_chat_closed(chat_id, false)?;
+        }
         let chat = self.current(chat_id)?;
         d.events
             .registry(RegistryEvent::ChatUpserted { chat: chat.clone() });
@@ -3364,24 +3370,27 @@ impl ChatManager {
             .clone()
     }
 
-    /// A design chat's message, followed by why its canvas.json is invalid, when it is: the user
-    /// sees a banner on the canvas, the agent reads it at its next turn.
-    fn with_canvas_note(&self, chat: &ChatInfo, text: &str) -> String {
+    /// A chat's message, followed by what the user changed of its decks and its workspace's board
+    /// since its agent's last message, with how far it said (`user_changes::told` once the agent
+    /// has it); a design chat's, by why its canvas.json is invalid, when it is: the user sees a
+    /// banner on the canvas, the agent reads it at its next turn.
+    fn with_notes(&self, chat: &ChatInfo, text: &str) -> (String, Option<u64>) {
         if chat.kind != ChatKind::Design {
-            return crate::deck::with_hand_edits(&chat.id, text);
+            return crate::user_changes::with_user_changes(&chat.id, text);
         }
         let Ok(workspace) = self.d().workspaces.row(&chat.workspace_id) else {
-            return text.to_string();
+            return (text.to_string(), None);
         };
         let Ok(dir) = design::folder_of(&self.d(), &workspace.path, chat) else {
-            return text.to_string();
+            return (text.to_string(), None);
         };
-        match crate::canvas::manifest_error(std::path::Path::new(&dir)) {
+        let text = match crate::canvas::manifest_error(std::path::Path::new(&dir)) {
             Some(error) => format!(
                 "{text}\n\n(Chauffeur: your canvas.json is invalid, so the canvas sorts the screens by itself: {error}. Fix it as you go on.)"
             ),
             None => text.to_string(),
-        }
+        };
+        (text, None)
     }
 
     /// What a chat's tab reads: its title, else its first message.
@@ -3903,6 +3912,8 @@ impl ChatManager {
         else {
             return Err(Error::not_found(format!("workspace {}", workspace.slug)));
         };
+        // Its agent goes on from the conversation: told what the original's was not yet.
+        crate::user_changes::copy(&source.id, &chat.id);
         // A fork of an imported chat goes on from the same folders: kept off them, and told.
         if let Err(error) = crate::claudecode::resume::forked(&d, &source.id, &chat.id) {
             tracing::warn!(%error, chat = chat.id, "could not keep where a fork of an imported chat ran");
@@ -4108,12 +4119,12 @@ impl ChatManager {
             workspace: chat.workspace_id,
             ops,
         };
-        crate::board::update(&self.d(), &params)
+        crate::board::update(&self.d(), &params, crate::board::Writer::Agent)
     }
 
     fn board_keeper(&self, chat_id: &str) -> Result<ChatInfo> {
         let chat = self.current(chat_id)?;
-        if chat.kind == ChatKind::Design {
+        if !crate::board::kept_by(chat.kind) {
             return Err(Error::Conflict("a design chat keeps no board".into()));
         }
         Ok(chat)
