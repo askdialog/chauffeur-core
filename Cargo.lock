@@ -776,6 +776,7 @@ dependencies = [
  "futures-util",
  "globset",
  "hex",
+ "jiff 1.1.0",
  "libc",
  "percent-encoding",
  "portable-pty",

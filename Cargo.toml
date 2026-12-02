@@ -56,6 +56,8 @@ zeroize = "1"
 ed25519-dalek = "3.0"
 bs58 = "0.5"
 feed-rs = "3"
+# The dates feed-rs parses (news.rs).
+jiff = "1"
 sentry-types = "0.49"
 
 [profile.dev.package."*"]
