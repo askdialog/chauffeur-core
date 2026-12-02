@@ -18,8 +18,8 @@ export const daemonSocket = () => join(process.env.CHAUFFEUR_HOME ?? join(homedi
 
 // Uses the same private Unix endpoint as the CLI; never reads the daemon token,
 // store or conversations from disk, and never auto-starts another daemon.
-export async function connectDaemon(socketPath = daemonSocket(), signal?: AbortSignal): Promise<DaemonConnection> {
-  const client = await openRoute(socketPath, signal);
+export async function connectDaemon(socketPath = daemonSocket(), signal?: AbortSignal, phone = false): Promise<DaemonConnection> {
+  const client = await openRoute(socketPath, signal, phone);
   try {
     await client.call("hello", { protocol_version: PROTOCOL_VERSION, client: "chauffeur-mobile-host" });
     signal?.throwIfAborted();
@@ -27,9 +27,15 @@ export async function connectDaemon(socketPath = daemonSocket(), signal?: AbortS
   } catch (error) { client.close(); throw error; }
 }
 
-async function openRoute(socketPath: string, signal?: AbortSignal): Promise<DaemonConnection> {
+/**
+ * A phone session's own connection: the daemon takes its calls for the phone's (`Access::Phone`),
+ * whatever started this host, and keeps what stays on the Mac from it.
+ */
+export const connectPhone = () => connectDaemon(daemonSocket(), undefined, true);
+
+async function openRoute(socketPath: string, signal?: AbortSignal, phone = false): Promise<DaemonConnection> {
   signal?.throwIfAborted();
-  const socket = new WebSocket("ws://localhost/ws", { createConnection: () => createConnection({ path: socketPath }), maxPayload: 2 * 1024 * 1024, handshakeTimeout: 5000 });
+  const socket = new WebSocket(phone ? "ws://localhost/ws?client=phone" : "ws://localhost/ws", { createConnection: () => createConnection({ path: socketPath }), maxPayload: 2 * 1024 * 1024, handshakeTimeout: 5000 });
   const abort = () => socket.terminate();
   signal?.addEventListener("abort", abort, { once: true });
   let nextId = 0;

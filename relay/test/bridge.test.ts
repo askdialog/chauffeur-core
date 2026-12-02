@@ -6,11 +6,11 @@ import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
 import { generateIdentity, peerIdFromPrivateKey, randomToken, joinRelay, securePairing, JsonChannel, HISTORY_PAGE_TOO_LARGE } from "@chauffeur/remote";
 import { startRelay } from "../src/server";
-import { allowedRequest, createBridge, phoneCanvas } from "../src/bridge";
+import { allowedRequest, createBridge, phoneCanvas, REVIEW_TOO_LARGE } from "../src/bridge";
 import { connectDaemon, openPreview } from "../src/daemon";
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
-async function fixture(adaptiveHistory = false) {
+async function fixture(adaptiveHistory = false, largeReview = false) {
   const folder = await mkdtemp(join(tmpdir(), "chauffeur-mobile-"));
   cleanup.push(() => rm(folder, { recursive: true, force: true }));
   const socket = join(folder, "daemon.sock");
@@ -25,7 +25,8 @@ async function fixture(adaptiveHistory = false) {
     const request = JSON.parse(data.toString()); calls.push(request.method);
     const results: Record<string, unknown> = { hello: { protocol_version: 1 }, "workspace.list": { workspaces: [{ id: "w", title: "Private workspace" }] }, "events.history": { events: [{ seq: 1, text: "🛠️".repeat(adaptiveHistory && request.params.limit > 25 ? 90_000 : 30_000) }] }, "events.subscribe": { subscription: "s", last_seq: 1 }, "chat.send": { id: "c" },
       "repos.cached": { repos: [{ name: "web", key: "web", full_name: "acme/web", clone_path: "/Users/me/src/web", is_default: true }, { name: "api", key: "api", full_name: "acme/api", clone_path: null, is_default: false }] },
-      "workspace.create": { workspace: { id: "n", state: "creating" }, chat: null } };
+      "workspace.create": { workspace: { id: "n", state: "creating" }, chat: null },
+      "reviews.info": { subjects: [{ id: "s", title: largeReview ? "x".repeat(1_000_000) : "Subject" }], moved: [], projection: { overview: "p".repeat(400_000) }, reports: [{ id: "r" }], followups: [{ id: "f" }] } };
     const event = (subscription: string, event: unknown) => ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { subscription, envelope: { seq: null, event } } }));
     if (request.method === "events.subscribe" && request.params.workspaces.length) {
       event("t", { scope: "workspace", workspace_id: "w", event: { type: "terminal_output", terminal_id: "x", data: "secret" } });
@@ -263,4 +264,16 @@ test("the phone reaches the weekly review's four calls with their own params onl
   expect(allowedRequest("reviews.prepare_fix", { subject_id: "s" })).toBe(true);
   expect(allowedRequest("reviews.prepare_fix", {})).toBe(false);
   for (const method of ["reviews.refresh", "reviews.follow_up"]) expect(allowedRequest(method, {})).toBe(false);
+});
+
+test("the phone gets the review's subjects only, and an answer too large is refused without closing the session", async () => {
+  const f = await fixture();
+  await f.bridge.approve();
+  const review = await f.request("reviews.info", {});
+  expect(review.error).toBeUndefined();
+  expect(review.result).toMatchObject({ subjects: [{ id: "s" }], projection: null, reports: [], followups: [] });
+  const large = await fixture(false, true);
+  await large.bridge.approve();
+  expect((await large.request("reviews.info", {})).error).toBe(REVIEW_TOO_LARGE);
+  expect((await large.request("workspace.list", {})).error).toBeUndefined();
 });

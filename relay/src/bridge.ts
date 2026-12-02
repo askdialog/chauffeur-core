@@ -1,7 +1,7 @@
 import { JsonChannel, HISTORY_PAGE_EVENTS, HISTORY_PAGE_BYTES, HISTORY_PAGE_TOO_LARGE, Tunnels, type TunnelEnd, type TunnelHandle } from "@chauffeur/remote";
-import type { CanvasResult, ReposListResult } from "@chauffeur/protocol";
+import type { CanvasResult, ReposListResult, ReviewsInfo } from "@chauffeur/protocol";
 import { MOBILE_HOST_METHODS, PHONE_METHODS } from "@chauffeur/protocol";
-import { connectDaemon, daemonSocket, openPreview, type DaemonConnection } from "./daemon";
+import { connectPhone, daemonSocket, openPreview, type DaemonConnection } from "./daemon";
 
 // Declared with each method (`#[access(.., phone)]` in chauffeur-protocol).
 const METHODS = new Set<string>(PHONE_METHODS);
@@ -82,6 +82,18 @@ async function clonedRepos(connection: DaemonConnection, params: unknown) {
   if (missing.length) throw new Error(`Not cloned on this Mac: ${missing.join(", ")}`);
 }
 
+/**
+ * The weekly review as the phone shows it: its subjects and what moved. Patterns, experiments,
+ * report history and follow-ups stay on the Mac's screen, and would only weigh on the session.
+ */
+export function phoneReviews(info: ReviewsInfo): ReviewsInfo {
+  return { ...info, projection: null, reports: [], followups: [] };
+}
+
+/** Under the session's 1 MiB message limit, with room for the reply's envelope. */
+export const REVIEW_REPLY_BYTES = 900 * 1024;
+export const REVIEW_TOO_LARGE = "The weekly review is too large to show on the phone: open Reviews on your Mac. A decision sent was recorded there.";
+
 /** A phone needs screen availability, never the Mac server's filesystem capability URLs. */
 export function phoneCanvas(canvas: CanvasResult): CanvasResult {
   const screen = (item: CanvasResult["unsorted"][number]) => ({ ...item, url: item.url ? "canvas:available" : undefined });
@@ -129,7 +141,7 @@ function forwarded(event: unknown, transferSubscriptions: Set<string>, setups: S
   return !transferSubscriptions.has(params?.subscription ?? "");
 }
 
-export function createBridge(channel: JsonChannel, connect: () => Promise<DaemonConnection> = connectDaemon, onClose: (reason: string) => void = () => {}, options: {
+export function createBridge(channel: JsonChannel, connect: () => Promise<DaemonConnection> = connectPhone, onClose: (reason: string) => void = () => {}, options: {
   onGreeting?: () => Promise<void>;
   authorization?: Record<string, unknown>;
   beforeCall?: () => Promise<void>;
@@ -198,10 +210,14 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
         const { subscription } = message.params as { subscription: string };
         subscriptions.delete(subscription); transferSubscriptions.delete(subscription);
       }
+      const reviews = message.method!.startsWith("reviews.") ? phoneReviews(result as ReviewsInfo) : null;
       if (message.method === "events.history" && Buffer.byteLength(JSON.stringify({ type: "result", id, result }), "utf8") > HISTORY_PAGE_BYTES) {
         reply(null, HISTORY_PAGE_TOO_LARGE);
-      } else reply(message.method === "design.canvas" ? phoneCanvas(result as CanvasResult)
-        : message.method === "repos.cached" ? phoneRepos(result as ReposListResult) : result);
+      } else if (reviews && Buffer.byteLength(JSON.stringify({ type: "result", id, result: reviews }), "utf8") > REVIEW_REPLY_BYTES) {
+        // Closing the session would lose the answer the same way, and every read after it.
+        reply(null, REVIEW_TOO_LARGE);
+      } else reply(reviews ?? (message.method === "design.canvas" ? phoneCanvas(result as CanvasResult)
+        : message.method === "repos.cached" ? phoneRepos(result as ReposListResult) : result));
     }, (error: Error) => reply(null, error.message)).finally(() => pending.delete(id));
   };
   return {

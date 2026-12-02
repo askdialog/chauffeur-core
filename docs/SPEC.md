@@ -322,9 +322,10 @@ while typing. In the daemon:
   `reviews.follow_up`. Once the weekly review has counted and started its fixes, when a subject is
   open, the daemon publishes `weekly_review_ready` (the latest Sunday only, after a catch-up); the
   host pushes it as its own kind, "Your weekly review is ready.", under the `weekly_review`
-  preference (on for a phone that opts in, off for a grant saved before it). The daemon knows the
-  host it runs by its process (`Access::Phone`) and refuses to apply a permission subject from it,
-  "Allow this on your Mac" (`PERMISSIONS_STAY_ON_THE_MAC`, a cautious default awaiting Justin).
+  preference (on for a phone that opts in, off for a grant saved before it). The daemon takes a
+  call for the phone's (`Access::Phone`) from the mobile host it runs, by process, or from a phone
+  session's connection, which says so, and refuses to apply a permission subject from it, "Allow
+  this on your Mac" (`PERMISSIONS_STAY_ON_THE_MAC`, a cautious default awaiting Justin).
 - `reviews.info` returns the subjects of the latest refresh and any applied, postponed, or decided
   in the last 28 days, heaviest first, with their series and decisions, and what moved at the latest
   weekly count: new (first proposed since), up or down (its last two weeks), withdrawn, returned

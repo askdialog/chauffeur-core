@@ -17,8 +17,9 @@ pub enum Access {
     Private,
     /// The Unix socket, from a process under a sidecar: what an agent may do in a workspace.
     Agent,
-    /// The Unix socket, from the mobile host the daemon supervises: the user's rights, as
-    /// `Private`, the host forwarding only the phone's methods. Kept apart for what stays on the
+    /// The Unix socket, for the phone: from the mobile host the daemon supervises, or a phone
+    /// session's connection that says so. The user's rights, as `Private`, the host forwarding
+    /// only the phone's methods. Kept apart for what stays on the
     /// Mac (`chauffeurd`'s `reviews::PERMISSIONS_STAY_ON_THE_MAC`).
     Phone,
     /// The TCP endpoint with the daemon's token: the app.

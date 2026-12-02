@@ -121,10 +121,15 @@ The phone lists the weekly review's subjects and decides them (decided with Just
 see [reviews-subjects-and-decisions](adr/reviews-subjects-and-decisions.md)). The bridge forwards
 `reviews.info` with no params, `reviews.decide` with `subject_ids`, `action`, `note` and
 `idempotency_key` only, `reviews.undo` and `reviews.prepare_fix`; refreshing the review and
-experiments' follow-up stay the Mac's. The daemon tells the host's connections apart by the
-process it supervises (`Access::Phone`) and refuses to apply a permission subject there: "Allow
-this on your Mac". A host started by hand is not recognised and calls as the user.
+experiments' follow-up stay the Mac's. The daemon takes a call for the phone's (`Access::Phone`)
+when it comes from the mobile host it supervises, by process, or from a phone session's own
+connection, which says so (`/ws?client=phone`, so a host started by hand too), and refuses there
+to apply a permission subject: "Allow this on your Mac". The host trims Reviews answers to the
+subjects and what moved, and answers an error rather than close the session when one is still
+over the session's message limit.
 The Sunday review sends one push, `review`, a fixed sentence ("Your weekly review is ready.")
-and no subject; the notification's data names its kind so that a tap opens the list. A relay
-deployed before this change refuses the new kind (400): redeploy it for the push.
+and no subject; the notification's data names its kind so that a tap opens the list. Like the
+other kinds, it is sent live only: a host not running at that moment, or a relay refusing it, does
+not send it later. A relay deployed before this change refuses the new kind (400): redeploy it for
+the push.
 
