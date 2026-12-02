@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { act, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
-import { ComposerEditor } from "./ComposerEditor";
+import { ComposerEditor, visualEdges } from "./ComposerEditor";
 
 type Key = { key: string; keyCode?: number; shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean; isComposing?: boolean };
 
@@ -122,4 +122,19 @@ test("mobile shortcuts wait for the editor to deliver deferred keys", async () =
       expect(keys).toEqual(["Enter"]);
     }, userAgent);
   }
+});
+
+test("↑ and ↓ leave the composer only from the first and last rows as shown", () => {
+  const row = (n: number) => ({ top: n * 20, bottom: n * 20 + 18 });
+  const allLines = { top: true, bottom: true };
+  // One paragraph wrapped over three rows: the caret on its second row is on neither edge.
+  expect(visualEdges(row(1), row(0), row(2), allLines)).toEqual({ top: false, bottom: false });
+  expect(visualEdges(row(0), row(0), row(2), allLines)).toEqual({ top: true, bottom: false });
+  expect(visualEdges(row(2), row(0), row(2), allLines)).toEqual({ top: false, bottom: true });
+  // A row taller than the first one (a chip) still counts as the same row.
+  expect(visualEdges({ top: 2, bottom: 26 }, row(0), row(2), allLines).top).toBe(true);
+  // The second line of the text is never the first row, wherever its box lies.
+  expect(visualEdges(row(0), row(0), row(2), { top: false, bottom: true }).top).toBe(false);
+  // Not laid out: the text's own lines decide.
+  expect(visualEdges(null, null, null, { top: true, bottom: false })).toEqual({ top: true, bottom: false });
 });

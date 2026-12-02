@@ -31,6 +31,28 @@ export type ComposerEditorHandle = {
   insert: (text: string) => void;
 };
 
+type Box = { top: number; bottom: number };
+
+/**
+ * Whether the caret is on the text's first / last line as shown: a paragraph wrapped over several
+ * rows is several lines here, so ↑ from its second row moves the caret, not out of the editor.
+ * `caret`, `start` and `end` are the boxes of the caret and of the text's first and last
+ * positions; without them (the editor not laid out), the text's own lines decide.
+ */
+export function visualEdges(
+  caret: Box | null,
+  start: Box | null,
+  end: Box | null,
+  lines: { top: boolean; bottom: boolean },
+): { top: boolean; bottom: boolean } {
+  if (!caret || !start || !end) return lines;
+  // A box on the same row overlaps it vertically; rows of different heights (an inline chip) too.
+  return {
+    top: lines.top && caret.top < start.bottom,
+    bottom: lines.bottom && caret.bottom > end.top,
+  };
+}
+
 export function ComposerEditor({
   ref,
   value,
@@ -68,10 +90,17 @@ export function ComposerEditor({
     () => ({
       focus: () => view.current?.focus(),
       edges: () => {
-        const state = view.current?.state;
-        if (!state || !state.selection.main.empty) return { top: false, bottom: false };
-        const line = state.doc.lineAt(state.selection.main.head);
-        return { top: line.number === 1, bottom: line.number === state.doc.lines };
+        const current = view.current;
+        const main = current?.state.selection.main;
+        if (!current || !main?.empty) return { top: false, bottom: false };
+        const { doc } = current.state;
+        const line = doc.lineAt(main.head);
+        return visualEdges(
+          current.coordsAtPos(main.head, main.assoc < 0 ? -1 : 1),
+          current.coordsAtPos(0, 1),
+          current.coordsAtPos(doc.length, -1),
+          { top: line.number === 1, bottom: line.number === doc.lines },
+        );
       },
       insert: (text) => {
         const current = view.current;
