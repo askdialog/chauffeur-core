@@ -609,6 +609,64 @@ pub async fn listing() -> Vec<RunningProcess> {
         .collect()
 }
 
+/// A process and what it uses, as `ps` reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProcessUsage {
+    pub pid: i32,
+    pub ppid: i32,
+    /// Resident memory, in kilobytes.
+    pub rss_kb: u64,
+    /// `ps`'s `%cpu`: a recent average on macOS, the process's lifetime one on Linux.
+    pub cpu_percent: f64,
+    /// Seconds since it started.
+    pub age_secs: u64,
+    pub command: String,
+}
+
+/// Every process and what it uses: one `ps`, without `listing`'s scan of working directories.
+pub async fn usage() -> Vec<ProcessUsage> {
+    let output = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,rss=,%cpu=,etime=,command="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .await;
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(parse_usage)
+        // This very `ps`.
+        .filter(|p| !(p.ppid == std::process::id() as i32 && p.command.starts_with("ps -axo")))
+        .collect()
+}
+
+fn parse_usage(line: &str) -> Option<ProcessUsage> {
+    let mut fields = line.split_whitespace();
+    Some(ProcessUsage {
+        pid: fields.next()?.parse().ok()?,
+        ppid: fields.next()?.parse().ok()?,
+        rss_kb: fields.next()?.parse().ok()?,
+        cpu_percent: fields.next()?.replace(',', ".").parse().ok()?,
+        age_secs: elapsed_secs(fields.next()?)?,
+        command: fields.collect::<Vec<_>>().join(" "),
+    })
+}
+
+/// `ps`'s `etime`: `[[dd-]hh:]mm:ss`.
+fn elapsed_secs(etime: &str) -> Option<u64> {
+    let (days, clock) = match etime.split_once('-') {
+        Some((days, clock)) => (days.parse::<u64>().ok()?, clock),
+        None => (0, etime),
+    };
+    let mut secs = 0;
+    for part in clock.split(':') {
+        secs = secs * 60 + part.parse::<u64>().ok()?;
+    }
+    Some(days * 86_400 + secs)
+}
+
 /// The Nx daemons running in `dir`, to stop once its workspace is left alone: only when nothing
 /// else runs there (a dev server, tests, an `nx` command in a terminal…), the daemons' own
 /// workers and idle shells aside. Nx starts a daemon again on its next command.
@@ -845,6 +903,24 @@ async fn docker(args: &[&str], env: &ShellEnv, timeout: Duration) -> Docker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ps_usage_lines_read_memory_cpu_and_age() {
+        let line = "  412   1  204800  12,5 2-03:04:05 node /x/mcp-server-playwright --headless";
+        assert_eq!(
+            parse_usage(line),
+            Some(ProcessUsage {
+                pid: 412,
+                ppid: 1,
+                rss_kb: 204_800,
+                cpu_percent: 12.5,
+                age_secs: 2 * 86_400 + 3 * 3600 + 4 * 60 + 5,
+                command: "node /x/mcp-server-playwright --headless".into(),
+            })
+        );
+        assert_eq!(elapsed_secs("07:09"), Some(429));
+        assert_eq!(parse_usage("garbage"), None);
+    }
 
     const NX: &str = "/usr/bin/node --conditions development /ws/.worktrees/abc-1/shop/node_modules/.pnpm/nx@23.2.1/node_modules/nx/dist/src/daemon/server/start.js";
 

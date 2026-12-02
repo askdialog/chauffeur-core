@@ -344,7 +344,7 @@ enum Delivery {
     Refused(String),
 }
 
-fn os_version() -> Option<String> {
+pub(crate) fn os_version() -> Option<String> {
     static VERSION: LazyLock<Option<String>> = LazyLock::new(|| {
         let output = if cfg!(target_os = "macos") {
             std::process::Command::new("sw_vers")

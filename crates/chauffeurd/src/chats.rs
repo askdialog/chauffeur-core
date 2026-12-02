@@ -1035,7 +1035,7 @@ impl ChatManager {
         });
     }
 
-    fn current(&self, id: &str) -> Result<ChatInfo> {
+    pub(crate) fn current(&self, id: &str) -> Result<ChatInfo> {
         self.d()
             .store
             .chat(id)?
@@ -2949,6 +2949,17 @@ impl ChatManager {
             .lock()
             .unwrap()
             .insert(chat_id.to_string(), std::time::Instant::now());
+    }
+
+    /// The chats whose agent session is open, each with how long it has done nothing.
+    pub fn live_sessions(&self) -> Vec<(String, std::time::Duration)> {
+        let live: Vec<String> = self.live.lock().unwrap().iter().cloned().collect();
+        live.into_iter()
+            .map(|id| {
+                let quiet = self.quiet_for(&id);
+                (id, quiet)
+            })
+            .collect()
     }
 
     /// How long a chat has done nothing (since the daemon started, for one silent since).

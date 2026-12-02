@@ -43,6 +43,7 @@ shlex.workspace = true
 semver.workspace = true
 tar.workspace = true
 flate2.workspace = true
+zip.workspace = true
 zstd.workspace = true
 zeroize.workspace = true
 ed25519-dalek.workspace = true

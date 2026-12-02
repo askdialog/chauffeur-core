@@ -68,6 +68,10 @@ pub struct UserSettings {
     /// Report the app's error toasts to Chauffeur's Sentry: `always`, `ask` (each toast offers it)
     /// or `never`. Only packaged builds can (docs/adr/error-reports-to-sentry.md).
     pub error_reports: ErrorReports,
+    /// While debug mode is on, when it turns itself off: the daemon and the sidecar log at `debug`
+    /// level and the daemon writes `logs/resources.log` until then
+    /// (docs/adr/debug-mode-and-logs-export.md). Unset or past: off.
+    pub debug_until: Option<chrono::DateTime<chrono::FixedOffset>>,
     /// Talk to Linear at all (tests and offline setups turn it off).
     pub linear_enabled: bool,
     /// Move attached Linear tickets to In Progress when a workspace starts on them.
@@ -579,6 +583,7 @@ impl Default for UserSettings {
             prompt_suggestions: true,
             resume_interrupted_turns: true,
             error_reports: ErrorReports::default(),
+            debug_until: None,
             linear_enabled: true,
             linear_start_tickets: true,
             clone_local_claude_settings: true,

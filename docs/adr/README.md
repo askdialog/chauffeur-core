@@ -206,3 +206,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Reviews are subjects to decide, each arriving with its fix prepared](reviews-subjects-and-decisions.md) | 2026-11-27 | accepted; one question left open |
 | [Each workspace has a board its agent keeps: steps and a note](workspace-board.md) | 2026-11-28 | accepted |
 | [A Claude exploration's sandbox reaches macOS's trustd, so that `gh` verifies GitHub's certificate](exploration-sandbox-reaches-trustd.md) | 2026-11-30 | accepted |
+| [Debug mode for 24 hours, and a scrubbed export of the logs](debug-mode-and-logs-export.md) | 2026-12-02 | accepted |

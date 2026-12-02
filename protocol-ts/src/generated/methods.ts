@@ -208,6 +208,8 @@ import type { LoginSessionLogin } from "./LoginSessionLogin";
 import type { LoginSessionLoginParams } from "./LoginSessionLoginParams";
 import type { LoginSessionParams } from "./LoginSessionParams";
 import type { LoginSessionsResult } from "./LoginSessionsResult";
+import type { LogsExportParams } from "./LogsExportParams";
+import type { LogsExportResult } from "./LogsExportResult";
 import type { McpConnectParams } from "./McpConnectParams";
 import type { McpConnectResult } from "./McpConnectResult";
 import type { MemoryFoldersParams } from "./MemoryFoldersParams";
@@ -339,6 +341,7 @@ import type { SessionTaskParams } from "./SessionTaskParams";
 import type { SessionWithdrawParams } from "./SessionWithdrawParams";
 import type { SessionWithdrawResult } from "./SessionWithdrawResult";
 import type { SetEnvParams } from "./SetEnvParams";
+import type { SetLogLevelParams } from "./SetLogLevelParams";
 import type { SetSectionParams } from "./SetSectionParams";
 import type { SetSectionReposParams } from "./SetSectionReposParams";
 import type { SetTicketsParams } from "./SetTicketsParams";
@@ -704,6 +707,7 @@ export type ClientMethods = {
   "settings.open": [EmptyParams, EmptyParams];
   "power.get": [EmptyParams, PowerState];
   "errors.report": [ErrorReportParams, ErrorReportOutcome];
+  "logs.export": [LogsExportParams, LogsExportResult];
   "update.status": [EmptyParams, UpdateStatus];
   "update.check": [EmptyParams, UpdateStatus];
   "update.install": [EmptyParams, UpdateStatus];
@@ -835,6 +839,7 @@ export type SidecarMethods = {
   "package.open": [PackageCryptParams, PackageCryptResult];
   "sidecar.ping": [PingParams, PingResult];
   "sidecar.set_env": [SetEnvParams, Empty];
+  "sidecar.set_log_level": [SetLogLevelParams, Empty];
 };
 
 /** Sidecar → daemon requests (`SidecarToDaemon`): `[params, result]`. */
@@ -1141,6 +1146,7 @@ export const METHOD_NAMES = [
   "settings.open",
   "power.get",
   "errors.report",
+  "logs.export",
   "update.status",
   "update.check",
   "update.install",

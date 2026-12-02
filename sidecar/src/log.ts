@@ -16,13 +16,21 @@ function parseLevel(value: string | undefined): LogLevel {
   return value === "debug" || value === "info" || value === "warn" || value === "error" ? value : "info";
 }
 
+// The level of every logger not given its own: `CHAUFFEUR_SIDECAR_LOG` at start, then as the
+// daemon sets it (`sidecar.set_log_level`, debug mode).
+let sharedLevel: LogLevel = parseLevel(process.env.CHAUFFEUR_SIDECAR_LOG);
+
+export function setLogLevel(level: LogLevel): void {
+  sharedLevel = level;
+}
+
 export function createLogger(
   scope = "sidecar",
-  level: LogLevel = parseLevel(process.env.CHAUFFEUR_SIDECAR_LOG),
+  level?: LogLevel,
   write: (line: string) => void = (line) => process.stderr.write(line),
 ): Logger {
   const log = (at: LogLevel, message: string, details: unknown[]) => {
-    if (ORDER[at] < ORDER[level]) return;
+    if (ORDER[at] < ORDER[level ?? sharedLevel]) return;
     const suffix = details.map(formatDetail).join(" ");
     write(`${new Date().toISOString()} ${at.toUpperCase()} [${scope}] ${message}${suffix ? ` ${suffix}` : ""}\n`);
   };
