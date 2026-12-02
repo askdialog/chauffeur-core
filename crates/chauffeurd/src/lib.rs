@@ -42,6 +42,7 @@ pub mod codex_cli;
 pub mod comments;
 pub mod conductor;
 pub mod daily_review;
+pub mod debug_mode;
 pub mod deck;
 pub mod deck_export;
 pub mod design;
@@ -70,6 +71,7 @@ pub mod jev;
 pub mod linear;
 pub mod linked_files;
 pub mod login;
+pub mod logs_export;
 pub mod memory_notes;
 pub mod memory_pass;
 pub mod mentions;
@@ -94,6 +96,7 @@ pub mod relay_events;
 pub mod relay_ports;
 pub mod remote;
 pub mod repos;
+pub mod resource_snapshot;
 pub mod review_wake;
 pub mod reviews;
 pub mod routines;
@@ -214,6 +217,7 @@ pub struct Daemon {
     pub mentions: Arc<mentions::Mentions>,
     /// Reports of the app's error toasts to Chauffeur's Sentry.
     pub error_reports: Arc<error_reports::ErrorReports>,
+    pub debug_mode: debug_mode::DebugMode,
     pub shutdown: tokio_util::sync::CancellationToken,
 }
 
@@ -302,6 +306,7 @@ impl Daemon {
             downloads: downloads::Downloads::default(),
             extension_web: Default::default(),
             error_reports,
+            debug_mode: Default::default(),
             shutdown,
         });
         Ok(daemon)

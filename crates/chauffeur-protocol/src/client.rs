@@ -1441,6 +1441,13 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         ErrorsReport(ErrorReportParams) -> ErrorReportOutcome,
+        /// Zips the files of `~/.chauffeur/logs/` (the last 50 MB of each), every line scrubbed of
+        /// the home folder and credentials, with an `about.txt`, into the Downloads folder
+        /// (docs/adr/debug-mode-and-logs-export.md).
+        #[serde(rename = "logs.export")]
+        #[access(User)]
+        #[relay(Local)]
+        LogsExport(LogsExportParams) -> LogsExportResult,
         /// Whether a newer packaged Chauffeur is published, and where its installation stands.
         #[serde(rename = "update.status")]
         #[access(Any)]
@@ -4190,6 +4197,10 @@ pub struct AppSettings {
     pub error_reports: ErrorReports,
     /// This build can report errors: only packaged builds carry Sentry's address.
     pub error_reports_available: bool,
+    /// While debug mode is on, when it turns itself off (RFC 3339); none when it is off
+    /// (docs/adr/debug-mode-and-logs-export.md).
+    #[serde(default)]
+    pub debug_until: Option<String>,
     /// `~/.chauffeur/settings.toml`, which holds every other setting.
     pub file: String,
     /// Why the file's current content is not in force (it does not parse).
@@ -4573,6 +4584,9 @@ pub struct SettingsUpdate {
     pub workers: Option<WorkerConfiguration>,
     #[serde(default)]
     pub error_reports: Option<ErrorReports>,
+    /// True turns debug mode on for 24 hours from now (again, when it is on); false turns it off.
+    #[serde(default)]
+    pub debug_mode: Option<bool>,
 }
 
 /// `[search]` in `settings.toml`: search by meaning, beside keywords.
@@ -4608,6 +4622,22 @@ pub struct SearchUpdate {
     /// Empty: the default model again.
     #[serde(default)]
     pub embedding_model: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, Default)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct LogsExportParams {
+    /// Shows the zip in Finder (in the file manager on Linux) once written.
+    #[serde(default)]
+    pub reveal: bool,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct LogsExportResult {
+    /// The zip, absolute, in the Downloads folder.
+    pub path: String,
 }
 
 /// An error toast of the app to report.

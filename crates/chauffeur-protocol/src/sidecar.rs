@@ -139,6 +139,10 @@ methods! {
         /// (`env.reload`). Sessions, model and usage reads, logins; running sessions keep theirs.
         #[serde(rename = "sidecar.set_env")]
         SetEnv(SetEnvParams) -> Empty,
+        /// The level of the sidecar's own log from now on (debug mode,
+        /// docs/adr/debug-mode-and-logs-export.md); its sessions keep running.
+        #[serde(rename = "sidecar.set_log_level")]
+        SetLogLevel(SetLogLevelParams) -> Empty,
     }
 }
 
@@ -262,6 +266,34 @@ pub struct McpConnectResult {
 #[ts(export)]
 #[ts(optional_fields)]
 pub struct PingParams {}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct SetLogLevelParams {
+    pub level: SidecarLogLevel,
+}
+
+/// The sidecar's log levels, as `CHAUFFEUR_SIDECAR_LOG` names them.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum SidecarLogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl SidecarLogLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SidecarLogLevel::Debug => "debug",
+            SidecarLogLevel::Info => "info",
+            SidecarLogLevel::Warn => "warn",
+            SidecarLogLevel::Error => "error",
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, Default)]
 #[ts(export)]

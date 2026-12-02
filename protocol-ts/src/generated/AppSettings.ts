@@ -47,6 +47,11 @@ error_reports: ErrorReports,
  */
 error_reports_available: boolean, 
 /**
+ * While debug mode is on, when it turns itself off (RFC 3339); none when it is off
+ * (docs/adr/debug-mode-and-logs-export.md).
+ */
+debug_until: string | null, 
+/**
  * `~/.chauffeur/settings.toml`, which holds every other setting.
  */
 file: string, 

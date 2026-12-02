@@ -126,6 +126,10 @@ impl Sidecar {
             .current_dir(&daemon.paths.home)
             .env_clear()
             .envs(daemon.shell_env.vars())
+            .env(
+                "CHAUFFEUR_SIDECAR_LOG",
+                crate::debug_mode::sidecar_level(&daemon.settings.get()).as_str(),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(log))

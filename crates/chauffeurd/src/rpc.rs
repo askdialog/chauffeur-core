@@ -1034,6 +1034,9 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             let mode = daemon.settings.get().error_reports;
             to_value(daemon.error_reports.report(mode, params).await?)
         }
+        ClientCall::LogsExport(params) => {
+            to_value(crate::logs_export::export(daemon, params).await?)
+        }
         ClientCall::UpdateStatus(_) => to_value(daemon.updates.status()),
         ClientCall::UpdateCheck(_) => to_value(daemon.updates.check_now(daemon).await),
         ClientCall::UpdateInstall(_) => to_value(daemon.updates.install(daemon)?),

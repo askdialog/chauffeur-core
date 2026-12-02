@@ -1047,6 +1047,7 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, access: Access) 
                 // Long calls (workspace.wait) must not block the connection.
                 tokio::spawn(
                     async move {
+                        let started = std::time::Instant::now();
                         // A moved workspace's chats are answered by the machine it runs on.
                         let result = match daemon.relay.target(&daemon, &call).await {
                             Ok(Some(target)) => {
@@ -1058,6 +1059,12 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, access: Access) 
                             Ok(None) => crate::rpc::handle_from(&daemon, access, call).await,
                             Err(error) => Err(error),
                         };
+                        // What debug mode records of a call: never its params nor its result.
+                        tracing::debug!(
+                            elapsed_ms = started.elapsed().as_millis() as u64,
+                            ok = result.is_ok(),
+                            "request answered"
+                        );
                         let response = match result {
                             Ok(value) => Response::ok(id, value),
                             Err(error) => Response::err(

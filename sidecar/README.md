@@ -43,7 +43,7 @@ Environment:
 |---|---|
 | `CHAUFFEUR_CLAUDE_PATH` | Claude Code binary to run instead of the embedded one. |
 | `CHAUFFEUR_CODEX_PATH` | Codex binary to run instead of `codex` on `PATH`. |
-| `CHAUFFEUR_SIDECAR_LOG` | `debug`, `info` (default), `warn`, `error`. `debug` includes the agents' stderr. |
+| `CHAUFFEUR_SIDECAR_LOG` | `debug`, `info` (default), `warn`, `error`. `debug` includes the agents' stderr. The daemon sets it: its own `CHAUFFEUR_SIDECAR_LOG` when set, else `debug` in debug mode; it changes it at runtime with `sidecar.set_log_level`. |
 | `CHAUFFEUR_SIDECAR_TRACE` | File to append every raw SDK message / app-server notification to (JSON lines), for debugging. |
 
 Agents inherit the sidecar's environment plus the session's `env`.

@@ -26,6 +26,7 @@ import { copyClaudeSession } from "./agents/claude/session-copy.ts";
 import { openPackage, sealPackage } from "./package-crypto.ts";
 import type { SessionManager } from "./sessions.ts";
 import { SIDECAR_VERSION } from "./version.ts";
+import { setLogLevel, type LogLevel } from "./log.ts";
 
 type Handlers = {
   [M in keyof SidecarMethods]: (params: unknown) => Promise<SidecarMethods[M][1]> | SidecarMethods[M][1];
@@ -209,6 +210,10 @@ export function createDispatcher(
       replaceEnvironment(environment, stringMap(object(params).env));
       return {};
     },
+    "sidecar.set_log_level": (params) => {
+      setLogLevel(logLevel(object(params).level));
+      return {};
+    },
   };
 
   return (method, params) => {
@@ -380,6 +385,14 @@ function contextDetail(value: unknown): ContextDetail {
   if (value === undefined || value === null) return "summary";
   if (value !== "summary" && value !== "full") throw invalid("detail must be summary or full");
   return value;
+}
+
+const LOG_LEVELS: readonly LogLevel[] = ["debug", "info", "warn", "error"];
+
+function logLevel(value: unknown): LogLevel {
+  const level = LOG_LEVELS.find((l) => l === value);
+  if (level === undefined) throw invalid(`level must be one of ${LOG_LEVELS.join(", ")}`);
+  return level;
 }
 
 function agentKind(value: unknown): AgentKind {

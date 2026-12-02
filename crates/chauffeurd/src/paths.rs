@@ -23,6 +23,8 @@ pub struct Paths {
     /// `/tmp/chauffeur-<uid>`, short enough for Claude Code to keep it (`CHAUFFEUR_TMP_DIR`
     /// overrides it).
     pub explore_tmp_root: PathBuf,
+    /// Where exported logs go: `~/Downloads` (`CHAUFFEUR_DOWNLOADS_DIR` overrides it).
+    pub downloads_dir: PathBuf,
 }
 
 impl Paths {
@@ -44,6 +46,10 @@ impl Paths {
             .map(PathBuf::from)
             .unwrap_or_else(|| user_home.join("chauffeur").join("repos"));
         let mut paths = Paths::new(home, workspaces_dir, repos_dir);
+        paths.downloads_dir = std::env::var_os("CHAUFFEUR_DOWNLOADS_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| user_home.join("Downloads"));
         paths.explore_tmp_root = std::env::var_os("CHAUFFEUR_TMP_DIR")
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
@@ -66,6 +72,8 @@ impl Paths {
             archive_dir: home.join("archive"),
             // Tests: inside their temporary home. A daemon gets `/tmp/chauffeur-<uid>` (from_env).
             explore_tmp_root: home.join("explore-tmp"),
+            // Tests: inside their temporary home. A daemon gets `~/Downloads` (from_env).
+            downloads_dir: home.join("downloads"),
             home,
             workspaces_dir,
             repos_dir,

@@ -3,7 +3,7 @@
 // at once; the rest of settings.toml opens in the editor from General.
 
 import type { AppSettings, ErrorReports, Forge, KeepAwake, OllamaPull, Palette, RepoSetting, SearchStatus, SettingsUpdate, ShortcutId, UpdateStatus } from "@chauffeur/protocol";
-import { ArrowRightLeft, Bell, CircleUser, Bot, Coffee, Cpu, ExternalLink, FileText, FolderGit2, GitBranch, Info, Keyboard, KeyRound, Layers, MessageSquareText, Palette as PaletteIcon, Play, Plus, Power, Package, ScrollText, Search, Settings2, Smartphone, Type, X } from "lucide-react";
+import { ArrowRightLeft, Bell, Bug, Download, CircleUser, Bot, Coffee, Cpu, ExternalLink, FileText, FolderGit2, GitBranch, Info, Keyboard, KeyRound, Layers, MessageSquareText, Palette as PaletteIcon, Play, Plus, Power, Package, ScrollText, Search, Settings2, Smartphone, Type, X } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { effectiveLoadout, type ModelChoice } from "@/lib/models";
 import { GithubSetup } from "./GithubSetup";
@@ -25,6 +25,7 @@ import { searchSettings, type SettingsSection } from "@/lib/settingsSearch";
 import { MEMBERS_ONLY_SECTIONS } from "@/lib/members";
 import { errorMessage } from "@/lib/rpc";
 import { setErrorReports } from "@/state/errorReports";
+import { debugModeLabel } from "@/lib/debugMode";
 import { secretStore } from "@/lib/secretStore";
 import { daemonMismatch, updateNote } from "@/lib/about";
 import { pullLabel } from "@/lib/localModels";
@@ -369,6 +370,7 @@ function General({ settings, update, busy, onError }: SectionProps & { onError: 
         icon={<Power size={13} />}
       />
       {settings.error_reports_available && <ErrorReportsChoice settings={settings} update={update} busy={busy} />}
+      <DebugMode settings={settings} update={update} busy={busy} />
       <Field label="Daemon port" hint="from the daemon's next start">
         <NumberField value={settings.daemon_port} min={1024} max={65535} busy={busy} onSave={(v) => update({ daemon_port: v })} testId="daemon-port" />
       </Field>
@@ -381,6 +383,45 @@ function General({ settings, update, busy, onError }: SectionProps & { onError: 
             <FileText size={12} /> Open
           </Button>
         </div>
+      </Field>
+    </>
+  );
+}
+
+/** Debug mode, for 24 hours, and the export of the logs to hand over (`debug_until`, `logs.export`). */
+function DebugMode({ settings, update, busy }: SectionProps) {
+  const [exporting, setExporting] = useState(false);
+  const until = debugModeLabel(settings.debug_until);
+  const exportLogs = async () => {
+    setExporting(true);
+    try {
+      const { path } = await client.call("logs.export", { reveal: true });
+      toast(`Logs exported to ${path.split("/").pop() ?? path} in Downloads`);
+    } catch (err) {
+      toast(`Could not export the logs: ${errorMessage(err)}`, "error");
+    } finally {
+      setExporting(false);
+    }
+  };
+  return (
+    <>
+      <Switch
+        label="Debug mode"
+        hint={
+          until
+            ? `${until}. Detailed logs, and every 5 minutes the memory and CPU of the agents and what they launched. Never what is said to or by them.`
+            : "For 24 hours: detailed logs, and every 5 minutes the memory and CPU of the agents and what they launched. Never what is said to or by them."
+        }
+        on={until !== null}
+        disabled={busy}
+        onChange={(on) => void update({ debug_mode: on })}
+        testId="debug-mode"
+        icon={<Bug size={13} />}
+      />
+      <Field label="Logs" hint="to send to whoever helps you; your home folder and anything like a token are removed">
+        <Button size="sm" onClick={() => void exportLogs()} busy={exporting} data-testid="export-logs">
+          <Download size={12} /> Export logs
+        </Button>
       </Field>
     </>
   );

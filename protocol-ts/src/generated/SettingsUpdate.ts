@@ -27,4 +27,8 @@ default_agent?: string, default_model?: string, daemon_port?: number,
 /**
  * Replaces `[transfer]` whole.
  */
-transfer?: TransferSettings, workers?: WorkerConfiguration, error_reports?: ErrorReports, };
+transfer?: TransferSettings, workers?: WorkerConfiguration, error_reports?: ErrorReports, 
+/**
+ * True turns debug mode on for 24 hours from now (again, when it is on); false turns it off.
+ */
+debug_mode?: boolean, };

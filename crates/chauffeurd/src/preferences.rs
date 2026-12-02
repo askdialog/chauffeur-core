@@ -131,6 +131,8 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
         },
         error_reports: settings.error_reports,
         error_reports_available: d.error_reports.available(),
+        debug_until: crate::debug_mode::until(&settings, chrono::Utc::now())
+            .map(|until| until.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)),
         file: d.settings.path().display().to_string(),
         file_error: d.settings.error(),
     })
@@ -255,6 +257,21 @@ pub async fn set(d: &Arc<Daemon>, update: SettingsUpdate) -> Result<AppSettings>
         d.settings
             .update(|doc| doc["error_reports"] = toml_edit::value(mode.as_str()))
             .map_err(refused)?;
+    }
+    if let Some(on) = update.debug_mode {
+        let until = on.then(|| {
+            (chrono::Local::now() + crate::debug_mode::LENGTH)
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+        });
+        d.settings
+            .update(|doc| match &until {
+                Some(until) => doc["debug_until"] = toml_edit::value(until.as_str()),
+                None => {
+                    doc.remove("debug_until");
+                }
+            })
+            .map_err(refused)?;
+        d.debug_mode.sync(d).await;
     }
     if let Some(review) = update.daily_review {
         crate::daily_review::set_settings(d, review).await?;
@@ -426,6 +443,12 @@ const TEMPLATE: &str = r#"# Chauffeur's settings. The app's Settings (⌘,) chan
 # log lines of the failed request, without your home folder nor anything like a token, and an
 # anonymous id. Only packaged builds send any.
 # error_reports = "ask"
+
+# Debug mode, until this time (RFC 3339; the settings window sets it 24 hours ahead): the daemon
+# and the agent sidecar log at debug level, and every 5 minutes logs/resources.log gets what the
+# agents and what they launched use (memory, CPU). Never what is said to or by the agents. Unset
+# or past: off.
+# debug_until = "2026-12-03T10:00:00+01:00"
 
 # A workspace whose worktree of a repo has no .claude/settings.local.json (it is gitignored) reads
 # the one of the repo's clone: the permissions you granted and the hooks you set in your terminal

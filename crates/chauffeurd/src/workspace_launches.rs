@@ -127,6 +127,21 @@ pub fn reconcile_roots(store: &Store, workspace: &str) -> Result<Vec<Launch>> {
 
 /// Unresolved registered intents only. An empty list does not prove coverage of legacy agents,
 /// detached children, services or all workspace writers, and cannot issue a source-stop receipt.
+/// The native agent processes registered by the latest launches, newest first, as (pid,
+/// workspace, chat). A pid may have ended or been reused since: the caller checks it against the
+/// processes running. For debug mode's snapshots only; it proves nothing about a stop.
+pub fn recent_roots(store: &Store) -> Result<Vec<(i32, String, String)>> {
+    store.with(|c| {
+        c.prepare(
+            "SELECT r.native_pid, l.workspace_id, l.chat_id FROM workspace_agent_roots r \
+             JOIN workspace_agent_launches l ON l.launch_id = r.launch_id \
+             ORDER BY l.launch_id DESC LIMIT 500",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect()
+    })
+}
+
 pub fn unresolved(store: &Store, workspace: &str) -> Result<Vec<Launch>> {
     let launches = store.with(|c| c.prepare("SELECT launch_id,workspace_id,chat_id,sidecar_generation,phase FROM workspace_agent_launches WHERE workspace_id=?1 AND phase!='stopped' ORDER BY launch_id")?.query_map([workspace], |r| Ok(Launch {id:r.get(0)?,workspace:r.get(1)?,chat:r.get(2)?,generation:r.get(3)?,phase:r.get(4)?}))?.collect::<rusqlite::Result<Vec<_>>>())?;
     if launches.iter().any(|l| {

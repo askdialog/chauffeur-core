@@ -20,10 +20,7 @@ pub fn main(extensions: Vec<crate::extensions::Registration>) -> anyhow::Result<
         use tracing_subscriber::layer::SubscriberExt;
         use tracing_subscriber::util::SubscriberInitExt;
         tracing_subscriber::registry()
-            .with(
-                tracing_subscriber::EnvFilter::try_from_env("CHAUFFEUR_LOG")
-                    .unwrap_or_else(|_| "info".into()),
-            )
+            .with(crate::debug_mode::log_filter())
             .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
             .with(crate::error_reports::RequestLogs)
             .init();
@@ -67,6 +64,7 @@ async fn run(paths: Paths, extensions: Vec<crate::extensions::Registration>) -> 
     crate::routines::spawn(daemon.clone());
     daemon.error_reports.spawn_flush(daemon.shutdown.clone());
     crate::idle::spawn(daemon.clone());
+    crate::debug_mode::spawn(daemon.clone());
     crate::search::spawn(daemon.clone());
     crate::power::spawn(daemon.clone());
     crate::update::spawn(daemon.clone());
