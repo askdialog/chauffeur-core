@@ -124,9 +124,9 @@ see [reviews-subjects-and-decisions](adr/reviews-subjects-and-decisions.md)). Th
 experiments' follow-up stay the Mac's. The daemon takes a call for the phone's (`Access::Phone`)
 when it comes from the mobile host it supervises, by process, or from a phone session's own
 connection, which says so (`/ws?client=phone`, so a host started by hand too), and refuses there
-to apply a permission subject: "Allow this on your Mac". The host trims Reviews answers to the
-subjects and what moved, and answers an error rather than close the session when one is still
-over the session's message limit.
+to apply a permission subject: "Allow this on your Mac". Its Reviews answers carry the subjects
+and what moved only, and the host answers an error rather than close the session when one is
+still over the session's message limit.
 The Sunday review sends one push, `review`, a fixed sentence ("Your weekly review is ready.")
 and no subject; the notification's data names its kind so that a tap opens the list. Like the
 other kinds, it is sent live only: a host not running at that moment, or a relay refusing it, does

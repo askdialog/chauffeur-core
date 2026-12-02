@@ -1,5 +1,5 @@
 import { JsonChannel, HISTORY_PAGE_EVENTS, HISTORY_PAGE_BYTES, HISTORY_PAGE_TOO_LARGE, Tunnels, type TunnelEnd, type TunnelHandle } from "@chauffeur/remote";
-import type { CanvasResult, ReposListResult, ReviewsInfo } from "@chauffeur/protocol";
+import type { CanvasResult, ReposListResult } from "@chauffeur/protocol";
 import { MOBILE_HOST_METHODS, PHONE_METHODS } from "@chauffeur/protocol";
 import { connectPhone, daemonSocket, openPreview, type DaemonConnection } from "./daemon";
 
@@ -83,14 +83,9 @@ async function clonedRepos(connection: DaemonConnection, params: unknown) {
 }
 
 /**
- * The weekly review as the phone shows it: its subjects and what moved. Patterns, experiments,
- * report history and follow-ups stay on the Mac's screen, and would only weigh on the session.
+ * Under the session's 1 MiB message limit, with room for the reply's envelope. The daemon already
+ * leaves out of a phone's Reviews answers what the phone does not show.
  */
-export function phoneReviews(info: ReviewsInfo): ReviewsInfo {
-  return { ...info, projection: null, reports: [], followups: [] };
-}
-
-/** Under the session's 1 MiB message limit, with room for the reply's envelope. */
 export const REVIEW_REPLY_BYTES = 900 * 1024;
 export const REVIEW_TOO_LARGE = "The weekly review is too large to show on the phone: open Reviews on your Mac. A decision sent was recorded there.";
 
@@ -210,14 +205,13 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
         const { subscription } = message.params as { subscription: string };
         subscriptions.delete(subscription); transferSubscriptions.delete(subscription);
       }
-      const reviews = message.method!.startsWith("reviews.") ? phoneReviews(result as ReviewsInfo) : null;
       if (message.method === "events.history" && Buffer.byteLength(JSON.stringify({ type: "result", id, result }), "utf8") > HISTORY_PAGE_BYTES) {
         reply(null, HISTORY_PAGE_TOO_LARGE);
-      } else if (reviews && Buffer.byteLength(JSON.stringify({ type: "result", id, result: reviews }), "utf8") > REVIEW_REPLY_BYTES) {
+      } else if (message.method!.startsWith("reviews.") && Buffer.byteLength(JSON.stringify({ type: "result", id, result }), "utf8") > REVIEW_REPLY_BYTES) {
         // Closing the session would lose the answer the same way, and every read after it.
         reply(null, REVIEW_TOO_LARGE);
-      } else reply(reviews ?? (message.method === "design.canvas" ? phoneCanvas(result as CanvasResult)
-        : message.method === "repos.cached" ? phoneRepos(result as ReposListResult) : result));
+      } else reply(message.method === "design.canvas" ? phoneCanvas(result as CanvasResult)
+        : message.method === "repos.cached" ? phoneRepos(result as ReposListResult) : result);
     }, (error: Error) => reply(null, error.message)).finally(() => pending.delete(id));
   };
   return {

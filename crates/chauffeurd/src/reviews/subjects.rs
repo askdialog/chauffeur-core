@@ -2056,10 +2056,32 @@ mod tests {
             "{refused:?}"
         );
         assert!(decisions(&d.store).unwrap().is_empty());
-        crate::rpc::handle_from(&d, Access::Phone, call("later"))
+        let answer = crate::rpc::handle_from(&d, Access::Phone, call("later"))
             .await
             .unwrap();
         assert_eq!(decisions(&d.store).unwrap().len(), 1);
+        d.store
+            .kv_set("reviews.projection", r#"{"generated_at":"2026-11-20T10:00:00.000Z","source_seq":1,"overview":"Earlier insights","patterns":[],"experiments":[],"gaps":[],"report_ids":[]}"#)
+            .unwrap();
+        let info: chauffeur_protocol::client::ClientCall =
+            serde_json::from_value(serde_json::json!({"method": "reviews.info", "params": {}}))
+                .unwrap();
+        for answer in [
+            answer,
+            crate::rpc::handle_from(&d, Access::Phone, info.clone())
+                .await
+                .unwrap(),
+        ] {
+            assert_eq!(answer["subjects"][0]["id"], "tests");
+            assert!(
+                answer["projection"].is_null(),
+                "the phone gets the subjects only"
+            );
+        }
+        let mac = crate::rpc::handle_from(&d, Access::Private, info)
+            .await
+            .unwrap();
+        assert_eq!(mac["projection"]["overview"], "Earlier insights");
         d.chats.sidecar.shutdown().await;
     }
 
