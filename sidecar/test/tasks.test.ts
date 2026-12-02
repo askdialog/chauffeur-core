@@ -286,7 +286,7 @@ describe("a session's tasks", () => {
     // Still stoppable, and the session stays open for it.
     await session.stopTask("bg");
     expect(query.calls).toContain("stopTask:bg");
-    expect(session.idle()).toBe(false);
+    expect(session.keptBy()).not.toEqual([]);
   });
 
   test("background tasks still keep an idle session open", async () => {
@@ -299,6 +299,6 @@ describe("a session's tasks", () => {
       session_id: "s",
     } as never);
     await flush();
-    expect(session.idle()).toBe(false);
+    expect(session.keptBy()).not.toEqual([]);
   });
 });

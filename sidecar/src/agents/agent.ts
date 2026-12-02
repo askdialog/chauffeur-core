@@ -126,10 +126,11 @@ export interface AgentSession {
    */
   mcpConnect?(server: string): Promise<McpConnectResult>;
   /**
-   * Nothing is lost by stopping it now: no turn running, no message waiting, no background task
-   * (a shell, a Monitor, a subagent) that would wake the agent when it ends.
+   * What stopping it now would lose, in words for the daemon's log: a turn running, a message
+   * waiting, a background task (a shell, a Monitor, a subagent) that would wake the agent when it
+   * ends. Empty when nothing is lost.
    */
-  idle(): boolean;
+  keptBy(): string[];
   /**
    * Ends the session and confirms its tracked native root exited. Concurrent calls share
    * confirmation; a timeout/error must reject and remain retryable. This is not proof that

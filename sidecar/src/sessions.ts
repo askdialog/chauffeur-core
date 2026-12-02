@@ -293,15 +293,16 @@ export class SessionManager {
   }
 
   /**
-   * Stops the session if nothing is lost by it (`AgentSession.idle`); the next message starts it
-   * again with its context. Resolves with whether the chat has no session now.
+   * Stops the session if nothing is lost by it (`AgentSession.keptBy`); the next message starts it
+   * again with its context. Resolves with what keeps it: empty when the chat has no session now.
    */
-  async closeIdle(chatId: string): Promise<boolean> {
+  async closeIdle(chatId: string): Promise<string[]> {
     const session = this.sessions.get(chatId);
-    if (!session) return true;
-    if (!session.idle()) return false;
+    if (!session) return [];
+    const keptBy = session.keptBy();
+    if (keptBy.length) return keptBy;
     await this.stop(chatId);
-    return true;
+    return [];
   }
 
   async stopAll(): Promise<void> {

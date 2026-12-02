@@ -283,7 +283,7 @@ describe("a Codex chat compacting through Jev", () => {
     await flush(20);
     session.send("and now?");
     await flush();
-    expect(session.idle()).toBe(false);
+    expect(session.keptBy()).not.toEqual([]);
     expect(server.sent("turn/start")).toHaveLength(1);
     expect(host.events.filter((e) => e.type === "turn_ended")).toHaveLength(0);
     release();
@@ -309,7 +309,7 @@ describe("a Codex chat compacting through Jev", () => {
       );
       await flush(20);
       expect(server.sent("thread/read")).toHaveLength(0);
-      expect(session.idle()).toBe(true);
+      expect(session.keptBy()).toEqual([]);
     }
   });
 
@@ -358,7 +358,7 @@ describe("a Codex chat compacting through Jev", () => {
     ]);
     expect(server.sent("thread/compact/start")).toEqual([{ threadId: THREAD_ID }]);
     expect(server.sent("thread/inject_items")).toHaveLength(0);
-    expect(session.idle()).toBe(true);
+    expect(session.keptBy()).toEqual([]);
   });
 
   test("interrupting a compaction ends the turn, the conversation left as it was", async () => {
@@ -373,7 +373,7 @@ describe("a Codex chat compacting through Jev", () => {
     expect(host.events.at(-2)).toMatchObject({ type: "notice", message: "The compaction did not finish: interrupted" });
     expect(host.events.at(-1)).toMatchObject({ type: "turn_ended", outcome: "success" });
     expect(host.events.filter((e) => e.type === "session_started")).toHaveLength(1);
-    expect(session.idle()).toBe(true);
+    expect(session.keptBy()).toEqual([]);
   });
 });
 
@@ -405,7 +405,7 @@ describe("/compact in a Codex chat", () => {
     await flush(20);
     expect(server.sent("thread/compact/start")).toEqual([{ threadId: THREAD_ID }]);
     expect(host.events.filter((e) => e.type === "turn_ended")).toHaveLength(2);
-    expect(session.idle()).toBe(true);
+    expect(session.keptBy()).toEqual([]);
   });
 
   test("is listed first among Codex's commands", async () => {
@@ -443,7 +443,7 @@ test("interrupting Codex's own compaction interrupts its turn, which ends the co
   await flush(20);
   expect(kinds(host.events)).toEqual(["session_started", "turn_started", "notice:The compaction did not finish", "turn_ended"]);
   expect(host.events.at(-1)).toMatchObject({ type: "turn_ended", outcome: "interrupted" });
-  expect(session.idle()).toBe(true);
+  expect(session.keptBy()).toEqual([]);
 });
 
 test("an interrupt before Codex's own compaction started its turn interrupts that turn once it starts", async () => {
@@ -458,7 +458,7 @@ test("an interrupt before Codex's own compaction started its turn interrupts tha
   server.push(codex.turnCompleted("compact-1", "interrupted"));
   await flush(20);
   expect(host.events.at(-1)).toMatchObject({ type: "turn_ended", outcome: "interrupted" });
-  expect(session.idle()).toBe(true);
+  expect(session.keptBy()).toEqual([]);
 });
 
 test("a turn/start answered after its turn ended does not steer what waits for the compaction into it", async () => {

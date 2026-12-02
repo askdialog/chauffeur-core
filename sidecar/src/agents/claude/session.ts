@@ -391,15 +391,15 @@ export class ClaudeSession implements AgentSession {
     return true;
   }
 
-  idle(): boolean {
-    return (
-      this.state === "running" &&
-      !this.busy &&
-      !this.compaction &&
-      this.input.size === 0 &&
-      this.backgroundTasks === 0 &&
-      !this.requests.waiting()
-    );
+  keptBy(): string[] {
+    return [
+      this.state !== "running" && `session ${this.state}`,
+      this.busy && "turn running",
+      this.compaction && "compacting",
+      this.input.size > 0 && "messages queued",
+      this.backgroundTasks > 0 && `${this.backgroundTasks} background task(s)`,
+      this.requests.waiting() && "waiting for an answer",
+    ].filter((reason): reason is string => typeof reason === "string");
   }
 
   async interrupt(): Promise<void> {

@@ -87,9 +87,10 @@ export function createDispatcher(
     },
     "session.close_idle": async (params) => {
       const chat = string(object(params), "chat_id");
-      const closed = await sessions.closeIdle(chat);
-      const ids = closed ? sessions.confirmedLaunches(chat) : [];
-      return { closed, ...(ids.length ? { confirmed_launch_ids: ids } : {}) };
+      const keptBy = await sessions.closeIdle(chat);
+      if (keptBy.length) return { closed: false, kept_by: keptBy };
+      const ids = sessions.confirmedLaunches(chat);
+      return { closed: true, ...(ids.length ? { confirmed_launch_ids: ids } : {}) };
     },
     "agent.models": async (params) => ({ models: await sessions.models(agentKind(object(params).agent)) }),
     "agent.commands": async (params) => {

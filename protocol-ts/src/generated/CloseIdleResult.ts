@@ -4,4 +4,8 @@ export type CloseIdleResult = {
 /**
  * The chat has no session now; false when it was busy and kept.
  */
-closed: boolean, confirmed_launch_ids?: Array<string>, };
+closed: boolean, 
+/**
+ * What kept it, in words for the log, when it was kept.
+ */
+kept_by?: Array<string>, confirmed_launch_ids?: Array<string>, };

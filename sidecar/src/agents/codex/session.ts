@@ -314,16 +314,14 @@ export class CodexSession implements AgentSession {
     }
   }
 
-  idle(): boolean {
-    return (
-      this.state === "running" &&
-      !this.busy &&
-      !this.activeTurnId &&
-      !this.turnStarting &&
-      !this.compaction &&
-      this.queue.length === 0 &&
-      !this.requests.waiting()
-    );
+  keptBy(): string[] {
+    return [
+      this.state !== "running" && `session ${this.state}`,
+      (this.busy || this.activeTurnId || this.turnStarting) && "turn running",
+      this.compaction && "compacting",
+      this.queue.length > 0 && "messages queued",
+      this.requests.waiting() && "waiting for an answer",
+    ].filter((reason): reason is string => typeof reason === "string");
   }
 
   /**

@@ -667,6 +667,10 @@ pub struct UsageWindow {
 pub struct CloseIdleResult {
     /// The chat has no session now; false when it was busy and kept.
     pub closed: bool,
+    /// What kept it, in words for the log, when it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kept_by: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub confirmed_launch_ids: Option<Vec<String>>,
