@@ -50,12 +50,29 @@ pub async fn handle_from(daemon: &Arc<Daemon>, access: Access, call: ClientCall)
         )?,
         call => handle(daemon, call).await?,
     };
-    // The subjects and what moved: patterns, experiments, report history and follow-ups stay on
-    // the Mac's screen, and would only weigh on the session's messages.
-    if reviews && let Some(info) = value.as_object_mut() {
+    if reviews {
+        value = phone_reviews(value)?;
+    }
+    Ok(value)
+}
+
+/// Under the phone session's 1 MiB message limit, with room for the host's envelope.
+const PHONE_REVIEW_BYTES: usize = 900 * 1024;
+
+/// A Reviews answer as the phone shows it: the subjects and what moved. Patterns, experiments,
+/// report history and follow-ups stay on the Mac's screen. One still too large for the session is
+/// refused here, small, rather than closing the phone's connection on its way (a decision sent is
+/// recorded all the same).
+pub(crate) fn phone_reviews(mut value: Value) -> Result<Value> {
+    if let Some(info) = value.as_object_mut() {
         info.insert("projection".into(), Value::Null);
         info.insert("reports".into(), Value::Array(Vec::new()));
         info.insert("followups".into(), Value::Array(Vec::new()));
+    }
+    if serde_json::to_vec(&value).map_or(0, |bytes| bytes.len()) > PHONE_REVIEW_BYTES {
+        return Err(Error::Unavailable(
+            "The weekly review is too large to show on the phone: open Reviews on your Mac. A decision sent was recorded there.".into(),
+        ));
     }
     Ok(value)
 }
