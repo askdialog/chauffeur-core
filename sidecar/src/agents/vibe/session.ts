@@ -323,8 +323,13 @@ export class VibeSession implements AgentSession {
     this.flushQueue();
   }
 
-  idle(): boolean {
-    return this.state === "running" && !this.busy && !this.prompting && this.queue.length === 0 && !this.requests.waiting();
+  keptBy(): string[] {
+    return [
+      this.state !== "running" && `session ${this.state}`,
+      (this.busy || this.prompting) && "turn running",
+      this.queue.length > 0 && "messages queued",
+      this.requests.waiting() && "waiting for an answer",
+    ].filter((reason): reason is string => typeof reason === "string");
   }
 
   /** A message still waiting for the next prompt is taken out of it. */

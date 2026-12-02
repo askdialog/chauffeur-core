@@ -242,7 +242,7 @@ test("Vibe dying on its own ends the turn and the session", async () => {
   await flush();
   expect(host.endedCount).toBe(1);
   expect(host.events.at(-1)).toMatchObject({ type: "turn_ended", outcome: "error" });
-  expect(session.idle()).toBe(false);
+  expect(session.keptBy()).not.toEqual([]);
 });
 
 test("an untrusted workspace folder is trusted, and the session opened again so that Vibe reads its AGENTS.md", async () => {

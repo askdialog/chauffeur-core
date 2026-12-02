@@ -43,8 +43,8 @@ class FakeSession implements AgentSession {
     return { model: "m", used_tokens: 1, max_tokens: 10, percent: 10, over_limit: false, categories: [], compaction: null };
   };
   busy = false;
-  idle(): boolean {
-    return !this.busy;
+  keptBy(): string[] {
+    return this.busy ? ["turn running"] : [];
   }
   async stop(): Promise<void> {
     this.calls.push("stop");
@@ -355,14 +355,14 @@ describe("the sidecar over JSON-RPC", () => {
     agent.sessions[0]!.stop = async () => { throw new Error("still alive"); };
     expect((await call("session.stop", { chat_id: "c1" }))?.error).toBeDefined();
     agent.sessions[0]!.busy = true;
-    expect((await call("session.close_idle", { chat_id: "c1" }))?.result).toEqual({ closed: false });
+    expect((await call("session.close_idle", { chat_id: "c1" }))?.result).toEqual({ closed: false, kept_by: ["turn running"] });
     agent.sessions[0]!.stop = async () => {};
     expect((await call("session.stop", { chat_id: "c1" }))?.result).toEqual({ confirmed_launch_ids: [first] });
     await call("session.start", { ...START, launch_id: second });
     // A repeated ID cannot cause another native session, including after its original stop.
     expect((await call("session.start", { ...START, launch_id: first }))?.error).toMatchObject({ code: 409 });
     agent.sessions[1]!.busy = true;
-    expect((await call("session.close_idle", { chat_id: "c1" }))?.result).toEqual({ closed: false });
+    expect((await call("session.close_idle", { chat_id: "c1" }))?.result).toEqual({ closed: false, kept_by: ["turn running"] });
     agent.sessions[1]!.busy = false;
     expect((await call("session.close_idle", { chat_id: "c1" }))?.result).toEqual({ closed: true, confirmed_launch_ids: [first, second] });
     expect((await call("session.stop", { chat_id: "unknown" }))?.result).toEqual({});
@@ -458,7 +458,7 @@ describe("the sidecar over JSON-RPC", () => {
     const { call, agent } = sidecar();
     await call("session.start", START);
     agent.sessions[0]!.busy = true;
-    expect((await call("session.close_idle", { chat_id: "c1" }))?.result).toEqual({ closed: false });
+    expect((await call("session.close_idle", { chat_id: "c1" }))?.result).toEqual({ closed: false, kept_by: ["turn running"] });
     expect((await call("session.send", { chat_id: "c1", text: "still here" }))?.result).toEqual({});
     agent.sessions[0]!.busy = false;
     expect((await call("session.close_idle", { chat_id: "c1" }))?.result).toEqual({ closed: true });

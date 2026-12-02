@@ -24,8 +24,8 @@ use chauffeur_protocol::model::{
 use chauffeur_protocol::sidecar::{
     AgentBriefParams, AgentBriefResult, AgentCommandsParams, AgentCommandsResult, AgentForkParams,
     AgentForkResult, AgentRetitleParams, AgentSubagentMessagesParams, AgentSubagentMessagesResult,
-    AgentTitleParams, AgentTitleResult, DelegateTier, McpConnectResult, MemoryFoldersParams,
-    MemoryFoldersResult, SessionConfigureParams, SessionContextUsageParams,
+    AgentTitleParams, AgentTitleResult, CloseIdleResult, DelegateTier, McpConnectResult,
+    MemoryFoldersParams, MemoryFoldersResult, SessionConfigureParams, SessionContextUsageParams,
     SessionContextUsageResult, SessionMcpParams, SessionParams, SessionRespondParams,
     SessionSendParams, SessionStartParams, SessionStartResult, SessionTaskParams,
     SessionWithdrawParams, SessionWithdrawResult, SidecarCall, ToolAddRepoResult,
@@ -104,6 +104,8 @@ pub struct ChatManager {
     first_messages: std::sync::Mutex<HashMap<String, Vec<FirstMessage>>>,
     /// When each chat last did something (an event, a message), since the daemon started.
     activity: std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    /// What last kept each idle chat's session open, as logged: logged again only when it changes.
+    kept_open: std::sync::Mutex<HashMap<String, Vec<String>>>,
     started: std::time::Instant,
     /// Chats whose session started before their workspace's tickets changed, or busy with a
     /// failed MCP server when the login shell's environment was read again: closed at their next
@@ -204,6 +206,7 @@ impl ChatManager {
             agent_locks: Default::default(),
             first_messages: Default::default(),
             activity: Default::default(),
+            kept_open: Default::default(),
             started: std::time::Instant::now(),
             stale_briefing: Default::default(),
             unread_told: Default::default(),
@@ -2940,6 +2943,8 @@ impl ChatManager {
     }
 
     fn touch(&self, chat_id: &str) {
+        // A new quiet spell logs what keeps the session again.
+        self.kept_open.lock().unwrap().remove(chat_id);
         self.activity
             .lock()
             .unwrap()
@@ -2986,16 +2991,29 @@ impl ChatManager {
                     chat_id: id.clone(),
                 }))
                 .await
-                .map(|value| value["closed"].as_bool() == Some(true))
+                .and_then(|value| Ok(serde_json::from_value::<CloseIdleResult>(value)?))
             {
-                Ok(true) => {
+                Ok(result) if result.closed => {
                     self.live.lock().unwrap().remove(&id);
+                    self.kept_open.lock().unwrap().remove(&id);
                     tracing::info!(chat = %id, "idle session closed");
                 }
-                Ok(false) => {}
+                Ok(result) => self.log_kept_open(&id, result.kept_by.unwrap_or_default()),
                 Err(error) => tracing::warn!(%error, chat = %id, "could not close an idle session"),
             }
         }
+    }
+
+    /// Logs what keeps an idle chat's session, and its memory, open: once, then on each change, so
+    /// that a session held for days by a forgotten background task shows in the log.
+    fn log_kept_open(&self, chat_id: &str, kept_by: Vec<String>) {
+        let mut kept_open = self.kept_open.lock().unwrap();
+        if kept_open.get(chat_id) == Some(&kept_by) {
+            return;
+        }
+        let quiet_minutes = self.quiet_for(chat_id).as_secs() / 60;
+        tracing::info!(chat = %chat_id, quiet_minutes, kept_by = %kept_by.join(", "), "idle session kept open");
+        kept_open.insert(chat_id.to_string(), kept_by);
     }
 
     /// Whether a workspace's agents have all been left alone for `after`: none working, waiting

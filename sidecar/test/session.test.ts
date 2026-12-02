@@ -448,7 +448,7 @@ describe("turns", () => {
     expect(types).not.toContain("turn_started");
     expect(types).toContain("tool_call");
     // A message sent meanwhile starts a turn at once.
-    expect(session.idle()).toBe(true);
+    expect(session.keptBy()).toEqual([]);
     // The hand-back: Claude Code runs a turn of the agent's own, which is the agent working.
     query.push(sdk.text("m3", "the subagent finished: pinged"), sdk.result());
     await flush();
@@ -837,7 +837,7 @@ describe("permission requests and questions", () => {
     session.respond("req-3", { type: "deny", message: null });
     expect(await background).toEqual({ behavior: "allow", updatedInput: { command: "echo hello > greeting.txt" } });
     expect(await moved).toEqual({ behavior: "deny", message: "Denied by the user" });
-    expect(session.idle()).toBe(true);
+    expect(session.keptBy()).toEqual([]);
   });
 
   test("interrupt while idle does not touch the query", async () => {
@@ -859,23 +859,23 @@ describe("idle", () => {
 
   test("idle between turns, not during one", async () => {
     const { session, query } = await started();
-    expect(session.idle()).toBe(true);
+    expect(session.keptBy()).toEqual([]);
     session.send("hi");
     await query.waitForSent(1);
-    expect(session.idle()).toBe(false);
+    expect(session.keptBy()).not.toEqual([]);
     query.push(sdk.init("sess-1"), sdk.text("m1", "hello"), sdk.result());
     await flush();
-    expect(session.idle()).toBe(true);
+    expect(session.keptBy()).toEqual([]);
   });
 
   test("not idle while a background task would wake the agent; ambient watchers do not count", async () => {
     const { session, query } = await started();
     query.push(tasks([{ task_id: "b1" }]));
     await flush();
-    expect(session.idle()).toBe(false);
+    expect(session.keptBy()).not.toEqual([]);
     query.push(tasks([{ task_id: "w1", ambient: true }]));
     await flush();
-    expect(session.idle()).toBe(true);
+    expect(session.keptBy()).toEqual([]);
   });
 });
 
