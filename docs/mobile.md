@@ -125,8 +125,8 @@ experiments' follow-up stay the Mac's. The daemon takes a call for the phone's (
 when it comes from the mobile host it supervises, by process, or from a phone session's own
 connection, which says so (`/ws?client=phone`, so a host started by hand too), and refuses there
 to apply a permission subject: "Allow this on your Mac". Its Reviews answers carry the subjects
-and what moved only, and the host answers an error rather than close the session when one is
-still over the session's message limit.
+and what moved only; one still over the session's message limit is refused with a short error,
+by the daemon and again by the host, rather than closing the session.
 The Sunday review sends one push, `review`, a fixed sentence ("Your weekly review is ready.")
 and no subject; the notification's data names its kind so that a tap opens the list. Like the
 other kinds, it is sent live only: a host not running at that moment, or a relay refusing it, does
