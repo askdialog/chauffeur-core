@@ -2028,6 +2028,25 @@ mod tests {
         d.chats.sidecar.shutdown().await;
     }
 
+    #[test]
+    fn a_review_too_large_for_the_phone_is_refused_small_and_its_screens_data_left_out() {
+        let trimmed = crate::rpc::phone_reviews(serde_json::json!({
+            "subjects": [{"id": "s"}], "projection": {"overview": "o"}, "reports": [{}], "followups": [{}],
+        }))
+        .unwrap();
+        assert_eq!(trimmed["subjects"][0]["id"], "s");
+        assert!(trimmed["projection"].is_null());
+        assert_eq!(trimmed["reports"], serde_json::json!([]));
+        let large = serde_json::json!({ "subjects": [{"id": "s", "title": "x".repeat(3 << 20)}] });
+        match crate::rpc::phone_reviews(large) {
+            Err(Error::Unavailable(message)) => {
+                assert!(message.contains("too large to show on the phone"));
+                assert!(message.len() < 200, "small enough for any session");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn a_decision_from_the_mobile_host_is_the_phone_s_and_cannot_allow_a_permission() {
         let dir = tempfile::tempdir().unwrap();
