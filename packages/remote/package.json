@@ -16,7 +16,7 @@
     "@libp2p/crypto": "5.2.0",
     "@libp2p/interface": "^3.0.0",
     "@libp2p/peer-id": "^6.0.0",
-    "@libp2p/utils": "^7.4.5",
+    "@libp2p/utils": "^7.4.6",
     "uint8arraylist": "^3.0.2",
     "uint8arrays": "^6.1.1"
   },

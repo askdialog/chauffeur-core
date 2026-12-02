@@ -2,8 +2,10 @@ import type {
   McpServerStatus,
   ModelInfo,
   Options,
+  PermissionMode,
   SDKControlGetContextUsageResponse,
   SDKControlInitializeResponse,
+  SDKControlSetPermissionModeResponse,
   SDKMessage,
   SDKUserMessage,
   SlashCommand,
@@ -247,10 +249,12 @@ export class FakeQuery implements QueryLike {
   /** Errors `setPermissionMode` throws, by mode (Claude Code refusing auto mode). */
   permissionModeErrors: Record<string, Error> = {};
 
-  async setPermissionMode(mode: string): Promise<void> {
+  /** Answers as `claude -p` does: with the mode now in effect, here the one asked for. */
+  async setPermissionMode(mode: PermissionMode): Promise<SDKControlSetPermissionModeResponse | undefined> {
     const error = this.permissionModeErrors[mode];
     if (error) throw error;
     this.calls.push(`setPermissionMode:${mode}`);
+    return { mode };
   }
 
   async applyFlagSettings(settings: Record<string, unknown>): Promise<void> {
