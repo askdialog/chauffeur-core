@@ -779,16 +779,24 @@ impl
     }
 }
 
-/// The Unix socket: the user's CLI, the mobile host, and the agents, which get `Access::Agent`.
+/// The Unix socket: the user's CLI, the mobile host (`Access::Phone`), and the agents
+/// (`Access::Agent`).
 async fn ws_unix_handler(
     State(state): State<AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<UnixPeer>,
     upgrade: WebSocketUpgrade,
 ) -> HttpResponse {
     let daemon = state.daemon.clone();
-    let access = match crate::access::is_agent(&daemon, peer.pid) {
-        true => Access::Agent,
-        false => Access::Private,
+    let access = if crate::access::is_agent(&daemon, peer.pid) {
+        Access::Agent
+    } else if peer
+        .pid
+        .and_then(|pid| u32::try_from(pid).ok())
+        .is_some_and(|pid| daemon.mobile.is_host(pid))
+    {
+        Access::Phone
+    } else {
+        Access::Private
     };
     with_limits(upgrade).on_upgrade(move |socket| connection(daemon, socket, access))
 }
@@ -1034,7 +1042,7 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, access: Access) 
                                 }
                                 daemon.relay.forward(&daemon, &target.machine, call).await
                             }
-                            Ok(None) => crate::rpc::handle(&daemon, call).await,
+                            Ok(None) => crate::rpc::handle_from(&daemon, access, call).await,
                             Err(error) => Err(error),
                         };
                         let response = match result {

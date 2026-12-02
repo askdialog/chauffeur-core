@@ -244,3 +244,23 @@ test("the phone logs in to a declared session through its remote login only", ()
   expect(allowedRequest("session.login", { workspace: "w", name: "aws-sso" })).toBe(false);
   expect(allowedRequest("session.login", { workspace: "w", name: "aws-sso", remote: true, command: "sh" })).toBe(false);
 });
+
+test("the phone reaches the weekly review's four calls with their own params only", () => {
+  const key = "0190f1c2-0000-7000-8000-000000000000";
+  expect(allowedRequest("reviews.info", {})).toBe(true);
+  expect(allowedRequest("reviews.info", { refresh: true })).toBe(false);
+  expect(allowedRequest("reviews.decide", { subject_ids: ["s"], action: "apply", note: null, idempotency_key: key })).toBe(true);
+  expect(allowedRequest("reviews.decide", { subject_ids: ["s"], action: "decline", note: "Not now", idempotency_key: key })).toBe(true);
+  for (const params of [
+    { subject_ids: [], action: "apply", note: null, idempotency_key: key },
+    { subject_ids: ["s"], action: "withdraw", note: null, idempotency_key: key },
+    { subject_ids: ["s"], action: "apply", note: "x".repeat(2001), idempotency_key: key },
+    { subject_ids: ["s"], action: "apply", note: null },
+    { subject_ids: ["s"], action: "apply", note: null, idempotency_key: key, origin: "mac" },
+  ]) expect(allowedRequest("reviews.decide", params)).toBe(false);
+  expect(allowedRequest("reviews.undo", { decision_id: key })).toBe(true);
+  expect(allowedRequest("reviews.undo", { decision_id: key, force: true })).toBe(false);
+  expect(allowedRequest("reviews.prepare_fix", { subject_id: "s" })).toBe(true);
+  expect(allowedRequest("reviews.prepare_fix", {})).toBe(false);
+  for (const method of ["reviews.refresh", "reviews.follow_up"]) expect(allowedRequest(method, {})).toBe(false);
+});

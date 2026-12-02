@@ -43,6 +43,14 @@ export function allowedRequest(method: string, params: unknown): boolean {
     text(p.workspace, 200) && text(p.name, 200) && p.remote === true;
   if (method === "cloud.transfer.interrupt") return Object.keys(p).length === 1 && typeof p.workspace === "string";
   if (method === "previews.list" || method === "workspace.seen") return Object.keys(p).length === 1 && typeof p.workspace === "string";
+  // The weekly review: read it, decide, undo, prepare a code fix. The daemon knows this host's
+  // calls for the phone's and refuses there to apply a permission (docs/mobile.md).
+  if (method === "reviews.info") return Object.keys(p).length === 0;
+  if (method === "reviews.decide") return Object.keys(p).every(key => ["subject_ids", "action", "note", "idempotency_key"].includes(key)) &&
+    names(p.subject_ids, 100) && (p.subject_ids as unknown[]).length > 0 && ["apply", "decline", "later", "done"].includes(p.action as string) &&
+    (p.note === undefined || p.note === null || (typeof p.note === "string" && p.note.length <= 2000)) && text(p.idempotency_key, 100);
+  if (method === "reviews.undo") return Object.keys(p).length === 1 && text(p.decision_id, 200);
+  if (method === "reviews.prepare_fix") return Object.keys(p).length === 1 && text(p.subject_id, 200);
   if (method === "chat.send" || method === "chat.send_confirmed") return typeof p.text === "string" && p.text.trim().length > 0 && p.text.length <= 16_000 && !p.images;
   return true;
 }

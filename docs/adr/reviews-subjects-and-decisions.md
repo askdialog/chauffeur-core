@@ -1,7 +1,7 @@
 # Reviews are subjects to decide, each arriving with its fix prepared
 
-- **Date:** 2026-11-27 (also 2026-11-29 and 2026-12-01)
-- **Status:** accepted; one question left open
+- **Date:** 2026-11-27 (also 2026-11-29, 2026-12-01 and 2026-12-02)
+- **Status:** accepted
 
 ## Context
 
@@ -27,12 +27,13 @@ Decided with Justin:
 - **Decline closes the draft** (2026-12-01). Declining a code subject closes its draft pull request, archives its workspace, and stops its agent if it is still working.
 - **The first review after the update prepares code fixes too** (2026-12-01). No special first run: it starts an agent for each code subject like any later review.
 - **A postponed subject comes back at the next weekly review** (2026-12-01, the designer's proposal: the following Monday's list), its counts brought up to date. Later leaves a code subject's workspace and draft as they are.
+- **The phone gets the notification and the list with its decisions** (2026-12-02), not the notification alone. A push of its own kind tells the paired phone the weekly review is ready, once per weekly review, never for a manual refresh; its switch sits with the other push preferences. The relay carries a fixed sentence and nothing of the subjects. The phone lists the subjects, opens each card, and applies, declines, postpones, marks done, undoes and prepares a fix through the mobile host, as the Mac does.
 
-### Open, not decided
+### Awaiting Justin
 
-Proposed and not decided; nothing is built that depends on them:
+A cautious default of the implementation, not a decision of this record:
 
-- A notification on Monday, and the phone's screen.
+- **A permission is allowed on the Mac only.** The daemon refuses to apply a permission subject for a call from the phone (the mobile host's connection), saying "Allow this on your Mac"; the phone reads, declines and postpones it. One rule in the daemon (`reviews::PERMISSIONS_STAY_ON_THE_MAC`) lifts it.
 
 ## Consequences
 
@@ -41,5 +42,6 @@ Proposed and not decided; nothing is built that depends on them:
 - The agent a review starts works without the user: what it must never do (merge, mark ready, push to a base branch, touch another system) is refused to it where Chauffeur sees it (its shell commands, its MCP tools, `chauffeur merge`), and asked of it in its brief for the rest.
 - A code fix is never withdrawn by the daemon: once merged, it is the user's code, which the daemon does not take back.
 - The model proposes, the daemon checks and counts. A subject's evidence names only source events the daemon supplied, as for patterns; a measure is counted by the daemon, never taken from the model; a measure it cannot count is unknown, never zero.
+- The phone shows the daemon's order with no cap, a refusal on the card with the daemon's reason, and never sends a decision twice (its idempotency key is kept until the daemon records it). It cannot refresh the review: a refresh stays the Mac's.
 - Patterns, experiments and `reviews.follow_up` stay, and what they recorded stays readable, while the present screen shows them. Subjects sit beside them.
 - How a subject is weighed, what "worse" means for a declined subject and "no effect" for an applied one, are the implementation's (`docs/SPEC.md`, Reviews across days), not decisions of this record.

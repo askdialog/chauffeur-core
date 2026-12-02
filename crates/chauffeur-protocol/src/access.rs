@@ -17,6 +17,10 @@ pub enum Access {
     Private,
     /// The Unix socket, from a process under a sidecar: what an agent may do in a workspace.
     Agent,
+    /// The Unix socket, from the mobile host the daemon supervises: the user's rights, as
+    /// `Private`, the host forwarding only the phone's methods. Kept apart for what stays on the
+    /// Mac (`chauffeurd`'s `reviews::PERMISSIONS_STAY_ON_THE_MAC`).
+    Phone,
     /// The TCP endpoint with the daemon's token: the app.
     Token,
     /// A browser's Office session: the methods marked `office` only.
@@ -83,12 +87,12 @@ pub fn check(access: Access, call: &ClientCall) -> Result<(), String> {
     }
     let refusal = match (scope(call), access) {
         (Scope::Any, _) => return Ok(()),
-        (Scope::Owner, Access::Private) => return Ok(()),
+        (Scope::Owner, Access::Private | Access::Phone) => return Ok(()),
         (Scope::Owner, Access::Agent) => {
             format!("An agent may not call {method}: endpoint trust is the user's")
         }
         (Scope::Owner, _) => "Endpoint trust is only available over the private Unix socket".into(),
-        (Scope::User, Access::Private | Access::Token) => return Ok(()),
+        (Scope::User, Access::Private | Access::Phone | Access::Token) => return Ok(()),
         (Scope::User, _) => {
             format!(
                 "An agent may not call {method}: terminals, settings and updates are the user's"
@@ -249,11 +253,17 @@ mod tests {
     }
 
     #[test]
-    fn mobile_design_resources_are_user_only_and_other_phone_and_office_calls_are_shared() {
+    fn mobile_design_resources_logins_and_reviews_are_user_only_and_other_phone_and_office_calls_are_shared()
+     {
         for method in ClientMethod::ALL {
             if matches!(
                 method,
-                ClientMethod::DesignResource | ClientMethod::SessionLogin
+                ClientMethod::DesignResource
+                    | ClientMethod::SessionLogin
+                    | ClientMethod::ReviewsInfo
+                    | ClientMethod::ReviewsDecide
+                    | ClientMethod::ReviewsUndo
+                    | ClientMethod::ReviewsPrepareFix
             ) {
                 assert!(method.phone());
                 assert!(!method.office());
@@ -282,6 +292,27 @@ mod tests {
             assert!(!method.phone(), "{method:?}");
             assert!(!method.office(), "{method:?}");
         }
+    }
+
+    #[test]
+    fn the_phone_reaches_reviews_but_not_their_refresh_nor_follow_up() {
+        for method in [
+            ClientMethod::ReviewsInfo,
+            ClientMethod::ReviewsDecide,
+            ClientMethod::ReviewsUndo,
+            ClientMethod::ReviewsPrepareFix,
+        ] {
+            assert!(method.phone(), "{method:?}");
+        }
+        for method in [ClientMethod::ReviewsRefresh, ClientMethod::ReviewsFollowUp] {
+            assert!(!method.phone(), "{method:?}");
+        }
+        let decide = call(
+            "reviews.decide",
+            json!({"subject_ids":["s"],"action":"apply","note":null,"idempotency_key":"k"}),
+        );
+        assert!(check(Access::Phone, &decide).is_ok());
+        assert!(check(Access::Agent, &decide).is_err());
     }
 
     #[test]

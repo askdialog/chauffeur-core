@@ -663,6 +663,7 @@ pub(super) fn decide(
     files: Files,
     params: ReviewDecideParams,
     at: &str,
+    origin: super::Origin,
 ) -> Result<Option<ReviewDecision>> {
     let _writing = WRITES.lock().unwrap();
     if uuid::Uuid::parse_str(&params.idempotency_key).is_err() {
@@ -728,6 +729,14 @@ pub(super) fn decide(
     }
     let kinds: Vec<ReviewSubjectKind> = chosen.iter().map(|s| s.fix.kind()).collect();
     match decision.action {
+        // Read under the subjects' lock, with the kinds the decision is applied with.
+        ReviewDecisionAction::Apply
+            if super::PERMISSIONS_STAY_ON_THE_MAC
+                && origin == super::Origin::Phone
+                && kinds.contains(&ReviewSubjectKind::Permission) =>
+        {
+            return Err(Error::BadRequest(super::PERMISSION_ON_THE_MAC.into()));
+        }
         ReviewDecisionAction::Apply => {
             if kinds.len() > 1 && kinds.iter().any(|k| *k != ReviewSubjectKind::Instruction) {
                 return Err(Error::BadRequest(
@@ -1005,7 +1014,9 @@ fn put(store: &Store, decision: &ReviewDecision) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Origin;
     use super::*;
+    use crate::access::Access;
     use chauffeur_protocol::model::AgentKind;
 
     fn no_files() -> Result<Homes> {
@@ -1129,6 +1140,7 @@ mod tests {
                 idempotency_key: key.clone(),
             },
             &stamp(at(2026, 11, 29, 20).with_timezone(&Utc)),
+            Origin::Mac,
         )
         .map(|_| key)
     }
@@ -1382,6 +1394,7 @@ mod tests {
             &no_files,
             params.clone(),
             "2026-11-29T19:00:00.000Z",
+            Origin::Mac,
         )
         .unwrap();
         decide(
@@ -1389,6 +1402,7 @@ mod tests {
             &no_files,
             params.clone(),
             "2026-11-29T19:00:05.000Z",
+            Origin::Mac,
         )
         .unwrap();
         let s = &list(&store, now).unwrap()[0];
@@ -1401,7 +1415,13 @@ mod tests {
             ..params.clone()
         };
         assert!(matches!(
-            decide(&store, &no_files, other, "2026-11-29T19:00:06.000Z"),
+            decide(
+                &store,
+                &no_files,
+                other,
+                "2026-11-29T19:00:06.000Z",
+                Origin::Mac
+            ),
             Err(Error::Conflict(_))
         ));
         undo(
@@ -1902,6 +1922,7 @@ mod tests {
             &no_files,
             params,
             &stamp(at(2026, 12, 6, 20).with_timezone(&Utc)),
+            Origin::Mac,
         )
         .unwrap();
         for day in 7..=11 {
@@ -1966,6 +1987,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_weekly_review_is_announced_to_the_phone_only_with_a_subject_to_decide() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = super::super::tests::seed(dir.path()).await;
+        let sunday: NaiveDate = "2026-11-29".parse().unwrap();
+        let mut live = d.events.subscribe();
+        assert!(!super::super::announce_weekly(&d, sunday).unwrap());
+        merge(
+            &d.store,
+            vec![proposed("french", 1, line("Answer in French."), unknown())],
+            Local::now(),
+        )
+        .unwrap();
+        assert!(super::super::announce_weekly(&d, sunday).unwrap());
+        let envelope = live.recv().await.unwrap();
+        assert!(
+            envelope.seq.is_some(),
+            "persisted, so the mobile host's push sees it"
+        );
+        assert!(matches!(
+            &envelope.event,
+            chauffeur_protocol::events::Event::Registry {
+                event: chauffeur_protocol::events::RegistryEvent::WeeklyReviewReady { week },
+            } if week == "2026-11-29"
+        ));
+        decide(
+            &d.store,
+            &no_files,
+            ReviewDecideParams {
+                subject_ids: vec!["french".into()],
+                action: ReviewDecisionAction::Decline,
+                note: None,
+                idempotency_key: uuid::Uuid::new_v4().to_string(),
+            },
+            &now(),
+            Origin::Mac,
+        )
+        .unwrap();
+        assert!(!super::super::announce_weekly(&d, sunday).unwrap());
+        d.chats.sidecar.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_decision_from_the_mobile_host_is_the_phone_s_and_cannot_allow_a_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = super::super::tests::seed(dir.path()).await;
+        merge(
+            &d.store,
+            vec![proposed(
+                "tests",
+                1,
+                permission("Bash(npm test:*)", AgentKind::Claude),
+                unknown(),
+            )],
+            Local::now(),
+        )
+        .unwrap();
+        let call = |action: &str| -> chauffeur_protocol::client::ClientCall {
+            serde_json::from_value(serde_json::json!({"method": "reviews.decide", "params": {
+                "subject_ids": ["tests"], "action": action, "note": null,
+                "idempotency_key": uuid::Uuid::new_v4().to_string(),
+            }}))
+            .unwrap()
+        };
+        let refused = crate::rpc::handle_from(&d, Access::Phone, call("apply")).await;
+        assert!(
+            matches!(&refused, Err(Error::BadRequest(m)) if m == super::super::PERMISSION_ON_THE_MAC),
+            "{refused:?}"
+        );
+        assert!(decisions(&d.store).unwrap().is_empty());
+        crate::rpc::handle_from(&d, Access::Phone, call("later"))
+            .await
+            .unwrap();
+        assert_eq!(decisions(&d.store).unwrap().len(), 1);
+        d.chats.sidecar.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn reviews_without_subjects_read_as_before() {
         let dir = tempfile::tempdir().unwrap();
         let d = super::super::tests::seed(dir.path()).await;
@@ -2015,6 +2113,15 @@ mod tests {
             ids: &[&str],
             action: ReviewDecisionAction,
         ) -> Result<String> {
+            self.decide_from(store, ids, action, Origin::Mac)
+        }
+        fn decide_from(
+            &self,
+            store: &Store,
+            ids: &[&str],
+            action: ReviewDecisionAction,
+            origin: Origin,
+        ) -> Result<String> {
             let key = uuid::Uuid::new_v4().to_string();
             let homes = self.homes.clone();
             decide(
@@ -2027,6 +2134,7 @@ mod tests {
                     idempotency_key: key.clone(),
                 },
                 &stamp(at(2026, 11, 29, 20).with_timezone(&Utc)),
+                origin,
             )
             .map(|_| key)
         }
@@ -2289,6 +2397,68 @@ mod tests {
         f.undo(&store, &id).unwrap();
         assert_eq!(read(&f.settings()), settings);
         assert_eq!(by_id(&store, now)["tests"].state, ReviewSubjectState::Open);
+    }
+
+    #[test]
+    fn the_phone_reads_declines_and_postpones_a_permission_but_never_applies_it() {
+        let f = folders();
+        let settings = "{\n  \"permissions\": {\n    \"allow\": []\n  }\n}\n";
+        std::fs::write(f.settings(), settings).unwrap();
+        let store = store();
+        let now = at(2026, 11, 29, 19);
+        merge(
+            &store,
+            vec![
+                proposed(
+                    "tests",
+                    1,
+                    permission("Bash(npm test:*)", AgentKind::Claude),
+                    unknown(),
+                ),
+                proposed("french", 1, line("Answer in French."), unknown()),
+            ],
+            now,
+        )
+        .unwrap();
+        for ids in [&["tests"][..], &["french", "tests"][..]] {
+            assert!(matches!(
+                f.decide_from(&store, ids, ReviewDecisionAction::Apply, Origin::Phone),
+                Err(Error::BadRequest(m)) if m == super::super::PERMISSION_ON_THE_MAC
+            ));
+        }
+        assert_eq!(read(&f.settings()), settings);
+        assert!(decisions(&store).unwrap().is_empty());
+        assert_eq!(by_id(&store, now)["tests"].state, ReviewSubjectState::Open);
+        // An instruction is applied from the phone as from the Mac.
+        f.decide_from(
+            &store,
+            &["french"],
+            ReviewDecisionAction::Apply,
+            Origin::Phone,
+        )
+        .unwrap();
+        let later = f
+            .decide_from(
+                &store,
+                &["tests"],
+                ReviewDecisionAction::Later,
+                Origin::Phone,
+            )
+            .unwrap();
+        assert_eq!(by_id(&store, now)["tests"].state, ReviewSubjectState::Later);
+        f.undo(&store, &later).unwrap();
+        f.decide_from(
+            &store,
+            &["tests"],
+            ReviewDecisionAction::Decline,
+            Origin::Phone,
+        )
+        .unwrap();
+        assert_eq!(
+            by_id(&store, now)["tests"].state,
+            ReviewSubjectState::Declined
+        );
+        assert_eq!(read(&f.settings()), settings);
     }
 
     #[test]

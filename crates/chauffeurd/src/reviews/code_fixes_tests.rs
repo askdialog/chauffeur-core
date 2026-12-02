@@ -174,6 +174,7 @@ impl Fixture {
                 note: None,
                 idempotency_key: key.clone(),
             },
+            super::super::Origin::Mac,
         )
         .await
         .map(|_| key)
@@ -608,6 +609,7 @@ async fn a_daemon_stopped_between_two_steps_is_carried_on_without_a_second_works
             idempotency_key: uuid::Uuid::now_v7().to_string(),
         },
         &now(),
+        super::super::Origin::Mac,
     )
     .unwrap();
     f = f.restart().await;
@@ -819,6 +821,7 @@ async fn a_decline_cut_short_after_its_archive_closes_the_draft_at_the_next_star
             idempotency_key: uuid::Uuid::now_v7().to_string(),
         },
         &now(),
+        super::super::Origin::Mac,
     )
     .unwrap()
     .unwrap();
@@ -1089,6 +1092,7 @@ async fn a_grouped_decline_closes_each_draft_a_retry_turn_included() {
             note: None,
             idempotency_key: key,
         },
+        super::super::Origin::Mac,
     )
     .await
     .unwrap();

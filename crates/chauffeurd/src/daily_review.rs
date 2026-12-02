@@ -271,6 +271,12 @@ async fn run_weekly_due(
         if let Err(error) = Box::pin(crate::reviews::prepare_fixes(d)).await {
             tracing::warn!(%error, week = %week, "could not prepare the review's code fixes");
         }
+        // Once per weekly review, the latest only: a catch-up of several Sundays tells it once.
+        if *week + Days::new(7) > latest_due(&Local::now())
+            && let Err(error) = crate::reviews::announce_weekly(d, *week)
+        {
+            tracing::warn!(%error, week = %week, "could not tell the phone the weekly review is ready");
+        }
         *week = *week + Days::new(7);
         d.store.kv_set(WEEKLY_CURSOR, &week.to_string())?;
     }

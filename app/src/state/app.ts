@@ -1625,6 +1625,8 @@ function onRegistry(envelope: EventEnvelope) {
     remindIdle(event.event.workspace_ids);
   } else if (event.event.type === "transfer_ended") {
     announceTransferEnded(event.event.transfer);
+  } else if (event.event.type === "weekly_review_ready") {
+    // For the phone's push: Reviews reads `reviews.info` again whenever it is shown.
   } else {
     // A creation that failed: nothing of it is kept.
     const { workspace_id: id, slug, error } = event.event;

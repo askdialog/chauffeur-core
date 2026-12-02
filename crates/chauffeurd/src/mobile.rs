@@ -48,6 +48,8 @@ pub struct MobileHost {
     key: Mutex<Option<Option<String>>>,
     revision: AtomicU64,
     runtime: Mutex<Runtime>,
+    /// The running host's process: its connections are the phone's (`Access::Phone`).
+    pid: Mutex<Option<u32>>,
 }
 impl MobileHost {
     pub fn new(secrets: Secrets, settings: Arc<LiveSettings>) -> Self {
@@ -57,6 +59,7 @@ impl MobileHost {
             key: Mutex::new(None),
             revision: AtomicU64::new(0),
             runtime: Mutex::new(Runtime::default()),
+            pid: Mutex::new(None),
         }
     }
     /// What the user configured; while they named no relay, `[mobile] relay` (a distribution's).
@@ -76,6 +79,12 @@ impl MobileHost {
             .unwrap()
             .get_or_insert_with(|| self.secrets.read(&OPERATOR_KEY))
             .clone()
+    }
+    /// Whether `pid` is the mobile host the daemon runs, or under it: a call it makes is the
+    /// phone's. A host started by hand (development) is not recognised, and calls as the user.
+    pub(crate) fn is_host(&self, pid: u32) -> bool {
+        let host = *self.pid.lock().unwrap();
+        host.is_some_and(|host| crate::access::descends_from(pid, &[host]))
     }
     pub fn managed(&self, relay: &str) -> bool {
         let settings = self.settings.get();
@@ -272,6 +281,7 @@ impl MobileHost {
                     match result {
                         Ok((process, input)) => {
                             tracing::info!("mobile host started");
+                            *self.pid.lock().unwrap() = process.id();
                             child = Some(process);
                             credentials = input;
                             refresh_at = tokio::time::Instant::now() + REFRESH_AFTER;
@@ -336,8 +346,10 @@ impl MobileHost {
                     }
                 }
             }
+            *self.pid.lock().unwrap() = child.as_ref().and_then(Child::id);
             tokio::select! { _ = daemon.shutdown.cancelled() => break, _ = tokio::time::sleep(Duration::from_secs(1)) => {} }
         }
+        *self.pid.lock().unwrap() = None;
         if let Some(mut process) = child {
             let _ = process.kill().await;
         }
@@ -428,6 +440,34 @@ fn host_binary() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_running_host_and_its_children_call_as_the_phone_and_nothing_else_does() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths::new(
+            root.path().join("home"),
+            root.path().join("workspaces"),
+            root.path().join("repos"),
+        );
+        paths.ensure().unwrap();
+        std::fs::write(&paths.settings, "linear_enabled = false\n").unwrap();
+        let settings = Arc::new(LiveSettings::load(&paths).unwrap());
+        let host = MobileHost::new(Secrets::for_paths(&paths), settings);
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        assert!(!host.is_host(child.id()), "no host running");
+        *host.pid.lock().unwrap() = Some(std::process::id());
+        assert!(host.is_host(std::process::id()));
+        assert!(host.is_host(child.id()), "a process under the host");
+        *host.pid.lock().unwrap() = Some(child.id());
+        assert!(
+            !host.is_host(std::process::id()),
+            "the daemon is not the phone"
+        );
+        child.kill().unwrap();
+        let _ = child.wait();
+    }
     #[test]
     fn configuration_survives_restart_without_exposing_credentials_and_binds_keys_to_relay() {
         let root = tempfile::tempdir().unwrap();

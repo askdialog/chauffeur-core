@@ -20,10 +20,27 @@ use chauffeur_protocol::client::{
 };
 use chauffeur_protocol::events::RegistryEvent;
 
+use crate::access::Access;
 use crate::git::Git;
 use crate::store::EventFilter;
 use crate::terminals::OpenSpec;
 use crate::{Daemon, Error, Result, diff, files, models, open, prs, sections};
+
+/// A call as the connection that made it: the phone's decisions on Reviews are checked as the
+/// phone's (`reviews::PERMISSIONS_STAY_ON_THE_MAC`).
+pub async fn handle_from(daemon: &Arc<Daemon>, access: Access, call: ClientCall) -> Result<Value> {
+    match call {
+        ClientCall::ReviewsDecide(params) if access == Access::Phone => to_value(
+            Box::pin(crate::reviews::decide(
+                daemon,
+                params,
+                crate::reviews::Origin::Phone,
+            ))
+            .await?,
+        ),
+        call => handle(daemon, call).await,
+    }
+}
 
 pub async fn handle(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
     refuse_internal(daemon, &call)?;
@@ -1157,7 +1174,7 @@ async fn handle_reviews(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value>
         ClientCall::ReviewsRefresh(_) => to_value(crate::reviews::refresh(daemon)?),
         ClientCall::ReviewsFollowUp(params) => to_value(crate::reviews::follow_up(daemon, params)?),
         ClientCall::ReviewsDecide(params) => {
-            to_value(crate::reviews::decide(daemon, params).await?)
+            to_value(crate::reviews::decide(daemon, params, crate::reviews::Origin::Mac).await?)
         }
         ClientCall::ReviewsUndo(params) => to_value(crate::reviews::undo(daemon, params).await?),
         ClientCall::ReviewsPrepareFix(params) => {
