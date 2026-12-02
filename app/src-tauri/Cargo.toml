@@ -49,7 +49,7 @@ url.workspace = true
 tempfile.workspace = true
 # Tauri's own menus' crate, to check that the accelerators given to the menu parse (src/menu.rs):
 # Tauri drops one that does not, silently.
-muda = { version = "0.21", default-features = false }
+muda = { version = "0.22", default-features = false }
 
 [features]
 # `tauri build` enables it: serve the bundled UI instead of the Vite dev server.

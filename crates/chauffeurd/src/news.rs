@@ -259,6 +259,7 @@ fn parse_feed(url: &str, body: &[u8]) -> Result<Read, String> {
                 .href
                 .clone();
             let when = entry.published.or(entry.updated);
+            let published = when.as_ref().and_then(rfc3339);
             let title = entry
                 .title
                 .map(|t| t.content.trim().to_string())
@@ -269,7 +270,7 @@ fn parse_feed(url: &str, body: &[u8]) -> Result<Read, String> {
                     id: item_id(url, &entry.id),
                     title: title.unwrap_or_else(|| link.clone()),
                     url: link,
-                    published: when.map(|t| t.to_rfc3339()),
+                    published,
                     read: false,
                     points: None,
                     comments: None,
@@ -279,13 +280,23 @@ fn parse_feed(url: &str, body: &[u8]) -> Result<Read, String> {
         })
         .collect();
     // Undated items go last.
-    entries.sort_by_key(|(when, _)| std::cmp::Reverse(*when));
+    entries.sort_by(|(a, _), (b, _)| b.cmp(a));
     entries.truncate(MAX_ITEMS);
     let title = feed
         .title
         .map(|t| t.content.trim().to_string())
         .filter(|t| !t.is_empty());
     Ok((title, entries.into_iter().map(|(_, item)| item).collect()))
+}
+
+/// A feed's date as RFC 3339 in UTC, written as chrono writes it (`+00:00`), like the Hacker
+/// News items' dates: feed-rs parses dates with jiff.
+fn rfc3339(when: &jiff::ZonedDateTime) -> Option<String> {
+    const NANOS: i128 = 1_000_000_000;
+    let nanos = when.timestamp().as_nanosecond();
+    let secs = i64::try_from(nanos.div_euclid(NANOS)).ok()?;
+    let subsec = u32::try_from(nanos.rem_euclid(NANOS)).ok()?;
+    chrono::DateTime::from_timestamp(secs, subsec).map(|t| t.to_rfc3339())
 }
 
 /// The same entry of the same feed has the same id at every fetch: its guid, else what feed-rs

@@ -49,6 +49,7 @@ zeroize.workspace = true
 ed25519-dalek.workspace = true
 bs58.workspace = true
 feed-rs.workspace = true
+jiff.workspace = true
 sentry-types.workspace = true
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
 
