@@ -87,13 +87,33 @@ pub fn info(d: &Daemon) -> Result<ReviewsInfo> {
 /// Records a decision on subjects; applying a personal instruction or a permission writes it in
 /// the agent's own files first. On a code subject, Apply marks its draft pull requests ready for
 /// review and Decline stops its agent, closes them and archives its workspace.
-pub async fn decide(d: &Arc<Daemon>, params: ReviewDecideParams) -> Result<ReviewsInfo> {
+/// Where a decision comes from: the Mac (the app, the CLI), or the phone through the mobile host.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    Mac,
+    Phone,
+}
+
+/// A permission is granted on the Mac only: the phone may read it, decline it or postpone it, never
+/// apply it. A choice awaiting Justin, not one of his decisions; `false` lifts it.
+pub(crate) const PERMISSIONS_STAY_ON_THE_MAC: bool = true;
+
+/// The refusal of `PERMISSIONS_STAY_ON_THE_MAC`, which the phone shows on the card.
+pub const PERMISSION_ON_THE_MAC: &str =
+    "Allow this on your Mac: a permission is granted from Chauffeur on the Mac, not from the phone";
+
+pub async fn decide(
+    d: &Arc<Daemon>,
+    params: ReviewDecideParams,
+    origin: Origin,
+) -> Result<ReviewsInfo> {
     let _fixes = code_fixes::lock().await;
     let recorded = subjects::decide(
         &d.store,
         &|| crate::global_instructions::Homes::of(d),
         params,
         &now(),
+        origin,
     )?;
     if let Some(decision) = recorded {
         Box::pin(code_fixes::after_decision(d, &decision)).await?;
@@ -146,6 +166,22 @@ pub(crate) fn weekly_count(d: &Daemon, sunday: NaiveDate) -> Result<()> {
         &|| crate::global_instructions::Homes::of(d),
         sunday,
     )
+}
+
+/// Tells the phone the weekly review of `sunday` is ready (`RegistryEvent::WeeklyReviewReady`),
+/// once its subjects are counted and their fixes started, when one is open to decide.
+pub(crate) fn announce_weekly(d: &Daemon, sunday: NaiveDate) -> Result<bool> {
+    let open = subjects::list(&d.store, Local::now())?
+        .iter()
+        .any(|s| s.state == ReviewSubjectState::Open);
+    if open {
+        d.events.registry(
+            chauffeur_protocol::events::RegistryEvent::WeeklyReviewReady {
+                week: sunday.to_string(),
+            },
+        );
+    }
+    Ok(open)
 }
 
 pub(crate) fn subject_decisions(store: &Store) -> Result<Vec<ReviewDecision>> {

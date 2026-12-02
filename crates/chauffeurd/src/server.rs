@@ -779,18 +779,39 @@ impl
     }
 }
 
-/// The Unix socket: the user's CLI, the mobile host, and the agents, which get `Access::Agent`.
+#[derive(serde::Deserialize)]
+struct UnixClient {
+    client: Option<String>,
+}
+
+/// The Unix socket: the user's CLI, the phone through the mobile host (`Access::Phone`), and the
+/// agents (`Access::Agent`).
 async fn ws_unix_handler(
     State(state): State<AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<UnixPeer>,
+    Query(declared): Query<UnixClient>,
     upgrade: WebSocketUpgrade,
 ) -> HttpResponse {
     let daemon = state.daemon.clone();
-    let access = match crate::access::is_agent(&daemon, peer.pid) {
-        true => Access::Agent,
-        false => Access::Private,
-    };
+    let agent = crate::access::is_agent(&daemon, peer.pid);
+    let host = peer
+        .pid
+        .and_then(|pid| u32::try_from(pid).ok())
+        .is_some_and(|pid| daemon.mobile.is_host(pid));
+    let access = unix_access(agent, host, declared.client.as_deref() == Some("phone"));
     with_limits(upgrade).on_upgrade(move |socket| connection(daemon, socket, access))
+}
+
+/// Who a Unix socket connection is. A phone session's connection says so (`?client=phone`), which
+/// only narrows it; any connection of the mobile host the daemon runs is the phone's too.
+fn unix_access(agent: bool, host: bool, declared_phone: bool) -> Access {
+    if agent {
+        Access::Agent
+    } else if host || declared_phone {
+        Access::Phone
+    } else {
+        Access::Private
+    }
 }
 
 /// `/peer`, on the Unix socket only: another daemon driving a transfer, or a cloud process of the
@@ -1034,7 +1055,7 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, access: Access) 
                                 }
                                 daemon.relay.forward(&daemon, &target.machine, call).await
                             }
-                            Ok(None) => crate::rpc::handle(&daemon, call).await,
+                            Ok(None) => crate::rpc::handle_from(&daemon, access, call).await,
                             Err(error) => Err(error),
                         };
                         let response = match result {
@@ -1349,6 +1370,23 @@ async fn stored(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_session_is_the_phone_s_whatever_started_its_host_and_an_agent_stays_an_agent() {
+        assert_eq!(unix_access(false, false, false), Access::Private);
+        assert_eq!(unix_access(false, true, false), Access::Phone);
+        assert_eq!(
+            unix_access(false, false, true),
+            Access::Phone,
+            "a host started by hand"
+        );
+        assert_eq!(
+            unix_access(true, false, true),
+            Access::Agent,
+            "declaring narrows only"
+        );
+        assert_eq!(unix_access(true, true, false), Access::Agent);
+    }
     use std::os::unix::fs::PermissionsExt;
 
     #[tokio::test]

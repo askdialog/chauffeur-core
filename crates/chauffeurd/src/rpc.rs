@@ -20,10 +20,45 @@ use chauffeur_protocol::client::{
 };
 use chauffeur_protocol::events::RegistryEvent;
 
+use crate::access::Access;
 use crate::git::Git;
 use crate::store::EventFilter;
 use crate::terminals::OpenSpec;
 use crate::{Daemon, Error, Result, diff, files, models, open, prs, sections};
+
+/// A call as the connection that made it. The phone's decisions on Reviews are checked as the
+/// phone's (`reviews::PERMISSIONS_STAY_ON_THE_MAC`), and its Reviews answers carry what it shows.
+pub async fn handle_from(daemon: &Arc<Daemon>, access: Access, call: ClientCall) -> Result<Value> {
+    if access != Access::Phone {
+        return handle(daemon, call).await;
+    }
+    let reviews = matches!(
+        call,
+        ClientCall::ReviewsInfo(_)
+            | ClientCall::ReviewsDecide(_)
+            | ClientCall::ReviewsUndo(_)
+            | ClientCall::ReviewsPrepareFix(_)
+    );
+    let mut value = match call {
+        ClientCall::ReviewsDecide(params) => to_value(
+            Box::pin(crate::reviews::decide(
+                daemon,
+                params,
+                crate::reviews::Origin::Phone,
+            ))
+            .await?,
+        )?,
+        call => handle(daemon, call).await?,
+    };
+    // The subjects and what moved: patterns, experiments, report history and follow-ups stay on
+    // the Mac's screen, and would only weigh on the session's messages.
+    if reviews && let Some(info) = value.as_object_mut() {
+        info.insert("projection".into(), Value::Null);
+        info.insert("reports".into(), Value::Array(Vec::new()));
+        info.insert("followups".into(), Value::Array(Vec::new()));
+    }
+    Ok(value)
+}
 
 pub async fn handle(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
     refuse_internal(daemon, &call)?;
@@ -1157,7 +1192,7 @@ async fn handle_reviews(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value>
         ClientCall::ReviewsRefresh(_) => to_value(crate::reviews::refresh(daemon)?),
         ClientCall::ReviewsFollowUp(params) => to_value(crate::reviews::follow_up(daemon, params)?),
         ClientCall::ReviewsDecide(params) => {
-            to_value(crate::reviews::decide(daemon, params).await?)
+            to_value(crate::reviews::decide(daemon, params, crate::reviews::Origin::Mac).await?)
         }
         ClientCall::ReviewsUndo(params) => to_value(crate::reviews::undo(daemon, params).await?),
         ClientCall::ReviewsPrepareFix(params) => {

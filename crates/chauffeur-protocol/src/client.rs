@@ -459,7 +459,7 @@ methods! {
         RoutineDelete(crate::routines::RoutineParams) -> crate::routines::RoutinesResult,
         /// Review history, grounded insights, and explicit user decisions.
         #[serde(rename = "reviews.info")]
-        #[access(User)]
+        #[access(User, phone)]
         #[relay(Local)]
         ReviewsInfo(EmptyParams) -> crate::reviews::ReviewsInfo,
         /// Builds insights from stored reports in one tool-free model call.
@@ -477,18 +477,18 @@ methods! {
         /// subject marks its draft pull requests ready for review; declining one closes them and
         /// archives its workspace.
         #[serde(rename = "reviews.decide")]
-        #[access(User)]
+        #[access(User, phone)]
         #[relay(Local)]
         ReviewsDecide(crate::reviews::ReviewDecideParams) -> crate::reviews::ReviewsInfo,
         /// Undoes a recorded decision; undoing it again changes nothing.
         #[serde(rename = "reviews.undo")]
-        #[access(User)]
+        #[access(User, phone)]
         #[relay(Local)]
         ReviewsUndo(crate::reviews::ReviewUndoParams) -> crate::reviews::ReviewsInfo,
         /// Starts preparing a code subject's fix: one never prepared, or whose agent could not
         /// start. Returns at once, the fix preparing.
         #[serde(rename = "reviews.prepare_fix")]
-        #[access(User)]
+        #[access(User, phone)]
         #[relay(Local)]
         ReviewsPrepareFix(crate::reviews::ReviewPrepareFixParams) -> crate::reviews::ReviewsInfo,
 
@@ -4764,6 +4764,10 @@ pub struct PushPreferences {
     /// the phone turns it on.
     #[serde(default)]
     pub sessions: bool,
+    /// The weekly review is ready to decide. On for a phone that opts in now; off when absent,
+    /// as `idle_reminders`: a phone build that predates it has no way to turn it off.
+    #[serde(default)]
+    pub weekly_review: bool,
     pub show_workspace: bool,
     pub language: String,
 }
@@ -4776,6 +4780,7 @@ impl Default for PushPreferences {
             errors: true,
             idle_reminders: true,
             sessions: false,
+            weekly_review: true,
             show_workspace: true,
             language: "en".into(),
         }

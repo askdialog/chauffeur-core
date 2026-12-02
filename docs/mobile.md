@@ -114,3 +114,22 @@ file and 256 KiB per response, with stable-file versions across chunks. The phon
 per-view capability URL exists only on its loopback while focused, foreground and
 authorized; HTML has no native message bridge, credentials or persistent asset cache.
 Moved designs require opening on the Mac for now. See [the decision](adr/mobile-private-canvas.md).
+
+## Weekly review
+
+The phone lists the weekly review's subjects and decides them (decided with Justin 2026-12-02,
+see [reviews-subjects-and-decisions](adr/reviews-subjects-and-decisions.md)). The bridge forwards
+`reviews.info` with no params, `reviews.decide` with `subject_ids`, `action`, `note` and
+`idempotency_key` only, `reviews.undo` and `reviews.prepare_fix`; refreshing the review and
+experiments' follow-up stay the Mac's. The daemon takes a call for the phone's (`Access::Phone`)
+when it comes from the mobile host it supervises, by process, or from a phone session's own
+connection, which says so (`/ws?client=phone`, so a host started by hand too), and refuses there
+to apply a permission subject: "Allow this on your Mac". Its Reviews answers carry the subjects
+and what moved only, and the host answers an error rather than close the session when one is
+still over the session's message limit.
+The Sunday review sends one push, `review`, a fixed sentence ("Your weekly review is ready.")
+and no subject; the notification's data names its kind so that a tap opens the list. Like the
+other kinds, it is sent live only: a host not running at that moment, or a relay refusing it, does
+not send it later. A relay deployed before this change refuses the new kind (400): redeploy it for
+the push.
+

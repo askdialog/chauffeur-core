@@ -1,7 +1,7 @@
 import { JsonChannel, HISTORY_PAGE_EVENTS, HISTORY_PAGE_BYTES, HISTORY_PAGE_TOO_LARGE, Tunnels, type TunnelEnd, type TunnelHandle } from "@chauffeur/remote";
 import type { CanvasResult, ReposListResult } from "@chauffeur/protocol";
 import { MOBILE_HOST_METHODS, PHONE_METHODS } from "@chauffeur/protocol";
-import { connectDaemon, daemonSocket, openPreview, type DaemonConnection } from "./daemon";
+import { connectPhone, daemonSocket, openPreview, type DaemonConnection } from "./daemon";
 
 // Declared with each method (`#[access(.., phone)]` in chauffeur-protocol).
 const METHODS = new Set<string>(PHONE_METHODS);
@@ -43,6 +43,14 @@ export function allowedRequest(method: string, params: unknown): boolean {
     text(p.workspace, 200) && text(p.name, 200) && p.remote === true;
   if (method === "cloud.transfer.interrupt") return Object.keys(p).length === 1 && typeof p.workspace === "string";
   if (method === "previews.list" || method === "workspace.seen") return Object.keys(p).length === 1 && typeof p.workspace === "string";
+  // The weekly review: read it, decide, undo, prepare a code fix. The daemon knows this host's
+  // calls for the phone's and refuses there to apply a permission (docs/mobile.md).
+  if (method === "reviews.info") return Object.keys(p).length === 0;
+  if (method === "reviews.decide") return Object.keys(p).every(key => ["subject_ids", "action", "note", "idempotency_key"].includes(key)) &&
+    names(p.subject_ids, 100) && (p.subject_ids as unknown[]).length > 0 && ["apply", "decline", "later", "done"].includes(p.action as string) &&
+    (p.note === undefined || p.note === null || (typeof p.note === "string" && p.note.length <= 2000)) && text(p.idempotency_key, 100);
+  if (method === "reviews.undo") return Object.keys(p).length === 1 && text(p.decision_id, 200);
+  if (method === "reviews.prepare_fix") return Object.keys(p).length === 1 && text(p.subject_id, 200);
   if (method === "chat.send" || method === "chat.send_confirmed") return typeof p.text === "string" && p.text.trim().length > 0 && p.text.length <= 16_000 && !p.images;
   return true;
 }
@@ -73,6 +81,13 @@ async function clonedRepos(connection: DaemonConnection, params: unknown) {
   const missing = (params as { repos: string[] }).repos.filter(repo => !cloned.has(repo));
   if (missing.length) throw new Error(`Not cloned on this Mac: ${missing.join(", ")}`);
 }
+
+/**
+ * Under the session's 1 MiB message limit, with room for the reply's envelope. The daemon already
+ * leaves out of a phone's Reviews answers what the phone does not show.
+ */
+export const REVIEW_REPLY_BYTES = 900 * 1024;
+export const REVIEW_TOO_LARGE = "The weekly review is too large to show on the phone: open Reviews on your Mac. A decision sent was recorded there.";
 
 /** A phone needs screen availability, never the Mac server's filesystem capability URLs. */
 export function phoneCanvas(canvas: CanvasResult): CanvasResult {
@@ -121,7 +136,7 @@ function forwarded(event: unknown, transferSubscriptions: Set<string>, setups: S
   return !transferSubscriptions.has(params?.subscription ?? "");
 }
 
-export function createBridge(channel: JsonChannel, connect: () => Promise<DaemonConnection> = connectDaemon, onClose: (reason: string) => void = () => {}, options: {
+export function createBridge(channel: JsonChannel, connect: () => Promise<DaemonConnection> = connectPhone, onClose: (reason: string) => void = () => {}, options: {
   onGreeting?: () => Promise<void>;
   authorization?: Record<string, unknown>;
   beforeCall?: () => Promise<void>;
@@ -192,6 +207,9 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
       }
       if (message.method === "events.history" && Buffer.byteLength(JSON.stringify({ type: "result", id, result }), "utf8") > HISTORY_PAGE_BYTES) {
         reply(null, HISTORY_PAGE_TOO_LARGE);
+      } else if (message.method!.startsWith("reviews.") && Buffer.byteLength(JSON.stringify({ type: "result", id, result }), "utf8") > REVIEW_REPLY_BYTES) {
+        // Closing the session would lose the answer the same way, and every read after it.
+        reply(null, REVIEW_TOO_LARGE);
       } else reply(message.method === "design.canvas" ? phoneCanvas(result as CanvasResult)
         : message.method === "repos.cached" ? phoneRepos(result as ReposListResult) : result);
     }, (error: Error) => reply(null, error.message)).finally(() => pending.delete(id));

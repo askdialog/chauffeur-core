@@ -11,4 +11,9 @@ idle_reminders: boolean,
  * A command waits on a declared session's login (docs/adr/declared-sessions.md): off unless
  * the phone turns it on.
  */
-sessions: boolean, show_workspace: boolean, language: string, };
+sessions: boolean, 
+/**
+ * The weekly review is ready to decide. On for a phone that opts in now; off when absent,
+ * as `idle_reminders`: a phone build that predates it has no way to turn it off.
+ */
+weekly_review: boolean, show_workspace: boolean, language: string, };

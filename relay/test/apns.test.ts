@@ -52,6 +52,7 @@ test("Apple receives a signed alert with only approved content and a short expir
         sound: "default",
       },
       chauffeur: "update",
+      kind: "approval",
     });
     return { status: 200 };
   });

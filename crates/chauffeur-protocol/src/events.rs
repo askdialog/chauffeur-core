@@ -62,6 +62,7 @@ impl Event {
                 | RegistryEvent::CommentsDigest { .. }
                 | RegistryEvent::LoginEnded { .. }
                 | RegistryEvent::IdleReminder { .. }
+                | RegistryEvent::WeeklyReviewReady { .. }
                 | RegistryEvent::RoutineUpserted { .. }
                 | RegistryEvent::RoutineRemoved { .. }
                 | RegistryEvent::RoutineSuggestionsChanged { .. } => None,
@@ -136,6 +137,12 @@ pub enum RegistryEvent {
     /// one reminder for those that reached it together; each now shows `idle_since`.
     IdleReminder {
         workspace_ids: Vec<String>,
+    },
+    /// The weekly review of `week` (its Sunday) counted its subjects and started their fixes, and
+    /// some are open to decide: once per weekly review, never for a manual refresh. The phone's
+    /// push says only that it is ready.
+    WeeklyReviewReady {
+        week: String,
     },
     /// A transfer this daemon drove ended moved, back or failed (not cancelled): clients that do
     /// not follow the workspace tell the user.

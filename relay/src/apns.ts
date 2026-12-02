@@ -130,6 +130,7 @@ export function apnsSender(
           ...(message.kind === "approval" || message.kind === "session" ? { sound: "default" } : {}),
         },
         chauffeur: "update",
+        kind: message.kind,
       }),
     );
     if (response.status === 200) return "ok";

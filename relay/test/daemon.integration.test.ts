@@ -81,3 +81,39 @@ test.skipIf(!binary)("existing daemon protocol serves workspaces, chats, history
     await rm(folder, { recursive: true, force: true });
   }
 }, 20_000);
+
+test.skipIf(!binary)("a phone session's connection is refused applying a permission, which the Mac applies", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "chauffeur-mobile-reviews-"));
+  const home = join(folder, "user");
+  const env = { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), CODEX_HOME: join(home, ".codex"), CHAUFFEUR_HOME: join(folder, "home"), CHAUFFEUR_WORKSPACES_DIR: join(folder, "workspaces"), CHAUFFEUR_REPOS_DIR: join(folder, "repos"), CHAUFFEUR_PORT_OVERRIDE: "0" };
+  Reflect.deleteProperty(env, "CHAUFFEUR_WORKSPACE_ID"); Reflect.deleteProperty(env, "CHAUFFEUR_PARENT");
+  let daemon: ReturnType<typeof Bun.spawn> | undefined;
+  const clients: Awaited<ReturnType<typeof connectDaemon>>[] = [];
+  try {
+    await mkdir(env.CHAUFFEUR_HOME, { recursive: true }); await mkdir(env.CLAUDE_CONFIG_DIR, { recursive: true });
+    await writeFile(join(env.CLAUDE_CONFIG_DIR, "settings.json"), "{}\n");
+    await writeFile(join(env.CHAUFFEUR_HOME, "settings.toml"), `github_org = ""\nlinear_enabled = false\n`);
+    daemon = Bun.spawn([binary!], { env, stdout: "ignore", stderr: "ignore" });
+    const socket = join(env.CHAUFFEUR_HOME, "chauffeurd.sock");
+    let mac: Awaited<ReturnType<typeof connectDaemon>> | undefined;
+    for (let i = 0; i < 100 && !mac; i++) { try { mac = await connectDaemon(socket); } catch { await Bun.sleep(50); } }
+    expect(mac).toBeDefined(); clients.push(mac!);
+    const { Database } = await import("bun:sqlite");
+    const db = new Database(join(env.CHAUFFEUR_HOME, "chauffeur.db"));
+    const subject = { id: "browser", title: "Browser approvals", summary: "Approved by hand.", fix: { kind: "permission", rule: "Bash(npm test:*)", agent: "claude" },
+      evidence: [], minutes_each: 1, cost_reason: "", measure: { label: "approvals", counting: { kind: "unknown", description: "approvals" }, weeks: [], counted_at: null },
+      withdrawal: null, first_proposed: "2026-11-29T18:00:00.000Z", last_proposed: "2026-11-29T18:00:00.000Z" };
+    db.run("INSERT INTO review_subjects(id,json,updated_at) VALUES (?,?,?)", ["browser", JSON.stringify(subject), "2026-11-29T18:00:00.000Z"]);
+    db.close();
+    const phone = await connectDaemon(socket, undefined, true); clients.push(phone);
+    const apply = () => ({ subject_ids: ["browser"], action: "apply", note: null, idempotency_key: crypto.randomUUID() });
+    await expect(phone.call("reviews.decide", apply())).rejects.toThrow("Allow this on your Mac");
+    expect(await readFile(join(env.CLAUDE_CONFIG_DIR, "settings.json"), "utf8")).toBe("{}\n");
+    await mac!.call("reviews.decide", apply());
+    expect(await readFile(join(env.CLAUDE_CONFIG_DIR, "settings.json"), "utf8")).toContain("Bash(npm test:*)");
+  } finally {
+    for (const client of clients) client.close();
+    daemon?.kill(); await daemon?.exited;
+    await rm(folder, { recursive: true, force: true });
+  }
+}, 30_000);

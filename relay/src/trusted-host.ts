@@ -1,6 +1,6 @@
 import type { RemoteDevice, RemoteDeviceInfo, RemoteStateResult } from "@chauffeur/protocol";
 import { identityFromSeed, peerIdFromPrivateKey, parseResume, relayUrl, joinRelay, secureResume, JsonChannel, type ResumeConfig } from "@chauffeur/remote";
-import { connectDaemon, type DaemonConnection } from "./daemon";
+import { connectDaemon, connectPhone, type DaemonConnection } from "./daemon";
 import { PushObserver } from "./push-observer";
 import { createBridge } from "./bridge";
 
@@ -157,7 +157,7 @@ export class TrustedHost {
             };
             let daemon: DaemonConnection | undefined;
             session = createBridge(channel, async () => {
-              const connection = await (this.options.connect ?? connectDaemon)();
+              const connection = await (this.options.connect ?? connectPhone)();
               try { await check(connection); daemon = connection; return connection; }
               catch (error) { connection.close(); throw error; }
             }, () => { slot.connected = false; finish(); }, {

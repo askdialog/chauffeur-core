@@ -4,7 +4,7 @@ import { pushKind, PushObserver } from "../src/push-observer";
 import { startRelay } from "../src/server";
 import type { EventEnvelope, RemoteDevice, PushPreferences } from "@chauffeur/protocol";
 import type { DaemonConnection } from "../src/daemon";
-const preferences:PushPreferences={enabled:true,approvals:true,completed:true,errors:true,idle_reminders:true,sessions:false,show_workspace:false,language:"fr"};
+const preferences:PushPreferences={enabled:true,approvals:true,completed:true,errors:true,idle_reminders:true,sessions:false,weekly_review:false,show_workspace:false,language:"fr"};
 function event(type:string,extra:object={}):EventEnvelope{return {seq:1,ts:new Date().toISOString(),event:{scope:"chat",workspace_id:"w",chat_id:"c",event:{type,...extra} as never}};}
 function device():RemoteDevice{return {info:{id:"a".repeat(22),peer_id:"peer",name:"phone",relay:"ws://127.0.0.1:41240",created_at:"now"},host_token:"h".repeat(43),phone_token:"p".repeat(43),secret:"s".repeat(43),push:{token:"fcm_token_123456789",preferences:{...preferences}}};}
 test("only actionable live events create push kinds; no interrupted or text events",()=>{
@@ -14,7 +14,7 @@ test("only actionable live events create push kinds; no interrupted or text even
 });
 test("FCM payload has only approved labels and optional workspace name",()=>{
  const payload=notificationPayload({token:"fcm_token_123456789",kind:"approval",language:"fr",workspace:"My workspace"});
- expect(payload.message.notification.title).toBe("My workspace");expect(payload.message.notification.body).toContain("autorisation");expect(payload.message.android.notification.channel_id).toBe("approvals");expect(payload.message.data).toEqual({chauffeur:"update"});
+ expect(payload.message.notification.title).toBe("My workspace");expect(payload.message.notification.body).toContain("autorisation");expect(payload.message.android.notification.channel_id).toBe("approvals");expect(payload.message.data).toEqual({chauffeur:"update",kind:"approval"});
  expect(notificationPayload({token:"token",kind:"completed",language:"en"}).message.notification.title).toBe("Chauffeur");
 });
 test("observer respects preferences, foreground, revocation, and does not replay history",async()=>{
@@ -142,4 +142,23 @@ test("a session request pushes its own generic kind, only to a phone that turned
  observer.stop();
  const payload=notificationPayload({token:"fcm_token_123456789",kind:"session",language:"fr"});
  expect(payload.message.notification.body).toBe("Une connexion est à renouveler.");expect(payload.message.android.notification.channel_id).toBe("approvals");
+});
+test("the weekly review pushes a fixed sentence once a week, only to a phone that kept it on",async()=>{
+ const ready=(week:string,seq:number):EventEnvelope=>({seq,ts:new Date().toISOString(),event:{scope:"registry",event:{type:"weekly_review_ready",week}}});
+ expect(pushKind(ready("2026-11-29",1))).toBe("review");expect(pushKind({...ready("2026-11-29",1),seq:null})).toBeNull();
+ const phone=device();phone.push!.preferences.weekly_review=true;phone.push!.preferences.show_workspace=true;const sends:any[]=[];
+ const daemon:DaemonConnection={onEvent:()=>{},onClose:()=>{},close(){},async call(method){if(method==="events.subscribe")return {subscription:"s"};return {};}};
+ const observer=new PushObserver(daemon,()=>[phone],()=>false,(async(_url:unknown,options?:RequestInit)=>{sends.push(JSON.parse(String(options?.body)));return new Response("ok");}) as unknown as typeof fetch);
+ await observer.start();
+ daemon.onEvent({params:{envelope:ready("2026-11-29",1)}});await Bun.sleep(20);
+ daemon.onEvent({params:{envelope:ready("2026-11-29",2)}});await Bun.sleep(20);
+ expect(sends).toHaveLength(1);expect(sends[0].kind).toBe("review");expect(sends[0].workspace).toBe("");
+ phone.push!.preferences.weekly_review=false;
+ daemon.onEvent({params:{envelope:ready("2026-12-06",3)}});await Bun.sleep(20);
+ expect(sends).toHaveLength(1);observer.stop();
+ const payload=notificationPayload({token:"fcm_token_123456789",kind:"review",language:"en"});
+ expect(payload.message.notification).toEqual({title:"Chauffeur",body:"Your weekly review is ready."});
+ expect(payload.message.data).toEqual({chauffeur:"update",kind:"review"});
+ expect(payload.message.android.notification.channel_id).toBe("activity");
+ expect(notificationPayload({token:"fcm_token_123456789",kind:"review",language:"fr"}).message.notification.body).toBe("Votre revue hebdomadaire est prête.");
 });

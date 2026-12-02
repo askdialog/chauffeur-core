@@ -1,11 +1,16 @@
 import type { EventEnvelope, RemoteDevice } from "@chauffeur/protocol";
 import type { DaemonConnection } from "./daemon";
 
-export type PushKind = "approval" | "completed" | "error" | "idle" | "session";
+export type PushKind = "approval" | "completed" | "error" | "idle" | "session" | "review";
 export function pushKind(envelope: EventEnvelope): PushKind | null {
   if (envelope.seq == null) return null;
   // Moved workspaces left an hour without activity, one reminder for all of them.
-  if (envelope.event.scope === "registry") return envelope.event.event.type === "idle_reminder" ? "idle" : null;
+  if (envelope.event.scope === "registry") {
+    if (envelope.event.event.type === "idle_reminder") return "idle";
+    // The Sunday review counted and started its fixes, with subjects to decide: once a week.
+    if (envelope.event.event.type === "weekly_review_ready") return "review";
+    return null;
+  }
   if (envelope.event.scope !== "chat") return null;
   const event = envelope.event.event;
   if (event.type === "permission_request" || event.type === "question") return "approval";
@@ -45,13 +50,13 @@ export class PushObserver {
     let workspace: string | undefined;
     const scope = envelope.event;
     const workspaces = scope.scope==="chat" ? [scope.workspace_id] : scope.scope==="registry" && scope.event.type==="idle_reminder" ? scope.event.workspace_ids : [];
-    const subject = scope.scope==="chat" ? scope.chat_id : workspaces.join(",");
+    const subject = scope.scope==="chat" ? scope.chat_id : scope.scope==="registry" && scope.event.type==="weekly_review_ready" ? scope.event.week : workspaces.join(",");
     for(const initial of this.devices()) {
       if(this.stopped)return;
       // Re-read the latest grant/preferences before delivery; never retain an old grant.
       const device=this.devices().find(d=>d.info.id===initial.info.id);
       const push=device?.push; const pref=push?.preferences;
-      if(!device || !push || !pref?.enabled || this.connected(device.info.id) || !(kind==="approval"?pref.approvals:kind==="completed"?pref.completed:kind==="idle"?pref.idle_reminders:kind==="session"?pref.sessions===true:pref.errors))continue;
+      if(!device || !push || !pref?.enabled || this.connected(device.info.id) || !(kind==="approval"?pref.approvals:kind==="completed"?pref.completed:kind==="idle"?pref.idle_reminders:kind==="session"?pref.sessions===true:kind==="review"?pref.weekly_review===true:pref.errors))continue;
       const key=`${device.info.id}:${subject}:${kind}`;
       if(Date.now()-(this.sent.get(key)??0)<10_000)continue;
       await this.daemon.call("remote.check",{device_id:device.info.id});
