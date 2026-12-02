@@ -57,8 +57,11 @@ pub struct LiveSession {
     pub idle: bool,
     /// Seconds since it last did anything.
     pub quiet_secs: u64,
-    /// Background tasks still running, which keep an idle session open.
+    /// Background tasks still running.
     pub running_tasks: u32,
+    /// What kept the session open when closing it idle was last tried, in this quiet spell; none
+    /// before it was tried (quiet for less than `idle_session_minutes`).
+    pub kept_by: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Debug)]
@@ -113,7 +116,7 @@ pub async fn take(daemon: &Daemon) -> Snapshot {
         .chats
         .live_sessions()
         .into_iter()
-        .filter_map(|(id, quiet)| {
+        .filter_map(|(id, quiet, kept_by)| {
             let chat = daemon.chats.current(&id).ok()?;
             Some(LiveSession {
                 workspace: slug(&chat.workspace_id),
@@ -122,6 +125,7 @@ pub async fn take(daemon: &Daemon) -> Snapshot {
                 idle: chat.status == chauffeur_protocol::model::ChatStatus::Idle,
                 quiet_secs: quiet.as_secs(),
                 running_tasks: chat.running_tasks,
+                kept_by,
                 chat: id,
             })
         })

@@ -2951,13 +2951,16 @@ impl ChatManager {
             .insert(chat_id.to_string(), std::time::Instant::now());
     }
 
-    /// The chats whose agent session is open, each with how long it has done nothing.
-    pub fn live_sessions(&self) -> Vec<(String, std::time::Duration)> {
+    /// The chats whose agent session is open, each with how long it has done nothing and, once
+    /// closing it idle was tried in this quiet spell, what kept it open.
+    pub fn live_sessions(&self) -> Vec<(String, std::time::Duration, Option<Vec<String>>)> {
         let live: Vec<String> = self.live.lock().unwrap().iter().cloned().collect();
+        let kept_open = self.kept_open.lock().unwrap();
         live.into_iter()
             .map(|id| {
                 let quiet = self.quiet_for(&id);
-                (id, quiet)
+                let kept_by = kept_open.get(&id).cloned();
+                (id, quiet, kept_by)
             })
             .collect()
     }
@@ -5626,6 +5629,29 @@ pub(crate) fn moved_before(mut ids: Vec<String>, id: &str, before: Option<&str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_session_reports_what_kept_it_open_until_it_acts_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths::new(
+            dir.path().join("home"),
+            dir.path().join("workspaces"),
+            dir.path().join("repos"),
+        );
+        paths.ensure().unwrap();
+        std::fs::write(&paths.settings, "linear_enabled = false\n").unwrap();
+        let d = crate::Daemon::open(paths).unwrap();
+        d.chats.live.lock().unwrap().insert("c1".into());
+        assert_eq!(d.chats.live_sessions()[0].2, None);
+        d.chats
+            .log_kept_open("c1", vec!["a background task".into()]);
+        assert_eq!(
+            d.chats.live_sessions()[0].2,
+            Some(vec!["a background task".to_string()])
+        );
+        d.chats.touch("c1");
+        assert_eq!(d.chats.live_sessions()[0].2, None);
+    }
 
     #[test]
     fn reviews_go_to_claude_or_codex_never_to_vibe() {
