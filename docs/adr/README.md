@@ -148,7 +148,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Core CI checks the changed surface and packages Linux on a separate schedule](core-ci-by-changed-surface.md) | 2026-11-10 | accepted |
 | [Core starts with a new GitHub repository and a single initial commit](core-fresh-public-history.md) | 2026-11-10 | accepted |
 | [Independent extension releases share the Core download repository](independent-extension-releases-on-core.md) | 2026-11-10 | accepted |
-| [Manage outgoing shares and keep archived designs shared](manage-outgoing-shares.md) | 2026-11-10 | accepted |
+| [Manage outgoing shares and keep archived designs shared](manage-outgoing-shares.md) | 2026-11-10 | accepted; standalone file shares on a workspace's archive superseded by [archived-files-stay-shared](archived-files-stay-shared.md) |
 | [Separate Core and Dialog release artifacts](separate-core-and-dialog-releases.md) | 2026-11-11 | accepted |
 | [A chat's images are saved to Downloads by the desktop shell](attachments-saved-to-downloads.md) | 2026-11-13 | accepted |
 | [A shared markdown file can carry the files it links to, on the same link](share-linked-files.md) | 2026-11-13 | accepted |
@@ -207,3 +207,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Each workspace has a board its agent keeps: steps and a note](workspace-board.md) | 2026-11-28 | accepted |
 | [A Claude exploration's sandbox reaches macOS's trustd, so that `gh` verifies GitHub's certificate](exploration-sandbox-reaches-trustd.md) | 2026-11-30 | accepted |
 | [Debug mode for 24 hours, and a scrubbed export of the logs](debug-mode-and-logs-export.md) | 2026-12-02 | accepted |
+| [Keep a workspace's file shares when it is archived](archived-files-stay-shared.md) | 2026-12-03 | accepted |

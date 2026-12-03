@@ -77,7 +77,7 @@ export function SharingPage() {
       <ShowSidebarButton />
       <Link size={18} className="text-muted" />
       <div className="flex-1"><h1 className="text-base font-medium">Sharing</h1>
-        <p className="mt-1 text-xs text-muted">Your active links. Archiving a design keeps its link active; deleting it stops sharing.</p>
+        <p className="mt-1 text-xs text-muted">Your active links. Archiving keeps design and file links active; it stops a workspace's link, and deleting a design stops its link.</p>
       </div>
       <Button onClick={() => void refresh()} disabled={loading}><RefreshCw size={13} /> Refresh</Button>
     </header>

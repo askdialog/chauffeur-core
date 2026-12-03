@@ -1,7 +1,7 @@
 # Manage outgoing shares and keep archived designs shared
 
 - **Date:** 2026-11-10
-- **Status:** accepted
+- **Status:** accepted; standalone file shares on a workspace's archive superseded by [archived-files-stay-shared](archived-files-stay-shared.md)
 
 ## Context
 
