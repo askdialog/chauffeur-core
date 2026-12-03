@@ -1178,7 +1178,7 @@ export function ChatConversation({
   const firstRequestIndex = permissions.length ? rows.indexOf(permissions[0]) : -1;
   const chatHost = useAppChatHost();
   const workspacePath = useApp((s) => s.workspaces[chat.workspace_id]?.path ?? null);
-  const fileLinker = useWorkspaceFileLinker(chat.workspace_id, workspacePath);
+  const fileLinker = useWorkspaceFileLinker(chat.workspace_id, workspacePath, { from: "chat", revision: view.turns });
   // An image an answer names, served by the daemon; again on reconnection (the port may change).
   const connection = useApp((s) => s.connection.status);
   const imageSource = useMemo(

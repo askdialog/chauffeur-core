@@ -67,7 +67,7 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
   const load = useWorkspaceSelector(session, (s) => s.board);
   const relay = useWorkspaceSelector(session, (s) => s.relay);
   // Files the note names open in the Files tab, as in a chat.
-  const linker = useWorkspaceFileLinker(workspace.id, workspace.path);
+  const linker = useWorkspaceFileLinker(workspace.id, workspace.path, { from: "board" });
   const draft = useSyncExternalStore(session.subscribe, () => session.noteDraft);
   // Where the focus goes once the note's editor opens, closes or is refused: never when the tab only shows again.
   const noteFocus = useRef<"field" | "opener" | null>(null);

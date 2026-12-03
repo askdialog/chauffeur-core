@@ -59,6 +59,17 @@ export function openSide(layout: SplitLayout, main: ViewId, view: ViewId, positi
   };
 }
 
+/**
+ * A file named in `from` (the chat, the board) opens in the Files view beside it, so that both
+ * stay in sight: in the side pane where it is, on the right when the split is closed. Null when
+ * it opens in the main pane as any view asked for: `from` is not the main pane's view, or the
+ * split waits (a small window, a design chat).
+ */
+export function filesBeside(layout: SplitLayout, main: ViewId, from: ViewId, waiting: boolean): Change | null {
+  if (waiting || main !== from || from === "files") return null;
+  return openSide(layout, main, "files", layout.side ? layout.position : "right");
+}
+
 /** Closes the side pane; ⌘\ brings its view back. */
 export function closeSide(layout: SplitLayout): SplitLayout {
   return { ...layout, side: null, last: layout.side ?? layout.last };

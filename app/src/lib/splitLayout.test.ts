@@ -5,6 +5,7 @@ import {
   defaultMain,
   DIVIDER,
   dropZone,
+  filesBeside,
   LAYOUTS_KEY,
   MIN_PANE,
   moveToMain,
@@ -27,6 +28,28 @@ const withSide = (side: SplitLayout["side"], position: SplitLayout["position"] =
   side,
   last: side ?? DEFAULT_LAYOUT.last,
   position,
+});
+
+describe("a file named in a view opens beside it", () => {
+  test("from the chat in the main pane, on the right when the split is closed", () => {
+    const opened = filesBeside({ ...DEFAULT_LAYOUT, position: "bottom" }, "chat", "chat", false);
+    expect(opened?.layout.side).toBe("files");
+    expect(opened?.layout.position).toBe("right");
+    expect(opened?.main).toBe("chat");
+  });
+
+  test("in the side pane where it is, replacing its view", () => {
+    const opened = filesBeside(withSide("terminal", "bottom"), "board", "board", false);
+    expect(opened?.layout.side).toBe("files");
+    expect(opened?.layout.position).toBe("bottom");
+    expect(opened?.main).toBe("board");
+  });
+
+  test("in the main pane when the view naming it is on the side, or the split waits", () => {
+    expect(filesBeside(withSide("chat"), "terminal", "chat", false)).toBeNull();
+    expect(filesBeside(DEFAULT_LAYOUT, "chat", "chat", true)).toBeNull();
+    expect(filesBeside(DEFAULT_LAYOUT, "files", "files", false)).toBeNull();
+  });
 });
 
 describe("which view goes where", () => {
