@@ -43,7 +43,11 @@ pure conversation reducer. The next slice adds daemon-owned durable trust via
 `remote.state/devices/approve/check/revoke`, renewable relay device registrations,
 mutually pinned Noise reconnect, SecureStore profiles, foreground/network retry,
 incremental history replay and revocation. QR bootstrap alone expires after five
-minutes; remembered device sessions do not. Push implementation and store preparation are described below. GCP provisioning
+minutes; remembered device sessions do not. The host reads `remote.state` again when
+the daemon says trust changed (the `remote_trust_changed` registry event, sent on an
+approval, a revocation or a push change, carrying nothing), when its daemon connection
+drops (retrying within a few seconds), and once a minute as a safety net; it derives
+the host identity only when the seed changes. Push implementation and store preparation are described below. GCP provisioning
 scripts support an IP-only deployment, public IP TLS with
 automated renewal, bounded local logs and an explicit cloud E2E probe. A deployment
 was verified (TLS, synthetic Noise exchange, renewal dry run and service journals).

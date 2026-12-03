@@ -143,3 +143,56 @@ test("a dropped relay connection resumes automatically with saved trust and no n
   expect(f.methods.filter(method => method === "remote.approve")).toHaveLength(1);
   expect((await f.active!.call("workspace.list", { include_archived: false })).workspaces).toHaveLength(1);
 }, 15_000);
+
+function fakeDaemon() {
+  const state: RemoteStateResult = { identity_seed: Array.from(new Uint8Array(32).fill(3)), devices: [] };
+  const calls: string[] = [];
+  const connections: DaemonConnection[] = [];
+  let reachable = true;
+  const connect = async (): Promise<DaemonConnection> => {
+    if (!reachable) throw new Error("Cannot connect to Chauffeur on this Mac");
+    const connection: DaemonConnection = {
+      onEvent: () => {}, onClose: () => {}, close: () => {},
+      async call(method) {
+        calls.push(method);
+        if (method === "remote.state") return structuredClone(state);
+        if (method === "events.subscribe") return { subscription: "s" };
+        return {};
+      },
+    };
+    connections.push(connection); return connection;
+  };
+  const tell = () => connections.at(-1)!.onEvent({ method: "event", params: { envelope: { seq: null, ts: "", event: { scope: "registry", event: { type: "remote_trust_changed" } } } } });
+  const reads = () => calls.filter((method) => method === "remote.state").length;
+  return { state, connect, tell, reads, connections, set reachable(value: boolean) { reachable = value; } };
+}
+
+test("the host reads the daemon's trust again when it says it changed, not every second", async () => {
+  const daemon = fakeDaemon();
+  const host = new TrustedHost({ relay: "ws://127.0.0.1:41240", adminToken: randomToken(), connect: daemon.connect });
+  cleanup.push(() => host.stop()); host.start();
+  const identity = await host.hostIdentity();
+  await until(() => host.availabilityError() === null, "host ready");
+  const settled = daemon.reads();
+  await Bun.sleep(2500);
+  expect(daemon.reads()).toBe(settled);
+  daemon.state.devices.push({ info: { id: "d1", peer_id: "p", name: "Pixel", relay: "wss://elsewhere.example", created_at: new Date().toISOString() }, host_token: "h", phone_token: "p", secret: "s" });
+  daemon.tell();
+  await until(() => host.publicDevices().length === 1, "an approval made elsewhere shows at once");
+  expect(daemon.reads()).toBe(settled + 1);
+  expect(await host.hostIdentity()).toBe(identity);
+}, 10_000);
+
+test("the host comes back within seconds after the daemon restarts", async () => {
+  const daemon = fakeDaemon();
+  const host = new TrustedHost({ relay: "ws://127.0.0.1:41240", adminToken: randomToken(), connect: daemon.connect });
+  cleanup.push(() => host.stop()); host.start();
+  await until(() => host.availabilityError() === null, "host ready");
+  daemon.reachable = false;
+  daemon.connections.at(-1)!.onClose();
+  await until(() => Boolean(host.availabilityError()?.includes("Cannot reach the Chauffeur daemon")), "daemon loss is reported");
+  await Bun.sleep(1500);
+  daemon.reachable = true;
+  await until(() => host.availabilityError() === null, "host reconnects to the restarted daemon");
+  expect(daemon.connections.length).toBe(2);
+}, 10_000);

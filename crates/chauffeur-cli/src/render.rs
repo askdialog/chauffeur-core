@@ -896,6 +896,7 @@ fn raw_event(envelope: &EventEnvelope, chat_hint: &str) -> Option<String> {
             | RegistryEvent::LoginEnded { .. }
             | RegistryEvent::IdleReminder { .. }
             | RegistryEvent::WeeklyReviewReady { .. }
+            | RegistryEvent::RemoteTrustChanged
             | RegistryEvent::TransferEnded { .. }
             | RegistryEvent::WorkspaceRemoved { .. }
             | RegistryEvent::ChatRemoved { .. }
