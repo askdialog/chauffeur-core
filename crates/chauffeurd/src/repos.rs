@@ -910,6 +910,7 @@ async fn fetch_repos(main: &str, sources: bool, env: &ShellEnv) -> anyhow::Resul
 }
 
 async fn gh_output(args: &[&str], env: &ShellEnv) -> anyhow::Result<Vec<u8>> {
+    let _turn = crate::github::cli_turn().await;
     let output = Command::new("gh")
         .args(args)
         .env_clear()

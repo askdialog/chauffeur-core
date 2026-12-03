@@ -30,6 +30,21 @@ pub const NOT_CONNECTED: &str =
     "GitHub is not connected: connect it in Settings › GitHub, or with `chauffeur github login`";
 /// The key under which `WorkspaceManager::github_login` keeps the login it read.
 const LOGIN_KEY: &str = "gh_login";
+/// Short forge CLI calls (`gh`, `glab`) the daemon runs at once. Each `gh` is a Go process of some
+/// 45 MB that asks GitHub: a round of the sidebar's pull requests after a night's sleep would
+/// otherwise start one per clone, then one per worktree of every workspace whose PRs changed.
+const CLI_AT_ONCE: usize = 3;
+
+/// A turn to run a short forge CLI call (a read, a merge, a comment): it waits while
+/// [`CLI_AT_ONCE`] others run. Long ones (a sign-in, a download, a clone) take none, so as not to
+/// hold the reads up.
+pub(crate) async fn cli_turn() -> tokio::sync::SemaphorePermit<'static> {
+    static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(CLI_AT_ONCE);
+    TURNS
+        .acquire()
+        .await
+        .expect("the forge CLI turns are never closed")
+}
 
 #[derive(Clone, Debug)]
 pub struct Release {
@@ -455,6 +470,7 @@ pub(crate) fn last_line(output: &[u8]) -> String {
 /// The account `gh` is signed in to on github.com, with its organizations; none when signed out,
 /// or when GitHub refuses the token.
 async fn read_account(gh: &Path, env: &BTreeMap<String, String>) -> Account {
+    let _turn = cli_turn().await;
     let run = |args: &'static [&'static str]| {
         Command::new(gh)
             .args(args)
