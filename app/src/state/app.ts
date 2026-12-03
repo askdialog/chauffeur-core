@@ -1627,6 +1627,8 @@ function onRegistry(envelope: EventEnvelope) {
     announceTransferEnded(event.event.transfer);
   } else if (event.event.type === "weekly_review_ready") {
     // For the phone's push: Reviews reads `reviews.info` again whenever it is shown.
+  } else if (event.event.type === "remote_trust_changed") {
+    // For the mobile host: Settings › Mobile reads its devices from it.
   } else {
     // A creation that failed: nothing of it is kept.
     const { workspace_id: id, slug, error } = event.event;

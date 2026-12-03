@@ -8,6 +8,12 @@ type Options = { relay: string; connect?: () => Promise<DaemonConnection> } &
   ({ adminToken: string; credential?: never } | { credential: () => string | undefined; adminToken?: never });
 type Slot = { stop: (reason?: "revoked") => Promise<void>; device: RemoteDevice; connected: boolean };
 
+// The daemon says when trust changes (`remote_trust_changed`): this poll only covers an event
+// lost to a lagging subscription, or a daemon too old to send it.
+const SAFETY_POLL_MS = 60_000;
+// While the daemon is unreachable (restarting, updating), come back within a few seconds.
+const RETRY_MAX_MS = 4_000;
+
 function pause(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve) => {
     const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
@@ -24,26 +30,40 @@ export class TrustedHost {
   private push?: PushObserver;
   private pushStarted = false;
   private identity?: Parameters<typeof peerIdFromPrivateKey>[0];
+  private seed?: string;
   private devices: RemoteDevice[] = [];
   private slots = new Map<string, Slot>();
   private stopped = false;
   private timer?: ReturnType<typeof setTimeout>;
   private refreshing?: Promise<void>;
+  private queued?: Promise<void>;
+  private polling = false;
+  private pollAgain = false;
+  private failures = 0;
   private unavailable: string | null = "Connecting to the Chauffeur daemon…";
   constructor(private options: Options) { relayUrl(options.relay); }
 
-  start() {
-    const poll = async () => {
-      try { await this.refresh(); this.unavailable = null; }
-      catch (error) {
-        const incompatible = error instanceof Error && /unknown variant [`']remote\.state|method not found/i.test(error.message);
-        this.unavailable = incompatible
-          ? "This Chauffeur daemon does not support mobile pairing. Install the mobile-enabled build; your saved pairing has not been erased."
-          : "Cannot reach the Chauffeur daemon. Keep Chauffeur running on this Mac.";
-      }
-      if (!this.stopped) this.timer = setTimeout(() => void poll(), 1000);
-    };
-    void poll();
+  start() { void this.poll(); }
+  private async poll() {
+    this.polling = true; this.pollAgain = false;
+    let delay = SAFETY_POLL_MS;
+    try { await this.refresh(); this.unavailable = null; this.failures = 0; }
+    catch (error) {
+      const incompatible = error instanceof Error && /unknown variant [`']remote\.state|method not found/i.test(error.message);
+      this.unavailable = incompatible
+        ? "This Chauffeur daemon does not support mobile pairing. Install the mobile-enabled build; your saved pairing has not been erased."
+        : "Cannot reach the Chauffeur daemon. Keep Chauffeur running on this Mac.";
+      delay = Math.min(RETRY_MAX_MS, 500 * 2 ** this.failures++);
+    }
+    this.polling = false;
+    if (this.stopped) return;
+    this.timer = setTimeout(() => void this.poll(), this.pollAgain && this.failures === 0 ? 0 : delay);
+  }
+  /** Reads the daemon's trust now rather than at the next poll: it changed, or the connection closed. */
+  private wake() {
+    if (this.stopped) return;
+    if (this.polling) { this.pollAgain = true; return; }
+    clearTimeout(this.timer); void this.poll();
   }
   stop() {
     this.stopped = true; clearTimeout(this.timer);
@@ -82,10 +102,13 @@ export class TrustedHost {
   private register(device: RemoteDevice) {
     return this.registerRequest("/v1/devices", "POST", { deviceId: device.info.id, hostToken: device.host_token, phoneToken: device.phone_token });
   }
-  private refresh() {
-    if (this.refreshing) return this.refreshing;
-    this.refreshing = this.readState().finally(() => { this.refreshing = undefined; });
-    return this.refreshing;
+  // Resolves once a read that started after this call ended: a read already under way may
+  // predate the change the caller just made (an approval), so the caller waits for the next one.
+  private refresh(): Promise<void> {
+    if (this.queued) return this.queued;
+    const read = () => this.refreshing = this.readState().finally(() => { this.refreshing = undefined; });
+    if (!this.refreshing) return read();
+    return this.queued = this.refreshing.catch(() => {}).then(() => { this.queued = undefined; return read(); });
   }
   private async readState() {
     if (this.stopped) throw new Error("Host stopped");
@@ -98,17 +121,22 @@ export class TrustedHost {
         if (this.control !== connection) return;
         this.control = undefined; this.push?.stop(); this.pushStarted = false;
         for (const slot of this.slots.values()) slot.stop(); this.slots.clear();
+        this.wake();
       };
     }
     const state = await this.control.call("remote.state", {}) as RemoteStateResult;
-    const identity = await identityFromSeed("Ed25519", Uint8Array.from(state.identity_seed));
     if (this.stopped) return;
-    if (this.identity && peerIdFromPrivateKey(identity).toString() !== peerIdFromPrivateKey(this.identity).toString()) {
-      for (const slot of this.slots.values()) slot.stop(); this.slots.clear();
+    const seed = state.identity_seed.join(",");
+    if (seed !== this.seed) {
+      const identity = await identityFromSeed("Ed25519", Uint8Array.from(state.identity_seed));
+      if (this.stopped) return;
+      // A new host identity: every session was secured with the old one.
+      if (this.identity) { for (const slot of this.slots.values()) slot.stop(); this.slots.clear(); }
+      this.identity = identity; this.seed = seed;
     }
-    this.identity = identity; this.devices = state.devices;
+    this.devices = state.devices;
     if (!this.pushStarted && this.push) {
-      try { await this.push.start(); this.pushStarted = true; }
+      try { await this.push.start(() => this.wake()); this.pushStarted = true; }
       catch(error) { this.control?.close(); throw error; }
     }
     for (const [id, slot] of this.slots) if (!state.devices.some((device) => device.info.id === id)) {

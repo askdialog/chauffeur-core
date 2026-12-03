@@ -151,7 +151,8 @@ pub fn is_ephemeral(event: &Event) -> bool {
                 RegistryEvent::ExtensionsChanged { .. }
                 | RegistryEvent::IdentityChanged { .. }
                 | RegistryEvent::MentionsChanged { .. }
-                | RegistryEvent::CommentsDigest { .. },
+                | RegistryEvent::CommentsDigest { .. }
+                | RegistryEvent::RemoteTrustChanged,
         } => true,
         Event::Chat { event, .. } => event.is_ephemeral(),
         Event::Workspace {
@@ -177,7 +178,8 @@ pub fn is_ephemeral(event: &Event) -> bool {
 
 /// What a sidebar shows of every workspace beside its upserts: a workspace share's state, its
 /// suggestions and its comments (story 53), which badge or are told of a workspace that is not
-/// open; the extensions and the identity in force; and the user's mentions. Ephemeral, yet given to registry
+/// open; the extensions and the identity in force; the user's mentions; and the mobile host's
+/// device grants. Ephemeral, yet given to registry
 /// subscriptions, which take no ephemeral event otherwise.
 pub fn for_registry(event: &Event) -> bool {
     matches!(
@@ -187,6 +189,7 @@ pub fn for_registry(event: &Event) -> bool {
                 | RegistryEvent::IdentityChanged { .. }
                 | RegistryEvent::MentionsChanged { .. }
                 | RegistryEvent::CommentsDigest { .. }
+                | RegistryEvent::RemoteTrustChanged
         } | Event::Workspace {
             event: WorkspaceEvent::Share { .. },
             ..

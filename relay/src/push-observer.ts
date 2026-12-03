@@ -28,9 +28,11 @@ export class PushObserver {
   private draining = false;
   private sent = new Map<string, number>();
   constructor(private daemon: DaemonConnection, private devices: () => RemoteDevice[], private connected: (id: string) => boolean, private send: typeof fetch = fetch) {}
-  async start() {
+  /** `trustChanged` runs when the daemon says a device was approved, revoked or its push changed. */
+  async start(trustChanged: () => void = () => {}) {
     this.daemon.onEvent = message => {
       const envelope = (message as {params?: {envelope?: EventEnvelope}})?.params?.envelope;
+      if (envelope?.event.scope === "registry" && envelope.event.event.type === "remote_trust_changed" && !this.stopped) { trustChanged(); return; }
       if (!envelope || !pushKind(envelope) || this.stopped) return;
       if (this.queue.length >= 64) this.queue.shift();
       this.queue.push(envelope); void this.drain();
