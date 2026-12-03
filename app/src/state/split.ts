@@ -3,6 +3,7 @@
 
 import {
   closeSide,
+  filesBeside,
   LAYOUTS_KEY,
   moveToMain,
   openSide,
@@ -13,7 +14,7 @@ import {
   type ViewId,
 } from "@/lib/splitLayout";
 import { availableLayout, viewAvailable } from "@/lib/extensions";
-import { mainView, splitOf, useApp } from "./app";
+import { mainView, openFile, splitOf, useApp } from "./app";
 
 const set = useApp.setState;
 const get = useApp.getState;
@@ -38,6 +39,14 @@ function change(workspaceId: string, next: (layout: SplitLayout, main: ViewId) =
 export function openOnSide(workspaceId: string, view: ViewId, position: SplitPosition) {
   if (!viewAvailable(get().extensions, view)) return;
   change(workspaceId, (layout, main) => openSide(layout, main, view, position));
+}
+
+/** Opens a file a view names (the chat, the board) in the Files view, beside that view when it can. */
+export function openFileBeside(workspaceId: string, from: ViewId, path: string, line: number | null) {
+  const s = get();
+  const beside = filesBeside(splitOf(s, workspaceId), mainView(s, workspaceId), from, s.splitNarrow[workspaceId] ?? false);
+  if (beside) change(workspaceId, () => beside);
+  openFile(workspaceId, path, line);
 }
 
 /** Closes the side pane; ⌘\ opens it again. */
