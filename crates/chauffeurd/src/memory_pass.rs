@@ -51,6 +51,34 @@ const SINCE: &str = "memory_pass.since";
 
 /// One pass at a time, whether the night's or an archive's.
 static ONE_PASS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// A plan read this recently and failing to be read now says the agent cannot be reached: one
+/// that has failed longer (an agent whose reading always fails) says nothing of the network.
+const READ_WITHIN_HOURS: i64 = 24;
+
+/// What became of a model call.
+#[derive(Debug)]
+enum Asked {
+    /// The model answered, with this text.
+    Answer(String),
+    /// No answer came (none in time, the agent or the sidecar failed, signed out, rate limited):
+    /// why. Nothing it was to read counts as read.
+    NoAnswer(String),
+    /// The daemon stops meanwhile: the call is made again next time.
+    Stopping,
+}
+
+/// What the pass over one repo did.
+#[derive(Debug)]
+pub(crate) enum Passed {
+    /// No model call: nothing new, or nothing it could do.
+    Nothing,
+    /// The model answered, and this was applied.
+    // What was applied is recorded in the store for the daemon; only the tests read it here.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Went(apply::Applied),
+    /// The call got no answer: why. Nothing is recorded as read; the next pass reads it again.
+    NoAnswer(String),
+}
 
 /// A conversation with something new for a repo.
 #[derive(Debug, Clone)]
@@ -228,6 +256,9 @@ pub fn spawn(d: Arc<Daemon>) {
         tracing::warn!(%error, "the night's pass over the repos' memories could not start");
         return;
     }
+    if let Err(error) = take_up::repair(&d, Utc::now()) {
+        tracing::warn!(%error, "could not put back what take-up calls with no answer marked read");
+    }
     tokio::spawn(async move {
         loop {
             if let Err(error) = run_due(&d, Local::now()).await {
@@ -268,22 +299,82 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
         return Ok(());
     }
     let _one = ONE_PASS.lock().await;
-    for repo in d.store.memory_pass_repos()? {
-        if d.shutdown.is_cancelled() {
-            return Ok(());
-        }
-        if let Err(error) = pass(d, &repo, now.with_timezone(&Utc)).await {
-            tracing::warn!(%error, repo, "the night's pass over the repo's memory did not run");
-        }
+    let repos = d.store.memory_pass_repos()?;
+    let no_answer = over_repos(d, repos, now.with_timezone(&Utc)).await;
+    if d.shutdown.is_cancelled() {
+        return Ok(());
     }
     // What was learned before, on top of the night's own calls: the night is not done again
-    // when it fails.
+    // when it fails. A repo whose call got no answer is read again at its next pass.
     d.store
         .kv_set(CURSOR, &(latest + Days::new(1)).to_string())?;
-    if let Err(error) = take_up::night(d, now.with_timezone(&Utc)).await {
+    if let Err(error) = take_up::night(d, now.with_timezone(&Utc), no_answer).await {
         tracing::warn!(%error, "the memory did not take up what was learned before tonight");
     }
     Ok(())
+}
+
+/// The pass over each of `repos` in turn, and no more calls once the pass's agent cannot answer:
+/// its plan, read lately, cannot be read now, or a call got no answer. Why it stopped, if it did.
+async fn over_repos(d: &Arc<Daemon>, repos: Vec<String>, now: DateTime<Utc>) -> Option<String> {
+    for repo in repos {
+        if d.shutdown.is_cancelled() {
+            break;
+        }
+        let cannot = cannot_answer(d, now).await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not tell whether the pass's agent can answer");
+            None
+        });
+        if let Some(why) = cannot {
+            tracing::info!(
+                why,
+                "the pass makes no call for now: the repos left wait for their next occasion"
+            );
+            return Some(why);
+        }
+        match pass(d, &repo, now).await {
+            Ok(Passed::NoAnswer(why)) => {
+                tracing::warn!(
+                    repo,
+                    why,
+                    "the pass over the repo's memory got no answer: the repos left wait for their next occasion"
+                );
+                return Some(why);
+            }
+            Ok(Passed::Nothing | Passed::Went(_)) => {}
+            Err(error) => {
+                tracing::warn!(%error, repo, "the pass over the repo's memory did not run");
+            }
+        }
+    }
+    None
+}
+
+/// Why the pass's agent cannot answer now, from what the daemon last read of its plan (a reading
+/// older than a few minutes is read again): none when nothing says so.
+async fn cannot_answer(d: &Arc<Daemon>, now: DateTime<Utc>) -> Result<Option<String>> {
+    let agent = pass_agent(d)?;
+    let usage = d.usage.get(d, false).await;
+    Ok(unreachable(usage.iter().find(|u| u.agent == agent), now))
+}
+
+/// Why `usage` says its agent cannot answer at `now`: signed out, or its plan, read within
+/// `READ_WITHIN_HOURS`, failing to be read now (no network, the agent's service down). A plan
+/// never read, or not for longer, says nothing: an agent whose reading always fails may still
+/// answer.
+pub(crate) fn unreachable(
+    usage: Option<&chauffeur_protocol::client::AgentUsage>,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let usage = usage?;
+    let name = usage.agent.display_name();
+    if usage.account == chauffeur_protocol::model::AccountStatus::SignedOut {
+        return Some(format!("{name} is signed out"));
+    }
+    let error = usage.error.as_deref()?;
+    let read = DateTime::parse_from_rfc3339(usage.read_at.as_deref()?).ok()?;
+    (now - read.with_timezone(&Utc) < chrono::Duration::hours(READ_WITHIN_HOURS))
+        .then(|| format!("{name}'s plan, read before, cannot be read now: {error}"))
 }
 
 /// After a workspace is archived, the pass over its repos, in the background: the archive never
@@ -308,14 +399,7 @@ pub fn after_archive(d: &Arc<Daemon>, workspace: &str) {
     let d = d.clone();
     tokio::spawn(async move {
         let _one = ONE_PASS.lock().await;
-        for repo in repos {
-            if d.shutdown.is_cancelled() {
-                return;
-            }
-            if let Err(error) = pass(&d, &repo, Utc::now()).await {
-                tracing::warn!(%error, repo, "the pass over the repo's memory after an archive did not run");
-            }
-        }
+        over_repos(&d, repos, Utc::now()).await;
     });
 }
 
@@ -352,18 +436,14 @@ struct Holder {
     others: Vec<Repo>,
 }
 
-/// The pass over one repo's memory at `now`; what it applied, none when it had nothing to do.
-pub(crate) async fn pass(
-    d: &Arc<Daemon>,
-    repo: &str,
-    now: DateTime<Utc>,
-) -> Result<Option<apply::Applied>> {
+/// The pass over one repo's memory at `now`.
+pub(crate) async fn pass(d: &Arc<Daemon>, repo: &str, now: DateTime<Utc>) -> Result<Passed> {
     let writes_on = |repo: &str| d.settings.get().clone_claude_memory_writes_of(repo);
     if !writes_on(repo) {
-        return Ok(None);
+        return Ok(Passed::Nothing);
     }
     let Some(since) = d.store.kv_get(SINCE)? else {
-        return Ok(None);
+        return Ok(Passed::Nothing);
     };
     let fresh: Vec<Fresh> = d
         .store
@@ -376,10 +456,10 @@ pub(crate) async fn pass(
         r.done && matches!(r.state.as_str(), "chauffeur" | "removed") && r.line != r.want_line
     });
     if fresh.is_empty() && !pending {
-        return Ok(None);
+        return Ok(Passed::Nothing);
     }
     let Some(clone) = d.store.memory_pass_clone(repo)? else {
-        return Ok(None);
+        return Ok(Passed::Nothing);
     };
     // The workspaces, with their repos' worktrees and clones.
     let mut holders: BTreeMap<
@@ -480,7 +560,7 @@ pub(crate) async fn pass(
             repo,
             "the repo's memory folder is also another repo's or a workspace's: the pass writes nothing there"
         );
-        return Ok(None);
+        return Ok(Passed::Nothing);
     }
     let date = now.with_timezone(&Local).format("%Y-%m-%d").to_string();
     let (store, daemon) = (d.store.clone(), d.clone());
@@ -509,7 +589,7 @@ pub(crate) async fn pass(
     // at its path meanwhile is not.
     let (dir, surveyed) = surveyed;
     if fresh.is_empty() {
-        return Ok(None);
+        return Ok(Passed::Nothing);
     }
     let reads = d.store.memory_pass_reads(repo)?;
     let mut sources: Vec<(Source, String, bool)> = Vec::new();
@@ -582,12 +662,14 @@ pub(crate) async fn pass(
         for (chat, seq) in read_now {
             d.store.set_memory_pass_read(repo, &chat, seq)?;
         }
-        return Ok(None);
+        return Ok(Passed::Nothing);
     }
     let workspace_notes = workspace_notes(&d.store, repo, &by_workspace, &sources)?;
     let request = request(repo, &date, &surveyed, &workspace_notes, &sources);
-    let Some(answer) = ask(d, request).await? else {
-        return Ok(None);
+    let answer = match ask(d, request).await? {
+        Asked::Answer(answer) => answer,
+        Asked::NoAnswer(why) => return Ok(Passed::NoAnswer(why)),
+        Asked::Stopping => return Ok(Passed::Nothing),
     };
     let (operations, instructions) = operations(&answer)?;
     let proposed: Vec<String> = operations
@@ -608,7 +690,7 @@ pub(crate) async fn pass(
     .await?;
     if applied.writes_off {
         // Turned off meanwhile: what was read is read again once they are back on.
-        return Ok(Some(applied));
+        return Ok(Passed::Went(applied));
     }
     // An operation left for next time: the conversations it rests on are read again then.
     if !applied.retry {
@@ -649,12 +731,12 @@ pub(crate) async fn pass(
         })
         .to_string(),
     )?;
-    Ok(Some(applied))
+    Ok(Passed::Went(applied))
 }
 
-/// The pass's model call, on the daily review's agent and model, without tools; none when the
-/// daemon stops meanwhile.
-async fn ask(d: &Arc<Daemon>, request: String) -> Result<Option<String>> {
+/// The pass's model call, on the daily review's agent and model, without tools. An error only
+/// when no call could be made (the agent's setting).
+async fn ask(d: &Arc<Daemon>, request: String) -> Result<Asked> {
     let settings = d.settings.get();
     let choice = match settings.daily_review.agent {
         Some(agent) => crate::chats::agent_choice(d, agent)?,
@@ -674,22 +756,22 @@ async fn ask(d: &Arc<Daemon>, request: String) -> Result<Option<String>> {
         timeout_ms: ASK_TIMEOUT.as_millis() as u64,
     }));
     let answer = tokio::select! {
-        _ = d.shutdown.cancelled() => return Ok(None),
+        _ = d.shutdown.cancelled() => return Ok(Asked::Stopping),
         answer = tokio::time::timeout(ASK_TIMEOUT + Duration::from_secs(30), call) => answer,
     };
-    match answer {
-        Ok(Ok(value)) => Ok(Some(
-            serde_json::from_value::<AgentAskResult>(value)
-                .map_err(|error| Error::Internal(error.into()))?
-                .text,
-        )),
-        Ok(Err(error)) => Err(error),
-        Err(_) => Err(Error::Unavailable(format!(
+    Ok(match answer {
+        Ok(Ok(value)) => match serde_json::from_value::<AgentAskResult>(value) {
+            Ok(result) => Asked::Answer(result.text),
+            Err(error) => Asked::NoAnswer(format!("the sidecar gave no text: {error}")),
+        },
+        // The sidecar says why the agent gave nothing, or the sidecar itself is gone.
+        Ok(Err(error)) => Asked::NoAnswer(error.to_string()),
+        Err(_) => Asked::NoAnswer(format!(
             "{} did not answer within {} minutes",
             choice.agent.as_str(),
             ASK_TIMEOUT.as_secs() / 60
-        ))),
-    }
+        )),
+    })
 }
 
 /// The agent the pass's model call runs on.
@@ -1142,6 +1224,8 @@ mod tests {
     /// A daemon whose sidecar names memory folders under the fixture's own Claude folder (a gone
     /// folder's too, when asked), answers `agent.ask` with the file `answer.json`, keeping each
     /// request in `asks/`, and `agent.usage` with `usage.json` (a plan barely used without it).
+    /// With the file `no-answer`, `agent.ask` fails as Claude Code did without network, after
+    /// keeping the request; with `usage-fails`, `agent.usage` fails.
     pub(super) fn fixture(settings: &str) -> Fixture {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -1169,12 +1253,16 @@ for line in sys.stdin:
   if q['method'] == 'memory.folders':
     gone = q['params'].get('gone', False)
     result = {'folders': [str(root / 'claude' / 'projects' / re.sub('[^A-Za-z0-9]', '-', os.path.realpath(d)) / 'memory') if os.path.isdir(d) or gone else None for d in q['params']['dirs']]}
+  elif q['method'] == 'agent.usage' and (root / 'usage-fails').exists():
+    print(json.dumps({'jsonrpc': '2.0', 'id': mid, 'error': {'code': -32000, 'message': 'Claude Code could not read its usage: no answer after 20s'}}), flush=True); continue
   elif q['method'] == 'agent.usage':
     usage = root / 'usage.json'
     result = json.loads(usage.read_text()) if usage.exists() else {'plan': 'max', 'windows': [{'label': '5h', 'used_percent': 3, 'resets_at': None, 'window_secs': 18000}, {'label': '7d', 'used_percent': 10, 'resets_at': None, 'window_secs': 604800}]}
   elif q['method'] == 'agent.ask':
     asks = root / 'asks'; asks.mkdir(exist_ok=True)
     (asks / f'{len(list(asks.iterdir()))}.json').write_text(json.dumps(q['params']))
+    if (root / 'no-answer').exists():
+      print(json.dumps({'jsonrpc': '2.0', 'id': mid, 'error': {'code': -32000, 'message': 'Claude Code could not answer: no answer after 600s'}}), flush=True); continue
     answer = root / 'answer.json'
     result = {'text': answer.read_text() if answer.exists() else '{"operations": []}'}
   else: result = {}
@@ -1190,6 +1278,15 @@ for line in sys.stdin:
             _temp: temp,
             root,
             d,
+        }
+    }
+
+    impl Passed {
+        pub(super) fn went(self) -> apply::Applied {
+            match self {
+                Passed::Went(applied) => applied,
+                other => panic!("the pass did not go over the memory: {other:?}"),
+            }
         }
     }
 
@@ -1257,6 +1354,22 @@ for line in sys.stdin:
             self.root.join("claude/projects").join(key).join("memory")
         }
 
+        /// Whether the agent answers calls, or fails as Claude Code did without network.
+        pub(super) fn answers(&self, on: bool) {
+            let path = self.root.join("no-answer");
+            if on {
+                let _ = std::fs::remove_file(path);
+            } else {
+                std::fs::write(path, "").unwrap();
+            }
+        }
+
+        fn requests_contain(&self, index: usize, text: &str) -> bool {
+            self.asks()[index]["request"]
+                .as_str()
+                .is_some_and(|request| request.contains(text))
+        }
+
         pub(super) fn answer(&self, operations: serde_json::Value) {
             std::fs::write(
                 self.root.join("answer.json"),
@@ -1271,7 +1384,10 @@ for line in sys.stdin:
         let f = fixture("");
         f.workspace("fix-login", "ready", "chat");
         // Nothing yet: no call.
-        assert!(pass(&f.d, "web", noon()).await.unwrap().is_none());
+        assert!(matches!(
+            pass(&f.d, "web", noon()).await.unwrap(),
+            Passed::Nothing
+        ));
         assert!(f.asks().is_empty());
         f.say(
             "fix-login",
@@ -1286,12 +1402,15 @@ for line in sys.stdin:
             noon() - chrono::Duration::hours(5),
         );
         f.answer(serde_json::json!([{"op": "add", "conversation": "c1", "file": "project_deploy.md", "name": "deploy", "description": "how web deploys", "type": "project", "body": "Staging first, then production: `make deploy`."}]));
-        let applied = pass(&f.d, "web", noon()).await.unwrap().unwrap();
+        let applied = pass(&f.d, "web", noon()).await.unwrap().went();
         assert_eq!(applied.added, ["project_deploy.md"]);
         assert_eq!(f.asks().len(), 1);
         assert!(f.memory().join("project_deploy.md").exists());
         // Read already: nothing new, no call.
-        assert!(pass(&f.d, "web", noon()).await.unwrap().is_none());
+        assert!(matches!(
+            pass(&f.d, "web", noon()).await.unwrap(),
+            Passed::Nothing
+        ));
         assert_eq!(f.asks().len(), 1);
         // Taken up again an hour ago: not over yet, not read.
         f.say(
@@ -1300,13 +1419,16 @@ for line in sys.stdin:
             "Also, the CI runs on every push.",
             noon() - chrono::Duration::hours(1),
         );
-        assert!(pass(&f.d, "web", noon()).await.unwrap().is_none());
+        assert!(matches!(
+            pass(&f.d, "web", noon()).await.unwrap(),
+            Passed::Nothing
+        ));
         assert_eq!(f.asks().len(), 1);
         // Over by the night: only its new part is read.
         pass(&f.d, "web", noon() + chrono::Duration::hours(3))
             .await
             .unwrap()
-            .unwrap();
+            .went();
         let asks = f.asks();
         assert_eq!(asks.len(), 2);
         let request = asks[1]["request"].as_str().unwrap();
@@ -1365,7 +1487,10 @@ for line in sys.stdin:
         for workspace in ["review", "routine", "design"] {
             f.say(workspace, "user_message", "A fact about web.", noon());
         }
-        assert!(pass(&f.d, "web", noon()).await.unwrap().is_none());
+        assert!(matches!(
+            pass(&f.d, "web", noon()).await.unwrap(),
+            Passed::Nothing
+        ));
         assert!(f.asks().is_empty());
     }
 
@@ -1374,7 +1499,10 @@ for line in sys.stdin:
         let f = fixture("[repos.web]\nclone_claude_memory_writes = false\n");
         f.workspace("fix-login", "archived", "chat");
         f.say("fix-login", "user_message", "A fact about web.", noon());
-        assert!(pass(&f.d, "web", noon()).await.unwrap().is_none());
+        assert!(matches!(
+            pass(&f.d, "web", noon()).await.unwrap(),
+            Passed::Nothing
+        ));
         assert!(f.asks().is_empty());
     }
 
@@ -1388,7 +1516,10 @@ for line in sys.stdin:
             "An old fact.",
             noon() - chrono::Duration::days(3),
         );
-        assert!(pass(&f.d, "web", noon()).await.unwrap().is_none());
+        assert!(matches!(
+            pass(&f.d, "web", noon()).await.unwrap(),
+            Passed::Nothing
+        ));
         assert!(f.asks().is_empty());
     }
 
@@ -1403,7 +1534,7 @@ for line in sys.stdin:
             noon() - chrono::Duration::days(3),
         );
         f.say("fix-login", "user_message", "A new fact.", noon());
-        pass(&f.d, "web", noon()).await.unwrap().unwrap();
+        pass(&f.d, "web", noon()).await.unwrap().went();
         let request = f.asks()[0]["request"].as_str().unwrap().to_string();
         assert!(request.contains("A new fact."));
         assert!(!request.contains("An old fact from before."));
@@ -1470,5 +1601,142 @@ for line in sys.stdin:
         assert_eq!(f.asks().len(), 1);
         assert_eq!(latest_due(&local(30, 3)).to_string(), "2026-11-29");
         assert_eq!(latest_due(&local(30, 4)).to_string(), "2026-11-30");
+    }
+
+    /// A second repo, `api`, in workspace `id` (made by `workspace`), from its own clone.
+    fn with_api(f: &Fixture, id: &str) {
+        let clone = f.root.join("clones/api");
+        std::fs::create_dir_all(&clone).unwrap();
+        let path = f.root.join("workspaces").join(id).join("api");
+        std::fs::create_dir_all(&path).unwrap();
+        f.d.store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO worktrees(id,workspace_id,repo,clone_path,path,branch,base_branch,origin,created_at) VALUES (?1,?2,'api',?3,?4,'b','main','workspace','old')",
+                    params![format!("{id}-api"), id, clone.display().to_string(), path.display().to_string()],
+                )
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_call_with_no_answer_reads_nothing_and_stops_the_nights_calls() {
+        let f = fixture("");
+        f.workspace("both", "archived", "chat");
+        with_api(&f, "both");
+        f.say(
+            "both",
+            "user_message",
+            "A fact about api and web.",
+            noon() - chrono::Duration::hours(5),
+        );
+        f.answers(false);
+        // `api` first: no answer, so `web` gets no call that night, nor does the take-up.
+        assert!(
+            over_repos(&f.d, vec!["api".into(), "web".into()], noon())
+                .await
+                .unwrap()
+                .contains("no answer after 600s")
+        );
+        assert_eq!(f.asks().len(), 1);
+        assert!(f.d.store.memory_pass_reads("api").unwrap().is_empty());
+        assert!(f.d.store.memory_pass_reads("web").unwrap().is_empty());
+        // At its next occasion, the agent answering: both are read.
+        f.answers(true);
+        assert_eq!(
+            over_repos(&f.d, vec!["api".into(), "web".into()], noon()).await,
+            None
+        );
+        assert_eq!(f.asks().len(), 3);
+        assert!(f.requests_contain(1, "A fact about api and web."));
+        assert!(!f.d.store.memory_pass_reads("api").unwrap().is_empty());
+        assert!(!f.d.store.memory_pass_reads("web").unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_night_whose_pass_gets_no_answer_makes_no_take_up_call_and_says_why() {
+        let f = fixture("");
+        f.workspace("fix-login", "archived", "chat");
+        // Something from before the pass first ran, for the take-up, then something new.
+        f.say(
+            "fix-login",
+            "user_message",
+            "An old fact about web.",
+            noon() - chrono::Duration::days(3),
+        );
+        f.say(
+            "fix-login",
+            "user_message",
+            "A fact about web.",
+            noon() - chrono::Duration::hours(5),
+        );
+        f.answers(false);
+        f.d.store.kv_set(CURSOR, "2026-11-30").unwrap();
+        run_due(&f.d, noon().with_timezone(&Local)).await.unwrap();
+        assert_eq!(f.asks().len(), 1, "the night's pass only");
+        assert!(f.requests_contain(0, "A fact about web."));
+        let progress = take_up::progress(&f.d).unwrap().unwrap();
+        assert!(progress.stopped.unwrap().contains("no answer after 600s"));
+        assert_eq!(progress.conversations_read, 0);
+        assert!(f.d.store.memory_pass_reads("web").unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_call_is_made_while_the_agents_plan_read_before_cannot_be_read_now() {
+        let f = fixture("");
+        f.workspace("fix-login", "archived", "chat");
+        f.say(
+            "fix-login",
+            "user_message",
+            "A fact about web.",
+            noon() - chrono::Duration::hours(5),
+        );
+        f.d.usage.get(&f.d, true).await;
+        std::fs::write(f.root.join("usage-fails"), "").unwrap();
+        f.d.usage.get(&f.d, true).await;
+        let why = over_repos(&f.d, vec!["web".into()], Utc::now())
+            .await
+            .unwrap();
+        assert!(why.contains("cannot be read now"), "{why}");
+        assert!(f.asks().is_empty());
+        std::fs::remove_file(f.root.join("usage-fails")).unwrap();
+        f.d.usage.get(&f.d, true).await;
+        assert_eq!(over_repos(&f.d, vec!["web".into()], Utc::now()).await, None);
+        assert_eq!(f.asks().len(), 1);
+    }
+
+    #[test]
+    fn only_a_plan_read_lately_that_fails_now_or_a_signed_out_agent_says_it_cannot_answer() {
+        use chauffeur_protocol::client::AgentUsage;
+        use chauffeur_protocol::model::{AccountStatus, AgentKind};
+        let now = noon();
+        let usage = |error: Option<&str>, read: Option<DateTime<Utc>>| AgentUsage {
+            agent: AgentKind::Claude,
+            plan: Some("max".into()),
+            windows: Vec::new(),
+            error: error.map(str::to_string),
+            read_at: read.map(at),
+            failed_at: None,
+            extra_usage: None,
+            reset_credits: None,
+            account: AccountStatus::SignedIn,
+            account_error: None,
+        };
+        let hours = |h| Some(now - chrono::Duration::hours(h));
+        assert!(unreachable(Some(&usage(Some("no answer after 30 s"), hours(1))), now).is_some());
+        // Never read, or failing for longer than a day: it says nothing of now.
+        assert_eq!(
+            unreachable(Some(&usage(Some("routing failed"), None)), now),
+            None
+        );
+        assert_eq!(
+            unreachable(Some(&usage(Some("routing failed"), hours(30))), now),
+            None
+        );
+        assert_eq!(unreachable(Some(&usage(None, hours(1))), now), None);
+        assert_eq!(unreachable(None, now), None);
+        let mut out = usage(None, None);
+        out.account = AccountStatus::SignedOut;
+        assert!(unreachable(Some(&out), now).unwrap().contains("signed out"));
     }
 }

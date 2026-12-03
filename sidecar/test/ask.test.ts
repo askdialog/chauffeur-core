@@ -45,6 +45,8 @@ describe("asking one question", () => {
   test("says why it could not answer", async () => {
     const failed = fakeDeps({ type: "result", subtype: "error_during_execution" } as unknown as SDKMessage);
     await expect(claudeAsk(failed.deps, params)).rejects.toThrow("Claude Code could not answer: error_during_execution");
+    const apiError = fakeDeps({ type: "result", subtype: "success", is_error: true, result: "API Error: Connection error." } as unknown as SDKMessage);
+    await expect(claudeAsk(apiError.deps, params)).rejects.toThrow("Claude Code could not answer: API Error: Connection error.");
     const empty = fakeDeps(success(" "));
     await expect(claudeAsk(empty.deps, params)).rejects.toThrow("Claude Code could not answer: an empty answer");
   });

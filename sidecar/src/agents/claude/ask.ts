@@ -37,6 +37,9 @@ export async function claudeAsk(deps: ClaudeSessionDeps, params: AgentAskParams)
     for await (const message of query) {
       if (message.type !== "result") continue;
       if (message.subtype !== "success") throw new Error(message.subtype);
+      // An API error (no network, rate limited, overloaded) ends the turn as a success whose
+      // result is the error's text: no answer from the model.
+      if (message.is_error) throw new Error(message.result || "an API error");
       return message.result.trim();
     }
     throw new Error("no answer");
