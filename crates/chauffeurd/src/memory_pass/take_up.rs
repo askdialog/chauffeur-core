@@ -802,16 +802,14 @@ async fn step(
         &sources,
     );
     // From here on the call is made: whatever follows, it counts against the night's calls.
-    let asked = ask(d, request).await?;
     // The daemon stops, or the writes were turned off meanwhile: what was sent is sent again
-    // next time, as the night's pass does.
-    if matches!(asked, Asked::Stopping) || !writes_on(repo) {
-        return Ok(Step::Called);
-    }
-    let answer = match asked {
-        Asked::Answer(answer) => answer,
-        Asked::NoAnswer(why) => return unanswered(d, repo, &read_now, why),
+    // next time, as the night's pass does; with no answer, the night's calls stop all the same.
+    let answer = match ask(d, request).await? {
         Asked::Stopping => return Ok(Step::Called),
+        Asked::NoAnswer(why) if !writes_on(repo) => return Ok(Step::NoAnswer(why)),
+        Asked::NoAnswer(why) => return unanswered(d, repo, &read_now, why),
+        Asked::Answer(_) if !writes_on(repo) => return Ok(Step::Called),
+        Asked::Answer(answer) => answer,
     };
     let (operations, instructions) = match operations(&answer) {
         Ok(read) => read,

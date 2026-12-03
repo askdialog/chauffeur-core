@@ -750,7 +750,8 @@ async fn ask(d: &Arc<Daemon>, request: String) -> Result<Asked> {
     }));
     let answer = tokio::select! {
         _ = d.shutdown.cancelled() => return Ok(Asked::Stopping),
-        answer = tokio::time::timeout(ASK_TIMEOUT + Duration::from_secs(30), call) => answer,
+        // Past the sidecar's own wait for it, so that its pending call is let go first.
+        answer = tokio::time::timeout(ASK_TIMEOUT + Duration::from_secs(60), call) => answer,
     };
     Ok(match answer {
         Ok(Ok(value)) => match serde_json::from_value::<AgentAskResult>(value) {
