@@ -374,11 +374,13 @@ pub fn scrub(text: &str, home: &str) -> String {
             (r"\bxox[abeoprs]-[A-Za-z0-9-]{8,}", "[redacted]"),
             (r"\bsk-[A-Za-z0-9_-]{16,}", "[redacted]"),
             (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[redacted]"),
-            (r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+", "[redacted]"),
-            (r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}", "${1} [redacted]"),
             (
-                r#"(?i)\b([a-z_]*(?:token|secret|password|passwd|api_?key|access_?key)[a-z_]*)(["']?\s*[=:]\s*["']?)[^\s"'&,;]+"#,
-                "${1}${2}[redacted]",
+                r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+",
+                "[redacted]",
+            ),
+            (
+                r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}",
+                "${1} [redacted]",
             ),
         ]
         .into_iter()
@@ -393,7 +395,45 @@ pub fn scrub(text: &str, home: &str) -> String {
     for (pattern, with) in SECRETS.iter() {
         text = pattern.replace_all(&text, *with).into_owned();
     }
-    text
+    // `key = value` where the key names a credential (`token=`, `GITHUB_TOKEN=`, `api_key:`).
+    static KEYED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?i)\b([a-z_]*(?:token|secret|password|passwd|api_?key|access_?key)[a-z_]*)(["']?\s*[=:]\s*["']?)([^\s"'&,;]+)"#,
+        )
+        .expect("a valid pattern")
+    });
+    KEYED
+        .replace_all(&text, |caps: &regex::Captures| {
+            // The value runs to the next space or separator, so a JSON number keeps its `}`.
+            let value = caps[3].trim_end_matches(['}', ']', ')']);
+            if counts_tokens(&caps[1])
+                && !value.is_empty()
+                && value.bytes().all(|b| b.is_ascii_digit())
+            {
+                caps[0].to_string()
+            } else {
+                format!("{}{}[redacted]", &caps[1], &caps[2])
+            }
+        })
+        .into_owned()
+}
+
+/// A key that counts tokens rather than holds one (`n_tokens`, `max_tokens`, `tokens_used`):
+/// "token" only inside a longer word, and nothing else that names a credential.
+fn counts_tokens(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    !key.split('_').any(|part| part == "token")
+        && ![
+            "secret",
+            "password",
+            "passwd",
+            "apikey",
+            "api_key",
+            "accesskey",
+            "access_key",
+        ]
+        .iter()
+        .any(|word| key.contains(word))
 }
 
 /// The message with what changes from one occurrence to the next (numbers, ids, quoted names)
@@ -541,6 +581,36 @@ mod tests {
         ];
         for (text, scrubbed) in cases {
             assert_eq!(scrub(text, home), scrubbed, "{text}");
+        }
+    }
+
+    #[test]
+    fn token_counts_are_kept_while_tokens_stay_masked() {
+        let kept = [
+            "slot get_availabl: id  0 | selected slot by LRU, n_tokens = 123, t_last = -1",
+            "task 0 | cached n_tokens = 456, memory_seq_rm [0, end)",
+            "new prompt, task.n_tokens = 14",
+            "max_tokens=4096 prompt_tokens: 812 tokens_used=900",
+            r#"{"max_tokens": 1024, "total_tokens": 3}"#,
+        ];
+        for text in kept {
+            assert_eq!(scrub(text, "/Users/ada"), text);
+        }
+        let masked = [
+            ("token=abc123def456", "token=[redacted]"),
+            ("token=12345678", "token=[redacted]"),
+            ("GITHUB_TOKEN=ghx1234567890", "GITHUB_TOKEN=[redacted]"),
+            ("GITHUB_TOKEN=1234567890", "GITHUB_TOKEN=[redacted]"),
+            (
+                r#"{"access_token": "ya29.abcdef"}"#,
+                r#"{"access_token": "[redacted]"}"#,
+            ),
+            ("api_key=abcdef0123", "api_key=[redacted]"),
+            ("db_password=123456", "db_password=[redacted]"),
+            ("n_tokens = abc123", "n_tokens = [redacted]"),
+        ];
+        for (text, scrubbed) in masked {
+            assert_eq!(scrub(text, "/Users/ada"), scrubbed, "{text}");
         }
     }
 

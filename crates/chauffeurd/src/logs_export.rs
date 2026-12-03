@@ -1,8 +1,10 @@
 //! `logs.export` (docs/adr/debug-mode-and-logs-export.md): the files of `logs/` in a zip in the
 //! Downloads folder, for the user to hand over. Every line goes through `error_reports::scrub`
-//! (the home folder as `~`, anything like a credential masked), and only the last 50 MB of a file
-//! go in, so that an export never balloons. An `about.txt` says which Chauffeur, on which system,
-//! with the settings that bear on resources; never a token.
+//! (the home folder as `~`, anything like a credential masked). Only the last 3 days of a log go
+//! in: from the first line dated 3 days before the export when its lines start with an RFC 3339
+//! time, its last 5 MB when they carry no date (`ollama.log`), and never more than its last 50 MB,
+//! so that an export never balloons. An `about.txt` says which Chauffeur, on which system, with
+//! the settings that bear on resources, and what was left out of each file; never a token.
 
 use std::io::{BufRead, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -13,19 +15,40 @@ use zip::write::SimpleFileOptions;
 
 use crate::{Daemon, Result};
 
-/// What goes in of each file: its end.
+/// How far back a log with dated lines goes in.
+const KEEP_DAYS: i64 = 3;
+
+/// What goes in of each file, at most: its end.
 const MAX_PER_FILE: u64 = 50 * 1024 * 1024;
+
+/// What goes in of a log whose lines carry no date: its end.
+const MAX_UNDATED: u64 = 5 * 1024 * 1024;
+
+/// How many lines of a file are read to tell whether its lines are dated.
+const SNIFFED_LINES: usize = 200;
+
+/// What of each file goes in the export.
+struct Trim {
+    /// A dated line older than this, and the undated lines after it, are left out.
+    since: chrono::DateTime<chrono::Utc>,
+    max: u64,
+    max_undated: u64,
+}
 
 pub async fn export(daemon: &Daemon, params: LogsExportParams) -> Result<LogsExportResult> {
     let logs = daemon.paths.logs_dir.clone();
     let downloads = daemon.paths.downloads_dir.clone();
     let about = about(daemon);
     let home = std::env::var("HOME").unwrap_or_default();
-    let path = tokio::task::spawn_blocking(move || {
-        write_zip(&logs, &downloads, &about, &home, MAX_PER_FILE)
-    })
-    .await
-    .context("exporting the logs")??;
+    let trim = Trim {
+        since: chrono::Utc::now() - chrono::Duration::days(KEEP_DAYS),
+        max: MAX_PER_FILE,
+        max_undated: MAX_UNDATED,
+    };
+    let path =
+        tokio::task::spawn_blocking(move || write_zip(&logs, &downloads, &about, &home, &trim))
+            .await
+            .context("exporting the logs")??;
     tracing::info!(path = %path.display(), "logs exported");
     if params.reveal {
         crate::open::reveal(daemon, &path).await?;
@@ -75,7 +98,7 @@ fn write_zip(
     downloads: &Path,
     about: &str,
     home: &str,
-    max_per_file: u64,
+    trim: &Trim,
 ) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(downloads)
         .with_context(|| format!("creating {}", downloads.display()))?;
@@ -102,24 +125,21 @@ fn write_zip(
             Err(error) => return Err(error).context(format!("reading {}", logs.display())),
         };
         files.sort();
-        let mut cut = Vec::new();
+        let mut left_out = Vec::new();
         for file in &files {
             let name = file.file_name().expect("a file name").to_string_lossy();
             zip.start_file(name.as_ref(), options)?;
-            if copy_scrubbed(file, &mut zip, home, max_per_file)
+            if let Some(what) = copy_scrubbed(file, &mut zip, home, trim)
                 .with_context(|| format!("reading {}", file.display()))?
             {
-                cut.push(name.into_owned());
+                left_out.push(format!("- {name}: {what}\n"));
             }
         }
         zip.start_file("about.txt", options)?;
         let mut about = crate::error_reports::scrub(about, home);
-        if !cut.is_empty() {
-            about.push_str(&format!(
-                "\nOnly the last {} MB of: {}\n",
-                max_per_file / (1024 * 1024),
-                cut.join(", ")
-            ));
+        if !left_out.is_empty() {
+            about.push_str("\nLeft out of the export:\n");
+            about.extend(left_out);
         }
         zip.write_all(about.as_bytes())?;
         zip.finish()?.sync_all()?;
@@ -145,34 +165,123 @@ fn zip_path(dir: &Path) -> PathBuf {
         .expect("some suffix is free")
 }
 
-/// Copies the end of `file` (`max` bytes at most, from a line's start) line by line, each
-/// scrubbed; true when its beginning was left out.
-fn copy_scrubbed(file: &Path, out: &mut impl Write, home: &str, max: u64) -> anyhow::Result<bool> {
-    let mut input = std::fs::File::open(file)?;
-    let len = input.metadata()?.len();
-    let cut = len > max;
-    input.seek(std::io::SeekFrom::Start(len.saturating_sub(max)))?;
-    // Only what was there when the export started: a log written meanwhile stops there.
-    let mut input = std::io::BufReader::new(input.take(max));
+/// Copies what `trim` keeps of `file` line by line, each scrubbed; says what was left out, if
+/// anything.
+fn copy_scrubbed(
+    file: &Path,
+    out: &mut impl Write,
+    home: &str,
+    trim: &Trim,
+) -> anyhow::Result<Option<String>> {
+    let len = std::fs::metadata(file)?.len();
+    let dated = is_dated(file, len, trim.max)?;
+    let start = len.saturating_sub(if dated { trim.max } else { trim.max_undated });
+    let mut input = lines_from(file, start, len)?;
+    let mut skipped = start;
     let mut line = Vec::new();
-    if cut {
-        input.read_until(b'\n', &mut line)?;
-        writeln!(
-            out,
-            "[Chauffeur: the first {} MB of this file were left out]",
-            (len - max).div_ceil(1024 * 1024)
-        )?;
+    if dated {
+        // The logs are appended to in time order: once a line is recent enough, so is the rest.
+        loop {
+            line.clear();
+            if input.read_until(b'\n', &mut line)? == 0 {
+                break;
+            }
+            if date_of(&line).is_some_and(|at| at >= trim.since) {
+                break;
+            }
+            skipped += line.len() as u64;
+        }
+    }
+    let what = if skipped == 0 {
+        None
+    } else if !dated {
+        Some(format!(
+            "all but the last {}, its lines carry no date ({} left out)",
+            mb(trim.max_undated),
+            mb(skipped)
+        ))
+    } else if skipped > start || start == 0 {
+        Some(format!(
+            "the lines before {} ({} left out)",
+            trim.since
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            mb(skipped)
+        ))
+    } else {
+        Some(format!(
+            "all but the last {}, though its last {KEEP_DAYS} days are longer ({} left out)",
+            mb(trim.max),
+            mb(skipped)
+        ))
+    };
+    if let Some(what) = &what {
+        writeln!(out, "[Chauffeur: {what}]")?;
     }
     loop {
+        out.write_all(
+            crate::error_reports::scrub(&String::from_utf8_lossy(&line), home).as_bytes(),
+        )?;
         line.clear();
         if input.read_until(b'\n', &mut line)? == 0 {
             break;
         }
-        out.write_all(
-            crate::error_reports::scrub(&String::from_utf8_lossy(&line), home).as_bytes(),
-        )?;
     }
-    Ok(cut)
+    Ok(what)
+}
+
+/// The lines of `file` from the first one starting at or after `start`, up to `len`: only what
+/// was there when the export started, a log written meanwhile stops there.
+fn lines_from(file: &Path, start: u64, len: u64) -> anyhow::Result<impl BufRead> {
+    let mut input = std::fs::File::open(file)?;
+    input.seek(std::io::SeekFrom::Start(start))?;
+    let mut input = std::io::BufReader::new(input.take(len - start));
+    if start > 0 {
+        input.read_until(b'\n', &mut Vec::new())?;
+    }
+    Ok(input)
+}
+
+/// Whether some of the first lines of what could go in of `file` start with a date.
+fn is_dated(file: &Path, len: u64, max: u64) -> anyhow::Result<bool> {
+    let mut input = lines_from(file, len.saturating_sub(max), len)?;
+    let mut line = Vec::new();
+    for _ in 0..SNIFFED_LINES {
+        line.clear();
+        if input.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        if date_of(&line).is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The RFC 3339 time a line starts with, past the terminal colours the daemon's log has
+/// (`\x1b[2m2026-12-03T09:07:00.123Z\x1b[0m  INFO …`).
+fn date_of(line: &[u8]) -> Option<chrono::DateTime<chrono::Utc>> {
+    let mut rest = line;
+    while let Some(after) = rest.strip_prefix(b"\x1b[") {
+        let end = after.iter().position(|b| b.is_ascii_alphabetic())?;
+        rest = &after[end + 1..];
+    }
+    let end = rest
+        .iter()
+        .position(|b| b.is_ascii_whitespace() || *b == 0x1b)
+        .unwrap_or(rest.len());
+    let word = std::str::from_utf8(&rest[..end]).ok()?;
+    chrono::DateTime::parse_from_rfc3339(word)
+        .ok()
+        .map(|at| at.with_timezone(&chrono::Utc))
+}
+
+fn mb(bytes: u64) -> String {
+    const MB: u64 = 1024 * 1024;
+    if bytes >= MB {
+        format!("{} MB", bytes.div_ceil(MB))
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
 }
 
 #[cfg(test)]
@@ -213,7 +322,7 @@ mod tests {
             &downloads,
             "home: /Users/alice\n",
             "/Users/alice",
-            1 << 20,
+            &trim(1 << 20, 1 << 20),
         )
         .unwrap();
 
@@ -249,24 +358,146 @@ mod tests {
     }
 
     #[test]
-    fn a_large_log_gives_only_its_last_lines() {
+    fn a_log_without_dates_gives_only_its_last_lines() {
         let dir = tempfile::tempdir().unwrap();
         let logs = dir.path().join("logs");
         std::fs::create_dir_all(&logs).unwrap();
         let text: String = (0..1000).map(|i| format!("line {i:04}\n")).collect();
         std::fs::write(logs.join("ollama.log"), &text).unwrap();
 
-        let path = write_zip(&logs, &dir.path().join("out"), "", "/Users/alice", 100).unwrap();
+        let path = write_zip(
+            &logs,
+            &dir.path().join("out"),
+            "",
+            "/Users/alice",
+            &trim(1 << 20, 100),
+        )
+        .unwrap();
 
         let entries = read_zip(&path);
         let lines: Vec<&str> = entries[0].1.lines().collect();
-        assert!(lines[0].starts_with("[Chauffeur: the first"), "{lines:?}");
+        assert!(
+            lines[0].starts_with("[Chauffeur: all but the last 1 KB, its lines carry no date"),
+            "{lines:?}"
+        );
         assert_eq!(lines.last(), Some(&"line 0999"));
         assert!(
             lines[1..].iter().all(|l| l.starts_with("line 09")),
             "{lines:?}"
         );
         assert!(entries[0].1.len() <= 100 + 80);
-        assert!(entries[1].1.contains("of: ollama.log"), "{}", entries[1].1);
+        assert!(
+            entries[1]
+                .1
+                .contains("Left out of the export:\n- ollama.log: all but the last"),
+            "{}",
+            entries[1].1
+        );
+    }
+
+    #[test]
+    fn a_dated_log_gives_its_last_days_with_the_lines_that_follow_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(
+            logs.join("chauffeurd.log"),
+            "\x1b[2m2026-11-20T10:00:00.000001Z\x1b[0m \x1b[32m INFO\x1b[0m old start\n\
+             \x1b[2m2026-11-29T23:59:59.999999Z\x1b[0m \x1b[31mERROR\x1b[0m old failure\n\
+             stack trace of the old failure\n\
+             \x1b[2m2026-11-30T09:00:00.000001Z\x1b[0m \x1b[31mERROR\x1b[0m recent failure\n\
+             stack trace of the recent failure\n\
+             \x1b[2m2026-12-03T08:00:00.000001Z\x1b[0m \x1b[32m INFO\x1b[0m latest\n",
+        )
+        .unwrap();
+        std::fs::write(
+            logs.join("sidecar.log"),
+            "2026-11-01T08:52:45.005Z INFO [sidecar] ready (pid 1)\n\
+             (node:1) Warning: something old\n\
+             2026-12-01T08:52:45.005+01:00 INFO [sidecar] ready (pid 2)\n\
+             (node:2) Warning: something recent\n",
+        )
+        .unwrap();
+        std::fs::write(
+            logs.join("recent.log"),
+            "2026-12-02T08:00:00Z INFO all of it is recent\n",
+        )
+        .unwrap();
+
+        let path = write_zip(
+            &logs,
+            &dir.path().join("out"),
+            "",
+            "/Users/alice",
+            &trim(1 << 20, 1 << 20),
+        )
+        .unwrap();
+
+        let entries = read_zip(&path);
+        let daemon_log: Vec<&str> = entries[0].1.lines().collect();
+        assert_eq!(
+            daemon_log[0],
+            "[Chauffeur: the lines before 2026-11-30T09:00:00Z (1 KB left out)]"
+        );
+        assert!(daemon_log[1].ends_with("recent failure"), "{daemon_log:?}");
+        assert_eq!(daemon_log[2], "stack trace of the recent failure");
+        assert!(daemon_log[3].ends_with("latest"), "{daemon_log:?}");
+        assert_eq!(daemon_log.len(), 4);
+        assert_eq!(
+            entries[1].1,
+            "2026-12-02T08:00:00Z INFO all of it is recent\n"
+        );
+        let sidecar_log: Vec<&str> = entries[2].1.lines().collect();
+        assert_eq!(
+            sidecar_log[1..],
+            [
+                "2026-12-01T08:52:45.005+01:00 INFO [sidecar] ready (pid 2)",
+                "(node:2) Warning: something recent"
+            ]
+        );
+        let about = &entries[3].1;
+        assert!(
+            about.contains("- chauffeurd.log: the lines before"),
+            "{about}"
+        );
+        assert!(about.contains("- sidecar.log: the lines before"), "{about}");
+        assert!(!about.contains("recent.log"), "{about}");
+    }
+
+    #[test]
+    fn a_dated_log_longer_than_the_cap_over_its_last_days_gives_its_last_megabytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let text: String = (0..1000)
+            .map(|i| format!("2026-12-02T10:00:00Z line {i:04}\n"))
+            .collect();
+        std::fs::write(logs.join("chauffeurd.log"), &text).unwrap();
+
+        let path = write_zip(
+            &logs,
+            &dir.path().join("out"),
+            "",
+            "/Users/alice",
+            &trim(2048, 100),
+        )
+        .unwrap();
+
+        let entries = read_zip(&path);
+        let lines: Vec<&str> = entries[0].1.lines().collect();
+        assert!(
+            lines[0].starts_with("[Chauffeur: all but the last 2 KB, though its last 3 days"),
+            "{lines:?}"
+        );
+        assert_eq!(lines.last(), Some(&"2026-12-02T10:00:00Z line 0999"));
+        assert!(entries[0].1.len() <= 2048 + 120);
+    }
+
+    fn trim(max: u64, max_undated: u64) -> Trim {
+        Trim {
+            since: "2026-11-30T09:00:00Z".parse().unwrap(),
+            max,
+            max_undated,
+        }
     }
 }
