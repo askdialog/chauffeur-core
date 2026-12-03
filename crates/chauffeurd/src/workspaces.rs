@@ -2814,7 +2814,6 @@ impl WorkspaceManager {
         let admission = d.execution.admit(&row.id)?;
         self.check_archivable(&row, force)?;
         self.set_state(&row.id, WorkspaceState::Archiving, None)?;
-        d.shares.stop_for_workspace(&row.id);
         d.workspace_shares.stop_for_workspace(&row.id);
         let info = self.info(&self.row(&row.id)?)?;
         tokio::spawn(async move {

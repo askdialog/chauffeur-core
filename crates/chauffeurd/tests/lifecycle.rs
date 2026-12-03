@@ -22700,7 +22700,7 @@ async fn find_routines_proposes_from_the_users_requests_and_a_suggestion_becomes
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn archived_designs_keep_links_while_workspace_and_file_shares_stop() {
+async fn archived_designs_and_files_keep_links_while_workspace_shares_stop() {
     use chauffeurd::store::{DesignShareRow, WorkspaceShareRow};
     let f = fixture(47680);
     let d = &f.daemon;
@@ -22748,22 +22748,27 @@ async fn archived_designs_keep_links_while_workspace_and_file_shares_stop() {
             stopped_at: None,
         })
         .unwrap();
-    let path = "repo-a/README.md";
-    std::fs::write(Path::new(&ws.path).join(path), "Shared repository file").unwrap();
-    d.store
-        .design_share_put(&DesignShareRow {
-            chat_id: format!("file:{}:{path}", ws.id),
-            share_id: "file-link".into(),
-            url: "https://example.test/s/file".into(),
-            reviewers: vec![],
-            team: false,
-            linked: false,
-            created_at: chauffeurd::store::now(),
-            stopped_at: None,
-        })
-        .unwrap();
+    let document = ".chauffeur/artifacts/report/index.html";
+    std::fs::create_dir_all(Path::new(&ws.path).join(".chauffeur/artifacts/report")).unwrap();
+    std::fs::write(Path::new(&ws.path).join(document), "<h1>Report</h1>").unwrap();
+    let readme = "repo-a/README.md";
+    std::fs::write(Path::new(&ws.path).join(readme), "Shared repository file").unwrap();
+    for (path, share_id) in [(document, "document-link"), (readme, "file-link")] {
+        d.store
+            .design_share_put(&DesignShareRow {
+                chat_id: format!("file:{}:{path}", ws.id),
+                share_id: share_id.into(),
+                url: format!("https://example.test/s/{share_id}"),
+                reviewers: vec![],
+                team: false,
+                linked: false,
+                created_at: chauffeurd::store::now(),
+                stopped_at: None,
+            })
+            .unwrap();
+    }
     d.chats.close(&chat.id, false).await.unwrap();
-    assert_eq!(d.shares.list().unwrap().len(), 3);
+    assert_eq!(d.shares.list().unwrap().len(), 4);
     d.workspaces.archive_in_background(&ws.id, false).unwrap();
     eventually("archive with shares", || {
         d.workspaces
@@ -22771,22 +22776,31 @@ async fn archived_designs_keep_links_while_workspace_and_file_shares_stop() {
             .is_ok_and(|w| w.state == WorkspaceState::Archived)
     })
     .await;
-    eventually("non-design shares stopped", || {
-        d.shares.list().is_ok_and(|shares| shares.len() == 1)
+    eventually("the workspace share stopped", || {
+        d.shares.list().is_ok_and(|shares| shares.len() == 3)
     })
     .await;
+    // The daemon starting again finds the repository file gone with its worktree: an archived
+    // workspace's file keeps its last copy shared all the same.
+    d.shares.resume();
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let shares = d.shares.list().unwrap();
-    assert_eq!(shares.len(), 1);
-    assert_eq!(shares[0].id, "design-link");
+    let mut ids: Vec<&str> = shares.iter().map(|s| s.id.as_str()).collect();
+    ids.sort();
+    assert_eq!(ids, ["design-link", "document-link", "file-link"]);
     assert!(shares.iter().all(|s| s.archived));
     let archived = d.paths.archive_dir.join("durable-shares");
+    assert_eq!(
+        std::fs::read_to_string(archived.join("artifacts/report/index.html")).unwrap(),
+        "<h1>Report</h1>"
+    );
     assert_eq!(
         std::fs::read_to_string(archived.join("designs").join(&chat.id).join("index.html"))
             .unwrap(),
         "<h1>Kept</h1>"
     );
     d.shares.stop(&chat.id).await.unwrap();
-    assert!(d.shares.list().unwrap().is_empty());
+    assert_eq!(d.shares.list().unwrap().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -21,7 +21,7 @@ use chauffeur_protocol::design_share::{
     SharedDesign, ToDaemon, valid_session,
 };
 use chauffeur_protocol::events::{ChatEvent, WorkspaceEvent};
-use chauffeur_protocol::model::{ChatInfo, ChatKind};
+use chauffeur_protocol::model::{ChatInfo, ChatKind, WorkspaceState};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message;
@@ -654,16 +654,23 @@ impl Shares {
     }
 
     fn spawn(self: &Arc<Self>, row: DesignShareRow) {
-        let Some((workspace_id, _)) = self.source(&row.chat_id) else {
+        let workspace_id = match (self.source(&row.chat_id), file_of(&row.chat_id)) {
+            (Some((workspace_id, _)), _) => workspace_id,
+            // A file of an archived workspace keeps its last copy shared, even one of a repo
+            // whose worktree the archive removed.
+            (None, Some((workspace_id, _))) if self.archived(workspace_id) => {
+                workspace_id.to_string()
+            }
             // A shared file gone (deleted or moved while the daemon was away): its last copy
             // must not stay readable on the service.
-            if let Some((workspace_id, path)) = file_of(&row.chat_id) {
+            (None, Some((workspace_id, path))) => {
                 tracing::info!(path, "a shared file is gone; its share stops");
                 let shares = self.clone();
                 let workspace_id = workspace_id.to_string();
                 tokio::spawn(async move { shares.end(&row, &workspace_id).await });
+                return;
             }
-            return;
+            (None, None) => return,
         };
         let stop = Arc::new(Notify::new());
         {
@@ -695,7 +702,9 @@ impl Shares {
     fn source(&self, key: &str) -> Option<(String, Source)> {
         let d = self.d();
         if let Some((workspace, path)) = file_of(key) {
-            let target = crate::file_comments::shared_file(&d, workspace, path).ok()?;
+            let target = crate::file_comments::shared_file(&d, workspace, path)
+                .ok()
+                .or_else(|| self.archived_note(workspace, path))?;
             let name = Path::new(path).file_name()?.to_string_lossy().into_owned();
             return Some((
                 target.workspace_id,
@@ -716,6 +725,40 @@ impl Shares {
             .join(crate::paths::DESIGNS_DIR)
             .join(&chat.id);
         Some((chat.workspace_id, Source::Design { dir }))
+    }
+
+    /// The workspace is archived, or its archive stopped halfway: its notes are in the archive.
+    fn archived(&self, workspace_id: &str) -> bool {
+        self.d().workspaces.row(workspace_id).is_ok_and(|w| {
+            matches!(
+                w.state,
+                WorkspaceState::Archiving
+                    | WorkspaceState::Archived
+                    | WorkspaceState::CleanupFailed
+            )
+        })
+    }
+
+    /// A shared note of an archived workspace, read where the archive moved the notes: where a
+    /// reviewer's comment on it is kept.
+    fn archived_note(
+        &self,
+        workspace_id: &str,
+        path: &str,
+    ) -> Option<crate::file_comments::SharedFile> {
+        if !self.archived(workspace_id) {
+            return None;
+        }
+        let d = self.d();
+        let row = d.workspaces.row(workspace_id).ok()?;
+        let notes = d.workspaces.notes_dir(&row).canonicalize().ok()?;
+        let relative = Path::new(path).strip_prefix(crate::paths::NOTES_DIR).ok()?;
+        let real = notes.join(relative).canonicalize().ok()?;
+        (real.starts_with(&notes) && real.is_file()).then_some(crate::file_comments::SharedFile {
+            workspace_id: row.id,
+            notes,
+            real,
+        })
     }
 
     /// Shares a design chat: a new share on the service, a link for it.
@@ -1128,20 +1171,6 @@ impl Shares {
         tokio::spawn(async move { shares.end(&row, &workspace_id).await });
     }
 
-    /// A workspace archived: file shares stop; design links remain active.
-    pub fn stop_for_workspace(self: &Arc<Self>, workspace_id: &str) {
-        let d = self.d();
-        let files = d.store.design_shares_live().unwrap_or_default();
-        for row in files
-            .into_iter()
-            .filter(|r| file_of(&r.chat_id).is_some_and(|(w, _)| w == workspace_id))
-        {
-            let shares = self.clone();
-            let workspace_id = workspace_id.to_string();
-            tokio::spawn(async move { shares.end(&row, &workspace_id).await });
-        }
-    }
-
     /// The link: connects and connects again while the share lives.
     async fn run(self: Arc<Self>, row: DesignShareRow, workspace_id: String, stop: Arc<Notify>) {
         let mut backoff = Duration::from_secs(1);
@@ -1306,7 +1335,14 @@ impl Shares {
                     send_after = tokio::time::Instant::now() + Duration::from_millis(50);
                 }
                 _ = interval.tick() => {
-                    if self.d().workspaces.row(workspace_id).is_ok_and(|w| w.state == chauffeur_protocol::model::WorkspaceState::Archiving) { continue; }
+                    // An archived workspace's file share keeps the copy sent last: its linked
+                    // files, and a repo's file, are no longer found.
+                    let frozen = if file_of(&row.chat_id).is_some() {
+                        self.archived(workspace_id)
+                    } else {
+                        self.d().workspaces.row(workspace_id).is_ok_and(|w| w.state == WorkspaceState::Archiving)
+                    };
+                    if frozen { continue; }
                     let Some((_, mut source)) = self.source(&row.chat_id) else { continue };
                     match self.carry(&row.chat_id, workspace_id, &source).await {
                         Ok(now) => carried = now,
