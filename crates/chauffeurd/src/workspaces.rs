@@ -1740,6 +1740,7 @@ impl WorkspaceManager {
         if let Ok(Some(login)) = d.store.kv_get("gh_login") {
             return Some(login);
         }
+        let _turn = crate::github::cli_turn().await;
         let login = tokio::process::Command::new("gh")
             .args(["api", "user", "--jq", ".login"])
             .env_clear()

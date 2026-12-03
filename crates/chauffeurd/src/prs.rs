@@ -638,6 +638,7 @@ async fn gh_pr_list(
 
 /// A `gh` call in `clone` whose answer is a JSON array; none when it fails.
 async fn gh_json(env: &ShellEnv, clone: &Path, args: &[&str]) -> Option<Vec<Value>> {
+    let _turn = crate::github::cli_turn().await;
     let output = tokio::process::Command::new("gh")
         .args(args)
         .current_dir(clone)
@@ -780,6 +781,7 @@ async fn merge_rights(forge: Forge, env: &ShellEnv, clone: &Path) -> MergeRights
             .insert(clone.to_path_buf(), (Instant::now(), rights.clone()));
         return rights;
     }
+    let _turn = crate::github::cli_turn().await;
     let output = tokio::process::Command::new("gh")
         .args([
             "repo",
@@ -971,6 +973,7 @@ pub(crate) async fn forge_cli(
         Forge::Github => ("gh", crate::github::NOT_CONNECTED),
         Forge::Gitlab => ("glab", crate::mrs::NOT_CONNECTED),
     };
+    let _turn = crate::github::cli_turn().await;
     let output = tokio::process::Command::new(cli)
         .args(args)
         .current_dir(clone)
@@ -1514,6 +1517,44 @@ refs/heads/local-only\0.\0refs/heads/main";
         assert!(!head_is_ours(&fork_pr, &PushTarget::default()));
         assert!(head_is_ours(&json!({}), &own));
         assert!(!head_is_ours(&json!({}), &fork));
+    }
+
+    /// A `gh` that answers `[]` after a moment, logging how many copies of it run at its start.
+    fn counting_gh(dir: &Path) -> ShellEnv {
+        let script = dir.join("gh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nrunning=\"$(dirname \"$0\")/running\"\nmkdir -p \"$running\"\n\
+             touch \"$running/$$\"\nls \"$running\" | wc -l >> \"$(dirname \"$0\")/counts\"\n\
+             sleep 0.3\nrm \"$running/$$\"\necho '[]'\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = ShellEnv::new();
+        let path = format!("{}:/usr/bin:/bin", dir.display());
+        env.set_vars([("PATH".to_string(), path)].into());
+        env
+    }
+
+    #[tokio::test]
+    async fn no_more_than_three_gh_run_at_once_however_many_reads_fall_due_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = counting_gh(dir.path());
+        let reads = (0..12).map(|_| gh_json(&env, dir.path(), &["pr", "list"]));
+        let answers = futures_util::future::join_all(reads).await;
+        assert!(
+            answers
+                .iter()
+                .all(|answer| answer.as_deref() == Some(&[][..]))
+        );
+        let counts = std::fs::read_to_string(dir.path().join("counts")).unwrap();
+        let most = counts
+            .lines()
+            .filter_map(|n| n.trim().parse::<usize>().ok())
+            .max();
+        assert_eq!(counts.lines().count(), 12);
+        assert!(most.is_some_and(|most| most <= 3), "at once: {most:?}");
     }
 
     #[tokio::test]

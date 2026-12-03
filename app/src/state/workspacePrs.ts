@@ -24,11 +24,17 @@ function onVisibility(change: () => void) {
   return () => document.removeEventListener("visibilitychange", change);
 }
 
+/** Whether the window shows: a poll that asks GitHub stops while it is hidden (the Mac asleep, the
+ *  window minimised or behind another space) and asks once when it shows again. */
+export function useWindowShown(): boolean {
+  return useSyncExternalStore(onVisibility, () => !document.hidden);
+}
+
 /** Asks the daemon for every ready workspace's PRs while `on` and the window is shown, then again
  *  `PACE` after each answer; at once when the window shows again. */
 export function useSidebarPrOverview(on: boolean) {
   const connected = useApp((s) => s.connection.status === "open");
-  const shown = useSyncExternalStore(onVisibility, () => !document.hidden);
+  const shown = useWindowShown();
   useEffect(() => {
     if (!on || !connected || !shown) return;
     let cancelled = false;

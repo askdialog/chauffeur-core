@@ -25,7 +25,7 @@ import { type RemoteOpen, watchRemote } from "@/lib/workers";
 import { client, openSettings, toast, upsertWorkspace } from "@/state/app";
 import { useRepoCatalog } from "@/state/repos";
 import { useWorkspaceSelector, useWorkspaceSession, type WorkspaceSession } from "@/state/session";
-import { recordPrs } from "@/state/workspacePrs";
+import { recordPrs, useWindowShown } from "@/state/workspacePrs";
 import { OpenButton } from "./OpenButton";
 import { PrRow, type PrStatus } from "./PrChips";
 import { PromoteDialog } from "./PromoteDialog";
@@ -468,7 +468,8 @@ function CopyText({ value, title, children }: { value: string; title: string; ch
 
 /**
  * `pr.status` of the workspace: on open, when a turn ends (the agent may have committed or
- * opened a PR), on demand, and every minute while the workspace is ready.
+ * opened a PR), on demand, and every minute while the workspace is ready and the window shows; once
+ * when it shows again.
  */
 function usePrStatus(workspace: WorkspaceInfo, session: WorkspaceSession): PrStatus {
   const [state, setState] = useState<{ prs: PrInfo[] | null; error: string | null; loading: boolean }>({
@@ -481,11 +482,15 @@ function usePrStatus(workspace: WorkspaceInfo, session: WorkspaceSession): PrSta
   // An exploration has no branch, so no pull request to follow.
   const active = !workspace.explore && (workspace.state === "ready" || workspace.state === "archived");
   const poll = active && workspace.state === "ready";
+  // Hidden, the header keeps what it read: the read waits for the window to show.
+  const shown = useWindowShown();
+  const paused = poll && !shown;
   useEffect(() => {
     if (!active) {
       setState({ prs: null, error: null, loading: false });
       return;
     }
+    if (paused) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const load = async () => {
@@ -505,7 +510,7 @@ function usePrStatus(workspace: WorkspaceInfo, session: WorkspaceSession): PrSta
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [workspace.id, active, poll, turnsEnded, nonce]);
+  }, [workspace.id, active, poll, paused, turnsEnded, nonce]);
   return { ...state, refresh: () => setNonce((n) => n + 1) };
 }
 

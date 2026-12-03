@@ -1245,6 +1245,7 @@ async fn state_of(
             forge_args(forge, &["view", "--output", "json"], pr.number, &pr.url),
         ),
     };
+    let _turn = crate::github::cli_turn().await;
     let output = tokio::process::Command::new(cli)
         .args(&args)
         .current_dir(clone)

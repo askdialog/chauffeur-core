@@ -210,6 +210,7 @@ async fn search_page(daemon: &Daemon, search: &str, after: Option<&str>) -> Resu
     if let Some(after) = after {
         args.extend(["-f".into(), format!("after={after}")]);
     }
+    let _turn = crate::github::cli_turn().await;
     let output = tokio::process::Command::new("gh")
         .args(&args)
         .env_clear()
