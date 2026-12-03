@@ -270,6 +270,14 @@ impl Sidecar {
             SidecarCall::SessionCloseIdle(params) => Some((params.chat_id.clone(), true)),
             _ => None,
         };
+        // A model call has its own limit, which the sidecar keeps: waiting less would take a slow
+        // answer for none.
+        let wait = match &call {
+            SidecarCall::AgentAsk(params) => {
+                Duration::from_millis(params.timeout_ms) + Duration::from_secs(30)
+            }
+            _ => Duration::from_secs(120),
+        };
         let id = process.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         process.pending.lock().unwrap().insert(id, tx);
@@ -277,15 +285,16 @@ impl Sidecar {
             .write(&Request::new(id, call))
             .await
             .map_err(|e| Error::Unavailable(format!("writing to the sidecar: {e}")))?;
-        let result = match tokio::time::timeout(Duration::from_secs(120), rx).await {
+        let result = match tokio::time::timeout(wait, rx).await {
             Ok(Ok(Ok(value))) => Ok(value),
             Ok(Ok(Err(error))) => Err(Error::Unavailable(error.message)),
             Ok(Err(_)) => Err(Error::Unavailable("the agent sidecar exited".into())),
             Err(_) => {
                 process.pending.lock().unwrap().remove(&id);
-                Err(Error::Unavailable(
-                    "the agent sidecar did not answer in 120 s".into(),
-                ))
+                Err(Error::Unavailable(format!(
+                    "the agent sidecar did not answer in {} s",
+                    wait.as_secs()
+                )))
             }
         }?;
         if let Some(launch) = launch {

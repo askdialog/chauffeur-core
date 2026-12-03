@@ -312,6 +312,15 @@ CREATE TABLE IF NOT EXISTS memory_take_up_reads (
     at TEXT NOT NULL,
     PRIMARY KEY (repo, item)
 );
+-- Calls that got no answer each item of the take-up was in (a conversation or a note, as in
+-- `memory_take_up_reads`): it is given up, recorded read, at the take-up's `TRIES`.
+CREATE TABLE IF NOT EXISTS memory_take_up_tries (
+    repo TEXT NOT NULL,
+    item TEXT NOT NULL,
+    tries INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (repo, item)
+);
 -- The repos for which everything from before was taken up: never again.
 CREATE TABLE IF NOT EXISTS memory_take_up (
     repo TEXT PRIMARY KEY,

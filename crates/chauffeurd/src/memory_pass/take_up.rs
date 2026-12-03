@@ -12,9 +12,11 @@
 //!
 //! The model only adds, and everything it adds says it is not checked yet: what was true then may
 //! no longer be, and nothing here reads the code to tell. Its operations go through the night's
-//! checks and writes (`apply`). It stops for the night at `CALLS_A_NIGHT` calls, or as soon as
-//! the plan's usage is past what it leaves to the user; it resumes where it stopped, and once a
-//! repo is done it is never taken up again.
+//! checks and writes (`apply`). It stops for the night at `CALLS_A_NIGHT` calls, as soon as the
+//! plan's usage is past what it leaves to the user, or at the first call that gets no answer; it
+//! resumes where it stopped, and once a repo is done it is never taken up again. Only a call the
+//! model answered counts what it read as read: one that got no answer leaves it to read again, up
+//! to `TRIES` times.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -27,8 +29,9 @@ use rusqlite::{OptionalExtension, params};
 
 use super::apply::{self, Operation, Source};
 use super::{
-    CONVERSATION_CHARS, Fresh, Holder, NOTE_CHARS, Part, SINCE, ask, data, folder_ids, folders,
-    memory_section, operations, over, pass_agent, shares_a_folder, source, what_goes, write,
+    Asked, CONVERSATION_CHARS, Fresh, Holder, NOTE_CHARS, Part, SINCE, ask, data, folder_ids,
+    folders, memory_section, operations, over, pass_agent, shares_a_folder, source, what_goes,
+    write,
 };
 use crate::memory_notes::{self, Repo};
 use crate::store::{Store, now as stamp};
@@ -49,6 +52,12 @@ const NOTES_CHARS: usize = 100_000;
 /// Why the last night stopped early, and where the take-up stood after it.
 const STOPPED: &str = "memory_take_up.stopped";
 const PROGRESS: &str = "memory_take_up.progress";
+/// Calls that got no answer a conversation or a note may be in before it is given up, read
+/// without an answer: a night stops at its first such call, so these are as many nights, and
+/// one that always fails cannot keep its repo open for ever.
+pub(crate) const TRIES: u32 = 3;
+/// Set once what calls with no answer marked read before `TRIES` existed was put back.
+const REPAIRED: &str = "memory_take_up.repaired_no_answer";
 
 /// A conversation with something from before the pass first ran not taken up yet for a repo.
 struct Old {
@@ -188,14 +197,74 @@ impl Store {
         Ok(())
     }
 
-    /// The conversations taken up for `repo`.
+    /// The conversations taken up for `repo`: not those given up after `TRIES` calls without an
+    /// answer, which no model read.
     fn take_up_conversations_read(&self, repo: &str) -> Result<u32> {
         self.with(|c| {
             c.query_row(
-                "SELECT COUNT(*) FROM memory_take_up_reads WHERE repo = ?1 AND item NOT LIKE 'note:%'",
-                [repo],
+                "SELECT COUNT(*) FROM memory_take_up_reads r WHERE r.repo = ?1 AND r.item NOT LIKE 'note:%'
+                   AND NOT EXISTS (SELECT 1 FROM memory_take_up_tries t
+                     WHERE t.repo = r.repo AND t.item = r.item AND t.tries >= ?2)",
+                params![repo, TRIES],
                 |r| r.get(0),
             )
+        })
+    }
+
+    /// One more call without an answer for `item` of `repo`: how many it has been in now.
+    fn add_take_up_try(&self, repo: &str, item: &str) -> Result<u32> {
+        self.with(|c| {
+            c.query_row(
+                "INSERT INTO memory_take_up_tries (repo, item, tries, at) VALUES (?1, ?2, 1, ?3)
+                 ON CONFLICT (repo, item) DO UPDATE SET tries = tries + 1, at = ?3
+                 RETURNING tries",
+                params![repo, item, stamp()],
+                |r| r.get(0),
+            )
+        })
+    }
+
+    /// Puts back what take-up calls that got no answer marked read before `TRIES` existed: the
+    /// store kept no trace of which calls those were, only that a call the model answered with
+    /// operations records `memory_take_up.last.<repo>`. So, for each repo without it, the
+    /// conversations recorded read (none of them a model answered about: at worst one whose
+    /// answer was not operations, read once more), and the repo is no longer done. Notes are left:
+    /// those added without the model cannot be told from those a failed call held. The
+    /// conversations and repos put back, once; nothing the second time.
+    pub(crate) fn repair_take_up_without_answer(&self) -> Result<(u32, u32)> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            if tx
+                .query_row("SELECT 1 FROM kv WHERE key = ?1", [REPAIRED], |_| Ok(()))
+                .optional()?
+                .is_some()
+            {
+                return Ok((0, 0));
+            }
+            let unanswered = "NOT EXISTS (SELECT 1 FROM kv WHERE kv.key = 'memory_take_up.last.' || r.repo)";
+            let repos: Vec<String> = tx
+                .prepare(&format!(
+                    "SELECT DISTINCT r.repo FROM memory_take_up_reads r
+                     WHERE r.item NOT LIKE 'note:%' AND {unanswered}"
+                ))?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let conversations = tx.execute(
+                &format!(
+                    "DELETE FROM memory_take_up_reads AS r WHERE r.item NOT LIKE 'note:%' AND {unanswered}"
+                ),
+                [],
+            )?;
+            let mut reopened = 0;
+            for repo in &repos {
+                reopened += tx.execute("DELETE FROM memory_take_up WHERE repo = ?1", [repo])?;
+            }
+            tx.execute(
+                "INSERT INTO kv (key, value) VALUES (?1, ?2)",
+                params![REPAIRED, stamp()],
+            )?;
+            tx.commit()?;
+            Ok((conversations as u32, reopened as u32))
         })
     }
 }
@@ -215,6 +284,8 @@ enum Step {
     Waiting,
     /// The plan's usage is past what the take-up may spend: why.
     Stopped(String),
+    /// A call was made and got no answer: why. What it was to read is read again later.
+    NoAnswer(String),
 }
 
 /// A folder's path as Claude Code keys it, before shortening a long one, in lowercase: two paths
@@ -245,13 +316,23 @@ fn window(since: &str) -> Result<(String, String)> {
 
 /// Takes up, after the night's pass at `now`, what was learned before it first ran: each repo in
 /// turn, one call each, round after round, until `CALLS_A_NIGHT` calls are made, the plan is used
-/// past what is left to the user, or nothing is left.
-pub(crate) async fn night(d: &Arc<Daemon>, now: DateTime<Utc>) -> Result<()> {
-    night_within(d, now, CALLS_A_NIGHT).await
+/// past what is left to the user, a call gets no answer, or nothing is left. No call at all when
+/// the night's pass found its agent cannot answer (`no_answer`: why).
+pub(crate) async fn night(
+    d: &Arc<Daemon>,
+    now: DateTime<Utc>,
+    no_answer: Option<String>,
+) -> Result<()> {
+    night_within(d, now, CALLS_A_NIGHT, no_answer).await
 }
 
-/// The night's take-up, with at most `most` model calls.
-async fn night_within(d: &Arc<Daemon>, now: DateTime<Utc>, most: u32) -> Result<()> {
+/// The night's take-up, with at most `most` model calls, none when `stopped` says why.
+async fn night_within(
+    d: &Arc<Daemon>,
+    now: DateTime<Utc>,
+    most: u32,
+    mut stopped: Option<String>,
+) -> Result<()> {
     let Some(since) = d.store.kv_get(SINCE)? else {
         return Ok(());
     };
@@ -262,9 +343,8 @@ async fn night_within(d: &Arc<Daemon>, now: DateTime<Utc>, most: u32) -> Result<
         }
     }
     let mut calls = 0;
-    let mut stopped = None;
-    // After a stop for the plan, no more calls, but what needs none (old notes about one repo,
-    // conversations with nothing to say, repos with nothing left) still goes on.
+    // After a stop for the plan or a call with no answer, no more calls, but what needs none (old
+    // notes about one repo, conversations with nothing to say, repos with nothing left) goes on.
     while !repos.is_empty() {
         let mut again = Vec::new();
         for repo in repos {
@@ -283,6 +363,11 @@ async fn night_within(d: &Arc<Daemon>, now: DateTime<Utc>, most: u32) -> Result<
                 Ok(Step::Done | Step::Later | Step::Waiting) => {}
                 Ok(Step::Stopped(why)) => {
                     tracing::info!(why, "the memory stopped taking up what was learned before");
+                    stopped = Some(why);
+                }
+                Ok(Step::NoAnswer(why)) => {
+                    calls += 1;
+                    again.push(repo);
                     stopped = Some(why);
                 }
                 Err(error) => {
@@ -334,6 +419,28 @@ fn measure(d: &Daemon, since: &str, now: DateTime<Utc>) -> Result<MemoryTakeUp> 
     Ok(progress)
 }
 
+/// Puts back, once, what take-up calls with no answer marked read before they were told apart
+/// (`Store::repair_take_up_without_answer`), and says where the take-up stands now.
+pub(crate) fn repair(d: &Daemon, now: DateTime<Utc>) -> Result<()> {
+    let (conversations, repos) = d.store.repair_take_up_without_answer()?;
+    if conversations == 0 && repos == 0 {
+        return Ok(());
+    }
+    tracing::info!(
+        conversations,
+        repos,
+        "the memory put back what take-up calls with no answer had marked read"
+    );
+    let (Some(since), Some(_)) = (d.store.kv_get(SINCE)?, d.store.kv_get(PROGRESS)?) else {
+        return Ok(());
+    };
+    let progress = measure(d, &since, now)?;
+    d.store.kv_set(
+        PROGRESS,
+        &serde_json::to_string(&progress).map_err(|error| Error::Internal(error.into()))?,
+    )
+}
+
 /// Where the take-up stood after the last night it ran; none before it first ran, and on a cloud
 /// worker, where it never runs.
 pub(crate) fn progress(d: &Daemon) -> Result<Option<MemoryTakeUp>> {
@@ -359,6 +466,10 @@ pub(crate) fn plan_full(usage: Option<&AgentUsage>, now: DateTime<Utc>) -> Optio
     // The last reading stays when a new one fails: what is used now is not known.
     if usage.error.is_some() {
         return Some(format!("{name}'s plan limits could not be read"));
+    }
+    // A plan whose limits come back empty: Claude Code says so when it cannot reach them now.
+    if usage.windows.is_empty() && usage.plan.is_some() {
+        return Some(format!("{name}'s plan limits could not be read now"));
     }
     if usage.windows.is_empty() {
         return Some(format!("{name} has no plan limits to pace it by"));
@@ -691,11 +802,14 @@ async fn step(
         &sources,
     );
     // From here on the call is made: whatever follows, it counts against the night's calls.
-    let answer = match ask(d, request).await {
-        Ok(Some(answer)) => answer,
-        // The daemon stops: what was sent is sent again next time.
-        Ok(None) => return Ok(Step::Called),
-        Err(error) => return given_up(d, repo, &read_now, &error.to_string()),
+    // The daemon stops, or the writes were turned off meanwhile: what was sent is sent again
+    // next time, as the night's pass does; with no answer, the night's calls stop all the same.
+    let answer = match ask(d, request).await? {
+        Asked::Stopping => return Ok(Step::Called),
+        Asked::NoAnswer(why) if !writes_on(repo) => return Ok(Step::NoAnswer(why)),
+        Asked::NoAnswer(why) => return unanswered(d, repo, &read_now, why),
+        Asked::Answer(_) if !writes_on(repo) => return Ok(Step::Called),
+        Asked::Answer(answer) => answer,
     };
     let (operations, instructions) = match operations(&answer) {
         Ok(read) => read,
@@ -781,9 +895,30 @@ async fn step(
     Ok(Step::Called)
 }
 
-/// A call made whose answer could not be used (no answer in time, one that is not operations, a
-/// write that failed): what it read is recorded as read all the same, so that the plan is never
-/// spent twice on it. What it would have added is lost.
+/// A call made that got no answer: nothing the model read, so nothing is recorded as read, and
+/// what it held is read again on a later night; each is given up, recorded as read, once it has
+/// been in `TRIES` such calls, so that one that always fails does not keep its repo open.
+fn unanswered(d: &Daemon, repo: &str, items: &[String], why: String) -> Result<Step> {
+    let mut given_up = 0;
+    for item in items {
+        if d.store.add_take_up_try(repo, item)? >= TRIES {
+            d.store.set_take_up_read(repo, item)?;
+            given_up += 1;
+        }
+    }
+    tracing::warn!(
+        repo,
+        why,
+        read = items.len(),
+        given_up,
+        "a take-up call got no answer: what it held is read again another night, but what was in so many such calls is given up"
+    );
+    Ok(Step::NoAnswer(why))
+}
+
+/// A call the model answered whose answer could not be used (not operations, a write that
+/// failed): what it read is recorded as read all the same, so that the plan is never spent twice
+/// on it. What it would have added is lost.
 fn given_up(d: &Daemon, repo: &str, items: &[String], why: &str) -> Result<Step> {
     tracing::warn!(
         repo,
@@ -1108,7 +1243,7 @@ mod tests {
             "project_release.md",
             "Releases are tagged by CI."
         )]));
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         let requests = f.requests();
         assert_eq!(requests.len(), 1);
         let (newer, older) = (
@@ -1143,7 +1278,7 @@ mod tests {
         super::super::pass(&f.d, "web", noon())
             .await
             .unwrap()
-            .unwrap();
+            .went();
         let (note, index) = (
             std::fs::read_to_string(f.memory().join("project_ci.md")).unwrap(),
             std::fs::read_to_string(f.memory().join("MEMORY.md")).unwrap(),
@@ -1157,7 +1292,7 @@ mod tests {
             {"op": "correct", "conversation": "c2", "note": "project_ci.md", "name": "ci", "description": "d", "type": "project", "body": "CI runs nightly."},
             {"op": "confirm", "conversation": "c1", "note": "project_ci.md"},
         ]));
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         assert_eq!(f.asks().len(), 2);
         assert_eq!(
             std::fs::read_to_string(f.memory().join("project_ci.md")).unwrap(),
@@ -1174,18 +1309,18 @@ mod tests {
         let f = fixture("");
         f.old_workspace("old");
         f.say("old", "user_message", "A fact about web.", days_before(1));
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         // Nothing left after one call: done the same night, without another.
         assert_eq!(f.asks().len(), 1);
         assert!(f.done());
-        night(&f.d, noon() + chrono::Duration::days(1))
+        night(&f.d, noon() + chrono::Duration::days(1), None)
             .await
             .unwrap();
         assert_eq!(f.asks().len(), 1);
         // Done once and for all: something old turning up later is not read.
         f.old_workspace("late");
         f.say("late", "user_message", "Another old fact.", days_before(2));
-        night(&f.d, noon() + chrono::Duration::days(2))
+        night(&f.d, noon() + chrono::Duration::days(2), None)
             .await
             .unwrap();
         assert_eq!(f.asks().len(), 1);
@@ -1213,7 +1348,7 @@ mod tests {
             "Said after the pass first ran.",
             noon() - chrono::Duration::hours(5),
         );
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         super::super::pass(&f.d, "web", noon()).await.unwrap();
         let requests = f.requests();
         assert_eq!(requests.len(), 2);
@@ -1238,7 +1373,7 @@ mod tests {
                 days_before(index as i64 + 1),
             );
         }
-        night_within(&f.d, noon(), 1).await.unwrap();
+        night_within(&f.d, noon(), 1, None).await.unwrap();
         assert_eq!(f.asks().len(), 1);
         let first = &f.requests()[0];
         assert!(first.contains("first: ") && first.contains("second: "));
@@ -1259,7 +1394,7 @@ mod tests {
             .chats
             .sidecar
             .use_binary(f.root.join("fake-sidecar.py"));
-        night_within(&reopened, noon() + chrono::Duration::days(1), 1)
+        night_within(&reopened, noon() + chrono::Duration::days(1), 1, None)
             .await
             .unwrap();
         let requests = f.requests();
@@ -1274,12 +1409,12 @@ mod tests {
         f.old_workspace("old");
         f.say("old", "user_message", "A fact about web.", days_before(1));
         f.usage(serde_json::json!([{"label": "5h", "used_percent": 55, "resets_at": null, "window_secs": 18000}]));
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         assert!(f.asks().is_empty());
         let stopped = progress(&f.d).unwrap().unwrap().stopped.unwrap();
         assert!(stopped.contains("55% of its 5h limit"), "{stopped}");
         f.usage(serde_json::json!([{"label": "5h", "used_percent": 10, "resets_at": null, "window_secs": 18000}, {"label": "7d", "used_percent": 70, "resets_at": null, "window_secs": 604800}]));
-        night(&f.d, noon() + chrono::Duration::days(1))
+        night(&f.d, noon() + chrono::Duration::days(1), None)
             .await
             .unwrap();
         assert_eq!(f.asks().len(), 1);
@@ -1334,8 +1469,15 @@ mod tests {
                 .unwrap()
                 .contains("could not be read")
         );
-        // Nothing to pace it by: no call.
-        assert!(room(Vec::new()).unwrap().contains("no plan limits"));
+        // Nothing to pace it by: no call. A plan whose limits came back empty could not be read.
+        assert!(room(Vec::new()).unwrap().contains("could not be read now"));
+        let mut key = usage(Vec::new());
+        key.plan = None;
+        assert!(
+            plan_full(Some(&key), now)
+                .unwrap()
+                .contains("no plan limits")
+        );
         assert!(plan_full(None, now).is_some());
         let mut out = usage(vec![window("5h", 0.0, None, None)]);
         out.account = AccountStatus::SignedOut;
@@ -1347,12 +1489,12 @@ mod tests {
         let f = fixture("[repos.web]\nclone_claude_memory_writes = false\n");
         f.old_workspace("old");
         f.say("old", "user_message", "A fact about web.", days_before(1));
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         assert!(f.asks().is_empty());
         assert!(!f.done());
         assert_eq!(progress(&f.d).unwrap().unwrap().repos, 0);
         f.writes(true);
-        night(&f.d, noon() + chrono::Duration::days(1))
+        night(&f.d, noon() + chrono::Duration::days(1), None)
             .await
             .unwrap();
         assert_eq!(f.asks().len(), 1);
@@ -1379,10 +1521,10 @@ mod tests {
             "Still at it.",
             noon() - chrono::Duration::hours(1),
         );
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         assert!(f.asks().is_empty());
         assert!(!f.done());
-        night(&f.d, noon() + chrono::Duration::hours(4))
+        night(&f.d, noon() + chrono::Duration::hours(4), None)
             .await
             .unwrap();
         let requests = f.requests();
@@ -1444,7 +1586,7 @@ mod tests {
             "project_staging.md",
             "Staging deploys at noon."
         )]));
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         let copied = std::fs::read_to_string(f.memory().join("about_web.md")).unwrap();
         assert!(copied.contains("\n  checked: false\n"));
         assert!(copied.contains("\n  workspace: \"two-repos\"\n"));
@@ -1464,7 +1606,7 @@ mod tests {
         assert!(added.contains("\n  checked: false\n"));
         // Given once: nothing is left, the repo is done, the next night reads nothing.
         assert!(f.done());
-        night(&f.d, noon() + chrono::Duration::days(1))
+        night(&f.d, noon() + chrono::Duration::days(1), None)
             .await
             .unwrap();
         assert_eq!(f.asks().len(), 1);
@@ -1481,8 +1623,8 @@ mod tests {
         f.old_workspace("old");
         f.say("old", "user_message", "A fact about web.", days_before(1));
         std::fs::write(f.root.join("answer.json"), "I cannot help with that.").unwrap();
-        night(&f.d, noon()).await.unwrap();
-        night(&f.d, noon() + chrono::Duration::days(1))
+        night(&f.d, noon(), None).await.unwrap();
+        night(&f.d, noon() + chrono::Duration::days(1), None)
             .await
             .unwrap();
         assert_eq!(f.asks().len(), 1);
@@ -1502,7 +1644,7 @@ mod tests {
         )
         .unwrap();
         f.usage(serde_json::json!([{"label": "7d", "used_percent": 90, "resets_at": null, "window_secs": 604800}]));
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         assert!(f.asks().is_empty());
         let added = std::fs::read_to_string(f.memory().join("project_build.md")).unwrap();
         assert!(added.contains("\n  checked: false\n"), "{added}");
@@ -1540,7 +1682,7 @@ mod tests {
             )
             .unwrap();
         }
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         assert!(!f.memory().join("project_archived-long-ago.md").exists());
         assert!(!f.memory().join("project_still-used.md").exists());
         assert!(f.asks().is_empty());
@@ -1559,7 +1701,7 @@ mod tests {
             )
             .unwrap();
         }
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         for n in 0..45 {
             assert!(f.memory().join(format!("project_{n}.md")).exists(), "{n}");
         }
@@ -1585,7 +1727,7 @@ mod tests {
             "---\nname: x\ndescription: x\nmetadata:\n  type: project\n---\n\nWhose fact?\n",
         )
         .unwrap();
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         assert!(!f.memory().join("project_x.md").exists());
     }
 
@@ -1607,7 +1749,7 @@ mod tests {
             "---\nname: y\ndescription: y\nmetadata:\n  type: project\n---\n\nA fact.\n",
         )
         .unwrap();
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         assert!(f.memory().join("project_y.md").exists());
     }
 
@@ -1640,7 +1782,7 @@ mod tests {
         f.d.store
             .set_workspace_memory_folder("old", &folder.display().to_string())
             .unwrap();
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         assert!(!f.memory().join("project_z.md").exists());
     }
 
@@ -1668,7 +1810,157 @@ mod tests {
                 )
             })
             .unwrap();
-        night(&f.d, noon()).await.unwrap();
+        night(&f.d, noon(), None).await.unwrap();
         assert!(!f.memory().join("project_w.md").exists());
+    }
+
+    #[tokio::test]
+    async fn a_call_with_no_answer_leaves_what_it_held_unread_and_its_repo_open() {
+        let f = fixture("");
+        f.old_workspace("old");
+        f.say("old", "user_message", "A fact about web.", days_before(1));
+        f.answers(false);
+        night(&f.d, noon(), None).await.unwrap();
+        assert_eq!(f.asks().len(), 1);
+        assert!(!f.done());
+        let after = progress(&f.d).unwrap().unwrap();
+        assert_eq!((after.conversations_read, after.conversations_left), (0, 1));
+        assert!(after.stopped.unwrap().contains("no answer after 600s"));
+        // Another night, the agent answering: read then, and only then.
+        f.answers(true);
+        night(&f.d, noon() + chrono::Duration::days(1), None)
+            .await
+            .unwrap();
+        let requests = f.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].contains("A fact about web."));
+        assert!(f.done());
+        assert_eq!(progress(&f.d).unwrap().unwrap().conversations_read, 1);
+    }
+
+    #[tokio::test]
+    async fn an_empty_answer_is_no_answer() {
+        let f = fixture("");
+        f.old_workspace("old");
+        f.say("old", "user_message", "A fact about web.", days_before(1));
+        std::fs::write(f.root.join("answer.json"), " \n").unwrap();
+        night(&f.d, noon(), None).await.unwrap();
+        assert_eq!(f.asks().len(), 1);
+        assert!(!f.done());
+        assert_eq!(progress(&f.d).unwrap().unwrap().conversations_left, 1);
+    }
+
+    #[tokio::test]
+    async fn a_night_makes_no_call_after_one_with_no_answer() {
+        let f = fixture("");
+        // Three long conversations: two calls' worth.
+        for (index, id) in ["first", "second", "third"].iter().enumerate() {
+            f.old_workspace(id);
+            f.say(
+                id,
+                "user_message",
+                &format!("{id}: {}", "word ".repeat(24_000)),
+                days_before(index as i64 + 1),
+            );
+        }
+        f.answers(false);
+        night(&f.d, noon(), None).await.unwrap();
+        assert_eq!(f.asks().len(), 1);
+        // Told by the night's pass that its agent cannot answer: no call at all.
+        night(
+            &f.d,
+            noon() + chrono::Duration::days(1),
+            Some("Claude Code could not answer".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(f.asks().len(), 1);
+        assert_eq!(
+            progress(&f.d).unwrap().unwrap().stopped.as_deref(),
+            Some("Claude Code could not answer")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_conversation_whose_calls_never_get_an_answer_is_given_up_after_so_many_nights() {
+        let f = fixture("");
+        f.old_workspace("old");
+        f.say("old", "user_message", "A fact about web.", days_before(1));
+        f.answers(false);
+        for night_ in 0..TRIES {
+            assert!(!f.done(), "still open before try {}", night_ + 1);
+            night(&f.d, noon() + chrono::Duration::days(night_.into()), None)
+                .await
+                .unwrap();
+        }
+        assert_eq!(f.asks().len(), TRIES as usize);
+        // Given up: its repo is done, and no model read it.
+        assert!(f.done());
+        let progress = progress(&f.d).unwrap().unwrap();
+        assert_eq!(
+            (progress.conversations_read, progress.conversations_left),
+            (0, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_repair_puts_back_what_calls_with_no_answer_marked_read_and_only_that() {
+        let f = fixture("");
+        f.old_workspace("old");
+        f.say("old", "user_message", "A fact about web.", days_before(1));
+        // As the earlier take-up left it: a call that got no answer marked its conversation read,
+        // and the repo done with nothing left; a note about the repo alone, added without a call.
+        let store = &f.d.store;
+        store.set_take_up_read("web", "old-chat").unwrap();
+        store
+            .set_take_up_read("web", "note:/somewhere/note.md")
+            .unwrap();
+        store.set_take_up_done("web").unwrap();
+        // Another repo whose take-up call the model answered: left as it is.
+        store.set_take_up_read("api", "api-chat").unwrap();
+        store.set_take_up_done("api").unwrap();
+        store.kv_set("memory_take_up.last.api", "{}").unwrap();
+        store
+            .kv_set(
+                PROGRESS,
+                &serde_json::json!({"repos": 1, "repos_done": 1, "conversations_read": 1, "conversations_left": 0, "calls_a_night": 8, "as_of": "x"}).to_string(),
+            )
+            .unwrap();
+        repair(&f.d, noon()).unwrap();
+        assert!(!f.done());
+        assert_eq!(
+            store.take_up_reads("web").unwrap(),
+            HashSet::from(["note:/somewhere/note.md".to_string()])
+        );
+        assert!(store.take_up_done("api").unwrap());
+        assert_eq!(
+            store.take_up_reads("api").unwrap(),
+            HashSet::from(["api-chat".to_string()])
+        );
+        // `chauffeur usage` no longer counts it read.
+        let progress = progress(&f.d).unwrap().unwrap();
+        assert_eq!(
+            (
+                progress.repos_done,
+                progress.conversations_read,
+                progress.conversations_left
+            ),
+            (0, 0, 1)
+        );
+        // Once: what is read later is never put back.
+        store.set_take_up_read("web", "old-chat").unwrap();
+        repair(&f.d, noon()).unwrap();
+        assert!(store.take_up_reads("web").unwrap().contains("old-chat"));
+        // And the conversation is read by the next night.
+        store
+            .with(|c| {
+                c.execute(
+                    "DELETE FROM memory_take_up_reads WHERE item = 'old-chat'",
+                    [],
+                )
+            })
+            .unwrap();
+        night(&f.d, noon(), None).await.unwrap();
+        assert!(f.requests()[0].contains("A fact about web."));
     }
 }
