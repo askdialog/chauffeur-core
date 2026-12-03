@@ -76,7 +76,8 @@ pub(crate) enum Passed {
     // What was applied is recorded in the store for the daemon; only the tests read it here.
     #[cfg_attr(not(test), allow(dead_code))]
     Went(apply::Applied),
-    /// The call got no answer: why. Nothing is recorded as read; the next pass reads it again.
+    /// The call got no answer, or was not made since none could come: why. Nothing is recorded
+    /// as read; the next pass reads it again.
     NoAnswer(String),
 }
 
@@ -314,23 +315,12 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
     Ok(())
 }
 
-/// The pass over each of `repos` in turn, and no more calls once the pass's agent cannot answer:
-/// its plan, read lately, cannot be read now, or a call got no answer. Why it stopped, if it did.
+/// The pass over each of `repos` in turn, until one finds that the pass's agent cannot answer
+/// (`Passed::NoAnswer`): the repos left wait for their next occasion. Why it stopped, if it did.
 async fn over_repos(d: &Arc<Daemon>, repos: Vec<String>, now: DateTime<Utc>) -> Option<String> {
     for repo in repos {
         if d.shutdown.is_cancelled() {
             break;
-        }
-        let cannot = cannot_answer(d, now).await.unwrap_or_else(|error| {
-            tracing::warn!(%error, "could not tell whether the pass's agent can answer");
-            None
-        });
-        if let Some(why) = cannot {
-            tracing::info!(
-                why,
-                "the pass makes no call for now: the repos left wait for their next occasion"
-            );
-            return Some(why);
         }
         match pass(d, &repo, now).await {
             Ok(Passed::NoAnswer(why)) => {
@@ -666,6 +656,9 @@ pub(crate) async fn pass(d: &Arc<Daemon>, repo: &str, now: DateTime<Utc>) -> Res
     }
     let workspace_notes = workspace_notes(&d.store, repo, &by_workspace, &sources)?;
     let request = request(repo, &date, &surveyed, &workspace_notes, &sources);
+    if let Some(why) = cannot_answer(d, now).await? {
+        return Ok(Passed::NoAnswer(why));
+    }
     let answer = match ask(d, request).await? {
         Asked::Answer(answer) => answer,
         Asked::NoAnswer(why) => return Ok(Passed::NoAnswer(why)),
@@ -761,6 +754,9 @@ async fn ask(d: &Arc<Daemon>, request: String) -> Result<Asked> {
     };
     Ok(match answer {
         Ok(Ok(value)) => match serde_json::from_value::<AgentAskResult>(value) {
+            Ok(result) if result.text.trim().is_empty() => {
+                Asked::NoAnswer(format!("{} gave an empty answer", choice.agent.as_str()))
+            }
             Ok(result) => Asked::Answer(result.text),
             Err(error) => Asked::NoAnswer(format!("the sidecar gave no text: {error}")),
         },

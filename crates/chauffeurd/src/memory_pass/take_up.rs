@@ -802,11 +802,16 @@ async fn step(
         &sources,
     );
     // From here on the call is made: whatever follows, it counts against the night's calls.
-    let answer = match ask(d, request).await? {
+    let asked = ask(d, request).await?;
+    // The daemon stops, or the writes were turned off meanwhile: what was sent is sent again
+    // next time, as the night's pass does.
+    if matches!(asked, Asked::Stopping) || !writes_on(repo) {
+        return Ok(Step::Called);
+    }
+    let answer = match asked {
         Asked::Answer(answer) => answer,
-        // The daemon stops: what was sent is sent again next time.
-        Asked::Stopping => return Ok(Step::Called),
         Asked::NoAnswer(why) => return unanswered(d, repo, &read_now, why),
+        Asked::Stopping => return Ok(Step::Called),
     };
     let (operations, instructions) = match operations(&answer) {
         Ok(read) => read,
@@ -908,7 +913,7 @@ fn unanswered(d: &Daemon, repo: &str, items: &[String], why: String) -> Result<S
         why,
         read = items.len(),
         given_up,
-        "a take-up call got no answer: what it held is read again another night"
+        "a take-up call got no answer: what it held is read again another night, but what was in so many such calls is given up"
     );
     Ok(Step::NoAnswer(why))
 }
@@ -1833,6 +1838,18 @@ mod tests {
         assert!(requests[1].contains("A fact about web."));
         assert!(f.done());
         assert_eq!(progress(&f.d).unwrap().unwrap().conversations_read, 1);
+    }
+
+    #[tokio::test]
+    async fn an_empty_answer_is_no_answer() {
+        let f = fixture("");
+        f.old_workspace("old");
+        f.say("old", "user_message", "A fact about web.", days_before(1));
+        std::fs::write(f.root.join("answer.json"), " \n").unwrap();
+        night(&f.d, noon(), None).await.unwrap();
+        assert_eq!(f.asks().len(), 1);
+        assert!(!f.done());
+        assert_eq!(progress(&f.d).unwrap().unwrap().conversations_left, 1);
     }
 
     #[tokio::test]
