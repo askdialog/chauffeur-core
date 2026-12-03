@@ -63,6 +63,7 @@ impl Event {
                 | RegistryEvent::LoginEnded { .. }
                 | RegistryEvent::IdleReminder { .. }
                 | RegistryEvent::WeeklyReviewReady { .. }
+                | RegistryEvent::RemoteTrustChanged
                 | RegistryEvent::RoutineUpserted { .. }
                 | RegistryEvent::RoutineRemoved { .. }
                 | RegistryEvent::RoutineSuggestionsChanged { .. } => None,
@@ -144,6 +145,10 @@ pub enum RegistryEvent {
     WeeklyReviewReady {
         week: String,
     },
+    /// A phone was approved or revoked, or its notification grant changed: the mobile host reads
+    /// `remote.state` again. Carries nothing, since grants hold secrets and every client hears
+    /// registry events. Ephemeral.
+    RemoteTrustChanged,
     /// A transfer this daemon drove ended moved, back or failed (not cancelled): clients that do
     /// not follow the workspace tell the user.
     TransferEnded {

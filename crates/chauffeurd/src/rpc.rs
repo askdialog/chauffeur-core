@@ -229,12 +229,21 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             to_value(daemon.mobile.configure(&daemon.store, params)?)
         }
         ClientCall::RemotePushGet(params) => to_value(daemon.remote.push_get(&params.device_id)?),
-        ClientCall::RemotePushSet(params) => to_value(daemon.remote.push_set(params)?),
+        ClientCall::RemotePushSet(params) => {
+            let preferences = daemon.remote.push_set(params)?;
+            daemon.events.registry(RegistryEvent::RemoteTrustChanged);
+            to_value(preferences)
+        }
         ClientCall::RemoteState(_) => to_value(daemon.remote.state()?),
         ClientCall::RemoteDevices(_) => to_value(daemon.remote.devices()?),
-        ClientCall::RemoteApprove(params) => to_value(daemon.remote.approve(params)?),
+        ClientCall::RemoteApprove(params) => {
+            let device = daemon.remote.approve(params)?;
+            daemon.events.registry(RegistryEvent::RemoteTrustChanged);
+            to_value(device)
+        }
         ClientCall::RemoteRevoke(params) => {
             daemon.remote.revoke(&params.device_id)?;
+            daemon.events.registry(RegistryEvent::RemoteTrustChanged);
             to_value(EmptyParams {})
         }
         ClientCall::RemoteCheck(params) => to_value(daemon.remote.check(&params.device_id)?),

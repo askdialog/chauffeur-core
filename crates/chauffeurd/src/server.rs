@@ -1672,6 +1672,91 @@ mod tests {
         subscription.abort();
     }
 
+    #[tokio::test]
+    async fn the_mobile_host_hears_when_a_phone_is_approved_revoked_or_its_push_changes() {
+        use chauffeur_protocol::client::{
+            ClientCall, PushConfigureParams, PushPreferences, RemoteApproveParams,
+            RemoteDeviceParams, RemotePushParams,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths::new(
+            dir.path().join("home"),
+            dir.path().join("workspaces"),
+            dir.path().join("repos"),
+        );
+        paths.ensure().unwrap();
+        std::fs::write(&paths.settings, "linear_enabled = false\n").unwrap();
+        let daemon = Daemon::open(paths).unwrap();
+        // The mobile host's own subscription (relay/src/push-observer.ts).
+        let params: SubscribeParams = serde_json::from_value(json!({
+            "all": true, "registry": true, "workspaces": [], "chats": [], "ephemeral": false,
+        }))
+        .unwrap();
+        let filter = resolve_filter(&daemon, &params).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let subscription = spawn_subscription(
+            daemon.clone(),
+            daemon.events.subscribe(),
+            0,
+            "s".into(),
+            params,
+            filter,
+            tx,
+        );
+        let mut heard = async || -> Value {
+            let text = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .expect("the host hears the change")
+                .expect("subscription open");
+            serde_json::from_str(&text).unwrap()
+        };
+        let device = crate::rpc::handle(
+            &daemon,
+            ClientCall::RemoteApprove(RemoteApproveParams {
+                peer_id: format!("12D3KooW{}", "A".repeat(44)),
+                name: "Pixel".into(),
+                relay: "wss://relay.example".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        let id = device["info"]["id"].as_str().unwrap().to_string();
+        let event = heard().await;
+        assert_eq!(
+            event["params"]["envelope"]["event"],
+            json!({ "scope": "registry", "event": { "type": "remote_trust_changed" } }),
+            "the event carries no grant: {event}"
+        );
+        crate::rpc::handle(
+            &daemon,
+            ClientCall::RemotePushSet(RemotePushParams {
+                device_id: id.clone(),
+                config: PushConfigureParams {
+                    provider: None,
+                    token: Some("private_fcm_token_123456".into()),
+                    preferences: PushPreferences::default(),
+                },
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            heard().await["params"]["envelope"]["event"]["event"]["type"],
+            "remote_trust_changed"
+        );
+        crate::rpc::handle(
+            &daemon,
+            ClientCall::RemoteRevoke(RemoteDeviceParams { device_id: id }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            heard().await["params"]["envelope"]["event"]["event"]["type"],
+            "remote_trust_changed"
+        );
+        subscription.abort();
+    }
+
     /// A message the size of a 20 MB file, base64-encoded, sent as one frame as a browser does.
     #[tokio::test]
     async fn a_message_carrying_a_20_mb_file_goes_through_in_one_frame() {
