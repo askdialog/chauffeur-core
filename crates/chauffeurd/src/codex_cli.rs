@@ -71,7 +71,7 @@ impl CodexCli {
         {
             let previous = observed.replace(current.clone());
             if previous.is_some() {
-                Self::refresh_chats_and_models(daemon).await;
+                Box::pin(Self::refresh_chats_and_models(daemon)).await;
             }
         }
         (path, version)
