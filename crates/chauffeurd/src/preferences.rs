@@ -28,6 +28,7 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
         }
     };
     Ok(AppSettings {
+        child_models: Some(settings.child_models.clone()),
         daily_review: settings.daily_review.clone(),
         daily_review_error: d
             .store
@@ -139,6 +140,12 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
 }
 
 pub async fn set(d: &Arc<Daemon>, update: SettingsUpdate) -> Result<AppSettings> {
+    if let Some(models) = &update.child_models {
+        let section = toml_edit::ser::to_document(models).map_err(anyhow::Error::from)?;
+        d.settings
+            .update(|doc| doc["child_models"] = section.into_table().into())
+            .map_err(refused)?;
+    }
     if let Some(workspaces) = &update.workspaces {
         set_workspace_limits(d, workspaces)?;
     }

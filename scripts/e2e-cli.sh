@@ -318,8 +318,14 @@ if [[ -f distribution/e2e-database.sh ]]; then
 fi
 # Chats: a second one renamed, closed (listed with --all only), reopened, then deleted for good.
 chat_ids() { c --json chats e2e-one "$@" | python3 -c 'import sys,json; print(" ".join(c["id"] for c in json.load(sys.stdin)["chats"]))'; }
-FIRST=$(c --json chat e2e-one | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])')
+FIRST=$(c --json chat e2e-one --agent claude | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])')
 SECOND=$(c --json chat e2e-one | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])')
+echo "== child models. new uses its calling chat with a parent named by slug"
+gi settings.get '{}' | python3 -c 'import json,sys; assert json.load(sys.stdin)["child_models"] == {"enabled": False, "rules": []}'
+gi settings.set '{"child_models":{"enabled":true,"rules":[{"parent_agent":"claude","child_agent":"codex","child_model":"e2e-child-model"}]}}' >/dev/null
+CHAUFFEUR_CHAT_ID="$FIRST" c --json new --parent e2e-one --repo alpha --name model-rule-child | python3 -c 'import json,sys; c=json.load(sys.stdin)["chat"]; assert (c["agent"], c["model"]) == ("codex","e2e-child-model"), c'
+c archive model-rule-child --force >/dev/null
+gi settings.set '{"child_models":{"enabled":false,"rules":[]}}' >/dev/null
 c chat rename "$SECOND" Second look | has "Second look$"
 c chat close "$SECOND" | has "\[closed, last active "
 test "$(chat_ids)" = "$FIRST"

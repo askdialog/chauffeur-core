@@ -75,6 +75,8 @@ export type { ChatParams } from "./ChatParams";
 export type { ChatProgress } from "./ChatProgress";
 export type { ChatStatus } from "./ChatStatus";
 export type { ChatsResult } from "./ChatsResult";
+export type { ChildModelRule } from "./ChildModelRule";
+export type { ChildModelSettings } from "./ChildModelSettings";
 export type { ClaudeArtifactParams } from "./ClaudeArtifactParams";
 export type { ClaudeArtifactPreview } from "./ClaudeArtifactPreview";
 export type { ClaudeCodeBranch } from "./ClaudeCodeBranch";

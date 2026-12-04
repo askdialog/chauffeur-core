@@ -1781,6 +1781,9 @@ pub struct CreateWorkspaceParams {
     /// Makes this a child workspace of the given workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// Chat that initiated creation, used only when it belongs to the parent workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_chat_id: Option<String>,
     /// Start in this sidebar section, using its repos if none are specified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
@@ -4160,10 +4163,33 @@ impl Default for DailyReviewSettings {
     }
 }
 
+#[derive(Serialize, Deserialize, TS, Clone, Debug, Default, PartialEq)]
+#[ts(export)]
+pub struct ChildModelSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub rules: Vec<ChildModelRule>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct ChildModelRule {
+    pub parent_agent: AgentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_model: Option<String>,
+    pub child_agent: AgentKind,
+    pub child_model: String,
+}
+
 /// What the app's settings window shows and changes; the rest is in `settings.toml`.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 #[ts(export)]
 pub struct AppSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub child_models: Option<ChildModelSettings>,
     #[serde(default)]
     pub daily_review: DailyReviewSettings,
     #[serde(default)]
@@ -4547,6 +4573,9 @@ pub struct JevSettings {
 #[ts(export)]
 #[ts(optional_fields)]
 pub struct SettingsUpdate {
+    /// Replaces the child model rules and their switch together.
+    #[serde(default)]
+    pub child_models: Option<ChildModelSettings>,
     /// Replaces the daily review settings.
     #[serde(default)]
     pub daily_review: Option<DailyReviewSettings>,

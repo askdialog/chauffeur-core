@@ -122,6 +122,9 @@ enum Command {
         /// Create a child workspace of this one (id or slug).
         #[arg(long, env = "CHAUFFEUR_PARENT")]
         parent: Option<String>,
+        /// Chat that initiated the child (defaults to the calling chat).
+        #[arg(long, requires = "parent")]
+        parent_chat_id: Option<String>,
         /// The sidebar section to start in, using its default repos unless --repo is given.
         #[arg(long, conflicts_with = "parent")]
         section: Option<String>,
@@ -1224,6 +1227,7 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
             name,
             branch,
             parent,
+            parent_chat_id,
             section,
             prompt,
             images,
@@ -1245,6 +1249,9 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                     milestone,
                     name,
                     branch,
+                    parent_chat_id: parent.as_ref().and_then(|_| {
+                        parent_chat_id.or_else(|| std::env::var("CHAUFFEUR_CHAT_ID").ok())
+                    }),
                     parent,
                     chat_kind: section.as_ref().map(|_| ChatKind::Chat),
                     section,

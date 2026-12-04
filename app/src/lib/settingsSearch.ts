@@ -35,6 +35,7 @@ export const SETTINGS_OPTIONS: readonly SettingsOption[] = [
   { section: "workspaces", label: "Workspace ports", target: "port-range-start", keywords: "port block size"  },
   { section: "workspaces", label: "Archive script timeout", target: "archive-timeout", keywords: "archiving"  },
   { section: "workspaces", label: "Snapshot retention", target: "snapshot-days", keywords: "archiving days"  },
+  { section: "llms", label: "Model rules for sub-workspaces", target: "child-model-switch", keywords: "parent child orchestrator agent model" },
   { section: "llms", label: "Model for chauffeur new", target: "cli-model-switch", keywords: "cli default"  },
   { section: "daily-review", label: "Daily session review", target: "daily-review-enabled", keywords: "schedule 18:00"  },
   { section: "daily-review", label: "Daily review model", target: "daily-review-model-override", keywords: "agent"  },
