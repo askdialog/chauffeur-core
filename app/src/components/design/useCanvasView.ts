@@ -4,7 +4,7 @@
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CanvasResult, DesignViewport } from "@chauffeur/protocol";
-import { type CanvasLayout, fitView, pageSize, rowTop, type Size, type View, zoomCentred } from "@/lib/canvas";
+import { type CanvasLayout, type CanvasTarget, fitView, pageSize, rowTop, screenView, type Size, type View, zoomCentred } from "@/lib/canvas";
 import { commentView, type Thread, THREAD_VIEW_MIN_WIDTH } from "@/lib/comments";
 import type { DesignFollow } from "./DesignFollow";
 
@@ -19,6 +19,8 @@ export function useCanvasView(
   const [area, setArea] = useState<Size | null>(null);
   const commentsPanel = useRef<HTMLDivElement>(null);
   const [target, setTarget] = useState<{ page: number; thread: Thread; coveredWidth: number } | null>(null);
+  /** A page or a screen a link aims at, shown once its page is laid out. */
+  const [aim, setAim] = useState<CanvasTarget | null>(null);
   const fitted = useRef<{ page: number; auto: boolean } | null>(null);
   const remote = follow?.remote;
   const navigate = follow?.navigate;
@@ -54,6 +56,13 @@ export function useCanvasView(
       return;
     }
     if (!area || area.width === 0 || area.height === 0 || layout.sections.length === 0) return;
+    if (aim?.page === pageIndex) {
+      const view = aim.file ? screenView(layout, area, aim.file) : null;
+      fitted.current = { page: pageIndex, auto: view == null };
+      setZoom(view ?? fitView(layout, area));
+      setAim(null);
+      return;
+    }
     if (target?.page === pageIndex) {
       fitted.current = { page: pageIndex, auto: false };
       setZoom((view) => commentView(layout, view, { ...area, width: area.width - target.coveredWidth }, target.thread));
@@ -63,7 +72,7 @@ export function useCanvasView(
     if (fitted.current?.page === pageIndex && !fitted.current.auto) return;
     fitted.current = { page: pageIndex, auto: true };
     setZoom(fitView(layout, area));
-  }, [area, layout, pageIndex, target, remote, setPage, canvas]);
+  }, [area, layout, pageIndex, target, aim, remote, setPage, canvas]);
   /** The user moved the view: it stays where they put it. */
   const moveView = useCallback((update: React.SetStateAction<View>) => {
     navigate?.();
@@ -107,5 +116,11 @@ export function useCanvasView(
     setTarget({ page, thread, coveredWidth: closePanel ? 0 : coveredWidth });
     return closePanel;
   }, [area, canvas, layout, pageIndex, setPage, navigate]);
-  return { localView, zoom, area, setArea, moveView, fit, zoomTo, reveal, revealComment, commentsPanel };
+  /** Shows a link's page, fitted, or its screen, whole and centred. */
+  const focus = useCallback((aimed: CanvasTarget) => {
+    navigate?.();
+    setPage(aimed.page);
+    setAim(aimed);
+  }, [setPage, navigate]);
+  return { localView, zoom, area, setArea, moveView, fit, zoomTo, reveal, revealComment, focus, commentsPanel };
 }

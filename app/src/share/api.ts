@@ -52,7 +52,7 @@ export const api = {
   askSignInLink: (kind: ShareKind, id: string, email: string) => {
     const target = new URLSearchParams(location.search);
     const context = kind === "design" ? mobileAuthContext() : null;
-    return call<{ message: string }>(`${base(kind, id)}/sign-in-link`, json({ email, ...(kind === "design" ? context ? { mobile_auth: context } : { screen: target.get("screen") || undefined, thread: target.get("thread") || undefined } : {}) } satisfies SignInLinkParams & { screen?: string; thread?: string; mobile_auth?: ReturnType<typeof mobileAuthContext> }));
+    return call<{ message: string }>(`${base(kind, id)}/sign-in-link`, json({ email, ...(kind === "design" ? context ? { mobile_auth: context } : { screen: target.get("screen") || undefined, thread: target.get("thread") || undefined, page: target.get("page") || undefined } : {}) } satisfies SignInLinkParams & { screen?: string; thread?: string; page?: string; mobile_auth?: ReturnType<typeof mobileAuthContext> }));
   },
   mobileAuthorize: (id: string, context: NonNullable<ReturnType<typeof mobileAuthContext>>) => call<{ callback: string }>(`/v1/shares/${id}/mobile-authorize`, { ...json(context), headers: { "content-type": "application/json", "X-Chauffeur-Mobile": "1" } }),
   signOut: () => call<void>("/v1/session", { method: "DELETE" }),

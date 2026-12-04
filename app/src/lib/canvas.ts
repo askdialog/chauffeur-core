@@ -318,3 +318,53 @@ export function designPanes(total: number, wanted: number): { narrow: boolean; c
   if (max < MIN_CHAT) return { narrow: true, chat: total };
   return { narrow: false, chat: Math.min(max, Math.max(MIN_CHAT, Math.round(wanted))) };
 }
+
+// --- links to a page or a screen ---
+
+/** What a design's link aims at: `?page=<name>` (a page by its name) or `?screen=<file>`. */
+export type CanvasTarget = { page: number; file: string | null };
+
+/**
+ * The page and screen an address asks for, on this canvas: `screen` wins over `page`; a screen
+ * listed on no page (Unsorted) keeps the page asked or the first; unknown names aim at nothing.
+ */
+export function canvasTarget(search: string, canvas: Pick<CanvasResult, "pages" | "unsorted">): CanvasTarget | null {
+  const params = new URLSearchParams(search);
+  const named = params.get("page");
+  const byName = named ? canvas.pages.findIndex((page) => page.name === named) : -1;
+  const file = params.get("screen");
+  if (file) {
+    const page = canvas.pages.findIndex((entry) => entry.sections.some((section) => section.screens.some((screen) => screen.file === file)));
+    if (page >= 0) return { page, file };
+    if (canvas.unsorted.some((screen) => screen.file === file)) return { page: Math.max(0, byName), file };
+  }
+  return byName >= 0 ? { page: byName, file: null } : null;
+}
+
+/** A design's link aimed at a page (by its name) or at a screen; other parameters are dropped. */
+export function canvasLink(url: string, target: { page?: string; screen?: string }): string {
+  const link = new URL(url);
+  link.search = "";
+  link.hash = "";
+  if (target.screen) link.searchParams.set("screen", target.screen);
+  else if (target.page) link.searchParams.set("page", target.page);
+  return link.toString();
+}
+
+/** The view showing one screen whole, centred under its label, never above 100%; null if not on the page. */
+export function screenView(layout: CanvasLayout, area: Size, file: string, margin = FIT_MARGIN): View | null {
+  for (const [index, section] of layout.sections.entries()) {
+    const screen = section.screens.find((placed) => placed.screen.file === file);
+    if (!screen) continue;
+    const byWidth = (area.width - 2 * margin) / screen.width;
+    const byHeight = (area.height - 2 * margin - LABEL_HEIGHT) / screen.height;
+    const scale = clampScale(Math.min(1, byWidth, byHeight));
+    const top = Math.max(margin / 2 + LABEL_HEIGHT, (area.height - scale * screen.height + LABEL_HEIGHT) / 2);
+    return {
+      scale,
+      x: (area.width - scale * screen.width) / 2 - scale * screen.x,
+      y: top - scale * section.rowsY - index * HEADER - HEADER,
+    };
+  }
+  return null;
+}

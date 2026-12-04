@@ -99,6 +99,8 @@ Lay the canvas out in canvas.json, in that folder:\n\
 \n\
 The user sees your screens on the canvas beside this chat, reloaded as you write them. To check a render yourself (a size, a state, an overflow), use the headless-browser MCP tools: they open no window, take file:// URLs of your folder, and return screenshots. Open a browser the user sees (another browser MCP server, if there is one) only to show them what the canvas cannot, such as an interaction or an animation, and say so when you do.\n\
 \n\
+When the design is shared with reviewers, `chauffeur share $CHAUFFEUR_CHAT_ID --screen <file>` (or `--page <name>`) prints the link that opens it on that screen (or page): give it with the screen you show, so that a reviewer lands on it.\n\
+\n\
 Only files of that folder can be written; commits, pushes and worktrees are refused. When the design is ready, the user sends it to a coding chat that implements it: never offer to write the code yourself.{artifact}\n\
 \n\
 {comments}",

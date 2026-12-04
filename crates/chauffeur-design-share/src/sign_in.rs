@@ -128,6 +128,8 @@ pub(crate) struct DesignLinkParams {
     email: String,
     screen: Option<String>,
     thread: Option<String>,
+    /// A page link's page, by its name.
+    page: Option<String>,
     mobile_auth: Option<crate::mobile::Authorization>,
 }
 
@@ -140,6 +142,7 @@ pub(crate) async fn design_link(
     let target_query = crate::mobile::email_query(
         params.screen.as_deref(),
         params.thread.as_deref(),
+        params.page.as_deref(),
         params.mobile_auth.as_ref(),
     )?;
     if let Ok(share) = service.share(&id)

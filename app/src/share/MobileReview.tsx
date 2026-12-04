@@ -39,11 +39,12 @@ function readDraft(key: string): SavedDraft | null {
 export function MobileReview({ id, title, owner, me, canvas, comments, online, lastPushAt, connected, say, serviceError, snapshotEpoch, onReconnect, pins, stale, onFrame, elementUnder, mentionSetup, unreadThreads = [], onSeen }: Props) {
   const initial = new URLSearchParams(location.search);
   const initialThread = initial.get("thread");
-  const initialFile = initial.get("screen") ?? comments.find(comment => comment.id === initialThread)?.screen ?? canvas.pages.flatMap(page => page.sections.flatMap(section => section.screens))[0]?.file ?? canvas.unsorted[0]?.file;
+  const linkedPage = canvas.pages.find(page => page.name === initial.get("page"));
+  const initialFile = initial.get("screen") ?? comments.find(comment => comment.id === initialThread)?.screen ?? linkedPage?.sections.flatMap(section => section.screens)[0]?.file ?? canvas.pages.flatMap(page => page.sections.flatMap(section => section.screens))[0]?.file ?? canvas.unsorted[0]?.file;
   const keyFor = (file: string | undefined, thread: string | null) => `chauffeur:review-draft:${id}:${me.email}:${encodeURIComponent(file ?? "")}:${thread ?? "screen"}`;
   const [storageKey, setStorageKey] = useState(() => keyFor(initialFile, initialThread));
   const saved = useMemo(() => readDraft(storageKey), [storageKey]);
-  const [target, setTarget] = useState(() => new URLSearchParams(location.search).get("screen"));
+  const [target, setTarget] = useState(() => initial.get("screen") ?? (initialThread ? null : linkedPage?.sections.flatMap(section => section.screens)[0]?.file ?? null));
   const [threadId, setThreadId] = useState(() => initialThread);
   const [view, setView] = useState<"screen" | "screens" | "comments">("screen");
   const [filter, setFilter] = useState<"open" | "resolved">("open");
