@@ -15,6 +15,8 @@ Asked by Justin, decided with Justin 2026-11-26:
 - Codex only: Claude Code and Mistral Vibe can follow later.
 - Once updated, the idle Codex chats restart on the new Codex at once (their sessions close and their next message resumes them, the conversation kept); a working chat is never interrupted and takes it at its next message once idle.
 
+On 2026-12-04 Justin confirmed that open model pickers should receive the new catalog after an update. Reading the installed version in Settings or opening a local picker also detects an update made from a terminal. The same session renewal applies when the observed version changes.
+
 ## Consequences
 
 - The daemon runs `codex update`, Codex's own command, which picks the way Codex was installed (npm, bun, pnpm, Homebrew, its installer): Chauffeur does not guess the package manager. It runs with the login shell's environment, as the sidecar runs `codex`, so it updates the `codex` chats use; in the background (an npm install can outlast the sidecar's 120 s calls), followed through `codex.status`.

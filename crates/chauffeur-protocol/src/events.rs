@@ -54,6 +54,7 @@ impl Event {
                 RegistryEvent::WorkspaceUpserted { workspace } => Some(&workspace.id),
                 RegistryEvent::ChatUpserted { chat } => Some(&chat.workspace_id),
                 RegistryEvent::ExtensionsChanged { .. }
+                | RegistryEvent::ModelsChanged
                 | RegistryEvent::LoadoutChanged { .. }
                 | RegistryEvent::SectionsChanged { .. }
                 | RegistryEvent::AccountChanged { .. }
@@ -102,6 +103,8 @@ pub enum RegistryEvent {
     ChatUpserted {
         chat: ChatInfo,
     },
+    /// The local agent catalog must be read again after a CLI change.
+    ModelsChanged,
     LoadoutChanged {
         entries: Vec<LoadoutEntry>,
     },

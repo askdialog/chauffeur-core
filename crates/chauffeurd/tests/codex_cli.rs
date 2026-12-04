@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chauffeur_protocol::client::{ClientCall, CodexCliStatus};
+use chauffeur_protocol::events::{Event, RegistryEvent};
 use chauffeurd::{Daemon, paths::Paths, rpc};
 use serde_json::{Value, json};
 
@@ -112,6 +113,7 @@ async fn codex_is_updated_from_chauffeur_to_the_latest_version() {
     assert!(!status.updating);
 
     std::fs::write(f.fake.join("slow"), "").unwrap();
+    let mut events = f.daemon.events.subscribe();
     let started = f.call("codex.update").await.unwrap();
     assert!(started.updating);
     // One update at a time.
@@ -124,6 +126,12 @@ async fn codex_is_updated_from_chauffeur_to_the_latest_version() {
     let done = f.after_update().await;
     assert_eq!(done.version.as_deref(), Some("0.172.0"));
     assert_eq!(done.error, None);
+    assert!(matches!(
+        events.try_recv().unwrap().event,
+        Event::Registry {
+            event: RegistryEvent::ModelsChanged
+        }
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -158,4 +166,39 @@ async fn without_codex_there_is_nothing_to_update() {
         matches!(refused, Err(chauffeurd::Error::BadRequest(_))),
         "{refused:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_an_externally_updated_codex_replaces_the_cached_catalog() {
+    let f = Fixture::new().await;
+    let script = f.fake.join("sidecar");
+    std::fs::write(&script, r#"#!/usr/bin/env python3
+import json, pathlib, sys
+for line in sys.stdin:
+    call = json.loads(line)
+    version = pathlib.Path(__file__).with_name("version").read_text().strip()
+    model = dict(id=version, name=version, description="", efforts=[], supports_fast=False, is_default=True)
+    print(json.dumps(dict(jsonrpc="2.0", id=call["id"], result=dict(models=[model]))), flush=True)
+"#).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    f.daemon.chats.sidecar.use_binary(script);
+    let catalog = || async {
+        f.daemon
+            .models
+            .list(&f.daemon, false)
+            .await
+            .into_iter()
+            .find(|listed| listed.agent == chauffeur_protocol::model::AgentKind::Codex)
+            .unwrap()
+            .models[0]
+            .id
+            .clone()
+    };
+    assert_eq!(catalog().await, "0.167.0");
+    std::fs::write(f.fake.join("version"), "0.172.0").unwrap();
+    assert_eq!(
+        f.call("codex.status").await.unwrap().version.as_deref(),
+        Some("0.172.0")
+    );
+    assert_eq!(catalog().await, "0.172.0");
 }

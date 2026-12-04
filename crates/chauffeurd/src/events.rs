@@ -149,6 +149,7 @@ pub fn is_ephemeral(event: &Event) -> bool {
         | Event::Registry {
             event:
                 RegistryEvent::ExtensionsChanged { .. }
+                | RegistryEvent::ModelsChanged
                 | RegistryEvent::IdentityChanged { .. }
                 | RegistryEvent::MentionsChanged { .. }
                 | RegistryEvent::CommentsDigest { .. },
@@ -184,6 +185,7 @@ pub fn for_registry(event: &Event) -> bool {
         event,
         Event::Registry {
             event: RegistryEvent::ExtensionsChanged { .. }
+                | RegistryEvent::ModelsChanged
                 | RegistryEvent::IdentityChanged { .. }
                 | RegistryEvent::MentionsChanged { .. }
                 | RegistryEvent::CommentsDigest { .. }

@@ -34,9 +34,10 @@ function useCodexCli(load: boolean) {
 
   const update = async () => {
     setError(null);
-    setStarted(true);
+    setStarted(false);
     try {
       setStatus(await client.call("codex.update", {}));
+      setStarted(true);
     } catch (err) {
       setError(errorMessage(err));
     }

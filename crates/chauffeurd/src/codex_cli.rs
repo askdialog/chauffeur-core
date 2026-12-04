@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chauffeur_protocol::client::CodexCliStatus;
+use chauffeur_protocol::events::RegistryEvent;
 use chauffeur_protocol::model::AgentKind;
 use tokio::process::Command;
 
@@ -31,6 +32,7 @@ pub struct CodexCli {
     /// Tests serve their own.
     latest_url: Mutex<String>,
     latest: tokio::sync::Mutex<Option<(Instant, Option<String>)>>,
+    observed_version: tokio::sync::Mutex<Option<String>>,
     updating: Mutex<bool>,
     error: Mutex<Option<String>>,
 }
@@ -41,6 +43,7 @@ impl Default for CodexCli {
             http: reqwest::Client::new(),
             latest_url: Mutex::new(LATEST_URL.into()),
             latest: tokio::sync::Mutex::new(None),
+            observed_version: Default::default(),
             updating: Mutex::new(false),
             error: Mutex::new(None),
         }
@@ -53,13 +56,35 @@ impl CodexCli {
         *self.latest_url.lock().unwrap() = url.into();
     }
 
-    pub async fn status(&self, daemon: &Arc<Daemon>) -> CodexCliStatus {
+    /// Read the executable when showing its status or listing its models: a terminal may have updated it.
+    pub async fn installed(&self, daemon: &Arc<Daemon>) -> (Option<PathBuf>, Option<String>) {
+        let mut observed = self.observed_version.lock().await;
         let env = daemon.shell_env.vars();
         let path = executable(&env);
         let version = match &path {
             Some(path) => version_of(path, &env).await,
             None => None,
         };
+        if !*self.updating.lock().unwrap()
+            && let Some(current) = &version
+            && observed.as_ref() != Some(current)
+        {
+            let previous = observed.replace(current.clone());
+            if previous.is_some() {
+                Self::refresh_chats_and_models(daemon).await;
+            }
+        }
+        (path, version)
+    }
+
+    async fn refresh_chats_and_models(daemon: &Arc<Daemon>) {
+        daemon.models.forget(AgentKind::Codex).await;
+        daemon.chats.agent_updated(AgentKind::Codex).await;
+        daemon.events.registry(RegistryEvent::ModelsChanged);
+    }
+
+    pub async fn status(&self, daemon: &Arc<Daemon>) -> CodexCliStatus {
+        let (path, version) = self.installed(daemon).await;
         CodexCliStatus {
             path: path.map(|path| path.display().to_string()),
             version,
@@ -102,17 +127,16 @@ impl CodexCli {
                         )),
                         _ => {
                             tracing::info!(?before, ?after, "Codex updated");
-                            Ok(())
+                            Ok(after)
                         }
                     }
                 }
                 Err(error) => Err(error),
             };
             match result {
-                Ok(()) => {
-                    // The catalog of the new Codex, and its sessions from the next message.
-                    task.models.forget(AgentKind::Codex).await;
-                    task.chats.agent_updated(AgentKind::Codex).await;
+                Ok(after) => {
+                    *cli.observed_version.lock().await = after;
+                    Self::refresh_chats_and_models(&task).await;
                 }
                 Err(error) => {
                     tracing::warn!(%error, "could not update Codex");

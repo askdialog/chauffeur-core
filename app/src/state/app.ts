@@ -1338,16 +1338,18 @@ function readRepos(method: "repos.cached" | "repos.list", refresh: boolean): Pro
   return request;
 }
 
-export async function loadModels(refresh = false) {
-  if (get().modelsLoading) return;
+let modelRequest = 0;
+export async function loadModels(refresh = false, supersede = false) {
+  if (get().modelsLoading && !refresh && !supersede) return;
+  const request = ++modelRequest;
   set({ modelsLoading: true });
   try {
     const result = await client.call("models.list", { refresh });
-    set({ models: result.agents });
+    if (request === modelRequest) set({ models: result.agents });
   } catch (error) {
-    toast(`Could not list the models: ${errorMessage(error)}`, "error");
+    if (request === modelRequest) toast(`Could not list the models: ${errorMessage(error)}`, "error");
   } finally {
-    set({ modelsLoading: false });
+    if (request === modelRequest) set({ modelsLoading: false });
   }
 }
 
@@ -1582,6 +1584,8 @@ function onRegistry(envelope: EventEnvelope) {
     onChatUpserted(event.event.chat);
   } else if (event.event.type === "extensions_changed") {
     applyExtensions(event.event.extensions);
+  } else if (event.event.type === "models_changed") {
+    void loadModels(false, true);
   } else if (event.event.type === "loadout_changed") {
     set({ loadout: event.event.entries });
   } else if (event.event.type === "sections_changed") {
@@ -1711,7 +1715,7 @@ export function startApp() {
       void loadExtensions().catch((error) => toast(`Could not load extensions: ${errorMessage(error)}`, "error"));
       resumeFailedTurns();
       if (get().repos == null) void loadRepos();
-      if (get().models == null) void loadModels();
+      void loadModels(false, true);
     }
   });
   client.subscribe(
