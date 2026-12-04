@@ -16,13 +16,17 @@ const LOADOUT_KEY: &str = "loadout";
 
 #[derive(Default)]
 pub struct ModelCatalog {
+    /// An old in-flight listing must finish before its cached result is discarded.
+    codex_listing: tokio::sync::Mutex<()>,
     /// Successful listings only: a failure is retried on the next call.
     cache: tokio::sync::Mutex<HashMap<AgentKind, (Instant, Vec<AgentModel>)>>,
 }
 
 impl ModelCatalog {
     pub async fn list(&self, daemon: &Arc<Daemon>, refresh: bool) -> Vec<AgentModels> {
-        let [claude, codex, vibe] = AgentKind::ALL.map(|agent| self.agent(daemon, agent, refresh));
+        // Each probe may also renew Codex sessions. Keep the three futures off the RPC task stack.
+        let [claude, codex, vibe] =
+            AgentKind::ALL.map(|agent| Box::pin(self.agent(daemon, agent, refresh)));
         let (claude, mut codex, vibe) = tokio::join!(claude, codex, vibe);
         // Read from disk at each call, never cached: a pull or a delete shows at once.
         codex.models.extend(daemon.ollama.agent_models());
@@ -31,10 +35,17 @@ impl ModelCatalog {
 
     /// Drops `agent`'s cached catalog: its CLI changed, and its next listing asks it again.
     pub async fn forget(&self, agent: AgentKind) {
+        let _listing = self.codex_listing.lock().await;
         self.cache.lock().await.remove(&agent);
     }
 
     async fn agent(&self, daemon: &Arc<Daemon>, agent: AgentKind, refresh: bool) -> AgentModels {
+        let _codex_listing = if agent == AgentKind::Codex {
+            daemon.codex_cli.installed(daemon).await;
+            Some(self.codex_listing.lock().await)
+        } else {
+            None
+        };
         if !refresh
             && let Some((at, models)) = self.cache.lock().await.get(&agent)
             && at.elapsed() < TTL

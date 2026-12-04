@@ -110,7 +110,7 @@ export function ModelPicker({
         disabled={disabled}
         onClick={() => {
           setOpen((o) => !o);
-          if (catalog == null) loader.load(false);
+          if (!open) loader.load(false);
         }}
         title="Model, effort and speed"
         data-testid="model-picker"

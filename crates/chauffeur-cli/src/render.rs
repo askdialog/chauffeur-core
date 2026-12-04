@@ -885,6 +885,7 @@ fn raw_event(envelope: &EventEnvelope, chat_hint: &str) -> Option<String> {
         Event::Registry { event } => match event {
             RegistryEvent::WorkspaceUpserted { .. }
             | RegistryEvent::ChatUpserted { .. }
+            | RegistryEvent::ModelsChanged
             | RegistryEvent::LoadoutChanged { .. }
             | RegistryEvent::ExtensionsChanged { .. }
             | RegistryEvent::SectionsChanged { .. }

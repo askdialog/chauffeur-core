@@ -24686,3 +24686,69 @@ async fn a_vibe_chat_is_told_to_keep_the_board_beside_its_own_plan_but_no_design
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_update_renews_idle_chats_and_lets_a_working_chat_finish() {
+    let f = fixture(49382);
+    let d = &f.daemon;
+    let log = f.root.join("codex-sessions.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("codex-update".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let chat = || {
+        d.chats.create(CreateChatParams {
+            workspace: ws.id.clone(),
+            agent: Some(AgentKind::Codex),
+            ..Default::default()
+        })
+    };
+    let idle = chat().await.unwrap().id;
+    let working = chat().await.unwrap().id;
+    for id in [&idle, &working] {
+        d.chats.send(id, "first message").await.unwrap();
+    }
+    d.chats.on_event(&working, ChatEvent::TurnStarted);
+    let count = |method: &str, chat_id: &str| {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|line| {
+                line.contains(&format!(r#""method":"{method}""#)) && line.contains(chat_id)
+            })
+            .count()
+    };
+    d.chats.agent_updated(AgentKind::Codex).await;
+    assert_eq!(count("session.close_idle", &idle), 1);
+    assert_eq!(count("session.close_idle", &working), 0);
+    assert_eq!(
+        d.chats.resolve(&working).unwrap().status,
+        ChatStatus::Working
+    );
+    d.chats.on_event(
+        &working,
+        ChatEvent::TurnEnded {
+            outcome: chauffeur_protocol::model::TurnOutcome::Success,
+            duration_ms: None,
+            cost_usd: None,
+            estimated_cost_usd: None,
+            session_tokens: None,
+            tokens: None,
+            context_tokens: None,
+            error: None,
+            fork_point: None,
+            remedy: None,
+        },
+    );
+    for id in [&idle, &working] {
+        d.chats.send(id, "next message").await.unwrap();
+        assert_eq!(count("session.close_idle", id), 1);
+        assert_eq!(count("session.start", id), 2);
+    }
+}
