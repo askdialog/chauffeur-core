@@ -32,6 +32,7 @@ import { CommentComposer, CommentsPanel, type Filter, ThreadView } from "./Comme
 import { CanvasViewport } from "./CanvasViewport";
 import { DesignQuestions, QuestionsButton } from "./DesignQuestions";
 import { useQuestionScreens } from "./useQuestionScreens";
+import { CopyCanvasLink } from "./CopyCanvasLink";
 import type { MentionSetup } from "./Mentions";
 import { ShareDialog } from "./ShareDialog";
 import type { ScreenCommenting } from "./ScreenComments";
@@ -546,6 +547,7 @@ export function DesignCanvas({ chat, view, headerStart }: { chat: ChatInfo; view
             width={170}
             disabled={layout.sections.length === 0}
           />
+          {live && layout.sections.length > 0 && <CopyCanvasLink url={live.url} page={pages[pageIndex]?.name || null} selection={selection} onCopied={(message) => toast(message)} label="hidden @[960px]:inline" />}
           <Button size="sm" variant="ghost" onClick={fit} disabled={layout.sections.length === 0} title="Fit the page (⇧1)" data-testid="canvas-fit">
             <Scan size={12} /> <span className="hidden @[960px]:inline">Fit</span>
           </Button>

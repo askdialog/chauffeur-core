@@ -50,12 +50,17 @@ fn valid_target(screen: Option<&str>, thread: Option<&str>) -> bool {
     }) && !thread.is_some_and(|s| !unreserved(s, 1, 128))
 }
 
+/// The query a sign-in link e-mail sends back to: the screen, the thread, or the page (by its
+/// name) the reviewer had opened, so that signing in lands where the link aimed.
 pub(crate) fn email_query(
     screen: Option<&str>,
     thread: Option<&str>,
+    page: Option<&str>,
     mobile: Option<&Authorization>,
 ) -> Result<String, Reject> {
-    if !valid_target(screen, thread) {
+    if !valid_target(screen, thread)
+        || page.is_some_and(|p| p.is_empty() || p.len() > 256 || p.chars().any(char::is_control))
+    {
         return Err(invalid());
     }
     if let Some(mobile) = mobile {
@@ -73,6 +78,9 @@ pub(crate) fn email_query(
     }
     if let Some(thread) = thread {
         query.append_pair("thread", thread);
+    }
+    if let Some(page) = page.filter(|_| screen.is_none()) {
+        query.append_pair("page", page);
     }
     let query = query.finish();
     Ok(if query.is_empty() {
@@ -292,7 +300,7 @@ mod tests {
     #[test]
     fn email_links_keep_exact_targets_without_requiring_them_to_exist() {
         let auth = authorization();
-        let query = email_query(None, None, Some(&auth)).unwrap();
+        let query = email_query(None, None, None, Some(&auth)).unwrap();
         let pairs: HashMap<_, _> = url::form_urlencoded::parse(&query.as_bytes()[1..]).collect();
         assert_eq!(pairs["screen"], "missing screen.html");
         assert_eq!(pairs["thread"], "missing-thread");
@@ -300,10 +308,20 @@ mod tests {
         assert_eq!(pairs["state"], auth.state);
         assert_eq!(pairs["mobile-auth"], "1");
         assert_eq!(
-            email_query(Some("a.html"), Some("thread"), None).unwrap(),
+            email_query(Some("a.html"), Some("thread"), None, None).unwrap(),
             "?screen=a.html&thread=thread"
         );
-        assert!(email_query(Some("other.html"), None, Some(&auth)).is_err());
+        assert!(email_query(Some("other.html"), None, None, Some(&auth)).is_err());
+        assert_eq!(
+            email_query(None, None, Some("Sign in & up"), None).unwrap(),
+            "?page=Sign+in+%26+up"
+        );
+        // A screen is more precise than its page.
+        assert_eq!(
+            email_query(Some("a.html"), None, Some("Home"), None).unwrap(),
+            "?screen=a.html"
+        );
+        assert!(email_query(None, None, Some("a\nb"), None).is_err());
         for screen in [
             "../private.html",
             "//evil.example",
@@ -311,7 +329,10 @@ mod tests {
             "a.html#other",
             "a.html\r\n",
         ] {
-            assert!(email_query(Some(screen), None, None).is_err(), "{screen:?}");
+            assert!(
+                email_query(Some(screen), None, None, None).is_err(),
+                "{screen:?}"
+            );
         }
     }
 }

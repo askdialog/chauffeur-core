@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import type { CanvasResult, CanvasScreen } from "@chauffeur/protocol";
 import type { ChatItem, ToolItem } from "./chat";
 import {
+  canvasLink,
   canvasRevision,
+  canvasTarget,
+  FIT_MARGIN,
+  LABEL_HEIGHT,
+  screenView,
   CHAT_WIDTH,
   changedScreens,
   designPanes,
@@ -305,4 +310,50 @@ test("screen occurrences keep distinct identities even when their files and dime
   expect(new Set(ids).size).toBe(3);
   const reordered = layoutCanvas([{ ...section, screens: [screen("unrelated.html"), ...section.screens] }]);
   expect(reordered.sections[0].screens.slice(1).map((s) => s.id)).toEqual(ids);
+});
+
+describe("links to a page or a screen", () => {
+  const canvas = {
+    pages: [
+      { name: "Home", sections: [{ title: "A", screens: [screen("home.html")] }] },
+      { name: "Sign in & up", sections: [{ title: "B", screens: [screen("sign-in/empty.html"), screen("sign-in/error.html")] }] },
+    ],
+    unsorted: [screen("loose.html")],
+  };
+
+  test("a screen's link opens its page; a page's link its page", () => {
+    expect(canvasTarget("?screen=sign-in%2Ferror.html", canvas)).toEqual({ page: 1, file: "sign-in/error.html" });
+    expect(canvasTarget("?page=Sign+in+%26+up", canvas)).toEqual({ page: 1, file: null });
+    expect(canvasTarget("?screen=home.html&page=Sign+in+%26+up", canvas)).toEqual({ page: 0, file: "home.html" });
+    expect(canvasTarget("?screen=loose.html&page=Sign+in+%26+up", canvas)).toEqual({ page: 1, file: "loose.html" });
+  });
+
+  test("a gone screen falls back to its page, else aims at nothing", () => {
+    expect(canvasTarget("?screen=gone.html&page=Home", canvas)).toEqual({ page: 0, file: null });
+    expect(canvasTarget("?screen=gone.html", canvas)).toBeNull();
+    expect(canvasTarget("?page=Gone", canvas)).toBeNull();
+    expect(canvasTarget("?thread=t1", canvas)).toBeNull();
+  });
+
+  test("a link keeps only its target", () => {
+    const share = "https://design.example.com/s/abcdef01?thread=t1&mobile=1#sign-in=x";
+    expect(canvasLink(share, { screen: "sign in/empty.html", page: "Home" })).toBe("https://design.example.com/s/abcdef01?screen=sign+in%2Fempty.html");
+    expect(canvasLink(share, { page: "Sign in & up" })).toBe("https://design.example.com/s/abcdef01?page=Sign+in+%26+up");
+    expect(canvasLink(share, {})).toBe("https://design.example.com/s/abcdef01");
+  });
+
+  test("a screen's view shows it whole, centred under its label, at most 100%", () => {
+    const layout = layoutCanvas(pageSections(canvas, 1));
+    const area = { width: 1200, height: 800 };
+    const view = screenView(layout, area, "sign-in/error.html")!;
+    const placed = layout.sections[0].screens[1];
+    const left = view.x + view.scale * placed.x;
+    const top = rowTop(layout, view, 0);
+    expect(view.scale).toBeCloseTo((800 - 2 * FIT_MARGIN - LABEL_HEIGHT) / 844);
+    expect(left + (view.scale * placed.width) / 2).toBeCloseTo(600);
+    expect(top).toBeGreaterThanOrEqual(LABEL_HEIGHT);
+    expect(top + view.scale * placed.height).toBeLessThanOrEqual(800);
+    expect(screenView(layout, { width: 4000, height: 3000 }, "sign-in/error.html")!.scale).toBe(1);
+    expect(screenView(layout, area, "home.html")).toBeNull();
+  });
 });

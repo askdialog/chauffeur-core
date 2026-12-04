@@ -9,7 +9,8 @@ import { followPeers, useViewportPublication } from "@/components/design/useView
 import type { DesignParticipant, DesignViewport, CanvasResult, CommentAuthor, DesignComment, FromReviewer, Mention, ShareSnapshot, ToReviewer } from "@chauffeur/protocol";
 import { ArrowLeft, AtSign, Copy, Download, Lock, LogOut, Mail, MessageSquarePlus, MessageSquareText, Play, Scan, UserRound, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { layoutCanvas, noScreens, pageSections, percent, presentOrder, ZOOM_STEPS } from "@/lib/canvas";
+import { canvasTarget, layoutCanvas, noScreens, pageSections, percent, presentOrder, ZOOM_STEPS } from "@/lib/canvas";
+import { CopyCanvasLink } from "@/components/design/CopyCanvasLink";
 import { counts as commentCounts, type Draft, type Thread, threadsOf } from "@/lib/comments";
 import { mentions as mentionsMe, threadParam, unreadThreads } from "@/lib/mentions";
 import { errorMessage } from "@/lib/rpc";
@@ -844,7 +845,7 @@ function OpenShare({
     setReviewersOpen(false);
     setTakeOverOpen(false);
   });
-  const { localView, zoom, area, setArea, moveView, fit, zoomTo, reveal, revealComment, commentsPanel } = useCanvasView(layout, pageIndex, live.canvas, setPage, follow);
+  const { localView, zoom, area, setArea, moveView, fit, zoomTo, reveal, revealComment, focus, commentsPanel } = useCanvasView(layout, pageIndex, live.canvas, setPage, follow);
   const { advertised, shownPresentation, shownFullscreen, setPresenting, setFullScreen } = useCanvasFollowView({
     localView, remote: follow.remote, page: pageIndex, steps, selection, select: setSelection,
   });
@@ -943,6 +944,19 @@ function OpenShare({
     else showThread(thread);
     linked.current = null;
   }, [threads, showThread, fileName, focusDocumentThread]);
+  // `?screen=<file>` or `?page=<name>`: a link to a screen or a page opens on it (a thread's wins).
+  const aimed = useRef(threadParam(location.search) ? null : location.search);
+  useEffect(() => {
+    const search = aimed.current;
+    if (search == null || fileName) return;
+    aimed.current = null;
+    const target = canvasTarget(search, live.canvas);
+    if (target) focus(target);
+    if (target?.file) setSelection([target.file]);
+    const params = new URLSearchParams(search);
+    if (params.has("screen") && !target?.file) setToast("The linked screen is no longer in this design.");
+    else if (params.has("page") && !target) setToast("The linked page is no longer in this design.");
+  }, [live.canvas, focus, fileName]);
   const escape = () => {
     follow.navigate();
     if (takeOverOpen) setTakeOverOpen(false);
@@ -1224,6 +1238,7 @@ function OpenShare({
             width={170}
             disabled={layout.sections.length === 0}
           />
+          {!empty && <CopyCanvasLink url={location.href} page={pages[pageIndex]?.name || null} selection={selection} onCopied={setToast} />}
           <Button size="sm" variant="ghost" onClick={fit} disabled={layout.sections.length === 0} title="Fit the page (⇧1)" data-testid="canvas-fit">
             <Scan size={12} /> <span className="hidden @[640px]:inline">Fit</span>
           </Button>

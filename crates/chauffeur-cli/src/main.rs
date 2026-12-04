@@ -310,9 +310,15 @@ enum Command {
     Comments { chat: String },
     /// A design chat's share: its state; `--with` shares it (or changes its reviewers), `--team`
     /// opens it to every member of the team (their Office's Design window lists it), `--stop`
-    /// ends it.
+    /// ends it; `--screen` or `--page` prints the link that opens it on that screen or page.
     Share {
         chat: String,
+        /// Print the link to this screen (its file, as `chauffeur canvas` lists it).
+        #[arg(long, conflicts_with_all = ["with", "team", "no_team", "stop", "page"])]
+        screen: Option<String>,
+        /// Print the link to this page of the canvas (its name).
+        #[arg(long, conflicts_with_all = ["with", "team", "no_team", "stop"])]
+        page: Option<String>,
         /// The reviewers' e-mails, comma-separated: shares the design with them.
         #[arg(long, value_delimiter = ',')]
         with: Option<Vec<String>>,
@@ -1563,11 +1569,24 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
         }
         Command::Share {
             chat,
+            screen,
+            page,
             with,
             team,
             no_team,
             stop,
         } => {
+            if screen.is_some() || page.is_some() {
+                let state: DesignShareState = client
+                    .call(ClientCall::DesignShareState(ChatParams { chat }))
+                    .await?;
+                let Some(share) = state.share.filter(|s| !s.stopped) else {
+                    anyhow::bail!("this design is not shared: share it first (`--with`, `--team`)");
+                };
+                let link = canvas_link(&share.url, screen.as_deref(), page.as_deref())?;
+                print_or(json, &serde_json::json!({ "url": link }), || link.clone());
+                return Ok(0);
+            }
             let team = (team || no_team).then_some(team);
             let result: DesignShareState = if stop {
                 client
@@ -3201,6 +3220,20 @@ fn open_in_browser(url: &str) {
         .status();
 }
 
+/// A shared design's link aimed at a screen (its file) or at a page (its name), as the canvas's
+/// Copy link makes it.
+fn canvas_link(share: &str, screen: Option<&str>, page: Option<&str>) -> anyhow::Result<String> {
+    let mut link = url::Url::parse(share).context("the share's link")?;
+    link.set_query(None);
+    link.set_fragment(None);
+    match (screen, page) {
+        (Some(screen), _) => link.query_pairs_mut().append_pair("screen", screen),
+        (None, Some(page)) => link.query_pairs_mut().append_pair("page", page),
+        (None, None) => return Ok(link.into()),
+    };
+    Ok(link.into())
+}
+
 fn print_or<T: serde::Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) {
     if json {
         println!("{}", serde_json::to_string_pretty(value).unwrap());
@@ -3404,6 +3437,23 @@ fn guests_of(viewers: Vec<String>, suggesting: Vec<String>) -> Vec<Guest> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_canvas_link_aims_at_a_screen_or_a_page() {
+        let share = "https://design.example.com/s/abcdef01?thread=t1#x";
+        assert_eq!(
+            canvas_link(share, Some("sign in/empty.html"), Some("Home")).unwrap(),
+            "https://design.example.com/s/abcdef01?screen=sign+in%2Fempty.html"
+        );
+        assert_eq!(
+            canvas_link(share, None, Some("Sign in & up")).unwrap(),
+            "https://design.example.com/s/abcdef01?page=Sign+in+%26+up"
+        );
+        assert_eq!(
+            canvas_link(share, None, None).unwrap(),
+            "https://design.example.com/s/abcdef01"
+        );
+    }
 
     #[test]
     fn a_json_failure_keeps_the_daemon_s_code_and_data_and_exits_by_its_kind() {

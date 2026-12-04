@@ -209,3 +209,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Debug mode for 24 hours, and a scrubbed export of the logs](debug-mode-and-logs-export.md) | 2026-12-02 | accepted |
 | [Keep a workspace's file shares when it is archived](archived-files-stay-shared.md) | 2026-12-03 | accepted |
 | [Model rules for the first chat of a child workspace](child-workspace-model-rules.md) | 2026-12-04 | accepted |
+| [A shared design's link can aim at one screen or one page](links-to-a-design-screen-or-page.md) | 2026-12-04 | accepted |
