@@ -1254,6 +1254,9 @@ function rowMenu(
   }
   // A moved workspace is read-only here: it comes back before anything else.
   const here = ready && !workspace.moved_to;
+  if (here && !workspace.explore && !workspace.parent_id) {
+    items.push({ label: "New sub-workspace…", icon: <Plus size={13} />, onSelect: () => openCreate(true, false, workspace.id) });
+  }
   if (here) items.push({ label: "Open in", icon: <ExternalLink size={13} />, submenu: openSubmenu(workspace) });
   if (ready) items.push({ label: "Share workspace…", icon: <Users size={13} />, onSelect: actions.onShare });
   items.push("separator");

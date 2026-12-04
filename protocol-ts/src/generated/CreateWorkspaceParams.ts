@@ -39,6 +39,10 @@ branch?: string,
  */
 parent?: string, 
 /**
+ * Chat that initiated creation, used only when it belongs to the parent workspace.
+ */
+parent_chat_id?: string, 
+/**
  * Start in this sidebar section, using its repos if none are specified.
  */
 section?: string, 

@@ -16,6 +16,7 @@ use crate::paths::Paths;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct UserSettings {
+    pub child_models: chauffeur_protocol::client::ChildModelSettings,
     pub daily_review: chauffeur_protocol::client::DailyReviewSettings,
     /// The main GitHub organization: its repos are named without their owner. Empty: none.
     pub github_org: String,
@@ -572,6 +573,7 @@ impl Default for UserSettings {
             clone_roots: Vec::new(),
             port_range_start: 41000,
             port_block_size: 10,
+            child_models: Default::default(),
             default_agent: None,
             default_model: None,
             daemon_port: 47833,
@@ -625,7 +627,21 @@ pub fn set_distribution_defaults(text: &str) -> anyhow::Result<()> {
 
 /// A `settings.toml`, over the distribution's defaults when there are some.
 fn parse(text: &str) -> anyhow::Result<UserSettings> {
-    parse_with(DISTRIBUTION_DEFAULTS.get(), text)
+    let settings = parse_with(DISTRIBUTION_DEFAULTS.get(), text)?;
+    let mut sources = std::collections::HashSet::new();
+    for rule in &settings.child_models.rules {
+        for model in std::iter::once(&rule.child_model).chain(rule.parent_model.as_ref()) {
+            anyhow::ensure!(
+                !model.is_empty() && model.trim() == model,
+                "choose a model id without leading or trailing whitespace"
+            );
+        }
+        anyhow::ensure!(
+            sources.insert((rule.parent_agent, &rule.parent_model)),
+            "choose only one child model for each parent agent and model"
+        );
+    }
+    Ok(settings)
 }
 
 fn parse_with(defaults: Option<&toml::Table>, text: &str) -> anyhow::Result<UserSettings> {

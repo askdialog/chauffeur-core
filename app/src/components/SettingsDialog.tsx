@@ -49,6 +49,7 @@ import {
 import { useRepoCatalog } from "@/state/repos";
 import { RepoOrder } from "./RepoOrder";
 import { ModelPicker } from "./ModelPicker";
+import { ChildModelRules } from "./ChildModelRules";
 import { LlmFavorites } from "./LlmFavorites";
 import { isMac, kbd } from "@/lib/keys";
 import { BUILT_IN_SOUNDS } from "@/lib/sounds";
@@ -725,6 +726,22 @@ function Llms({ settings, update, busy }: SectionProps) {
             />
           </div>
         </Field>
+      )}
+      <Switch
+        label="Use model rules for sub-workspaces"
+        hint="Choose which model starts a child workspace based on its parent chat."
+        on={settings.child_models?.enabled ?? false}
+        disabled={busy}
+        onChange={(enabled) => void update({ child_models: { enabled, rules: settings.child_models?.rules ?? [] } })}
+        testId="child-model-switch"
+      />
+      {settings.child_models?.enabled && (
+        <ChildModelRules
+          rules={settings.child_models.rules}
+          catalog={catalog}
+          busy={busy}
+          save={(rules) => update({ child_models: { enabled: true, rules } })}
+        />
       )}
     </>
   );

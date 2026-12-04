@@ -208,3 +208,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A Claude exploration's sandbox reaches macOS's trustd, so that `gh` verifies GitHub's certificate](exploration-sandbox-reaches-trustd.md) | 2026-11-30 | accepted |
 | [Debug mode for 24 hours, and a scrubbed export of the logs](debug-mode-and-logs-export.md) | 2026-12-02 | accepted |
 | [Keep a workspace's file shares when it is archived](archived-files-stay-shared.md) | 2026-12-03 | accepted |
+| [Model rules for the first chat of a child workspace](child-workspace-model-rules.md) | 2026-12-04 | accepted |

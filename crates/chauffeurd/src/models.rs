@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chauffeur_protocol::model::{AgentKind, AgentModel, AgentModels, LoadoutEntry};
+use chauffeur_protocol::client::ChildModelRule;
+use chauffeur_protocol::model::{AgentKind, AgentModel, AgentModels, ChatInfo, LoadoutEntry};
 use chauffeur_protocol::sidecar::{
     AgentModelsParams, AgentModelsResult, DelegateTier, SidecarCall,
 };
@@ -31,6 +32,38 @@ impl ModelCatalog {
         // Read from disk at each call, never cached: a pull or a delete shows at once.
         codex.models.extend(daemon.ollama.agent_models());
         vec![claude, codex, vibe]
+    }
+
+    pub async fn child_rule<'a>(
+        &self,
+        daemon: &Arc<Daemon>,
+        rules: &'a [ChildModelRule],
+        chat: &ChatInfo,
+    ) -> Option<&'a ChildModelRule> {
+        let rules = rules.iter().filter(|rule| rule.parent_agent == chat.agent);
+        let wide = rules.clone().find(|rule| rule.parent_model.is_none());
+        let Some(model) = chat.model.as_deref() else {
+            return wide;
+        };
+        let mut named = rules.filter(|rule| rule.parent_model.is_some());
+        if let Some(exact) = named
+            .clone()
+            .find(|rule| rule.parent_model.as_deref() == Some(model))
+        {
+            return Some(exact);
+        }
+        if named.clone().next().is_none() {
+            return wide;
+        }
+        let catalog = self.agent(daemon, chat.agent, false).await;
+        let key = resolved_model(&catalog.models, model);
+        named
+            .find(|rule| {
+                rule.parent_model
+                    .as_deref()
+                    .is_some_and(|id| resolved_model(&catalog.models, id) == key)
+            })
+            .or(wide)
     }
 
     /// Drops `agent`'s cached catalog: its CLI changed, and its next listing asks it again.
@@ -84,6 +117,15 @@ impl ModelCatalog {
             }
         }
     }
+}
+
+/// The model picker looks up the catalog id before looking up its resolved id.
+fn resolved_model<'a>(catalog: &'a [AgentModel], id: &'a str) -> &'a str {
+    catalog
+        .iter()
+        .find(|m| m.id == id)
+        .or_else(|| catalog.iter().find(|m| m.resolved.as_deref() == Some(id)))
+        .map_or(id, |m| m.resolved.as_deref().unwrap_or(&m.id))
 }
 
 /// The model a delegated chat of `tier` runs on, by its id in the agent's catalog; none for

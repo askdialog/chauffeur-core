@@ -842,7 +842,9 @@ export type CreateDraft = {
   name: string;
   branch: string;
   milestone: string;
-  choice: ModelChoice;
+  /** Null keeps a child on its automatic choice when retrying. */
+  choice: ModelChoice | null;
+  parentChatId?: string | null;
   mode: PermissionMode;
   prompt: string;
   parent: string | null;

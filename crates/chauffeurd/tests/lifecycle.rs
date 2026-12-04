@@ -164,6 +164,113 @@ async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn child_models_follow_the_initiating_chat_and_preserve_explicit_choices() {
+    use chauffeur_protocol::client::SettingsUpdate;
+    use chauffeur_protocol::model::ChatKind;
+
+    let f = fixture(46100);
+    let d = &f.daemon;
+    d.chats
+        .sidecar
+        .use_binary(catalog_sidecar(&f.root, 0, true));
+    let parent = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("parent".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let first = d
+        .chats
+        .create(CreateChatParams {
+            workspace: parent.id.clone(),
+            agent: Some(AgentKind::Claude),
+            model: Some("opus".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let second = new_chat(d, &parent.id).await;
+
+    let rules = serde_json::json!([
+        {"parent_agent":"claude","parent_model":"claude-opus-5-5","child_agent":"codex","child_model":"precise"},
+        {"parent_agent":"claude","child_agent":"vibe","child_model":"broad"}
+    ]);
+    let set = |enabled, rules| async move {
+        let update: SettingsUpdate = serde_json::from_value(
+            serde_json::json!({"child_models":{"enabled":enabled,"rules":rules}}),
+        )
+        .unwrap();
+        chauffeurd::preferences::set(d, update).await
+    };
+    let child = |chat: Option<&str>, agent, model: Option<&str>| {
+        let params = CreateWorkspaceParams {
+            name: Some("child".into()),
+            parent: Some(parent.slug.clone()),
+            parent_chat_id: chat.map(str::to_string),
+            chat_kind: Some(ChatKind::Chat),
+            agent,
+            model: model.map(str::to_string),
+            ..Default::default()
+        };
+        async move {
+            let created = d.workspaces.create(params).await.unwrap();
+            let chat = created.chat.unwrap();
+            d.workspaces
+                .archive(&created.workspace.id, true)
+                .await
+                .unwrap();
+            (chat.agent, chat.model)
+        }
+    };
+    set(false, rules.clone()).await.unwrap();
+    assert_eq!(
+        child(Some(&first.id), None, None).await,
+        (AgentKind::Claude, None)
+    );
+    set(true, rules.clone()).await.unwrap();
+    assert!(
+        set(true, serde_json::json!([rules[0], rules[0]]))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        child(Some(&first.id), None, None).await,
+        (AgentKind::Codex, Some("precise".into()))
+    );
+    assert_eq!(
+        child(Some(&second.id), None, None).await,
+        (AgentKind::Vibe, Some("broad".into()))
+    );
+    assert_eq!(
+        child(Some(&first.id), Some(AgentKind::Vibe), None).await,
+        (AgentKind::Vibe, None)
+    );
+    assert_eq!(
+        child(Some(&first.id), None, Some("manual")).await,
+        (AgentKind::Claude, Some("manual".into()))
+    );
+    assert_eq!(child(None, None, None).await, (AgentKind::Claude, None));
+    let other = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("other".into()),
+            chat_kind: Some(ChatKind::Chat),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .chat
+        .unwrap();
+    assert_eq!(
+        child(Some(&other.id), None, None).await,
+        (AgentKind::Claude, None)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn workspaces_and_explorations_cannot_skip_repos() {
     let f = fixture(46100);
     for explore in [false, true] {
@@ -10008,7 +10115,8 @@ fn catalog_sidecar(root: &Path, claude_5h: u32, codex_installed: bool) -> PathBu
     };
     let levels = r#""low","medium","high","xhigh","max""#;
     let claude = [
-        model("opus", levels, false),
+        model("opus", levels, false)
+            .replace("\"resolved\":null", "\"resolved\":\"claude-opus-5-5\""),
         model("claude-fable-5-1[1m]", levels, false),
         model("sonnet", levels, true),
         model("haiku", levels, false),

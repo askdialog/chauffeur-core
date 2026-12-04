@@ -908,6 +908,9 @@ impl WorkspaceManager {
             Some(key) => Some(self.check_parent(key)?),
             None => None,
         };
+        if let Some(parent) = &parent {
+            Box::pin(self.apply_child_model(&parent.id, &mut params)).await?;
+        }
         // Read before anything exists: a link that cannot be read refuses the creation.
         let design = match &params.design {
             Some(design) => Some(self.read_design(design).await?),
@@ -1460,6 +1463,34 @@ impl WorkspaceManager {
                 format!("could not write {}: {error}", path.display()),
             );
         }
+    }
+
+    async fn apply_child_model(
+        &self,
+        parent_id: &str,
+        params: &mut CreateWorkspaceParams,
+    ) -> Result<()> {
+        let Some(chat_id) = &params.parent_chat_id else {
+            return Ok(());
+        };
+        let d = self.d();
+        let settings = d.settings.get();
+        if !settings.child_models.enabled || params.agent.is_some() || params.model.is_some() {
+            return Ok(());
+        }
+        if let Some(chat) = d
+            .store
+            .chat(chat_id)?
+            .filter(|chat| chat.workspace_id == parent_id)
+            && let Some(rule) = d
+                .models
+                .child_rule(&d, &settings.child_models.rules, &chat)
+                .await
+        {
+            params.agent = Some(rule.child_agent);
+            params.model = Some(rule.child_model.clone());
+        }
+        Ok(())
     }
 
     fn check_parent(&self, key: &str) -> Result<WorkspaceRow> {
@@ -3950,17 +3981,23 @@ fn first_chat_params(
 ) -> Option<CreateChatParams> {
     let prompt = params.prompt.clone().filter(|p| !p.trim().is_empty());
     let has_images = params.images.as_ref().is_some_and(|i| !i.is_empty());
-    (prompt.is_some() || has_images || params.chat_kind.is_some()).then(|| CreateChatParams {
-        workspace: workspace_id.to_string(),
-        kind: params.chat_kind,
-        agent: params.agent,
-        model: params.model.clone(),
-        effort: params.effort.clone(),
-        fast: params.fast,
-        images: params.images.clone(),
-        permission_mode: params.permission_mode,
-        prompt,
-        ..Default::default()
+    let selected_child = params.parent.is_some()
+        && params.workspace_share.is_none()
+        && params.design.is_none()
+        && (params.agent.is_some() || params.model.is_some());
+    (prompt.is_some() || has_images || params.chat_kind.is_some() || selected_child).then(|| {
+        CreateChatParams {
+            workspace: workspace_id.to_string(),
+            kind: params.chat_kind,
+            agent: params.agent,
+            model: params.model.clone(),
+            effort: params.effort.clone(),
+            fast: params.fast,
+            images: params.images.clone(),
+            permission_mode: params.permission_mode,
+            prompt,
+            ..Default::default()
+        }
     })
 }
 
