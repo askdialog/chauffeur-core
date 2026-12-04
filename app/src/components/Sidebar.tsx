@@ -116,6 +116,7 @@ import { batchCounts, transferCopy, transferUnavailable } from "@/lib/transfer";
 import { clearPicked, openBatch, pick, useTransfers } from "@/state/transfers";
 import { Badge, Button, cx, IconButton, Kbd, Popover, Spinner, StatusDot } from "./ui";
 import { kbd } from "../lib/keys";
+import { sidebarScrollStep } from "@/lib/sidebarScroll";
 import { SIDEBAR_DEFAULT_WIDTH } from "@/lib/sidebarWidth";
 
 const DRAG_TYPE = "application/x-chauffeur-workspace";
@@ -142,6 +143,11 @@ async function moveWorkspace(id: string, place: DropPlace | null) {
 type Dragging = { kind: "workspace" | "section"; id: string } | null;
 /** Where it would land: above or below a workspace's row, or on a group's heading. */
 type Drop = { kind: "row" | "heading"; id: string; below: boolean } | null;
+
+function isBelowMiddle(event: React.DragEvent<HTMLElement>) {
+  const { top, height } = event.currentTarget.getBoundingClientRect();
+  return event.clientY > top + height / 2;
+}
 
 export function Sidebar() {
   const reviewsShown = useApp((s) => s.reviewsShown);
@@ -231,6 +237,44 @@ export function Sidebar() {
   const movable = useMemo(() => new Set(topLevel(workspaces, sections).map((w) => w.id)), [workspaces, sections]);
   const [dragging, setDragging] = useState<Dragging>(null);
   const [drop, setDrop] = useState<Drop>(null);
+  const workspaceList = useRef<HTMLElement>(null);
+  const draggingWorkspace = dragging?.kind === "workspace";
+  useEffect(() => {
+    const list = workspaceList.current;
+    if (!list || !draggingWorkspace) return;
+    let timer: number | undefined;
+    let step = 0;
+    const stop = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+    };
+    const onDragOver = (event: DragEvent) => {
+      const { top, bottom } = list.getBoundingClientRect();
+      step = sidebarScrollStep(event.clientY, top, bottom);
+      if (!step) stop();
+      // Drag events can be sparse when the pointer stays still at the edge.
+      else timer ??= window.setInterval(() => { list.scrollTop += step; }, 16);
+    };
+    const onDragLeave = (event: DragEvent) => {
+      if (!(event.relatedTarget instanceof Node) || !list.contains(event.relatedTarget)) stop();
+    };
+    const onDragEnd = () => {
+      stop();
+      setDragging(null);
+      setDrop(null);
+    };
+    document.addEventListener("dragend", onDragEnd, true);
+    list.addEventListener("dragover", onDragOver);
+    list.addEventListener("dragleave", onDragLeave);
+    list.addEventListener("drop", stop);
+    return () => {
+      stop();
+      document.removeEventListener("dragend", onDragEnd, true);
+      list.removeEventListener("dragover", onDragOver);
+      list.removeEventListener("dragleave", onDragLeave);
+      list.removeEventListener("drop", stop);
+    };
+  }, [draggingWorkspace]);
   const endDrag = () => {
     setDragging(null);
     setDrop(null);
@@ -243,10 +287,10 @@ export function Sidebar() {
       : headingDropPlace(workspaces, target.id, sections);
     return place && canEnterSection(workspace, sections.find((s) => s.id === place.section)) ? place : null;
   };
-  const onDropped = (kind: NonNullable<Drop>["kind"], id: string) => {
-    const [moved, target] = [dragging, drop?.kind === kind && drop.id === id ? drop : null];
+  const onDropped = (target: NonNullable<Drop>) => {
+    const moved = dragging;
     endDrag();
-    if (!moved || !target) return;
+    if (!moved) return;
     if (moved.kind === "section") {
       if (target.kind !== "heading" || target.id === moved.id) return;
       const before = sectionDropBefore(sections, target.id, target.below);
@@ -259,8 +303,7 @@ export function Sidebar() {
   const headingDrop = (key: string, isSection: boolean) => ({
     onDragOver: (event: React.DragEvent<HTMLElement>) => {
       if (!dragging || (dragging.kind === "section" && !isSection)) return;
-      const rect = event.currentTarget.getBoundingClientRect();
-      const below = dragging.kind === "section" && event.clientY > rect.top + rect.height / 2;
+      const below = dragging.kind === "section" && isBelowMiddle(event);
       if (dragging.kind === "workspace" && !workspaceDropPlace(dragging.id, { kind: "heading", id: key, below })) {
         setDrop(null);
         return;
@@ -271,7 +314,8 @@ export function Sidebar() {
     },
     onDrop: (event: React.DragEvent<HTMLElement>) => {
       event.preventDefault();
-      onDropped("heading", key);
+      if (dragging?.kind === "section" && !isSection) return;
+      onDropped({ kind: "heading", id: key, below: dragging?.kind === "section" && isBelowMiddle(event) });
     },
   });
   const headingTarget = (key: string) => (drop?.kind === "heading" && drop.id === key ? drop : null);
@@ -287,11 +331,9 @@ export function Sidebar() {
         event.dataTransfer.setData(DRAG_TYPE, workspace.id);
         setDragging({ kind: "workspace", id: workspace.id });
       }}
-      onDragEnd={endDrag}
       onDragOver={(event) => {
         if (dragging?.kind !== "workspace") return;
-        const rect = event.currentTarget.getBoundingClientRect();
-        const below = event.clientY > rect.top + rect.height / 2;
+        const below = isBelowMiddle(event);
         if (!workspaceDropPlace(dragging.id, { kind: "row", id: workspace.id, below })) {
           setDrop(null);
           return;
@@ -302,7 +344,7 @@ export function Sidebar() {
       }}
       onDrop={(event) => {
         event.preventDefault();
-        onDropped("row", workspace.id);
+        onDropped({ kind: "row", id: workspace.id, below: isBelowMiddle(event) });
       }}
       data-workspace-row={workspace.id}
     >
@@ -409,7 +451,7 @@ export function Sidebar() {
         </div>
       </div>
 
-      <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 [&::-webkit-scrollbar]:w-2" aria-label="Workspaces">
+      <nav ref={workspaceList} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 [&::-webkit-scrollbar]:w-2" aria-label="Workspaces">
         {!loaded && connection.status !== "open" ? (
           <>
             <SectionTitle>Workspaces</SectionTitle>
