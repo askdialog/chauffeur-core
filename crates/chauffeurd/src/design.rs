@@ -218,6 +218,7 @@ mod tests {
             message_id: None,
             suggested_by: None,
             delegated_answer: None,
+            merged_pr: None,
         }
     }
 
@@ -262,6 +263,7 @@ mod tests {
             message_id: Some("w".into()),
             suggested_by: None,
             delegated_answer: None,
+            merged_pr: None,
         };
         let events = vec![
             user("Add a reconnect button"),

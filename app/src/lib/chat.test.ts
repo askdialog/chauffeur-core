@@ -1020,3 +1020,16 @@ test("a delegated chat's answer Chauffeur sent once the turn had ended names tha
   const users = view.items.filter((item): item is UserItem => item.kind === "user");
   expect(users.map((u) => u.delegatedAnswer ?? null)).toEqual([delegated, null]);
 });
+
+test("a merge Chauffeur told the agent is marked as its own and never put back in the composer", () => {
+  const merged = { workspace: "w1", repo: "api", number: 42, url: "https://example.com/pull/42" };
+  const view = buildChatView([
+    p({ type: "user_message", text: "mine", queued: false }),
+    p({ type: "turn_ended", outcome: "success", duration_ms: 1, cost_usd: null, context_tokens: null, error: null }),
+    p({ type: "user_message", text: "Chauffeur: pull request api #42 was merged.", queued: false, merged_pr: merged }),
+    p({ type: "turn_started" }),
+  ]);
+  const users = view.items.filter((item): item is UserItem => item.kind === "user");
+  expect(users.map((u) => u.mergedPr ?? null)).toEqual([null, merged]);
+  expect(interruptedMessage(view.items)).toBeNull();
+});

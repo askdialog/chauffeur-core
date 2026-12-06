@@ -1313,6 +1313,7 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
             message_id,
             suggested_by,
             delegated_answer,
+            merged_pr,
             ..
         } => ChatEvent::UserMessage {
             text,
@@ -1321,6 +1322,7 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
             message_id,
             suggested_by,
             delegated_answer,
+            merged_pr,
         },
         ChatEvent::ToolResult {
             tool_use_id,
@@ -1594,6 +1596,7 @@ mod tests {
             message_id: None,
             suggested_by: None,
             delegated_answer: None,
+            merged_pr: None,
         })))
         else {
             panic!()

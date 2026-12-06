@@ -75,6 +75,7 @@ pub mod logs_export;
 pub mod memory_notes;
 pub mod memory_pass;
 pub mod mentions;
+pub mod merged_prs;
 pub mod mobile;
 pub mod models;
 pub mod mrs;

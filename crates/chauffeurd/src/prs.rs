@@ -265,6 +265,7 @@ pub async fn status(daemon: &Arc<Daemon>, workspace: &str) -> Result<Vec<PrInfo>
             prs: &prs,
         });
         daemon.search.record_pull_requests(&row.id, &prs);
+        crate::merged_prs::on_read(daemon, &row.id, &prs);
     }
     Ok(prs)
 }

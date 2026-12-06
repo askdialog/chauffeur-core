@@ -13,7 +13,7 @@ use chauffeur_protocol::client::{
 };
 use chauffeur_protocol::events::{
     ChatEvent, CompactionBy, ContextCategoryKind, ContextCompaction, ContextUsage, DelegatedAnswer,
-    Event, EventEnvelope, ForkPoint, NoticeLevel, RegistryEvent, TaskKind, TaskStatus,
+    Event, EventEnvelope, ForkPoint, MergedPr, NoticeLevel, RegistryEvent, TaskKind, TaskStatus,
 };
 use chauffeur_protocol::model::{
     AgentKind, AgentModels, Attachment, BriefState, ChatInfo, ChatKind, ChatProgress, ChatStatus,
@@ -173,6 +173,8 @@ pub enum Sender {
     Guest(CommentAuthor),
     /// A delegated chat's answer, once its parent's turn had ended (story 49).
     DelegatedChat(DelegatedAnswer),
+    /// Chauffeur, telling that a pull request of the workspace or of a child of it was merged.
+    MergedPr(MergedPr),
 }
 
 /// A delegated chat's parent (story 49): the chat whose agent started it, and its tool call.
@@ -751,8 +753,12 @@ impl ChatManager {
                         Sender::Guest(author) => Some(author.clone()),
                         _ => None,
                     },
-                    delegated_answer: match from {
-                        Sender::DelegatedChat(answer) => Some(answer),
+                    delegated_answer: match &from {
+                        Sender::DelegatedChat(answer) => Some(answer.clone()),
+                        _ => None,
+                    },
+                    merged_pr: match from {
+                        Sender::MergedPr(pr) => Some(pr),
                         _ => None,
                     },
                 },
@@ -2835,6 +2841,7 @@ impl ChatManager {
                     message_id: Some(uuid::Uuid::now_v7().to_string()),
                     suggested_by: None,
                     delegated_answer: None,
+                    merged_pr: None,
                 },
             )
             .seq

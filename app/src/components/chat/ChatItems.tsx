@@ -373,6 +373,15 @@ function UserMessage({ item }: { item: UserItem }) {
             Answer of the delegated chat {item.delegatedAnswer.title ? `“${item.delegatedAnswer.title}”` : item.delegatedAnswer.chat}
           </div>
         )}
+        {item.mergedPr && (
+          <div
+            className="mt-1 text-right text-[11px] text-muted"
+            title="Chauffeur saw this pull request merged and told the agent"
+            data-testid="merged-pr"
+          >
+            Sent by Chauffeur: {item.mergedPr.repo} #{item.mergedPr.number} merged
+          </div>
+        )}
       </div>
     </div>
   );
