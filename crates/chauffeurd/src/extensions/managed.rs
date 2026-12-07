@@ -430,12 +430,38 @@ impl Inner {
         drop(state);
         self.publish();
     }
-    fn notify(&self, method: &str, params: Value) {
-        if let Some(process) = self.process.lock().unwrap().as_ref()
-            && let Err(error) = process.notify(method, params)
+    /// Tells the engine, or drops it: a stopped engine or one that stopped reading would only
+    /// queue it, and notifications are not replayed. `params` is built only for a reading one.
+    fn notify(&self, method: &str, params: impl FnOnce() -> Value) {
+        let process = self
+            .process
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|process| process.is_reading());
+        if let Some(process) = process
+            && process.notify(method, params()).is_err()
+            && process.is_alive()
         {
-            tracing::warn!(%error, "extension notification failed");
+            self.show_stalled(true);
         }
+    }
+
+    /// Shows in Settings → Extensions that the engine stopped reading its requests, until it
+    /// reads again or is restarted; another error shown meanwhile is left as it is.
+    fn show_stalled(&self, stalled: bool) {
+        let message = format!(
+            "{} stopped reading its requests; Chauffeur restarts it",
+            super::name(self.catalogue.id)
+        );
+        let mut state = self.state.lock().unwrap();
+        let shown = state.error.as_deref() == Some(message.as_str());
+        if stalled == shown || (stalled && state.error.is_some()) {
+            return;
+        }
+        state.error = stalled.then_some(message);
+        drop(state);
+        self.publish();
     }
 
     async fn stop(&self) {
@@ -489,11 +515,7 @@ impl Inner {
             "extension.viewers",
             json!({"count": self.viewers.load(Ordering::SeqCst)}),
         )?;
-        while let Some(params) = activity.front() {
-            process.notify("core.activity", params.clone())?;
-            activity.pop_front();
-        }
-        Ok(())
+        deliver(&mut activity, &process)
     }
 
     /// Hands Core activity to the engine, or keeps it, in order, until one is activated.
@@ -508,7 +530,7 @@ impl Inner {
             .lock()
             .unwrap()
             .clone()
-            .filter(|process| process.is_alive());
+            .filter(|process| process.is_reading());
         if activity.is_empty()
             && let Some(process) = process
             && process.notify("core.activity", params.clone()).is_ok()
@@ -538,9 +560,25 @@ impl Inner {
         })
     }
 
-    /// Restarts a current engine that exited on its own, at most three times in ten minutes;
-    /// past that it stays stopped with the reason, so a crashing engine never spins.
+    /// Restarts a current engine that exited on its own, or stopped reading its requests and
+    /// does not answer a ping, at most three times in ten minutes; past that it stays stopped
+    /// with the reason, so a crashing engine never spins.
     async fn supervise(&self) -> Result<()> {
+        let stalled = self
+            .process
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|process| process.is_alive() && !process.is_reading());
+        if let Some(process) = stalled {
+            self.show_stalled(true);
+            if process.ping().await.is_ok() {
+                self.show_stalled(false);
+                // What was kept meanwhile; should it stall again, the rest waits for the next.
+                let _ = deliver(&mut self.activity.lock().unwrap(), &process);
+                return Ok(());
+            }
+        }
         let crashed = self
             .process
             .lock()
@@ -584,6 +622,7 @@ impl Inner {
             "an extension engine exited unexpectedly: restarting it"
         );
         self.activate(self.start(&current).await?)?;
+        self.show_stalled(false);
         self.phase(ExtensionPackagePhase::Installed);
         Ok(())
     }
@@ -979,6 +1018,29 @@ impl Inner {
     }
 }
 
+/// Hands the kept activity to `process`, oldest first; what it could not take stays kept.
+fn deliver(activity: &mut std::collections::VecDeque<Value>, process: &Process) -> Result<()> {
+    while let Some(params) = activity.front() {
+        process.notify("core.activity", params.clone())?;
+        activity.pop_front();
+    }
+    Ok(())
+}
+
+/// The Core events an Office engine reads (it redraws the agents of the village on them). Every
+/// other event, terminal output above all, would only fill its queue.
+fn heard_by_office(event: &chauffeur_protocol::events::Event) -> bool {
+    use chauffeur_protocol::events::{Event, RegistryEvent};
+    matches!(
+        event,
+        Event::Registry {
+            event: RegistryEvent::ChatUpserted { .. }
+                | RegistryEvent::WorkspaceUpserted { .. }
+                | RegistryEvent::ChatRemoved { .. }
+        }
+    )
+}
+
 struct Job(Arc<Inner>);
 impl Drop for Job {
     fn drop(&mut self) {
@@ -996,7 +1058,7 @@ impl Drop for View {
             self.inner.viewers.fetch_sub(1, Ordering::SeqCst);
             self.inner.notify(
                 "extension.viewers",
-                json!({"count": self.inner.viewers.load(Ordering::SeqCst)}),
+                || json!({"count": self.inner.viewers.load(Ordering::SeqCst)}),
             );
         } else {
             self.inner.views.fetch_sub(1, Ordering::SeqCst);
@@ -1052,10 +1114,10 @@ impl Runtime for Managed {
         })
     }
     fn activation_changed(&self) {
-        self.0.notify("extension.activation_changed", json!({}));
+        self.0.notify("extension.activation_changed", || json!({}));
     }
     fn identity_changed(&self) {
-        self.0.notify("identity.changed", json!({}));
+        self.0.notify("identity.changed", || json!({}));
     }
     fn viewer(&self, _: &Arc<Daemon>) -> Option<Box<dyn Send>> {
         if self.0.catalogue.id != ExtensionId::Office {
@@ -1064,7 +1126,7 @@ impl Runtime for Managed {
         self.0.viewers.fetch_add(1, Ordering::SeqCst);
         self.0.notify(
             "extension.viewers",
-            json!({"count": self.0.viewers.load(Ordering::SeqCst)}),
+            || json!({"count": self.0.viewers.load(Ordering::SeqCst)}),
         );
         Some(Box::new(View {
             inner: self.0.clone(),
@@ -1141,7 +1203,21 @@ impl Runtime for Managed {
             let shutdown = daemon.shutdown.clone();
             tokio::spawn(async move {
                 loop {
-                    tokio::select! { _ = shutdown.cancelled() => break, event = events.recv() => match event { Ok(event) => { if let Some(inner) = weak.upgrade() { if !matches!(event.event, chauffeur_protocol::events::Event::Office { .. } | chauffeur_protocol::events::Event::Extension { .. }) { inner.notify("core.event", serde_json::to_value(&*event).expect("events serialize")); } } else { break; } }, Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue, Err(_) => break } }
+                    tokio::select! {
+                        _ = shutdown.cancelled() => break,
+                        event = events.recv() => match event {
+                            Ok(event) => {
+                                let Some(inner) = weak.upgrade() else { break };
+                                if heard_by_office(&event.event) {
+                                    inner.notify("core.event", || {
+                                        serde_json::to_value(&*event).expect("events serialize")
+                                    });
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(_) => break,
+                        }
+                    }
                 }
             });
         }
@@ -1265,12 +1341,17 @@ if FAIL:
 STARTUP
 send({"type":"ready","api":1,"extension":"office","version":VERSION})
 heard=0
+counted=0
 for line in sys.stdin:
     frame=json.loads(line)
     if frame["type"]=="shutdown": sys.exit(0)
     if frame["type"]=="ping": send({"type":"pong","id":frame["id"]})
     if frame["type"]=="notify" and frame["method"]=="extension.viewers":
         send({"type":"host_call","id":99,"method":"kv.set","params":{"key":"office_fixture_viewers","value":str(frame["params"]["count"])}})
+    if frame["type"]=="notify" and frame["method"]=="test.stall": time.sleep(frame["params"])
+    if frame["type"]=="notify" and frame["method"]=="test.count": counted+=1
+    if frame["type"]=="notify" and frame["method"]=="test.report":
+        send({"type":"host_call","id":10000+counted,"method":"kv.set","params":{"key":"office_fixture_counted","value":str(counted)}})
     if frame["type"]=="notify" and frame["method"]=="core.activity":
         heard+=1
         send({"type":"host_call","id":100+heard,"method":"kv.set","params":{"key":"office_fixture_activity_%d"%heard,"value":json.dumps(frame["params"])}})
@@ -1745,6 +1826,102 @@ for line in sys.stdin:
             "{error}"
         );
         assert!(runtime.0.process.lock().unwrap().is_none());
+    }
+
+    /// Whether the engine says it heard `expected` notifications to count.
+    async fn counted(runtime: &Managed, daemon: &Daemon, expected: u32) -> bool {
+        runtime.0.notify("test.report", || json!(null));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while daemon.store.kv_get("office_fixture_counted").unwrap()
+                != Some(expected.to_string())
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    /// Floods the engine with notifications until one is refused; how many it built.
+    fn flood(runtime: &Managed) -> u32 {
+        let padding = "x".repeat(4096);
+        let built = AtomicU32::new(0);
+        for _ in 0..1000 {
+            runtime.0.notify("test.count", || {
+                built.fetch_add(1, Ordering::SeqCst);
+                json!(padding)
+            });
+        }
+        built.into_inner()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_engine_that_stops_reading_hears_nothing_more_and_is_logged_and_shown_once() {
+        let (_dir, daemon) = fixture();
+        let runtime = installed(&daemon, "1.0.0");
+        runtime.0.apply().await.unwrap();
+        let (logs, _guard) = super::super::process::tests::capture_logs();
+        runtime.0.notify("test.stall", || json!(1.5));
+        let built = flood(runtime);
+        // The first refused notification is the last one built: the others were dropped unbuilt.
+        assert!(built < 1000, "the engine's queue never filled");
+        let engine = runtime.0.process.lock().unwrap().clone().unwrap();
+        assert!(engine.is_alive() && !engine.is_reading());
+        assert_eq!(
+            super::super::process::tests::count(&logs, "stopped reading its requests"),
+            1
+        );
+        let error = runtime.package_info().unwrap().error.unwrap();
+        assert!(error.contains("stopped reading its requests"), "{error}");
+        // Awake again, it answers the supervisor's ping and is heard again, by the same engine.
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        runtime.0.supervise().await.unwrap();
+        assert!(engine.is_reading());
+        assert!(Arc::ptr_eq(
+            &engine,
+            runtime.0.process.lock().unwrap().as_ref().unwrap()
+        ));
+        assert_eq!(runtime.package_info().unwrap().error, None);
+        assert!(counted(runtime, &daemon, built - 1).await);
+        runtime.0.notify("test.count", || json!(null));
+        assert!(counted(runtime, &daemon, built).await);
+        assert_eq!(
+            super::super::process::tests::count(&logs, "stopped reading its requests"),
+            1
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_engine_that_never_reads_again_is_restarted() {
+        let (_dir, daemon) = fixture();
+        let runtime = installed(&daemon, "1.0.0");
+        runtime.0.apply().await.unwrap();
+        runtime.0.notify("test.stall", || json!(3600));
+        assert!(flood(runtime) < 1000);
+        let stuck = runtime.0.process.lock().unwrap().clone().unwrap();
+        runtime.0.supervise().await.unwrap();
+        assert!(!stuck.is_alive());
+        assert_eq!(version(runtime).await.unwrap(), json!("1.0.0"));
+        assert_eq!(runtime.package_info().unwrap().error, None);
+    }
+
+    #[test]
+    fn office_hears_the_registry_changes_it_draws_and_never_terminal_output() {
+        use chauffeur_protocol::events::{Event, RegistryEvent, WorkspaceEvent};
+        assert!(heard_by_office(&Event::Registry {
+            event: RegistryEvent::ChatRemoved {
+                workspace_id: "w".into(),
+                chat_id: "c".into(),
+            },
+        }));
+        assert!(!heard_by_office(&Event::Workspace {
+            workspace_id: "w".into(),
+            event: WorkspaceEvent::TerminalOutput {
+                terminal_id: "t".into(),
+                data: String::new(),
+                offset: 0,
+            },
+        }));
     }
 
     async fn heard(daemon: &Daemon, n: u32) -> Option<Value> {
