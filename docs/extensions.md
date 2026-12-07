@@ -18,6 +18,14 @@ reaped, even if its client disconnects. Disabling or removing a busy extension i
 Connections and history migrate once from Core's old tables without changing credential IDs.
 The engine's private SQLite is brokered by Core; the engine never opens Core's store or Keychain.
 
+Core restarts an engine that exits on its own, or that stopped reading its requests (its queue
+full) and misses a ping, at most three times in ten minutes; past that it stays stopped and
+Settings → Extensions says why. Notifications are never replayed: one an engine cannot take is
+dropped, and none is built or sent while it is stopped or not reading. The stall is logged once,
+shown in Settings → Extensions until the engine reads again or is restarted, and its recovery is
+logged once. Office hears only the Core events it draws (chats and workspaces created, changed
+or removed); terminal output and the other high-rate events never reach an engine.
+
 Office obtains workspace metadata, identity tokens, scoped preferences and activity through its
 broker. Google sign-in and sharing work with Office disabled. Refresh tokens remain in Core.
 The browser gateway and its restricted sessions also belong to Core, so an engine replacement

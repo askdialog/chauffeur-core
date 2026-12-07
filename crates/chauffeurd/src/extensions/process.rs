@@ -25,6 +25,9 @@ pub trait Services: Send + Sync + 'static {
 
 type Reply = Result<Value>;
 
+const NOT_READING: &str =
+    "The extension is not reading its requests; Chauffeur restarts it in a few seconds";
+
 pub struct Process {
     child: Mutex<Child>,
     input: Mutex<Option<mpsc::SyncSender<Frame>>>,
@@ -34,6 +37,10 @@ pub struct Process {
     closed: AtomicBool,
     /// Core asked it to stop: its end is no failure to report.
     leaving: AtomicBool,
+    /// A request found its queue full: the engine stopped reading its input. Notifications are
+    /// dropped until a ping it answers clears this (`ping`).
+    stalled: AtomicBool,
+    extension: String,
     services: Arc<dyn Services>,
 }
 
@@ -69,6 +76,7 @@ impl Process {
                     executable.display()
                 ))
             })?;
+        let extension = init.extension.clone();
         let mut input = child.stdin.take().expect("the engine's stdin is piped");
         let output = child.stdout.take().expect("the engine's stdout is piped");
         let (sender, receiver) = mpsc::sync_channel(128);
@@ -80,6 +88,8 @@ impl Process {
             next: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             leaving: AtomicBool::new(false),
+            stalled: AtomicBool::new(false),
+            extension,
             services: services.clone(),
         });
         let writer_process = Arc::downgrade(&process);
@@ -211,10 +221,13 @@ impl Process {
             )
         })?;
         input.try_send(frame).map_err(|_| {
-            Error::Unavailable(
-                "The extension is not reading its requests; reinstall it in Settings → Extensions"
-                    .into(),
-            )
+            if !self.stalled.swap(true, Ordering::AcqRel) {
+                tracing::warn!(
+                    extension = self.extension,
+                    "an extension engine stopped reading its requests: dropping its notifications"
+                );
+            }
+            Error::Unavailable(NOT_READING.into())
         })
     }
 
@@ -235,7 +248,12 @@ impl Process {
         })?
     }
 
+    /// Refused while the engine is not reading (`is_reading`): a notification is not replayed,
+    /// so one it cannot take is dropped rather than queued.
     pub fn notify(&self, method: &str, params: Value) -> Result<()> {
+        if self.stalled.load(Ordering::Acquire) {
+            return Err(Error::Unavailable(NOT_READING.into()));
+        }
         self.send(Frame::Notify {
             method: method.into(),
             params,
@@ -251,6 +269,12 @@ impl Process {
         !self.closed.load(Ordering::Acquire)
     }
 
+    /// Whether the engine still reads what it is sent: false once stopped, or since its queue
+    /// was found full until it answers a ping.
+    pub fn is_reading(&self) -> bool {
+        self.is_alive() && !self.stalled.load(Ordering::Acquire)
+    }
+
     pub async fn drain_callbacks(&self) {
         let callbacks = std::mem::take(&mut *self.callbacks.lock().unwrap());
         for callback in callbacks {
@@ -258,27 +282,33 @@ impl Process {
         }
     }
 
+    /// Checks that the engine answers; one that does not is stopped. An answer clears a stall.
     pub async fn ping(&self) -> Result<()> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, sender);
-        if let Err(error) = self.send(Frame::Ping { id }) {
-            self.pending.lock().unwrap().remove(&id);
-            return Err(error);
-        }
-        let result = tokio::time::timeout(std::time::Duration::from_secs(2), receiver).await;
+        let answered = match self.send(Frame::Ping { id }) {
+            Ok(()) => matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), receiver).await,
+                Ok(Ok(Ok(_)))
+            ),
+            Err(_) => false,
+        };
         self.pending.lock().unwrap().remove(&id);
-        match result {
-            Ok(Ok(Ok(_))) => Ok(()),
-            _ => {
-                self.stop();
-                self.drain_callbacks().await;
-                Err(Error::Unavailable(
-                    "The extension stopped answering; restart it or restore its previous version"
-                        .into(),
-                ))
+        if answered {
+            if self.stalled.swap(false, Ordering::AcqRel) {
+                tracing::info!(
+                    extension = self.extension,
+                    "an extension engine reads its requests again"
+                );
             }
+            return Ok(());
         }
+        self.stop();
+        self.drain_callbacks().await;
+        Err(Error::Unavailable(
+            "The extension stopped answering; restart it or restore its previous version".into(),
+        ))
     }
 
     /// Wait for the child to exit before releasing callers' workspace admission leases.
@@ -352,7 +382,7 @@ impl Drop for Process {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
@@ -540,6 +570,110 @@ while True:
         assert_eq!(served.load(Ordering::SeqCst), 20);
         assert!(started.elapsed() < std::time::Duration::from_secs(4));
         assert!(!process.is_alive());
+    }
+
+    /// Collects what is logged on the current thread.
+    pub(crate) fn capture_logs() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
+        #[derive(Clone)]
+        struct Logs(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Logs {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Logs(Arc::new(Mutex::new(Vec::new())));
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        (logs.0, tracing::subscriber::set_default(subscriber))
+    }
+
+    pub(crate) fn count(logs: &Mutex<Vec<u8>>, message: &str) -> usize {
+        String::from_utf8_lossy(&logs.lock().unwrap())
+            .matches(message)
+            .count()
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_stops_reading_is_logged_once_then_stopped_when_it_misses_a_ping() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("engine");
+        std::fs::write(
+            &executable,
+            r#"#!/usr/bin/python3
+import json, sys, time
+init = json.loads(sys.stdin.readline())["init"]
+print(json.dumps({"type": "ready", "api": 1, "extension": init["extension"], "version": "1.0.0"}), flush=True)
+time.sleep(3600)
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (logs, _guard) = capture_logs();
+        let process = Process::start(&executable, init("1.0.0"), &BTreeMap::new(), Arc::new(Echo))
+            .await
+            .unwrap();
+        let padding = "x".repeat(4096);
+        let sent = (0..1000)
+            .take_while(|_| {
+                process
+                    .notify("core.event", Value::from(padding.as_str()))
+                    .is_ok()
+            })
+            .count();
+        assert!(sent < 1000, "the queue never filled");
+        assert!(process.is_alive() && !process.is_reading());
+        // Dropped from now on, even once the engine took some of its queue.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        for _ in 0..10 {
+            assert!(process.notify("core.event", Value::Null).is_err());
+        }
+        assert_eq!(count(&logs, "stopped reading its requests"), 1);
+        assert!(process.ping().await.is_err());
+        assert!(!process.is_alive());
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_reads_again_answers_its_ping_and_is_heard_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("engine");
+        std::fs::write(
+            &executable,
+            r#"#!/usr/bin/python3
+import json, sys, time
+init = json.loads(sys.stdin.readline())["init"]
+print(json.dumps({"type": "ready", "api": 1, "extension": init["extension"], "version": "1.0.0"}), flush=True)
+time.sleep(1)
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame["type"] == "ping":
+        print(json.dumps({"type": "pong", "id": frame["id"]}), flush=True)
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (logs, _guard) = capture_logs();
+        let process = Process::start(&executable, init("1.0.0"), &BTreeMap::new(), Arc::new(Echo))
+            .await
+            .unwrap();
+        let padding = "x".repeat(4096);
+        while process
+            .notify("core.event", Value::from(padding.as_str()))
+            .is_ok()
+        {}
+        assert!(!process.is_reading());
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        process.ping().await.unwrap();
+        assert!(process.is_reading());
+        assert_eq!(count(&logs, "reads its requests again"), 1);
+        process.stop();
     }
 
     #[tokio::test]
