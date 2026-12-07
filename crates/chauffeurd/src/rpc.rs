@@ -228,16 +228,13 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             }
             to_value(daemon.mobile.configure(&daemon.store, params)?)
         }
-        ClientCall::RemotePushGet(params) => to_value(daemon.remote.push_get(&params.device_id)?),
-        ClientCall::RemotePushSet(params) => to_value(daemon.remote.push_set(params)?),
-        ClientCall::RemoteState(_) => to_value(daemon.remote.state()?),
-        ClientCall::RemoteDevices(_) => to_value(daemon.remote.devices()?),
-        ClientCall::RemoteApprove(params) => to_value(daemon.remote.approve(params)?),
-        ClientCall::RemoteRevoke(params) => {
-            daemon.remote.revoke(&params.device_id)?;
-            to_value(EmptyParams {})
-        }
-        ClientCall::RemoteCheck(params) => to_value(daemon.remote.check(&params.device_id)?),
+        call @ (ClientCall::RemotePushGet(_)
+        | ClientCall::RemotePushSet(_)
+        | ClientCall::RemoteState(_)
+        | ClientCall::RemoteDevices(_)
+        | ClientCall::RemoteApprove(_)
+        | ClientCall::RemoteRevoke(_)
+        | ClientCall::RemoteCheck(_)) => handle_remote(daemon, call),
         ClientCall::Hello(params) => {
             if !(MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&params.protocol_version) {
                 return Err(Error::BadRequest(format!(
@@ -1200,6 +1197,34 @@ fn handle_instructions(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> 
             to_value(crate::global_instructions::change_for(daemon, &params)?)
         }
         _ => unreachable!("only global instruction calls reach this handler"),
+    }
+}
+
+/// The mobile host's device trust: out of `handle_other`, whose poll frame is at the edge of a
+/// worker's stack in a debug build; their locals stay in this frame, gone once it returns.
+#[inline(never)]
+fn handle_remote(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
+    match call {
+        ClientCall::RemotePushGet(params) => to_value(daemon.remote.push_get(&params.device_id)?),
+        ClientCall::RemotePushSet(params) => {
+            let preferences = daemon.remote.push_set(params)?;
+            daemon.events.registry(RegistryEvent::RemoteTrustChanged);
+            to_value(preferences)
+        }
+        ClientCall::RemoteState(_) => to_value(daemon.remote.state()?),
+        ClientCall::RemoteDevices(_) => to_value(daemon.remote.devices()?),
+        ClientCall::RemoteApprove(params) => {
+            let device = daemon.remote.approve(params)?;
+            daemon.events.registry(RegistryEvent::RemoteTrustChanged);
+            to_value(device)
+        }
+        ClientCall::RemoteRevoke(params) => {
+            daemon.remote.revoke(&params.device_id)?;
+            daemon.events.registry(RegistryEvent::RemoteTrustChanged);
+            to_value(EmptyParams {})
+        }
+        ClientCall::RemoteCheck(params) => to_value(daemon.remote.check(&params.device_id)?),
+        _ => unreachable!("only remote trust calls reach this handler"),
     }
 }
 
