@@ -3852,6 +3852,7 @@ async fn a_reactivated_exploration_s_chats_are_told_once_what_moved_since_the_ar
     // Once per chat.
     assert_eq!(talks(&first.id, "and then?").await, "and then?");
     // The failed turn resumed when the user is back is told too, once.
+    d.chats.use_api_reachable(true);
     assert_eq!(d.chats.resume_failed_turns().unwrap(), 1);
     eventually("the failed turn to resume", || {
         to_agent(&second.id).contains("trying again could cure")
@@ -5488,6 +5489,7 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
     let d = &f.daemon;
     let log = f.root.join("sidecar.log");
     d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    d.chats.use_api_reachable(true);
     let ws = d
         .workspaces
         .create(CreateWorkspaceParams {
@@ -5537,8 +5539,17 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
     ends("API Error: 401 invalid x-api-key");
     assert_eq!(d.chats.resume_failed_turns().unwrap(), 0);
 
-    // The network was down: the user is back, the turn resumes with what happened.
+    // Back while the network is still down (the API does not answer): the turn waits, its one
+    // resume not spent.
+    d.chats.use_api_reachable(false);
     ends(down);
+    assert_eq!(d.chats.resume_failed_turns().unwrap(), 1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(resumes(), 0);
+    assert_eq!(d.chats.resolve(&chat.id).unwrap().status, ChatStatus::Idle);
+
+    // The network is back: the turn resumes with what happened.
+    d.chats.use_api_reachable(true);
     assert_eq!(d.chats.resume_failed_turns().unwrap(), 1);
     eventually("the failed turn to resume", || resumes() == 1).await;
     // The fake sidecar logs a request before it answers it: the chat idles once answered.

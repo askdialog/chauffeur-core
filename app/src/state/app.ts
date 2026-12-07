@@ -1699,6 +1699,10 @@ export function startApp() {
     }
     resumeFailedTurns();
   });
+  // The network comes back while the user is in front of the app: they are back too.
+  window.addEventListener("online", () => {
+    if (windowFocused()) resumeFailedTurns();
+  });
   // A theme file the user's tools rewrite (a new wallpaper): read again every few seconds while
   // the app is in front.
   setInterval(() => {

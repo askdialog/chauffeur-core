@@ -146,7 +146,27 @@ pub struct ChatManager {
     /// Messages logged but not handed to the agent yet, waiting for shell commands or an earlier
     /// message: true once the user took one back (`withdraw_message`), and it is never handed over.
     waiting: std::sync::Mutex<HashMap<String, bool>>,
+    /// Held while failed turns are being resumed (`resume_failed_turns`): the app may ask twice
+    /// at once (its window takes the focus as the network comes back), and a turn resumes once.
+    failed_resume_pass: tokio::sync::Mutex<()>,
+    /// Whether the agents' APIs answer, as tests set it; `None` asks them.
+    api_reachable_override: std::sync::Mutex<Option<bool>>,
 }
+
+/// A chat whose last turn failed on an error that trying again could cure, not resumed yet for
+/// the user's last message.
+struct FailedTurn {
+    chat: ChatInfo,
+    /// The store's key that keeps the user message it was resumed after, and that message.
+    key: String,
+    asked: i64,
+    error: String,
+    /// When the turn ended (RFC 3339).
+    failed_at: String,
+}
+
+/// How long the check that an agent's API answers may take before a failed turn resumes.
+const API_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A shell command of the user's that runs, and the message that hands it to the agent once it
 /// ended: the first one sent while it runs.
@@ -223,6 +243,8 @@ impl ChatManager {
             deliveries: Default::default(),
             taken_part: Default::default(),
             waiting: Default::default(),
+            failed_resume_pass: Default::default(),
+            api_reachable_override: Default::default(),
         }
     }
 
@@ -2617,14 +2639,67 @@ impl ChatManager {
     }
 
     /// The user is back: each idle chat whose last turn failed on an error that trying again could
-    /// cure (no network, DNS, an overloaded API) resumes it, once per message of the user's, even
-    /// hours later. Returns how many chats resumed.
+    /// cure (no network, DNS, a captive portal's certificate, an overloaded API) resumes it, once
+    /// per message of the user's, even hours later. Only once its agent's API answers: back while
+    /// the network is still down (a Mac waking before its Wi-Fi joins, a portal not signed in
+    /// yet), the turn waits for the next time, its one resume not spent. Returns how many chats
+    /// have such a turn; they resume in the background, after the check.
     pub fn resume_failed_turns(&self) -> Result<usize> {
-        let d = self.d();
-        if !d.settings.get().resume_interrupted_turns {
+        if !self.d().settings.get().resume_interrupted_turns {
             return Ok(0);
         }
-        let mut resumed = 0;
+        let found = self.failed_turns()?.len();
+        if found == 0 {
+            return Ok(0);
+        }
+        let d = self.d();
+        tokio::spawn(async move {
+            let _pass = d.chats.failed_resume_pass.lock().await;
+            let failed = match d.chats.failed_turns() {
+                Ok(failed) => failed,
+                Err(error) => {
+                    tracing::warn!(%error, "could not list the failed turns to resume");
+                    return;
+                }
+            };
+            let mut reachable: HashMap<AgentKind, bool> = HashMap::new();
+            for turn in failed {
+                let agent = turn.chat.agent;
+                let up = match reachable.get(&agent) {
+                    Some(up) => *up,
+                    None => {
+                        let up = d.chats.api_reachable(agent).await;
+                        reachable.insert(agent, up);
+                        up
+                    }
+                };
+                if !up {
+                    continue;
+                }
+                if let Err(error) = d.store.kv_set(&turn.key, &turn.asked.to_string()) {
+                    tracing::warn!(%error, chat = turn.chat.id, "could not keep a failed turn's resume");
+                    continue;
+                }
+                d.chats.notice(
+                    &turn.chat,
+                    NoticeLevel::Warning,
+                    format!(
+                        "The last turn failed ({}): the agent resumes it",
+                        turn.error
+                    ),
+                );
+                d.chats
+                    .resume_failed_turn(turn.chat.id, retry_prompt(&turn.error, &turn.failed_at));
+            }
+        });
+        Ok(found)
+    }
+
+    /// The idle chats whose last turn failed on an error that trying again could cure, with no
+    /// message of the user's since and not resumed yet for the last one.
+    fn failed_turns(&self) -> Result<Vec<FailedTurn>> {
+        let d = self.d();
+        let mut found = Vec::new();
         for chat in d.store.all_chats()? {
             if chat.status != ChatStatus::Idle || chat.closed || chat.agent_session_id.is_none() {
                 continue;
@@ -2656,16 +2731,53 @@ impl ChatManager {
             {
                 continue;
             }
-            d.store.kv_set(&key, &asked.to_string())?;
-            self.notice(
-                &chat,
-                NoticeLevel::Warning,
-                format!("The last turn failed ({error}): the agent resumes it"),
-            );
-            self.resume_failed_turn(chat.id, retry_prompt(error, &failed.ts));
-            resumed += 1;
+            found.push(FailedTurn {
+                error: error.clone(),
+                failed_at: failed.ts.clone(),
+                chat,
+                key,
+                asked,
+            });
         }
-        Ok(resumed)
+        Ok(found)
+    }
+
+    /// Whether `agent`'s API answers over HTTPS: any HTTP answer will do, even an error; no
+    /// connection, a name that does not resolve or a certificate that is not the API's (a
+    /// captive portal's) will not.
+    async fn api_reachable(&self, agent: AgentKind) -> bool {
+        if let Some(up) = *self.api_reachable_override.lock().unwrap() {
+            return up;
+        }
+        let url = match agent {
+            AgentKind::Claude => "https://api.anthropic.com/",
+            AgentKind::Codex => "https://api.openai.com/",
+            AgentKind::Vibe => "https://api.mistral.ai/",
+        };
+        let client = match reqwest::Client::builder()
+            .timeout(API_PROBE_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+        {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::warn!(%error, "could not check the API before resuming a failed turn");
+                return true;
+            }
+        };
+        match client.head(url).send().await {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::info!(%error, url, "the API does not answer yet: failed turns wait");
+                false
+            }
+        }
+    }
+
+    /// Answers whether the agents' APIs answer from now on, without asking them: tests run
+    /// offline.
+    pub fn use_api_reachable(&self, up: bool) {
+        *self.api_reachable_override.lock().unwrap() = Some(up);
     }
 
     /// Hands the agent of a chat whose turn failed the prompt to carry on.
@@ -5576,17 +5688,29 @@ fn always_allowed(store: &crate::store::Store, chat_id: &str) -> Vec<String> {
 }
 
 /// Whether a turn's error is one that trying again could cure: the API unreachable (no network,
-/// DNS), overloaded or failing on its side. Never a login, a quota or a budget.
+/// DNS, a captive portal answering with its own certificate), overloaded or failing on its side.
+/// Never a login, a quota or a budget.
 fn is_retryable(error: &str) -> bool {
     let error = error.to_lowercase();
-    const CAUSES: [&str; 8] = [
+    const CAUSES: [&str; 18] = [
         "can't reach the api server",
+        "connection error",
+        "fetch failed",
+        "socket hang up",
+        "error sending request",
+        "stream disconnected",
         "enotfound",
         "econnrefused",
         "econnreset",
         "etimedout",
         "enetunreach",
+        "ehostunreach",
+        "econnaborted",
         "eai_again",
+        // A captive portal or a network that intercepts HTTPS: Node's and rustls's wordings.
+        "certificate",
+        "self-signed",
+        "self signed",
         "overloaded",
     ];
     CAUSES.iter().any(|cause| error.contains(cause)) || error.starts_with("api error: 5")
@@ -5696,6 +5820,13 @@ mod tests {
             "API Error: 529 Overloaded",
             "API Error: 503 Service Unavailable",
             "connect ECONNREFUSED 160.79.104.10:443",
+            "API Error: Connection error.",
+            "API Error: unable to verify the first certificate",
+            "API Error: Hostname/IP does not match certificate's altnames: Host: api.anthropic.com. is not in the cert's altnames: DNS:nap-slogin.nebula.zyxel.com",
+            "API Error: self-signed certificate in certificate chain",
+            "stream error: error sending request for url (https://chatgpt.com/backend-api/codex/responses): invalid peer certificate: UnknownIssuer",
+            "stream disconnected before completion: error sending request",
+            "connect EHOSTUNREACH 160.79.104.10:443",
         ] {
             assert!(is_retryable(error), "{error}");
         }
