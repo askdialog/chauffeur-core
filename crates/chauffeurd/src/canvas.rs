@@ -33,6 +33,9 @@ const DECK_READER_SCRIPT: &str = include_str!("deck_reader.js");
 /// Fits a deliverable's HTML document to the reader's frame when the app asks (`?fit=1`).
 const DELIVERABLE_FIT_SCRIPT: &str = include_str!("deliverable_fit.js");
 const FIT_QUERY: &str = "fit=1";
+/// Put ahead of an HTML document's own code when the reader takes comments on its passages
+/// (`?passages=<channel>`, docs/adr/comment-html-documents-in-the-app.md).
+const PASSAGES_SCRIPT: &str = include_str!("html_passages.js");
 
 /// What a screen may load: anything over https (CDNs, fonts), its own files, inline code; never
 /// plain http, so never localhost (the daemon, the user's dev servers). Only the app may frame it.
@@ -350,6 +353,11 @@ async fn file_handler(
             bytes.extend_from_slice(b"</script>\n");
         }
     } else if media_type.starts_with("text/html") && asks(query.as_deref(), FIT_QUERY) {
+        if crate::file_comments::is_html_document(&path)
+            && let Some(channel) = passages_channel(query.as_deref())
+        {
+            bytes = with_passages(&bytes, channel);
+        }
         bytes.extend_from_slice(b"\n<script>");
         bytes.extend_from_slice(DELIVERABLE_FIT_SCRIPT.as_bytes());
         bytes.extend_from_slice(b"</script>\n");
@@ -418,6 +426,42 @@ async fn export_page_handler(
     }
 }
 
+/// The channel the reader announced in `?passages=<channel>`: letters, digits and dashes only, as
+/// it goes into the document's script.
+fn passages_channel(query: Option<&str>) -> Option<&str> {
+    query?
+        .split('&')
+        .find_map(|p| p.strip_prefix("passages="))
+        .filter(|c| (1..=64).contains(&c.len()))
+        .filter(|c| c.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
+/// `html` with the passages script first, after its doctype so that the page keeps standards mode.
+fn with_passages(html: &[u8], channel: &str) -> Vec<u8> {
+    let head = &html[..html.len().min(1024)];
+    let start = head
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(0);
+    let doctype = head[start..]
+        .get(..9)
+        .is_some_and(|tag| tag.eq_ignore_ascii_case(b"<!doctype"));
+    let split = if doctype {
+        head[start..]
+            .iter()
+            .position(|&b| b == b'>')
+            .map_or(0, |end| start + end + 1)
+    } else {
+        0
+    };
+    let script = format!(
+        "<script>({PASSAGES_SCRIPT})(\"{channel}\",{})</script>",
+        crate::file_comments::QUOTE_MAX
+    )
+    .into_bytes();
+    [&html[..split], &script, &html[split..]].concat()
+}
+
 /// Whether a screen's URL has `pair` (`capture=1`, `snapshot=1`) among its query parameters.
 fn asks(query: Option<&str>, pair: &str) -> bool {
     query.is_some_and(|q| q.split('&').any(|p| p == pair))
@@ -426,6 +470,24 @@ fn asks(query: Option<&str>, pair: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_passages_script_comes_first_after_the_doctype_with_a_plain_channel() {
+        assert_eq!(
+            passages_channel(Some("fit=1&passages=a1-B2")),
+            Some("a1-B2")
+        );
+        assert_eq!(passages_channel(Some("fit=1&passages=a\"b")), None);
+        assert_eq!(passages_channel(Some("passages=")), None);
+        assert_eq!(passages_channel(Some("fit=1")), None);
+        let html = with_passages(b"\n<!DOCTYPE html>\n<h1>Hi</h1><script>x()</script>", "c1");
+        let html = String::from_utf8(html).unwrap();
+        assert!(html.starts_with("\n<!DOCTYPE html><script>(// The passages"));
+        assert!(html.contains("function annotateDocument(channel, maxQuote)"));
+        assert!(html.contains(")(\"c1\",2000)</script>\n<h1>Hi</h1>"));
+        let bare = String::from_utf8(with_passages(b"<p>Hi</p>", "c1")).unwrap();
+        assert!(bare.starts_with("<script>(") && bare.ends_with("</script><p>Hi</p>"));
+    }
 
     #[tokio::test]
     async fn mobile_resources_stream_large_files_with_a_stable_version_and_bounded_responses() {

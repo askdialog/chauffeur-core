@@ -1,4 +1,6 @@
-//! Comments on a markdown file of a workspace (story 57): a note, a plan or a `.md` of a repo.
+//! Comments on a markdown file of a workspace (story 57): a note, a plan or a `.md` of a repo;
+//! on an HTML document a chat delivered (docs/adr/comment-html-documents-in-the-app.md); and on
+//! the slides of a deck, pinned to a point.
 //! They follow a design's rules (`comments.rs`: who edits, who resolves, what is sent) and are
 //! kept in the workspace's `.chauffeur/comments.json`, each thread on one file (`screen` is its
 //! path under the workspace folder) and a passage of it (`quote`). The user sends them to the
@@ -20,7 +22,7 @@ use crate::store::WorkspaceRow;
 use crate::{Daemon, Error, Result};
 
 /// Characters of a passage kept at most: a selection beyond it is not a passage.
-const QUOTE_MAX: usize = 2_000;
+pub(crate) const QUOTE_MAX: usize = 2_000;
 /// Characters of an agent's answer kept in a slide comment's thread.
 const ANSWER_MAX: usize = 20_000;
 /// Characters of a passage repeated in the message to the agent.
@@ -38,6 +40,14 @@ pub fn is_markdown(path: &str) -> bool {
         .any(|ext| lower.ends_with(ext))
 }
 
+/// An HTML document under `.chauffeur/artifacts/`: its passages take comments as a markdown
+/// file's do. A deck's slides are HTML files of a deliverable too; their deck names them
+/// (`slide_label`).
+pub fn is_html_document(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    crate::server::deliverable_path(path) && (lower.ends_with(".html") || lower.ends_with(".htm"))
+}
+
 struct Target {
     row: WorkspaceRow,
     /// The notes folder, where `comments.json` lives.
@@ -47,9 +57,9 @@ struct Target {
 }
 
 fn target(daemon: &Arc<Daemon>, workspace: &str, path: &str) -> Result<Target> {
-    if !is_markdown(path) && !crate::deck::is_slide(path) {
+    if !is_markdown(path) && !is_html_document(path) && !crate::deck::is_slide(path) {
         return Err(Error::BadRequest(format!(
-            "{path} takes no comments: markdown files and the slides of a deck do"
+            "{path} takes no comments: markdown files, HTML documents and the slides of a deck do"
         )));
     }
     let (row, roots) = crate::rpc::file_roots(daemon, workspace)?;
@@ -247,7 +257,9 @@ pub async fn resolve(
 pub fn send(daemon: &Arc<Daemon>, workspace: &str, path: &str) -> Result<CommentsSendResult> {
     let target = target(daemon, workspace, path)?;
     let file = Path::new(&target.row.path).join(path);
-    let slide = crate::deck::is_slide(path).then(|| slide_label(&file));
+    let slide = crate::deck::is_slide(path)
+        .then(|| slide_label(&file))
+        .flatten();
     update(&target.notes, |all| {
         Ok(send_comments(
             all,
@@ -259,8 +271,9 @@ pub fn send(daemon: &Arc<Daemon>, workspace: &str, path: &str) -> Result<Comment
     })
 }
 
-/// A slide as its deck names it: "slide 3 (Pricing)", read from the `deck.json` beside it.
-fn slide_label(file: &Path) -> String {
+/// A slide as its deck names it: "slide 3 (Pricing)", read from the `deck.json` beside it. None
+/// for an HTML file no deck lists: a document, whose comments read as a markdown file's.
+fn slide_label(file: &Path) -> Option<String> {
     let manifest = file
         .parent()
         .and_then(|dir| std::fs::read_to_string(dir.join(crate::deck::MANIFEST)).ok())
@@ -275,23 +288,19 @@ fn slide_label(file: &Path) -> String {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    match slides
+    let i = slides
         .iter()
-        .position(|s| s.get("file").and_then(Value::as_str) == Some(name))
-    {
-        Some(i) => match slides[i].get("title").and_then(Value::as_str) {
-            Some(title) if !title.trim().is_empty() => {
-                format!("slide {} ({})", i + 1, title.trim())
-            }
-            _ => format!("slide {}", i + 1),
-        },
-        None => "the slide".to_string(),
-    }
+        .position(|s| s.get("file").and_then(Value::as_str) == Some(name))?;
+    Some(match slides[i].get("title").and_then(Value::as_str) {
+        Some(title) if !title.trim().is_empty() => format!("slide {} ({})", i + 1, title.trim()),
+        _ => format!("slide {}", i + 1),
+    })
 }
 
 /// After a turn that was sent slide comments: the agent's answer as a reply in each of their
 /// threads, marked sent (the agent wrote it). A thread is one of them when its id is in one of
-/// the turn's messages, as `send` writes it.
+/// the turn's messages, as `send` writes it, and its file is a slide its deck lists: a document's
+/// threads are answered in the chat, as a markdown file's.
 pub fn answer_slide_threads(
     notes: &Path,
     messages: &[String],
@@ -301,6 +310,7 @@ pub fn answer_slide_threads(
     if messages.is_empty() || answer.trim().is_empty() || !notes.join(comments::FILE).exists() {
         return Ok(());
     }
+    let workspace = notes.parent().unwrap_or(notes);
     update(notes, |all| {
         let asked: Vec<(String, String)> = all
             .iter()
@@ -309,6 +319,7 @@ pub fn answer_slide_threads(
                     && c.sent.is_some()
                     && crate::deck::is_slide(&c.screen)
                     && messages.iter().any(|m| m.contains(&format!("[{}]", c.id)))
+                    && slide_label(&workspace.join(&c.screen)).is_some()
             })
             .map(|c| (c.id.clone(), c.screen.clone()))
             .collect();
@@ -498,15 +509,27 @@ mod tests {
             sent.message
                 .contains(&format!("on \"Our plan\" (h1), Justin [{}]", asked.id))
         );
-        comments::write_imported(tmp.path(), Vec::new()).unwrap();
-        update(tmp.path(), |stored| {
+        let notes = tmp.path().join(NOTES_DIR);
+        let deck = notes.join("artifacts/pitch");
+        std::fs::create_dir_all(&deck).unwrap();
+        std::fs::write(
+            deck.join("deck.json"),
+            r#"{"slides":[{"file":"01.html"},{"file":"02.html","title":"Plan"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            slide_label(&deck.join("02.html")).as_deref(),
+            Some(label.as_str())
+        );
+        comments::write_imported(&notes, Vec::new()).unwrap();
+        update(&notes, |stored| {
             *stored = all.clone();
             Ok(())
         })
         .unwrap();
         let message = sent.message.replace(&format!("[{}]", other.id), "");
-        answer_slide_threads(tmp.path(), &[message], "Done: shortened it.", "Claude Code").unwrap();
-        let (stored, _) = comments::read(tmp.path());
+        answer_slide_threads(&notes, &[message], "Done: shortened it.", "Claude Code").unwrap();
+        let (stored, _) = comments::read(&notes);
         let replies: Vec<_> = stored.iter().filter(|c| c.reply_to.is_some()).collect();
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].reply_to.as_deref(), Some(asked.id.as_str()));
@@ -521,6 +544,57 @@ mod tests {
         assert!(is_markdown("site/page.mdx"));
         assert!(!is_markdown("core/src/main.rs"));
         assert!(!is_markdown("core/md"));
+    }
+
+    #[test]
+    fn html_documents_take_comments_but_not_pdfs_nor_other_html() {
+        assert!(is_html_document(".chauffeur/artifacts/report/index.html"));
+        assert!(is_html_document(".chauffeur/artifacts/One-pager.HTM"));
+        assert!(!is_html_document(".chauffeur/artifacts/report/report.pdf"));
+        assert!(!is_html_document("core/site/index.html"));
+        assert!(!is_html_document(".chauffeur/artifacts/../x.html"));
+    }
+
+    #[test]
+    fn a_document_s_comments_read_as_a_file_s_and_get_no_answer_in_their_thread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join(NOTES_DIR);
+        let path = ".chauffeur/artifacts/report/index.html";
+        std::fs::create_dir_all(notes.join("artifacts/report")).unwrap();
+        let file = tmp.path().join(path);
+        assert_eq!(slide_label(&file), None);
+        let mut all = Vec::new();
+        let thread = add_comment(
+            &mut all,
+            path,
+            Anchor {
+                quote: Some("Revenue grew 12%".into()),
+                pin: None,
+            },
+            "Which quarter?",
+            None,
+            &me(),
+            1,
+        )
+        .unwrap();
+        let sent = send_comments(&mut all, path, &file, None, 2);
+        assert!(
+            sent.message
+                .starts_with(&format!("Comments on `{}`:", file.display()))
+        );
+        assert!(
+            sent.message
+                .contains(&format!("on \"Revenue grew 12%\", Justin [{}]", thread.id))
+        );
+        update(&notes, |stored| {
+            *stored = all.clone();
+            Ok(())
+        })
+        .unwrap();
+        answer_slide_threads(&notes, &[sent.message], "Q3.", "Claude Code").unwrap();
+        assert!(comments::read(&notes).0.iter().all(|c| c.sent.is_some()));
+        let (stored, _) = comments::read(&notes);
+        assert!(stored.iter().all(|c| c.reply_to.is_none()));
     }
 
     #[test]
