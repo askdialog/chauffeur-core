@@ -1,9 +1,8 @@
 // What Chauffeur allows, refuses or puts to the user when an ACP agent requests permission.
 // Vibe has no OS sandbox. In native Smart Approve, Vibe may run a tool without requesting
 // permission (docs/adr/vibe-smart-approve.md).
-// They are weaker than a sandbox: a shell command allowed is not confined. So a shell command is
-// never allowed by itself in an exploration or a design chat, only by the user; `bypass_permissions`
-// alone runs them without asking.
+// An approved shell command runs without a sandbox. The common policy asks before running shell
+// commands. The Vibe adapter can approve routine GitHub PR reads after these guards run.
 //
 // - Chauffeur's own tools always run: `add_repo` puts its question to the user itself.
 // - Always refused: `git worktree add` and `chauffeur add-repo` (worktree-guard.ts), an edit

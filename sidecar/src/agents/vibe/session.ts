@@ -28,6 +28,7 @@ import { decide } from "../acp/permissions.ts";
 import { type GuardedClone, withRealPaths } from "../../guard/clone-guard.ts";
 import { ACP_PROTOCOL_VERSION, type ContentBlock, type InitializeResponse, type McpServerSpec, type NewSessionResponse, type PermissionOption, type PromptResponse, type RequestPermissionOutcome, type RequestPermissionRequest, type SessionNotification, type ToolCallFields } from "../acp/protocol.ts";
 import { serveTools, type ToolsServer } from "../acp/tools-server.ts";
+import { isGitHubPullRequestRead } from "./github-reads.ts";
 import { vibeChauffeurTools } from "./tools.ts";
 import { observedWorktree } from "./worktree.ts";
 
@@ -91,6 +92,7 @@ export class VibeSession implements AgentSession {
   private loading = false;
   /** Chauffeur's instructions, still to go before the first message of a new session. */
   private instructions: string | undefined;
+  private sentGitHubReadGuidance = false;
   /** Refusals in the turn, told to the agent at once (guards) or with the next message (the user's). */
   private refusals: string[] = [];
   /** The turn's step was cancelled for a guard's refusal: Vibe is prompted again with why. */
@@ -473,9 +475,18 @@ export class VibeSession implements AgentSession {
   /** The prompt's blocks: Chauffeur's instructions first in a new session, then each message. */
   private async promptBlocks(messages: Message[]): Promise<ContentBlock[]> {
     const blocks: ContentBlock[] = [];
-    if (this.instructions) {
-      blocks.push({ type: "text", text: `<chauffeur-instructions>\n${this.instructions}\n</chauffeur-instructions>` });
-      this.instructions = undefined;
+    const instructions = this.instructions ? [this.instructions] : [];
+    this.instructions = undefined;
+    if (this.allowsRoutineGitHubReads() && !this.sentGitHubReadGuidance) {
+      instructions.push(
+        "When inspecting GitHub pull requests, prefer direct gh pr view, gh pr diff and gh pr checks commands. " +
+        "Use --repo OWNER/REPO and --json fields or --name-only as appropriate. For more complex output filtering, " +
+        "read the result first instead of piping it through awk, chaining commands or running a script.",
+      );
+      this.sentGitHubReadGuidance = true;
+    }
+    if (instructions.length > 0) {
+      blocks.push({ type: "text", text: `<chauffeur-instructions>\n${instructions.join("\n\n")}\n</chauffeur-instructions>` });
     }
     if (this.refusals.length > 0) blocks.push(...this.refusalBlocks());
     const cwd = this.params.design_dir ?? this.params.cwd;
@@ -542,7 +553,9 @@ export class VibeSession implements AgentSession {
 
   /** Allows, refuses or asks, as acp/permissions.ts decides; the user's answer becomes Vibe's option. */
   private async permission(request: RequestPermissionRequest): Promise<RequestPermissionOutcome> {
-    const tool = this.mapper.tool(request.toolCall.toolCallId) ?? describe(request.toolCall);
+    const known = this.mapper.tool(request.toolCall.toolCallId);
+    const tool = known && request.toolCall.rawInput == null ? known
+      : describe({ kind: known?.kind, title: known?.title, ...request.toolCall });
     const decision = decide(tool, {
       mode: this.mode,
       readOnly: this.params.read_only,
@@ -564,6 +577,11 @@ export class VibeSession implements AgentSession {
         this.connection.notify("session/cancel", { sessionId: this.sessionId });
       }
       return select(request.options, "reject_once");
+    }
+    if (this.allowsRoutineGitHubReads() && tool.literalBashInput && tool.command &&
+        isGitHubPullRequestRead(tool.command, this.params.cwd, [this.params.cwd, ...this.params.additional_directories])) {
+      const once = request.options.find((option) => option.kind === "allow_once");
+      if (once) return { outcome: "selected", optionId: once.optionId };
     }
     const rule = alwaysRule(tool);
     if (this.always.has(rule)) return select(request.options, "allow_once");
@@ -588,6 +606,10 @@ export class VibeSession implements AgentSession {
         if (outcome.type === "deny" && outcome.message) this.refusals.push(`${tool.title ?? tool.name}: the user declined: ${outcome.message}`);
         return select(request.options, "reject_once");
     }
+  }
+
+  private allowsRoutineGitHubReads(): boolean {
+    return !this.params.design_dir && (this.mode === "auto" || this.params.read_only);
   }
 
   /** Vibe refused its credentials: the daemon marks Vibe signed out (once a session). */
