@@ -206,6 +206,21 @@ export async function relaunchApp(): Promise<boolean> {
   return true;
 }
 
+/** Opens a document's preview in a window of its own, to put on another screen. The app's window
+ * frames it as the reader does; a browser would keep the preview's address in its history. */
+export async function openDocumentWindow(url: string, title: string): Promise<void> {
+  if (!isTauri) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("open_document_window", { url, title });
+}
+
+/** Reloads the document window if it shows this preview. */
+export async function refreshDocumentWindow(url: string): Promise<void> {
+  if (!isTauri) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("refresh_document_window", { url });
+}
+
 /** Phone pairing stays in an unprivileged Chauffeur window, never a browser. */
 export async function openMobileConnection(): Promise<void> {
   if (!isTauri) throw new Error("Open the Chauffeur app to connect your phone.");

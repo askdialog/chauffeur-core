@@ -8,6 +8,7 @@
 
 mod bundle;
 mod daemon;
+mod document_window;
 mod downloads;
 mod drops;
 mod menu;
@@ -238,6 +239,8 @@ fn main() {
             relaunch_app,
             open_url,
             open_mobile_connection,
+            document_window::open_document_window,
+            document_window::refresh_document_window,
             slack::take_slack_links,
             slack::focus_slack_desktop,
             drops::read_dropped_file,

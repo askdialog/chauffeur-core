@@ -1,20 +1,22 @@
 import type { ChatInfo, DeliverableVersion, FileContent } from "@chauffeur/protocol";
-import { Download, FileText, History, Maximize2, Minimize2, RefreshCw, Share2, X, ZoomIn, ZoomOut } from "lucide-react";
-import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { deliverableDownloadUrl, deliverableFormat, type Deliverable, type FitMode, fittedUrl, fittedZoom, versionPath, type ZoomAction, zoomReport } from "@/lib/deliverables";
-import { openExternal } from "@/lib/native";
+import { Download, ExternalLink, FileText, History, Maximize2, Minimize2, RefreshCw, Share2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { deliverableDownloadUrl, deliverableFormat, type Deliverable, fittedZoom, versionPath, type ZoomAction } from "@/lib/deliverables";
+import { isTauri, openDocumentWindow, openExternal, refreshDocumentWindow } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
 import { client, toast, useApp } from "@/state/app";
 import { useFileShare } from "./FileComments";
 import { ShareDialog } from "./design/ShareDialog";
 import { DeliverableContext } from "./DeliverableCard";
 import { DeckReader } from "./deck/DeckReader";
+import { HtmlFrame } from "./HtmlFrame";
 import { Button, EmptyState, IconButton, Select, Spinner } from "./ui";
 
 /** The reader belongs to this conversation; closing it never changes the chat or its draft. */
 export function Deliverables({ workspaceId, chat, revision, children }: { workspaceId: string; chat?: ChatInfo; revision: number; children: ReactNode }) {
   const [document, setDocument] = useState<Deliverable | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const popOut = usePoppedDocument(workspaceId, revision);
   return (
     <DeliverableContext.Provider value={setDocument}>
       <div className="@container flex min-h-0 min-w-0 flex-1">
@@ -41,6 +43,7 @@ export function Deliverables({ workspaceId, chat, revision, children }: { worksp
                 revision={revision}
                 expanded={expanded}
                 onExpand={() => setExpanded(!expanded)}
+                onPopOut={popOut}
                 onClose={() => { setDocument(null); setExpanded(false); }}
               />}
             </div>
@@ -51,8 +54,34 @@ export function Deliverables({ workspaceId, chat, revision, children }: { worksp
   );
 }
 
-function DeliverableReader({ workspaceId, document, revision, expanded, onExpand, onClose }: {
-  workspaceId: string; document: Deliverable; revision: number; expanded: boolean; onExpand: () => void; onClose: () => void;
+/** The document shown in the separate window (one at a time): after a turn that changed it, the
+ * window reloads it, whether the reader is still open here or not. */
+function usePoppedDocument(workspaceId: string, revision: number) {
+  const [popped, setPopped] = useState<{ path: string; url: string; version: string } | null>(null);
+  const shown = useRef(popped);
+  shown.current = popped;
+  useEffect(() => {
+    if (!popped) return;
+    let active = true;
+    void client.call("files.read", { workspace: workspaceId, path: popped.path }).then((next) => {
+      const current = shown.current;
+      if (!active || !current || current.path !== popped.path || next.version === current.version || !next.preview_url) return;
+      setPopped({ ...current, url: next.preview_url, version: next.version });
+      void refreshDocumentWindow(next.preview_url).catch(() => {});
+    }).catch(() => {});
+    return () => { active = false; };
+    // Only a new turn reads it again; a new popped document arrives with its version.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceId, revision, popped?.path]);
+  return (path: string, url: string, version: string, title: string) => {
+    setPopped({ path, url, version });
+    void openDocumentWindow(url, title).catch((reason: unknown) => toast(`Could not open ${title} in a window: ${errorMessage(reason)}`, "error"));
+  };
+}
+
+function DeliverableReader({ workspaceId, document, revision, expanded, onExpand, onPopOut, onClose }: {
+  workspaceId: string; document: Deliverable; revision: number; expanded: boolean; onExpand: () => void;
+  onPopOut: (path: string, url: string, version: string, title: string) => void; onClose: () => void;
 }) {
   const [selection, setPath] = useState(document.path);
   const formats = [document.path, ...document.exports];
@@ -113,6 +142,9 @@ function DeliverableReader({ workspaceId, document, revision, expanded, onExpand
           </div>
         )}
         <IconButton title="Reload document" onClick={() => setReload(reload + 1)}><RefreshCw size={14} /></IconButton>
+        {isTauri && !pdf && content && url && (
+          <IconButton title="Open in a separate window" onClick={() => onPopOut(path, url, content.version, document.title)}><ExternalLink size={14} /></IconButton>
+        )}
         <IconButton title={expanded ? "Show conversation" : "Expand document"} onClick={onExpand}>{expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</IconButton>
         <IconButton title="Close preview" onClick={onClose}><X size={15} /></IconButton>
       </header>
@@ -147,39 +179,5 @@ function DeliverableReader({ workspaceId, document, revision, expanded, onExpand
         : <HtmlFrame key={`${path}:${content.version}`} url={url} title={document.title} fit={expanded ? "page" : "width"} zoom={zoom.zoom} command={command} onZoomed={setZoom} />}
       <footer className="shrink-0 border-t border-line px-3 py-2 text-[11px] text-muted">Ask for changes in this conversation. The preview refreshes after each turn.</footer>
     </section>
-  );
-}
-
-/** The document is framed at the reader's own size, as a browser or Claude shows it: it lays itself
- * out at the pane's width, scrolls natively and lays out again on a resize. The daemon's script
- * (`?fit=1`) turns a page wider than the pane, or a zoomed one, into a canvas that moves and zooms
- * (crates/chauffeurd/src/deliverable_fit.js). The page owns its zoom: the reader sends it only on
- * load (a new version keeps the zoom), its buttons as commands, never back the zoom the page
- * reports, which made a pinch oscillate. */
-function HtmlFrame({ url, title, fit, zoom, command, onZoomed }: {
-  url: string; title: string; fit: FitMode; zoom: number; command: MutableRefObject<((action: ZoomAction) => void) | null>;
-  onZoomed: (zoom: { zoom: number; scale: number }) => void;
-}) {
-  const frame = useRef<HTMLIFrameElement>(null);
-  const send = (message: object) => frame.current?.contentWindow?.postMessage(message, "*");
-  command.current = (action) => send({ type: "chauffeur:zoom", action });
-  const loadedZoom = useRef(zoom);
-  loadedZoom.current = zoom;
-  useEffect(() => { send({ type: "chauffeur:fit", mode: fit }); }, [fit]);
-  const zoomed = useRef(onZoomed);
-  zoomed.current = onZoomed;
-  useEffect(() => {
-    // The frame's origin is opaque: its messages are known by their source.
-    const listen = (event: MessageEvent) => {
-      if (event.source !== frame.current?.contentWindow) return;
-      const reported = zoomReport(event.data);
-      if (reported) zoomed.current(reported);
-    };
-    window.addEventListener("message", listen);
-    return () => window.removeEventListener("message", listen);
-  }, []);
-  return (
-    <iframe ref={frame} src={fittedUrl(url)} title={title} onLoad={() => send({ type: "chauffeur:fit", mode: fit, zoom: loadedZoom.current })}
-      className="min-h-0 w-full flex-1 border-0 bg-white" sandbox="allow-scripts" referrerPolicy="no-referrer" />
   );
 }
