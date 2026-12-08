@@ -541,6 +541,11 @@ impl Service {
             },
             people: self.audience(share).people().to_vec(),
             team_domain: share.team_domain.clone(),
+            my_team_domain: if me.email == share.owner.email {
+                me.hd.clone()
+            } else {
+                None
+            },
             unread_mentions: self
                 .store
                 .unread_comments(MentionPlace::Design, &share.id, &me.email)

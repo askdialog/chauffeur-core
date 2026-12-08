@@ -420,7 +420,7 @@ function TakeOverPanel({ url, onClose }: { url: string; onClose: () => void }) {
 }
 
 /** The owner's list, as the app's Share dialog: chips with a cross, a box to add, who is looking. */
-function ReviewersPanel({ reviewers, viewers, onChange, onClose }: { reviewers: string[]; viewers: string[]; onChange: (reviewers: string[]) => void; onClose: () => void }) {
+function ReviewersPanel({ reviewers, viewers, myTeamDomain, team, onChange, onTeam, onClose }: { reviewers: string[]; viewers: string[]; myTeamDomain: string | null; team: boolean; onChange: (reviewers: string[]) => void; onTeam: (team: boolean) => void; onClose: () => void }) {
   const [typed, setTyped] = useState("");
   const [invalid, setInvalid] = useState<string[]>([]);
   const add = () => {
@@ -450,8 +450,17 @@ function ReviewersPanel({ reviewers, viewers, onChange, onClose }: { reviewers: 
         <span className="text-[11.5px] text-faint">work Google accounts</span>
         <IconButtonClose onClick={onClose} />
       </div>
+      {myTeamDomain && (
+        <label className="flex cursor-pointer items-start gap-2 rounded-md bg-bg px-2 py-1.5 text-[12.5px]">
+          <input type="checkbox" className="mt-0.5 accent-accent" checked={team} onChange={(event) => onTeam(event.target.checked)} data-testid="share-team" />
+          <span>
+            Anyone at {myTeamDomain}
+            <span className="block text-[11.5px] text-faint">Anyone signed in with a Google account at {myTeamDomain} can open it.</span>
+          </span>
+        </label>
+      )}
       <div className="flex flex-col gap-1">
-        {reviewers.length === 0 && <div className="text-[12px] text-faint">Nobody yet: only you can open this link.</div>}
+        {reviewers.length === 0 && !team && <div className="text-[12px] text-faint">Nobody yet: only you can open this link.</div>}
         {reviewers.map((email) => (
           <div key={email} className="flex items-center gap-2 rounded-md bg-bg px-2 py-1 text-[12.5px]" data-testid="share-reviewer">
             <span className={cx("h-1.5 w-1.5 shrink-0 rounded-full", viewers.includes(email) ? "bg-success" : "bg-faint")} title={viewers.includes(email) ? "Looking now" : "Not looking now"} />
@@ -531,7 +540,7 @@ function IconButtonClose({ onClick }: { onClick: () => void }) {
   );
 }
 
-type Live = { canvas: CanvasResult; comments: DesignComment[]; viewers: string[]; online: boolean; lastPushAt: number | undefined; reviewers: string[]; people: CommentAuthor[]; teamDomain: string | null; unread: string[] };
+type Live = { canvas: CanvasResult; comments: DesignComment[]; viewers: string[]; online: boolean; lastPushAt: number | undefined; reviewers: string[]; people: CommentAuthor[]; teamDomain: string | null; myTeamDomain: string | null; unread: string[] };
 
 /** What a snapshot sets of the page's live state. */
 function liveOf(snapshot: ShareSnapshot): Live {
@@ -544,6 +553,7 @@ function liveOf(snapshot: ShareSnapshot): Live {
     reviewers: snapshot.reviewers,
     people: snapshot.people,
     teamDomain: snapshot.team_domain ?? null,
+    myTeamDomain: snapshot.my_team_domain ?? null,
     unread: snapshot.unread_mentions,
   };
 }
@@ -1134,6 +1144,17 @@ function OpenShare({
               <ReviewersPanel
                 reviewers={live.reviewers}
                 viewers={live.viewers}
+                myTeamDomain={live.myTeamDomain}
+                team={live.teamDomain != null}
+                onTeam={(team) =>
+                  api
+                    .setTeam(id, team)
+                    .then((status) => {
+                      setLive((l) => ({ ...l, teamDomain: status.team ? l.myTeamDomain : null, people: status.people.length > 0 ? status.people : l.people }));
+                      if (status.notice) setToast(status.notice);
+                    })
+                    .catch((error: unknown) => setToast(`Could not change the sharing: ${errorMessage(error)}`))
+                }
                 onChange={(reviewers) =>
                   api
                     .setReviewers(id, reviewers)
