@@ -2500,6 +2500,20 @@ impl Store {
         envelopes(rows)
     }
 
+    /// The chats of a workspace whose stored events hold `text`, the one that held it first first.
+    pub fn chats_mentioning(&self, workspace_id: &str, text: &str) -> Result<Vec<String>> {
+        self.read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT chat_id FROM events \
+                 WHERE workspace_id = ?1 AND chat_id IS NOT NULL AND registry = 0 \
+                 AND instr(payload, ?2) > 0 \
+                 GROUP BY chat_id ORDER BY MIN(seq)",
+            )?;
+            stmt.query_map(params![workspace_id, text], |row| row.get(0))?
+                .collect()
+        })
+    }
+
     /// How a chat's turn numbered `turn` (counted from 1 in the order of its `turn_ended` events)
     /// ended: the seq of that event, its outcome and its fork point.
     pub fn turn_end(

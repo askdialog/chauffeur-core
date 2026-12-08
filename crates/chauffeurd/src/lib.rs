@@ -87,6 +87,7 @@ pub mod peer;
 pub mod plan_progress;
 pub mod ports;
 pub mod power;
+pub mod pr_conflicts;
 pub mod preferences;
 pub mod procs;
 pub mod prompts;
