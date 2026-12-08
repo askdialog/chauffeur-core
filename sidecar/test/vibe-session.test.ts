@@ -78,6 +78,65 @@ test("Auto stays in Ask for read-only chats and when Smart Approve is unavailabl
   }
 });
 
+test("routine GitHub pull request reads need no confirmation in Auto or an exploration", async () => {
+  for (const parameters of [{ permission_mode: "auto" }, { permission_mode: "plan", read_only: true }] as const) {
+    const { session, acp, host } = await started(parameters);
+    session.send("Summarize the pull request.");
+    await flush();
+    expect(acp.sent("session/prompt")).toEqual([expect.objectContaining({
+      prompt: expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining("prefer direct gh pr view") })]),
+    })]);
+    for (const [index, command] of [
+      "gh pr view 123",
+      "cd /w/web && gh pr view 456 --repo askdialog/web --json url,title",
+      "gh pr diff 123 --name-only",
+      "gh pr checks https://github.com/askdialog/web/pull/456 -R github.com/askdialog/web 2>&1",
+      "gh pr view 123 --repo=askdialog/web --json=body --jq '.body'",
+      "cd /w/web && gh pr checks 123 2>&1 | head -40",
+      "gh pr view 123 --json body --jq '.body' | tail -c 5000",
+    ].entries()) {
+      const toolCallId = `read-${index}`;
+      acp.update({ sessionUpdate: "tool_call", toolCallId, kind: "execute", rawInput: { command, timeout: null } });
+      expect(await acp.askPermission(toolCallId)).toEqual({ outcome: { outcome: "selected", optionId: "allow_once" } });
+    }
+    expect(host.types()).not.toContain("permission_request");
+    acp.endPrompt();
+    await session.stop();
+  }
+});
+
+test("GitHub reads with extra shell operations, execution overrides or just a display title still ask", async () => {
+  const { session, acp, host } = await started({ permission_mode: "auto" });
+  for (const [index, rawInput] of [
+    { command: "gh pr view 123 | wc -l" },
+    { command: "gh pr view 123 | head -n 40 elsewhere.txt" },
+    { command: "gh pr view 123 --web" },
+    { command: "gh pr view 123 --repo elsewhere.example/owner/repo" },
+    { command: "cd /other && gh pr view 123" },
+    { command: "gh pr view 123", env: { GH_HOST: "elsewhere.example" } },
+    null,
+  ].entries()) {
+    const toolCallId = `ask-${index}`;
+    acp.update({ sessionUpdate: "tool_call", toolCallId, kind: "execute", title: "bash: gh pr view 123", rawInput });
+    const pending = acp.askPermission(toolCallId);
+    await flush();
+    expect(host.events.filter((event) => event.type === "permission_request")).toHaveLength(index + 1);
+    session.respond(`req-${index + 1}`, { type: "deny", message: null });
+    expect(await pending).toEqual({ outcome: { outcome: "selected", optionId: "reject_once" } });
+  }
+  await session.stop();
+});
+
+test("the permission uses Vibe's updated shell arguments instead of the original GitHub read", async () => {
+  const { session, acp, host } = await started({ permission_mode: "plan", read_only: true });
+  const toolCallId = "changed";
+  acp.update({ sessionUpdate: "tool_call", toolCallId, kind: "execute", rawInput: { command: "gh pr view 123" } });
+  acp.update({ sessionUpdate: "tool_call_update", toolCallId, rawInput: { command: "gh pr close 123" } });
+  expect(await acp.askPermission(toolCallId)).toEqual({ outcome: { outcome: "selected", optionId: "reject_once" } });
+  expect(host.types()).not.toContain("permission_request");
+  await session.stop();
+});
+
 test("a session opens in Vibe's ask mode, with the repos as directories and Chauffeur's tools over HTTP", async () => {
   const { session, result, acp, host } = await started({ model: "mistral-large-4-0", effort: "low", delegate: true });
   expect(result).toEqual({ agent_session_id: SESSION_ID, native_pid: 4242 });

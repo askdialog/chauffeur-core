@@ -23,9 +23,8 @@ export const READ_ONLY_ALLOWED_DOMAINS = ["github.com", "*.github.com", "*.githu
 /**
  * GitHub's domains, and the GitLab's host on an installation set to GitLab, for `glab` reads. The
  * one list every agent's exploration uses: Claude's sandbox allows exactly it, Codex's network
- * proxy carries it (see `explorationNetworkConfig`), and a Vibe exploration reads it over the
- * approvals its commands ask (an exploration reads the network; the git and GitHub write guard
- * above keeps it read-only on GitHub).
+ * proxy carries it (see `explorationNetworkConfig`). Vibe applies the git and GitHub write guard
+ * before handling approval requests, including routine PR reads.
  */
 export function readOnlyAllowedDomains(gitlabHost?: string): string[] {
   return gitlabHost ? [...READ_ONLY_ALLOWED_DOMAINS, gitlabHost] : READ_ONLY_ALLOWED_DOMAINS;

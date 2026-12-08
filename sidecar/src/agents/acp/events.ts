@@ -29,6 +29,8 @@ export interface AcpToolCall {
   /** For `execute`, the folder it runs in and the variables it is given, when it says. */
   cwd?: string;
   env?: Record<string, string>;
+  /** The command came from structured Bash input with no execution overrides. */
+  literalBashInput?: boolean;
   /** Its result was given. */
   ended: boolean;
 }
@@ -229,11 +231,14 @@ export function describe(fields: ToolCallFields): AcpToolCall {
       const command = stringField(raw, "command", "cmd", "text") ?? decoded(raw.bytesBase64) ?? title?.replace(/^bash:\s*/, "") ?? "";
       const cwd = stringField(raw, "cwd");
       const env = strings(raw.env);
+      const literalBashInput = typeof raw.command === "string" &&
+        Object.keys(raw).every((key) => key === "command" || key === "timeout");
       return {
         ...base,
         name: "Bash",
         input: { command, ...(cwd ? { cwd } : {}) },
         command,
+        literalBashInput,
         ...(cwd ? { cwd } : {}),
         ...(env ? { env } : {}),
       };
