@@ -81,3 +81,11 @@ export function zoomReport(data: unknown): { zoom: number; scale: number } | nul
   if (type !== "chauffeur:zoomed" || typeof zoom !== "number" || typeof scale !== "number") return null;
   return zoom > 0 && scale > 0 ? { zoom, scale } : null;
 }
+
+/** The document the separate window shows, from its address's fragment (document_window.rs). */
+export function shownDocument(hash: string): { url: string; title: string } | null {
+  const fields = new URLSearchParams(hash.replace(/^#/, ""));
+  const url = fields.get("url");
+  if (!url || !/^http:\/\/127\.0\.0\.1:\d+\/files\//.test(url)) return null;
+  return { url, title: fields.get("title") || "Document" };
+}

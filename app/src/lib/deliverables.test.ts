@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { deliverableDownloadUrl, fittedUrl, fittedZoom, parseDeliverable, versionPath, zoomReport } from "./deliverables";
+import { describe, expect, test } from "bun:test";
+import { deliverableDownloadUrl, fittedUrl, fittedZoom, parseDeliverable, shownDocument, versionPath, zoomReport } from "./deliverables";
 
 const path = ".chauffeur/artifacts/data-loop/index.html";
 test("a document keeps its source identity and only distinct exports", () => {
@@ -53,4 +53,17 @@ test("a zoom pinched back near the fit counts as fitted", () => {
   expect(fittedZoom(1)).toBe(true);
   expect(fittedZoom(1.004)).toBe(true);
   expect(fittedZoom(1.25)).toBe(false);
+});
+
+describe("shownDocument", () => {
+  test("reads the daemon preview and title from the window's fragment", () => {
+    const hash = `#url=${encodeURIComponent("http://127.0.0.1:41000/files/s/ws/a%20b.html")}&title=Cadre+l%C3%A9gal+%26+R%26D`;
+    expect(shownDocument(hash)).toEqual({ url: "http://127.0.0.1:41000/files/s/ws/a%20b.html", title: "Cadre légal & R&D" });
+  });
+
+  test("shows nothing but a daemon preview", () => {
+    expect(shownDocument("")).toBeNull();
+    expect(shownDocument(`#url=${encodeURIComponent("https://example.com/files/a.html")}`)).toBeNull();
+    expect(shownDocument(`#url=${encodeURIComponent("javascript:alert(1)")}`)).toBeNull();
+  });
 });

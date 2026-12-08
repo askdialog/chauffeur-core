@@ -92,5 +92,7 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     chunkSizeWarningLimit: 2000,
+    // The app, and the window a document opens in on its own (src-tauri/src/document_window.rs).
+    rollupOptions: { input: { main: resolve(import.meta.dirname, "index.html"), document: resolve(import.meta.dirname, "document.html") } },
   },
 });
