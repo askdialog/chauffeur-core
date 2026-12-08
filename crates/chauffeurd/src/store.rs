@@ -2072,6 +2072,7 @@ impl Store {
                         message_id: None,
                         suggested_by: None,
                         delegated_answer: None,
+                        merged_pr: None,
                     },
                     ChatEvent::AssistantText {
                         text, message_id, ..
@@ -3468,6 +3469,7 @@ mod tests {
                 message_id: None,
                 suggested_by: None,
                 delegated_answer: None,
+                merged_pr: None,
             },
         )];
         let inserted = store

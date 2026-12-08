@@ -916,7 +916,7 @@ export function ChatConversation({
   // An AskUserQuestion call answered through its question is shown there only.
   const items = useMemo(() => view.items.filter((item) => !(item.kind === "tool" && item.asked)), [view.items]);
   const pastMessages = useMemo(
-    () => view.items.flatMap((item) => (item.kind === "user" && item.depth === 0 && !item.suggestedBy && !item.delegatedAnswer ? [item.text] : [])),
+    () => view.items.flatMap((item) => (item.kind === "user" && item.depth === 0 && !item.suggestedBy && !item.delegatedAnswer && !item.mergedPr ? [item.text] : [])),
     [view.items],
   );
   // Tool calls and thinking between two messages fold into one line, opened on demand.

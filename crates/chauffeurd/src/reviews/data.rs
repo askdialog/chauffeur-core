@@ -9,6 +9,7 @@ const EVIDENCE: &str = "SELECT e.seq,e.workspace_id,e.chat_id,COALESCE(w.title,w
  json_extract(e.payload,'$.event.event.type')='user_message'
  AND json_extract(e.payload,'$.event.event.suggested_by') IS NULL
  AND json_extract(e.payload,'$.event.event.delegated_answer') IS NULL
+ AND json_extract(e.payload,'$.event.event.merged_pr') IS NULL
  AND c.parent_chat IS NULL AND w.parent_id IS NULL AND c.kind='chat'
  AND NOT EXISTS(SELECT 1 FROM routines r WHERE r.workspace_id=w.id)
  AND COALESCE(json_extract(e.payload,'$.event.event.text'),'') NOT LIKE 'Review my Chauffeur sessions%'

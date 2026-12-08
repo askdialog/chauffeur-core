@@ -11,6 +11,7 @@ import type {
   CommentAuthor,
   DelegatedAnswer,
   ContextUsage,
+  MergedPr,
   EventEnvelope,
   JsonValue,
   NoticeLevel,
@@ -45,6 +46,8 @@ export type UserItem = Base & {
   suggestedBy?: CommentAuthor;
   /** The delegated chat whose answer Chauffeur sent, the parent's turn having ended before (story 49). */
   delegatedAnswer?: DelegatedAnswer;
+  /** The pull request Chauffeur saw merged, told to the chat of its workspace and of its parent. */
+  mergedPr?: MergedPr;
 };
 export type AssistantItem = Base & {
   kind: "assistant";
@@ -325,6 +328,7 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
         messageId: event.message_id ?? null,
         ...(event.suggested_by ? { suggestedBy: event.suggested_by } : {}),
         ...(event.delegated_answer ? { delegatedAnswer: event.delegated_answer } : {}),
+        ...(event.merged_pr ? { mergedPr: event.merged_pr } : {}),
       });
 
     case "user_message_delivered": {
@@ -1040,7 +1044,7 @@ export function interruptedMessage(items: readonly ChatItem[]): string | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
     if (item.kind === "turn") return null;
-    if (item.kind !== "user" || item.depth !== 0 || item.queued || item.withdrawn || item.suggestedBy || item.delegatedAnswer) continue;
+    if (item.kind !== "user" || item.depth !== 0 || item.queued || item.withdrawn || item.suggestedBy || item.delegatedAnswer || item.mergedPr) continue;
     return item.text.trim() || null;
   }
   return null;

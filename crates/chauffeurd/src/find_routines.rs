@@ -114,6 +114,7 @@ impl Store {
                    AND json_extract(e.payload, '$.event.scope') = 'chat'
                    AND json_extract(e.payload, '$.event.event.type') = 'user_message'
                    AND json_extract(e.payload, '$.event.event.delegated_answer') IS NULL
+                   AND json_extract(e.payload, '$.event.event.merged_pr') IS NULL
                    AND json_extract(e.payload, '$.event.event.suggested_by') IS NULL
                    AND c.kind = 'chat' AND c.parent_chat IS NULL AND w.parent_id IS NULL
                    AND NOT EXISTS (SELECT 1 FROM daily_reviews r WHERE r.workspace_id = w.id)

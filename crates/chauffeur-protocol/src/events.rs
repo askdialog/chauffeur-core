@@ -322,6 +322,21 @@ pub struct DelegatedAnswer {
     pub title: Option<String>,
 }
 
+/// A pull request Chauffeur saw merged, told to a chat as a message (`user_message`): to the
+/// chat of the workspace whose pull request it is, and to its parent workspace's.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct MergedPr {
+    /// The workspace whose pull request it is: the chat's own, or a child of it.
+    pub workspace: String,
+    pub repo: String,
+    #[ts(type = "number")]
+    pub number: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
+}
+
 /// What the user can do about a failed turn (`turn_ended`'s `remedy`).
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -359,6 +374,11 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         delegated_answer: Option<DelegatedAnswer>,
+        /// The pull request whose merge this message tells, sent by Chauffeur once it saw it
+        /// merged: shown to people; the agent reads it in the text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        merged_pr: Option<MergedPr>,
     },
     /// The agent took in a message sent while it was working.
     UserMessageDelivered {

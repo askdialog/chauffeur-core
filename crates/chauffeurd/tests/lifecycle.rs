@@ -6649,6 +6649,106 @@ if [ -f "$file" ]; then cat "$file"; else echo '[]'; fi"#,
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merged_pull_request_is_told_to_its_workspace_s_chat_and_to_its_parent_s() {
+    use chauffeur_protocol::events::{ChatEvent, MergedPr};
+    let f = fixture(49800);
+    let d = &f.daemon;
+    d.chats
+        .sidecar
+        .use_binary(fake_sidecar(&f.root, &f.root.join("sidecar.log")));
+    // A fake `gh`: the child's branch has PR 7 in repo-a, in the state `pr-state` holds; others have none.
+    let bin = f.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let state = f.root.join("pr-state");
+    std::fs::write(&state, "OPEN").unwrap();
+    fake_tool(
+        &bin,
+        "gh",
+        &format!(
+            r#"case "$(basename "$PWD") $1 $2 $3 $4" in
+  "repo-a pr list --head "*child*) printf '[{{"number":7,"baseRefName":"main","url":"https://example.com/pull/7","state":"%s","title":"Child","isDraft":false,"statusCheckRollup":[],"reviewDecision":"","mergeable":"UNKNOWN","headRefName":"%s","isCrossRepository":false}}]' "$(cat '{state}')" "$4" ;;
+  *" pr list"*) echo '[]' ;;
+  *) exit 1 ;;
+esac"#,
+            state = state.display()
+        ),
+    );
+    let mut vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    let path = format!("{}:{}", bin.display(), vars["PATH"]);
+    vars.insert("PATH".into(), path);
+    d.shell_env.set_vars(vars);
+    let create = |name: &str, parent: Option<String>| CreateWorkspaceParams {
+        name: Some(name.into()),
+        parent,
+        ..Default::default()
+    };
+    let parent = d
+        .workspaces
+        .create(create("orchestrator", None))
+        .await
+        .unwrap()
+        .workspace;
+    let child = d
+        .workspaces
+        .create(create("child", Some(parent.id.clone())))
+        .await
+        .unwrap()
+        .workspace;
+    let parent_chat = new_chat(d, &parent.id).await;
+    let child_chat = new_chat(d, &child.id).await;
+    let told = |chat: &str| -> Vec<(String, MergedPr)> {
+        d.store
+            .last_events_of_type(chat, "user_message", 10)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e.event {
+                Event::Chat {
+                    event:
+                        ChatEvent::UserMessage {
+                            text,
+                            merged_pr: Some(pr),
+                            ..
+                        },
+                    ..
+                } => Some((text, pr)),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let read = || async { chauffeurd::prs::status(d, &child.id).await.unwrap() };
+    assert_eq!(read().await[0].state.as_deref(), Some("OPEN"));
+    std::fs::write(&state, "MERGED").unwrap();
+    assert_eq!(read().await[0].state.as_deref(), Some("MERGED"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while (told(&child_chat.id).is_empty() || told(&parent_chat.id).is_empty())
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let expected = MergedPr {
+        workspace: child.id.clone(),
+        repo: "repo-a".into(),
+        number: 7,
+        url: Some("https://example.com/pull/7".into()),
+    };
+    let own = told(&child_chat.id);
+    assert_eq!(own.len(), 1, "{own:?}");
+    assert_eq!(own[0].1, expected);
+    assert!(own[0].0.contains("repo-a #7"), "{}", own[0].0);
+    let parents = told(&parent_chat.id);
+    assert_eq!(parents.len(), 1, "{parents:?}");
+    assert_eq!(parents[0].1, expected);
+    assert!(parents[0].0.contains(&child.id), "{}", parents[0].0);
+
+    // Read merged again: told once.
+    read().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(told(&child_chat.id).len(), 1);
+    assert_eq!(told(&parent_chat.id).len(), 1);
+}
+
 /// The number of the PR the header shows for the workspace's own worktree of `repo`.
 async fn pr_number(d: &Arc<Daemon>, workspace: &str, repo: &str) -> Option<u64> {
     chauffeurd::prs::status(d, workspace)
@@ -15821,6 +15921,7 @@ async fn a_published_package_restores_into_linked_worktrees_with_its_chats_quara
             message_id: None,
             suggested_by: None,
             delegated_answer: None,
+            merged_pr: None,
         },
     );
     use chauffeurd::workspace_development_profile::{self as profiles, Profile};
@@ -21357,6 +21458,7 @@ async fn daily_reviews_catch_up_once_with_evidence_and_the_chosen_model() {
             message_id: None,
             suggested_by: None,
             delegated_answer: None,
+            merged_pr: None,
         },
     );
     d.chats.close(&chat.id, true).await.unwrap();
@@ -21484,6 +21586,7 @@ async fn weekly_reviews_wait_for_daily_reports_retry_once_and_carry_history() {
             message_id: None,
             suggested_by: None,
             delegated_answer: None,
+            merged_pr: None,
         },
     );
     let today = Local::now().date_naive();
@@ -21546,6 +21649,7 @@ async fn weekly_reviews_wait_for_daily_reports_retry_once_and_carry_history() {
             message_id: None,
             suggested_by: None,
             delegated_answer: None,
+            merged_pr: None,
         },
     );
     // The historical workspace files can disappear; its stored conversation remains readable.
@@ -21835,6 +21939,7 @@ async fn daily_reviews_retry_failed_and_interrupted_starts_in_the_same_chat() {
                 message_id: None,
                 suggested_by: None,
                 delegated_answer: None,
+                merged_pr: None,
             },
         );
         let today = Local::now().date_naive();

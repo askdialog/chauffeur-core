@@ -367,6 +367,7 @@ export type { MergeMethod } from "./MergeMethod";
 export type { MergeOutcome } from "./MergeOutcome";
 export type { MergePrsParams } from "./MergePrsParams";
 export type { MergePrsResult } from "./MergePrsResult";
+export type { MergedPr } from "./MergedPr";
 export type { MobileConfigureParams } from "./MobileConfigureParams";
 export type { MobileHostCall } from "./MobileHostCall";
 export type { MobileHostStatus } from "./MobileHostStatus";

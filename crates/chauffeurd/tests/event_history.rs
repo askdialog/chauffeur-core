@@ -20,6 +20,7 @@ fn append(store: &Store, workspace: &str, chat: &str, registry: bool) -> i64 {
                 message_id: None,
                 suggested_by: None,
                 delegated_answer: None,
+                merged_pr: None,
             },
         }
     };
