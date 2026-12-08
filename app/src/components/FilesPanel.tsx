@@ -28,7 +28,7 @@ import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import type { GotoLine } from "./CodeEditor";
 import { FileLinkContext, REVEAL_LABEL, useFileLinker, useFileMenu } from "./FileLinks";
 import { useWorkspaceFileLinker } from "./WorkspaceFileLinker";
-import { CommentedMarkdown, useFileComments, useFileShare } from "./FileComments";
+import { CommentedFile, useFileComments, useFileShare } from "./FileComments";
 import { ShareDialog } from "./design/ShareDialog";
 import { Button, cx, EmptyState, IconButton, Kbd, Spinner } from "./ui";
 
@@ -898,7 +898,7 @@ function FileView({
             {formatSize(content.size)}: open it in your editor.
           </EmptyState>
         ) : showPreview ? (
-          <CommentedMarkdown
+          <CommentedFile
             workspaceId={workspaceId}
             path={path}
             text={content.text ?? ""}

@@ -1,15 +1,17 @@
 import type { ChatInfo, DeliverableVersion, FileContent } from "@chauffeur/protocol";
-import { Download, ExternalLink, FileText, History, Maximize2, Minimize2, RefreshCw, Share2, X, ZoomIn, ZoomOut } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Download, ExternalLink, FileText, History, Maximize2, MessageSquare, Minimize2, RefreshCw, Share2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { counts } from "@/lib/comments";
 import { deliverableDownloadUrl, deliverableFormat, type Deliverable, fittedZoom, versionPath, type ZoomAction } from "@/lib/deliverables";
 import { isTauri, openDocumentWindow, openExternal, refreshDocumentWindow } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
 import { client, toast, useApp } from "@/state/app";
-import { useFileShare } from "./FileComments";
+import { CommentedFile, useFileComments, useFileShare } from "./FileComments";
 import { ShareDialog } from "./design/ShareDialog";
 import { DeliverableContext } from "./DeliverableCard";
 import { DeckReader } from "./deck/DeckReader";
 import { HtmlFrame } from "./HtmlFrame";
+import type { HtmlPreview } from "./HtmlPassages";
 import { Button, EmptyState, IconButton, Select, Spinner } from "./ui";
 
 /** The reader belongs to this conversation; closing it never changes the chat or its draft. */
@@ -101,6 +103,7 @@ function DeliverableReader({ workspaceId, document, revision, expanded, onExpand
   const [zoom, setZoom] = useState({ zoom: 1, scale: 1 });
   const command = useRef<((action: ZoomAction) => void) | null>(null);
   const share = useFileShare(workspaceId, chosen);
+  const [panel, setPanel] = useState(false);
   const connection = useApp((s) => s.connection.status);
   useEffect(() => {
     if (connection !== "open") return;
@@ -121,6 +124,16 @@ function DeliverableReader({ workspaceId, document, revision, expanded, onExpand
       ? `${media}&path=${encodeURIComponent(path)}&version=${encodeURIComponent(content.version)}#navpanes=0&view=FitH`
       : null
     : content.preview_url);
+  // The current version's passages take comments (docs/adr/comment-html-documents-in-the-app.md);
+  // an earlier one is read-only. A new channel for each version the frame loads.
+  const commentable = !pdf && version == null && !!url;
+  const comments = useFileComments(workspaceId, commentable ? chosen : null, `${content?.version}:${share?.comments_rev ?? 0}`);
+  const channel = useMemo(() => crypto.randomUUID(), [path, content?.version]);
+  const open = counts(comments.comments).open;
+  const frame = (ref?: Parameters<NonNullable<HtmlPreview["frame"]>>[0]) => content && url && (
+    <HtmlFrame key={`${path}:${content.version}`} url={ref ? `${url}${url.includes("?") ? "&" : "?"}passages=${channel}` : url} title={document.title}
+      fit={expanded ? "page" : "width"} zoom={zoom.zoom} command={command} onZoomed={setZoom} frameRef={ref} />
+  );
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label="Document preview" data-testid="deliverable-preview">
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-3">
@@ -158,6 +171,10 @@ function DeliverableReader({ workspaceId, document, revision, expanded, onExpand
             .catch((reason: unknown) => toast(`Could not download ${document.title}: ${errorMessage(reason)}`, "error"))
             .finally(() => setDownloading(false));
         }}><Download size={13} /> Download {deliverableFormat(path)}</Button>}
+        {commentable && <Button size="sm" variant={panel ? "secondary" : "ghost"} aria-pressed={panel} onClick={() => setPanel(!panel)}
+          title="Select a passage of the document to comment on it" data-testid="document-comments">
+          <MessageSquare size={13} /> Comments{open > 0 && <span className="tabular-nums text-muted">{open}</span>}
+        </Button>}
         <Button size="sm" variant="ghost" onClick={() => setSharing(true)} disabled={!content || !!error}><Share2 size={13} /> Share</Button>
       </div>
       {version != null && (
@@ -176,8 +193,12 @@ function DeliverableReader({ workspaceId, document, revision, expanded, onExpand
         : !content ? <div className="flex flex-1 items-center justify-center gap-2 text-[12px] text-muted" role="status"><Spinner size={14} /> Loading document…</div>
         : !url ? <EmptyState title="Preview unavailable">Ask the agent to regenerate this HTML or PDF document.</EmptyState>
         : pdf ? <iframe key={`${path}:${content.version}`} src={url} title={document.title} className="min-h-0 w-full flex-1 border-0 bg-white" referrerPolicy="no-referrer" />
-        : <HtmlFrame key={`${path}:${content.version}`} url={url} title={document.title} fit={expanded ? "page" : "width"} zoom={zoom.zoom} command={command} onZoomed={setZoom} />}
-      <footer className="shrink-0 border-t border-line px-3 py-2 text-[11px] text-muted">Ask for changes in this conversation. The preview refreshes after each turn.</footer>
+        : commentable ? <div className="min-h-0 flex-1">
+          <CommentedFile workspaceId={workspaceId} path={chosen} state={comments} panel={panel} onPanel={setPanel}
+            html={{ url, title: document.title, channel, frame: (ref) => <div className="flex h-full min-h-0 flex-col">{frame(ref)}</div> }} />
+        </div>
+        : frame()}
+      <footer className="shrink-0 border-t border-line px-3 py-2 text-[11px] text-muted">Ask for changes in this conversation{commentable && ", or select a passage to comment on it"}. The preview refreshes after each turn.</footer>
     </section>
   );
 }

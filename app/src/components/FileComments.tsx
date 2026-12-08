@@ -1,4 +1,5 @@
-// A markdown file's comments in the Files tab (story 57), against the daemon: read and changed
+// A markdown file's comments in the Files tab (story 57), and an HTML document's in the chat's
+// document reader (docs/adr/comment-html-documents-in-the-app.md), against the daemon: read and changed
 // through `files.comment*`, "Send N new" to the chat that wrote the file or another, and the
 // file's share (its reviewers' comments come back through the daemon). The view is
 // PassageComments; the rules live in the daemon (file_comments.rs).
@@ -10,6 +11,7 @@ import { chatLabel, openChats } from "@/lib/chatTabs";
 import { counts } from "@/lib/comments";
 import { errorMessage } from "@/lib/rpc";
 import { chatsOf, client, sendNow, setDesignShare, toast, useApp } from "@/state/app";
+import type { HtmlPreview } from "./HtmlPassages";
 import { type CommentActions, PassageComments } from "./PassageComments";
 import { Button, Select } from "./ui";
 
@@ -68,17 +70,18 @@ export function useFileComments(workspaceId: string, path: string | null, revisi
   return { ...state, reload: load };
 }
 
-export function CommentedMarkdown({
+/** A file with its comments: a markdown file's `text`, rendered, or an HTML document's `html`. */
+export function CommentedFile({
   workspaceId,
   path,
   text,
+  html,
   state,
   panel,
   onPanel,
-}: {
+}: ({ text: string; html?: never } | { text?: never; html: HtmlPreview }) & {
   workspaceId: string;
   path: string;
-  text: string;
   state: FileComments;
   panel: boolean;
   onPanel: (open: boolean) => void;
@@ -177,7 +180,7 @@ export function CommentedMarkdown({
 
   return (
     <PassageComments
-      text={text}
+      {...(html ? { html } : { text: text ?? "" })}
       comments={state.comments}
       me={state.me}
       error={state.error}

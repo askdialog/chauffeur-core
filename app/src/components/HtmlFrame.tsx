@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MutableRefObject } from "react";
+import { useEffect, useRef, type MutableRefObject, type RefObject } from "react";
 import { type FitMode, fittedUrl, type ZoomAction, zoomReport } from "@/lib/deliverables";
 
 /** The document is framed at the reader's own size, as a browser or Claude shows it: it lays itself
@@ -7,11 +7,14 @@ import { type FitMode, fittedUrl, type ZoomAction, zoomReport } from "@/lib/deli
  * (crates/chauffeurd/src/deliverable_fit.js). The page owns its zoom: the reader sends it only on
  * load (a new version keeps the zoom), its buttons as commands, never back the zoom the page
  * reports, which made a pinch oscillate. */
-export function HtmlFrame({ url, title, fit, zoom, command, onZoomed }: {
+export function HtmlFrame({ url, title, fit, zoom, command, onZoomed, frameRef }: {
   url: string; title: string; fit: FitMode; zoom: number; command: MutableRefObject<((action: ZoomAction) => void) | null>;
   onZoomed: (zoom: { zoom: number; scale: number }) => void;
+  /** The iframe, for a caller that talks to the document too (its passages' comments). */
+  frameRef?: RefObject<HTMLIFrameElement | null>;
 }) {
-  const frame = useRef<HTMLIFrameElement>(null);
+  const own = useRef<HTMLIFrameElement>(null);
+  const frame = frameRef ?? own;
   const send = (message: object) => frame.current?.contentWindow?.postMessage(message, "*");
   command.current = (action) => send({ type: "chauffeur:zoom", action });
   const loadedZoom = useRef(zoom);
