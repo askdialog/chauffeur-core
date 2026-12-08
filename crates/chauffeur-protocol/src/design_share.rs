@@ -186,6 +186,11 @@ pub struct ShareSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub team_domain: Option<String>,
+    /// The owner's own Google Workspace domain, for the owner only: what their page may open the
+    /// share to ("anyone at ..."). None for a reviewer and for a personal Google account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub my_team_domain: Option<String>,
     /// The comments that mention the reader and that they have not opened yet.
     #[serde(default)]
     pub unread_mentions: Vec<String>,

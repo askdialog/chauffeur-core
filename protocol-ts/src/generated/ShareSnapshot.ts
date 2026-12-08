@@ -36,6 +36,11 @@ people: Array<CommentAuthor>,
  */
 team_domain?: string, 
 /**
+ * The owner's own Google Workspace domain, for the owner only: what their page may open the
+ * share to ("anyone at ..."). None for a reviewer and for a personal Google account.
+ */
+my_team_domain?: string, 
+/**
  * The comments that mention the reader and that they have not opened yet.
  */
 unread_mentions: Array<string>, files: Array<ShareFile>, comments: Array<DesignComment>, viewers: Array<string>, online: boolean, last_push_at?: number, };

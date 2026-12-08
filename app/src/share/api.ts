@@ -78,4 +78,7 @@ export const api = {
   /** The owner, from their own page: the whole list of reviewers.*/
   setReviewers: (id: string, reviewers: string[]) =>
     call<ShareStatus>(`/v1/shares/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ reviewers }) }),
+  /** The owner: open the share to their whole Google Workspace domain, or close it again. */
+  setTeam: (id: string, team: boolean) =>
+    call<ShareStatus>(`/v1/shares/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ team }) }),
 };
