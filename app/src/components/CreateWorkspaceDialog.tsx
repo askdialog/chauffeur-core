@@ -69,7 +69,7 @@ import { useForge } from "@/state/gitlab";
 import { ClaudeArtifactImport } from "./ClaudeArtifactImport";
 import { RepoPopover } from "./RepoPicker";
 import { useWorkspaceRepoSelection } from "./useWorkspaceRepoSelection";
-import { Button, cx, DesignOnlyMode, Kbd, Modal, Popover, ReadOnlyMode } from "./ui";
+import { Button, cx, DesignOnlyMode, Kbd, Modal, Popover, ReadOnlyMode, searchFieldProps } from "./ui";
 import { signIn, useIdentity } from "@/state/identity";
 import { kbd } from "../lib/keys";
 
@@ -988,6 +988,7 @@ function TicketPopover({
         <Search size={13} className="shrink-0 text-faint" />
         <input
           data-autofocus
+          {...searchFieldProps}
           className="h-full min-w-0 flex-1 bg-transparent text-[12.5px] text-fg placeholder:text-faint focus:outline-none"
           placeholder="Search Linear, or paste a ticket, parent issue or milestone link…"
           value={search.query}
