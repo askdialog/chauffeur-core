@@ -26,7 +26,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { type CSSProperties, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { useShallow } from "zustand/react/shallow";
 import { remountLocation, firstItemKey, type ListLocation } from "@/lib/chatList";
@@ -48,7 +48,7 @@ import {
 import { onMenuAction } from "@/lib/native";
 import { tabPercent } from "@/lib/context";
 import { revealChatRow, scrollToChatRow } from "@/lib/chatRowScroll";
-import { CHAT_LIST_HEADER as LIST_HEADER, CHAT_ROW_ESTIMATE, type ChatScrollIntent } from "@/lib/chatScroll";
+import { CHAT_LIST_HEADER as LIST_HEADER, CHAT_ROW_ESTIMATE, type ChatScrollIntent, estimateChatRowHeight } from "@/lib/chatScroll";
 import { useChatScroll } from "./useChatScroll";
 import { Deliverables } from "@/components/Deliverables";
 import { errorMessage } from "@/lib/rpc";
@@ -931,6 +931,7 @@ export function ChatConversation({
     if (useApp.getState().searchTarget?.chat === chat.id) clearSearchMatch();
   }, [chat.id]);
   const mount = useListMount(rows, partial, atBottom || scrollIntent.current.following, scroller);
+  const heights = useRowHeights(rows, root, mount.epoch);
   const { refresh: refreshScroll, toTop, toBottom, userScroll } = useChatScroll(list, scroller, jumping, navigation, scrollIntent, mount.epoch, mount.initial, cancelSearchNavigation);
   const revealedThread = useRef<{ key: string; scroller: HTMLElement } | null>(null);
   // A thread a mention opened: its message brought into view, then the thread itself.
@@ -1274,12 +1275,14 @@ export function ChatConversation({
             data={rows}
             // Rounded heights accumulate drift in long chats; delayed measurements expose a
             // frame with stale offsets when rows enter the viewport or streamed text wraps.
-            itemSize={measureChatRow}
+            itemSize={heights.measure}
             // Unmeasured rows count as this height. Left to itself, Virtuoso measures the first row
             // and gives its height to every row it has not rendered yet: a long first message, such as a
             // child workspace's brief, then makes the list much taller than it is. Scrolling up from
             // the bottom, it shrinks under the reader, and WebKit puts them back at the bottom.
-            defaultItemHeight={CHAT_ROW_ESTIMATE}
+            defaultItemHeight={heights.estimates.length > 0 ? undefined : CHAT_ROW_ESTIMATE}
+            // Read only while nothing is measured, like defaultItemHeight, which would take precedence.
+            heightEstimates={heights.estimates}
             skipAnimationFrameInResizeObserver
             computeItemKey={(_, row) => row.key}
             initialTopMostItemIndex={0}
@@ -1644,8 +1647,30 @@ function useListMount(rows: ChatRow[], partial: boolean, atBottom: boolean, scro
 
 const NO_CHATS: ChatInfo[] = [];
 
-function measureChatRow(element: HTMLElement) {
-  return element.getBoundingClientRect().height;
+/**
+ * What each row is expected to measure when the list mounts: its height when last drawn at this
+ * width, else an estimate from its text. Virtuoso only reads them while it has measured nothing.
+ */
+function useRowHeights(rows: ChatRow[], root: RefObject<HTMLElement | null>, epoch: number) {
+  const drawn = useRef(new Map<string, { width: number; height: number }>());
+  const current = useRef(rows);
+  current.current = rows;
+  const measure = useCallback((element: HTMLElement) => {
+    const box = element.getBoundingClientRect();
+    const row = current.current[Number(element.dataset.index)];
+    if (row) drawn.current.set(row.key, { width: Math.round(box.width), height: box.height });
+    return box.height;
+  }, []);
+  const estimates = useMemo(() => {
+    const width = Math.round(root.current?.clientWidth ?? 0) || 1000;
+    return current.current.map((row) => {
+      const known = drawn.current.get(row.key);
+      // A scrollbar may take a few pixels from the rows.
+      return known && Math.abs(known.width - width) <= 16 ? known.height : estimateChatRowHeight(row, width);
+    });
+    // Read once per mount of the list: later estimates would be ignored.
+  }, [epoch, rows.length === 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  return { measure, estimates };
 }
 
 const listComponents = {
