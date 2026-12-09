@@ -326,6 +326,19 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
 export const inputClass =
   "h-7 w-full rounded-md border border-line bg-bg px-2 text-[12.5px] text-fg placeholder:text-faint focus:border-accent/60 focus:outline-none";
 
+/**
+ * A picker's search field: no capital, correction or suggestion from macOS. One it made ("ch"
+ * turned into "Ch", underlined in blue) is dismissed by the next click, which then never reaches
+ * the row it was meant for.
+ */
+export const searchFieldProps = {
+  autoComplete: "off",
+  autoCorrect: "off",
+  autoCapitalize: "off",
+  spellCheck: false,
+  writingsuggestions: "false",
+} as const;
+
 export interface SelectOption<T extends string> {
   value: T;
   /** On the button, and in the menu unless `name` is given. */

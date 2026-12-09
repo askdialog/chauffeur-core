@@ -14,7 +14,7 @@ import { suggestedRepoName } from "@/lib/newRepo";
 import { forgeName } from "@/lib/forge";
 import { useForge } from "@/state/gitlab";
 import { NewRepoForm } from "./NewRepoForm";
-import { Button, cx, Kbd, Popover } from "./ui";
+import { Button, cx, Kbd, Popover, searchFieldProps } from "./ui";
 import { useRepoPicker } from "./useRepoPicker";
 
 const WIDTH = 470;
@@ -77,6 +77,7 @@ export function RepoPopover({
         <Search size={13} className="shrink-0 text-faint" />
         <input
           data-autofocus
+          {...searchFieldProps}
           className="h-full min-w-0 flex-1 bg-transparent text-[12.5px] text-fg placeholder:text-faint focus:outline-none"
           placeholder={gitlab ? "Filter projects…" : "Filter repos, or paste a GitHub URL…"}
           value={filter}

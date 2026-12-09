@@ -51,6 +51,9 @@ domTest("new workspace uses cached defaults, loads only requested pages and keep
     await click('[data-testid="add-repo"]');
     await until(() => pages.length === 1);
     expect(document.querySelector('[data-repo="default-outside-page"]')?.getAttribute("aria-selected")).toBe("true");
+    // A correction macOS makes in the search ("ch" → "Ch") would take the next click on a row.
+    const filter = document.querySelector('[data-testid="repo-filter"]');
+    expect(["autocorrect", "autocapitalize", "spellcheck", "writingsuggestions"].map((name) => filter?.getAttribute(name))).toEqual(["off", "off", "false", "false"]);
     await act(async () => { first.resolve(page(recent, "next")); });
     await until(() => !!document.querySelector('[data-testid="repos-load-more"]'));
     expect(pages).toHaveLength(1);
