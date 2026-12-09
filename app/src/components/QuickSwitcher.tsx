@@ -67,28 +67,13 @@ function SwitcherPanel() {
     [workspaces, sections, archivedOnly],
   );
   const options = useMemo(() => filterOptions(Object.values(workspaces)), [workspaces]);
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const kept = all.filter((w) => workspaceKept(w, choices));
-    if (!q) return kept.slice(0, 50);
-    return kept
-      .map((w) => {
-        const haystack = [w.slug, w.title ?? "", w.branch, ...w.tickets.map((t) => `${t.identifier} ${t.title ?? ""}`), ...workspaceRepoNames(w)]
-          .join(" ")
-          .toLowerCase();
-        const score = w.slug.toLowerCase().startsWith(q) ? 0 : haystack.includes(q) ? 1 : fuzzy(haystack, q) ? 2 : 3;
-        return { w, score };
-      })
-      .filter((r) => r.score < 3)
-      .sort((a, b) => choices.scope === "archived" ? 0 : a.score - b.score)
-      .map((r) => r.w)
-      .slice(0, 50);
-  }, [all, query, choices]);
-  // A workspace already listed by name is not listed again for its title.
-  const hits = useMemo(() => {
-    const listed = new Set(results.map((w) => w.id));
-    return (result?.hits ?? []).filter((hit) => !(hit.kind === "workspace" && listed.has(hit.workspace_id)));
-  }, [result, results]);
+  // Once something is typed, one list ranked by the daemon: titles, messages, notes and pull
+  // requests, by keywords and by meaning (docs/adr/search-one-ranking.md).
+  const results = useMemo(
+    () => (query.trim() ? [] : all.filter((w) => workspaceKept(w, choices)).slice(0, 50)),
+    [all, query, choices],
+  );
+  const hits = result?.hits ?? [];
 
   // In the Office, the members' quarters first: "go to Carol", or only "Carol".
   const inOffice = useApp((s) => s.officeShown);
@@ -195,7 +180,6 @@ function SwitcherPanel() {
             </button>
           ))}
           {rows === 0 && !searching && <div className="px-3 py-2 text-[12px] text-faint">{archivedOnly ? "No archived workspace matches." : "No workspace matches."}</div>}
-          {searching && results.length > 0 && <div className="px-3 pb-1 pt-2 text-[11px] text-faint">Workspaces</div>}
           {results.map((w, i) => (
             <button
               key={w.id}
@@ -216,7 +200,7 @@ function SwitcherPanel() {
               <div className="px-3 pb-1 pt-2 text-[11px] text-faint">Found in workspaces{hits.length === 50 ? " · the first 50" : ""}</div>
               {loading && <div role="status" className="px-3 py-2 text-[12px] text-faint">Searching…</div>}
               {error && <div role="alert" className="px-3 py-2 text-[12px] text-faint">Could not search: {error}</div>}
-              {!loading && !error && hits.length === 0 && <div className="px-3 py-2 text-[12px] text-faint">{results.length > 0 ? "Nothing else matches." : "Nothing matches."}</div>}
+              {!loading && !error && hits.length === 0 && <div className="px-3 py-2 text-[12px] text-faint">Nothing matches.</div>}
               {hits.map((hit, i) => (
                 <HitRow
                   key={`${hit.kind}:${hit.workspace_id}:${hit.seq ?? hit.path ?? hit.url ?? ""}`}
@@ -283,11 +267,3 @@ function Choice<V extends string>({ label, value, options, onChange }: { label: 
   );
 }
 
-function fuzzy(haystack: string, needle: string): boolean {
-  let i = 0;
-  for (const char of haystack) {
-    if (char === needle[i]) i++;
-    if (i === needle.length) return true;
-  }
-  return false;
-}

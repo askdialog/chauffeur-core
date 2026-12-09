@@ -144,7 +144,6 @@ pub struct DocumentView {
     pub url: Option<String>,
     pub title: String,
     pub at: String,
-    pub archived_at: Option<String>,
 }
 
 /// A pull request as the daemon read it.
@@ -764,7 +763,7 @@ impl Index {
     pub fn describe(&self, documents: &[i64]) -> rusqlite::Result<HashMap<i64, DocumentView>> {
         let mut stmt = self.conn.prepare(
             "SELECT d.id, d.kind, d.workspace_id, d.chat_id, c.title, d.seq, d.path, d.url,
-                    d.title, d.at, w.archived_at
+                    d.title, d.at
              FROM json_each(?1) AS j
              JOIN documents d ON d.id = j.value
              JOIN store.workspaces w ON w.id = d.workspace_id
@@ -791,7 +790,6 @@ impl Index {
                         url: r.get(7)?,
                         title: r.get(8)?,
                         at: r.get(9)?,
-                        archived_at: r.get(10)?,
                     },
                 ))
             },

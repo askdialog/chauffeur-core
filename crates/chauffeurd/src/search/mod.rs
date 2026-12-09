@@ -476,7 +476,7 @@ impl Search {
                 Ok((views, fused, texts))
             })
             .await?;
-        let mut hits: Vec<(SearchHit, f64, Option<String>)> = fused
+        let mut hits: Vec<(SearchHit, f64)> = fused
             .into_iter()
             .filter_map(|hit| {
                 let view = views.get(&hit.document)?;
@@ -499,28 +499,17 @@ impl Search {
                         matched: hit.matched,
                     },
                     hit.score,
-                    view.archived_at.clone(),
                 ))
             })
             .collect();
-        hits.sort_by(|(a, a_score, _), (b, b_score, _)| {
+        hits.sort_by(|(a, a_score), (b, b_score)| {
             b_score.total_cmp(a_score).then_with(|| b.at.cmp(&a.at))
         });
-        if params.filters.state == Some(SearchState::Archived) {
-            // The newest archive first (docs/adr/0041-archive-search-order.md); relevance next.
-            hits.sort_by(|(a, _, a_archived), (b, _, b_archived)| {
-                b_archived
-                    .is_some()
-                    .cmp(&a_archived.is_some())
-                    .then_with(|| b_archived.cmp(a_archived))
-                    .then_with(|| a.workspace_id.cmp(&b.workspace_id))
-            });
-        }
         Ok(SearchResult {
             hits: hits
                 .into_iter()
                 .take(MAX_HITS)
-                .map(|(hit, _, _)| hit)
+                .map(|(hit, _)| hit)
                 .collect(),
             status: self.status().await?,
         })

@@ -80,7 +80,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [0038. Sharing a workspace live, with suggestions](0038-workspace-shares.md) | 2026-10-29 | sign-in and team superseded by [share-with-any-email](share-with-any-email.md), sharing chosen chats allowed by [share-chosen-chats](share-chosen-chats.md) |
 | [0039. Changing a chat's provider with confirmation](0039-changing-a-chats-provider.md) | 2026-10-29 | accepted |
 | [0040. Render code review comments in chat](0040-code-comments.md) | 2026-10-29 | accepted |
-| [0041. Archived search uses the archive date](0041-archive-search-order.md) | 2026-10-29 | accepted |
+| [0041. Archived search uses the archive date](0041-archive-search-order.md) | 2026-10-29 | superseded by [search-one-ranking](search-one-ranking.md) for searches; the archived list with nothing typed keeps this order |
 | [0042. PostgreSQL inside Chauffeur](0042-postgresql-client.md) | 2026-10-29 | where connections are available superseded by [database-connections-for-every-workspace](database-connections-for-every-workspace.md) |
 | [0043. Touch ID before non-SELECT SQL](0043-database-touch-id.md) | 2026-10-29 | accepted |
 | [0044. Fall back to Codex for workspace titles](0044-title-provider-fallback.md) | 2026-10-29 | accepted |
@@ -212,3 +212,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A shared design's link can aim at one screen or one page](links-to-a-design-screen-or-page.md) | 2026-12-04 | accepted |
 | [HTML documents take passage comments in the app's reader](comment-html-documents-in-the-app.md) | 2026-12-08 | accepted |
 | [Routine GitHub pull request reads in Vibe](vibe-routine-github-reads.md) | 2026-12-08 | accepted |
+| [⌘K ranks a search in one list](search-one-ranking.md) | 2026-12-09 | accepted |
