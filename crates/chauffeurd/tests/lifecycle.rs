@@ -783,6 +783,87 @@ async fn children_have_no_count_limit_stay_one_level_deep_and_archive_with_their
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_parent_archive_waits_for_a_child_archive_already_running() {
+    let f = fixture(46400);
+    let d = &f.daemon;
+    let create = |name: &str, parent: Option<String>| CreateWorkspaceParams {
+        repos: vec!["repo-a".into()],
+        name: Some(name.into()),
+        parent,
+        ..Default::default()
+    };
+    let parent = d
+        .workspaces
+        .create(create("waiting-parent", None))
+        .await
+        .unwrap()
+        .workspace;
+    let child = d
+        .workspaces
+        .create(create("busy-child", Some(parent.id.clone())))
+        .await
+        .unwrap()
+        .workspace;
+    // The user archived the child a moment ago: its archive is still at work.
+    d.store
+        .set_workspace_state(&child.id, WorkspaceState::Archiving, None)
+        .unwrap();
+
+    d.workspaces
+        .archive_in_background(&parent.id, false)
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        d.workspaces.row(&parent.id).unwrap().state,
+        WorkspaceState::Archiving,
+        "the parent waits instead of failing on its child"
+    );
+
+    // The child's archive ends with a failed step: the parent's archive takes it over.
+    d.store
+        .set_workspace_state(&child.id, WorkspaceState::CleanupFailed, Some("a step"))
+        .unwrap();
+    eventually("the parent's archive", || {
+        d.workspaces
+            .row(&parent.id)
+            .is_ok_and(|row| row.state == WorkspaceState::Archived)
+    })
+    .await;
+    assert_eq!(
+        d.workspaces.row(&child.id).unwrap().state,
+        WorkspaceState::Archived
+    );
+    assert!(!PathBuf::from(&child.path).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archive_the_last_daemon_left_is_given_back_to_archive_again() {
+    let f = fixture(46440);
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            repos: vec!["repo-a".into()],
+            name: Some("cut-short".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    d.store
+        .set_workspace_state(&ws.id, WorkspaceState::Archiving, None)
+        .unwrap();
+
+    d.workspaces.recover_after_restart();
+
+    let given_back = d.workspaces.get(&ws.id).unwrap();
+    assert_eq!(given_back.state, WorkspaceState::CleanupFailed);
+    assert!(given_back.last_error.unwrap().contains("archive it again"));
+    let archived = d.workspaces.archive(&ws.id, false).await.unwrap();
+    assert_eq!(archived.state, WorkspaceState::Archived);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_background_creation_returns_at_once_and_finishes_later() {
     let f = fixture(46500);
     let d = &f.daemon;
