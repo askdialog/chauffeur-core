@@ -32,7 +32,7 @@ import { RpcError } from "../../rpc/peer.ts";
 import { errorMessage } from "../../log.ts";
 import { AsyncQueue } from "../../util/async-queue.ts";
 import type { AgentSession, SessionChanges, SessionHost } from "../agent.ts";
-import { McpTracker } from "../mcp.ts";
+import { McpTracker, normalizeServerName } from "../mcp.ts";
 import { claudeDeclaration, type Declaration, referencedVariables, unsetReferences } from "../mcp-env.ts";
 import { contextUsageOf } from "./context.ts";
 import { ClaudeEventMapper, notice } from "./events.ts";
@@ -237,6 +237,7 @@ export class ClaudeSession implements AgentSession {
           { clones: this.params.source_clones ?? [], cwd },
           this.params.board_file,
           this.params.unattended?.protected_branches,
+          (toolName) => this.readOnlyMcpTool(toolName),
         ),
         abortController: this.abortController,
         stderr: (data) => this.host.log.debug(`claude: ${data.trimEnd()}`),
@@ -301,6 +302,26 @@ export class ClaudeSession implements AgentSession {
     return servers
       .filter((server) => server.source !== "sdk" && server.config?.type !== "sdk")
       .map((server) => mcpServerOf(server, check));
+  }
+
+  /**
+   * Whether Claude Code reports the MCP tool as marked read-only by its server, asked at each call:
+   * a server may connect, or change its tools, during the session. False when it cannot tell.
+   */
+  private async readOnlyMcpTool(toolName: string): Promise<boolean> {
+    const read = this.query?.mcpServerStatus;
+    if (!this.query || typeof read !== "function") return false;
+    try {
+      const servers = await read.call(this.query);
+      return servers.some((server) =>
+        (server.tools ?? []).some(
+          (tool) => `mcp__${normalizeServerName(server.name)}__${tool.name}` === toolName && tool.annotations?.readOnly === true,
+        ),
+      );
+    } catch (error) {
+      this.host.log.warn("could not read the MCP tools' annotations", errorMessage(error));
+      return false;
+    }
   }
 
   /** A server's declaration, read once per session (the file is read again by the next one). */

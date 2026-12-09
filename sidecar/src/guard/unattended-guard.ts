@@ -1,8 +1,9 @@
 // The guard of a chat in a workspace a weekly review made to prepare a code fix without the user
 // (docs/adr/reviews-subjects-and-decisions.md). Its agent commits and pushes its own branch and
 // opens a draft pull request; it never merges, never marks a pull request ready, never closes one,
-// never pushes to a base branch, and never writes to GitHub or GitLab otherwise; its MCP tools are
-// Chauffeur's only. The read-only guard's reading of GitHub and GitLab writes is reused.
+// never pushes to a base branch, and never writes to GitHub or GitLab otherwise; of other MCP
+// servers, it only calls the tools they mark read-only. The read-only guard's reading of GitHub and
+// GitLab writes is reused.
 //
 // A guard rail on what the agent writes, not a sandbox: a program that reaches GitHub by itself (a
 // script of the repo, a `git push` with no destination from a base branch checked out) is not seen.
@@ -15,7 +16,7 @@ export const UNATTENDED_DENIAL =
   "Merging, marking a pull request ready, closing one, pushing to a base branch and any other change on GitHub, GitLab or another system are the user's: say in your last message what you would have done.";
 
 export const UNATTENDED_TOOL_DENIAL =
-  "This workspace prepares a review's fix without the user: tools that reach other systems are not used here. Say in your last message what you would have done with it.";
+  "This workspace prepares a review's fix without the user: tools that change other systems are not used here, only those their server marks read-only. Say in your last message what you would have done with it.";
 
 /** `gh pr edit` options that change only the pull request's own text. */
 const TEXT_ONLY = new Set(["-t", "--title", "-b", "--body", "-F", "--body-file"]);
@@ -36,9 +37,12 @@ export function unattendedRefusal(command: string, protectedBranches: string[]):
   return undefined;
 }
 
-/** The refusal of a tool by its name: an MCP tool that is not Chauffeur's own. */
-export function unattendedToolRefusal(toolName: string): string | undefined {
-  return toolName.startsWith("mcp__") && !toolName.startsWith("mcp__chauffeur__") ? UNATTENDED_TOOL_DENIAL : undefined;
+/**
+ * The refusal of a tool by its name: an MCP tool that is not Chauffeur's own, unless its server
+ * marks it read-only (`readOnlyHint`), which reads another system without changing it.
+ */
+export function unattendedToolRefusal(toolName: string, readOnly = false): string | undefined {
+  return toolName.startsWith("mcp__") && !toolName.startsWith("mcp__chauffeur__") && !readOnly ? UNATTENDED_TOOL_DENIAL : undefined;
 }
 
 /** A draft opened, or its own title and description edited. */
