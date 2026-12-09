@@ -1942,7 +1942,6 @@ pub struct SearchFilters {
 #[serde(rename_all = "snake_case")]
 pub enum SearchState {
     Active,
-    /// Ordered by archive date first, the newest archive first (docs/adr/0041-archive-search-order.md).
     Archived,
 }
 

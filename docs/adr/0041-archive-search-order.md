@@ -1,7 +1,7 @@
 # 0041. Archived search uses the archive date
 
 - **Date:** 2026-10-29
-- **Status:** accepted
+- **Status:** superseded by [search-one-ranking](search-one-ranking.md) for searches; the archived list with nothing typed keeps this order
 
 ## Context
 
