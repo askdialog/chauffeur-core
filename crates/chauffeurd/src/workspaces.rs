@@ -1290,18 +1290,36 @@ impl WorkspaceManager {
     /// `creating` for good (its task went with it, and a `creating` workspace cannot be archived).
     /// A creation is given up like a failed one, so its name can be used again; a restore leaves
     /// the workspace archived for another try.
+    ///
+    /// An archive cut short stays `archiving` for good too, refused by any other archive, its
+    /// parent's included: it is given back `cleanup_failed`, to archive again.
     pub fn recover_after_restart(&self) {
         let d = self.d();
-        let stranded: Vec<WorkspaceRow> = match d.store.list_workspaces() {
-            Ok(rows) => rows
-                .into_iter()
-                .filter(|row| row.state == WorkspaceState::Creating)
-                .collect(),
+        let rows = match d.store.list_workspaces() {
+            Ok(rows) => rows,
             Err(error) => {
-                tracing::error!(%error, "could not look for unfinished creations");
+                tracing::error!(%error, "could not look for unfinished creations and archives");
                 return;
             }
         };
+        for row in rows
+            .iter()
+            .filter(|row| row.state == WorkspaceState::Archiving)
+        {
+            tracing::warn!(
+                workspace = row.slug,
+                "giving back an archive the last daemon left"
+            );
+            let _ = self.set_state(
+                &row.id,
+                WorkspaceState::CleanupFailed,
+                Some("archive interrupted when Chauffeur stopped: archive it again".into()),
+            );
+        }
+        let stranded: Vec<WorkspaceRow> = rows
+            .into_iter()
+            .filter(|row| row.state == WorkspaceState::Creating)
+            .collect();
         if stranded.is_empty() {
             return;
         }
@@ -2888,6 +2906,24 @@ impl WorkspaceManager {
         Ok(())
     }
 
+    /// A child of `parent` as it is once the archive running on it, if any, ended: `archived`, or
+    /// `cleanup_failed` for the parent's archive to try again. An archive the last daemon left is
+    /// `cleanup_failed` from the start (see recover_after_restart), so `archiving` always ends.
+    async fn after_its_archive(&self, parent: &str, child: WorkspaceRow) -> Result<WorkspaceRow> {
+        let mut child = child;
+        if child.state == WorkspaceState::Archiving {
+            self.progress(
+                parent,
+                format!("waiting for {} to finish archiving", child.slug),
+            );
+        }
+        while child.state == WorkspaceState::Archiving {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            child = self.row(&child.id)?;
+        }
+        Ok(child)
+    }
+
     /// Archives a workspace that may be (see check_archivable); `force` archives it even when a
     /// cleanup step failed.
     async fn archive_checked(&self, row: WorkspaceRow, force: bool) -> Result<WorkspaceInfo> {
@@ -2902,6 +2938,11 @@ impl WorkspaceManager {
             })
             .collect();
         for child in children {
+            // A child the user is archiving already: its archive ends first, then this one goes on.
+            let child = self.after_its_archive(&row.id, child).await?;
+            if child.state == WorkspaceState::Archived {
+                continue;
+            }
             // Moved to another machine, it comes back first and is archived here once back.
             if Box::pin(crate::cloud_transfer_driver::archive_moved(&d, &child.id))
                 .await?
