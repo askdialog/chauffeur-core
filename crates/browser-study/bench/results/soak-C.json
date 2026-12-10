@@ -1,0 +1,1420 @@
+{
+  "setup": "C",
+  "iterations": 100,
+  "series": [
+    {
+      "turn": 1,
+      "calls": 4,
+      "totalMb": 1016,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 201,
+        "chrome gpu": 89,
+        "chrome network": 60,
+        "chrome other helper": 39,
+        "chrome renderer": 621,
+        "prototype shim": 3
+      }
+    },
+    {
+      "turn": 2,
+      "calls": 8,
+      "totalMb": 1040,
+      "byKind": {
+        "prototype broker": 5,
+        "chrome browser": 185,
+        "chrome gpu": 76,
+        "chrome network": 58,
+        "chrome other helper": 36,
+        "chrome renderer": 680,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 3,
+      "calls": 12,
+      "totalMb": 1143,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 181,
+        "chrome gpu": 80,
+        "chrome network": 58,
+        "chrome other helper": 36,
+        "chrome renderer": 782,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 4,
+      "calls": 16,
+      "totalMb": 1194,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 179,
+        "chrome gpu": 77,
+        "chrome network": 57,
+        "chrome other helper": 36,
+        "chrome renderer": 841,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 5,
+      "calls": 22,
+      "totalMb": 929,
+      "byKind": {
+        "prototype broker": 5,
+        "chrome browser": 184,
+        "chrome gpu": 91,
+        "chrome network": 62,
+        "chrome other helper": 36,
+        "chrome renderer": 549,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 6,
+      "calls": 26,
+      "totalMb": 962,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 173,
+        "chrome gpu": 78,
+        "chrome network": 57,
+        "chrome other helper": 35,
+        "chrome renderer": 612,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 7,
+      "calls": 30,
+      "totalMb": 1182,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 178,
+        "chrome gpu": 78,
+        "chrome network": 59,
+        "chrome other helper": 36,
+        "chrome renderer": 824,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 8,
+      "calls": 34,
+      "totalMb": 1186,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 178,
+        "chrome gpu": 79,
+        "chrome network": 59,
+        "chrome other helper": 36,
+        "chrome renderer": 828,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 9,
+      "calls": 38,
+      "totalMb": 1260,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 179,
+        "chrome gpu": 79,
+        "chrome network": 59,
+        "chrome other helper": 36,
+        "chrome renderer": 900,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 10,
+      "calls": 44,
+      "totalMb": 932,
+      "byKind": {
+        "prototype broker": 5,
+        "chrome browser": 185,
+        "chrome gpu": 100,
+        "chrome network": 65,
+        "chrome other helper": 36,
+        "chrome renderer": 540,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 11,
+      "calls": 48,
+      "totalMb": 1017,
+      "byKind": {
+        "prototype broker": 5,
+        "chrome browser": 185,
+        "chrome gpu": 99,
+        "chrome network": 65,
+        "chrome other helper": 36,
+        "chrome renderer": 625,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 12,
+      "calls": 52,
+      "totalMb": 1049,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 181,
+        "chrome gpu": 81,
+        "chrome network": 61,
+        "chrome other helper": 36,
+        "chrome renderer": 684,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 13,
+      "calls": 56,
+      "totalMb": 1197,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 182,
+        "chrome gpu": 81,
+        "chrome network": 61,
+        "chrome other helper": 36,
+        "chrome renderer": 831,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 14,
+      "calls": 60,
+      "totalMb": 1233,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 182,
+        "chrome gpu": 81,
+        "chrome network": 60,
+        "chrome other helper": 36,
+        "chrome renderer": 868,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 15,
+      "calls": 66,
+      "totalMb": 967,
+      "byKind": {
+        "prototype broker": 5,
+        "chrome browser": 190,
+        "chrome gpu": 98,
+        "chrome network": 74,
+        "chrome other helper": 36,
+        "chrome renderer": 561,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 16,
+      "calls": 70,
+      "totalMb": 1086,
+      "byKind": {
+        "prototype broker": 5,
+        "chrome browser": 190,
+        "chrome gpu": 98,
+        "chrome network": 75,
+        "chrome other helper": 36,
+        "chrome renderer": 679,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 17,
+      "calls": 74,
+      "totalMb": 1241,
+      "byKind": {
+        "prototype broker": 5,
+        "chrome browser": 191,
+        "chrome gpu": 98,
+        "chrome network": 75,
+        "chrome other helper": 36,
+        "chrome renderer": 833,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 18,
+      "calls": 78,
+      "totalMb": 1275,
+      "byKind": {
+        "prototype broker": 5,
+        "chrome browser": 193,
+        "chrome gpu": 94,
+        "chrome network": 75,
+        "chrome other helper": 37,
+        "chrome renderer": 870,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 19,
+      "calls": 82,
+      "totalMb": 1331,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 189,
+        "chrome gpu": 93,
+        "chrome network": 74,
+        "chrome other helper": 36,
+        "chrome renderer": 932,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 20,
+      "calls": 88,
+      "totalMb": 988,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 143,
+        "chrome gpu": 78,
+        "chrome network": 60,
+        "chrome other helper": 30,
+        "chrome renderer": 672,
+        "prototype shim": 2,
+        "other": 0
+      }
+    },
+    {
+      "turn": 21,
+      "calls": 92,
+      "totalMb": 978,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 135,
+        "chrome gpu": 71,
+        "chrome network": 52,
+        "chrome other helper": 30,
+        "chrome renderer": 685,
+        "prototype shim": 2,
+        "other": 0
+      }
+    },
+    {
+      "turn": 22,
+      "calls": 96,
+      "totalMb": 977,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 136,
+        "chrome gpu": 71,
+        "chrome network": 49,
+        "chrome other helper": 29,
+        "chrome renderer": 687,
+        "prototype shim": 2,
+        "other": 0
+      }
+    },
+    {
+      "turn": 23,
+      "calls": 100,
+      "totalMb": 1096,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 129,
+        "chrome gpu": 70,
+        "chrome network": 49,
+        "chrome other helper": 30,
+        "chrome renderer": 813,
+        "prototype shim": 2,
+        "other": 0
+      }
+    },
+    {
+      "turn": 24,
+      "calls": 104,
+      "totalMb": 1079,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 139,
+        "chrome gpu": 70,
+        "chrome network": 53,
+        "chrome other helper": 29,
+        "chrome renderer": 782,
+        "prototype shim": 2,
+        "other": 0
+      }
+    },
+    {
+      "turn": 25,
+      "calls": 110,
+      "totalMb": 880,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 140,
+        "chrome gpu": 79,
+        "chrome network": 56,
+        "chrome other helper": 31,
+        "chrome renderer": 569,
+        "prototype shim": 2,
+        "other": 0
+      }
+    },
+    {
+      "turn": 26,
+      "calls": 114,
+      "totalMb": 921,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 136,
+        "chrome gpu": 73,
+        "chrome network": 54,
+        "chrome other helper": 30,
+        "chrome renderer": 621,
+        "prototype shim": 2,
+        "other": 0
+      }
+    },
+    {
+      "turn": 27,
+      "calls": 118,
+      "totalMb": 851,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 126,
+        "chrome gpu": 73,
+        "chrome network": 52,
+        "chrome other helper": 30,
+        "chrome renderer": 567,
+        "prototype shim": 2,
+        "other": 0
+      }
+    },
+    {
+      "turn": 28,
+      "calls": 122,
+      "totalMb": 948,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 140,
+        "chrome gpu": 74,
+        "chrome network": 56,
+        "chrome other helper": 31,
+        "chrome renderer": 642,
+        "prototype shim": 2,
+        "other": 0
+      }
+    },
+    {
+      "turn": 29,
+      "calls": 126,
+      "totalMb": 960,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 141,
+        "chrome gpu": 74,
+        "chrome network": 56,
+        "chrome other helper": 32,
+        "chrome renderer": 652,
+        "prototype shim": 1,
+        "other": 0
+      }
+    },
+    {
+      "turn": 30,
+      "calls": 132,
+      "totalMb": 907,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 133,
+        "chrome gpu": 80,
+        "chrome network": 62,
+        "chrome other helper": 31,
+        "chrome renderer": 596,
+        "prototype shim": 1,
+        "other": 0
+      }
+    },
+    {
+      "turn": 31,
+      "calls": 136,
+      "totalMb": 768,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 130,
+        "chrome gpu": 71,
+        "chrome network": 55,
+        "chrome other helper": 32,
+        "chrome renderer": 475,
+        "prototype shim": 2,
+        "other": 0
+      }
+    },
+    {
+      "turn": 32,
+      "calls": 140,
+      "totalMb": 549,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 87,
+        "chrome gpu": 53,
+        "chrome network": 30,
+        "chrome other helper": 21,
+        "chrome renderer": 354,
+        "prototype shim": 2,
+        "other": 0
+      }
+    },
+    {
+      "turn": 33,
+      "calls": 144,
+      "totalMb": 627,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 115,
+        "chrome gpu": 55,
+        "chrome network": 42,
+        "chrome other helper": 22,
+        "chrome renderer": 389,
+        "prototype shim": 2,
+        "other": 0
+      }
+    },
+    {
+      "turn": 34,
+      "calls": 148,
+      "totalMb": 669,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 120,
+        "chrome gpu": 55,
+        "chrome network": 42,
+        "chrome other helper": 22,
+        "chrome renderer": 424,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 35,
+      "calls": 154,
+      "totalMb": 646,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 124,
+        "chrome gpu": 60,
+        "chrome network": 45,
+        "chrome other helper": 24,
+        "chrome renderer": 387,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 36,
+      "calls": 158,
+      "totalMb": 366,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 66,
+        "chrome gpu": 47,
+        "chrome network": 31,
+        "chrome other helper": 18,
+        "chrome renderer": 199,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 37,
+      "calls": 162,
+      "totalMb": 633,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 113,
+        "chrome gpu": 52,
+        "chrome network": 39,
+        "chrome other helper": 19,
+        "chrome renderer": 405,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 38,
+      "calls": 166,
+      "totalMb": 433,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 86,
+        "chrome gpu": 47,
+        "chrome network": 31,
+        "chrome other helper": 18,
+        "chrome renderer": 247,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 39,
+      "calls": 170,
+      "totalMb": 433,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 92,
+        "chrome gpu": 47,
+        "chrome network": 33,
+        "chrome other helper": 19,
+        "chrome renderer": 240,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 40,
+      "calls": 176,
+      "totalMb": 530,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 100,
+        "chrome gpu": 51,
+        "chrome network": 40,
+        "chrome other helper": 21,
+        "chrome renderer": 313,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 41,
+      "calls": 180,
+      "totalMb": 596,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 113,
+        "chrome gpu": 53,
+        "chrome network": 40,
+        "chrome other helper": 20,
+        "chrome renderer": 365,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 42,
+      "calls": 184,
+      "totalMb": 495,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 96,
+        "chrome gpu": 48,
+        "chrome network": 35,
+        "chrome other helper": 18,
+        "chrome renderer": 295,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 43,
+      "calls": 188,
+      "totalMb": 438,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 95,
+        "chrome gpu": 48,
+        "chrome network": 36,
+        "chrome other helper": 18,
+        "chrome renderer": 237,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 44,
+      "calls": 192,
+      "totalMb": 766,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 108,
+        "chrome gpu": 48,
+        "chrome network": 37,
+        "chrome other helper": 19,
+        "chrome renderer": 550,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 45,
+      "calls": 198,
+      "totalMb": 558,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 113,
+        "chrome gpu": 59,
+        "chrome network": 44,
+        "chrome other helper": 21,
+        "chrome renderer": 318,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 46,
+      "calls": 202,
+      "totalMb": 572,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 113,
+        "chrome gpu": 56,
+        "chrome network": 44,
+        "chrome other helper": 21,
+        "chrome renderer": 335,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 47,
+      "calls": 206,
+      "totalMb": 375,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 65,
+        "chrome gpu": 43,
+        "chrome network": 22,
+        "chrome other helper": 16,
+        "chrome renderer": 225,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 48,
+      "calls": 210,
+      "totalMb": 402,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 85,
+        "chrome gpu": 43,
+        "chrome network": 25,
+        "chrome other helper": 17,
+        "chrome renderer": 227,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 49,
+      "calls": 214,
+      "totalMb": 490,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 88,
+        "chrome gpu": 43,
+        "chrome network": 29,
+        "chrome other helper": 17,
+        "chrome renderer": 308,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 50,
+      "calls": 220,
+      "totalMb": 699,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 106,
+        "chrome gpu": 52,
+        "chrome network": 44,
+        "chrome other helper": 91,
+        "chrome renderer": 403,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 51,
+      "calls": 224,
+      "totalMb": 696,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 101,
+        "chrome gpu": 50,
+        "chrome network": 39,
+        "chrome other helper": 66,
+        "chrome renderer": 436,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 52,
+      "calls": 228,
+      "totalMb": 472,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 64,
+        "chrome gpu": 42,
+        "chrome network": 27,
+        "chrome other helper": 42,
+        "chrome renderer": 294,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 53,
+      "calls": 232,
+      "totalMb": 469,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 93,
+        "chrome gpu": 46,
+        "chrome network": 30,
+        "chrome other helper": 37,
+        "chrome renderer": 258,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 54,
+      "calls": 236,
+      "totalMb": 616,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 93,
+        "chrome gpu": 45,
+        "chrome network": 36,
+        "chrome other helper": 38,
+        "chrome renderer": 401,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 55,
+      "calls": 242,
+      "totalMb": 405,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 72,
+        "chrome gpu": 44,
+        "chrome network": 27,
+        "chrome other helper": 39,
+        "chrome renderer": 218,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 56,
+      "calls": 246,
+      "totalMb": 577,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 104,
+        "chrome gpu": 48,
+        "chrome network": 36,
+        "chrome other helper": 39,
+        "chrome renderer": 347,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 57,
+      "calls": 250,
+      "totalMb": 768,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 110,
+        "chrome gpu": 49,
+        "chrome network": 35,
+        "chrome other helper": 44,
+        "chrome renderer": 526,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 58,
+      "calls": 254,
+      "totalMb": 637,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 101,
+        "chrome gpu": 45,
+        "chrome network": 35,
+        "chrome other helper": 49,
+        "chrome renderer": 402,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 59,
+      "calls": 258,
+      "totalMb": 689,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 100,
+        "chrome gpu": 46,
+        "chrome network": 35,
+        "chrome other helper": 46,
+        "chrome renderer": 459,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 60,
+      "calls": 264,
+      "totalMb": 651,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 116,
+        "chrome gpu": 57,
+        "chrome network": 48,
+        "chrome other helper": 67,
+        "chrome renderer": 358,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 61,
+      "calls": 268,
+      "totalMb": 722,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 108,
+        "chrome gpu": 50,
+        "chrome network": 40,
+        "chrome other helper": 73,
+        "chrome renderer": 447,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 62,
+      "calls": 272,
+      "totalMb": 711,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 111,
+        "chrome gpu": 51,
+        "chrome network": 42,
+        "chrome other helper": 69,
+        "chrome renderer": 432,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 63,
+      "calls": 276,
+      "totalMb": 428,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 82,
+        "chrome gpu": 45,
+        "chrome network": 31,
+        "chrome other helper": 20,
+        "chrome renderer": 246,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 64,
+      "calls": 280,
+      "totalMb": 584,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 107,
+        "chrome gpu": 49,
+        "chrome network": 37,
+        "chrome other helper": 20,
+        "chrome renderer": 366,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 65,
+      "calls": 286,
+      "totalMb": 620,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 116,
+        "chrome gpu": 64,
+        "chrome network": 44,
+        "chrome other helper": 21,
+        "chrome renderer": 371,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 66,
+      "calls": 290,
+      "totalMb": 664,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 112,
+        "chrome gpu": 58,
+        "chrome network": 40,
+        "chrome other helper": 19,
+        "chrome renderer": 431,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 67,
+      "calls": 294,
+      "totalMb": 801,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 108,
+        "chrome gpu": 55,
+        "chrome network": 42,
+        "chrome other helper": 20,
+        "chrome renderer": 571,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 68,
+      "calls": 298,
+      "totalMb": 741,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 113,
+        "chrome gpu": 57,
+        "chrome network": 43,
+        "chrome other helper": 21,
+        "chrome renderer": 502,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 69,
+      "calls": 302,
+      "totalMb": 519,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 89,
+        "chrome gpu": 53,
+        "chrome network": 36,
+        "chrome other helper": 19,
+        "chrome renderer": 318,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 70,
+      "calls": 308,
+      "totalMb": 402,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 81,
+        "chrome gpu": 51,
+        "chrome network": 33,
+        "chrome other helper": 20,
+        "chrome renderer": 215,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 71,
+      "calls": 312,
+      "totalMb": 529,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 107,
+        "chrome gpu": 53,
+        "chrome network": 38,
+        "chrome other helper": 21,
+        "chrome renderer": 307,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 72,
+      "calls": 316,
+      "totalMb": 661,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 105,
+        "chrome gpu": 52,
+        "chrome network": 36,
+        "chrome other helper": 20,
+        "chrome renderer": 443,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 73,
+      "calls": 320,
+      "totalMb": 438,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 83,
+        "chrome gpu": 47,
+        "chrome network": 30,
+        "chrome other helper": 17,
+        "chrome renderer": 257,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 74,
+      "calls": 324,
+      "totalMb": 634,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 96,
+        "chrome gpu": 48,
+        "chrome network": 32,
+        "chrome other helper": 18,
+        "chrome renderer": 438,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 75,
+      "calls": 330,
+      "totalMb": 560,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 104,
+        "chrome gpu": 55,
+        "chrome network": 47,
+        "chrome other helper": 21,
+        "chrome renderer": 329,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 76,
+      "calls": 334,
+      "totalMb": 593,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 115,
+        "chrome gpu": 54,
+        "chrome network": 44,
+        "chrome other helper": 21,
+        "chrome renderer": 354,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 77,
+      "calls": 338,
+      "totalMb": 553,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 102,
+        "chrome gpu": 52,
+        "chrome network": 39,
+        "chrome other helper": 20,
+        "chrome renderer": 336,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 78,
+      "calls": 342,
+      "totalMb": 542,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 99,
+        "chrome gpu": 52,
+        "chrome network": 38,
+        "chrome other helper": 20,
+        "chrome renderer": 329,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 79,
+      "calls": 346,
+      "totalMb": 684,
+      "byKind": {
+        "prototype broker": 1,
+        "chrome browser": 88,
+        "chrome gpu": 49,
+        "chrome network": 35,
+        "chrome other helper": 18,
+        "chrome renderer": 491,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 80,
+      "calls": 352,
+      "totalMb": 947,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 116,
+        "chrome gpu": 61,
+        "chrome network": 44,
+        "chrome other helper": 21,
+        "chrome renderer": 701,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 81,
+      "calls": 356,
+      "totalMb": 784,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 115,
+        "chrome gpu": 51,
+        "chrome network": 41,
+        "chrome other helper": 21,
+        "chrome renderer": 552,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 82,
+      "calls": 360,
+      "totalMb": 763,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 111,
+        "chrome gpu": 51,
+        "chrome network": 41,
+        "chrome other helper": 20,
+        "chrome renderer": 536,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 83,
+      "calls": 364,
+      "totalMb": 616,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 100,
+        "chrome gpu": 48,
+        "chrome network": 33,
+        "chrome other helper": 19,
+        "chrome renderer": 411,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 84,
+      "calls": 368,
+      "totalMb": 600,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 100,
+        "chrome gpu": 48,
+        "chrome network": 34,
+        "chrome other helper": 19,
+        "chrome renderer": 396,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 85,
+      "calls": 374,
+      "totalMb": 596,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 119,
+        "chrome gpu": 55,
+        "chrome network": 49,
+        "chrome other helper": 21,
+        "chrome renderer": 347,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 86,
+      "calls": 378,
+      "totalMb": 784,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 116,
+        "chrome gpu": 53,
+        "chrome network": 44,
+        "chrome other helper": 21,
+        "chrome renderer": 547,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 87,
+      "calls": 382,
+      "totalMb": 633,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 101,
+        "chrome gpu": 50,
+        "chrome network": 40,
+        "chrome other helper": 20,
+        "chrome renderer": 418,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 88,
+      "calls": 386,
+      "totalMb": 417,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 81,
+        "chrome gpu": 46,
+        "chrome network": 36,
+        "chrome other helper": 20,
+        "chrome renderer": 231,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 89,
+      "calls": 390,
+      "totalMb": 580,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 106,
+        "chrome gpu": 48,
+        "chrome network": 37,
+        "chrome other helper": 19,
+        "chrome renderer": 365,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 90,
+      "calls": 396,
+      "totalMb": 596,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 119,
+        "chrome gpu": 55,
+        "chrome network": 48,
+        "chrome other helper": 21,
+        "chrome renderer": 349,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 91,
+      "calls": 400,
+      "totalMb": 441,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 90,
+        "chrome gpu": 48,
+        "chrome network": 35,
+        "chrome other helper": 19,
+        "chrome renderer": 245,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 92,
+      "calls": 404,
+      "totalMb": 579,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 96,
+        "chrome gpu": 48,
+        "chrome network": 37,
+        "chrome other helper": 19,
+        "chrome renderer": 375,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 93,
+      "calls": 408,
+      "totalMb": 675,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 113,
+        "chrome gpu": 51,
+        "chrome network": 39,
+        "chrome other helper": 20,
+        "chrome renderer": 450,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 94,
+      "calls": 412,
+      "totalMb": 635,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 107,
+        "chrome gpu": 49,
+        "chrome network": 38,
+        "chrome other helper": 19,
+        "chrome renderer": 416,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 95,
+      "calls": 418,
+      "totalMb": 616,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 118,
+        "chrome gpu": 53,
+        "chrome network": 44,
+        "chrome other helper": 21,
+        "chrome renderer": 375,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 96,
+      "calls": 422,
+      "totalMb": 633,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 104,
+        "chrome gpu": 51,
+        "chrome network": 38,
+        "chrome other helper": 20,
+        "chrome renderer": 416,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 97,
+      "calls": 426,
+      "totalMb": 621,
+      "byKind": {
+        "prototype broker": 3,
+        "chrome browser": 101,
+        "chrome gpu": 48,
+        "chrome network": 37,
+        "chrome other helper": 19,
+        "chrome renderer": 411,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 98,
+      "calls": 430,
+      "totalMb": 455,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 88,
+        "chrome gpu": 44,
+        "chrome network": 29,
+        "chrome other helper": 16,
+        "chrome renderer": 274,
+        "prototype shim": 2
+      }
+    },
+    {
+      "turn": 99,
+      "calls": 434,
+      "totalMb": 546,
+      "byKind": {
+        "prototype broker": 2,
+        "chrome browser": 86,
+        "chrome gpu": 45,
+        "chrome network": 30,
+        "chrome other helper": 17,
+        "chrome renderer": 364,
+        "prototype shim": 1
+      }
+    },
+    {
+      "turn": 100,
+      "calls": 440,
+      "totalMb": 585,
+      "byKind": {
+        "prototype broker": 4,
+        "chrome browser": 117,
+        "chrome gpu": 58,
+        "chrome network": 45,
+        "chrome other helper": 21,
+        "chrome renderer": 339,
+        "prototype shim": 2
+      }
+    }
+  ]
+}

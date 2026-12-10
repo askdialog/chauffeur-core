@@ -1,0 +1,62 @@
+[
+  {
+    "name": "B (option 1, --cdp-endpoint, default context)",
+    "checks": {
+      "agent 2 is logged out (HttpOnly cookie)": false,
+      "agent 2 does not see agent 1's script cookie": false,
+      "agent 2 does not see agent 1's localStorage": false,
+      "agent 2 does not list agent 1's tab": true,
+      "agent 2's tools cannot reach agent 1's cookies through the browser": false,
+      "agent 2 keeps working after agent 1's page crashed": "failed: browser_navigate: ### Error Error: browserBackend.callTool: net::ERR_ABORTED; maybe frame was detached? Call log:",
+      "agent 2 keeps working after agent 1's MCP server was killed": true,
+      "agent 1's pages are closed once its server is gone": true
+    },
+    "seenByAgent2": {
+      "server": "agent1",
+      "cookie": "visible=agent1",
+      "storage": "agent1"
+    },
+    "pagesBefore": 1,
+    "pagesAfterKill": 1
+  },
+  {
+    "name": "B (option 1, --cdp-endpoint --isolated)",
+    "checks": {
+      "agent 2 is logged out (HttpOnly cookie)": true,
+      "agent 2 does not see agent 1's script cookie": true,
+      "agent 2 does not see agent 1's localStorage": true,
+      "agent 2 does not list agent 1's tab": true,
+      "agent 2's tools cannot reach agent 1's cookies through the browser": false,
+      "agent 2 keeps working after agent 1's page crashed": true,
+      "agent 2 keeps working after agent 1's MCP server was killed": true,
+      "agent 1's pages are closed once its server is gone": true
+    },
+    "seenByAgent2": {
+      "server": "anonymous",
+      "cookie": "",
+      "storage": null
+    },
+    "pagesBefore": 3,
+    "pagesAfterKill": 2
+  },
+  {
+    "name": "C (option 2 prototype)",
+    "checks": {
+      "agent 2 is logged out (HttpOnly cookie)": true,
+      "agent 2 does not see agent 1's script cookie": true,
+      "agent 2 does not see agent 1's localStorage": true,
+      "agent 2 does not list agent 1's tab": true,
+      "agent 2's tools cannot reach agent 1's cookies through the browser": true,
+      "agent 2 keeps working after agent 1's page crashed": true,
+      "agent 2 keeps working after agent 1's MCP server was killed": true,
+      "agent 1's pages are closed once its server is gone": true
+    },
+    "seenByAgent2": {
+      "server": "anonymous",
+      "cookie": "",
+      "storage": null
+    },
+    "pagesBefore": 3,
+    "pagesAfterKill": 2
+  }
+]

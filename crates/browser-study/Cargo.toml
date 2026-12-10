@@ -1,0 +1,18 @@
+[package]
+name = "browser-study"
+description = "Study prototype, not to merge: one Chromium shared by every chat, one browser context per chat, over raw CDP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "chauffeur-browser-study"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+futures-util.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true

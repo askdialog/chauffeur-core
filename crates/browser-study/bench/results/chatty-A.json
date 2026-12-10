@@ -1,0 +1,151 @@
+{
+  "setup": "A",
+  "minutes": 6,
+  "series": [
+    {
+      "s": 10,
+      "serverMb": 95,
+      "totalMb": 554
+    },
+    {
+      "s": 20,
+      "serverMb": 96,
+      "totalMb": 404
+    },
+    {
+      "s": 31,
+      "serverMb": 165,
+      "totalMb": 468
+    },
+    {
+      "s": 43,
+      "serverMb": 158,
+      "totalMb": 426
+    },
+    {
+      "s": 53,
+      "serverMb": 91,
+      "totalMb": 281
+    },
+    {
+      "s": 64,
+      "serverMb": 70,
+      "totalMb": 287
+    },
+    {
+      "s": 75,
+      "serverMb": 130,
+      "totalMb": 342
+    },
+    {
+      "s": 85,
+      "serverMb": 99,
+      "totalMb": 302
+    },
+    {
+      "s": 101,
+      "serverMb": 123,
+      "totalMb": 299
+    },
+    {
+      "s": 122,
+      "serverMb": 83,
+      "totalMb": 280
+    },
+    {
+      "s": 138,
+      "serverMb": 151,
+      "totalMb": 346
+    },
+    {
+      "s": 151,
+      "serverMb": 126,
+      "totalMb": 307
+    },
+    {
+      "s": 161,
+      "serverMb": 183,
+      "totalMb": 365
+    },
+    {
+      "s": 171,
+      "serverMb": 138,
+      "totalMb": 308
+    },
+    {
+      "s": 201,
+      "serverMb": 258,
+      "totalMb": 431
+    },
+    {
+      "s": 238,
+      "serverMb": 155,
+      "totalMb": 337
+    },
+    {
+      "s": 248,
+      "serverMb": 134,
+      "totalMb": 322
+    },
+    {
+      "s": 258,
+      "serverMb": 183,
+      "totalMb": 360
+    },
+    {
+      "s": 269,
+      "serverMb": 326,
+      "totalMb": 487
+    },
+    {
+      "s": 279,
+      "serverMb": 199,
+      "totalMb": 362
+    },
+    {
+      "s": 289,
+      "serverMb": 363,
+      "totalMb": 528
+    },
+    {
+      "s": 299,
+      "serverMb": 335,
+      "totalMb": 520
+    },
+    {
+      "s": 309,
+      "serverMb": 781,
+      "totalMb": 971
+    },
+    {
+      "s": 319,
+      "serverMb": 761,
+      "totalMb": 950
+    },
+    {
+      "s": 329,
+      "serverMb": 734,
+      "totalMb": 916
+    },
+    {
+      "s": 339,
+      "serverMb": 252,
+      "totalMb": 430
+    },
+    {
+      "s": 349,
+      "serverMb": 573,
+      "totalMb": 743
+    },
+    {
+      "s": 359,
+      "serverMb": 146,
+      "totalMb": 314
+    },
+    {
+      "s": 369,
+      "serverMb": 256,
+      "totalMb": 420
+    }
+  ]
+}
