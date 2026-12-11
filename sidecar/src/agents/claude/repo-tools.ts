@@ -114,17 +114,12 @@ export function claudeRepoTools(
   });
 }
 
-/**
- * The browser tools, found through tool search rather than loaded in every prompt: a chat that
- * never browses does not pay for their descriptions.
- */
+/** The browser tools: loaded with the server's others, as the server's `alwaysLoad` makes them. */
 function browserTools(call: BrowserCall) {
   return BROWSER_TOOL_NAMES.map((name) => {
     const { description, input, readOnly } = BROWSER_TOOLS[name];
     return tool(name, description, input, async (args) => ({ ...(await call(name, args)) }), {
       annotations: { readOnlyHint: readOnly, destructiveHint: false, openWorldHint: true },
-      searchHint: "browser web page url navigate click screenshot playwright",
-      alwaysLoad: false,
     });
   });
 }

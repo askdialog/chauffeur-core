@@ -10,9 +10,16 @@ import { optionDeps, startParams } from "./support/claude-options.ts";
 import { FakeAppServer } from "./support/codex-fakes.ts";
 import { FakeHost } from "./support/fakes.ts";
 import { CodexSession } from "../src/agents/codex/session.ts";
+import { parseStartParams } from "../src/dispatch.ts";
 
 const BROWSER = { chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" };
 const PLAYWRIGHT = { type: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest"] };
+
+test("a session's start keeps the browser the daemon gives it, and none when it gives none", () => {
+  const start = { chat_id: "c", workspace_id: "w", agent: "claude", cwd: "/w", permission_mode: "auto" };
+  expect(parseStartParams({ ...start, browser: BROWSER }).browser).toEqual(BROWSER);
+  expect(parseStartParams(start).browser).toBeUndefined();
+});
 
 describe("the user's own Playwright servers", () => {
   test("are found by their name or by the package they run, and no other server is", () => {
