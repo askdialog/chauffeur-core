@@ -610,7 +610,7 @@ pub fn find_chrome(path_var: Option<&str>) -> Option<PathBuf> {
 }
 
 /// A full browser for public sites that require a normal verification window.
-pub(crate) fn find_windowed_chrome(path_var: Option<&str>) -> Option<PathBuf> {
+pub fn find_windowed_chrome(path_var: Option<&str>) -> Option<PathBuf> {
     std::env::var_os("CHAUFFEUR_CHROME")
         .map(PathBuf::from)
         .into_iter()

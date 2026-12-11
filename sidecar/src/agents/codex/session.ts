@@ -51,7 +51,8 @@ import { readSessionMeta, readThreadHistory } from "./history.ts";
 import { compactCodexHistory, compactionSummary, type JevAsker, jevAsker, removedTokens } from "./jev.ts";
 import { mergeRepoLayers, readRepoLayers, type RepoLayer, threadOverrides, withRepoLayers } from "./repo-config.ts";
 import { DELEGATE } from "../delegate-tool.ts";
-import { codexChauffeurTools, codexToolCall, type FinishedToolCall, hasBoardTools, heldBackDelegate } from "./repo-tools.ts";
+import { codexChauffeurTools, codexToolCall, type FinishedToolCall, hasBoardTools, hasBrowserTools, heldBackDelegate } from "./repo-tools.ts";
+import { playwrightServers } from "../../browser/user-playwright.ts";
 import { codexSkills, repoSkillRoots, skillInput } from "./skills.ts";
 import {
   appServerArgs,
@@ -529,6 +530,13 @@ export class CodexSession implements AgentSession {
     // sandbox too, which a thread can only be given by name.
     const exploration = this.params.read_only && !design;
     const network = !!socket || exploration;
+    // Chauffeur's browser, for a new thread, or a resumed one that started with its tools (a thread
+    // keeps the tools it started with): the user's own Playwright servers are not started in it.
+    const resumed = this.params.resume_session_id;
+    const resumedTools = resumed ? await this.threadTools(server, resumed) : undefined;
+    const browser = !!this.params.browser && !design;
+    const browsing = browser && (!resumed || hasBrowserTools(resumedTools));
+    const playwrightOff = browsing ? await this.playwrightOff(server, repoConfig) : {};
     if (network || design) this.modeChanged = true;
     const common = {
       cwd: this.params.cwd,
@@ -539,6 +547,7 @@ export class CodexSession implements AgentSession {
         ...threadOverrides(repoConfig, {
           ...threadConfig(design ? [] : this.params.additional_directories, trust, exploration, socket, this.params.gitlab_host),
           ...(design ? designThreadConfig(design) : {}),
+          ...playwrightOff,
         }),
         // Codex has no metadata for a local model: it would assume a hosted model's window.
         ...(this.mapper.local ? { model_context_window: LOCAL_CONTEXT_WINDOW } : {}),
@@ -548,11 +557,10 @@ export class CodexSession implements AgentSession {
     };
     // A design chat adds no repo, delegates nothing and keeps no board: no Chauffeur tools. An
     // exploration's agent has no CLI: `session_ensure` is its `chauffeur session ensure`.
-    const tools = { delegate: this.params.delegate, sessionEnsure: this.params.read_only };
+    const tools = { delegate: this.params.delegate, sessionEnsure: this.params.read_only, browser };
     this.threadSettings = { ...common, ...instructions(!design), dynamicTools: design ? [] : codexChauffeurTools(tools) };
-    const resumed = this.params.resume_session_id;
     const response = resumed
-      ? await this.resumeThread(server, resumed, { ...common, ...instructions(!design && (await this.threadHasBoardTools(server, resumed))) })
+      ? await this.resumeThread(server, resumed, { ...common, ...instructions(!design && hasBoardTools(resumedTools)) })
       : await server.request("thread/start", this.threadSettings);
     this.threadId = response.thread.id;
     await this.loadSkills(server);
@@ -561,19 +569,36 @@ export class CodexSession implements AgentSession {
   }
 
   /**
-   * Whether the thread `threadId` has the board's tools, from its rollout: one started before
-   * Chauffeur gave them has none. Unknown is no: the tools' descriptions still say when to keep
-   * the board.
+   * The dynamic tools the thread `threadId` started with, from its rollout: one started before
+   * Chauffeur gave the board's or the browser's has none of them. Unknown is none: the board's
+   * tools' descriptions still say when to keep it, and the user's own browser stays.
    */
-  private async threadHasBoardTools(server: AppServer, threadId: string): Promise<boolean> {
+  private async threadTools(server: AppServer, threadId: string): Promise<unknown> {
     try {
       const { thread } = await server.request("thread/read", { threadId, includeTurns: false });
       const meta = thread.path ? await readSessionMeta(thread.path) : undefined;
-      return hasBoardTools(meta?.dynamic_tools);
+      return meta?.dynamic_tools;
     } catch (error) {
       this.host.log.debug(`the tools of thread ${threadId} are unknown: ${errorMessage(error)}`);
-      return false;
+      return undefined;
     }
+  }
+
+  /**
+   * The user's Playwright servers (their config's, a trusted project's, the repos'), turned off
+   * for this thread only: `mcp_servers.<name>.enabled = false` (docs/adr/shared-browser-for-agents.md).
+   */
+  private async playwrightOff(server: AppServer, repoConfig: Record<string, JsonValue>): Promise<Record<string, JsonValue>> {
+    const names = new Set(playwrightServers(repoConfig.mcp_servers));
+    try {
+      const read = (await server.request("config/read", { includeLayers: false, cwd: this.params.cwd })) as CodexConfigRead;
+      const servers = read.config && typeof read.config === "object" ? (read.config as Record<string, unknown>).mcp_servers : undefined;
+      for (const name of playwrightServers(servers)) names.add(name);
+    } catch (error) {
+      this.host.log.debug(`reading Codex's config: ${errorMessage(error)}`);
+    }
+    // Codex splits an override's key on its dots: a server whose name has one is left as it is.
+    return Object.fromEntries([...names].filter((name) => !name.includes(".")).map((name) => [`mcp_servers.${name}.enabled`, false]));
   }
 
   /**

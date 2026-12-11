@@ -1,0 +1,148 @@
+import { describe, expect, test } from "bun:test";
+import { createSdkMcpServer, type Settings } from "@anthropic-ai/claude-agent-sdk";
+import { buildClaudeOptions } from "../src/agents/claude/options.ts";
+import { codexChauffeurTools, codexToolCall, hasBrowserTools } from "../src/agents/codex/repo-tools.ts";
+import { claudePlaywright, isPlaywrightServer, playwrightServers } from "../src/browser/user-playwright.ts";
+import { BROWSER_TOOL_NAMES, browserToolSchema } from "../src/browser/tools.ts";
+import type { SessionStartParams } from "../src/protocol.ts";
+import { PendingRequests } from "../src/agents/pending.ts";
+import { optionDeps, startParams } from "./support/claude-options.ts";
+import { FakeAppServer } from "./support/codex-fakes.ts";
+import { FakeHost } from "./support/fakes.ts";
+import { CodexSession } from "../src/agents/codex/session.ts";
+import { parseStartParams } from "../src/dispatch.ts";
+
+const BROWSER = { chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" };
+const PLAYWRIGHT = { type: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest"] };
+
+test("a session's start keeps the browser the daemon gives it, and none when it gives none", () => {
+  const start = { chat_id: "c", workspace_id: "w", agent: "claude", cwd: "/w", permission_mode: "auto" };
+  expect(parseStartParams({ ...start, browser: BROWSER }).browser).toEqual(BROWSER);
+  expect(parseStartParams(start).browser).toBeUndefined();
+});
+
+describe("the user's own Playwright servers", () => {
+  test("are found by their name or by the package they run, and no other server is", () => {
+    expect(isPlaywrightServer("playwright")).toBe(true);
+    expect(isPlaywrightServer("Playwright-QA")).toBe(true);
+    expect(isPlaywrightServer("browser", PLAYWRIGHT)).toBe(true);
+    expect(isPlaywrightServer("pw", { command: "mcp-server-playwright" })).toBe(true);
+    expect(isPlaywrightServer("linear", { type: "http", url: "https://mcp.linear.app/mcp" })).toBe(false);
+    expect(playwrightServers({ playwright: PLAYWRIGHT, browser: PLAYWRIGHT, slack: { command: "slack-mcp" } })).toEqual(["playwright", "browser"]);
+    expect(playwrightServers(undefined)).toEqual([]);
+  });
+
+  test("Claude's come from the user's and the folder's servers, the repos' .mcp.json and the enabled plugins, only read", () => {
+    const files: Record<string, unknown> = {
+      "/home/me/.claude.json": {
+        mcpServers: { playwright: PLAYWRIGHT, linear: { type: "http", url: "https://mcp.linear.app/mcp" } },
+        projects: { "/w": { mcpServers: { "qa-browser": PLAYWRIGHT } }, "/other": { mcpServers: { "other-playwright": PLAYWRIGHT } } },
+      },
+      "/w/repo/.mcp.json": { mcpServers: { "repo-playwright": { command: "npx", args: ["@playwright/mcp"] } } },
+      "/home/me/.claude/settings.json": { enabledPlugins: { "playwright@claude-plugins-official": true, "playwright@off": false, "github@x": true } },
+    };
+    const read: string[] = [];
+    const found = claudePlaywright({
+      env: { HOME: "/home/me" },
+      cwd: "/w",
+      directories: ["/w/repo"],
+      readJson: (path) => {
+        read.push(path);
+        return files[path];
+      },
+    });
+    expect(found.servers.sort()).toEqual(["playwright", "qa-browser", "repo-playwright"]);
+    expect(found.plugins).toEqual(["playwright@claude-plugins-official"]);
+  });
+
+  test("a Claude chat given the browser leaves them out of its session and allows the browser tools", () => {
+    const deps = { ...optionDeps, repoTools: createSdkMcpServer({ name: "chauffeur", tools: [] }) };
+    const userPlaywright = { servers: ["playwright"], plugins: ["playwright@claude-plugins-official"] };
+    const on = buildClaudeOptions(startParams({ browser: BROWSER }), { ...deps, userPlaywright }).settings as Settings;
+    expect(on.deniedMcpServers).toEqual([{ serverName: "playwright" }]);
+    expect(on.enabledPlugins).toEqual({ "playwright@claude-plugins-official": false });
+    expect(on.permissions?.allow).toContain("mcp__chauffeur__browser_navigate");
+    expect(on.permissions?.allow).toContain("mcp__chauffeur__browser_take_screenshot");
+
+    const off = (buildClaudeOptions(startParams({}), { ...deps, userPlaywright }).settings ?? {}) as Settings;
+    expect(off.deniedMcpServers).toBeUndefined();
+    expect(off.enabledPlugins).toBeUndefined();
+    expect(off.permissions?.allow ?? []).not.toContain("mcp__chauffeur__browser_navigate");
+  });
+});
+
+describe("Codex's browser tools", () => {
+  test("come with the thread only when the chat is given the browser, and a thread's rollout tells", () => {
+    const names = (specs: ReturnType<typeof codexChauffeurTools>) =>
+      specs.flatMap((spec) => ("tools" in spec ? spec.tools.map((tool) => tool.name) : []));
+    const on = codexChauffeurTools({ browser: true });
+    expect(names(on)).toEqual(expect.arrayContaining(BROWSER_TOOL_NAMES));
+    expect(names(codexChauffeurTools({}))).not.toContain("browser_navigate");
+    expect(hasBrowserTools(on)).toBe(true);
+    expect(hasBrowserTools(codexChauffeurTools({}))).toBe(false);
+    expect(browserToolSchema("browser_click")).toMatchObject({ type: "object", required: ["target"] });
+  });
+
+  test("give images to the model as data URLs, and say so when the browser was turned off since the thread started", async () => {
+    const host = Object.assign(new FakeHost(), {
+      browser: async () => ({ content: [{ type: "text" as const, text: "shot" }, { type: "image" as const, mimeType: "image/png", data: "AAAA" }] }),
+    });
+    const call = { threadId: "t", turnId: "u", callId: "c", namespace: "chauffeur", tool: "browser_take_screenshot", arguments: {} };
+    const answer = await codexToolCall(call, host, new PendingRequests(() => {}));
+    expect(answer).toEqual({
+      contentItems: [{ type: "inputText", text: "shot" }, { type: "inputImage", imageUrl: "data:image/png;base64,AAAA" }],
+      success: true,
+    });
+    const off = await codexToolCall(call, new FakeHost(), new PendingRequests(() => {}));
+    expect(off.success).toBe(false);
+    expect(JSON.stringify(off.contentItems)).toContain("turned off");
+  });
+
+  async function threadStart(params: Partial<SessionStartParams>) {
+    let server: FakeAppServer | undefined;
+    const session = new CodexSession(
+      {
+        chat_id: "chat-1",
+        workspace_id: "ws-1",
+        agent: "codex",
+        cwd: "/w",
+        additional_directories: [],
+        fast: false,
+        prompt_attachments: [],
+        permission_mode: "default",
+        read_only: false,
+        prompt_suggestions: false,
+        env: {},
+        ...params,
+      },
+      new FakeHost(),
+      {
+        spawn: (options) => {
+          server = new FakeAppServer(options);
+          server.config = { config: { mcp_servers: { playwright: PLAYWRIGHT, linear: { url: "https://mcp.linear.app/mcp" } } }, origins: {}, layers: [] };
+          return server;
+        },
+        resolveExecutable: () => "/usr/local/bin/codex",
+        baseEnv: { PATH: "/usr/bin", HOME: "/home/me" },
+        hookCommand: () => undefined,
+        initTimeoutMs: 500,
+        newRequestId: () => "req",
+      },
+    );
+    await session.start();
+    const start = (server as FakeAppServer).sent("thread/start")[0] as { config: Record<string, unknown>; dynamicTools: unknown };
+    await session.stop();
+    return start;
+  }
+
+  test("a thread given the browser turns the user's Playwright servers off for itself only", async () => {
+    const on = await threadStart({ browser: BROWSER });
+    expect(on.config["mcp_servers.playwright.enabled"]).toBe(false);
+    expect(Object.keys(on.config).filter((key) => key.includes("linear"))).toEqual([]);
+    expect(hasBrowserTools(on.dynamicTools)).toBe(true);
+
+    const off = await threadStart({});
+    expect(Object.keys(off.config).filter((key) => key.startsWith("mcp_servers."))).toEqual([]);
+    expect(hasBrowserTools(off.dynamicTools)).toBe(false);
+  });
+});

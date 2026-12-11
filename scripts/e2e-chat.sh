@@ -911,6 +911,50 @@ print(reply)
 assert "Deploy to staging" in reply and sys.argv[1] in reply.split("BLOCKED")[-1], ("the agent did not say what the user changed", reply)' "$BUILD_TEXT"
 c archive --force board-one >/dev/null
 
+echo "== 3e. with Chauffeur's browser on, two chats browse at once, each in a context of its own, nothing asked"
+SITE="$T/site"
+mkdir -p "$SITE"
+cat > "$SITE/index.html" <<'HTML'
+<!doctype html><title>E2E Browser Page</title><h1>PANGOLIN</h1>
+<script>if (location.hash === "#set") localStorage.setItem("who", "first-chat");</script>
+<p id="who"></p><script>document.getElementById("who").textContent = "stored: " + (localStorage.getItem("who") || "none");</script>
+HTML
+SITE_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+python3 -m http.server "$SITE_PORT" --bind 127.0.0.1 --directory "$SITE" >/dev/null 2>&1 &
+SITE_PID=$!
+# A top-level key, so before the file's tables; the daemon reads the file again as it changes, at
+# most once a second.
+python3 -c 'import sys; p = sys.argv[1]; s = open(p).read(); open(p, "w").write("agent_browser = true\n" + s)' "$CHAUFFEUR_HOME/settings.toml"
+sleep 2
+c new --name browse-one --repo alpha --model "$MODEL" --permission-mode default --prompt \
+  "Open http://127.0.0.1:$SITE_PORT/#set with Chauffeur's browser tool browser_navigate, then reply with the page's heading word." >/dev/null
+c wait browse-one --timeout 240 | tail -1
+c new --name browse-two --repo alpha --model "$MODEL" --permission-mode default --prompt \
+  "Open http://127.0.0.1:$SITE_PORT/ with Chauffeur's browser tool browser_navigate, then reply with the page's heading word." >/dev/null
+c wait browse-two --timeout 240 | tail -1
+# The chat $1 opened the page with Chauffeur's browser, unasked, and its snapshot showed $2 (the
+# first chat's storage, seen by it alone); the user's own Playwright was not started.
+browsed() { events "$(chat_id "$1")" | python3 -c '
+import sys, json, re
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+calls = {e["tool_use_id"]: e["name"] for e in events if e["type"] == "tool_call"}
+navigations = [e for e in events if e["type"] == "tool_result" and calls.get(e["tool_use_id"]) == "mcp__chauffeur__browser_navigate"]
+print(sorted(set(calls.values())))
+assert navigations, ("the model did not call browser_navigate", sorted(set(calls.values())))
+output = str(navigations[-1].get("output"))
+print(output[:300])
+assert "PANGOLIN" in output and sys.argv[1] in output, output
+asked = [e for e in events if e["type"] == "permission_request"]
+assert not asked, asked
+servers = [s["name"] for e in events if e["type"] == "mcp_status" for s in e["servers"]]
+assert not [n for n in servers if re.search("playwright", n, re.I)], servers' "$2"; }
+browsed browse-one "stored: first-chat"
+browsed browse-two "stored: none"
+c archive --force browse-one >/dev/null
+c archive --force browse-two >/dev/null
+kill "$SITE_PID"
+python3 -c 'import sys; p = sys.argv[1]; s = open(p).read(); open(p, "w").write(s.replace("agent_browser = true\n", "", 1))' "$CHAUFFEUR_HOME/settings.toml"
+
 echo "== 4. archive stops the chat and removes everything"
 c archive chat-one
 test ! -d "$CHAUFFEUR_WORKSPACES_DIR/chat-one"

@@ -213,3 +213,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [HTML documents take passage comments in the app's reader](comment-html-documents-in-the-app.md) | 2026-12-08 | accepted |
 | [Routine GitHub pull request reads in Vibe](vibe-routine-github-reads.md) | 2026-12-08 | accepted |
 | [⌘K ranks a search in one list](search-one-ranking.md) | 2026-12-09 | accepted |
+| [One shared Chrome for every chat's browser, with a context per chat](shared-browser-for-agents.md) | 2026-12-11 | accepted |

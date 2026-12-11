@@ -36,6 +36,7 @@ import type {
   LoginSessionInfo,
 } from "../protocol.ts";
 import type { Logger } from "../log.ts";
+import type { BrowserCall } from "../browser/tools.ts";
 
 /** What a session may ask of the sidecar, scoped to its chat. */
 export interface SessionHost {
@@ -70,6 +71,11 @@ export interface SessionHost {
    * and the daemon sends its answer as a new message (`tool.delegate_detach`).
    */
   delegateDetach(child: string): Promise<void>;
+  /**
+   * Chauffeur's browser tools, on the chat's own browser context, when the session was given the
+   * browser (`browser` in its start params).
+   */
+  readonly browser?: BrowserCall;
   /**
    * The session ended on its own (crash, agent process exit). The manager forgets it, so the daemon
    * can call `session.start` again with the agent's resume id.

@@ -4213,6 +4213,11 @@ pub struct AppSettings {
     /// After each turn, Claude suggests the user's next message, offered in the empty composer
     /// (`prompt_suggestions`).
     pub prompt_suggestions: bool,
+    /// Chats browse with Chauffeur's browser, one shared Chrome with a context per chat, instead
+    /// of the user's own Playwright MCP servers (`agent_browser`;
+    /// docs/adr/shared-browser-for-agents.md).
+    #[serde(default)]
+    pub agent_browser: bool,
     /// Where workspaces can be transferred (`[transfer]`).
     pub transfer: TransferSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4598,6 +4603,8 @@ pub struct SettingsUpdate {
     pub start_at_login: Option<bool>,
     #[serde(default)]
     pub prompt_suggestions: Option<bool>,
+    #[serde(default)]
+    pub agent_browser: Option<bool>,
     /// Empty removes it: the first favorite of the model picker again.
     #[serde(default)]
     pub default_agent: Option<String>,

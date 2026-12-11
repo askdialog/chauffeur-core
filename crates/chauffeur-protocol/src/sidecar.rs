@@ -888,6 +888,13 @@ pub struct SessionStartParams {
     /// `prompt_suggestions` in settings.toml).
     #[serde(default)]
     pub prompt_suggestions: bool,
+    /// Chauffeur's browser for agents (docs/adr/shared-browser-for-agents.md), given to a Claude or
+    /// Codex chat, but an exploration's or a design chat's, when the user turned it on and a
+    /// Chrome was found: the agent gets the `browser_*` tools, and the user's own Playwright MCP
+    /// servers are not started in its session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub browser: Option<AgentBrowser>,
     /// The agent gets the `delegate` tool, to start delegated chats (story 49): every chat but a
     /// design chat and a delegated chat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -913,6 +920,14 @@ pub struct SessionStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub launch_id: Option<String>,
+}
+
+/// Chauffeur's browser for a chat's agent.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct AgentBrowser {
+    /// The Chrome the browser host launches: the user's installed Google Chrome when there is one.
+    pub chrome: String,
 }
 
 /// What the guard of an unattended chat needs: the branches it never pushes to.

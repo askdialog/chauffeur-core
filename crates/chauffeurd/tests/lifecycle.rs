@@ -25057,3 +25057,75 @@ async fn a_codex_update_renews_idle_chats_and_lets_a_working_chat_finish() {
         assert_eq!(count("session.start", id), 2);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chauffeurs_browser_is_given_to_a_workspaces_chats_only_once_turned_on() {
+    use chauffeur_protocol::client::SettingsUpdate;
+    let f = fixture(49985);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let starts = || -> Vec<serde_json::Value> {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("session.start"))
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let workspace = |name: &str, explore: bool| CreateWorkspaceParams {
+        name: Some(name.into()),
+        repos: vec!["repo-a".into()],
+        explore,
+        ..Default::default()
+    };
+    let ws = d
+        .workspaces
+        .create(workspace("browsing", false))
+        .await
+        .unwrap()
+        .workspace;
+
+    // Off by default: the chat keeps the user's own browser tools.
+    assert!(!chauffeurd::preferences::get(d).await.unwrap().agent_browser);
+    let off = new_chat(d, &ws.id).await;
+    d.chats.send(&off.id, "open the app").await.unwrap();
+    assert!(starts().last().unwrap()["params"].get("browser").is_none());
+
+    let settings = chauffeurd::preferences::set(
+        d,
+        SettingsUpdate {
+            agent_browser: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(settings.agent_browser && d.settings.get().agent_browser);
+    let text = std::fs::read_to_string(d.settings.path()).unwrap();
+    assert!(text.contains("agent_browser = true"), "{text}");
+
+    // On: a workspace's chat gets the machine's Chrome, when there is one.
+    let on = new_chat(d, &ws.id).await;
+    d.chats.send(&on.id, "open the app").await.unwrap();
+    let path = d.shell_env.vars().get("PATH").cloned();
+    let chrome = chauffeurd::design_export::find_windowed_chrome(path.as_deref());
+    assert_eq!(
+        starts().last().unwrap()["params"]["browser"]["chrome"].as_str(),
+        chrome.as_deref().and_then(|c| c.to_str())
+    );
+
+    // Never an exploration's chat: its network stays GitHub's.
+    let explore = d
+        .workspaces
+        .create(workspace("browsing-explore", true))
+        .await
+        .unwrap()
+        .workspace;
+    let read_only = new_chat(d, &explore.id).await;
+    d.chats
+        .send(&read_only.id, "how does it work?")
+        .await
+        .unwrap();
+    assert!(starts().last().unwrap()["params"].get("browser").is_none());
+}
