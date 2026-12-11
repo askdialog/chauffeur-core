@@ -344,6 +344,10 @@ impl ChatStatus {
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 #[ts(export)]
 pub struct ChatInfo {
+    /// The run version's completion policy evaluated when this event occurred.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub routine_notification: Option<crate::events::RoutineNotification>,
     pub id: String,
     pub workspace_id: String,
     pub agent: AgentKind,

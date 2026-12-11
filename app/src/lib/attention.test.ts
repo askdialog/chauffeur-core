@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { OpenRequest, WorkspaceInfo } from "@chauffeur/protocol";
-import { attentionText, chatAttention, needingYou, onlySessionRequests } from "./attention";
+import { attentionText, chatAttention, notificationAttention, needingYou, onlySessionRequests } from "./attention";
 
 describe("chatAttention", () => {
   test("a finished, failed or blocked turn needs attention", () => {
@@ -22,6 +22,15 @@ describe("chatAttention", () => {
     expect(chatAttention(undefined, "idle", "working")).toBe("finished");
     expect(chatAttention(undefined, "idle", "idle")).toBeNull();
     expect(chatAttention(undefined, "needs_input", "working")).toBe("needs_input");
+  });
+
+  test("routine decisions gate desktop alerts and their sound while input requests keep theirs", () => {
+    expect(notificationAttention("finished", "silent")).toBeNull();
+    expect(notificationAttention("failed", "silent")).toBeNull();
+    expect(notificationAttention("finished", "failed")).toBe("failed");
+    expect(notificationAttention(null, "finished")).toBe("finished");
+    expect(notificationAttention("needs_input", "silent")).toBe("needs_input");
+    expect(notificationAttention("finished")).toBe("finished");
   });
 
   test("texts", () => {

@@ -3277,6 +3277,7 @@ fn end_turn(d: &Daemon, chat: &str) {
     d.chats.on_event(
         chat,
         ChatEvent::TurnEnded {
+            routine_notification: None,
             outcome: chauffeur_protocol::model::TurnOutcome::Success,
             duration_ms: None,
             cost_usd: None,
@@ -3844,6 +3845,7 @@ async fn a_reactivated_exploration_s_chats_are_told_once_what_moved_since_the_ar
         d.chats.on_event(
             chat,
             ChatEvent::TurnEnded {
+                routine_notification: None,
                 outcome,
                 duration_ms: None,
                 cost_usd: None,
@@ -4082,6 +4084,7 @@ async fn a_chat_opened_while_a_workspace_or_an_exploration_is_restored_starts_on
         d.chats.on_event(
             &new.id,
             ChatEvent::TurnEnded {
+                routine_notification: None,
                 outcome: TurnOutcome::Success,
                 duration_ms: None,
                 cost_usd: None,
@@ -5246,6 +5249,7 @@ async fn a_chat_works_while_its_agent_runs_a_turn_not_while_only_a_background_su
     d.chats.send(&chat.id, "hello").await.unwrap();
     let status = || d.chats.resolve(&chat.id).unwrap().status;
     let ended = || ChatEvent::TurnEnded {
+        routine_notification: None,
         outcome: TurnOutcome::Success,
         duration_ms: None,
         cost_usd: None,
@@ -5455,6 +5459,7 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
     d.chats.on_event(
         &chat.id,
         ChatEvent::TurnEnded {
+            routine_notification: None,
             outcome: TurnOutcome::Success,
             duration_ms: None,
             cost_usd: None,
@@ -5593,6 +5598,7 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
         d.chats.on_event(
             &chat.id,
             ChatEvent::TurnEnded {
+                routine_notification: None,
                 outcome: TurnOutcome::Error,
                 duration_ms: None,
                 cost_usd: None,
@@ -5842,6 +5848,7 @@ done
     d.chats.on_event(
         &chat.id,
         ChatEvent::TurnEnded {
+            routine_notification: None,
             outcome: TurnOutcome::Success,
             duration_ms: None,
             cost_usd: None,
@@ -6258,6 +6265,7 @@ async fn keep_awake_follows_the_agents_and_lid_closed_installs_its_rule_once() {
     d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
     assert_eq!(gather(d).chats, 1);
     let turn_ended = ChatEvent::TurnEnded {
+        routine_notification: None,
         outcome: TurnOutcome::Success,
         duration_ms: None,
         cost_usd: None,
@@ -7683,6 +7691,7 @@ async fn chats_are_renamed_closed_reopened_and_deleted() {
     d.chats.on_event(
         &second.id,
         ChatEvent::TurnEnded {
+            routine_notification: None,
             outcome: chauffeur_protocol::model::TurnOutcome::Interrupted,
             duration_ms: None,
             cost_usd: None,
@@ -8256,6 +8265,7 @@ async fn a_variable_exported_since_the_daemon_started_reaches_the_agents_on_relo
     d.chats.on_event(
         &working.id,
         ChatEvent::TurnEnded {
+            routine_notification: None,
             outcome: chauffeur_protocol::model::TurnOutcome::Success,
             duration_ms: None,
             cost_usd: None,
@@ -9204,6 +9214,7 @@ async fn a_chat_is_forked_into_a_new_tab_with_its_conversation() {
             .collect::<Vec<_>>()
     };
     let turn_ended = || ChatEvent::TurnEnded {
+        routine_notification: None,
         outcome: TurnOutcome::Success,
         duration_ms: None,
         cost_usd: None,
@@ -9441,6 +9452,7 @@ async fn a_chat_is_forked_from_one_of_its_turns() {
     };
     let turn_ended =
         |outcome: TurnOutcome, fork_point: Option<(&str, &str)>| ChatEvent::TurnEnded {
+            routine_notification: None,
             outcome,
             duration_ms: None,
             cost_usd: None,
@@ -9641,6 +9653,7 @@ async fn a_confirmed_provider_switch_keeps_the_chat_and_hands_over_context_in_bo
         d.chats.on_event(
             &chat.id,
             ChatEvent::TurnEnded {
+                routine_notification: None,
                 outcome: TurnOutcome::Success,
                 duration_ms: None,
                 cost_usd: None,
@@ -9820,6 +9833,7 @@ async fn a_chat_forked_into_the_other_agent_hands_it_the_conversation_as_text() 
     d.chats.on_event(
         &source.id,
         ChatEvent::TurnEnded {
+            routine_notification: None,
             outcome: TurnOutcome::Success,
             duration_ms: None,
             cost_usd: None,
@@ -9909,6 +9923,7 @@ async fn a_chat_forked_into_the_other_agent_hands_it_the_conversation_as_text() 
     d.chats.on_event(
         &fork.id,
         ChatEvent::TurnEnded {
+            routine_notification: None,
             outcome: TurnOutcome::Success,
             duration_ms: None,
             cost_usd: None,
@@ -9972,6 +9987,7 @@ async fn an_agent_delegates_a_task_to_a_subagent_chat_and_gets_its_answer() {
         child: child.to_string(),
     };
     let ended = || ChatEvent::TurnEnded {
+        routine_notification: None,
         outcome: TurnOutcome::Success,
         duration_ms: None,
         cost_usd: None,
@@ -10209,6 +10225,7 @@ async fn a_delegated_chat_answers_once_its_background_subagents_are_done() {
         parent_tool_use_id: None,
     };
     let turn_ended = || ChatEvent::TurnEnded {
+        routine_notification: None,
         outcome: TurnOutcome::Success,
         duration_ms: None,
         cost_usd: None,
@@ -10664,6 +10681,7 @@ async fn a_delegated_chat_left_by_its_parents_turn_works_on_and_its_answer_comes
     d.chats.on_event(
         &parent.id,
         ChatEvent::TurnEnded {
+            routine_notification: None,
             outcome: TurnOutcome::Success,
             duration_ms: None,
             cost_usd: None,
@@ -10710,6 +10728,7 @@ async fn a_delegated_chat_left_by_its_parents_turn_works_on_and_its_answer_comes
     d.chats.on_event(
         &child,
         ChatEvent::TurnEnded {
+            routine_notification: None,
             outcome: TurnOutcome::Success,
             duration_ms: None,
             cost_usd: None,
@@ -10786,6 +10805,7 @@ async fn a_delegated_chat_closes_once_answered_unless_the_user_took_part_in_it()
         .workspace;
     let parent = new_chat(d, &ws.id).await;
     let ended = |outcome: TurnOutcome| ChatEvent::TurnEnded {
+        routine_notification: None,
         outcome,
         duration_ms: None,
         cost_usd: None,
@@ -11004,6 +11024,7 @@ async fn a_workspace_is_named_again_from_its_conversation_at_its_third_message_t
             d.chats.on_event(
                 &chat,
                 ChatEvent::TurnEnded {
+                    routine_notification: None,
                     outcome: TurnOutcome::Success,
                     duration_ms: None,
                     cost_usd: None,
@@ -21708,6 +21729,7 @@ async fn weekly_reviews_wait_for_daily_reports_retry_once_and_carry_history() {
     d.chats.on_event(
         &daily_chat.id,
         ChatEvent::TurnEnded {
+            routine_notification: None,
             outcome: TurnOutcome::Success,
             duration_ms: None,
             cost_usd: None,
@@ -21866,6 +21888,7 @@ async fn catch_up_runs_sundays_synthesis_before_monday_and_does_not_wait_for_una
         d.chats.on_event(
             chat,
             ChatEvent::TurnEnded {
+                routine_notification: None,
                 outcome: TurnOutcome::Success,
                 duration_ms: None,
                 cost_usd: None,
@@ -22700,6 +22723,171 @@ async fn a_routine_made_from_a_chat_runs_by_hand_then_catches_up_its_schedule_on
     assert_eq!(routines::history(d, &routine.id).unwrap().runs.len(), 2);
 }
 
+#[tokio::test]
+async fn routine_completion_events_carry_the_run_versions_notification_decision() {
+    use RoutineNotification::{Failed, Finished, Silent};
+    use chauffeur_protocol::events::{RegistryEvent, RoutineNotification};
+    use chauffeur_protocol::model::TurnOutcome;
+    let f = fixture(49685);
+    let d = &f.daemon;
+    let store = &d.store;
+    store
+        .with(|c| {
+            c.execute_batch(
+                "INSERT INTO chats (id,workspace_id,agent,permission_mode,status,created_at)
+            VALUES ('c','w','claude','auto','idle','today');
+            INSERT INTO routine_runs VALUES ('c','r',1,'manual','today');",
+            )
+        })
+        .unwrap();
+    let base = "name='Check'\nprompt='Run'\nrepos=['repo']\n";
+    for (i, setting, closed, success, failure) in [
+        (1, "", true, Finished, Failed),
+        (2, "notifications='chat_open'", true, Silent, Silent),
+        (
+            3,
+            "notifications='chat_open'\nnotify_on_failure=true",
+            true,
+            Silent,
+            Failed,
+        ),
+        (4, "notifications='chat_open'", false, Finished, Failed),
+    ] {
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO routine_versions VALUES ('r',?1,?2,'today')",
+                    rusqlite::params![i, format!("{base}{setting}")],
+                )?;
+                c.execute("UPDATE routine_runs SET version = ?1", [i])?;
+                c.execute("UPDATE chats SET closed = ?1", [closed])
+            })
+            .unwrap();
+        for (outcome, decision) in [
+            (TurnOutcome::Success, success),
+            (TurnOutcome::Error, failure),
+        ] {
+            d.chats.on_event("c", ChatEvent::TurnStarted);
+            let mut events = d.events.subscribe();
+            d.chats.on_event(
+                "c",
+                ChatEvent::TurnEnded {
+                    routine_notification: None,
+                    outcome,
+                    duration_ms: None,
+                    cost_usd: None,
+                    estimated_cost_usd: None,
+                    session_tokens: None,
+                    tokens: None,
+                    context_tokens: None,
+                    error: None,
+                    fork_point: None,
+                    remedy: None,
+                },
+            );
+            let mut chat_decisions = Vec::new();
+            let mut registry_decisions = Vec::new();
+            while let Ok(envelope) = events.try_recv() {
+                match &envelope.event {
+                    Event::Chat {
+                        event:
+                            ChatEvent::TurnEnded {
+                                routine_notification,
+                                ..
+                            },
+                        ..
+                    } => chat_decisions.push(*routine_notification),
+                    Event::Registry {
+                        event: RegistryEvent::ChatUpserted { chat },
+                    } => registry_decisions.push(chat.routine_notification),
+                    _ => {}
+                }
+            }
+            assert_eq!(chat_decisions, [Some(decision)]);
+            assert_eq!(registry_decisions, [Some(decision)]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn routine_history_keeps_the_other_list_when_either_read_fails() {
+    use chauffeurd::routines;
+    let f = fixture(49686);
+    let d = &f.daemon;
+    d.store.with(|c| c.execute_batch(
+        "INSERT INTO routines (id,workspace_id,state,version,created_at) VALUES ('r','w','draft',1,'now');
+         INSERT INTO routine_versions VALUES ('r',1,'file','now');
+         INSERT INTO routine_runs VALUES ('c','r','broken','manual','now');"
+    )).unwrap();
+    let history = routines::history(d, "r").unwrap();
+    assert!(history.runs_error.is_some());
+    assert!(history.versions_error.is_none());
+    assert_eq!(history.versions.len(), 1);
+    d.store
+        .with(|c| {
+            c.execute_batch(
+                "UPDATE routine_runs SET version=1; UPDATE routine_versions SET file=x'ff';",
+            )
+        })
+        .unwrap();
+    let history = routines::history(d, "r").unwrap();
+    assert!(history.versions_error.is_some());
+    assert!(history.runs_error.is_none());
+    assert_eq!(history.runs.len(), 1);
+}
+
+#[tokio::test]
+async fn saving_a_routine_schedule_resets_its_due_cursor_only_when_the_active_schedule_changes() {
+    use chauffeur_protocol::routines::{
+        RoutineNotifications, RoutineSchedule, RoutineUpdateSettingsParams,
+    };
+    use chauffeurd::routines;
+    let f = fixture(49683);
+    let d = &f.daemon;
+    let file = "name='Check'\nprompt='Run'\nrepos=['repo-a']\n[schedule]\nevery_minutes=60";
+    d.store
+        .with(|c| {
+            c.execute(
+                "INSERT INTO routines (id,workspace_id,state,version,checked_until,created_at)
+          VALUES ('r','w','active',1,'2020-01-01T00:00:00Z','now')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO routine_versions VALUES ('r',1,?1,'now')",
+                [file],
+            )
+        })
+        .unwrap();
+    let mut params = RoutineUpdateSettingsParams {
+        routine: "r".into(),
+        expected_version: 1,
+        notifications: RoutineNotifications::ChatOpen,
+        notify_on_failure: true,
+        schedule: None,
+        preview: None,
+    };
+    let saved = routines::update_settings(d, params.clone()).await.unwrap();
+    assert!(saved.pending);
+    assert_eq!(saved.version, 2);
+    assert!(routines::update_settings(d, params.clone()).await.is_err());
+    params.expected_version = 2;
+    params.schedule = Some(RoutineSchedule {
+        every_minutes: Some(10),
+        ..Default::default()
+    });
+    params.preview = Some(true);
+    let preview = routines::update_settings(d, params.clone()).await.unwrap();
+    assert!(preview.next_run_at.is_some());
+    assert!(!preview.pending);
+    assert_eq!(preview.version, 2);
+    assert!(routines::get(d, "r").unwrap().pending);
+    params.preview = None;
+    let changed = routines::update_settings(d, params).await.unwrap();
+    assert_eq!(changed.version, 3);
+    assert_eq!(changed.file, preview.file);
+    assert!(!changed.pending);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_routine_whose_workspace_is_archived_says_why_once_and_does_not_run() {
     use chauffeur_protocol::events::RegistryEvent;
@@ -22761,9 +22949,17 @@ async fn a_routine_whose_workspace_is_archived_says_why_once_and_does_not_run() 
     let mut upserts = 0;
     while let Ok(envelope) = events.try_recv() {
         if let Event::Registry {
-            event: RegistryEvent::RoutineUpserted { .. },
+            event:
+                RegistryEvent::RoutineUpserted {
+                    routine_notification,
+                    ..
+                },
         } = &envelope.event
         {
+            assert_eq!(
+                *routine_notification,
+                Some(chauffeur_protocol::events::RoutineNotification::Failed)
+            );
             upserts += 1;
         }
     }
@@ -25039,6 +25235,7 @@ async fn a_codex_update_renews_idle_chats_and_lets_a_working_chat_finish() {
     d.chats.on_event(
         &working,
         ChatEvent::TurnEnded {
+            routine_notification: None,
             outcome: chauffeur_protocol::model::TurnOutcome::Success,
             duration_ms: None,
             cost_usd: None,

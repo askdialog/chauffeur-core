@@ -2154,6 +2154,7 @@ impl Store {
         let brief: Option<String> = row.get("brief")?;
         let forked_from_agent: Option<String> = row.get("forked_from_agent")?;
         Ok(ChatInfo {
+            routine_notification: None,
             id: row.get("id")?,
             progress: None,
             workspace_id: row.get("workspace_id")?,

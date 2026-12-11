@@ -6,6 +6,12 @@ export function pushKind(envelope: EventEnvelope): PushKind | null {
   if (envelope.seq == null) return null;
   // Moved workspaces left an hour without activity, one reminder for all of them.
   if (envelope.event.scope === "registry") {
+    const event = envelope.event.event;
+    if (event.type === "routine_upserted" && event.routine_notification === "failed") return "error";
+    if (event.type === "chat_upserted") {
+      if (event.chat.routine_notification === "finished") return "completed";
+      if (event.chat.routine_notification === "failed") return "error";
+    }
     if (envelope.event.event.type === "idle_reminder") return "idle";
     // The Sunday review counted and started its fixes, with subjects to decide: once a week.
     if (envelope.event.event.type === "weekly_review_ready") return "review";
@@ -16,9 +22,22 @@ export function pushKind(envelope: EventEnvelope): PushKind | null {
   if (event.type === "permission_request" || event.type === "question") return "approval";
   // A declared session to log in to: its own kind, off unless the phone turns it on.
   if (event.type === "session_request") return "session";
-  if (event.type === "turn_ended") return event.outcome === "success" ? "completed" : event.outcome === "error" ? "error" : null;
+  if (event.type === "turn_ended" && event.routine_notification === undefined) return event.outcome === "success" ? "completed" : event.outcome === "error" ? "error" : null;
   return null;
 }
+function pushTarget(event: EventEnvelope["event"]): {workspaces: string[], subject: string} {
+  if (event.scope === "chat") return {workspaces: [event.workspace_id], subject: event.chat_id};
+  if (event.scope === "registry") {
+    switch (event.event.type) {
+      case "routine_upserted": return {workspaces: [event.event.routine.workspace_id], subject: event.event.routine.id};
+      case "chat_upserted": return {workspaces: [event.event.chat.workspace_id], subject: event.event.chat.id};
+      case "weekly_review_ready": return {workspaces: [], subject: event.event.week};
+      case "idle_reminder": return {workspaces: event.event.workspace_ids, subject: event.event.workspace_ids.join(",")};
+    }
+  }
+  return {workspaces: [], subject: ""};
+}
+
 // Separate live subscription: pushes keep working when the phone's UI socket is closed.
 // No historical replay, transcript, command or agent output is sent to FCM.
 export class PushObserver {
@@ -50,9 +69,7 @@ export class PushObserver {
   private async deliver(envelope: EventEnvelope) {
     const kind=pushKind(envelope);if(!kind)return;
     let workspace: string | undefined;
-    const scope = envelope.event;
-    const workspaces = scope.scope==="chat" ? [scope.workspace_id] : scope.scope==="registry" && scope.event.type==="idle_reminder" ? scope.event.workspace_ids : [];
-    const subject = scope.scope==="chat" ? scope.chat_id : scope.scope==="registry" && scope.event.type==="weekly_review_ready" ? scope.event.week : workspaces.join(",");
+    const {workspaces, subject} = pushTarget(envelope.event);
     for(const initial of this.devices()) {
       if(this.stopped)return;
       // Re-read the latest grant/preferences before delivery; never retain an old grant.

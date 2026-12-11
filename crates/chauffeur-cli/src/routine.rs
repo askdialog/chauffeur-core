@@ -195,10 +195,15 @@ fn history_text(result: &RoutineHistory) -> String {
             out.extend(text.lines().map(|l| format!("    {l}")));
         }
     }
-    if result.runs.is_empty() {
+    if let Some(error) = &result.runs_error {
+        out.push(format!("Could not read the runs: {error}"));
+    } else if result.runs.is_empty() {
         out.push("no runs yet".into());
     }
     out.push(String::new());
+    if let Some(error) = &result.versions_error {
+        out.push(format!("Could not read the versions: {error}"));
+    }
     for version in &result.versions {
         out.push(format!(
             "version {} of {}",

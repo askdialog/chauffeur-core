@@ -5,4 +5,4 @@ import type { RoutineVersion } from "./RoutineVersion";
 /**
  * Its versions, newest first, and its runs, newest first.
  */
-export type RoutineHistory = { versions: Array<RoutineVersion>, runs: Array<RoutineRun>, };
+export type RoutineHistory = { versions: Array<RoutineVersion>, runs: Array<RoutineRun>, runs_error?: string, versions_error?: string, };

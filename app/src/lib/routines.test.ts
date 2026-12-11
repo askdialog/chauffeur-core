@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RoutineFindInfo, RoutineInfo, RoutineSuggestion, WorkspaceInfo } from "@chauffeur/protocol";
-import { routineOfWorkspace, routinesSection, scheduleText, stateText, suggestionsText, whenText } from "./routines";
+import { routineOfWorkspace, routinesSection, sameSchedule, scheduleText, stateText, suggestionsText, whenText } from "./routines";
 
 const routine = (more: Partial<RoutineInfo> = {}) =>
   ({ id: "r", workspace_id: "w", state: "draft", pending: false, next_run_at: null, ...more }) as RoutineInfo;
@@ -16,6 +16,16 @@ describe("routines", () => {
     expect(scheduleText({ days: [], times: ["09:00"] })).toBe("No schedule");
     expect(scheduleText({ days: [], times: ["09:00"], every_days: 3, from: "2026-11-10" })).toBe("Every 3 days at 09:00");
     expect(scheduleText({ days: [], times: ["09:00"], every_days: 1, from: "2026-11-10" })).toBe("Every day at 09:00");
+  });
+
+  test("restoring the same times and days in a different order does not create an edit", () => {
+    expect(sameSchedule({ days: ["fri", "sun"], times: ["08:00", "09:00"] }, { days: ["sun", "fri"], times: ["09:00", "08:00"] })).toBe(true);
+    expect(sameSchedule({ every_minutes: 10, days: [], times: [] }, { every_minutes: 15, days: [], times: [] })).toBe(false);
+  });
+
+  test("an interval schedule reads in minutes without clock times", () => {
+    expect(scheduleText({ every_minutes: 10, days: [], times: [] })).toBe("Every 10 minutes");
+    expect(scheduleText({ every_minutes: 1, days: [], times: [] })).toBe("Every minute");
   });
 
   test("the next run says the day only when it is not today", () => {

@@ -32,7 +32,7 @@ import type {
 import { create } from "zustand";
 import { availableLayout, viewAvailable } from "@/lib/extensions";
 import { SIGN_IN_BANNER_KEY, visibleExtensions } from "@/lib/members";
-import { type Attention, attentionText, chatAttention, needingYou, onlySessionRequests } from "@/lib/attention";
+import { type Attention, attentionText, chatAttention, notificationAttention, needingYou, onlySessionRequests } from "@/lib/attention";
 import {
   type AwaitedServer,
   awaitedAfterReload,
@@ -1535,8 +1535,9 @@ function onChatUpserted(chat: ChatInfo) {
     void notify(workspace?.slug ?? "Chauffeur", chat.title ? `${what}: ${chat.title} needs it` : what);
     playNotificationSound().catch(() => {});
   }
-  if (!attention || windowFocused()) return;
-  void notifyAttention(chat, workspace?.slug ?? "Chauffeur", attention);
+  if (windowFocused()) return;
+  const alert = notificationAttention(attention, chat.routine_notification);
+  if (alert) void notifyAttention(chat, workspace?.slug ?? "Chauffeur", alert);
 }
 
 async function notifyAttention(chat: ChatInfo, title: string, attention: Attention) {
@@ -1593,7 +1594,12 @@ function onRegistry(envelope: EventEnvelope) {
   } else if (event.event.type === "sections_changed") {
     set({ sections: event.event.sections });
   } else if (event.event.type === "routine_upserted") {
-    upsertRoutine(event.event.routine);
+    const routine = event.event.routine;
+    upsertRoutine(routine);
+    if (event.event.routine_notification === "failed" && !windowFocused()) {
+      void notify(routine.spec.name, routine.error ?? "The routine could not start");
+      playNotificationSound().catch(() => {});
+    }
   } else if (event.event.type === "routine_suggestions_changed") {
     const before = get().routineFind;
     const find = event.event.find;

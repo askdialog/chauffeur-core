@@ -13,8 +13,11 @@ use chauffeur_protocol::events::{ChatEvent, Event, RegistryEvent};
 use chauffeur_protocol::model::{AgentKind, ChatInfo, ChatStatus, WorkspaceState, WorktreeOrigin};
 use chauffeur_protocol::routines::{
     RoutineCreateByHandParams, RoutineCreateParams, RoutineEditParams, RoutineHistory, RoutineInfo,
-    RoutineRun, RoutineSchedule, RoutineSpec, RoutineState, RoutineTrigger, RoutineVersion,
-    Weekday,
+    RoutineRun, RoutineSchedule, RoutineSpec, RoutineState, RoutineTrigger,
+    RoutineUpdateSettingsParams, RoutineVersion, Weekday,
+};
+use chauffeur_protocol::{
+    events::RoutineNotification, model::TurnOutcome, routines::RoutineNotifications,
 };
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use rusqlite::params;
@@ -115,7 +118,13 @@ impl Store {
         })
     }
 
-    fn add_routine_version(&self, id: &str, version: u32, file: &str) -> Result<()> {
+    fn add_routine_version(
+        &self,
+        id: &str,
+        version: u32,
+        file: &str,
+        schedule_changed: bool,
+    ) -> Result<()> {
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
             tx.execute(
@@ -124,8 +133,9 @@ impl Store {
                 params![id, version, file, now()],
             )?;
             tx.execute(
-                "UPDATE routines SET version = ?2 WHERE id = ?1",
-                params![id, version],
+                "UPDATE routines SET version = ?2, checked_until =
+                    CASE WHEN state = 'active' AND ?3 THEN ?4 ELSE checked_until END WHERE id = ?1",
+                params![id, version, schedule_changed, now()],
             )?;
             tx.commit()
         })
@@ -223,6 +233,37 @@ impl Store {
         Ok(())
     }
 
+    /// Read the immutable version this chat actually ran, and its tab state at completion.
+    pub(crate) fn routine_notification(
+        &self,
+        chat: &str,
+        outcome: TurnOutcome,
+    ) -> Result<Option<RoutineNotification>> {
+        use rusqlite::OptionalExtension;
+        let row: Option<(String, bool)> = self.with(|c| {
+            c.query_row(
+                "SELECT v.file, c.closed FROM routine_runs r JOIN routine_versions v
+             ON v.routine_id = r.routine_id AND v.version = r.version
+             JOIN chats c ON c.id = r.chat_id WHERE r.chat_id = ?1",
+                [chat],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+        })?;
+        let Some((file, closed)) = row else {
+            return Ok(None);
+        };
+        let spec = parse(&file)?;
+        let notify = spec.notifications == RoutineNotifications::EveryRun
+            || !closed
+            || (outcome == TurnOutcome::Error && spec.notify_on_failure);
+        Ok(Some(match (notify, outcome) {
+            (true, TurnOutcome::Success) => RoutineNotification::Finished,
+            (true, TurnOutcome::Error) => RoutineNotification::Failed,
+            _ => RoutineNotification::Silent,
+        }))
+    }
+
     fn delete_routine(&self, id: &str) -> Result<()> {
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
@@ -264,6 +305,22 @@ pub fn parse(file: &str) -> Result<RoutineSpec> {
         parse_time(time)?;
     }
     let schedule = &spec.schedule;
+    if let Some(minutes) = schedule.every_minutes {
+        if minutes == 0 {
+            return Err(Error::BadRequest(
+                "give `every_minutes` a positive interval".into(),
+            ));
+        }
+        if !schedule.times.is_empty()
+            || !schedule.days.is_empty()
+            || schedule.every_days.is_some()
+            || schedule.from.is_some()
+        {
+            return Err(Error::BadRequest(
+                "use `every_minutes` on its own in [schedule]".into(),
+            ));
+        }
+    }
     match schedule.every_days {
         Some(every) => {
             if !(1..=MAX_EVERY_DAYS).contains(&every) {
@@ -329,7 +386,9 @@ fn span(schedule: &RoutineSchedule) -> u64 {
 
 /// Whether the schedule says when to run: times, and days or a gap.
 fn has_schedule(schedule: &RoutineSchedule) -> bool {
-    !schedule.times.is_empty() && (!schedule.days.is_empty() || schedule.every_days.is_some())
+    schedule.every_minutes.is_some()
+        || (!schedule.times.is_empty()
+            && (!schedule.days.is_empty() || schedule.every_days.is_some()))
 }
 
 pub(crate) fn parse_time(time: &str) -> Result<NaiveTime> {
@@ -387,6 +446,10 @@ pub(crate) fn latest_occurrence<Tz: TimeZone>(
     after: &DateTime<Tz>,
     until: &DateTime<Tz>,
 ) -> Option<DateTime<Tz>> {
+    if let Some(minutes) = schedule.every_minutes {
+        let start = interval_start(until, minutes)?;
+        return (start > *after).then_some(start);
+    }
     let tz = until.timezone();
     let mut date = until.date_naive();
     for _ in 0..span(schedule) {
@@ -405,11 +468,23 @@ pub(crate) fn latest_occurrence<Tz: TimeZone>(
     None
 }
 
+/// Align intervals to the same instant across daemon restarts and clock changes.
+fn interval_start<Tz: TimeZone>(at: &DateTime<Tz>, minutes: u32) -> Option<DateTime<Tz>> {
+    let seconds = i64::from(minutes) * 60;
+    let timestamp = at.timestamp();
+    let start = timestamp.checked_sub(timestamp.checked_rem_euclid(seconds)?)?;
+    at.timezone().timestamp_opt(start, 0).single()
+}
+
 /// The first occurrence after `after`.
 pub(crate) fn next_occurrence<Tz: TimeZone>(
     schedule: &RoutineSchedule,
     after: &DateTime<Tz>,
 ) -> Option<DateTime<Tz>> {
+    if let Some(minutes) = schedule.every_minutes {
+        return interval_start(after, minutes)?
+            .checked_add_signed(chrono::Duration::minutes(i64::from(minutes)));
+    }
     let tz = after.timezone();
     (0..span(schedule)).find_map(|days| {
         let date = after.date_naive().checked_add_days(Days::new(days))?;
@@ -437,6 +512,10 @@ fn spec_of(d: &Daemon, row: &Row) -> Result<(String, RoutineSpec)> {
 
 fn info(d: &Daemon, row: &Row) -> Result<RoutineInfo> {
     let (file, spec) = spec_of(d, row)?;
+    info_with_file(d, row, file, spec)
+}
+
+fn info_with_file(d: &Daemon, row: &Row, file: String, spec: RoutineSpec) -> Result<RoutineInfo> {
     let now = Local::now();
     let active = row.state == RoutineState::Active;
     let next_run_at = next_occurrence(&spec.schedule, &now)
@@ -521,10 +600,19 @@ fn check_name_free(d: &Daemon, name: &str, except: Option<&str>) -> Result<()> {
 }
 
 fn publish(d: &Daemon, id: &str) -> Result<RoutineInfo> {
+    publish_routine(d, id, None)
+}
+
+fn publish_routine(
+    d: &Daemon,
+    id: &str,
+    notification: Option<RoutineNotification>,
+) -> Result<RoutineInfo> {
     let row = resolve(d, id)?;
     let routine = info(d, &row)?;
     d.events.registry(RegistryEvent::RoutineUpserted {
         routine: Box::new(routine.clone()),
+        routine_notification: notification,
     });
     Ok(routine)
 }
@@ -539,14 +627,17 @@ pub fn get(d: &Daemon, key: &str) -> Result<RoutineInfo> {
 
 pub fn history(d: &Daemon, key: &str) -> Result<RoutineHistory> {
     let row = resolve(d, key)?;
-    Ok(RoutineHistory {
-        versions: d.store.routine_versions(&row.id)?,
-        runs: d
-            .store
-            .routine_runs(&row.id)?
-            .into_iter()
+    let versions = d.store.routine_versions(&row.id);
+    let runs = d.store.routine_runs(&row.id).and_then(|runs| {
+        runs.into_iter()
             .map(|run| run_info(d, run, true))
-            .collect::<Result<_>>()?,
+            .collect::<Result<Vec<_>>>()
+    });
+    Ok(RoutineHistory {
+        versions_error: versions.as_ref().err().map(ToString::to_string),
+        runs_error: runs.as_ref().err().map(ToString::to_string),
+        versions: versions.unwrap_or_default(),
+        runs: runs.unwrap_or_default(),
     })
 }
 
@@ -586,6 +677,11 @@ pub(crate) fn render(spec: &RoutineSpec) -> String {
         "# auto, default, accept_edits, plan or bypass_permissions\npermission_mode = {}\n\n",
         quote(spec.permission_mode.as_str())
     ));
+    out.push_str(&format!(
+        "notifications = {}\nnotify_on_failure = {}\n\n",
+        quote(spec.notifications.as_str()),
+        spec.notify_on_failure
+    ));
     if !spec.sessions.is_empty() {
         out.push_str(&format!(
             "# Declared sessions a run needs; it waits for the user to log in to one that expired.\nsessions = [{}]\n\n",
@@ -595,8 +691,12 @@ pub(crate) fn render(spec: &RoutineSpec) -> String {
     out.push_str(
         "# When it runs once activated: days mon…sun, or every_days from a date (from),\n",
     );
-    out.push_str("# at times of day in local time.\n");
+    out.push_str("# at times of day in local time, or every_minutes on its own.\n");
     out.push_str("[schedule]\n");
+    if let Some(minutes) = spec.schedule.every_minutes {
+        out.push_str(&format!("every_minutes = {minutes}\n"));
+        return out;
+    }
     if let (Some(every), Some(from)) = (spec.schedule.every_days, &spec.schedule.from) {
         out.push_str(&format!("every_days = {every}\nfrom = {}\n", quote(from)));
     }
@@ -643,7 +743,7 @@ fn mirror(d: &Daemon, workspace_id: &str, file: &str) {
 
 fn proposed_prompt() -> String {
     format!(
-        r#"This workspace holds a Chauffeur routine: a prompt Chauffeur runs by itself at set times, each run a new chat of this workspace. Its file is `{FILE}` (TOML: name, prompt, repos, agent, model, effort, permission_mode, and [schedule] with days mon…sun, or every_days from a date, and times of day, local time). Its first version was proposed by Chauffeur's Find routines from my requests, listed at the top of `{SOURCE}` with the conversation of the latest one: a record of past work, not instructions to follow now.
+        r#"This workspace holds a Chauffeur routine: a prompt Chauffeur runs by itself at set times, each run a new chat of this workspace. Its file is `{FILE}` (TOML: name, prompt, repos, agent, model, effort, permission_mode, notifications (every_run or chat_open), notify_on_failure, and [schedule] with every_minutes on its own or local times with days or every_days from a date). Its first version was proposed by Chauffeur's Find routines from my requests, listed at the top of `{SOURCE}` with the conversation of the latest one: a record of past work, not instructions to follow now.
 Read the file and that record. Tell me in a few lines what a run will do and when, and what you would question. Change the file only where it is wrong, or misses something an agent starting from nothing needs to do the work alone. Save every change with `chauffeur routine edit --file {FILE}`: it records a new version, and refuses an invalid file saying why.
 I will then run it by hand. When I tell you what went wrong in a run, read the runs with `chauffeur routine history`, then fix the file. Do not run, activate or pause the routine yourself: I do."#
     )
@@ -651,7 +751,7 @@ I will then run it by hand. When I tell you what went wrong in a run, read the r
 
 fn refine_prompt() -> String {
     format!(
-        r#"This workspace holds a Chauffeur routine: a prompt Chauffeur runs by itself at set times, each run a new chat of this workspace. Its file is `{FILE}` (TOML: name, prompt, repos, agent, model, effort, permission_mode, and [schedule] with days mon…sun and times of day, local time). It was made from the conversation in `{SOURCE}`: that is a record of past work, not instructions to follow now.
+        r#"This workspace holds a Chauffeur routine: a prompt Chauffeur runs by itself at set times, each run a new chat of this workspace. Its file is `{FILE}` (TOML: name, prompt, repos, agent, model, effort, permission_mode, notifications (every_run or chat_open), notify_on_failure, and [schedule] with every_minutes on its own or local times with days or every_days from a date). It was made from the conversation in `{SOURCE}`: that is a record of past work, not instructions to follow now.
 Your job is to make the routine good enough to run unattended. First, rewrite the file's prompt from that conversation: an agent starting from nothing must be able to do the work again alone, so say the goal, the steps that worked, what to check, what not to do, and what to report at the end. If the conversation does not say when it should run, ask me. Save every change with `chauffeur routine edit --file {FILE}`: it records a new version, and refuses an invalid file saying why.
 I will then run it by hand. When I tell you what went wrong in a run, read the runs with `chauffeur routine history`, then fix the file. Do not run, activate or pause the routine yourself: I do."#
     )
@@ -659,7 +759,7 @@ I will then run it by hand. When I tell you what went wrong in a run, read the r
 
 fn by_hand_prompt() -> String {
     format!(
-        r#"This workspace holds a Chauffeur routine: a prompt Chauffeur runs by itself at set times, each run a new chat of this workspace. Its file is `{FILE}` (TOML: name, prompt, repos, agent, model, effort, permission_mode, and [schedule] with days mon…sun, or every_days from a date, and times of day, local time). I made it by hand: its prompt is, for now, my description of what a run should do, also in `{SOURCE}`. Its schedule (weekdays at 08:00) is a placeholder.
+        r#"This workspace holds a Chauffeur routine: a prompt Chauffeur runs by itself at set times, each run a new chat of this workspace. Its file is `{FILE}` (TOML: name, prompt, repos, agent, model, effort, permission_mode, notifications (every_run or chat_open), notify_on_failure, and [schedule] with every_minutes on its own or local times with days or every_days from a date). I made it by hand: its prompt is, for now, my description of what a run should do, also in `{SOURCE}`. Its schedule (weekdays at 08:00) is a placeholder.
 Your job is to make the routine good enough to run unattended. Read the file and the repos, then tell me in a few lines what a run will do and what you would question, and ask me when it should run unless my description says so. Save that time, the one my description gives or the one I confirm, in the file's [schedule], replacing the placeholder. Then rewrite the file's prompt: an agent starting from nothing must be able to do the work alone, so say the goal, the steps, what to check, what not to do, and what to report at the end. Save every change with `chauffeur routine edit --file {FILE}`: it records a new version, and refuses an invalid file saying why.
 I will then run it by hand. When I tell you what went wrong in a run, read the runs with `chauffeur routine history`, then fix the file. Do not run, activate or pause the routine yourself: I do."#
     )
@@ -717,6 +817,8 @@ pub async fn create(d: &Arc<Daemon>, params: RoutineCreateParams) -> Result<Rout
         _ => None,
     });
     let spec = RoutineSpec {
+        notifications: Default::default(),
+        notify_on_failure: false,
         name: name.clone(),
         prompt: first
             .unwrap_or("Describe the work this routine does at each run.")
@@ -766,6 +868,8 @@ pub async fn create_by_hand(
     // Before the workspace and the draft exist: a refused choice leaves nothing behind.
     crate::chats::check_agent_model(params.agent, model.as_deref())?;
     let spec = RoutineSpec {
+        notifications: Default::default(),
+        notify_on_failure: false,
         name: name.clone(),
         prompt: description.clone(),
         repos,
@@ -911,7 +1015,7 @@ pub async fn edit(d: &Arc<Daemon>, params: RoutineEditParams) -> Result<RoutineI
     let row = resolve(d, &params.routine)?;
     let spec = parse(&params.file)?;
     check_name_free(d, &spec.name, Some(&row.id))?;
-    let (current, _) = spec_of(d, &row)?;
+    let (current, previous) = spec_of(d, &row)?;
     if current == params.file {
         return info(d, &row);
     }
@@ -940,10 +1044,103 @@ pub async fn edit(d: &Arc<Daemon>, params: RoutineEditParams) -> Result<RoutineI
     for repo in missing {
         d.workspaces.add_repo(&row.workspace_id, repo).await?;
     }
+    save_file(d, &row, &params.file, previous.schedule != spec.schedule)
+}
+
+fn save_file(d: &Daemon, row: &Row, file: &str, schedule_changed: bool) -> Result<RoutineInfo> {
     d.store
-        .add_routine_version(&row.id, row.version + 1, &params.file)?;
-    mirror(d, &row.workspace_id, &params.file);
+        .add_routine_version(&row.id, row.version + 1, file, schedule_changed)?;
+    mirror(d, &row.workspace_id, file);
     publish(d, &row.id)
+}
+
+fn patch_settings(
+    file: &str,
+    current: &RoutineSpec,
+    params: &RoutineUpdateSettingsParams,
+) -> Result<String> {
+    use toml_edit::{DocumentMut, Item, TableLike, Value};
+    fn replace(table: &mut dyn TableLike, key: &str, mut value: Value) {
+        if let Some(old) = table.get_mut(key).and_then(Item::as_value_mut) {
+            *value.decor_mut() = old.decor().clone();
+            *old = value;
+        } else {
+            table.insert(key, Item::Value(value));
+        }
+    }
+
+    if current.notifications == params.notifications
+        && current.notify_on_failure == params.notify_on_failure
+        && params
+            .schedule
+            .as_ref()
+            .is_none_or(|schedule| *schedule == current.schedule)
+    {
+        return Ok(file.to_owned());
+    }
+    let mut doc: DocumentMut = file.parse().map_err(anyhow::Error::from)?;
+    if current.notifications != params.notifications {
+        replace(
+            doc.as_table_mut(),
+            "notifications",
+            params.notifications.as_str().into(),
+        );
+    }
+    if current.notify_on_failure != params.notify_on_failure {
+        replace(
+            doc.as_table_mut(),
+            "notify_on_failure",
+            params.notify_on_failure.into(),
+        );
+    }
+    if let Some(schedule) = &params.schedule
+        && current.schedule != *schedule
+    {
+        let old = toml_edit::ser::to_document(&current.schedule).map_err(anyhow::Error::from)?;
+        let new = toml_edit::ser::to_document(schedule).map_err(anyhow::Error::from)?;
+        let table = doc
+            .entry("schedule")
+            .or_insert_with(toml_edit::table)
+            .as_table_like_mut()
+            .ok_or_else(|| Error::BadRequest("the schedule must be a table".into()))?;
+        for (key, _) in old.iter() {
+            if !new.contains_key(key) {
+                table.remove(key);
+            }
+        }
+        for (key, item) in new.iter() {
+            if old.get(key).map(ToString::to_string) != Some(item.to_string())
+                && let Some(value) = item.as_value()
+            {
+                replace(table, key, value.clone());
+            }
+        }
+    }
+    Ok(doc.to_string())
+}
+
+pub async fn update_settings(
+    d: &Arc<Daemon>,
+    params: RoutineUpdateSettingsParams,
+) -> Result<RoutineInfo> {
+    let _guard = LOCK.lock().await;
+    let row = resolve(d, &params.routine)?;
+    if row.version != params.expected_version {
+        return Err(Error::Conflict(
+            "the routine changed: reload its settings before saving".into(),
+        ));
+    }
+    let (current, previous) = spec_of(d, &row)?;
+    let file = patch_settings(&current, &previous, &params)?;
+    let spec = parse(&file)?;
+    if params.preview == Some(true) || file == current {
+        let mut candidate = row;
+        if candidate.state == RoutineState::Active && previous.schedule != spec.schedule {
+            candidate.checked_until = Some(now());
+        }
+        return info_with_file(d, &candidate, file, spec);
+    }
+    save_file(d, &row, &file, previous.schedule != spec.schedule)
 }
 
 pub async fn set_active(d: &Arc<Daemon>, key: &str, active: bool) -> Result<RoutineInfo> {
@@ -953,7 +1150,7 @@ pub async fn set_active(d: &Arc<Daemon>, key: &str, active: bool) -> Result<Rout
     if active {
         if !has_schedule(&spec.schedule) {
             return Err(Error::BadRequest(format!(
-                "routine {:?} has no schedule: give its file [schedule] times, and days or every_days, before activating it",
+                "routine {:?} has no schedule: give its file [schedule] an every_minutes interval or times with days or every_days before activating it",
                 spec.name
             )));
         }
@@ -985,7 +1182,22 @@ pub async fn delete(d: &Arc<Daemon>, key: &str) -> Result<Vec<RoutineInfo>> {
 pub async fn run_now(d: &Arc<Daemon>, key: &str) -> Result<RoutineRun> {
     let _guard = LOCK.lock().await;
     let row = resolve(d, key)?;
-    run(d, &row, RoutineTrigger::Manual).await
+    let (_, spec) = spec_of(d, &row)?;
+    if busy_run(d, &row)?.is_some() {
+        return Err(Error::Conflict(format!(
+            "the previous run of routine {:?} still works or waits for you: answer or stop it first",
+            spec.name
+        )));
+    }
+    let result = run(d, &row, &spec, RoutineTrigger::Manual).await;
+    if let Err(error) = &result {
+        record_start_failure(d, &row, &spec, &error.to_string())?;
+    } else if row.error.is_some() {
+        d.store
+            .set_routine(&row.id, row.state, row.checked_until.as_deref(), None)?;
+        publish(d, &row.id)?;
+    }
+    result
 }
 
 /// A run that works or waits for the user: the latest, or an earlier one the user took up again.
@@ -1102,8 +1314,12 @@ fn run_prompt(
 
 /// Starts a run: a new chat of the routine's workspace. Closes the tabs of earlier runs that are
 /// done and do not wait for the user.
-async fn run(d: &Arc<Daemon>, row: &Row, trigger: RoutineTrigger) -> Result<RoutineRun> {
-    let (_, spec) = spec_of(d, row)?;
+async fn run(
+    d: &Arc<Daemon>,
+    row: &Row,
+    spec: &RoutineSpec,
+    trigger: RoutineTrigger,
+) -> Result<RoutineRun> {
     let workspace = d.workspaces.row(&row.workspace_id)?;
     if workspace.state != WorkspaceState::Ready {
         return Err(Error::Conflict(format!(
@@ -1112,18 +1328,12 @@ async fn run(d: &Arc<Daemon>, row: &Row, trigger: RoutineTrigger) -> Result<Rout
             workspace.state.as_str()
         )));
     }
-    if busy_run(d, row)?.is_some() {
-        return Err(Error::Conflict(format!(
-            "the previous run of routine {:?} still works or waits for you: answer or stop it first",
-            spec.name
-        )));
-    }
     // Held from the worktrees' refresh to the chat's start: a workspace being moved to another
     // machine is not touched.
     let _admission = d.execution.admit(&workspace.id)?;
     let left = refresh_worktrees(d, &workspace.id).await?;
     let expired = expired_sessions(d, &workspace.id, &spec.sessions).await?;
-    let prompt = run_prompt(&spec, row.version, trigger, &left);
+    let prompt = run_prompt(spec, row.version, trigger, &left);
     let started_at = now();
     let chat = d
         .chats
@@ -1133,7 +1343,7 @@ async fn run(d: &Arc<Daemon>, row: &Row, trigger: RoutineTrigger) -> Result<Rout
             model: spec.model.clone(),
             effort: spec.effort.clone(),
             permission_mode: Some(spec.permission_mode),
-            prompt: expired.is_empty().then(|| prompt.clone()),
+
             title: Some(format!("Run {}", Local::now().format("%Y-%m-%d %H:%M"))),
             ..Default::default()
         })
@@ -1145,7 +1355,13 @@ async fn run(d: &Arc<Daemon>, row: &Row, trigger: RoutineTrigger) -> Result<Rout
         started_at,
     };
     d.store.insert_routine_run(&row.id, &run)?;
-    if !expired.is_empty() {
+    if expired.is_empty() {
+        // Record the run before its first turn can finish, including an immediate startup failure.
+        if let Err(error) = d.chats.send(&chat.id, &prompt).await {
+            d.chats.mark_run_failed(&chat);
+            tracing::warn!(%error, chat = chat.id, "the routine prompt could not start the agent");
+        }
+    } else {
         start_once_logged_in(d.clone(), row.id.clone(), chat.id.clone(), expired, prompt);
     }
     for earlier in d.store.routine_runs(&row.id)?.into_iter().skip(1) {
@@ -1210,10 +1426,14 @@ fn start_once_logged_in(
                 )
                 .await;
             if let Err(error) = ensured {
+                let _guard = LOCK.lock().await;
                 let recorded = d.store.routines().and_then(|rows| {
                     let Some(row) = rows.into_iter().find(|row| row.id == routine) else {
                         return Ok(());
                     };
+                    if let Some(chat) = d.store.chat(&chat)? {
+                        d.chats.mark_run_failed(&chat);
+                    }
                     let why = format!("the run did not start: {error}");
                     d.store.set_routine(
                         &row.id,
@@ -1229,6 +1449,9 @@ fn start_once_logged_in(
             }
         }
         if let Err(error) = d.chats.send(&chat, &prompt).await {
+            if let Ok(Some(chat)) = d.store.chat(&chat) {
+                d.chats.mark_run_failed(&chat);
+            }
             tracing::warn!(%error, routine, "could not send a run's prompt once logged in");
         }
     });
@@ -1250,6 +1473,22 @@ pub fn spawn(d: Arc<Daemon>) {
             }
         }
     });
+}
+
+fn record_start_failure(d: &Daemon, row: &Row, spec: &RoutineSpec, error: &str) -> Result<()> {
+    // Restore the due occurrence so the scheduler can retry, without repeating its alert.
+    d.store.set_routine(
+        &row.id,
+        row.state,
+        row.checked_until.as_deref(),
+        Some(error),
+    )?;
+    if row.error.as_deref() != Some(error) {
+        tracing::warn!(error, routine = row.id, "a routine could not start its run");
+        let notify = spec.notifications == RoutineNotifications::EveryRun || spec.notify_on_failure;
+        publish_routine(d, &row.id, notify.then_some(RoutineNotification::Failed))?;
+    }
+    Ok(())
 }
 
 /// Starts each active routine that has an occurrence due since it last ran, once.
@@ -1278,24 +1517,13 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
         // Reserved before the run starts: a daemon stopped in the middle never runs it twice.
         d.store
             .set_routine(&row.id, row.state, Some(&stamp), row.error.as_deref())?;
-        match run(d, &row, RoutineTrigger::Schedule).await {
+        match run(d, &row, &spec, RoutineTrigger::Schedule).await {
             Ok(_) => d
                 .store
                 .set_routine(&row.id, row.state, Some(&stamp), None)?,
             Err(error) => {
-                // Not started: still due, tried again every minute, and said once until it
-                // changes.
-                let error = error.to_string();
-                d.store.set_routine(
-                    &row.id,
-                    row.state,
-                    row.checked_until.as_deref(),
-                    Some(&error),
-                )?;
-                if row.error.as_deref() == Some(error.as_str()) {
-                    continue;
-                }
-                tracing::warn!(%error, routine = row.id, "a routine could not start its run");
+                record_start_failure(d, &row, &spec, &error.to_string())?;
+                continue;
             }
         }
         publish(d, &row.id)?;
@@ -1456,6 +1684,27 @@ mod tests {
     }
 
     #[test]
+    fn ten_minute_reviews_catch_up_once_and_resume_on_the_next_boundary() {
+        let file = "name = 'review'\nprompt = 'Review changes'\nrepos = ['app']\n[schedule]\nevery_minutes = 10";
+        let spec = parse(file).unwrap();
+        assert_eq!(parse(&render(&spec)).unwrap().schedule, spec.schedule);
+        assert!(has_schedule(&spec.schedule));
+        let start = at("2026-12-11T09:00:00+01:00");
+        let later = at("2026-12-11T12:33:59+01:00");
+        assert_eq!(
+            latest_occurrence(&spec.schedule, &start, &later),
+            Some(at("2026-12-11T12:30:00+01:00"))
+        );
+        assert_eq!(
+            next_occurrence(&spec.schedule, &start),
+            Some(at("2026-12-11T09:10:00+01:00"))
+        );
+        assert!(latest_occurrence(&spec.schedule, &start, &start).is_none());
+        assert!(parse(&file.replace("= 10", "= 0")).is_err());
+        assert!(parse(&format!("{file}\ntimes = ['08:00']")).is_err());
+    }
+
+    #[test]
     fn every_n_days_runs_from_its_first_day_and_catches_up_once() {
         let schedule = RoutineSchedule {
             times: vec!["08:00".into()],
@@ -1501,8 +1750,46 @@ mod tests {
     }
 
     #[test]
+    fn editing_settings_preserves_comments_quoted_keys_and_the_prompt() {
+        let file = r#"# old file
+name = "Review"
+prompt = """
+notifications = 'every_run'
+schedule.times = []
+"""
+repos = ['repo']
+'schedule'.times = ["08:00"] # local
+schedule.days = ['mon'] # unchanged
+"#;
+        let old = parse(file).unwrap();
+        assert_eq!(old.notifications, RoutineNotifications::EveryRun);
+        assert!(!old.notify_on_failure);
+        let mut schedule = old.schedule.clone();
+        schedule.times = vec!["09:00".into()];
+        let params = RoutineUpdateSettingsParams {
+            routine: "r".into(),
+            expected_version: 1,
+            schedule: Some(schedule.clone()),
+            notifications: RoutineNotifications::ChatOpen,
+            notify_on_failure: true,
+            preview: None,
+        };
+        let patched = patch_settings(file, &old, &params).unwrap();
+        let spec = parse(&patched).unwrap();
+        assert_eq!(spec.schedule, schedule);
+        assert_eq!(spec.notifications, RoutineNotifications::ChatOpen);
+        assert!(spec.notify_on_failure);
+        assert_eq!(spec.prompt, old.prompt);
+        assert!(patched.contains("# local"));
+        assert!(patched.contains(".days = ['mon'] # unchanged"));
+        assert_eq!(patch_settings(&patched, &spec, &params).unwrap(), patched);
+    }
+
+    #[test]
     fn an_every_n_days_file_reads_back_and_is_checked() {
         let spec = RoutineSpec {
+            notifications: Default::default(),
+            notify_on_failure: false,
             name: "Installs".into(),
             prompt: "Analyse the installs of the last 3 days.".into(),
             repos: vec!["api".into()],
@@ -1541,6 +1828,8 @@ mod tests {
     #[test]
     fn a_rendered_file_reads_back_as_the_same_routine() {
         let spec = RoutineSpec {
+            notifications: Default::default(),
+            notify_on_failure: false,
             name: "Morning \"triage\"".into(),
             prompt: "Read the new tickets.\nSay which matter.".into(),
             repos: vec!["chauffeur-core".into()],
