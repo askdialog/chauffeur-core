@@ -922,8 +922,10 @@ HTML
 SITE_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 python3 -m http.server "$SITE_PORT" --bind 127.0.0.1 --directory "$SITE" >/dev/null 2>&1 &
 SITE_PID=$!
-# A top-level key, so before the file's tables; the daemon reads the file again as it changes.
+# A top-level key, so before the file's tables; the daemon reads the file again as it changes, at
+# most once a second.
 python3 -c 'import sys; p = sys.argv[1]; s = open(p).read(); open(p, "w").write("agent_browser = true\n" + s)' "$CHAUFFEUR_HOME/settings.toml"
+sleep 2
 c new --name browse-one --repo alpha --model "$MODEL" --permission-mode default --prompt \
   "Open http://127.0.0.1:$SITE_PORT/#set with Chauffeur's browser tool browser_navigate, then reply with the page's heading word." >/dev/null
 c wait browse-one --timeout 240 | tail -1
