@@ -9,6 +9,9 @@ const [command, subcommand, ...rest] = process.argv.slice(2);
 if (command === "codex-hook") {
   const { runCodexHook } = await import("./agents/codex/hook.ts");
   process.exit(await runCodexHook(subcommand, rest));
+} else if (command === "browser-host") {
+  const { runBrowserHost } = await import("./browser/host.ts");
+  await runBrowserHost();
 } else {
   await import("./server.ts");
 }

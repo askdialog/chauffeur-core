@@ -7,6 +7,7 @@ import type { Logger } from "./log.ts";
 import { ErrorCode, type DaemonHookMethods, type SidecarNotifications } from "./protocol.ts";
 import { JsonRpcPeer, RpcError } from "./rpc/peer.ts";
 import { SessionManager } from "./sessions.ts";
+import type { BrowserHost } from "./browser/client.ts";
 
 export interface Sidecar {
   peer: JsonRpcPeer;
@@ -15,7 +16,7 @@ export interface Sidecar {
   serve(input: AsyncIterable<Uint8Array | string>): Promise<void>;
 }
 
-export function createSidecar(options: { agents: Agent[]; write: (line: string) => void; log: Logger }): Sidecar {
+export function createSidecar(options: { agents: Agent[]; write: (line: string) => void; log: Logger; browser?: BrowserHost }): Sidecar {
   const { log } = options;
   // The manager reaches the daemon through the peer, built right after it.
   let peer: JsonRpcPeer | undefined;
@@ -61,6 +62,7 @@ export function createSidecar(options: { agents: Agent[]; write: (line: string) 
       loginEnded: (params) => notify("agent.login_ended", params),
     },
     log,
+    options.browser,
   );
   const dispatch = createDispatcher(sessions);
   peer = new JsonRpcPeer({

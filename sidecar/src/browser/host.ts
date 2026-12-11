@@ -1,0 +1,540 @@
+// The browser host (docs/adr/shared-browser-for-agents.md): one Google Chrome, the user's own,
+// shared by every chat, with one browser context per chat. It runs as a process of its own
+// (`chauffeur-sidecar browser-host`), apart from the sidecar, so that a hang or a crash of the
+// browser's driver never reaches the agents. The sidecar (client.ts) talks to it over stdin and
+// stdout, one JSON object per line: `call` runs a chat's tool, `close` closes a chat's context.
+//
+// Chrome is driven over a pipe (Playwright's `--remote-debugging-pipe`): no debugging port opens
+// on the machine. It is launched with the configuration that draws pages as the user's Chrome does
+// (docs/shared-browser-study.md, render parity): the user's binary, no forced sRGB, no emulated
+// color scheme, `navigator.webdriver` false, the user agent without `HeadlessChrome`.
+
+import { chromium, type Browser, type BrowserContext, type Dialog, type FileChooser, type Page } from "playwright-core";
+import { createInterface } from "node:readline";
+import { Capture, atLeast, consoleLine, isStatic, requestLine, type ConsoleLevel } from "./capture.ts";
+import { type BrowserContent, type BrowserResult, type BrowserToolName, browserError, isBrowserTool } from "./tools.ts";
+
+/** Playwright's defaults that make Chrome differ from the user's (sRGB, updates off, automation flag). */
+const IGNORED_DEFAULT_ARGS = [
+  "--force-color-profile=srgb",
+  "--disable-component-update",
+  "--disable-background-networking",
+  "--enable-automation",
+];
+const ARGS = ["--disable-blink-features=AutomationControlled", "--window-size=1280,800"];
+
+/**
+ * A switch Chrome ignores, naming the host that launched it: should the host die without closing
+ * it (a kill), the sidecar finds the browser by it and stops it (`chromeMark`).
+ */
+export function chromeMark(hostPid: number): string {
+  return `--chauffeur-browser-host=${hostPid}`;
+}
+
+const ACTION_TIMEOUT_MS = 5_000;
+const NAVIGATION_TIMEOUT_MS = 60_000;
+const SETTLE_MS = 300;
+const LOAD_WAIT_MS = 5_000;
+const WAIT_MAX_MS = 30_000;
+/** Longest side of a screenshot, in pixels: models refuse larger images. */
+const SCREENSHOT_MAX_PX = 7_900;
+const RESULT_MAX = 50_000;
+
+const RESTARTED =
+  "Chauffeur's browser had stopped and was started again: this chat's tabs, logins and storage are gone. Navigate again.";
+
+/** A chat's own part of the browser. */
+interface Chat {
+  context: BrowserContext;
+  /** The tab the tools act on. */
+  page: Page;
+  capture: Capture;
+  dialog?: Dialog;
+  chooser?: FileChooser;
+  /** Waiters for a dialog or a file chooser, which an action races. */
+  modal: Array<() => void>;
+  /** Each tab's console and network capture, once attached. */
+  watched: WeakMap<Page, Promise<void>>;
+}
+
+export interface BrowserPoolOptions {
+  /** Overridable in tests. */
+  launch?: (chrome: string | undefined) => Promise<Browser>;
+  log?: (message: string) => void;
+}
+
+/** The shared browser and each chat's context in it. */
+export class BrowserPool {
+  private browser: Promise<Browser> | undefined;
+  private userAgent: string | undefined;
+  private readonly chats = new Map<string, Promise<Chat>>();
+  /** Chats whose context a browser crash took: told once, at their next call. */
+  private readonly lost = new Set<string>();
+  /** One chat's calls run one after another, as its agent sends them. */
+  private readonly queues = new Map<string, Promise<unknown>>();
+  private stopping = false;
+
+  constructor(private readonly options: BrowserPoolOptions = {}) {}
+
+  /** The chats that have a context now. */
+  openChats(): string[] {
+    return [...this.chats.keys()];
+  }
+
+  call(chatId: string, tool: string, args: unknown, chrome?: string): Promise<BrowserResult> {
+    return this.queued(chatId, async () => {
+      if (!isBrowserTool(tool)) return browserError(`Chauffeur's browser has no tool ${tool}.`);
+      if (tool === "browser_close") {
+        await this.close(chatId);
+        return text("This chat's browser is closed: its tabs, cookies and storage are gone.");
+      }
+      const restarted = this.lost.delete(chatId);
+      try {
+        const chat = await this.chat(chatId, chrome);
+        const result = await run(chat, tool, fields(args));
+        if (restarted) result.content.unshift({ type: "text", text: RESTARTED });
+        return result;
+      } catch (error) {
+        return browserError(`${restarted ? `${RESTARTED}\n` : ""}${errorText(error)}`);
+      }
+    });
+  }
+
+  /** Closes a chat's context, giving its memory back; nothing when it has none. */
+  async close(chatId: string): Promise<void> {
+    this.lost.delete(chatId);
+    const chat = this.chats.get(chatId);
+    if (!chat) return;
+    this.chats.delete(chatId);
+    await chat.then((c) => c.context.close()).catch(() => {});
+  }
+
+  /** Closes every context and the browser. */
+  async stop(): Promise<void> {
+    this.stopping = true;
+    const browser = this.browser;
+    this.browser = undefined;
+    this.chats.clear();
+    await browser?.then((b) => b.close()).catch(() => {});
+  }
+
+  private queued<T>(chatId: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.queues.get(chatId) ?? Promise.resolve();
+    const next = previous.then(work, work);
+    const settled = next.catch(() => {});
+    this.queues.set(chatId, settled);
+    void settled.then(() => {
+      if (this.queues.get(chatId) === settled) this.queues.delete(chatId);
+    });
+    return next;
+  }
+
+  private chat(chatId: string, chrome: string | undefined): Promise<Chat> {
+    let chat = this.chats.get(chatId);
+    if (!chat) {
+      chat = this.openChat(chrome);
+      this.chats.set(chatId, chat);
+      chat.catch(() => {
+        if (this.chats.get(chatId) === chat) this.chats.delete(chatId);
+      });
+    }
+    return chat;
+  }
+
+  private async openChat(chrome: string | undefined): Promise<Chat> {
+    const browser = await this.launched(chrome);
+    // No emulation that would draw pages otherwise than the user's Chrome: the window's size, the
+    // system's color scheme, motion and contrast.
+    const context = await browser.newContext({
+      viewport: null,
+      colorScheme: null,
+      reducedMotion: null,
+      forcedColors: null,
+      contrast: null,
+      userAgent: this.userAgent,
+    });
+    const capture = new Capture();
+    // `page` is set by the first tab, opened below: the `page` event sets it as it opens.
+    const chat = { context, capture, modal: [], watched: new WeakMap() } as Omit<Chat, "page"> as Chat;
+    const adopt = async (page: Page) => {
+      page.on("dialog", (dialog) => {
+        chat.dialog = dialog;
+        notify(chat);
+      });
+      page.on("filechooser", (chooser) => {
+        chat.chooser = chooser;
+        notify(chat);
+      });
+      page.on("close", () => {
+        if (chat.page !== page) return;
+        const pages = context.pages();
+        if (pages.length > 0) chat.page = pages[pages.length - 1]!;
+      });
+      await capture.watch(page).catch((error: unknown) => this.options.log?.(`could not watch a page's console: ${errorText(error)}`));
+    };
+    // A page the site opens (a popup, `target=_blank`) becomes the current tab, as in a browser.
+    context.on("page", (page) => {
+      chat.page = page;
+      chat.watched.set(page, adopt(page));
+    });
+    chat.page = await context.newPage();
+    // The first tab's console and network are read before its first navigation.
+    await chat.watched.get(chat.page);
+    return chat;
+  }
+
+  private launched(chrome: string | undefined): Promise<Browser> {
+    if (this.browser) return this.browser;
+    const launching = (this.options.launch ?? launchChrome)(chrome).then(async (browser) => {
+      browser.on("disconnected", () => {
+        if (this.stopping || this.browser !== launching) return;
+        this.options.log?.("the browser stopped: every chat's pages are gone");
+        this.browser = undefined;
+        for (const chatId of this.chats.keys()) this.lost.add(chatId);
+        this.chats.clear();
+      });
+      this.userAgent = await headedUserAgent(browser);
+      return browser;
+    });
+    this.browser = launching;
+    launching.catch(() => {
+      if (this.browser === launching) this.browser = undefined;
+    });
+    return launching;
+  }
+}
+
+function launchChrome(chrome: string | undefined): Promise<Browser> {
+  return chromium.launch({
+    executablePath: chrome,
+    headless: true,
+    ignoreDefaultArgs: IGNORED_DEFAULT_ARGS,
+    args: [...ARGS, chromeMark(process.pid)],
+    // Pages of any site run in Chrome's renderer sandbox, as in the user's own Chrome.
+    chromiumSandbox: process.platform === "darwin",
+  });
+}
+
+/** The browser's user agent as a headed Chrome gives it; the brands' metadata stays the browser's own. */
+async function headedUserAgent(browser: Browser): Promise<string | undefined> {
+  const session = await browser.newBrowserCDPSession();
+  try {
+    const { userAgent } = await session.send("Browser.getVersion");
+    return userAgent.replace("HeadlessChrome/", "Chrome/");
+  } finally {
+    await session.detach().catch(() => {});
+  }
+}
+
+function notify(chat: Chat): void {
+  const waiters = chat.modal.splice(0);
+  for (const waiter of waiters) waiter();
+}
+
+function fields(args: unknown): Record<string, unknown> {
+  return typeof args === "object" && args !== null ? (args as Record<string, unknown>) : {};
+}
+
+const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+const bool = (value: unknown): boolean => value === true;
+
+function text(value: string): BrowserResult {
+  return { content: [{ type: "text", text: value }] };
+}
+
+function errorText(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  // Playwright's call logs repeat the step; the first lines say what failed.
+  return message.split("\nCall log:")[0]!.slice(0, 2_000);
+}
+
+/** Tools that still run while a dialog blocks the page. */
+const UNDER_DIALOG = new Set<BrowserToolName>(["browser_handle_dialog", "browser_console_messages", "browser_network_requests", "browser_tabs"]);
+
+async function run(chat: Chat, tool: BrowserToolName, args: Record<string, unknown>): Promise<BrowserResult> {
+  if (chat.dialog && !UNDER_DIALOG.has(tool)) {
+    return browserError(`${modalState(chat)}\nHandle it with browser_handle_dialog before using ${tool}.`);
+  }
+  const page = chat.page;
+  const target = () => {
+    const ref = str(args.target);
+    if (!ref) throw new Error("Give the element's ref in `target`, from the page snapshot.");
+    return page.locator(`aria-ref=${ref}`);
+  };
+  switch (tool) {
+    case "browser_navigate": {
+      const url = str(args.url);
+      if (!url) return browserError("Give the URL to open in `url`.");
+      await act(chat, () => page.goto(withScheme(url), { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }));
+      return snapshot(chat);
+    }
+    case "browser_navigate_back":
+      await act(chat, () => page.goBack({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }));
+      return snapshot(chat);
+    case "browser_snapshot":
+      return snapshot(chat);
+    case "browser_click": {
+      const locator = target();
+      const options = {
+        button: str(args.button) as "left" | "right" | "middle" | undefined,
+        modifiers: Array.isArray(args.modifiers) ? (args.modifiers as Array<"Alt" | "Control" | "ControlOrMeta" | "Meta" | "Shift">) : undefined,
+        timeout: ACTION_TIMEOUT_MS,
+      };
+      await act(chat, () => (bool(args.doubleClick) ? locator.dblclick(options) : locator.click(options)));
+      return snapshot(chat);
+    }
+    case "browser_type": {
+      const locator = target();
+      const value = str(args.text) ?? "";
+      await act(chat, async () => {
+        if (bool(args.slowly)) await locator.pressSequentially(value, { timeout: ACTION_TIMEOUT_MS });
+        else await locator.fill(value, { timeout: ACTION_TIMEOUT_MS });
+        if (bool(args.submit)) await locator.press("Enter", { timeout: ACTION_TIMEOUT_MS });
+      });
+      return snapshot(chat);
+    }
+    case "browser_fill_form": {
+      const list = Array.isArray(args.fields) ? (args.fields as Array<Record<string, unknown>>) : [];
+      if (list.length === 0) return browserError("Give the fields to fill in `fields`.");
+      await act(chat, async () => {
+        for (const field of list) {
+          const ref = str(field.target);
+          if (!ref) throw new Error("Each field needs its element's ref in `target`.");
+          const locator = page.locator(`aria-ref=${ref}`);
+          const value = str(field.value) ?? "";
+          if (field.type === "checkbox" || field.type === "radio") await locator.setChecked(value === "true", { timeout: ACTION_TIMEOUT_MS });
+          else if (field.type === "combobox") await locator.selectOption({ label: value }, { timeout: ACTION_TIMEOUT_MS });
+          else await locator.fill(value, { timeout: ACTION_TIMEOUT_MS });
+        }
+      });
+      return snapshot(chat);
+    }
+    case "browser_press_key": {
+      const key = str(args.key);
+      if (!key) return browserError("Give the key to press in `key`.");
+      await act(chat, () => page.keyboard.press(key));
+      return snapshot(chat);
+    }
+    case "browser_select_option": {
+      const locator = target();
+      const values = Array.isArray(args.values) ? args.values.filter((v): v is string => typeof v === "string") : [];
+      await act(chat, () => locator.selectOption(values, { timeout: ACTION_TIMEOUT_MS }));
+      return snapshot(chat);
+    }
+    case "browser_hover": {
+      const locator = target();
+      await act(chat, () => locator.hover({ timeout: ACTION_TIMEOUT_MS }));
+      return snapshot(chat);
+    }
+    case "browser_wait_for": {
+      if (typeof args.time === "number") await page.waitForTimeout(Math.min(Math.max(args.time, 0) * 1000, WAIT_MAX_MS));
+      const shown = str(args.text);
+      const gone = str(args.textGone);
+      if (shown) await page.getByText(shown).first().waitFor({ state: "visible", timeout: WAIT_MAX_MS });
+      if (gone) await page.getByText(gone).first().waitFor({ state: "hidden", timeout: WAIT_MAX_MS });
+      return snapshot(chat);
+    }
+    case "browser_take_screenshot":
+      return screenshot(chat, args);
+    case "browser_evaluate": {
+      const source = str(args.function);
+      if (!source) return browserError("Give the function to run in `function`.");
+      // Playwright sends a function's source to the page as `String(fn)`: a function whose
+      // `toString` is the agent's source runs that source in the page's main world, never here.
+      const fn = Object.assign(() => undefined, { toString: () => source });
+      const value: unknown = await (str(args.target) ? target().evaluate(fn) : page.evaluate(fn));
+      return text(`### Result\n${limit(JSON.stringify(value, null, 2) ?? "undefined")}`);
+    }
+    case "browser_console_messages": {
+      const level = (str(args.level) ?? "info") as ConsoleLevel;
+      const lines = chat.capture.console.items().filter((entry) => atLeast(entry, level)).map(consoleLine);
+      return text(lines.length > 0 ? limit(lines.join("\n")) : "No console messages.");
+    }
+    case "browser_network_requests": {
+      const lines = chat.capture.requests
+        .items()
+        .filter((entry) => bool(args.includeStatic) || !isStatic(entry))
+        .map(requestLine);
+      return text(lines.length > 0 ? limit(lines.join("\n")) : "No network requests.");
+    }
+    case "browser_tabs":
+      return tabs(chat, args);
+    case "browser_file_upload": {
+      const chooser = chat.chooser;
+      if (!chooser) return browserError("No file chooser is open: click the page's file input first.");
+      chat.chooser = undefined;
+      const paths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === "string") : [];
+      await act(chat, () => chooser.setFiles(paths));
+      return snapshot(chat);
+    }
+    case "browser_handle_dialog": {
+      const dialog = chat.dialog;
+      if (!dialog) return browserError("No dialog is open.");
+      chat.dialog = undefined;
+      await act(chat, () => (bool(args.accept) ? dialog.accept(str(args.promptText)) : dialog.dismiss()));
+      return snapshot(chat);
+    }
+    case "browser_close":
+      return browserError("browser_close is handled by the pool.");
+  }
+}
+
+/**
+ * Runs an action, then lets the page settle. A dialog or a file chooser the action opens ends the
+ * wait at once: the page waits on the agent, which learns of it from the snapshot.
+ */
+async function act(chat: Chat, action: () => Promise<unknown>): Promise<void> {
+  const modal = new Promise<"modal">((resolve) => chat.modal.push(() => resolve("modal")));
+  const work = action();
+  work.catch(() => {});
+  const outcome = await Promise.race([work, modal]);
+  if (outcome === "modal") return;
+  await chat.page.waitForLoadState("load", { timeout: LOAD_WAIT_MS }).catch(() => {});
+  await chat.page.waitForTimeout(SETTLE_MS).catch(() => {});
+}
+
+function withScheme(url: string): string {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
+  return /^(localhost|127\.|\[::1\])/.test(url) ? `http://${url}` : `https://${url}`;
+}
+
+function limit(value: string): string {
+  return value.length > RESULT_MAX ? `${value.slice(0, RESULT_MAX)}\n… (cut at ${RESULT_MAX} characters)` : value;
+}
+
+function modalState(chat: Chat): string {
+  const lines: string[] = [];
+  if (chat.dialog) lines.push(`- A "${chat.dialog.type()}" dialog is open, saying "${chat.dialog.message()}": answer it with browser_handle_dialog.`);
+  if (chat.chooser) lines.push("- A file chooser is open: choose its files with browser_file_upload.");
+  return lines.length > 0 ? `### Modal state\n${lines.join("\n")}` : "";
+}
+
+async function snapshot(chat: Chat): Promise<BrowserResult> {
+  const page = chat.page;
+  const parts = [`### Page\n- Page URL: ${page.url()}`];
+  const modal = modalState(chat);
+  // A dialog blocks the page's scripts: neither its title nor its snapshot can be read.
+  if (chat.dialog) return text(`${parts[0]}\n${modal}`);
+  parts[0] += `\n- Page Title: ${await page.title().catch(() => "")}`;
+  const pages = chat.context.pages();
+  if (pages.length > 1) parts[0] += `\n- Tabs: ${pages.length} (this one is ${pages.indexOf(page)}; see browser_tabs)`;
+  if (modal) parts.push(modal);
+  const tree = await page.ariaSnapshot({ mode: "ai", timeout: ACTION_TIMEOUT_MS }).catch((error: unknown) => `(no snapshot: ${errorText(error)})`);
+  parts.push(`### Snapshot\n\`\`\`yaml\n${tree}\n\`\`\``);
+  return text(parts.join("\n"));
+}
+
+async function screenshot(chat: Chat, args: Record<string, unknown>): Promise<BrowserResult> {
+  const type = args.type === "jpeg" ? "jpeg" : "png";
+  const scale = args.scale === "device" ? "device" : "css";
+  const options = { type, scale, timeout: ACTION_TIMEOUT_MS * 2, ...(type === "jpeg" ? { quality: 80 } : {}) } as const;
+  const ref = str(args.target);
+  let data: Buffer;
+  if (ref) {
+    data = await chat.page.locator(`aria-ref=${ref}`).screenshot(options);
+  } else if (bool(args.fullPage)) {
+    // A string, run in the page: the sidecar is compiled without the DOM's types.
+    const size = await chat.page.evaluate<{ width: number; height: number }>(
+      "({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight })",
+    );
+    const clip = { x: 0, y: 0, width: Math.min(size.width, SCREENSHOT_MAX_PX), height: Math.min(size.height, SCREENSHOT_MAX_PX) };
+    data = await chat.page.screenshot({ ...options, fullPage: true, clip });
+  } else {
+    data = await chat.page.screenshot(options);
+  }
+  const content: BrowserContent[] = [
+    { type: "text", text: `Screenshot of ${ref ? `${str(args.element) ?? ref} on ` : ""}${chat.page.url()}` },
+    { type: "image", mimeType: type === "png" ? "image/png" : "image/jpeg", data: data.toString("base64") },
+  ];
+  return { content };
+}
+
+async function tabs(chat: Chat, args: Record<string, unknown>): Promise<BrowserResult> {
+  const pages = chat.context.pages();
+  const index = typeof args.index === "number" ? args.index : undefined;
+  const pick = (i: number | undefined) => {
+    const page = i === undefined ? undefined : pages[i];
+    if (!page) throw new Error(`There is no tab ${i}: browser_tabs with action list gives them.`);
+    return page;
+  };
+  switch (args.action) {
+    case "new": {
+      const page = await chat.context.newPage();
+      chat.page = page;
+      await chat.watched.get(page);
+      const url = str(args.url);
+      if (url) await act(chat, () => page.goto(withScheme(url), { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }));
+      return snapshot(chat);
+    }
+    case "select":
+      chat.page = pick(index);
+      await chat.page.bringToFront();
+      return snapshot(chat);
+    case "close": {
+      const page = index === undefined ? chat.page : pick(index);
+      // The chat always keeps a tab: its last one is emptied rather than closed.
+      if (pages.length === 1) await page.goto("about:blank");
+      else await page.close();
+      return listTabs(chat);
+    }
+    default:
+      return listTabs(chat);
+  }
+}
+
+async function listTabs(chat: Chat): Promise<BrowserResult> {
+  const pages = chat.context.pages();
+  const lines = await Promise.all(
+    pages.map(async (page, i) => `- ${i}:${page === chat.page ? " (current)" : ""} [${await page.title().catch(() => "")}](${page.url()})`),
+  );
+  return text(`### Tabs\n${lines.join("\n")}`);
+}
+
+interface HostRequest {
+  id: number;
+  method: "call" | "close" | "chats";
+  params?: { chat?: string; tool?: string; args?: unknown; chrome?: string };
+}
+
+/**
+ * `chauffeur-sidecar browser-host`: answers the sidecar's requests on stdin until it closes, then
+ * closes the browser and exits.
+ */
+export async function runBrowserHost(): Promise<void> {
+  const log = (message: string) => process.stderr.write(`${message}\n`);
+  // Nothing but protocol lines may reach stdout, whatever a dependency prints.
+  console.log = console.error;
+  console.info = console.error;
+  console.debug = console.error;
+  const pool = new BrowserPool({ log });
+  const write = (message: unknown) => process.stdout.write(`${JSON.stringify(message)}\n`);
+  const lines = createInterface({ input: process.stdin });
+  const stop = async () => {
+    await pool.stop();
+    process.exit(0);
+  };
+  process.on("SIGTERM", () => void stop());
+  process.on("SIGINT", () => void stop());
+  lines.on("line", (line) => {
+    let request: HostRequest;
+    try {
+      request = JSON.parse(line) as HostRequest;
+    } catch {
+      log("the browser host got a line that is not JSON");
+      return;
+    }
+    const { chat = "", tool = "", args, chrome } = request.params ?? {};
+    const answer =
+      request.method === "call"
+        ? pool.call(chat, tool, args, chrome)
+        : request.method === "close"
+          ? pool.close(chat).then(() => null)
+          : Promise.resolve(pool.openChats());
+    answer.then(
+      (result) => write({ id: request.id, result }),
+      (error: unknown) => write({ id: request.id, error: { message: errorText(error) } }),
+    );
+  });
+  await new Promise<void>((resolve) => lines.once("close", resolve));
+  await stop();
+}

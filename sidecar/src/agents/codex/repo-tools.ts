@@ -1,6 +1,7 @@
 // Codex's side of Chauffeur's tools: the repo tools (story 48), but in a delegated chat
 // `delegate` (story 49), in an exploration `session_ensure` (session-tool.ts), and the board's
-// tools (board-tools.ts), dynamic tools in the `chauffeur` namespace given at `thread/start`
+// tools (board-tools.ts), and Chauffeur's browser tools in a chat given the browser
+// (browser/tools.ts): dynamic tools in the `chauffeur` namespace given at `thread/start`
 // (Codex's experimental API) and kept by the thread when resumed. Codex calls them with
 // `item/tool/call`, answered once the tool is done (for `add_repo`, once the user answered; for
 // `delegate`, once the delegated chat did), never put to the user by Codex.
@@ -34,9 +35,13 @@ import {
   TOOLS_DESCRIPTION,
 } from "../repo-tools.ts";
 import type { DynamicToolCallParams, DynamicToolCallResponse, DynamicToolSpec } from "./protocol.ts";
+import { BROWSER_TOOL_NAMES, BROWSER_TOOLS, type BrowserCall, browserToolSchema, isBrowserTool } from "../../browser/tools.ts";
 
-/** The tools a thread starts with: `delegate` but in a delegated chat, `session_ensure` in an exploration, and the board's. */
-export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure?: boolean } = {}): DynamicToolSpec[] {
+/**
+ * The tools a thread starts with: `delegate` but in a delegated chat, `session_ensure` in an
+ * exploration, the board's, and the browser's in a chat given it.
+ */
+export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure?: boolean; browser?: boolean } = {}): DynamicToolSpec[] {
   return [
     {
       type: "namespace",
@@ -53,6 +58,14 @@ export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure
           : []),
         { type: "function", name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: NO_INPUT_SCHEMA },
         { type: "function", name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_SCHEMA },
+        ...(options.browser
+          ? BROWSER_TOOL_NAMES.map((name) => ({
+              type: "function" as const,
+              name,
+              description: BROWSER_TOOLS[name].description,
+              inputSchema: browserToolSchema(name),
+            }))
+          : []),
       ],
     },
   ];
@@ -64,11 +77,20 @@ export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure
  * started before Chauffeur gave them has none, and its instructions must not mention them.
  */
 export function hasBoardTools(dynamicTools: unknown): boolean {
+  return hasChauffeurTool(dynamicTools, UPDATE_BOARD);
+}
+
+/** Whether a thread's dynamic tools include the browser's: a thread keeps the tools it started with. */
+export function hasBrowserTools(dynamicTools: unknown): boolean {
+  return hasChauffeurTool(dynamicTools, "browser_navigate");
+}
+
+function hasChauffeurTool(dynamicTools: unknown, toolName: string): boolean {
   if (!Array.isArray(dynamicTools)) return false;
   const named = (spec: unknown, name: string): spec is object => typeof spec === "object" && spec !== null && Reflect.get(spec, "name") === name;
   return dynamicTools.some((spec: unknown) => {
     const tools: unknown = named(spec, CHAUFFEUR_TOOLS) ? Reflect.get(spec, "tools") : undefined;
-    return Array.isArray(tools) && tools.some((tool) => named(tool, UPDATE_BOARD));
+    return Array.isArray(tools) && tools.some((tool) => named(tool, toolName));
   });
 }
 
@@ -78,10 +100,11 @@ export function hasBoardTools(dynamicTools: unknown): boolean {
  */
 export async function codexToolCall(
   params: DynamicToolCallParams,
-  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost,
+  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost & { browser?: BrowserCall },
   requests: PendingRequests,
   options: AddRepoOptions & { detach?: AbortSignal } = {},
 ): Promise<DynamicToolCallResponse> {
+  if (params.namespace === CHAUFFEUR_TOOLS && isBrowserTool(params.tool)) return browserCall(host.browser, params);
   let answer: ToolText;
   if (params.namespace !== CHAUFFEUR_TOOLS) answer = { text: `Chauffeur has no tool ${params.tool}.`, error: true };
   else if (params.tool === LIST_REPOS) answer = await listRepos(host);
@@ -93,6 +116,24 @@ export async function codexToolCall(
     answer = await delegate(host, params.arguments, { signal: options.signal, detach: options.detach, toolUseId: params.callId });
   } else answer = { text: `Chauffeur has no tool ${params.tool}.`, error: true };
   return { contentItems: [{ type: "inputText", text: answer.text }], success: !answer.error };
+}
+
+/**
+ * A browser tool, its images given to the model as data URLs. A thread keeps the tools it started
+ * with: one given the browser before the user turned it off is told so.
+ */
+async function browserCall(browser: BrowserCall | undefined, params: DynamicToolCallParams): Promise<DynamicToolCallResponse> {
+  if (!browser || !isBrowserTool(params.tool)) {
+    const off = "Chauffeur's browser is turned off in Chauffeur's settings: use another way to browse, or ask the user to turn it on.";
+    return { contentItems: [{ type: "inputText", text: off }], success: false };
+  }
+  const result = await browser(params.tool, params.arguments);
+  return {
+    contentItems: result.content.map((item) =>
+      item.type === "text" ? { type: "inputText", text: item.text } : { type: "inputImage", imageUrl: `data:${item.mimeType};base64,${item.data}` },
+    ),
+    success: !result.isError,
+  };
 }
 
 /** One of Chauffeur's tool calls once Codex has its result. */

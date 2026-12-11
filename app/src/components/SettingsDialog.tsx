@@ -804,6 +804,14 @@ function Agents({ settings, update, busy }: SectionProps) {
         onChange={(on) => void update({ prompt_suggestions: on })}
         testId="prompt-suggestions"
       />
+      <Switch
+        label="Chauffeur browser for agents"
+        hint="Claude and Codex chats browse with one Google Chrome shared by every chat, without a window, each chat in its own browser context: no chat sees another's logins, storage or tabs. Their sessions then do not start your own Playwright MCP servers; outside Chauffeur your configuration stays as it is. Idle chats take the change at their next message."
+        on={settings.agent_browser}
+        disabled={busy}
+        onChange={(on) => void update({ agent_browser: on })}
+        testId="agent-browser"
+      />
       <CodexCliSettings />
     </>
   );

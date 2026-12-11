@@ -114,6 +114,7 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
         daemon_port: settings.daemon_port,
         start_at_login: Login::for_paths(&d.paths).enabled(),
         prompt_suggestions: settings.prompt_suggestions,
+        agent_browser: settings.agent_browser,
         workers: Some(chauffeur_protocol::client::WorkerConfiguration {
             project: settings.workers.project.clone(),
             zone: settings.workers.zone.clone(),
@@ -257,6 +258,17 @@ pub async fn set(d: &Arc<Daemon>, update: SettingsUpdate) -> Result<AppSettings>
             .map_err(refused)?;
         // Idle Claude chats take the change at their next message.
         d.chats.restart_idle(AgentKind::Claude).await;
+    }
+    if let Some(on) = update.agent_browser
+        && on != d.settings.get().agent_browser
+    {
+        d.settings
+            .update(|doc| doc["agent_browser"] = toml_edit::value(on))
+            .map_err(refused)?;
+        // Idle chats take the change at their next message: their tools and MCP servers are
+        // given when their session starts.
+        d.chats.restart_idle(AgentKind::Claude).await;
+        d.chats.restart_idle(AgentKind::Codex).await;
     }
     if let Some(mode) = update.error_reports
         && mode != d.settings.get().error_reports
@@ -444,6 +456,12 @@ const TEMPLATE: &str = r#"# Chauffeur's settings. The app's Settings (⌘,) chan
 
 # After each turn, Claude suggests your next message, offered in the empty composer (Tab takes it).
 # prompt_suggestions = true
+
+# Claude and Codex chats browse with Chauffeur's browser: one Google Chrome, yours, without a
+# window, shared by every chat, each chat in a browser context of its own (cookies, storage and
+# tabs no other chat sees). Their sessions then do not start your own Playwright MCP servers; your
+# Claude Code and Codex configuration stays as it is outside Chauffeur.
+# agent_browser = false
 
 # Report the errors the app shows to Chauffeur's developers (Sentry): "always", "ask" (each error
 # offers to send its report) or "never". A report carries the error, the versions and the daemon's

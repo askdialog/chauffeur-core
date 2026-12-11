@@ -47,6 +47,17 @@ pub struct AgentUsage {
     pub by_name: Vec<Group>,
 }
 
+/// Chauffeur's browser for agents (docs/adr/shared-browser-for-agents.md): the sidecar's browser
+/// host and its Chrome, which every chat given the browser shares.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct BrowserUsage {
+    pub pid: i32,
+    pub age_secs: u64,
+    #[serde(flatten)]
+    pub totals: Totals,
+    pub by_name: Vec<Group>,
+}
+
 /// A chat whose agent session is open.
 #[derive(Serialize, Debug)]
 pub struct LiveSession {
@@ -71,8 +82,11 @@ pub struct Snapshot {
     pub tree: Totals,
     pub swap_used_mb: Option<u64>,
     pub agents: Vec<AgentUsage>,
-    /// The processes under the daemon outside every agent's subtree: the sidecar, run scripts,
-    /// terminals, Ollama…
+    /// Chauffeur's browser, while it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser: Option<BrowserUsage>,
+    /// The processes under the daemon outside every agent's subtree and the browser's: the
+    /// sidecar, run scripts, terminals, Ollama…
     pub others: Vec<Group>,
     pub sessions: Vec<LiveSession>,
 }
@@ -92,7 +106,12 @@ pub async fn take(daemon: &Daemon) -> Snapshot {
             workspace,
         })
         .collect();
-    let (tree, mut agents, others) = summarize(&procs, std::process::id() as i32, &roots);
+    let Summary {
+        tree,
+        mut agents,
+        browser,
+        others,
+    } = summarize(&procs, std::process::id() as i32, &roots);
     let mut slugs: HashMap<String, String> = HashMap::new();
     let mut slug = |id: &str| -> String {
         slugs
@@ -135,18 +154,25 @@ pub async fn take(daemon: &Daemon) -> Snapshot {
         tree,
         swap_used_mb: swap_used_mb().await,
         agents,
+        browser,
         others,
         sessions,
     }
 }
 
+/// The daemon's process tree, split.
+#[derive(Default)]
+pub struct Summary {
+    pub tree: Totals,
+    pub agents: Vec<AgentUsage>,
+    pub browser: Option<BrowserUsage>,
+    pub others: Vec<Group>,
+}
+
 /// The daemon's subtree in total, each agent's own subtree (agents found among `roots`, the
-/// newest registration of a pid winning), and the rest of the daemon's subtree by name.
-pub fn summarize<'a>(
-    procs: &'a [ProcessUsage],
-    daemon_pid: i32,
-    roots: &[AgentRoot],
-) -> (Totals, Vec<AgentUsage>, Vec<Group>) {
+/// newest registration of a pid winning), the browser host's subtree, and the rest of the
+/// daemon's subtree by name.
+pub fn summarize<'a>(procs: &'a [ProcessUsage], daemon_pid: i32, roots: &[AgentRoot]) -> Summary {
     let mut children: HashMap<i32, Vec<&'a ProcessUsage>> = HashMap::new();
     for p in procs {
         children.entry(p.ppid).or_default().push(p);
@@ -190,12 +216,43 @@ pub fn summarize<'a>(
         });
     }
     agents.sort_by_key(|a| std::cmp::Reverse(a.totals.rss_mb));
+    let browser = tree
+        .iter()
+        .find(|p| !claimed.contains(&p.pid) && is_browser_host(&p.command))
+        .map(|host| {
+            let own = subtree(host);
+            claimed.extend(own.iter().map(|p| p.pid));
+            BrowserUsage {
+                pid: host.pid,
+                age_secs: host.age_secs,
+                totals: totals(&own),
+                by_name: groups(&own),
+            }
+        });
     let rest: Vec<&ProcessUsage> = tree
         .iter()
         .copied()
         .filter(|p| !claimed.contains(&p.pid))
         .collect();
-    (totals(&tree), agents, groups(&rest))
+    Summary {
+        tree: totals(&tree),
+        agents,
+        browser,
+        others: groups(&rest),
+    }
+}
+
+/// The sidecar run as the browser host: `chauffeur-sidecar browser-host`, or from its sources
+/// `bun …/main.ts browser-host`.
+fn is_browser_host(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    let program = base(words.next().unwrap_or(""));
+    let mode = if program == "bun" {
+        words.nth(1)
+    } else {
+        words.next()
+    };
+    (program == "chauffeur-sidecar" || program == "bun") && mode == Some("browser-host")
 }
 
 fn totals(procs: &[&ProcessUsage]) -> Totals {
@@ -377,7 +434,13 @@ mod tests {
                 workspace: "w2".into(),
             },
         ];
-        let (tree, agents, others) = summarize(&procs, 100, &roots);
+        let Summary {
+            tree,
+            agents,
+            browser,
+            others,
+        } = summarize(&procs, 100, &roots);
+        assert_eq!(browser, None);
         assert_eq!(
             tree,
             Totals {
@@ -413,6 +476,43 @@ mod tests {
             others.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
             vec!["chauffeur-sidecar", "chauffeurd", "bun dev"]
         );
+    }
+
+    #[test]
+    fn the_browser_host_and_its_chrome_are_shown_apart_from_the_sidecar() {
+        let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+        let procs = vec![
+            p(100, 1, 50, 0.0, "/x/chauffeurd"),
+            p(200, 100, 80, 0.5, "/x/chauffeur-sidecar"),
+            p(210, 200, 120, 1.0, "/x/chauffeur-sidecar browser-host"),
+            p(211, 210, 300, 5.0, &format!("{chrome} --headless")),
+            p(212, 211, 700, 9.0, &format!("{chrome} --type=renderer")),
+            p(300, 200, 400, 20.0, "/x/claude"),
+        ];
+        let roots = vec![AgentRoot {
+            pid: 300,
+            chat: "c1".into(),
+            workspace: "w1".into(),
+        }];
+        let summary = summarize(&procs, 100, &roots);
+        let browser = summary.browser.expect("the browser host is found");
+        assert_eq!((browser.pid, browser.totals.processes), (210, 3));
+        assert_eq!(browser.totals.rss_mb, 1120);
+        assert_eq!(
+            summary
+                .others
+                .iter()
+                .map(|g| g.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["chauffeur-sidecar", "chauffeurd"]
+        );
+        assert!(is_browser_host(
+            "/opt/homebrew/bin/bun /w/sidecar/src/main.ts browser-host"
+        ));
+        assert!(!is_browser_host("/x/chauffeur-sidecar"));
+        assert!(!is_browser_host(
+            "/x/chauffeur-sidecar codex-hook pre-tool-use"
+        ));
     }
 
     #[test]

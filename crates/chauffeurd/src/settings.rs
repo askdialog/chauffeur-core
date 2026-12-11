@@ -63,6 +63,10 @@ pub struct UserSettings {
     pub keep_awake_min_battery: u8,
     /// After each turn, Claude suggests the user's next message, offered in the empty composer.
     pub prompt_suggestions: bool,
+    /// Claude and Codex chats browse with Chauffeur's browser, one shared Chrome with a context per
+    /// chat, and their sessions do not start the user's own Playwright MCP servers
+    /// (docs/adr/shared-browser-for-agents.md).
+    pub agent_browser: bool,
     /// A chat whose turn a daemon restart or a sidecar crash cut, or that failed on a network
     /// error (when the user is back), resumes it on its own, once.
     pub resume_interrupted_turns: bool,
@@ -583,6 +587,7 @@ impl Default for UserSettings {
             keep_awake: KeepAwake::default(),
             keep_awake_min_battery: 20,
             prompt_suggestions: true,
+            agent_browser: false,
             resume_interrupted_turns: true,
             error_reports: ErrorReports::default(),
             debug_until: None,

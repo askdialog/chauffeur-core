@@ -39,6 +39,7 @@ import {
 import { DeltaCoalescer } from "./delta-coalescer.ts";
 import { RpcError } from "./rpc/peer.ts";
 import type { Logger } from "./log.ts";
+import type { BrowserHost } from "./browser/client.ts";
 
 /** How sessions reach the daemon. */
 export interface DaemonLink {
@@ -71,6 +72,8 @@ export class SessionManager {
     agents: Agent[],
     private readonly daemon: DaemonLink,
     private readonly log: Logger,
+    /** Chauffeur's browser, shared by the chats given it; each chat's context closes with its session. */
+    private readonly browser?: BrowserHost,
   ) {
     for (const agent of agents) this.agents.set(agent.kind, agent);
     this.events = new DeltaCoalescer((chatId, event) => daemon.emit(chatId, event));
@@ -229,7 +232,7 @@ export class SessionManager {
       );
     }
     let session: AgentSession | undefined;
-    const host = this.hostFor(chatId, () => session);
+    const host = this.hostFor(chatId, () => session, params.browser?.chrome);
     session = agent.createSession(params, host);
     if (launch) { launch.session = session; launch.stopped = false; }
     this.sessions.set(chatId, session);
@@ -319,7 +322,11 @@ export class SessionManager {
   private forget(chatId: string, session: AgentSession | undefined): void {
     this.events.flush(chatId);
     if (!session) return;
-    if (this.sessions.get(chatId) === session) this.sessions.delete(chatId);
+    if (this.sessions.get(chatId) === session) {
+      this.sessions.delete(chatId);
+      // The chat's browser context closes with its session (idle close and archive included).
+      void this.browser?.closeChat(chatId);
+    }
     for (const launch of this.launches.values()) {
       if (launch.session === session) { launch.stopped = true; delete launch.session; }
     }
@@ -330,7 +337,8 @@ export class SessionManager {
     return [...this.launches].filter(([, launch]) => launch.chat === chat && launch.stopped).map(([id]) => id);
   }
 
-  private hostFor(chatId: string, owner: () => AgentSession | undefined): SessionHost {
+  private hostFor(chatId: string, owner: () => AgentSession | undefined, chrome: string | undefined): SessionHost {
+    const browser = this.browser;
     // A call to the daemon finds the chat's text up to date, as it would without coalescing.
     const daemon = (): DaemonLink => {
       this.events.flush(chatId);
@@ -352,6 +360,7 @@ export class SessionManager {
       delegateWait: (child) => daemon().delegateWait(chatId, child),
       delegateStop: (child) => daemon().delegateStop(chatId, child),
       delegateDetach: (child) => daemon().delegateDetach(chatId, child),
+      browser: chrome && browser ? (tool, args) => browser.call(chatId, tool, args, chrome) : undefined,
       ended: () => {
         const session = owner();
         if (session && !this.stopping.has(session)) this.forget(chatId, session);

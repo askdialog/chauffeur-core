@@ -13,6 +13,7 @@ export type { AgentAskParams } from "./AgentAskParams";
 export type { AgentAskResult } from "./AgentAskResult";
 export type { AgentBriefParams } from "./AgentBriefParams";
 export type { AgentBriefResult } from "./AgentBriefResult";
+export type { AgentBrowser } from "./AgentBrowser";
 export type { AgentCommandsParams } from "./AgentCommandsParams";
 export type { AgentCommandsResult } from "./AgentCommandsResult";
 export type { AgentForkParams } from "./AgentForkParams";

@@ -2,12 +2,14 @@
 // loaded (never behind tool search) and run in the sidecar: the repo tools (story 48), `update_plan`
 // (the agent's plan, counted into the chat's progress) and, but in a delegated chat, `delegate`
 // (story 49), in an exploration `session_ensure` (session-tool.ts), and the board's tools
-// (board-tools.ts). The chat allows them itself (options.ts, requests.ts): `add_repo` asks the user
+// (board-tools.ts), and Chauffeur's browser tools when the chat was given the browser
+// (browser/tools.ts). The chat allows them itself (options.ts, requests.ts): `add_repo` asks the user
 // on its own, whatever the permission mode.
 
 import { createSdkMcpServer, type McpSdkServerConfigWithInstance, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { SIDECAR_VERSION } from "../../version.ts";
+import { BROWSER_TOOL_NAMES, BROWSER_TOOLS, type BrowserCall } from "../../browser/tools.ts";
 import { DELEGATE, DELEGATE_AGENTS, DELEGATE_DESCRIPTION, DELEGATE_INPUT, DELEGATE_TIERS, delegate, type DelegateHost } from "../delegate-tool.ts";
 import type { PendingRequests } from "../pending.ts";
 import {
@@ -42,7 +44,7 @@ import {
 export const REPO_TOOLS_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function claudeRepoTools(
-  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost,
+  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost & { browser?: BrowserCall },
   requests: PendingRequests,
   options: { delegate?: boolean; sessionEnsure?: boolean } = {},
 ): McpSdkServerConfigWithInstance {
@@ -90,6 +92,7 @@ export function claudeRepoTools(
       ),
       ...(options.delegate ? [delegateTool] : []),
       ...(options.sessionEnsure ? [sessionTool] : []),
+      ...(host.browser ? browserTools(host.browser) : []),
       tool(READ_BOARD, READ_BOARD_DESCRIPTION, {}, async () => callResult(await readBoard(host)), {
         annotations: { readOnlyHint: true, openWorldHint: false },
       }),
@@ -108,6 +111,21 @@ export function claudeRepoTools(
         { annotations: { readOnlyHint: true, openWorldHint: false } },
       ),
     ],
+  });
+}
+
+/**
+ * The browser tools, found through tool search rather than loaded in every prompt: a chat that
+ * never browses does not pay for their descriptions.
+ */
+function browserTools(call: BrowserCall) {
+  return BROWSER_TOOL_NAMES.map((name) => {
+    const { description, input, readOnly } = BROWSER_TOOLS[name];
+    return tool(name, description, input, async (args) => ({ ...(await call(name, args)) }), {
+      annotations: { readOnlyHint: readOnly, destructiveHint: false, openWorldHint: true },
+      searchHint: "browser web page url navigate click screenshot playwright",
+      alwaysLoad: false,
+    });
   });
 }
 

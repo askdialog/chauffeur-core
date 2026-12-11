@@ -20,6 +20,8 @@ import { type CloneMemory, memoriesPrompt, memoryDirs } from "../clone-memory.ts
 import { DELEGATE_TOOL } from "../delegate-tool.ts";
 import { DESIGN_BROWSER, designBrowserCommand } from "../design-browser.ts";
 import { ADD_REPO_TOOL, CHAUFFEUR_TOOLS, LIST_REPOS_TOOL, UPDATE_PLAN_TOOL } from "../repo-tools.ts";
+import { BROWSER_TOOL_NAMES } from "../../browser/tools.ts";
+import type { ClaudePlaywright } from "../../browser/user-playwright.ts";
 import { SESSION_ENSURE_TOOL } from "../session-tool.ts";
 import { READ_BOARD_TOOL, UPDATE_BOARD_TOOL } from "../board-tools.ts";
 import { readOnlyAllowedDomains } from "../../guard/read-only-guard.ts";
@@ -185,7 +187,12 @@ export interface OptionDeps {
   repoTools?: McpSdkServerConfigWithInstance;
   /** The user's memories of the workspace's repos, read from their clones for this session. */
   memories?: CloneMemory[];
+  /** The user's own Playwright MCP servers, left out of a session given Chauffeur's browser. */
+  userPlaywright?: ClaudePlaywright;
 }
+
+/** Chauffeur's browser tools, which act on the chat's own browser context only. */
+export const BROWSER_TOOL_RULES = BROWSER_TOOL_NAMES.map((name) => `mcp__${CHAUFFEUR_TOOLS}__${name}`);
 
 /**
  * Chauffeur's own tools, allowed by the chat: `add_repo` asks the user itself, and a subagent
@@ -293,6 +300,16 @@ export function buildClaudeOptions(params: SessionStartParams, deps: OptionDeps)
     // The user's own install would compact a second time, and so would Claude Code while idle.
     settings.enabledPlugins = { [USER_JEV_PLUGIN]: false };
     settings.idleCompaction = false;
+  }
+  // Chauffeur's browser (docs/adr/shared-browser-for-agents.md): its tools allowed as the other
+  // Chauffeur tools are, and the user's own Playwright servers not started in this session.
+  if (params.browser && deps.repoTools && !params.design_dir) {
+    addRules(settings, "allow", BROWSER_TOOL_RULES);
+    const playwright = deps.userPlaywright ?? { servers: [], plugins: [] };
+    if (playwright.servers.length > 0) settings.deniedMcpServers = playwright.servers.map((serverName) => ({ serverName }));
+    if (playwright.plugins.length > 0) {
+      settings.enabledPlugins = { ...settings.enabledPlugins, ...Object.fromEntries(playwright.plugins.map((id) => [id, false])) };
+    }
   }
   if (Object.keys(settings).length > 0) options.settings = settings;
   if (params.resume_session_id) options.resume = params.resume_session_id;
