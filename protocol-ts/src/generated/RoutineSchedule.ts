@@ -5,7 +5,11 @@ import type { Weekday } from "./Weekday";
  * When an active routine runs: each of `times` (`"08:00"`, local time) of each of `days`, or of
  * every `every_days`-th day from `from`.
  */
-export type RoutineSchedule = { days: Array<Weekday>, times: Array<string>, 
+export type RoutineSchedule = { 
+/**
+ * An interval in elapsed minutes, instead of days and local times.
+ */
+every_minutes?: number, days: Array<Weekday>, times: Array<string>, 
 /**
  * Every this many days instead of on `days` (1: every day), counted from `from`.
  */

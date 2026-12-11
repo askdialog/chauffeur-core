@@ -245,6 +245,18 @@ c --json routine run Triage | python3 -c 'import sys,json; r=json.load(sys.stdin
 c routine activate Triage | has "(active, next run "
 c routine history Triage | has "^run .* by hand, v2"
 c routine pause Triage | has "(paused)"
+# Direct controls save the same versioned TOML file as the CLI. A preview is read-only.
+routine_settings='{"routine":"Triage","expected_version":2,"notifications":"chat_open","notify_on_failure":false,"schedule":{"every_minutes":10,"times":[],"days":[]}}'
+bun scripts/app-call.ts routine.update_settings "$(python3 -c 'import json,sys; print(json.dumps(dict(json.loads(sys.argv[1]), preview=True)))' "$routine_settings")" >/dev/null
+c --json routine show Triage | python3 -c 'import json,sys; assert json.load(sys.stdin)["version"] == 2'
+bun scripts/app-call.ts routine.update_settings "$routine_settings" | python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+assert r["version"] == 3 and r["spec"]["schedule"]["every_minutes"] == 10 and r["spec"]["notifications"] == "chat_open", r'
+c --json routine show Triage | python3 -c '
+import json,sys
+r=json.load(sys.stdin); assert r["file"] == open(sys.argv[1]).read() and not r["spec"]["notify_on_failure"], r' "$ROUTINE_FILE"
+
 # Activity: the user's messages of a period, a routine's own (its refining chat, its runs) left out.
 c --json activity --since 1h | python3 -c '
 import sys, json

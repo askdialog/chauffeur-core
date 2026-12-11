@@ -435,6 +435,11 @@ methods! {
         #[access(Any)]
         #[relay(Local)]
         RoutineEdit(crate::routines::RoutineEditParams) -> crate::routines::RoutineInfo,
+        /// Previews or saves the settings edited in the routine panel against a known version.
+        #[serde(rename = "routine.update_settings")]
+        #[access(Any)]
+        #[relay(Local)]
+        RoutineUpdateSettings(crate::routines::RoutineUpdateSettingsParams) -> crate::routines::RoutineInfo,
         /// Runs the routine now, as a new chat of its workspace; refused while the previous run
         /// works or waits for the user.
         #[serde(rename = "routine.run")]

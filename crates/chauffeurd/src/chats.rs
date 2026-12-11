@@ -13,7 +13,8 @@ use chauffeur_protocol::client::{
 };
 use chauffeur_protocol::events::{
     ChatEvent, CompactionBy, ContextCategoryKind, ContextCompaction, ContextUsage, DelegatedAnswer,
-    Event, EventEnvelope, ForkPoint, MergedPr, NoticeLevel, RegistryEvent, TaskKind, TaskStatus,
+    Event, EventEnvelope, ForkPoint, MergedPr, NoticeLevel, RegistryEvent, RoutineNotification,
+    TaskKind, TaskStatus,
 };
 use chauffeur_protocol::model::{
     AgentKind, AgentModels, Attachment, BriefState, ChatInfo, ChatKind, ChatProgress, ChatStatus,
@@ -502,6 +503,7 @@ impl ChatManager {
         check_agent_model(agent, model.as_deref())?;
         let prompt = params.prompt.filter(|p| !p.trim().is_empty());
         let chat = ChatInfo {
+            routine_notification: None,
             id: uuid::Uuid::now_v7().to_string(),
             progress: None,
             tab_position: None,
@@ -1969,7 +1971,7 @@ impl ChatManager {
             _ => {}
         }
         self.touch(&chat.id);
-        let event = self.save_tool_images(&chat.workspace_id, event);
+        let mut event = self.save_tool_images(&chat.workspace_id, event);
         let turn_done = matches!(
             event,
             ChatEvent::TurnEnded {
@@ -1977,6 +1979,17 @@ impl ChatManager {
                 ..
             }
         );
+        let notification = match &mut event {
+            ChatEvent::TurnEnded {
+                outcome,
+                routine_notification,
+                ..
+            } => {
+                *routine_notification = self.routine_notification(chat_id, *outcome);
+                *routine_notification
+            }
+            _ => None,
+        };
         let turn_ended = match &event {
             ChatEvent::TurnEnded {
                 error, cost_usd, ..
@@ -2070,10 +2083,10 @@ impl ChatManager {
             crate::reviews::fix_turn_ended(&d, &chat.id, &chat.workspace_id, error, cost);
         }
         if let Some(status) = next
-            && status != chat.status
+            && (status != chat.status || notification.is_some())
             && chat.status != ChatStatus::Closed
         {
-            self.set_status(&chat, status);
+            self.set_status_with_notification(&chat, status, notification);
         }
     }
 
@@ -2432,13 +2445,47 @@ impl ChatManager {
         }
     }
 
+    fn routine_notification(
+        &self,
+        chat: &str,
+        outcome: TurnOutcome,
+    ) -> Option<RoutineNotification> {
+        self.d()
+            .store
+            .routine_notification(chat, outcome)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, chat, "could not read a routine notification policy");
+                None
+            })
+    }
+
+    pub(crate) fn mark_run_failed(&self, chat: &ChatInfo) {
+        self.set_status(chat, ChatStatus::Error);
+    }
+
     fn set_status(&self, chat: &ChatInfo, status: ChatStatus) {
+        self.set_status_with_notification(chat, status, None);
+    }
+
+    fn set_status_with_notification(
+        &self,
+        chat: &ChatInfo,
+        status: ChatStatus,
+        notification: Option<RoutineNotification>,
+    ) {
         let d = self.d();
         let mut chat = match d.store.chat(&chat.id) {
             Ok(Some(chat)) => self.as_seen(chat),
             _ => chat.clone(),
         };
+        let publish = |mut chat: ChatInfo, notification| {
+            chat.routine_notification = notification;
+            d.events.registry(RegistryEvent::ChatUpserted { chat });
+        };
         if chat.status == status {
+            if notification.is_some() {
+                publish(chat, notification);
+            }
             return;
         }
         let before = chat.status;
@@ -2456,8 +2503,12 @@ impl ChatManager {
             &chat.id,
             ChatEvent::StatusChanged { status },
         );
-        d.events
-            .registry(RegistryEvent::ChatUpserted { chat: chat.clone() });
+        let notification = notification.or_else(|| match status {
+            ChatStatus::Error => self.routine_notification(&chat.id, TurnOutcome::Error),
+            ChatStatus::Idle => self.routine_notification(&chat.id, TurnOutcome::Interrupted),
+            _ => None,
+        });
+        publish(chat.clone(), notification);
         d.workspaces.publish(&chat.workspace_id);
         if before == ChatStatus::Working && status == ChatStatus::Idle {
             // Its agent may have committed, pushed or opened a pull request.
@@ -3800,8 +3851,9 @@ impl ChatManager {
         let closed = {
             let lock = self.start_lock(&chat.id);
             let _guard = lock.lock().await;
+            self.set_closed(&chat.id, true)?;
             self.stop_agent(&chat.id, "The chat was closed").await;
-            self.set_closed(&chat.id, true)?
+            self.current(&chat.id)?
         };
         self.keep_one_open(&chat.workspace_id, &admission).await?;
         Ok(closed)
@@ -3873,6 +3925,7 @@ impl ChatManager {
             .first()
             .map_or_else(|| last_active.to_owned(), |(ts, _)| ts.clone());
         let chat = ChatInfo {
+            routine_notification: None,
             id: uuid::Uuid::now_v7().to_string(),
             progress: None,
             tab_position: None,
@@ -4040,6 +4093,7 @@ impl ChatManager {
         };
         let label = self.label_of(&source);
         let chat = ChatInfo {
+            routine_notification: None,
             id: uuid::Uuid::now_v7().to_string(),
             progress: None,
             tab_position: None,

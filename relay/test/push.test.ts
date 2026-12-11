@@ -12,6 +12,13 @@ test("only actionable live events create push kinds; no interrupted or text even
  expect(pushKind(event("turn_ended",{outcome:"success"}))).toBe("completed");expect(pushKind(event("turn_ended",{outcome:"error"}))).toBe("error");
  expect(pushKind(event("turn_ended",{outcome:"interrupted"}))).toBeNull();expect(pushKind({...event("question"),seq:null})).toBeNull();expect(pushKind(event("assistant_text",{text:"private"}))).toBeNull();
 });
+test("routine pushes use the single completion decision recorded by the daemon", () => {
+  const update = (decision: string): EventEnvelope => ({seq: 2, ts: "now", event: {scope: "registry", event: {type: "chat_upserted", chat: {routine_notification: decision} as never}}});
+  expect(pushKind(event("turn_ended", {outcome: "success", routine_notification: "finished"}))).toBeNull();
+  expect(pushKind(update("silent"))).toBeNull();
+  expect(pushKind(update("failed"))).toBe("error");
+  expect(pushKind(update("finished"))).toBe("completed");
+});
 test("FCM payload has only approved labels and optional workspace name",()=>{
  const payload=notificationPayload({token:"fcm_token_123456789",kind:"approval",language:"fr",workspace:"My workspace"});
  expect(payload.message.notification.title).toBe("My workspace");expect(payload.message.notification.body).toContain("autorisation");expect(payload.message.android.notification.channel_id).toBe("approvals");expect(payload.message.data).toEqual({chauffeur:"update",kind:"approval"});

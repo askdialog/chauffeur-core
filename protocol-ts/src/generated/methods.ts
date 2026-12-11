@@ -314,6 +314,7 @@ import type { RoutineRun } from "./RoutineRun";
 import type { RoutineSetActiveParams } from "./RoutineSetActiveParams";
 import type { RoutineSuggestionParams } from "./RoutineSuggestionParams";
 import type { RoutineSuggestionSetParams } from "./RoutineSuggestionSetParams";
+import type { RoutineUpdateSettingsParams } from "./RoutineUpdateSettingsParams";
 import type { RoutinesResult } from "./RoutinesResult";
 import type { RunScriptParams } from "./RunScriptParams";
 import type { SearchArchivedParams } from "./SearchArchivedParams";
@@ -514,6 +515,7 @@ export type ClientMethods = {
   "routine.create": [RoutineCreateParams, RoutineInfo];
   "routine.create_by_hand": [RoutineCreateByHandParams, RoutineInfo];
   "routine.edit": [RoutineEditParams, RoutineInfo];
+  "routine.update_settings": [RoutineUpdateSettingsParams, RoutineInfo];
   "routine.run": [RoutineParams, RoutineRun];
   "routine.set_active": [RoutineSetActiveParams, RoutineInfo];
   "routine.history": [RoutineParams, RoutineHistory];
@@ -953,6 +955,7 @@ export const METHOD_NAMES = [
   "routine.create",
   "routine.create_by_hand",
   "routine.edit",
+  "routine.update_settings",
   "routine.run",
   "routine.set_active",
   "routine.history",

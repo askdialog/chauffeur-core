@@ -23,6 +23,15 @@ pub struct EventEnvelope {
     pub event: Event,
 }
 
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum RoutineNotification {
+    Silent,
+    Finished,
+    Failed,
+}
+
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 #[serde(tag = "scope", rename_all = "snake_case")]
 #[ts(export)]
@@ -115,6 +124,10 @@ pub enum RegistryEvent {
     },
     /// A routine was made, edited, activated, paused or ran.
     RoutineUpserted {
+        /// The run version's completion policy evaluated when this event occurred.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        routine_notification: Option<RoutineNotification>,
         // Boxed: by far larger than the other variants.
         routine: Box<crate::routines::RoutineInfo>,
     },
@@ -515,6 +528,10 @@ pub enum ChatEvent {
         rules: Option<Vec<String>>,
     },
     TurnEnded {
+        /// The run version's completion policy evaluated when this event occurred.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        routine_notification: Option<RoutineNotification>,
         outcome: TurnOutcome,
         #[ts(type = "number | null")]
         duration_ms: Option<u64>,

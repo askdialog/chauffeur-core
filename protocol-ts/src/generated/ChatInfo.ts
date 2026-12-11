@@ -6,8 +6,13 @@ import type { ChatStatus } from "./ChatStatus";
 import type { DesignBrief } from "./DesignBrief";
 import type { McpServer } from "./McpServer";
 import type { PermissionMode } from "./PermissionMode";
+import type { RoutineNotification } from "./RoutineNotification";
 
-export type ChatInfo = { id: string, workspace_id: string, agent: AgentKind, model: string | null, effort: string | null, 
+export type ChatInfo = { 
+/**
+ * The run version's completion policy evaluated when this event occurred.
+ */
+routine_notification?: RoutineNotification, id: string, workspace_id: string, agent: AgentKind, model: string | null, effort: string | null, 
 /**
  * Fast mode: the model's faster, pricier service tier, when it has one.
  */

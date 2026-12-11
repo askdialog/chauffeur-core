@@ -1,4 +1,4 @@
-import type { Activity, ChatStatus, OpenRequest, WorkspaceInfo } from "@chauffeur/protocol";
+import type { Activity, ChatStatus, RoutineNotification, OpenRequest, WorkspaceInfo } from "@chauffeur/protocol";
 
 export type Attention = "finished" | "failed" | "needs_input";
 
@@ -23,6 +23,12 @@ export function chatAttention(
   if (after === "idle") return "finished";
   if (after === "error") return "failed";
   return null;
+}
+
+/** The run's actual outcome can differ from its final idle status. Input requests keep their own alert. */
+export function notificationAttention(attention: Attention | null, routine?: RoutineNotification): Attention | null {
+  if (attention === "needs_input") return attention;
+  return routine === "silent" ? null : routine ?? attention;
 }
 
 export function attentionText(attention: Attention, agent: string): string {

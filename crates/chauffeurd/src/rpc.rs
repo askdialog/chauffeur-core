@@ -350,6 +350,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::RoutineCreate(_)
         | ClientCall::RoutineCreateByHand(_)
         | ClientCall::RoutineEdit(_)
+        | ClientCall::RoutineUpdateSettings(_)
         | ClientCall::RoutineRun(_)
         | ClientCall::RoutineSetActive(_)
         | ClientCall::RoutineHistory(_)
@@ -1410,6 +1411,9 @@ fn handle_routine(
             }
             ClientCall::RoutineCreateByHand(params) => {
                 to_value(crate::routines::create_by_hand(daemon, params).await?)
+            }
+            ClientCall::RoutineUpdateSettings(params) => {
+                to_value(crate::routines::update_settings(daemon, params).await?)
             }
             ClientCall::RoutineEdit(params) => {
                 to_value(crate::routines::edit(daemon, params).await?)

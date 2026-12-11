@@ -9,11 +9,16 @@ import type { LoadoutEntry } from "./LoadoutEntry";
 import type { Mentioned } from "./Mentioned";
 import type { RoutineFindInfo } from "./RoutineFindInfo";
 import type { RoutineInfo } from "./RoutineInfo";
+import type { RoutineNotification } from "./RoutineNotification";
 import type { SectionInfo } from "./SectionInfo";
 import type { TransferInfo } from "./TransferInfo";
 import type { WorkspaceInfo } from "./WorkspaceInfo";
 
-export type RegistryEvent = { "type": "extensions_changed", extensions: Array<ExtensionInfo>, } | { "type": "workspace_upserted", workspace: WorkspaceInfo, } | { "type": "chat_upserted", chat: ChatInfo, } | { "type": "models_changed" } | { "type": "loadout_changed", entries: Array<LoadoutEntry>, } | { "type": "sections_changed", sections: Array<SectionInfo>, } | { "type": "routine_upserted", routine: RoutineInfo, } | { "type": "routine_removed", routine_id: string, } | { "type": "routine_suggestions_changed", find: RoutineFindInfo, } | { "type": "workspace_removed", workspace_id: string, slug: string, error: string | null, } | { "type": "chat_removed", workspace_id: string, chat_id: string, } | { "type": "idle_reminder", workspace_ids: Array<string>, } | { "type": "weekly_review_ready", week: string, } | { "type": "remote_trust_changed" } | { "type": "transfer_ended", transfer: TransferInfo, } | { "type": "account_changed", agent: AgentKind, account: AccountStatus, 
+export type RegistryEvent = { "type": "extensions_changed", extensions: Array<ExtensionInfo>, } | { "type": "workspace_upserted", workspace: WorkspaceInfo, } | { "type": "chat_upserted", chat: ChatInfo, } | { "type": "models_changed" } | { "type": "loadout_changed", entries: Array<LoadoutEntry>, } | { "type": "sections_changed", sections: Array<SectionInfo>, } | { "type": "routine_upserted", 
+/**
+ * The run version's completion policy evaluated when this event occurred.
+ */
+routine_notification?: RoutineNotification, routine: RoutineInfo, } | { "type": "routine_removed", routine_id: string, } | { "type": "routine_suggestions_changed", find: RoutineFindInfo, } | { "type": "workspace_removed", workspace_id: string, slug: string, error: string | null, } | { "type": "chat_removed", workspace_id: string, chat_id: string, } | { "type": "idle_reminder", workspace_ids: Array<string>, } | { "type": "weekly_review_ready", week: string, } | { "type": "remote_trust_changed" } | { "type": "transfer_ended", transfer: TransferInfo, } | { "type": "account_changed", agent: AgentKind, account: AccountStatus, 
 /**
  * Why it is signed out, as the agent said.
  */

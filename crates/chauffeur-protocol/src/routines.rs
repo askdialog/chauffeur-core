@@ -48,6 +48,10 @@ pub enum Weekday {
 #[serde(default, deny_unknown_fields)]
 #[ts(export)]
 pub struct RoutineSchedule {
+    /// An interval in elapsed minutes, instead of days and local times.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub every_minutes: Option<u32>,
     pub days: Vec<Weekday>,
     pub times: Vec<String>,
     /// Every this many days instead of on `days` (1: every day), counted from `from`.
@@ -58,6 +62,24 @@ pub struct RoutineSchedule {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub from: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum RoutineNotifications {
+    #[default]
+    EveryRun,
+    ChatOpen,
+}
+
+impl RoutineNotifications {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::EveryRun => "every_run",
+            Self::ChatOpen => "chat_open",
+        }
+    }
 }
 
 /// A routine's file, as TOML.
@@ -85,6 +107,10 @@ pub struct RoutineSpec {
     /// user logs in (docs/adr/declared-sessions.md).
     #[serde(default)]
     pub sessions: Vec<String>,
+    #[serde(default)]
+    pub notifications: RoutineNotifications,
+    #[serde(default)]
+    pub notify_on_failure: bool,
     #[serde(default)]
     pub schedule: RoutineSchedule,
 }
@@ -208,6 +234,18 @@ pub struct RoutineEditParams {
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
 #[ts(export)]
+#[ts(optional_fields)]
+pub struct RoutineUpdateSettingsParams {
+    pub routine: String,
+    pub expected_version: u32,
+    pub notifications: RoutineNotifications,
+    pub notify_on_failure: bool,
+    pub schedule: Option<RoutineSchedule>,
+    pub preview: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
 pub struct RoutineSetActiveParams {
     pub routine: String,
     /// Activate (it runs on its schedule) or pause.
@@ -226,6 +264,12 @@ pub struct RoutinesResult {
 pub struct RoutineHistory {
     pub versions: Vec<RoutineVersion>,
     pub runs: Vec<RoutineRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub runs_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub versions_error: Option<String>,
 }
 
 /// Where a suggestion of Find routines stands: shown until the user acts on it; an ignored one is

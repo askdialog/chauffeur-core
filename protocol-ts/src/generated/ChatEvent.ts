@@ -17,6 +17,7 @@ import type { PlanStep } from "./PlanStep";
 import type { Question } from "./Question";
 import type { QueuedMessage } from "./QueuedMessage";
 import type { RequestAgent } from "./RequestAgent";
+import type { RoutineNotification } from "./RoutineNotification";
 import type { ShareComment } from "./ShareComment";
 import type { Suggestion } from "./Suggestion";
 import type { TaskKind } from "./TaskKind";
@@ -104,7 +105,11 @@ remote_login: boolean, browser_consent?: boolean, } | { "type": "request_resolve
  * covers: `Bash(make) in /folder`, `apply_patch(/folder/a.ts)`), or, for an open request
  * that such a rule allowed in turn, the rules that covered it.
  */
-rules?: Array<string>, } | { "type": "turn_ended", outcome: TurnOutcome, duration_ms: number | null, 
+rules?: Array<string>, } | { "type": "turn_ended", 
+/**
+ * The run version's completion policy evaluated when this event occurred.
+ */
+routine_notification?: RoutineNotification, outcome: TurnOutcome, duration_ms: number | null, 
 /**
  * Total cost of the agent session so far, not of this turn alone.
  */

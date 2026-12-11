@@ -3,8 +3,14 @@
 
 import type { RoutineFindInfo, RoutineInfo, RoutineSchedule, Weekday, WorkspaceInfo } from "@chauffeur/protocol";
 
-const DAYS: Weekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+export const DAYS: Weekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_NAMES: Record<Weekday, string> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
+
+/** Weekdays and local times denote sets, irrespective of how they were ordered in TOML. */
+export function sameSchedule(a: RoutineSchedule, b: RoutineSchedule): boolean {
+  return a.every_minutes === b.every_minutes && a.every_days === b.every_days && a.from === b.from &&
+    [...a.days].sort().join() === [...b.days].sort().join() && [...a.times].sort().join() === [...b.times].sort().join();
+}
 
 /** The routine whose workspace this is, if any. */
 export function routineOfWorkspace(routines: Record<string, RoutineInfo>, workspaceId: string): RoutineInfo | undefined {
@@ -16,6 +22,7 @@ export function routineOfWorkspace(routines: Record<string, RoutineInfo>, worksp
  * 09:00"; "No schedule".
  */
 export function scheduleText(schedule: RoutineSchedule): string {
+  if (schedule.every_minutes) return schedule.every_minutes === 1 ? "Every minute" : `Every ${schedule.every_minutes} minutes`;
   const days = DAYS.filter((day) => schedule.days.includes(day));
   const times = [...schedule.times].sort();
   const every = schedule.every_days;

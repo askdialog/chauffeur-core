@@ -1669,6 +1669,7 @@ mod tests {
     #[test]
     fn rendered_lines_are_sanitized() {
         let chat = ChatInfo {
+            routine_notification: None,
             id: "chat-1".into(),
             progress: None,
             tab_position: None,

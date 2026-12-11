@@ -661,6 +661,8 @@ fn suggestions_from(
             repos = newest.repos.clone();
         }
         let spec = RoutineSpec {
+            notifications: Default::default(),
+            notify_on_failure: false,
             name: cut(name, 80),
             prompt: proposal.prompt.trim().to_string(),
             repos,
