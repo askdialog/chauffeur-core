@@ -1,0 +1,186 @@
+{
+  "setup": "D",
+  "minutes": 6,
+  "series": [
+    {
+      "s": 10,
+      "serverMb": 144,
+      "totalMb": 310
+    },
+    {
+      "s": 20,
+      "serverMb": 195,
+      "totalMb": 360
+    },
+    {
+      "s": 30,
+      "serverMb": 225,
+      "totalMb": 393
+    },
+    {
+      "s": 40,
+      "serverMb": 243,
+      "totalMb": 408
+    },
+    {
+      "s": 50,
+      "serverMb": 306,
+      "totalMb": 472
+    },
+    {
+      "s": 60,
+      "serverMb": 318,
+      "totalMb": 484
+    },
+    {
+      "s": 70,
+      "serverMb": 340,
+      "totalMb": 502
+    },
+    {
+      "s": 80,
+      "serverMb": 364,
+      "totalMb": 528
+    },
+    {
+      "s": 90,
+      "serverMb": 396,
+      "totalMb": 564
+    },
+    {
+      "s": 100,
+      "serverMb": 407,
+      "totalMb": 576
+    },
+    {
+      "s": 110,
+      "serverMb": 454,
+      "totalMb": 622
+    },
+    {
+      "s": 120,
+      "serverMb": 451,
+      "totalMb": 620
+    },
+    {
+      "s": 130,
+      "serverMb": 495,
+      "totalMb": 664
+    },
+    {
+      "s": 140,
+      "serverMb": 511,
+      "totalMb": 681
+    },
+    {
+      "s": 150,
+      "serverMb": 541,
+      "totalMb": 711
+    },
+    {
+      "s": 160,
+      "serverMb": 559,
+      "totalMb": 729
+    },
+    {
+      "s": 170,
+      "serverMb": 597,
+      "totalMb": 769
+    },
+    {
+      "s": 180,
+      "serverMb": 606,
+      "totalMb": 778
+    },
+    {
+      "s": 190,
+      "serverMb": 609,
+      "totalMb": 781
+    },
+    {
+      "s": 200,
+      "serverMb": 626,
+      "totalMb": 798
+    },
+    {
+      "s": 210,
+      "serverMb": 630,
+      "totalMb": 802
+    },
+    {
+      "s": 220,
+      "serverMb": 669,
+      "totalMb": 841
+    },
+    {
+      "s": 230,
+      "serverMb": 676,
+      "totalMb": 849
+    },
+    {
+      "s": 240,
+      "serverMb": 672,
+      "totalMb": 847
+    },
+    {
+      "s": 250,
+      "serverMb": 673,
+      "totalMb": 850
+    },
+    {
+      "s": 260,
+      "serverMb": 673,
+      "totalMb": 850
+    },
+    {
+      "s": 270,
+      "serverMb": 678,
+      "totalMb": 855
+    },
+    {
+      "s": 280,
+      "serverMb": 678,
+      "totalMb": 855
+    },
+    {
+      "s": 290,
+      "serverMb": 678,
+      "totalMb": 855
+    },
+    {
+      "s": 300,
+      "serverMb": 688,
+      "totalMb": 865
+    },
+    {
+      "s": 310,
+      "serverMb": 690,
+      "totalMb": 868
+    },
+    {
+      "s": 320,
+      "serverMb": 698,
+      "totalMb": 876
+    },
+    {
+      "s": 330,
+      "serverMb": 691,
+      "totalMb": 869
+    },
+    {
+      "s": 340,
+      "serverMb": 699,
+      "totalMb": 877
+    },
+    {
+      "s": 350,
+      "serverMb": 699,
+      "totalMb": 878
+    },
+    {
+      "s": 360,
+      "serverMb": 700,
+      "totalMb": 880
+    }
+  ]
+}

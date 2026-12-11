@@ -1,4 +1,4 @@
-// One measured run: `node run.mjs <A|B|C> <agents> [out.json]`.
+// One measured run: `node run.mjs <A|B|C|D> <agents> [out.json]`.
 // N scripted agents start together, each logs into the local site then goes through public heavy
 // pages and the local heavy page as an agent doing QA would (navigate, snapshot, scroll, click,
 // type, screenshot). Then: idle with every context open (steady), close agent 1 (released?).
@@ -52,10 +52,17 @@ async function scenario(client, origin, name) {
       });
     }
   }
-  await call(client, "browser_navigate", { url: `${origin}/app` });
-  const seen = await call(client, "browser_evaluate", {
-    function: "async () => [await (await fetch('/whoami')).text(), localStorage.getItem('agent')].join('|')",
-  });
+  // A step that failed earlier can leave a navigation in flight: one retry, and a failure is a
+  // failed step of the run rather than the end of it.
+  let seen = "";
+  for (let tries = 0; tries < 2 && !seen; tries++) {
+    await attempt(`final check, try ${tries + 1}`, async () => {
+      await call(client, "browser_navigate", { url: `${origin}/app` });
+      seen = await call(client, "browser_evaluate", {
+        function: "async () => [await (await fetch('/whoami')).text(), localStorage.getItem('agent')].join('|')",
+      });
+    });
+  }
   if (!seen.includes(`${name}|${name}`)) failures.push(`login not kept: ${seen.slice(0, 120)}`);
   return failures;
 }
@@ -67,6 +74,7 @@ export async function measure(setup, agents) {
   try {
     const shared = await startSetup(setup);
     result.sharedStartupMs = Math.round(shared.startupMs);
+    if (shared.runtime) result.runtime = shared.runtime;
     const runs = await Promise.all(
       Array.from({ length: agents }, async (_, i) => {
         const started = performance.now();

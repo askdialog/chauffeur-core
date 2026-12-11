@@ -1,6 +1,6 @@
 // The field's slow growth: an agent left on a talkative dev page (200 console lines and 10
 // requests a second, as a dev server's HMR and polling do), taking a snapshot every 10 s.
-// `node chatty.mjs <A|B|C> [minutes] [out.json]`.
+// `node chatty.mjs <A|B|C|D> [minutes] [out.json]`.
 import { writeFileSync } from "node:fs";
 import { startSite } from "./site.mjs";
 import { startSetup, connectAgent, call, startSampler, cleanUp, sleep } from "./lib.mjs";
@@ -18,7 +18,7 @@ try {
     await sleep(10_000);
     await call(client, "browser_snapshot");
     const last = sampler.samples.at(-1);
-    const server = Object.entries(last.byKind).filter(([k]) => k.startsWith("node") || k.startsWith("prototype")).reduce((a, [, v]) => a + v, 0);
+    const server = Object.entries(last.byKind).filter(([k]) => k.startsWith("node") || k.startsWith("prototype") || k.startsWith("shared")).reduce((a, [, v]) => a + v, 0);
     series.push({ s: Math.round((performance.now() - started) / 1000), serverMb: Math.round(server), totalMb: Math.round(last.totalMb) });
   }
   await client.close();

@@ -11,16 +11,13 @@ const SETUPS = [
   { name: "B (option 1, --cdp-endpoint, default context)", setup: "B", isolated: false },
   { name: "B (option 1, --cdp-endpoint --isolated)", setup: "B", isolated: true },
   { name: "C (option 2 prototype)", setup: "C" },
+  { name: "D (shared Playwright)", setup: "D" },
+  { name: "M (shared Playwright, playwright-mcp's tools)", setup: "M" },
 ];
 
 const result = (text) => JSON.parse(JSON.parse(text.split("### Result\n")[1].split("\n")[0]));
 const READ = "async () => JSON.stringify({ server: await (await fetch('/whoami')).text(), cookie: document.cookie, storage: localStorage.getItem('agent') })";
 
-async function pages(endpoint) {
-  const http = endpoint.replace(/^ws:\/\/([^/]+)\/.*$/, "http://$1");
-  const targets = await (await fetch(`${http}/json/list`)).json();
-  return targets.filter((t) => t.type === "page").map((t) => t.url);
-}
 
 async function check({ name, setup, isolated }, origin) {
   const checks = {};
@@ -66,8 +63,16 @@ async function check({ name, setup, isolated }, origin) {
     const found = await call(two.client, "browser_run_code_unsafe", { code });
     return !found.includes("session=agent1");
   });
+  await probe("agent 2's evaluate runs in its page, not in the server", async () => {
+    const reach = result(
+      await call(two.client, "browser_evaluate", {
+        function: "() => JSON.stringify([typeof process, typeof require, typeof Bun, typeof chrome?.debugger])",
+      }),
+    );
+    return reach.every((t) => t === "undefined");
+  });
 
-  const before = await pages(shared.endpoint);
+  const before = await shared.pages();
   await call(one.client, "browser_navigate", { url: "chrome://crash" }).catch(() => {});
   await probe("agent 2 keeps working after agent 1's page crashed", async () => {
     await call(two.client, "browser_navigate", { url: `${origin}/heavy?seed=9` });
@@ -80,7 +85,7 @@ async function check({ name, setup, isolated }, origin) {
     await call(two.client, "browser_navigate", { url: `${origin}/app` });
     return (await call(two.client, "browser_snapshot")).includes("Signed in as");
   });
-  const after = await pages(shared.endpoint);
+  const after = await shared.pages();
   checks["agent 1's pages are closed once its server is gone"] = !after.some((u) => u.includes("agent1-secret"));
 
   await two.client.close();

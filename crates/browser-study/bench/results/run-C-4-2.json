@@ -1,76 +1,79 @@
 {
   "setup": "C",
   "agents": 4,
-  "at": "2026-12-10T15:13:34.745Z",
-  "sharedStartupMs": 489,
+  "metric": "rss",
+  "at": "2026-12-10T16:47:41.024Z",
+  "sharedStartupMs": 406,
   "agentsDetail": [
     {
-      "startupMs": 1898,
-      "scenarioMs": 16378,
+      "startupMs": 1828,
+      "scenarioMs": 18042,
       "failures": []
     },
     {
-      "startupMs": 1911,
-      "scenarioMs": 15965,
+      "startupMs": 1824,
+      "scenarioMs": 19404,
       "failures": []
     },
     {
-      "startupMs": 1914,
-      "scenarioMs": 16198,
+      "startupMs": 1853,
+      "scenarioMs": 17565,
       "failures": []
     },
     {
-      "startupMs": 1890,
-      "scenarioMs": 17110,
+      "startupMs": 1852,
+      "scenarioMs": 17564,
       "failures": []
     }
   ],
   "steady": {
-    "totalMb": 4104.065104166667,
+    "totalMb": 4072.0442708333335,
     "byKind": {
-      "prototype broker": 7.609375000000001,
-      "chrome browser": 264.7708333333333,
-      "chrome gpu": 128.41666666666666,
-      "chrome network": 180.609375,
-      "chrome other helper": 42.796875,
-      "chrome renderer": 3468.2057291666665,
-      "prototype shim": 11.65625
+      "prototype broker": 7.468750000000001,
+      "chrome browser": 266.95052083333337,
+      "chrome gpu": 135.65885416666666,
+      "chrome network": 185.2109375,
+      "chrome other helper": 43.078125,
+      "chrome renderer": 3421.9895833333335,
+      "prototype shim": 11.6875
     }
   },
   "afterClosingOne": {
-    "totalMb": 3224.111979166667,
+    "totalMb": 3273.963541666667,
     "byKind": {
-      "prototype broker": 7.609375000000001,
-      "chrome browser": 264.65364583333337,
-      "chrome gpu": 128.265625,
-      "chrome network": 181.265625,
-      "chrome other helper": 43.15625,
-      "chrome renderer": 2590.255208333333,
-      "prototype shim": 8.90625
+      "prototype broker": 7.468750000000001,
+      "chrome browser": 267.1692708333333,
+      "chrome gpu": 135.63541666666666,
+      "chrome network": 185.953125,
+      "chrome other helper": 43.5,
+      "chrome renderer": 2625.346354166667,
+      "prototype shim": 8.890625
     }
   },
   "peak": {
-    "totalMb": 4395.609375,
+    "totalMb": 4945.640625,
     "byKind": {
-      "prototype broker": 7.609375,
-      "chrome browser": 713.671875,
-      "chrome gpu": 158.171875,
-      "chrome network": 181.265625,
-      "chrome other helper": 87.53125,
-      "chrome renderer": 3738.8125,
-      "prototype shim": 11.65625
+      "prototype broker": 7.46875,
+      "chrome browser": 934.765625,
+      "chrome gpu": 162.5625,
+      "chrome network": 185.953125,
+      "chrome other helper": 89.109375,
+      "chrome renderer": 3973.484375,
+      "other": 0,
+      "prototype shim": 11.6875
     },
-    "processes": 31
+    "processes": 37
   },
   "cpu": {
-    "totalS": 38.02,
+    "totalS": 46.27999999999999,
     "byKind": {
       "prototype broker": 0.09,
-      "chrome browser": 6.990000000000001,
-      "chrome gpu": 3.59,
-      "chrome network": 2.37,
-      "chrome other helper": 0.16999999999999998,
-      "chrome renderer": 24.770000000000003,
+      "chrome browser": 10.38,
+      "chrome gpu": 4.64,
+      "chrome network": 2.9,
+      "chrome other helper": 0.14,
+      "chrome renderer": 28.08999999999999,
+      "other": 0,
       "prototype shim": 0.04
     }
   },

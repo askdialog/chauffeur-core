@@ -4,6 +4,9 @@
   "type": "module",
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@playwright/mcp": "0.0.86"
+    "@playwright/mcp": "0.0.86",
+    "pixelmatch": "7.1.0",
+    "playwright-core": "1.66.0-alpha-2026-11-18",
+    "pngjs": "7.0.0"
   }
 }

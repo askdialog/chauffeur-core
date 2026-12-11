@@ -12,7 +12,7 @@ function cookies(req) {
   );
 }
 
-function heavy(seed) {
+export function heavy(seed) {
   const rows = Array.from({ length: 3000 }, (_, i) => {
     const n = (i * 7919 + seed) % 10007;
     return `<tr><td>Row ${i}</td><td>${n}</td><td><a href="#r${i}">Item ${n}</a></td><td><input aria-label="Qty ${i}" value="${n % 9}"></td></tr>`;

@@ -1,0 +1,84 @@
+{
+  "setup": "D",
+  "agents": 4,
+  "metric": "footprint",
+  "at": "2026-12-10T16:49:03.885Z",
+  "sharedStartupMs": 567,
+  "runtime": "bun",
+  "agentsDetail": [
+    {
+      "startupMs": 2176,
+      "scenarioMs": 35288,
+      "failures": []
+    },
+    {
+      "startupMs": 2230,
+      "scenarioMs": 37999,
+      "failures": []
+    },
+    {
+      "startupMs": 2162,
+      "scenarioMs": 38086,
+      "failures": []
+    },
+    {
+      "startupMs": 2230,
+      "scenarioMs": 38008,
+      "failures": []
+    }
+  ],
+  "steady": {
+    "totalMb": 3007.193684895833,
+    "byKind": {
+      "shared playwright server": 99.5,
+      "chrome browser": 114,
+      "chrome gpu": 84,
+      "chrome network": 115.99999999999999,
+      "chrome other helper": 8.4697265625,
+      "prototype shim": 7.765624999999999,
+      "chrome renderer": 2573,
+      "other": 4.458333333333334
+    }
+  },
+  "afterClosingOne": {
+    "totalMb": 2253.581705729167,
+    "byKind": {
+      "shared playwright server": 80.16666666666667,
+      "chrome browser": 106.99999999999999,
+      "chrome gpu": 62.33333333333334,
+      "chrome network": 109.00000000000001,
+      "chrome other helper": 8.3447265625,
+      "prototype shim": 5.817708333333333,
+      "chrome renderer": 1876.1666666666667,
+      "other": 4.752604166666667
+    }
+  },
+  "peak": {
+    "totalMb": 4781.0947265625,
+    "byKind": {
+      "other": 7.9375,
+      "shared playwright server": 128,
+      "chrome browser": 1215.21875,
+      "chrome gpu": 375,
+      "chrome network": 116,
+      "chrome other helper": 65.9375,
+      "prototype shim": 11.65625,
+      "chrome renderer": 3927.796875
+    },
+    "processes": 33
+  },
+  "cpu": {
+    "totalS": 175.33999999999997,
+    "byKind": {
+      "other": 28.47999999999999,
+      "shared playwright server": 5.76,
+      "chrome browser": 38.040000000000006,
+      "chrome gpu": 9.53,
+      "chrome network": 4.71,
+      "chrome other helper": 0.13,
+      "prototype shim": 0.26,
+      "chrome renderer": 88.42999999999998
+    }
+  },
+  "leftover": 1
+}

@@ -1,0 +1,1311 @@
+{
+  "pages": [
+    "css",
+    "fonts",
+    "canvas",
+    "dark",
+    "video",
+    "spa",
+    "wikipedia",
+    "mdn",
+    "react",
+    "github"
+  ],
+  "dumps": {
+    "REF": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": true,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "1512x982 avail 1512x876 depth 30",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": true,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "REF2": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": true,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "1512x982 avail 1512x876 depth 30",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": true,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "C": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": true,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 1,
+      "inner": "1280x720",
+      "outer": "756x556",
+      "screen": "800x600 avail 800x600 depth 24",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": false,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "C-headed": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": true,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "1512x982 avail 1512x876 depth 30",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": false,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "C-parity": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "brands": "",
+      "webdriver": true,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x720",
+      "outer": "756x556",
+      "screen": "800x600 avail 800x600 depth 24",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": false,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "D": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": true,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 1,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "800x600 avail 800x600 depth 24",
+      "darkScheme": false,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": false,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "D-headed": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": true,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "1512x982 avail 1512x876 depth 30",
+      "darkScheme": false,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": false,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "D-parity": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": true,
+      "languages": "en-US",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 1,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "800x600 avail 800x600 depth 24",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": false,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "D-bundled": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/153.0.8010.12 Safari/537.36",
+      "brands": "HeadlessChrome, Not_A Brand, Chromium",
+      "webdriver": true,
+      "languages": "en-US",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 0,
+      "pdfViewerEnabled": false,
+      "windowChrome": false,
+      "devicePixelRatio": 1,
+      "inner": "1280x720",
+      "outer": "1280x720",
+      "screen": "800x600 avail 800x600 depth 24",
+      "darkScheme": false,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 10.0.0) (0x0000C0DE)), SwiftShader driver)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "no",
+      "widevine": false,
+      "notifications": "denied",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "D-bundled-headed": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not_A Brand",
+      "webdriver": true,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "1512x982 avail 1512x877 depth 30",
+      "darkScheme": false,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": false,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "PLAIN": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": false,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "1512x982 avail 1512x876 depth 30",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": true,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "C-parity2": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": true,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x633",
+      "outer": "1280x720",
+      "screen": "400x300 avail 400x300 depth 24",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": true,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "C-headed-widevine": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": true,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "1512x982 avail 1512x876 depth 30",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": true,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "D-headed-fixed": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": true,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "1512x982 avail 1512x876 depth 30",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": true,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "D-parity2": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": true,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x633",
+      "outer": "1280x720",
+      "screen": "400x300 avail 400x300 depth 24",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": true,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "C-headed-final": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": false,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "1512x982 avail 1512x876 depth 30",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": true,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "C-headless-final": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": false,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "756x491 avail 756x491 depth 30",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": true,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "D-headed-final": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": false,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "1512x982 avail 1512x876 depth 30",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": true,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    },
+    "D-headless-final": {
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+      "brands": "Chromium, Not.A/Brand, Google Chrome",
+      "webdriver": false,
+      "languages": "en-US,en",
+      "timeZone": "Europe/Paris",
+      "locale": "en-US",
+      "platform": "MacIntel",
+      "hardwareConcurrency": 15,
+      "deviceMemory": 32,
+      "plugins": 5,
+      "pdfViewerEnabled": true,
+      "windowChrome": true,
+      "devicePixelRatio": 2,
+      "inner": "1280x720",
+      "outer": "1280x807",
+      "screen": "756x491 avail 756x491 depth 30",
+      "darkScheme": true,
+      "reducedMotion": false,
+      "pointerFine": true,
+      "hover": true,
+      "displayModeBrowser": true,
+      "scrollbarWidth": 0,
+      "webglRenderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "h264": "probably",
+      "aac": "probably",
+      "hevc": "probably",
+      "widevine": true,
+      "notifications": "default",
+      "permGeolocation": "prompt",
+      "permNotifications": "prompt",
+      "systemFont": "true/true"
+    }
+  },
+  "diffs": {
+    "REF2": {
+      "css": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "fonts": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "canvas": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "dark": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "video": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "spa": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "wikipedia": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "mdn": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "react": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "github": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      }
+    },
+    "C": {
+      "css": {
+        "size": "1280x738 vs 2560x1476"
+      },
+      "fonts": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "canvas": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "dark": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "video": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "spa": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "wikipedia": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "mdn": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "react": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "github": {
+        "size": "1280x6000 vs 2560x12000"
+      }
+    },
+    "C-headed": {
+      "css": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "fonts": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "canvas": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "dark": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "video": {
+        "exactPct": 24.791,
+        "perceptualPct": 22.326
+      },
+      "spa": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "wikipedia": {
+        "exactPct": 0.001,
+        "perceptualPct": 0
+      },
+      "mdn": {
+        "exactPct": 0.007,
+        "perceptualPct": 0
+      },
+      "react": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "github": {
+        "exactPct": 0.039,
+        "perceptualPct": 0.003
+      }
+    },
+    "C-parity": {
+      "css": {
+        "exactPct": 83.312,
+        "perceptualPct": 6.183
+      },
+      "fonts": {
+        "exactPct": 3.484,
+        "perceptualPct": 1.233
+      },
+      "canvas": {
+        "exactPct": 16.516,
+        "perceptualPct": 0.426
+      },
+      "dark": {
+        "exactPct": 9.391,
+        "perceptualPct": 0.104
+      },
+      "video": {
+        "exactPct": 24.791,
+        "perceptualPct": 22.47
+      },
+      "spa": {
+        "exactPct": 60.853,
+        "perceptualPct": 2.026
+      },
+      "wikipedia": {
+        "exactPct": 8.979,
+        "perceptualPct": 1.127
+      },
+      "mdn": {
+        "exactPct": 32.197,
+        "perceptualPct": 4.096
+      },
+      "react": {
+        "exactPct": 74.759,
+        "perceptualPct": 0.622
+      },
+      "github": {
+        "exactPct": 98.826,
+        "perceptualPct": 0.59
+      }
+    },
+    "D": {
+      "css": {
+        "size": "1280x738 vs 2560x1476"
+      },
+      "fonts": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "canvas": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "dark": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "video": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "spa": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "wikipedia": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "mdn": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "react": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "github": {
+        "size": "1280x6000 vs 2560x12000"
+      }
+    },
+    "D-headed": {
+      "css": {
+        "exactPct": 82.83,
+        "perceptualPct": 6.146
+      },
+      "fonts": {
+        "exactPct": 0.378,
+        "perceptualPct": 0.046
+      },
+      "canvas": {
+        "exactPct": 16.516,
+        "perceptualPct": 0.426
+      },
+      "dark": {
+        "exactPct": 100,
+        "perceptualPct": 99.467
+      },
+      "video": {
+        "exactPct": 24.791,
+        "perceptualPct": 22.47
+      },
+      "spa": {
+        "exactPct": 58.844,
+        "perceptualPct": 0
+      },
+      "wikipedia": {
+        "exactPct": 4.001,
+        "perceptualPct": 0.01
+      },
+      "mdn": {
+        "exactPct": 99.673,
+        "perceptualPct": 97.439
+      },
+      "react": {
+        "exactPct": 99.999,
+        "perceptualPct": 98.24
+      },
+      "github": {
+        "exactPct": 98.753,
+        "perceptualPct": 96.698
+      }
+    },
+    "D-parity": {
+      "css": {
+        "size": "1280x738 vs 2560x1476"
+      },
+      "fonts": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "canvas": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "dark": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "video": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "spa": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "wikipedia": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "mdn": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "react": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "github": {
+        "size": "1280x6000 vs 2560x12000"
+      }
+    },
+    "D-bundled": {
+      "css": {
+        "size": "1280x738 vs 2560x1476"
+      },
+      "fonts": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "canvas": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "dark": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "video": {
+        "size": "1280x720 vs 2560x1440"
+      },
+      "spa": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "wikipedia": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "mdn": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "react": {
+        "size": "1280x6000 vs 2560x12000"
+      },
+      "github": {
+        "size": "1280x6000 vs 2560x12000"
+      }
+    },
+    "D-bundled-headed": {
+      "css": {
+        "exactPct": 82.83,
+        "perceptualPct": 6.146
+      },
+      "fonts": {
+        "exactPct": 0.378,
+        "perceptualPct": 0.046
+      },
+      "canvas": {
+        "exactPct": 16.516,
+        "perceptualPct": 0.426
+      },
+      "dark": {
+        "exactPct": 100,
+        "perceptualPct": 99.462
+      },
+      "video": {
+        "exactPct": 24.791,
+        "perceptualPct": 22.47
+      },
+      "spa": {
+        "exactPct": 58.844,
+        "perceptualPct": 0
+      },
+      "wikipedia": {
+        "exactPct": 4.245,
+        "perceptualPct": 0.136
+      },
+      "mdn": {
+        "exactPct": 99.648,
+        "perceptualPct": 96.57
+      },
+      "react": {
+        "exactPct": 99.999,
+        "perceptualPct": 98.24
+      },
+      "github": {
+        "exactPct": 98.753,
+        "perceptualPct": 96.698
+      }
+    },
+    "C-parity2": {
+      "css": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "fonts": {
+        "size": "2560x1266 vs 2560x1440"
+      },
+      "canvas": {
+        "size": "2560x1266 vs 2560x1440"
+      },
+      "dark": {
+        "size": "2560x1266 vs 2560x1440"
+      },
+      "video": {
+        "size": "2560x1266 vs 2560x1440"
+      },
+      "spa": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "wikipedia": {
+        "exactPct": 0.002,
+        "perceptualPct": 0.001
+      },
+      "mdn": {
+        "exactPct": 0.223,
+        "perceptualPct": 0.189
+      },
+      "react": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "github": {
+        "exactPct": 0.017,
+        "perceptualPct": 0.007
+      }
+    },
+    "C-headed-widevine": {
+      "css": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "fonts": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "canvas": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "dark": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "video": {
+        "exactPct": 24.796,
+        "perceptualPct": 22.328
+      },
+      "spa": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "wikipedia": {
+        "exactPct": 0.056,
+        "perceptualPct": 0.001
+      },
+      "mdn": {
+        "exactPct": 0.007,
+        "perceptualPct": 0
+      },
+      "react": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "github": {
+        "exactPct": 0.028,
+        "perceptualPct": 0.016
+      }
+    },
+    "D-headed-fixed": {
+      "css": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "fonts": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "canvas": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "dark": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "video": {
+        "exactPct": 24.796,
+        "perceptualPct": 22.328
+      },
+      "spa": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "wikipedia": {
+        "exactPct": 0.003,
+        "perceptualPct": 0.001
+      },
+      "mdn": {
+        "exactPct": 0.007,
+        "perceptualPct": 0
+      },
+      "react": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "github": {
+        "exactPct": 0.028,
+        "perceptualPct": 0.016
+      }
+    },
+    "D-parity2": {
+      "css": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "fonts": {
+        "size": "2560x1266 vs 2560x1440"
+      },
+      "canvas": {
+        "size": "2560x1266 vs 2560x1440"
+      },
+      "dark": {
+        "size": "2560x1266 vs 2560x1440"
+      },
+      "video": {
+        "size": "2560x1266 vs 2560x1440"
+      },
+      "spa": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "wikipedia": {
+        "exactPct": 0.005,
+        "perceptualPct": 0.001
+      },
+      "mdn": {
+        "exactPct": 0.223,
+        "perceptualPct": 0.189
+      },
+      "react": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "github": {
+        "exactPct": 0.03,
+        "perceptualPct": 0.018
+      }
+    },
+    "C-headed-final": {
+      "css": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "fonts": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "canvas": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "dark": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "video": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "spa": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "wikipedia": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "mdn": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "react": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "github": {
+        "exactPct": 0.001,
+        "perceptualPct": 0
+      }
+    },
+    "C-headless-final": {
+      "css": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "fonts": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "canvas": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "dark": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "video": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "spa": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "wikipedia": {
+        "exactPct": 0.001,
+        "perceptualPct": 0
+      },
+      "mdn": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "react": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "github": {
+        "exactPct": 0.001,
+        "perceptualPct": 0
+      }
+    },
+    "D-headed-final": {
+      "css": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "fonts": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "canvas": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "dark": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "video": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "spa": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "wikipedia": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "mdn": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "react": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "github": {
+        "exactPct": 0.001,
+        "perceptualPct": 0
+      }
+    },
+    "D-headless-final": {
+      "css": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "fonts": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "canvas": {
+        "exactPct": 0.363,
+        "perceptualPct": 0.142
+      },
+      "dark": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "video": {
+        "exactPct": 0.352,
+        "perceptualPct": 0.087
+      },
+      "spa": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "wikipedia": {
+        "exactPct": 0.001,
+        "perceptualPct": 0
+      },
+      "mdn": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "react": {
+        "exactPct": 0,
+        "perceptualPct": 0
+      },
+      "github": {
+        "exactPct": 0.001,
+        "perceptualPct": 0
+      }
+    }
+  }
+}

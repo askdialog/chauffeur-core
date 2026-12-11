@@ -16,3 +16,4 @@ __pycache__/
 *.tfplan
 tfplan
 crates/browser-study/bench/node_modules/
+crates/browser-study/bench/results/render-shots/

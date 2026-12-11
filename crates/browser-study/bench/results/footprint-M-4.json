@@ -1,0 +1,84 @@
+{
+  "setup": "M",
+  "agents": 4,
+  "metric": "footprint",
+  "at": "2026-12-11T07:50:15.556Z",
+  "sharedStartupMs": 551,
+  "runtime": "node",
+  "agentsDetail": [
+    {
+      "startupMs": 1121,
+      "scenarioMs": 36755,
+      "failures": []
+    },
+    {
+      "startupMs": 1123,
+      "scenarioMs": 36750,
+      "failures": []
+    },
+    {
+      "startupMs": 1158,
+      "scenarioMs": 36749,
+      "failures": []
+    },
+    {
+      "startupMs": 1145,
+      "scenarioMs": 36749,
+      "failures": []
+    }
+  ],
+  "steady": {
+    "totalMb": 3514.25,
+    "byKind": {
+      "shared playwright server": 490.00000000000006,
+      "chrome browser": 115.16666666666669,
+      "chrome gpu": 79.66666666666666,
+      "chrome network": 115.00000000000001,
+      "chrome other helper": 18,
+      "prototype shim": 7.703125000000001,
+      "chrome renderer": 2684.1015625,
+      "other": 4.611979166666667
+    }
+  },
+  "afterClosingOne": {
+    "totalMb": 2485.4218750000005,
+    "byKind": {
+      "shared playwright server": 490.00000000000006,
+      "chrome browser": 112.00000000000001,
+      "chrome gpu": 58.00000000000001,
+      "chrome network": 111,
+      "chrome other helper": 15.999999999999998,
+      "prototype shim": 5.765625,
+      "chrome renderer": 1687.5000000000002,
+      "other": 5.156249999999999
+    }
+  },
+  "peak": {
+    "totalMb": 4268.53125,
+    "byKind": {
+      "other": 644.453125,
+      "shared playwright server": 511,
+      "chrome browser": 872.609375,
+      "chrome gpu": 440,
+      "chrome network": 115,
+      "chrome other helper": 66.875,
+      "prototype shim": 11.65625,
+      "chrome renderer": 3259.640625
+    },
+    "processes": 32
+  },
+  "cpu": {
+    "totalS": 153.45,
+    "byKind": {
+      "other": 47.44,
+      "shared playwright server": 5.19,
+      "chrome browser": 17.61,
+      "chrome gpu": 6.66,
+      "chrome network": 3.56,
+      "chrome other helper": 0.14,
+      "prototype shim": 0.14,
+      "chrome renderer": 72.71000000000001
+    }
+  },
+  "leftover": 1
+}

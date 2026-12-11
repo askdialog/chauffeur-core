@@ -1,4 +1,4 @@
-// Does the MCP server's memory grow with use? `node soak.mjs <A|B|C> [iterations] [out.json]`.
+// Does the MCP server's memory grow with use? `node soak.mjs <A|B|C|D> [iterations] [out.json]`.
 // One agent loops over the local heavy page (navigate, snapshot, click, evaluate) with a public
 // page and a screenshot every fifth turn; the tree is sampled after each turn.
 import { writeFileSync } from "node:fs";

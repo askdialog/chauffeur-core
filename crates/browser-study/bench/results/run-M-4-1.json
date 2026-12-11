@@ -1,0 +1,80 @@
+{
+  "setup": "M",
+  "agents": 4,
+  "metric": "rss",
+  "at": "2026-12-10T17:25:41.637Z",
+  "sharedStartupMs": 546,
+  "runtime": "node",
+  "agentsDetail": [
+    {
+      "startupMs": 1140,
+      "scenarioMs": 28802,
+      "failures": []
+    },
+    {
+      "startupMs": 1169,
+      "scenarioMs": 32486,
+      "failures": []
+    },
+    {
+      "startupMs": 1131,
+      "scenarioMs": 32114,
+      "failures": []
+    },
+    {
+      "startupMs": 1156,
+      "scenarioMs": 29226,
+      "failures": []
+    }
+  ],
+  "steady": {
+    "totalMb": 5290.419270833333,
+    "byKind": {
+      "shared playwright server": 443.90625,
+      "chrome browser": 260.8203125,
+      "chrome gpu": 134.671875,
+      "chrome network": 180.89583333333334,
+      "chrome other helper": 52.06250000000001,
+      "prototype shim": 11.78125,
+      "chrome renderer": 4206.28125
+    }
+  },
+  "afterClosingOne": {
+    "totalMb": 4024.9479166666665,
+    "byKind": {
+      "shared playwright server": 443.953125,
+      "chrome browser": 261.203125,
+      "chrome gpu": 134.65625,
+      "chrome network": 181.47395833333334,
+      "chrome other helper": 50.78124999999999,
+      "prototype shim": 9,
+      "chrome renderer": 2943.880208333333
+    }
+  },
+  "peak": {
+    "totalMb": 5295.984375,
+    "byKind": {
+      "shared playwright server": 452.6875,
+      "chrome browser": 1680.4375,
+      "chrome gpu": 175.1875,
+      "chrome network": 181.5,
+      "chrome other helper": 65.828125,
+      "prototype shim": 11.78125,
+      "chrome renderer": 4206.4375
+    },
+    "processes": 31
+  },
+  "cpu": {
+    "totalS": 81.52999999999997,
+    "byKind": {
+      "shared playwright server": 4.68,
+      "chrome browser": 18.289999999999992,
+      "chrome gpu": 4.84,
+      "chrome network": 2.7,
+      "chrome other helper": 0.13,
+      "prototype shim": 0.1,
+      "chrome renderer": 50.78999999999998
+    }
+  },
+  "leftover": 0
+}

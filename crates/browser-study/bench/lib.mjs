@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
+import { connect } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -14,8 +15,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 export const CHROME = process.env.STUDY_CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const PLAYWRIGHT_MCP = join(here, "node_modules/@playwright/mcp/cli.js");
 const PROTOTYPE = join(here, "../../../target/release/chauffeur-browser-study");
+const SHARED_PLAYWRIGHT = join(here, "shared-playwright.mjs");
+const SHARED_PLAYWRIGHT_MCP = join(here, "shared-playwright-mcp.mjs");
+/** The runtime of setup D's server: node by default, STUDY_RUNTIME=bun for the sidecar's. */
+const RUNTIME = process.env.STUDY_RUNTIME === "bun" ? "bun" : process.execPath;
 // The same flags as CHROME_FLAGS in src/main.rs, so options 1 and 2 run the same browser.
-const CHROME_FLAGS = [
+export const CHROME_FLAGS = [
   "--headless",
   "--no-first-run",
   "--no-default-browser-check",
@@ -59,7 +64,17 @@ function untilLine(stream, prefix) {
  * B: one Chrome, each agent's @playwright/mcp attaches over CDP (option 1); `isolated: false`
  *    is the default context mode, kept only to show the leak.
  * C: the prototype owns one Chrome, each agent gets a stdio shim to it (option 2).
+ * D: one Playwright process (shared-playwright.mjs) owns one Chrome over a pipe, a context per
+ *    agent; each agent gets the same stdio shim as C.
+ * M: "D-mcp", D's process serving @playwright/mcp's own tools on each chat's context.
  */
+/** Every page of a shared browser, across contexts, from its DevTools HTTP endpoint. */
+async function devtoolsPages(endpoint) {
+  const http = endpoint.replace(/^ws:\/\/([^/]+)\/.*$/, "http://$1");
+  const targets = await (await fetch(`${http}/json/list`)).json();
+  return targets.filter((t) => t.type === "page").map((t) => t.url);
+}
+
 export async function startSetup(setup, { isolated = true } = {}) {
   const started = performance.now();
   const outDir = (i) => join(scratch, `${setup}-agent-${i}`);
@@ -84,6 +99,7 @@ export async function startSetup(setup, { isolated = true } = {}) {
     return {
       startupMs: performance.now() - started,
       endpoint,
+      pages: () => devtoolsPages(endpoint),
       server: (i) => ({
         command: process.execPath,
         args: [PLAYWRIGHT_MCP, "--cdp-endpoint", endpoint, ...(isolated ? ["--isolated"] : []), "--output-dir", outDir(i)],
@@ -106,6 +122,7 @@ export async function startSetup(setup, { isolated = true } = {}) {
     return {
       startupMs: performance.now() - started,
       endpoint,
+      pages: () => devtoolsPages(endpoint),
       server: () => ({ command: PROTOTYPE, args: ["mcp", "--socket", socket], cwd: scratch }),
       stop: async () => {
         broker.kill("SIGTERM");
@@ -113,7 +130,32 @@ export async function startSetup(setup, { isolated = true } = {}) {
       },
     };
   }
-  throw new Error(`unknown setup ${setup}: use A, B or C`);
+  if (setup === "D" || setup === "M") {
+    const socket = join(scratch, "playwright.sock");
+    const server = spawn(RUNTIME, [setup === "D" ? SHARED_PLAYWRIGHT : SHARED_PLAYWRIGHT_MCP, "--socket", socket, "--chrome", CHROME], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    const runtime = await untilLine(server.stderr, "ready ");
+    server.stderr.on("data", (d) => process.env.STUDY_VERBOSE && process.stderr.write(d));
+    return {
+      startupMs: performance.now() - started,
+      runtime,
+      pages: () =>
+        new Promise((resolve, reject) => {
+          let data = "";
+          connect(`${socket}.admin`)
+            .on("data", (d) => (data += d))
+            .on("end", () => resolve(JSON.parse(data)))
+            .on("error", reject);
+        }),
+      server: () => ({ command: PROTOTYPE, args: ["mcp", "--socket", socket], cwd: scratch }),
+      stop: async () => {
+        server.kill("SIGTERM");
+        await sleep(1000);
+      },
+    };
+  }
+  throw new Error(`unknown setup ${setup}: use A, B, C, D or M`);
 }
 
 export async function connectAgent(spec) {
@@ -160,6 +202,7 @@ async function footprints() {
 }
 
 export function kindOf(command) {
+  if (command.includes("shared-playwright")) return "shared playwright server";
   if (command.includes("chauffeur-browser-study serve")) return "prototype broker";
   if (command.includes("chauffeur-browser-study mcp")) return "prototype shim";
   if (command.includes("playwright") && /\bnode\b/.test(command)) return "node playwright-mcp";

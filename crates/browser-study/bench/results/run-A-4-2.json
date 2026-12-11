@@ -1,75 +1,76 @@
 {
   "setup": "A",
   "agents": 4,
-  "at": "2026-12-10T15:11:54.570Z",
+  "metric": "rss",
+  "at": "2026-12-10T16:45:51.688Z",
   "sharedStartupMs": 0,
   "agentsDetail": [
     {
-      "startupMs": 1783,
-      "scenarioMs": 31791,
+      "startupMs": 2338,
+      "scenarioMs": 28747,
       "failures": []
     },
     {
-      "startupMs": 1738,
-      "scenarioMs": 34339,
+      "startupMs": 2334,
+      "scenarioMs": 34499,
       "failures": []
     },
     {
-      "startupMs": 1802,
-      "scenarioMs": 31915,
+      "startupMs": 2334,
+      "scenarioMs": 31957,
       "failures": []
     },
     {
-      "startupMs": 1737,
-      "scenarioMs": 30909,
+      "startupMs": 2339,
+      "scenarioMs": 34834,
       "failures": []
     }
   ],
   "steady": {
-    "totalMb": 6818.567708333333,
+    "totalMb": 7688.286458333333,
     "byKind": {
-      "node playwright-mcp": 1111.34375,
-      "chrome browser": 792.0182291666666,
-      "chrome gpu": 411.39062500000006,
-      "chrome network": 344.09375,
-      "chrome other helper": 155.78125,
-      "chrome renderer": 4003.9401041666665
+      "node playwright-mcp": 1308.921875,
+      "chrome browser": 890.9166666666666,
+      "chrome gpu": 487.79687500000006,
+      "chrome network": 411.05468749999994,
+      "chrome other helper": 172.4375,
+      "chrome renderer": 4417.158854166667
     }
   },
   "afterClosingOne": {
-    "totalMb": 4825.151041666666,
+    "totalMb": 5538.640625,
     "byKind": {
-      "node playwright-mcp": 832.640625,
-      "chrome browser": 596.375,
-      "chrome gpu": 308.171875,
-      "chrome network": 259.68489583333337,
-      "chrome other helper": 116.70312499999999,
-      "chrome renderer": 2711.5755208333335
+      "node playwright-mcp": 958.3281249999999,
+      "chrome browser": 661.109375,
+      "chrome gpu": 365.109375,
+      "chrome network": 306.890625,
+      "chrome other helper": 128.578125,
+      "chrome renderer": 3118.625
     }
   },
   "peak": {
-    "totalMb": 7123.5625,
+    "totalMb": 7724.03125,
     "byKind": {
-      "node playwright-mcp": 1128.0625,
-      "chrome browser": 1146.65625,
-      "chrome gpu": 570.78125,
-      "chrome network": 384.15625,
-      "chrome other helper": 172.84375,
-      "chrome renderer": 4119.5,
-      "other": 286.5625
+      "node playwright-mcp": 1315.15625,
+      "chrome browser": 1534.40625,
+      "chrome gpu": 544.515625,
+      "chrome network": 411.078125,
+      "chrome other helper": 172.4375,
+      "chrome renderer": 4533.328125,
+      "other": 0
     },
-    "processes": 47
+    "processes": 48
   },
   "cpu": {
-    "totalS": 104.63999999999997,
+    "totalS": 119.72999999999999,
     "byKind": {
-      "node playwright-mcp": 6.53,
-      "other": 5.8,
-      "chrome browser": 16.85,
-      "chrome gpu": 7.640000000000001,
-      "chrome network": 3.64,
-      "chrome other helper": 0.22000000000000003,
-      "chrome renderer": 63.95999999999997
+      "node playwright-mcp": 6.84,
+      "other": 2.12,
+      "chrome browser": 33.18,
+      "chrome gpu": 8.25,
+      "chrome network": 4.08,
+      "chrome other helper": 0.28,
+      "chrome renderer": 64.97999999999999
     }
   },
   "leftover": 0
