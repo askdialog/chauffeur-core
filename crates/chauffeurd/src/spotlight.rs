@@ -1,15 +1,15 @@
-//! Whether Spotlight indexes the workspaces folder, and the guided way to exclude it
-//! (docs/adr/spotlight-exclusion-guided.md). macOS lets no app add a folder to Spotlight's Search
-//! Privacy list: Chauffeur only opens System Settings and Finder for the user to do it, and never
-//! renames the folder, asks for an administrator password or edits a system file.
+//! Whether Spotlight indexes Chauffeur's folder (`~/chauffeur`, holding the workspaces and the
+//! clones), and the guided way to exclude it (docs/adr/spotlight-exclusion-guided.md). macOS lets
+//! no app add a folder to Spotlight's Search Privacy list: Chauffeur only opens System Settings and
+//! Finder for the user to do it, and never renames the folder, asks for an administrator password
+//! or edits a system file.
 //!
 //! Detection asks Spotlight's index about files Chauffeur knows exist: a probe file it keeps at
-//! the folder's root, and the `CLAUDE.md` of a few workspaces. One `mdutil` and one `mdls` per
+//! the workspaces folder's root, and the `CLAUDE.md` of a few workspaces: an exclusion of the
+//! workspaces folder or of any folder holding it reads the same. One `mdutil` and one `mdls` per
 //! call; the app asks only while it shows the state, never in the background.
 
-use std::path::Path;
-#[cfg(target_os = "macos")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "macos", test))]
 use std::time::Duration;
 #[cfg(target_os = "macos")]
@@ -38,11 +38,11 @@ const SAMPLE: usize = 5;
 const SPOTLIGHT_PANE: &str = "x-apple.systempreferences:com.apple.Spotlight-Settings.extension";
 
 pub async fn status(daemon: &Daemon) -> Result<SpotlightStatus> {
-    let folder = daemon.paths.workspaces_dir.clone();
+    let folder = folder_to_exclude(daemon);
     let offered = daemon.store.kv_get(OFFERED_KEY)?.is_some();
     let state = tokio::task::spawn_blocking({
-        let folder = folder.clone();
-        move || detect(&folder)
+        let workspaces = daemon.paths.workspaces_dir.clone();
+        move || detect(&workspaces)
     })
     .await
     .map_err(anyhow::Error::from)??;
@@ -57,12 +57,42 @@ pub fn dismiss(daemon: &Daemon) -> Result<()> {
     daemon.store.kv_set(OFFERED_KEY, "1")
 }
 
-/// Shows the workspaces folder selected in Finder, then System Settings on its Spotlight pane
-/// over it: the user drags the one into the other's Search Privacy list.
+/// The folder the user is guided to exclude: the one holding both the workspaces and the clones
+/// (`~/chauffeur` by default).
+fn folder_to_exclude(daemon: &Daemon) -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    exclusion_folder(
+        &daemon.paths.workspaces_dir,
+        &daemon.paths.repos_dir,
+        home.as_deref(),
+    )
+}
+
+/// The closest folder holding both `workspaces` and `repos`; the workspaces folder alone when
+/// that would be the home folder, one above it or the disk's root (`CHAUFFEUR_WORKSPACES_DIR` and
+/// `CHAUFFEUR_REPOS_DIR` pointing at unrelated places): excluding those would hide the user's own
+/// files from Spotlight.
+fn exclusion_folder(workspaces: &Path, repos: &Path, home: Option<&Path>) -> PathBuf {
+    let common: PathBuf = workspaces
+        .components()
+        .zip(repos.components())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a)
+        .collect();
+    let too_wide = common.parent().is_none() || home.is_some_and(|home| home.starts_with(&common));
+    if too_wide {
+        workspaces.to_path_buf()
+    } else {
+        common
+    }
+}
+
+/// Shows Chauffeur's folder selected in Finder, then System Settings on its Spotlight pane over
+/// it: the user drags the one into the other's Search Privacy list.
 #[cfg(target_os = "macos")]
 pub async fn exclude(daemon: &Daemon) -> Result<()> {
-    let folder = &daemon.paths.workspaces_dir;
-    std::fs::create_dir_all(folder)?;
+    let folder = folder_to_exclude(daemon);
+    std::fs::create_dir_all(&folder)?;
     run("/usr/bin/open", &["-R".as_ref(), folder.as_os_str()]).await?;
     if let Err(error) = run("/usr/bin/open", &[SPOTLIGHT_PANE.as_ref()]).await {
         tracing::warn!(%error, "could not open the spotlight pane, opening system settings");
@@ -260,6 +290,52 @@ mod tests {
     fn nothing_printed_is_nothing_found() {
         assert!(!any_indexed(b""));
         assert!(!any_indexed(b"\n"));
+    }
+
+    #[test]
+    fn the_folder_to_exclude_holds_both_the_workspaces_and_the_clones() {
+        let home = Path::new("/Users/me");
+        assert_eq!(
+            exclusion_folder(
+                Path::new("/Users/me/chauffeur/workspaces"),
+                Path::new("/Users/me/chauffeur/repos"),
+                Some(home)
+            ),
+            PathBuf::from("/Users/me/chauffeur")
+        );
+        assert_eq!(
+            exclusion_folder(
+                Path::new("/Volumes/Work/ws"),
+                Path::new("/Volumes/Work/clones"),
+                Some(home)
+            ),
+            PathBuf::from("/Volumes/Work")
+        );
+    }
+
+    #[test]
+    fn unrelated_folders_never_lead_to_excluding_the_home_folder_or_the_disk() {
+        let home = Path::new("/Users/me");
+        assert_eq!(
+            exclusion_folder(
+                Path::new("/Users/me/ws"),
+                Path::new("/Users/me/code"),
+                Some(home)
+            ),
+            PathBuf::from("/Users/me/ws")
+        );
+        assert_eq!(
+            exclusion_folder(Path::new("/data/ws"), Path::new("/srv/repos"), Some(home)),
+            PathBuf::from("/data/ws")
+        );
+        assert_eq!(
+            exclusion_folder(
+                Path::new("/Users/me/ws"),
+                Path::new("/Users/you/r"),
+                Some(home)
+            ),
+            PathBuf::from("/Users/me/ws")
+        );
     }
 
     #[cfg(target_os = "macos")]

@@ -3,7 +3,8 @@ import type { SpotlightState } from "./SpotlightState";
 
 export type SpotlightStatus = { state: SpotlightState, 
 /**
- * The workspaces folder, absolute.
+ * The folder to exclude, absolute: the one holding the workspaces and the clones
+ * (`~/chauffeur`), or the workspaces folder alone when they share none but the home folder.
  */
 folder: string, 
 /**

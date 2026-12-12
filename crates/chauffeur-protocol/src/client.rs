@@ -1435,20 +1435,21 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         SettingsOpen(EmptyParams) -> EmptyParams,
-        /// Whether Spotlight indexes the workspaces folder (docs/adr/spotlight-exclusion-guided.md).
+        /// Whether Spotlight indexes the workspaces, Chauffeur's folder or the workspaces folder
+        /// excluded alike (docs/adr/spotlight-exclusion-guided.md).
         /// Cheap, asked only while the app shows it: never polled in the background.
         #[serde(rename = "spotlight.status")]
         #[access(Any)]
         #[relay(Local)]
         SpotlightStatus(EmptyParams) -> SpotlightStatus,
-        /// Opens System Settings on its Spotlight pane and shows the workspaces folder selected in
+        /// Opens System Settings on its Spotlight pane and shows Chauffeur's folder selected in
         /// Finder, for the user to drag it into Search Privacy. Chauffeur never changes Spotlight's
         /// settings itself.
         #[serde(rename = "spotlight.exclude")]
         #[access(User)]
         #[relay(Local)]
         SpotlightExclude(EmptyParams) -> EmptyParams,
-        /// Records that the one-time offer to exclude the workspaces folder was made (onboarding
+        /// Records that the one-time offer to exclude Chauffeur's folder was made (onboarding
         /// step or suggestion): it is never made again; Settings › General keeps the row.
         #[serde(rename = "spotlight.dismiss")]
         #[access(User)]
@@ -4688,14 +4689,15 @@ pub struct SearchUpdate {
     pub embedding_model: Option<String>,
 }
 
-/// Whether Spotlight indexes the workspaces folder.
+/// Whether Spotlight indexes the workspaces.
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum SpotlightState {
     /// Spotlight indexes the files of the workspaces.
     Indexed,
-    /// The folder, or one holding it, is in Spotlight's Search Privacy list.
+    /// The workspaces folder, or one holding it such as `~/chauffeur`, is in Spotlight's Search
+    /// Privacy list.
     Excluded,
     /// Spotlight indexes nothing on the disk holding the folder.
     Off,
@@ -4710,7 +4712,8 @@ pub enum SpotlightState {
 #[ts(export)]
 pub struct SpotlightStatus {
     pub state: SpotlightState,
-    /// The workspaces folder, absolute.
+    /// The folder to exclude, absolute: the one holding the workspaces and the clones
+    /// (`~/chauffeur`), or the workspaces folder alone when they share none but the home folder.
     pub folder: String,
     /// The one-time offer to exclude it was already made (`spotlight.dismiss`).
     pub offered: bool,
