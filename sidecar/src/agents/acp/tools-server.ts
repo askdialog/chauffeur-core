@@ -11,12 +11,14 @@ import { errorMessage, type Logger } from "../../log.ts";
 import { SIDECAR_VERSION } from "../../version.ts";
 import type { ToolText } from "../repo-tools.ts";
 import type { McpServerSpec } from "./protocol.ts";
+import type { BrowserResult } from "../../browser/tools.ts";
 
 export interface ServedTool {
   name: string;
   description: string;
   inputSchema: JsonValue;
-  run(input: unknown, signal: AbortSignal): Promise<ToolText>;
+  /** A text, or MCP content (Chauffeur's browser gives images). */
+  run(input: unknown, signal: AbortSignal): Promise<ToolText | BrowserResult>;
 }
 
 export interface ToolsServer {
@@ -100,7 +102,8 @@ export function serveTools(name: string, instructions: string, tools: ServedTool
   };
 }
 
-function textResult(said: ToolText): object {
+function textResult(said: ToolText | BrowserResult): object {
+  if ("content" in said) return { content: said.content, isError: said.isError ?? false };
   return { content: [{ type: "text", text: said.text }], isError: said.error };
 }
 

@@ -109,8 +109,8 @@ jev?: JevParams,
  */
 prompt_suggestions: boolean, 
 /**
- * Chauffeur's browser for agents (docs/adr/shared-browser-for-agents.md), given to a Claude or
- * Codex chat, but an exploration's or a design chat's, when the user turned it on and a
+ * Chauffeur's browser for agents (docs/adr/shared-browser-for-agents.md), given to a chat of
+ * any agent, but an exploration's or a design chat's, when the user turned it on and a
  * Chrome was found: the agent gets the `browser_*` tools, and the user's own Playwright MCP
  * servers are not started in its session.
  */

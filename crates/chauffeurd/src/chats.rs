@@ -1288,7 +1288,6 @@ impl ChatManager {
             browser: crate::agent_browser::for_chat(
                 &d,
                 &settings,
-                chat.agent,
                 workspace.explore || design_dir.is_some(),
                 &workspace.id,
                 &chat.id,

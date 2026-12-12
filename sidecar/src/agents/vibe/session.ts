@@ -25,6 +25,7 @@ import { CHAUFFEUR_TOOLS, TOOLS_DESCRIPTION } from "../repo-tools.ts";
 import type { AcpConnection, SpawnAcp } from "../acp/connection.ts";
 import { AcpEventMapper, describe, type AcpToolCall } from "../acp/events.ts";
 import { decide } from "../acp/permissions.ts";
+import { vibePlaywrightEnv } from "../../browser/user-playwright.ts";
 import { type GuardedClone, withRealPaths } from "../../guard/clone-guard.ts";
 import { ACP_PROTOCOL_VERSION, type ContentBlock, type InitializeResponse, type McpServerSpec, type NewSessionResponse, type PermissionOption, type PromptResponse, type RequestPermissionOutcome, type RequestPermissionRequest, type SessionNotification, type ToolCallFields } from "../acp/protocol.ts";
 import { serveTools, type ToolsServer } from "../acp/tools-server.ts";
@@ -119,7 +120,12 @@ export class VibeSession implements AgentSession {
   async start(): Promise<SessionStartResult> {
     if (this.state !== "new") throw new RpcError(ErrorCode.CONFLICT, "session already started");
     this.state = "starting";
-    const env = { ...this.deps.baseEnv, ...this.params.env };
+    const base = { ...this.deps.baseEnv, ...this.params.env };
+    // Given Chauffeur's browser, the user's own Playwright servers are not started in this session.
+    const env =
+      this.params.browser && !this.params.design_dir
+        ? { ...base, ...vibePlaywrightEnv({ env: base, cwd: this.params.cwd, directories: this.params.additional_directories }) }
+        : base;
     // A resumed session takes no instructions, so no memory either.
     const clones = this.params.memory_clones ?? [];
     if (!this.params.resume_session_id && clones.length > 0) {

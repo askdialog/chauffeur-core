@@ -275,6 +275,7 @@ pub async fn set(d: &Arc<Daemon>, update: SettingsUpdate) -> Result<AppSettings>
         // given when their session starts.
         d.chats.restart_idle(AgentKind::Claude).await;
         d.chats.restart_idle(AgentKind::Codex).await;
+        d.chats.restart_idle(AgentKind::Vibe).await;
     }
     if let Some(mode) = update.error_reports
         && mode != d.settings.get().error_reports
@@ -463,7 +464,7 @@ const TEMPLATE: &str = r#"# Chauffeur's settings. The app's Settings (⌘,) chan
 # After each turn, Claude suggests your next message, offered in the empty composer (Tab takes it).
 # prompt_suggestions = true
 
-# Claude and Codex chats browse with Chauffeur's browser: one Google Chrome, yours, without a
+# Claude, Codex and Vibe chats browse with Chauffeur's browser: one Google Chrome, yours, without a
 # window, shared by every chat, each chat in a browser context of its own (cookies, storage and
 # tabs no other chat sees). Their sessions then do not start your own Playwright MCP servers; your
 # Claude Code and Codex configuration stays as it is outside Chauffeur.

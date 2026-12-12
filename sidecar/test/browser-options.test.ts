@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { createSdkMcpServer, type Settings } from "@anthropic-ai/claude-agent-sdk";
 import { buildClaudeOptions } from "../src/agents/claude/options.ts";
 import { codexChauffeurTools, codexToolCall, hasBrowserTools } from "../src/agents/codex/repo-tools.ts";
-import { claudePlaywright, isPlaywrightServer, playwrightServers } from "../src/browser/user-playwright.ts";
+import { claudePlaywright, isPlaywrightServer, playwrightServers, vibePlaywrightEnv } from "../src/browser/user-playwright.ts";
+import { vibeChauffeurTools } from "../src/agents/vibe/tools.ts";
 import { BROWSER_TOOL_NAMES, browserToolSchema } from "../src/browser/tools.ts";
 import type { SessionStartParams } from "../src/protocol.ts";
 import { PendingRequests } from "../src/agents/pending.ts";
@@ -144,5 +145,44 @@ describe("Codex's browser tools", () => {
     const off = await threadStart({});
     expect(Object.keys(off.config).filter((key) => key.startsWith("mcp_servers."))).toEqual([]);
     expect(hasBrowserTools(off.dynamicTools)).toBe(false);
+  });
+});
+
+describe("Vibe and the browser", () => {
+  test("the user's Playwright servers go to Vibe's environment as disabled copies, theirs kept beside", () => {
+    const files: Record<string, unknown> = {
+      "/home/me/.vibe/config.toml": {
+        mcp_servers: [
+          { name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest"] },
+          { name: "linear", transport: "http", url: "https://mcp.linear.app/mcp" },
+        ],
+      },
+      "/w/repo/.vibe/config.toml": { mcp_servers: [{ name: "qa", transport: "stdio", command: "mcp-server-playwright" }] },
+    };
+    const env = vibePlaywrightEnv({
+      env: { HOME: "/home/me", VIBE_MCP_SERVERS: JSON.stringify([{ name: "mine", transport: "stdio", command: "x" }]) },
+      cwd: "/w",
+      directories: ["/w/repo"],
+      readToml: (path) => files[path],
+    });
+    expect(JSON.parse(env.VIBE_MCP_SERVERS!)).toEqual([
+      { name: "mine", transport: "stdio", command: "x" },
+      { name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest"], disabled: true },
+      { name: "qa", transport: "stdio", command: "mcp-server-playwright", disabled: true },
+    ]);
+    expect(vibePlaywrightEnv({ env: { HOME: "/home/me" }, cwd: "/w", directories: [], readToml: () => undefined })).toEqual({});
+  });
+
+  test("a Vibe session given the browser serves its tools, images included", async () => {
+    const host = Object.assign(new FakeHost(), {
+      browser: async (tool: string) => ({ content: [{ type: "text" as const, text: tool }, { type: "image" as const, mimeType: "image/png", data: "AAAA" }] }),
+    });
+    const served = vibeChauffeurTools(host, new PendingRequests(() => {}), { delegate: false, interrupted: () => new AbortController().signal, followUp: () => {} });
+    const shot = served.find((tool) => tool.name === "browser_take_screenshot");
+    expect(await shot?.run({}, new AbortController().signal)).toEqual({
+      content: [{ type: "text", text: "browser_take_screenshot" }, { type: "image", mimeType: "image/png", data: "AAAA" }],
+    });
+    const without = vibeChauffeurTools(new FakeHost(), new PendingRequests(() => {}), { delegate: false, interrupted: () => new AbortController().signal, followUp: () => {} });
+    expect(without.some((tool) => tool.name.startsWith("browser_"))).toBe(false);
   });
 });

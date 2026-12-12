@@ -8,7 +8,6 @@ use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use chauffeur_protocol::model::AgentKind;
 use chauffeur_protocol::sidecar::AgentBrowser;
 
 use crate::Daemon;
@@ -47,18 +46,17 @@ fn gone(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// Chauffeur's browser for a chat's agent: a Claude or Codex chat's, but an exploration's or a
-/// design chat's (`apart`), when the user turned it on and a Chrome is found. Without one the chat
-/// keeps the user's own browser tools.
+/// Chauffeur's browser for a chat's agent, whatever the agent, but an exploration's or a design
+/// chat's (`apart`), when the user turned it on and a Chrome is found. Without one the chat keeps
+/// the user's own browser tools.
 pub fn for_chat(
     d: &Daemon,
     settings: &UserSettings,
-    agent: AgentKind,
     apart: bool,
     workspace_id: &str,
     chat_id: &str,
 ) -> Option<AgentBrowser> {
-    if !settings.agent_browser || apart || agent == AgentKind::Vibe {
+    if !settings.agent_browser || apart {
         return None;
     }
     let path = d.shell_env.vars().get("PATH").cloned();

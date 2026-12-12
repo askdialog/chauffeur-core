@@ -64,7 +64,7 @@ pub struct UserSettings {
     /// After each turn, Claude suggests the user's next message, offered in the empty composer.
     pub prompt_suggestions: bool,
     pub codex_auto_update: bool,
-    /// Claude and Codex chats browse with Chauffeur's browser, one shared Chrome with a context per
+    /// Claude, Codex and Vibe chats browse with Chauffeur's browser, one shared Chrome with a context per
     /// chat, and their sessions do not start the user's own Playwright MCP servers
     /// (docs/adr/shared-browser-for-agents.md).
     pub agent_browser: bool,
