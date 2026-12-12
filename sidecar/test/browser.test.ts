@@ -120,6 +120,10 @@ describe.skipIf(!CHROME)("the browser host", () => {
         if (url.pathname === "/outer") return html(`<h1>Outer</h1><iframe src="http://127.0.0.1:${url.port}/inner"></iframe>`);
         if (url.pathname === "/inner") return html(`<script>setTimeout(() => { console.log("from the iframe"); fetch("/iframe-ping?n=1") }, 400)</script>inner`);
         if (url.pathname === "/iframe-ping") return new Response("pong");
+        if (url.pathname === "/long") {
+          const items = Array.from({ length: 200 }, (_, i) => `<li>Item number ${i}</li>`).join("");
+          return html(`<button onclick="document.querySelector('li').textContent = 'Changed item'">Change</button><ul>${items}</ul>`);
+        }
         if (url.pathname === "/echo") return Response.json({ echoed: await request.text(), token: request.headers.get("x-token") });
         if (url.pathname === "/tools") {
           return html(`<div id="card" draggable="true" ondragstart="event.dataTransfer.setData('text', 'card')">Card</div>
@@ -189,7 +193,8 @@ describe.skipIf(!CHROME)("the browser host", () => {
       // Refs come from the chat's latest snapshot, as an agent takes them.
       let tree = textOf(await call("t", "browser_navigate", { url: `${origin}/tools` }));
       const ref = (pattern: RegExp) => pattern.exec(tree)?.[1];
-      tree = textOf(await call("t", "browser_drag", { startTarget: ref(/generic \[ref=(\w+)\][^\n]*: Card/), endTarget: ref(/region "Bin" \[ref=(\w+)\]/) }));
+      await call("t", "browser_drag", { startTarget: ref(/generic \[ref=(\w+)\][^\n]*: Card/), endTarget: ref(/region "Bin" \[ref=(\w+)\]/) });
+      tree = textOf(await call("t", "browser_snapshot"));
       expect(await evaluate("t", "() => document.title")).toContain("dropped card");
 
       const file = join(import.meta.dir, "..", "package.json");
@@ -281,6 +286,26 @@ describe.skipIf(!CHROME)("the browser host", () => {
       aborted.abort();
       expect(textOf(await host.call("i", "browser_snapshot", {}, place("i"), aborted.signal))).toContain("cancelled");
       await host.closeChat("i");
+    },
+    30_000,
+  );
+
+  test(
+    "after an action the agent gets only what changed since its last snapshot, and the whole on demand",
+    async () => {
+      const whole = textOf(await call("s", "browser_navigate", { url: `${origin}/long` }));
+      expect(whole).toContain("Item number 199");
+      const button = /button "Change" \[ref=(\w+)\]/.exec(whole)?.[1];
+      const changed = textOf(await call("s", "browser_click", { target: button }));
+      expect(changed).toContain("changes since the last snapshot");
+      expect(changed).toContain("Changed item");
+      expect(changed).not.toContain("Item number 199");
+      expect(changed.length * 5).toBeLessThan(whole.length);
+      expect(textOf(await call("s", "browser_click", { target: button }))).toContain("(no change since the last snapshot)");
+      const again = textOf(await call("s", "browser_snapshot"));
+      expect(again).toContain("Item number 199");
+      expect(again).toContain("Changed item");
+      await host.closeChat("s");
     },
     30_000,
   );

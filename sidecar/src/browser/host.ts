@@ -13,6 +13,7 @@ import { chromium, type Browser, type BrowserContext, type Dialog, type Download
 import { createInterface } from "node:readline";
 import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
+import { snapshotChange } from "./snapshot-diff.ts";
 import { Capture, atLeast, consoleLine, isStatic, requestDetail, requestLine, type ConsoleLevel } from "./capture.ts";
 import { type BrowserContent, type BrowserResult, type BrowserToolName, browserError, isBrowserTool } from "./tools.ts";
 
@@ -63,6 +64,8 @@ interface Chat {
   watched: WeakMap<Page, Promise<void>>;
   /** The chat's own folder, given by the daemon. */
   dir?: string;
+  /** The last snapshot of each tab the agent saw, which the next one is told against. */
+  seen: WeakMap<Page, { url: string; tree: string }>;
   /** Downloads not reported yet: each one's line once saved (or failed). */
   downloads: Array<Promise<string>>;
 }
@@ -196,7 +199,7 @@ export class BrowserPool {
     });
     const capture = new Capture();
     // `page` is set by the first tab, opened below: the `page` event sets it as it opens.
-    const chat = { context, capture, modal: [], watched: new WeakMap(), dir: place.dir, downloads: [] } as Omit<Chat, "page"> as Chat;
+    const chat = { context, capture, modal: [], watched: new WeakMap(), seen: new WeakMap(), dir: place.dir, downloads: [] } as Omit<Chat, "page"> as Chat;
     const adopt = async (page: Page) => {
       page.on("dialog", (dialog) => {
         chat.dialog = dialog;
@@ -368,7 +371,7 @@ async function run(chat: Chat, tool: BrowserToolName, args: Record<string, unkno
       await act(chat, () => page.goBack({ waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }));
       return snapshot(chat);
     case "browser_snapshot":
-      return snapshot(chat);
+      return snapshot(chat, { full: true });
     case "browser_click": {
       const locator = target();
       const options = {
@@ -556,7 +559,11 @@ function modalState(chat: Chat): string {
   return lines.length > 0 ? `### Modal state\n${lines.join("\n")}` : "";
 }
 
-async function snapshot(chat: Chat): Promise<BrowserResult> {
+/**
+ * The page's state after a tool: its snapshot, or only what changed in it since the snapshot of
+ * this tab the agent last saw when that is shorter (`full` asks for the whole, as browser_snapshot does).
+ */
+async function snapshot(chat: Chat, { full = false } = {}): Promise<BrowserResult> {
   const page = chat.page;
   const parts = [`### Page\n- Page URL: ${page.url()}`];
   const modal = modalState(chat);
@@ -568,8 +575,19 @@ async function snapshot(chat: Chat): Promise<BrowserResult> {
   if (modal) parts.push(modal);
   const downloads = await downloadsReport(chat);
   if (downloads) parts.push(downloads);
-  const tree = await page.ariaSnapshot({ mode: "ai", timeout: ACTION_TIMEOUT_MS }).catch((error: unknown) => `(no snapshot: ${errorText(error)})`);
-  parts.push(`### Snapshot\n\`\`\`yaml\n${tree}\n\`\`\``);
+  let tree: string;
+  try {
+    tree = await page.ariaSnapshot({ mode: "ai", timeout: ACTION_TIMEOUT_MS });
+  } catch (error) {
+    chat.seen.delete(page);
+    parts.push(`### Snapshot\n(no snapshot: ${errorText(error)})`);
+    return text(parts.join("\n"));
+  }
+  const last = chat.seen.get(page);
+  chat.seen.set(page, { url: page.url(), tree });
+  const change = !full && last?.url === page.url() ? snapshotChange(last.tree, tree) : undefined;
+  if (change) parts.push(`### Snapshot\n\`\`\`yaml\n${change}\n\`\`\`\n(browser_snapshot gives the whole)`);
+  else parts.push(`### Snapshot\n\`\`\`yaml\n${tree}\n\`\`\``);
   return text(parts.join("\n"));
 }
 

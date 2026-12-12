@@ -41,8 +41,9 @@ export const BROWSER_TOOLS = {
   },
   browser_snapshot: {
     description:
-      "Capture the accessibility snapshot of this chat's current page: its elements with their refs, which the other " +
-      "browser tools take as `target`. Better than a screenshot for acting on the page.",
+      "Capture the whole accessibility snapshot of this chat's current page: its elements with their refs, which the " +
+      "other browser tools take as `target`. Better than a screenshot for acting on the page. After an action, the " +
+      "tools give only what changed since the snapshot you last saw when that is shorter; this one always gives the whole.",
     input: {},
     readOnly: true,
   },
