@@ -3,7 +3,7 @@
 // and those tests are skipped where there is none. Chrome runs headless in temporary profiles.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,7 +51,12 @@ const CHROME = [process.env.CHAUFFEUR_TEST_CHROME, "/Applications/Google Chrome.
 );
 /** Each chat's folder, as the daemon would make it, under a temporary home. */
 const HOME = mkdtempSync(join(tmpdir(), "chauffeur-browser-test-"));
-const place = (chat: string) => ({ chrome: CHROME, dir: join(HOME, chat) });
+// Each chat's folder, made as the daemon makes it before the chat's session starts.
+const place = (chat: string) => {
+  const dir = join(HOME, chat);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return { chrome: CHROME, dir };
+};
 afterAll(() => rmSync(HOME, { recursive: true, force: true }));
 
 const HOST_COMMAND = [process.execPath, join(import.meta.dir, "..", "src", "main.ts"), "browser-host"];
@@ -337,6 +342,17 @@ describe.skipIf(!CHROME)("the browser host", () => {
       await host.closeChat("M");
     },
     60_000,
+  );
+
+  test(
+    "a chat's folder the daemon removed (its workspace archived) is never made again by the last save",
+    async () => {
+      await call("R", "browser_navigate", { url: `${origin}/login?name=rita` });
+      rmSync(join(HOME, "R"), { recursive: true, force: true });
+      await host.closeChat("R");
+      expect(existsSync(join(HOME, "R"))).toBe(false);
+    },
+    30_000,
   );
 
   test(

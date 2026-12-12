@@ -290,6 +290,8 @@ export class SessionManager {
     const pending = this.stopping.get(session);
     if (pending) return pending;
     // Register before calling into the agent: it can synchronously report an end.
+    // The stop answers once the chat's browser context is saved and closed: the daemon removes the
+    // chat's browser folder right after archiving it.
     const stopping = Promise.resolve().then(() => session.stop()).then(() => this.forget(chatId, session));
     this.stopping.set(session, stopping);
     void stopping.finally(() => { this.stopping.delete(session); }).catch(() => {});
@@ -319,18 +321,22 @@ export class SessionManager {
     return session;
   }
 
-  /** Forgets `session` unless a newer session already took its chat. */
-  private forget(chatId: string, session: AgentSession | undefined): void {
+  /**
+   * Forgets `session` unless a newer session already took its chat. Resolves once the chat's
+   * browser context, closing with its session (idle close and archive included), is closed.
+   */
+  private async forget(chatId: string, session: AgentSession | undefined): Promise<void> {
     this.events.flush(chatId);
     if (!session) return;
+    let closing: Promise<void> | undefined;
     if (this.sessions.get(chatId) === session) {
       this.sessions.delete(chatId);
-      // The chat's browser context closes with its session (idle close and archive included).
-      void this.browser?.closeChat(chatId);
+      closing = this.browser?.closeChat(chatId);
     }
     for (const launch of this.launches.values()) {
       if (launch.session === session) { launch.stopped = true; delete launch.session; }
     }
+    await closing;
   }
 
   /** Metadata from this sidecar generation only; absence is never an exit receipt. */
@@ -364,7 +370,7 @@ export class SessionManager {
       browser: given && browser ? (tool, args, signal) => browser.call(chatId, tool, args, given, signal) : undefined,
       ended: () => {
         const session = owner();
-        if (session && !this.stopping.has(session)) this.forget(chatId, session);
+        if (session && !this.stopping.has(session)) void this.forget(chatId, session);
       },
     };
   }

@@ -327,11 +327,11 @@ async function saveState(chat: Chat, { throttled = false } = {}): Promise<void> 
   try {
     const state = await chat.context.storageState();
     const path = stateFile(chat.dir);
-    await mkdir(chat.dir, { recursive: true, mode: 0o700 });
+    // Never made again here: the daemon makes the folder, and removes it at archive.
     await writeFile(`${path}.tmp`, JSON.stringify(state), { mode: 0o600 });
     await rename(`${path}.tmp`, path);
   } catch {
-    // A context closing under the save: the last save stands.
+    // A context closing under the save, or a folder the daemon removed: the last save stands.
   }
 }
 
