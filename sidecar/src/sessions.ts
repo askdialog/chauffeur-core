@@ -361,7 +361,7 @@ export class SessionManager {
       delegateWait: (child) => daemon().delegateWait(chatId, child),
       delegateStop: (child) => daemon().delegateStop(chatId, child),
       delegateDetach: (child) => daemon().delegateDetach(chatId, child),
-      browser: given && browser ? (tool, args) => browser.call(chatId, tool, args, given) : undefined,
+      browser: given && browser ? (tool, args, signal) => browser.call(chatId, tool, args, given, signal) : undefined,
       ended: () => {
         const session = owner();
         if (session && !this.stopping.has(session)) this.forget(chatId, session);

@@ -262,6 +262,30 @@ describe.skipIf(!CHROME)("the browser host", () => {
   );
 
   test(
+    "an interrupted call answers at once, and the chat's next call is not held behind it",
+    async () => {
+      await call("i", "browser_navigate", { url: `${origin}/` });
+      const interrupt = new AbortController();
+      const started = Date.now();
+      const waiting = host.call("i", "browser_wait_for", { time: 25 }, place("i"), interrupt.signal);
+      setTimeout(() => interrupt.abort(), 300);
+      const answer = await waiting;
+      expect(answer.isError).toBe(true);
+      expect(textOf(answer)).toContain("cancelled: the user interrupted the turn");
+      expect(Date.now() - started).toBeLessThan(2_000);
+      const next = Date.now();
+      expect(textOf(await call("i", "browser_snapshot"))).toContain("Page Title: t");
+      expect(Date.now() - next).toBeLessThan(5_000);
+      // A signal already aborted answers without running anything.
+      const aborted = new AbortController();
+      aborted.abort();
+      expect(textOf(await host.call("i", "browser_snapshot", {}, place("i"), aborted.signal))).toContain("cancelled");
+      await host.closeChat("i");
+    },
+    30_000,
+  );
+
+  test(
     "a dialog stops the page until the agent answers it",
     async () => {
       await call("d", "browser_navigate", { url: `${origin}/dialog` });

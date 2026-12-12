@@ -278,7 +278,7 @@ export function browserToolSchema(name: BrowserToolName): JsonValue {
 }
 
 /** What a session needs to call the browser tools: the host, scoped to the chat. */
-export type BrowserCall = (tool: BrowserToolName, args: unknown) => Promise<BrowserResult>;
+export type BrowserCall = (tool: BrowserToolName, args: unknown, signal?: AbortSignal) => Promise<BrowserResult>;
 
 /** A tool's answer when it could not run at all. */
 export function browserError(text: string): BrowserResult {

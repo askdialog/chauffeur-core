@@ -66,7 +66,11 @@ export class BrowserHost {
   }
 
   /** Runs a chat's browser tool, starting the host if needed. */
-  async call(chatId: string, tool: BrowserToolName, args: unknown, browser: HostPlace): Promise<BrowserResult> {
+  /**
+   * `signal`: the agent gave up on the call (the user interrupted the turn). The call answers at
+   * once, and the host cancels it.
+   */
+  async call(chatId: string, tool: BrowserToolName, args: unknown, browser: HostPlace, signal?: AbortSignal): Promise<BrowserResult> {
     this.cancelIdle();
     const lost = this.lost.delete(chatId);
     if (tool === "browser_close") this.open.delete(chatId);
@@ -74,13 +78,25 @@ export class BrowserHost {
     let result: BrowserResult;
     try {
       const params = { chat: chatId, tool, args, chrome: browser.chrome, dir: browser.dir };
-      result = (await this.request("call", params, this.options.callTimeoutMs ?? CALL_TIMEOUT_MS)) as BrowserResult;
+      const answer = this.request("call", params, this.options.callTimeoutMs ?? CALL_TIMEOUT_MS) as Promise<BrowserResult>;
+      result = signal ? await Promise.race([answer, this.cancelled(chatId, tool, signal)]) : await answer;
     } catch (error) {
       result = browserError(`Chauffeur's browser could not run ${tool}: ${errorMessage(error)}`);
     }
     if (lost && tool !== "browser_close") result.content.unshift({ type: "text", text: STOPPED });
     this.scheduleIdle();
     return result;
+  }
+
+  private cancelled(chatId: string, tool: BrowserToolName, signal: AbortSignal): Promise<BrowserResult> {
+    return new Promise((resolve) => {
+      const stop = () => {
+        if (this.running) void this.request("cancel", { chat: chatId }, 10_000).catch(() => {});
+        resolve(browserError(`${tool} was cancelled: the user interrupted the turn.`));
+      };
+      if (signal.aborted) stop();
+      else signal.addEventListener("abort", stop, { once: true });
+    });
   }
 
   /** A chat's session ended: its context closes, and its memory comes back. */

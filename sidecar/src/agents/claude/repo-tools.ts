@@ -118,7 +118,7 @@ export function claudeRepoTools(
 function browserTools(call: BrowserCall) {
   return BROWSER_TOOL_NAMES.map((name) => {
     const { description, input, readOnly } = BROWSER_TOOLS[name];
-    return tool(name, description, input, async (args) => ({ ...(await call(name, args)) }), {
+    return tool(name, description, input, async (args, extra) => ({ ...(await call(name, args, signalOf(extra))) }), {
       annotations: { readOnlyHint: readOnly, destructiveHint: false, openWorldHint: true },
     });
   });

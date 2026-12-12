@@ -91,6 +91,8 @@ export class BrowserPool {
   private readonly lost = new Set<string>();
   /** One chat's calls run one after another, as its agent sends them. */
   private readonly queues = new Map<string, Promise<unknown>>();
+  /** What cancels each chat's running call. */
+  private readonly running = new Map<string, AbortController>();
   private stopping = false;
 
   constructor(private readonly options: BrowserPoolOptions = {}) {}
@@ -108,15 +110,30 @@ export class BrowserPool {
         return text("This chat's browser is closed: its tabs, cookies and storage are gone.");
       }
       const restarted = this.lost.delete(chatId);
+      const cancel = new AbortController();
+      this.running.set(chatId, cancel);
+      // A cancelled call answers at once; what Playwright was doing ends on its own timeouts, and
+      // the chat's next call goes on from the page as it then is.
+      const cancelled = new Promise<BrowserResult>((resolve) =>
+        cancel.signal.addEventListener("abort", () => resolve(browserError(`${tool} was cancelled: the user interrupted the turn.`)), { once: true }),
+      );
       try {
-        const chat = await this.chat(chatId, place);
-        const result = await run(chat, tool, fields(args));
+        const work = this.chat(chatId, place).then((chat) => run(chat, tool, fields(args)));
+        work.catch(() => {});
+        const result = await Promise.race([work, cancelled]);
         if (restarted) result.content.unshift({ type: "text", text: RESTARTED });
         return result;
       } catch (error) {
         return browserError(`${restarted ? `${RESTARTED}\n` : ""}${errorText(error)}`);
+      } finally {
+        if (this.running.get(chatId) === cancel) this.running.delete(chatId);
       }
     });
+  }
+
+  /** Cancels the chat's running call, if any. */
+  cancel(chatId: string): void {
+    this.running.get(chatId)?.abort();
   }
 
   /** Closes a chat's context, giving its memory back, and removes its downloads; nothing when it has none. */
@@ -657,7 +674,7 @@ async function listTabs(chat: Chat): Promise<BrowserResult> {
 
 interface HostRequest {
   id: number;
-  method: "call" | "close" | "chats";
+  method: "call" | "close" | "cancel" | "chats";
   params?: { chat?: string; tool?: string; args?: unknown; chrome?: string; dir?: string };
 }
 
@@ -694,6 +711,8 @@ export async function runBrowserHost(): Promise<void> {
         ? pool.call(chat, tool, args, { chrome, dir })
         : request.method === "close"
           ? pool.close(chat).then(() => null)
+          : request.method === "cancel"
+            ? Promise.resolve(pool.cancel(chat)).then(() => null)
           : Promise.resolve(pool.openChats());
     answer.then(
       (result) => write({ id: request.id, result }),
