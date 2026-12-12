@@ -117,6 +117,7 @@ pub mod sidecar;
 pub mod slack;
 pub mod slug;
 pub mod sound;
+pub mod spotlight;
 pub mod store;
 pub mod terminals;
 pub mod transfer_controller;

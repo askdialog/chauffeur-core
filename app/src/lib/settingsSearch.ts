@@ -12,6 +12,7 @@ export interface SettingsOption {
 // Targets name stable controls, including the controlling option for conditional fields.
 export const SETTINGS_OPTIONS: readonly SettingsOption[] = [
   { section: "general", label: "Start Chauffeur at login", target: "start-at-login", keywords: "startup launch boot"  },
+  { section: "general", label: "Spotlight", target: "spotlight-row", keywords: "index indexing exclude privacy mds cpu battery hot fans slow"  },
   { section: "general", label: "Debug mode", target: "debug-mode", keywords: "logs diagnostics memory cpu hot troubleshoot"  },
   { section: "general", label: "Export logs", target: "export-logs", keywords: "logs diagnostics support zip send"  },
   { section: "general", label: "Daemon port", target: "daemon-port", keywords: "network"  },

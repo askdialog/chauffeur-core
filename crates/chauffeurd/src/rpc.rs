@@ -1044,6 +1044,9 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             open::open_file(daemon, daemon.settings.path()).await?;
             to_value(EmptyParams {})
         }
+        call @ (ClientCall::SpotlightStatus(_)
+        | ClientCall::SpotlightExclude(_)
+        | ClientCall::SpotlightDismiss(_)) => handle_spotlight(daemon, call).await,
         ClientCall::PowerGet(_) => to_value(daemon.power.state()),
         ClientCall::ErrorsReport(params) => {
             let mode = daemon.settings.get().error_reports;
@@ -1273,6 +1276,29 @@ fn handle_local_tools(
             ClientCall::CodexStatus(_) => to_value(daemon.codex_cli.status(daemon).await),
             ClientCall::CodexUpdate(_) => to_value(daemon.codex_cli.update(daemon).await?),
             _ => unreachable!("only Ollama and Codex CLI calls reach this handler"),
+        }
+    })
+}
+
+/// Spotlight's exclusion of the workspaces folder, out of `handle_other` for the same reason as
+/// `handle_local_tools`.
+#[inline(never)]
+fn handle_spotlight(
+    daemon: &Arc<Daemon>,
+    call: ClientCall,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>> {
+    Box::pin(async move {
+        match call {
+            ClientCall::SpotlightStatus(_) => to_value(crate::spotlight::status(daemon).await?),
+            ClientCall::SpotlightExclude(_) => {
+                crate::spotlight::exclude(daemon).await?;
+                to_value(EmptyParams {})
+            }
+            ClientCall::SpotlightDismiss(_) => {
+                crate::spotlight::dismiss(daemon)?;
+                to_value(EmptyParams {})
+            }
+            _ => unreachable!("only Spotlight calls reach this handler"),
         }
     })
 }

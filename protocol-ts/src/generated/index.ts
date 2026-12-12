@@ -656,6 +656,8 @@ export type { SlackReceiveParams } from "./SlackReceiveParams";
 export type { SlackStatus } from "./SlackStatus";
 export type { SlashCommand } from "./SlashCommand";
 export type { SourceClone } from "./SourceClone";
+export type { SpotlightState } from "./SpotlightState";
+export type { SpotlightStatus } from "./SpotlightStatus";
 export type { StopProcessParams } from "./StopProcessParams";
 export type { StopTaskParams } from "./StopTaskParams";
 export type { SubagentMessagesParams } from "./SubagentMessagesParams";

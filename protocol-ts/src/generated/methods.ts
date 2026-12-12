@@ -364,6 +364,7 @@ import type { SlackDelivery } from "./SlackDelivery";
 import type { SlackLogin } from "./SlackLogin";
 import type { SlackReceiveParams } from "./SlackReceiveParams";
 import type { SlackStatus } from "./SlackStatus";
+import type { SpotlightStatus } from "./SpotlightStatus";
 import type { StopProcessParams } from "./StopProcessParams";
 import type { StopTaskParams } from "./StopTaskParams";
 import type { SubagentMessagesParams } from "./SubagentMessagesParams";
@@ -707,6 +708,9 @@ export type ClientMethods = {
   "settings.get": [EmptyParams, AppSettings];
   "settings.set": [SettingsUpdate, AppSettings];
   "settings.open": [EmptyParams, EmptyParams];
+  "spotlight.status": [EmptyParams, SpotlightStatus];
+  "spotlight.exclude": [EmptyParams, EmptyParams];
+  "spotlight.dismiss": [EmptyParams, EmptyParams];
   "power.get": [EmptyParams, PowerState];
   "errors.report": [ErrorReportParams, ErrorReportOutcome];
   "logs.export": [LogsExportParams, LogsExportResult];
@@ -1147,6 +1151,9 @@ export const METHOD_NAMES = [
   "settings.get",
   "settings.set",
   "settings.open",
+  "spotlight.status",
+  "spotlight.exclude",
+  "spotlight.dismiss",
   "power.get",
   "errors.report",
   "logs.export",
