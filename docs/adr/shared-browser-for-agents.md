@@ -18,6 +18,7 @@ Decided with Justin 2026-12-11:
 
 Decided with Justin 2026-12-12, on the open questions of the first pull request:
 
+5. **The browser tools stay always loaded in Claude's prompts** (the `chauffeur` server's `alwaysLoad`) while the setting is off by default. **Open follow-up, to revisit before turning the setting on for the team:** their context cost (the descriptions of every browser tool in every Claude chat given the browser), against deferring them behind tool search, which needs a second in-process server and so names other than `mcp__chauffeur__browser_*`.
 6. **The browser tools are allowed without a permission prompt, but `browser_file_upload`**: it can send any local file to a site, so it goes through the session's normal permission rules, as other sensitive tools do (Claude: no allow rule of the chat's, Claude Code's mode decides; Codex: Chauffeur asks the user, but in bypass mode, Always allow holding for the chat; Vibe: the mode decides, as for other MCP tools). A design chat, which never asks, is left as it was.
 
 The study's four conditions are required:
