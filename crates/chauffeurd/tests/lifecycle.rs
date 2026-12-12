@@ -25307,10 +25307,18 @@ async fn chauffeurs_browser_is_given_to_a_workspaces_chats_only_once_turned_on()
     d.chats.send(&on.id, "open the app").await.unwrap();
     let path = d.shell_env.vars().get("PATH").cloned();
     let chrome = chauffeurd::design_export::find_windowed_chrome(path.as_deref());
+    let given = starts().last().unwrap()["params"]["browser"].clone();
     assert_eq!(
-        starts().last().unwrap()["params"]["browser"]["chrome"].as_str(),
+        given["chrome"].as_str(),
         chrome.as_deref().and_then(|c| c.to_str())
     );
+    // The chat's own folder for its downloads and logins, under the daemon's data dir; it goes
+    // with the workspace.
+    let folder = d.paths.home.join("browser").join(&ws.id).join(&on.id);
+    if chrome.is_some() {
+        assert_eq!(given["dir"].as_str(), folder.to_str());
+        assert!(folder.is_dir());
+    }
 
     // Never an exploration's chat: its network stays GitHub's.
     let explore = d
@@ -25325,4 +25333,7 @@ async fn chauffeurs_browser_is_given_to_a_workspaces_chats_only_once_turned_on()
         .await
         .unwrap();
     assert!(starts().last().unwrap()["params"].get("browser").is_none());
+
+    d.workspaces.archive(&ws.id, true).await.unwrap();
+    assert!(!d.paths.home.join("browser").join(&ws.id).exists());
 }

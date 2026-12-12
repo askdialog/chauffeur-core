@@ -3,7 +3,8 @@
 // and those tests are skipped where there is none. Chrome runs headless in temporary profiles.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BrowserHost } from "../src/browser/client.ts";
 import { Capture, KEEP, Ring } from "../src/browser/capture.ts";
@@ -47,6 +48,11 @@ describe("the console and network buffers", () => {
 const CHROME = [process.env.CHAUFFEUR_TEST_CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome"].find(
   (path): path is string => !!path && existsSync(path),
 );
+/** Each chat's folder, as the daemon would make it, under a temporary home. */
+const HOME = mkdtempSync(join(tmpdir(), "chauffeur-browser-test-"));
+const place = (chat: string) => ({ chrome: CHROME, dir: join(HOME, chat) });
+afterAll(() => rmSync(HOME, { recursive: true, force: true }));
+
 const HOST_COMMAND = [process.execPath, join(import.meta.dir, "..", "src", "main.ts"), "browser-host"];
 
 function textOf(result: BrowserResult): string {
@@ -87,7 +93,7 @@ describe.skipIf(!CHROME)("the browser host", () => {
   let site: ReturnType<typeof Bun.serve>;
   let origin = "";
   let host: BrowserHost;
-  const call = (chat: string, tool: Parameters<BrowserHost["call"]>[1], args: unknown = {}) => host.call(chat, tool, args, CHROME);
+  const call = (chat: string, tool: Parameters<BrowserHost["call"]>[1], args: unknown = {}) => host.call(chat, tool, args, place(chat));
   const evaluate = async (chat: string, fn: string) => textOf(await call(chat, "browser_evaluate", { function: fn }));
 
   beforeAll(() => {
@@ -107,6 +113,10 @@ describe.skipIf(!CHROME)("the browser host", () => {
         if (url.pathname === "/whoami") return new Response(/session=([^;]+)/.exec(cookies)?.[1] ?? "nobody");
         if (url.pathname === "/chatty") return html(`<script>for (let i = 0; i < 500; i++) console.log("chatty " + i)</script>`);
         if (url.pathname === "/dialog") return html(`<button onclick="document.title = confirm('Sure?') ? 'yes' : 'no'">Ask</button>`);
+        if (url.pathname === "/report.txt") {
+          return new Response("quarterly numbers", { headers: { "content-type": "text/plain", "content-disposition": 'attachment; filename="report.txt"' } });
+        }
+        if (url.pathname === "/files") return html(`<h1>Files</h1><a href="/report.txt">Get report</a>`);
         if (url.pathname === "/echo") return Response.json({ echoed: await request.text(), token: request.headers.get("x-token") });
         if (url.pathname === "/tools") {
           return html(`<div id="card" draggable="true" ondragstart="event.dataTransfer.setData('text', 'card')">Card</div>
@@ -211,6 +221,30 @@ describe.skipIf(!CHROME)("the browser host", () => {
   );
 
   test(
+    "downloads and PDFs land in the chat's own folder, emptied when its context closes",
+    async () => {
+      const tree = textOf(await call("p", "browser_navigate", { url: `${origin}/files` }));
+      const link = /link "Get report" \[ref=(\w+)\]/.exec(tree)?.[1];
+      const clicked = textOf(await call("p", "browser_click", { target: link }));
+      const saved = join(HOME, "p", "downloads", "report.txt");
+      expect(clicked).toContain(`### Downloads\n- report.txt saved to ${saved}`);
+      expect(await Bun.file(saved).text()).toBe("quarterly numbers");
+      // A second download of the same name keeps the first.
+      expect(textOf(await call("p", "browser_click", { target: link }))).toContain("report (2).txt");
+
+      const pdf = textOf(await call("p", "browser_pdf_save", { filename: "files" }));
+      const path = join(HOME, "p", "downloads", "files.pdf");
+      expect(pdf).toContain(path);
+      expect((await Bun.file(path).text()).startsWith("%PDF")).toBe(true);
+      expect(readdirSync(join(HOME, "p", "downloads")).sort()).toEqual(["files.pdf", "report (2).txt", "report.txt"]);
+
+      await host.closeChat("p");
+      expect(existsSync(join(HOME, "p", "downloads"))).toBe(false);
+    },
+    60_000,
+  );
+
+  test(
     "a dialog stops the page until the agent answers it",
     async () => {
       await call("d", "browser_navigate", { url: `${origin}/dialog` });
@@ -259,13 +293,13 @@ describe.skipIf(!CHROME)("the browser host", () => {
     "the host stops once no chat has had a context for a while, and starts again when one browses",
     async () => {
       const idle = new BrowserHost({ command: HOST_COMMAND, log: silentLogger, idleStopMs: 200 });
-      await idle.call("x", "browser_navigate", { url: `${origin}/` }, CHROME);
+      await idle.call("x", "browser_navigate", { url: `${origin}/` }, place("x"));
       const pid = idle.pid!;
       expect(tree(pid).length).toBeGreaterThan(0);
       await idle.closeChat("x");
       expect(await until(() => !idle.started)).toBe(true);
       expect(await until(() => tree(pid).length === 0)).toBe(true);
-      expect(textOf(await idle.call("x", "browser_navigate", { url: `${origin}/` }, CHROME))).toContain("Page Title: t");
+      expect(textOf(await idle.call("x", "browser_navigate", { url: `${origin}/` }, place("x")))).toContain("Page Title: t");
       await idle.stop();
     },
     60_000,
@@ -275,14 +309,14 @@ describe.skipIf(!CHROME)("the browser host", () => {
     "a host killed under the chats is started again at the next call, which says the pages are gone",
     async () => {
       const killed = new BrowserHost({ command: HOST_COMMAND, log: silentLogger });
-      await killed.call("y", "browser_navigate", { url: `${origin}/` }, CHROME);
+      await killed.call("y", "browser_navigate", { url: `${origin}/` }, place("y"));
       const pid = killed.pid!;
       process.kill(pid, "SIGKILL");
       expect(await until(() => !killed.started)).toBe(true);
       // Its Chrome, left behind by the kill, is stopped too.
       const marked = () => Bun.spawnSync(["ps", "-A", "-o", "command="]).stdout.toString().includes(`chauffeur-browser-host=${pid} `);
       expect(await until(() => !marked())).toBe(true);
-      const answer = textOf(await killed.call("y", "browser_snapshot", {}, CHROME));
+      const answer = textOf(await killed.call("y", "browser_snapshot", {}, place("y")));
       expect(answer).toContain("stopped while this chat used it");
       await killed.stop();
     },

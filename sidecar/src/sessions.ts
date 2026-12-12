@@ -35,6 +35,7 @@ import {
   type Board,
   type BoardOp,
   type LoginSessionInfo,
+  type AgentBrowser,
 } from "./protocol.ts";
 import { DeltaCoalescer } from "./delta-coalescer.ts";
 import { RpcError } from "./rpc/peer.ts";
@@ -232,7 +233,7 @@ export class SessionManager {
       );
     }
     let session: AgentSession | undefined;
-    const host = this.hostFor(chatId, () => session, params.browser?.chrome);
+    const host = this.hostFor(chatId, () => session, params.browser);
     session = agent.createSession(params, host);
     if (launch) { launch.session = session; launch.stopped = false; }
     this.sessions.set(chatId, session);
@@ -337,7 +338,7 @@ export class SessionManager {
     return [...this.launches].filter(([, launch]) => launch.chat === chat && launch.stopped).map(([id]) => id);
   }
 
-  private hostFor(chatId: string, owner: () => AgentSession | undefined, chrome: string | undefined): SessionHost {
+  private hostFor(chatId: string, owner: () => AgentSession | undefined, given: AgentBrowser | undefined): SessionHost {
     const browser = this.browser;
     // A call to the daemon finds the chat's text up to date, as it would without coalescing.
     const daemon = (): DaemonLink => {
@@ -360,7 +361,7 @@ export class SessionManager {
       delegateWait: (child) => daemon().delegateWait(chatId, child),
       delegateStop: (child) => daemon().delegateStop(chatId, child),
       delegateDetach: (child) => daemon().delegateDetach(chatId, child),
-      browser: chrome && browser ? (tool, args) => browser.call(chatId, tool, args, chrome) : undefined,
+      browser: given && browser ? (tool, args) => browser.call(chatId, tool, args, given) : undefined,
       ended: () => {
         const session = owner();
         if (session && !this.stopping.has(session)) this.forget(chatId, session);

@@ -928,6 +928,10 @@ pub struct SessionStartParams {
 pub struct AgentBrowser {
     /// The Chrome the browser host launches: the user's installed Google Chrome when there is one.
     pub chrome: String,
+    /// The chat's own folder, made by the daemon (`~/.chauffeur/browser/<workspace>/<chat>`): the
+    /// host keeps the chat's downloads and PDFs there (emptied when its context closes) and its
+    /// saved logins. Removed when the chat is deleted or its workspace archived.
+    pub dir: String,
 }
 
 /// What the guard of an unattended chat needs: the branches it never pushes to.

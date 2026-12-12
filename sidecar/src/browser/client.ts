@@ -7,7 +7,7 @@
 import type { Subprocess } from "bun";
 import { errorMessage, type Logger } from "../log.ts";
 import { type BrowserResult, type BrowserToolName, browserError } from "./tools.ts";
-import { chromeMark } from "./host.ts";
+import { chromeMark, type HostPlace } from "./host.ts";
 
 /** How long the host stays up without any chat's context. */
 export const IDLE_STOP_MS = 5 * 60_000;
@@ -66,14 +66,15 @@ export class BrowserHost {
   }
 
   /** Runs a chat's browser tool, starting the host if needed. */
-  async call(chatId: string, tool: BrowserToolName, args: unknown, chrome: string | undefined): Promise<BrowserResult> {
+  async call(chatId: string, tool: BrowserToolName, args: unknown, browser: HostPlace): Promise<BrowserResult> {
     this.cancelIdle();
     const lost = this.lost.delete(chatId);
     if (tool === "browser_close") this.open.delete(chatId);
     else this.open.add(chatId);
     let result: BrowserResult;
     try {
-      result = (await this.request("call", { chat: chatId, tool, args, chrome }, this.options.callTimeoutMs ?? CALL_TIMEOUT_MS)) as BrowserResult;
+      const params = { chat: chatId, tool, args, chrome: browser.chrome, dir: browser.dir };
+      result = (await this.request("call", params, this.options.callTimeoutMs ?? CALL_TIMEOUT_MS)) as BrowserResult;
     } catch (error) {
       result = browserError(`Chauffeur's browser could not run ${tool}: ${errorMessage(error)}`);
     }

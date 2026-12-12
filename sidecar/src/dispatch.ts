@@ -301,7 +301,10 @@ export function parseStartParams(params: unknown): SessionStartParams {
   if (p.unattended !== undefined && p.unattended !== null) {
     start.unattended = { protected_branches: strings(object(p.unattended, "unattended").protected_branches, "unattended.protected_branches") };
   }
-  if (p.browser !== undefined && p.browser !== null) start.browser = { chrome: string(object(p.browser, "browser"), "chrome") };
+  if (p.browser !== undefined && p.browser !== null) {
+    const browser = object(p.browser, "browser");
+    start.browser = { chrome: string(browser, "chrome"), dir: string(browser, "dir") };
+  }
   return start;
 }
 

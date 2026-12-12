@@ -6,6 +6,7 @@ export type {
   AgentBriefParams,
   AgentRetitleParams,
   AgentBriefResult,
+  AgentBrowser,
   AgentKind,
   Attachment,
   AgentModel,

@@ -12,7 +12,7 @@ import { FakeHost } from "./support/fakes.ts";
 import { CodexSession } from "../src/agents/codex/session.ts";
 import { parseStartParams } from "../src/dispatch.ts";
 
-const BROWSER = { chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" };
+const BROWSER = { chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", dir: "/home/me/.chauffeur/browser/w/c" };
 const PLAYWRIGHT = { type: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest"] };
 
 test("a session's start keeps the browser the daemon gives it, and none when it gives none", () => {

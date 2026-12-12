@@ -9,10 +9,10 @@
 // (docs/shared-browser-study.md, render parity): the user's binary, no forced sRGB, no emulated
 // color scheme, `navigator.webdriver` false, the user agent without `HeadlessChrome`.
 
-import { chromium, type Browser, type BrowserContext, type Dialog, type FileChooser, type Page } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type Dialog, type Download, type FileChooser, type Page } from "playwright-core";
 import { createInterface } from "node:readline";
-import { readFile, stat } from "node:fs/promises";
-import { basename } from "node:path";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
+import { basename, extname, join } from "node:path";
 import { Capture, atLeast, consoleLine, isStatic, requestDetail, requestLine, type ConsoleLevel } from "./capture.ts";
 import { type BrowserContent, type BrowserResult, type BrowserToolName, browserError, isBrowserTool } from "./tools.ts";
 
@@ -61,7 +61,20 @@ interface Chat {
   modal: Array<() => void>;
   /** Each tab's console and network capture, once attached. */
   watched: WeakMap<Page, Promise<void>>;
+  /** The chat's own folder, given by the daemon. */
+  dir?: string;
+  /** Downloads not reported yet: each one's line once saved (or failed). */
+  downloads: Array<Promise<string>>;
 }
+
+/** Where a chat's browser runs: the Chrome to launch and the chat's own folder. */
+export interface HostPlace {
+  chrome?: string;
+  dir?: string;
+}
+
+/** A download not done by then is reported as still running. */
+const DOWNLOAD_WAIT_MS = 30_000;
 
 export interface BrowserPoolOptions {
   /** Overridable in tests. */
@@ -87,7 +100,7 @@ export class BrowserPool {
     return [...this.chats.keys()];
   }
 
-  call(chatId: string, tool: string, args: unknown, chrome?: string): Promise<BrowserResult> {
+  call(chatId: string, tool: string, args: unknown, place: HostPlace = {}): Promise<BrowserResult> {
     return this.queued(chatId, async () => {
       if (!isBrowserTool(tool)) return browserError(`Chauffeur's browser has no tool ${tool}.`);
       if (tool === "browser_close") {
@@ -96,7 +109,7 @@ export class BrowserPool {
       }
       const restarted = this.lost.delete(chatId);
       try {
-        const chat = await this.chat(chatId, chrome);
+        const chat = await this.chat(chatId, place);
         const result = await run(chat, tool, fields(args));
         if (restarted) result.content.unshift({ type: "text", text: RESTARTED });
         return result;
@@ -106,13 +119,16 @@ export class BrowserPool {
     });
   }
 
-  /** Closes a chat's context, giving its memory back; nothing when it has none. */
+  /** Closes a chat's context, giving its memory back, and removes its downloads; nothing when it has none. */
   async close(chatId: string): Promise<void> {
     this.lost.delete(chatId);
     const chat = this.chats.get(chatId);
     if (!chat) return;
     this.chats.delete(chatId);
-    await chat.then((c) => c.context.close()).catch(() => {});
+    const open = await chat.catch(() => undefined);
+    if (!open) return;
+    await open.context.close().catch(() => {});
+    await removeDownloads(open);
   }
 
   /** Closes every context and the browser. */
@@ -120,8 +136,10 @@ export class BrowserPool {
     this.stopping = true;
     const browser = this.browser;
     this.browser = undefined;
+    const chats = [...this.chats.values()];
     this.chats.clear();
     await browser?.then((b) => b.close()).catch(() => {});
+    for (const chat of chats) await chat.then(removeDownloads, () => {});
   }
 
   private queued<T>(chatId: string, work: () => Promise<T>): Promise<T> {
@@ -135,10 +153,10 @@ export class BrowserPool {
     return next;
   }
 
-  private chat(chatId: string, chrome: string | undefined): Promise<Chat> {
+  private chat(chatId: string, place: HostPlace): Promise<Chat> {
     let chat = this.chats.get(chatId);
     if (!chat) {
-      chat = this.openChat(chrome);
+      chat = this.openChat(place);
       this.chats.set(chatId, chat);
       chat.catch(() => {
         if (this.chats.get(chatId) === chat) this.chats.delete(chatId);
@@ -147,8 +165,8 @@ export class BrowserPool {
     return chat;
   }
 
-  private async openChat(chrome: string | undefined): Promise<Chat> {
-    const browser = await this.launched(chrome);
+  private async openChat(place: HostPlace): Promise<Chat> {
+    const browser = await this.launched(place.chrome);
     // No emulation that would draw pages otherwise than the user's Chrome: the window's size, the
     // system's color scheme, motion and contrast.
     const context = await browser.newContext({
@@ -161,12 +179,13 @@ export class BrowserPool {
     });
     const capture = new Capture();
     // `page` is set by the first tab, opened below: the `page` event sets it as it opens.
-    const chat = { context, capture, modal: [], watched: new WeakMap() } as Omit<Chat, "page"> as Chat;
+    const chat = { context, capture, modal: [], watched: new WeakMap(), dir: place.dir, downloads: [] } as Omit<Chat, "page"> as Chat;
     const adopt = async (page: Page) => {
       page.on("dialog", (dialog) => {
         chat.dialog = dialog;
         notify(chat);
       });
+      page.on("download", (download) => void chat.downloads.push(save(chat, download)));
       page.on("filechooser", (chooser) => {
         chat.chooser = chooser;
         notify(chat);
@@ -230,6 +249,54 @@ async function headedUserAgent(browser: Browser): Promise<string | undefined> {
   } finally {
     await session.detach().catch(() => {});
   }
+}
+
+/** Saves a download into the chat's folder, under a name no other download of the chat took. */
+async function save(chat: Chat, download: Download): Promise<string> {
+  const name = download.suggestedFilename() || "download";
+  if (!chat.dir) {
+    await download.cancel().catch(() => {});
+    return `- ${name}: not saved, this chat has no folder for downloads.`;
+  }
+  try {
+    const path = await freePath(downloadsDir(chat.dir), name);
+    await download.saveAs(path);
+    await download.delete().catch(() => {});
+    return `- ${name} saved to ${path}`;
+  } catch (error) {
+    return `- ${name}: the download failed (${errorText(error)})`;
+  }
+}
+
+function downloadsDir(dir: string): string {
+  return join(dir, "downloads");
+}
+
+/** A path for `name` in `dir`, made when missing, `name (2).ext` and on when taken. */
+async function freePath(dir: string, name: string): Promise<string> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const safe = basename(name).replace(/[\\/\0]/g, "_") || "download";
+  const ext = extname(safe);
+  const stem = safe.slice(0, safe.length - ext.length);
+  for (let n = 1; ; n++) {
+    const path = join(dir, n === 1 ? safe : `${stem} (${n})${ext}`);
+    if (!(await Bun.file(path).exists())) return path;
+  }
+}
+
+async function removeDownloads(chat: Chat): Promise<void> {
+  if (chat.dir) await rm(downloadsDir(chat.dir), { recursive: true, force: true }).catch(() => {});
+}
+
+/** The downloads finished since the last report, waited for a while. */
+async function downloadsReport(chat: Chat): Promise<string> {
+  if (chat.downloads.length === 0) return "";
+  const pending = chat.downloads.splice(0);
+  const late = "- a download still runs: its path comes with a later snapshot.";
+  const lines = await Promise.all(
+    pending.map((line) => Promise.race([line, Bun.sleep(DOWNLOAD_WAIT_MS).then(() => (chat.downloads.push(line), late))])),
+  );
+  return `### Downloads\n${[...new Set(lines)].join("\n")}`;
 }
 
 function notify(chat: Chat): void {
@@ -413,6 +480,13 @@ async function run(chat: Chat, tool: BrowserToolName, args: Record<string, unkno
     }
     case "browser_find":
       return find(chat, args);
+    case "browser_pdf_save": {
+      if (!chat.dir) return browserError("This chat has no folder to save a PDF in.");
+      const wanted = str(args.filename) ?? `${(await page.title().catch(() => "")) || "page"}.pdf`;
+      const path = await freePath(downloadsDir(chat.dir), wanted.endsWith(".pdf") ? wanted : `${wanted}.pdf`);
+      await page.pdf({ path, printBackground: true });
+      return text(`The page ${page.url()} is saved as a PDF to ${path}.`);
+    }
     case "browser_tabs":
       return tabs(chat, args);
     case "browser_file_upload": {
@@ -475,6 +549,8 @@ async function snapshot(chat: Chat): Promise<BrowserResult> {
   const pages = chat.context.pages();
   if (pages.length > 1) parts[0] += `\n- Tabs: ${pages.length} (this one is ${pages.indexOf(page)}; see browser_tabs)`;
   if (modal) parts.push(modal);
+  const downloads = await downloadsReport(chat);
+  if (downloads) parts.push(downloads);
   const tree = await page.ariaSnapshot({ mode: "ai", timeout: ACTION_TIMEOUT_MS }).catch((error: unknown) => `(no snapshot: ${errorText(error)})`);
   parts.push(`### Snapshot\n\`\`\`yaml\n${tree}\n\`\`\``);
   return text(parts.join("\n"));
@@ -582,7 +658,7 @@ async function listTabs(chat: Chat): Promise<BrowserResult> {
 interface HostRequest {
   id: number;
   method: "call" | "close" | "chats";
-  params?: { chat?: string; tool?: string; args?: unknown; chrome?: string };
+  params?: { chat?: string; tool?: string; args?: unknown; chrome?: string; dir?: string };
 }
 
 /**
@@ -612,10 +688,10 @@ export async function runBrowserHost(): Promise<void> {
       log("the browser host got a line that is not JSON");
       return;
     }
-    const { chat = "", tool = "", args, chrome } = request.params ?? {};
+    const { chat = "", tool = "", args, chrome, dir } = request.params ?? {};
     const answer =
       request.method === "call"
-        ? pool.call(chat, tool, args, chrome)
+        ? pool.call(chat, tool, args, { chrome, dir })
         : request.method === "close"
           ? pool.close(chat).then(() => null)
           : Promise.resolve(pool.openChats());

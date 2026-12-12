@@ -221,6 +221,13 @@ export const BROWSER_TOOLS = {
     },
     readOnly: true,
   },
+  browser_pdf_save: {
+    description:
+      "Save the current page as a PDF in this chat's own folder, and return its path. Files the page downloads are saved " +
+      "there too, their paths given with the next snapshot. The folder is emptied when this chat's browser closes.",
+    input: { filename: z.string().optional().describe("The file's name, the page's title by default.") },
+    readOnly: false,
+  },
   browser_tabs: {
     description: "List, open, select or close the tabs of this chat (other chats' tabs are never seen).",
     input: {
