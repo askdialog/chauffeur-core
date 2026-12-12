@@ -6,6 +6,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ForgeSetup } from "./components/ForgeSetup";
 import { QuickSwitcher } from "./components/QuickSwitcher";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { SpotlightGuide, SpotlightOnboarding, SpotlightSuggestion } from "./components/SpotlightExclusion";
 import { FindRoutinesDialog } from "./components/FindRoutinesDialog";
 import { NewRoutineDialog } from "./components/NewRoutineDialog";
 import { TransferBatch } from "./components/TransferBatch";
@@ -86,6 +87,7 @@ export function App() {
             {loaded && (
               <div className="flex flex-col items-center gap-3">
                 <ForgeSetup />
+                {firstRun && <SpotlightOnboarding />}
                 <span>A workspace is one worktree per repo on one branch, with its chats, terminals and scripts.</span>
                 <div className="flex items-center gap-2">
                   <Button variant="primary" onClick={() => openCreate()}>
@@ -104,6 +106,7 @@ export function App() {
       <CreateWorkspaceDialog />
       <QuickSwitcher />
       <SettingsDialog />
+      <SpotlightGuide />
       <FindRoutinesDialog />
       <NewRoutineDialog />
       <TransferBatch />
@@ -300,6 +303,7 @@ export function Toasts() {
   const toasts = useToasts((s) => s.toasts);
   return createPortal(
     <div data-global-feedback aria-live="polite" aria-relevant="additions text" className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-[380px] max-w-[calc(100vw-2rem)] flex-col gap-2">
+      <SpotlightSuggestion />
       {toasts.map((t) => (
         <div
           key={t.id}

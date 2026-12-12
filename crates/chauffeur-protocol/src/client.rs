@@ -1435,6 +1435,25 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         SettingsOpen(EmptyParams) -> EmptyParams,
+        /// Whether Spotlight indexes the workspaces folder (docs/adr/spotlight-exclusion-guided.md).
+        /// Cheap, asked only while the app shows it: never polled in the background.
+        #[serde(rename = "spotlight.status")]
+        #[access(Any)]
+        #[relay(Local)]
+        SpotlightStatus(EmptyParams) -> SpotlightStatus,
+        /// Opens System Settings on its Spotlight pane and shows the workspaces folder selected in
+        /// Finder, for the user to drag it into Search Privacy. Chauffeur never changes Spotlight's
+        /// settings itself.
+        #[serde(rename = "spotlight.exclude")]
+        #[access(User)]
+        #[relay(Local)]
+        SpotlightExclude(EmptyParams) -> EmptyParams,
+        /// Records that the one-time offer to exclude the workspaces folder was made (onboarding
+        /// step or suggestion): it is never made again; Settings › General keeps the row.
+        #[serde(rename = "spotlight.dismiss")]
+        #[access(User)]
+        #[relay(Local)]
+        SpotlightDismiss(EmptyParams) -> EmptyParams,
         /// Whether Chauffeur keeps the machine awake now, and why (`keep_awake`).
         #[serde(rename = "power.get")]
         #[access(Any)]
@@ -4667,6 +4686,34 @@ pub struct SearchUpdate {
     /// Empty: the default model again.
     #[serde(default)]
     pub embedding_model: Option<String>,
+}
+
+/// Whether Spotlight indexes the workspaces folder.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SpotlightState {
+    /// Spotlight indexes the files of the workspaces.
+    Indexed,
+    /// The folder, or one holding it, is in Spotlight's Search Privacy list.
+    Excluded,
+    /// Spotlight indexes nothing on the disk holding the folder.
+    Off,
+    /// Not known yet: the file Chauffeur asks Spotlight about is too recent to tell an excluded
+    /// folder from one not indexed yet. Ask again in a few seconds.
+    Checking,
+    /// Not on macOS.
+    Unsupported,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct SpotlightStatus {
+    pub state: SpotlightState,
+    /// The workspaces folder, absolute.
+    pub folder: String,
+    /// The one-time offer to exclude it was already made (`spotlight.dismiss`).
+    pub offered: bool,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, Default)]

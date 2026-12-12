@@ -72,6 +72,7 @@ import { useWorkspaceRepoSelection } from "./useWorkspaceRepoSelection";
 import { Button, cx, DesignOnlyMode, Kbd, Modal, Popover, ReadOnlyMode, searchFieldProps } from "./ui";
 import { signIn, useIdentity } from "@/state/identity";
 import { kbd } from "../lib/keys";
+import { suggestSpotlightExclusion } from "@/state/spotlight";
 
 // The Office's, loaded with it: offered only from the 3D view.
 const DesignPicker = lazy(() => import("./DesignPicker").then((m) => ({ default: m.DesignPicker })));
@@ -317,6 +318,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
       }
       // A creation that fails later reopens this form, filled in, with the error.
       rememberCreation(id, draft);
+      void suggestSpotlightExclusion();
       void recordReviewFix(workspaceName(result.workspace), AGENT_SHORT_NAMES[choice.agent]);
       if (useApp.getState().officeShown && !designChat) {
         // From the Office, the user stays there: the workspace's island appears with its first

@@ -57,6 +57,7 @@ import { conflictsOf, keysOf, labelOf, rebind, recordBinding, RESERVED, SHORTCUT
 import { DEFAULT_CODE_SIZE, DEFAULT_MONO, DEFAULT_SANS, DEFAULT_TERMINAL_SIZE, fontStack, MONO_SUGGESTIONS, SANS_SUGGESTIONS } from "@/lib/fonts";
 import { interfaceHint } from "@/lib/palette";
 import { Button, cx, Field, IconButton, inputClass, Modal, Spinner, Toggle } from "./ui";
+import { SpotlightSettingsRow } from "./SpotlightExclusion";
 
 type Section = SettingsSection;
 
@@ -370,6 +371,7 @@ function General({ settings, update, busy, onError }: SectionProps & { onError: 
         testId="start-at-login"
         icon={<Power size={13} />}
       />
+      <SpotlightSettingsRow />
       {settings.error_reports_available && <ErrorReportsChoice settings={settings} update={update} busy={busy} />}
       <DebugMode settings={settings} update={update} busy={busy} />
       <Field label="Daemon port" hint="from the daemon's next start">
