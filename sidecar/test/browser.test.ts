@@ -93,7 +93,7 @@ describe.skipIf(!CHROME)("the browser host", () => {
   beforeAll(() => {
     site = Bun.serve({
       port: 0,
-      fetch(request) {
+      async fetch(request) {
         const url = new URL(request.url);
         const cookies = request.headers.get("cookie") ?? "";
         const html = (body: string, headers: Record<string, string> = {}) =>
@@ -107,6 +107,15 @@ describe.skipIf(!CHROME)("the browser host", () => {
         if (url.pathname === "/whoami") return new Response(/session=([^;]+)/.exec(cookies)?.[1] ?? "nobody");
         if (url.pathname === "/chatty") return html(`<script>for (let i = 0; i < 500; i++) console.log("chatty " + i)</script>`);
         if (url.pathname === "/dialog") return html(`<button onclick="document.title = confirm('Sure?') ? 'yes' : 'no'">Ask</button>`);
+        if (url.pathname === "/echo") return Response.json({ echoed: await request.text(), token: request.headers.get("x-token") });
+        if (url.pathname === "/tools") {
+          return html(`<div id="card" draggable="true" ondragstart="event.dataTransfer.setData('text', 'card')">Card</div>
+<div id="bin" role="region" aria-label="Bin" style="width:200px;height:100px;border:1px solid"
+  ondragover="event.preventDefault()"
+  ondrop="event.preventDefault(); const f = [...event.dataTransfer.files]; document.title = f.length ? 'files ' + f.map((x) => x.name + ':' + x.size).join(',') : 'dropped ' + event.dataTransfer.getData('text')">Bin</div>
+<button>Save draft</button><button>Save</button><p>Plain words here</p>
+<script>fetch('/echo', { method: 'POST', headers: { 'x-token': 'abc' }, body: 'ping' })</script>`);
+        }
         return html(`<h1>home</h1><a href="/login" target="_blank">open</a>`);
       },
     });
@@ -162,6 +171,46 @@ describe.skipIf(!CHROME)("the browser host", () => {
   );
 
   test(
+    "drag, drop, resize, emulate media, find and one request's detail act on the chat's own tab",
+    async () => {
+      // Refs come from the chat's latest snapshot, as an agent takes them.
+      let tree = textOf(await call("t", "browser_navigate", { url: `${origin}/tools` }));
+      const ref = (pattern: RegExp) => pattern.exec(tree)?.[1];
+      tree = textOf(await call("t", "browser_drag", { startTarget: ref(/generic \[ref=(\w+)\][^\n]*: Card/), endTarget: ref(/region "Bin" \[ref=(\w+)\]/) }));
+      expect(await evaluate("t", "() => document.title")).toContain("dropped card");
+
+      const file = join(import.meta.dir, "..", "package.json");
+      await call("t", "browser_drop", { target: ref(/region "Bin" \[ref=(\w+)\]/), paths: [file] });
+      expect(await evaluate("t", "() => document.title")).toContain(`files package.json:${Bun.file(file).size}`);
+
+      expect(textOf(await call("t", "browser_resize", { width: 390, height: 844 }))).toContain("390 × 844");
+      expect(await evaluate("t", "() => [innerWidth, innerHeight]")).toContain("390");
+
+      const scheme = "() => matchMedia('(prefers-color-scheme: light)').matches + ' ' + matchMedia('print').matches";
+      await call("t", "browser_emulate_media", { colorScheme: "light", media: "print" });
+      expect(await evaluate("t", scheme)).toContain("true true");
+      await call("t", "browser_emulate_media", { colorScheme: null, media: null });
+      expect(await evaluate("t", scheme)).not.toContain("true true");
+
+      const found = textOf(await call("t", "browser_find", { role: "button", name: "Save", exact: true }));
+      expect(found).toContain("1 element match");
+      expect(found).toMatch(/button "Save" \[ref=\w+\]/);
+      expect(textOf(await call("t", "browser_find", { role: "button", name: "Save" }))).toContain("2 elements match");
+      expect(textOf(await call("t", "browser_find", { text: "Plain words" }))).toContain("Plain words here");
+
+      const list = textOf(await call("t", "browser_network_requests"));
+      const id = Number(/#(\d+) \[POST\] [^\n]*\/echo => 200/.exec(list)?.[1]);
+      const detail = textOf(await call("t", "browser_network_request", { id }));
+      expect(detail).toContain("x-token: abc");
+      expect(detail).toContain("### Request body\nping");
+      expect(detail).toContain('"echoed":"ping"');
+      // Numbers are the chat's own: another chat's same number is never this chat's request.
+      expect(textOf(await call("b", "browser_network_request", { id }))).not.toContain("x-token: abc");
+    },
+    60_000,
+  );
+
+  test(
     "a dialog stops the page until the agent answers it",
     async () => {
       await call("d", "browser_navigate", { url: `${origin}/dialog` });
@@ -183,6 +232,7 @@ describe.skipIf(!CHROME)("the browser host", () => {
       await host.closeChat("a");
       await host.closeChat("c");
       await host.closeChat("d");
+      await host.closeChat("t");
       expect(await until(() => renderers(pid) < before)).toBe(true);
       // b is untouched.
       expect(await evaluate("b", "() => location.pathname")).toContain('"/"');

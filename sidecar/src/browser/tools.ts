@@ -154,9 +154,71 @@ export const BROWSER_TOOLS = {
   },
   browser_network_requests: {
     description:
-      "The network requests of this chat's pages, the latest 200, oldest first, each with its status. Images, " +
-      "stylesheets, fonts and scripts that loaded are left out unless `includeStatic` is set.",
+      "The network requests of this chat's pages, the latest 200, oldest first, each with its number and status " +
+      "(browser_network_request gives one's detail). Images, stylesheets, fonts and scripts that loaded are left out " +
+      "unless `includeStatic` is set.",
     input: { includeStatic: z.boolean().optional().describe("Also list the static resources that loaded.") },
+    readOnly: true,
+  },
+  browser_network_request: {
+    description:
+      "The detail of one network request of browser_network_requests, by its number: its headers both ways, the data " +
+      "it sent, its timing, and its response body when the browser still has it (text, cut at 20,000 characters).",
+    input: { id: z.number().int().min(1).describe("The request's number, as browser_network_requests lists it (#12).") },
+    readOnly: true,
+  },
+  browser_drag: {
+    description: "Drag an element and drop it onto another, then return the page's snapshot.",
+    input: {
+      startTarget: TARGET.describe("The ref of the element to drag."),
+      startElement: ELEMENT,
+      endTarget: TARGET.describe("The ref of the element to drop it onto."),
+      endElement: ELEMENT,
+    },
+    readOnly: false,
+  },
+  browser_drop: {
+    description:
+      "Drop local files onto an element, as a user dragging them from their desktop would (a drop zone), then return the " +
+      "page's snapshot. For a file input, click it and use browser_file_upload instead.",
+    input: {
+      target: TARGET,
+      element: ELEMENT,
+      paths: z.array(z.string()).min(1).describe("Absolute paths of the files to drop."),
+    },
+    readOnly: false,
+  },
+  browser_resize: {
+    description: "Resize this chat's current tab to a viewport of this size, in CSS pixels (a phone's, a tablet's…).",
+    input: {
+      width: z.number().int().min(200).max(4000).describe("The viewport's width."),
+      height: z.number().int().min(200).max(4000).describe("The viewport's height."),
+    },
+    readOnly: false,
+  },
+  browser_emulate_media: {
+    description:
+      "Emulate CSS media features in the current tab: a color scheme, print media, reduced motion, forced colors or " +
+      "contrast. By default the page follows the user's system as their Chrome does; `null` for a feature returns to it.",
+    input: {
+      media: z.enum(["screen", "print"]).nullable().optional().describe("The media type."),
+      colorScheme: z.enum(["light", "dark", "no-preference"]).nullable().optional().describe("prefers-color-scheme."),
+      reducedMotion: z.enum(["reduce", "no-preference"]).nullable().optional().describe("prefers-reduced-motion."),
+      forcedColors: z.enum(["active", "none"]).nullable().optional().describe("forced-colors."),
+      contrast: z.enum(["more", "no-preference"]).nullable().optional().describe("prefers-contrast."),
+    },
+    readOnly: false,
+  },
+  browser_find: {
+    description:
+      "Find elements of the current page by their role and accessible name, or by their text, and return each match's " +
+      "part of the snapshot with its refs: quicker than reading a whole snapshot of a long page.",
+    input: {
+      role: z.string().optional().describe("An ARIA role: button, link, textbox, heading, checkbox…"),
+      name: z.string().optional().describe("With `role`: the accessible name to match."),
+      text: z.string().optional().describe("Without `role`: the text to match."),
+      exact: z.boolean().optional().describe("Match the name or the text exactly, case included."),
+    },
     readOnly: true,
   },
   browser_tabs: {

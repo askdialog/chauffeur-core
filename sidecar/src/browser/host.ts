@@ -11,7 +11,9 @@
 
 import { chromium, type Browser, type BrowserContext, type Dialog, type FileChooser, type Page } from "playwright-core";
 import { createInterface } from "node:readline";
-import { Capture, atLeast, consoleLine, isStatic, requestLine, type ConsoleLevel } from "./capture.ts";
+import { readFile, stat } from "node:fs/promises";
+import { basename } from "node:path";
+import { Capture, atLeast, consoleLine, isStatic, requestDetail, requestLine, type ConsoleLevel } from "./capture.ts";
 import { type BrowserContent, type BrowserResult, type BrowserToolName, browserError, isBrowserTool } from "./tools.ts";
 
 /** Playwright's defaults that make Chrome differ from the user's (sRGB, updates off, automation flag). */
@@ -39,6 +41,10 @@ const WAIT_MAX_MS = 30_000;
 /** Longest side of a screenshot, in pixels: models refuse larger images. */
 const SCREENSHOT_MAX_PX = 7_900;
 const RESULT_MAX = 50_000;
+/** What browser_drop carries into the page, all files together. */
+const DROP_MAX_BYTES = 25 * 1024 * 1024;
+/** Matches browser_find describes. */
+const FIND_MAX = 10;
 
 const RESTARTED =
   "Chauffeur's browser had stopped and was started again: this chat's tabs, logins and storage are gone. Navigate again.";
@@ -249,7 +255,13 @@ function errorText(error: unknown): string {
 }
 
 /** Tools that still run while a dialog blocks the page. */
-const UNDER_DIALOG = new Set<BrowserToolName>(["browser_handle_dialog", "browser_console_messages", "browser_network_requests", "browser_tabs"]);
+const UNDER_DIALOG = new Set<BrowserToolName>([
+  "browser_handle_dialog",
+  "browser_console_messages",
+  "browser_network_requests",
+  "browser_network_request",
+  "browser_tabs",
+]);
 
 async function run(chat: Chat, tool: BrowserToolName, args: Record<string, unknown>): Promise<BrowserResult> {
   if (chat.dialog && !UNDER_DIALOG.has(tool)) {
@@ -357,6 +369,50 @@ async function run(chat: Chat, tool: BrowserToolName, args: Record<string, unkno
         .map(requestLine);
       return text(lines.length > 0 ? limit(lines.join("\n")) : "No network requests.");
     }
+    case "browser_network_request": {
+      const entry = typeof args.id === "number" ? chat.capture.request(args.id) : undefined;
+      if (!entry) return browserError("No such request among the latest 200: browser_network_requests lists them with their numbers.");
+      return text(limit(await requestDetail(entry)));
+    }
+    case "browser_drag": {
+      const from = str(args.startTarget);
+      const to = str(args.endTarget);
+      if (!from || !to) return browserError("Give the refs of the element to drag in `startTarget` and of where to drop it in `endTarget`.");
+      await act(chat, () => page.locator(`aria-ref=${from}`).dragTo(page.locator(`aria-ref=${to}`), { timeout: ACTION_TIMEOUT_MS }));
+      return snapshot(chat);
+    }
+    case "browser_drop": {
+      const locator = target();
+      const paths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === "string") : [];
+      if (paths.length === 0) return browserError("Give the files to drop in `paths`.");
+      const files = await dropped(paths);
+      await act(chat, async () => {
+        // The files' bytes go to the page as a DataTransfer, dropped as a drag from the desktop
+        // would drop them; the function is sent as its source (see browser_evaluate).
+        const drop = Object.assign(() => undefined, {
+          toString: () =>
+            "(element, files) => { const t = new DataTransfer(); for (const f of files) t.items.add(new File([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], f.name, { type: f.type })); for (const type of ['dragenter', 'dragover', 'drop']) element.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: t })); }",
+        });
+        await locator.evaluate(drop, files, { timeout: ACTION_TIMEOUT_MS });
+      });
+      return snapshot(chat);
+    }
+    case "browser_resize": {
+      const width = typeof args.width === "number" ? args.width : undefined;
+      const height = typeof args.height === "number" ? args.height : undefined;
+      if (!width || !height) return browserError("Give the viewport's `width` and `height`.");
+      await page.setViewportSize({ width, height });
+      return text(`The viewport of ${page.url()} is now ${width} × ${height}.`);
+    }
+    case "browser_emulate_media": {
+      const keys = ["media", "colorScheme", "reducedMotion", "forcedColors", "contrast"] as const;
+      const given = Object.fromEntries(keys.filter((key) => key in args).map((key) => [key, args[key] ?? null]));
+      if (Object.keys(given).length === 0) return browserError(`Give at least one of ${keys.join(", ")}.`);
+      await page.emulateMedia(given as Parameters<Page["emulateMedia"]>[0]);
+      return text(`Emulated on this tab: ${Object.entries(given).map(([key, value]) => `${key} ${value ?? "as the system"}`).join(", ")}.`);
+    }
+    case "browser_find":
+      return find(chat, args);
     case "browser_tabs":
       return tabs(chat, args);
     case "browser_file_upload": {
@@ -447,6 +503,39 @@ async function screenshot(chat: Chat, args: Record<string, unknown>): Promise<Br
     { type: "image", mimeType: type === "png" ? "image/png" : "image/jpeg", data: data.toString("base64") },
   ];
   return { content };
+}
+
+/** The files browser_drop carries, read here: their names, types and bytes. */
+async function dropped(paths: string[]): Promise<Array<{ name: string; type: string; data: string }>> {
+  let total = 0;
+  for (const path of paths) total += (await stat(path)).size;
+  if (total > DROP_MAX_BYTES) throw new Error(`These files weigh ${Math.round(total / 1048576)} MB: browser_drop carries ${DROP_MAX_BYTES / 1048576} MB at most.`);
+  return Promise.all(
+    paths.map(async (path) => ({ name: basename(path), type: Bun.file(path).type, data: (await readFile(path)).toString("base64") })),
+  );
+}
+
+async function find(chat: Chat, args: Record<string, unknown>): Promise<BrowserResult> {
+  const role = str(args.role);
+  const wanted = str(role ? args.name : args.text);
+  const exact = bool(args.exact);
+  if (!role && !wanted) return browserError("Give a `role` (and maybe a `name`), or a `text`.");
+  const locator = role
+    ? chat.page.getByRole(role as Parameters<Page["getByRole"]>[0], wanted === undefined ? {} : { name: wanted, exact })
+    : chat.page.getByText(wanted ?? "", { exact });
+  // The page's snapshot gives the refs the matches' own snapshots name.
+  await chat.page.ariaSnapshot({ mode: "ai", timeout: ACTION_TIMEOUT_MS });
+  const count = await locator.count();
+  if (count === 0) return text("No element matches.");
+  const shown = Math.min(count, FIND_MAX);
+  const parts = await Promise.all(
+    Array.from({ length: shown }, async (_, i) => {
+      const tree = await locator.nth(i).ariaSnapshot({ mode: "ai", timeout: ACTION_TIMEOUT_MS }).catch((error: unknown) => `(no snapshot: ${errorText(error)})`);
+      return `### Match ${i + 1}\n\`\`\`yaml\n${tree}\n\`\`\``;
+    }),
+  );
+  const more = count > shown ? `\n${count - shown} more match: narrow the search.` : "";
+  return text(limit(`${count} element${count > 1 ? "s" : ""} match.\n${parts.join("\n")}${more}`));
 }
 
 async function tabs(chat: Chat, args: Record<string, unknown>): Promise<BrowserResult> {
