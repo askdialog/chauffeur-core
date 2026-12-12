@@ -16,7 +16,7 @@ const CALL_TIMEOUT_MS = 3 * 60_000;
 
 const STOPPED =
   "Chauffeur's browser stopped while this chat used it, and will start again at the next browser tool: this chat's " +
-  "tabs, logins and storage are gone.";
+  "tabs are gone, its logins and storage are as last saved.";
 
 export interface BrowserHostOptions {
   /** The command that runs the host: this sidecar's own binary in `browser-host` mode. */

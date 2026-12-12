@@ -4,6 +4,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BrowserHost } from "../src/browser/client.ts";
@@ -308,6 +309,34 @@ describe.skipIf(!CHROME)("the browser host", () => {
       await host.closeChat("s");
     },
     30_000,
+  );
+
+  test(
+    "a chat's logins come back with its next context, never in another chat's, and browser_close forgets them",
+    async () => {
+      const whoami = async (chat: string) => evaluate(chat, "async () => (await (await fetch('/whoami')).text()) + ' ' + localStorage.getItem('agent')");
+      await call("L", "browser_navigate", { url: `${origin}/login?name=lea` });
+      expect(await whoami("L")).toContain("lea lea");
+      await host.closeChat("L");
+      const saved = join(HOME, "L", "state.json");
+      expect((await stat(saved)).mode & 0o777).toBe(0o600);
+      expect(await Bun.file(saved).text()).toContain('"session"');
+
+      // The chat's next session: logged in again, the HttpOnly cookie and localStorage included.
+      await call("L", "browser_navigate", { url: `${origin}/` });
+      expect(await whoami("L")).toContain("lea lea");
+      // Another chat (another folder, as another workspace's) is not.
+      await call("M", "browser_navigate", { url: `${origin}/` });
+      expect(await whoami("M")).toContain("nobody null");
+
+      expect(textOf(await call("L", "browser_close"))).toContain("saved logins forgotten");
+      expect(existsSync(saved)).toBe(false);
+      await call("L", "browser_navigate", { url: `${origin}/` });
+      expect(await whoami("L")).toContain("nobody null");
+      await host.closeChat("L");
+      await host.closeChat("M");
+    },
+    60_000,
   );
 
   test(

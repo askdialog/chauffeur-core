@@ -23,7 +23,7 @@ const ELEMENT = z
 
 const OWN =
   "Runs in Chauffeur's browser: the user's Google Chrome, without a window, with a browser context of this chat's " +
-  "own (its cookies, storage and tabs are seen by no other chat).";
+  "own (its cookies, storage and tabs are seen by no other chat; its logins are kept for its next sessions).";
 
 /** Every tool, its description and its input, by name without the `mcp__chauffeur__` prefix. */
 export const BROWSER_TOOLS = {
@@ -255,8 +255,8 @@ export const BROWSER_TOOLS = {
   },
   browser_close: {
     description:
-      "Close this chat's browser: its tabs, cookies and storage are gone, and its memory is given back. The next " +
-      "browser tool starts afresh.",
+      "Close this chat's browser: its tabs, cookies and storage are gone, its saved logins forgotten, and its memory is " +
+      "given back. The next browser tool starts afresh, logged out.",
     input: {},
     readOnly: false,
   },

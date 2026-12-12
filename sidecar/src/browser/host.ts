@@ -11,7 +11,7 @@
 
 import { chromium, type Browser, type BrowserContext, type Dialog, type Download, type FileChooser, type Page } from "playwright-core";
 import { createInterface } from "node:readline";
-import { mkdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { snapshotChange } from "./snapshot-diff.ts";
 import { Capture, atLeast, consoleLine, isStatic, requestDetail, requestLine, type ConsoleLevel } from "./capture.ts";
@@ -48,7 +48,7 @@ const DROP_MAX_BYTES = 25 * 1024 * 1024;
 const FIND_MAX = 10;
 
 const RESTARTED =
-  "Chauffeur's browser had stopped and was started again: this chat's tabs, logins and storage are gone. Navigate again.";
+  "Chauffeur's browser had stopped and was started again: this chat's tabs are gone, its logins and storage are as last saved. Navigate again.";
 
 /** A chat's own part of the browser. */
 interface Chat {
@@ -66,6 +66,8 @@ interface Chat {
   dir?: string;
   /** The last snapshot of each tab the agent saw, which the next one is told against. */
   seen: WeakMap<Page, { url: string; tree: string }>;
+  /** When its logins were last saved. */
+  savedAt: number;
   /** Downloads not reported yet: each one's line once saved (or failed). */
   downloads: Array<Promise<string>>;
 }
@@ -75,6 +77,9 @@ export interface HostPlace {
   chrome?: string;
   dir?: string;
 }
+
+/** How often a chat's logins are saved while it browses, at most. */
+const SAVE_EVERY_MS = 30_000;
 
 /** A download not done by then is reported as still running. */
 const DOWNLOAD_WAIT_MS = 30_000;
@@ -109,8 +114,9 @@ export class BrowserPool {
     return this.queued(chatId, async () => {
       if (!isBrowserTool(tool)) return browserError(`Chauffeur's browser has no tool ${tool}.`);
       if (tool === "browser_close") {
-        await this.close(chatId);
-        return text("This chat's browser is closed: its tabs, cookies and storage are gone.");
+        await this.close(chatId, { forget: true });
+        if (place.dir) await rm(stateFile(place.dir), { force: true }).catch(() => {});
+        return text("This chat's browser is closed: its tabs, cookies and storage are gone, its saved logins forgotten.");
       }
       const restarted = this.lost.delete(chatId);
       const cancel = new AbortController();
@@ -124,6 +130,7 @@ export class BrowserPool {
         const work = this.chat(chatId, place).then((chat) => run(chat, tool, fields(args)));
         work.catch(() => {});
         const result = await Promise.race([work, cancelled]);
+        void this.chats.get(chatId)?.then((chat) => saveState(chat, { throttled: true }), () => {});
         if (restarted) result.content.unshift({ type: "text", text: RESTARTED });
         return result;
       } catch (error) {
@@ -139,14 +146,18 @@ export class BrowserPool {
     this.running.get(chatId)?.abort();
   }
 
-  /** Closes a chat's context, giving its memory back, and removes its downloads; nothing when it has none. */
-  async close(chatId: string): Promise<void> {
+  /**
+   * Closes a chat's context, giving its memory back, and removes its downloads; its logins are
+   * saved for its next context, unless `forget`. Nothing when it has none.
+   */
+  async close(chatId: string, { forget = false } = {}): Promise<void> {
     this.lost.delete(chatId);
     const chat = this.chats.get(chatId);
     if (!chat) return;
     this.chats.delete(chatId);
     const open = await chat.catch(() => undefined);
     if (!open) return;
+    if (!forget) await saveState(open);
     await open.context.close().catch(() => {});
     await removeDownloads(open);
   }
@@ -158,6 +169,7 @@ export class BrowserPool {
     this.browser = undefined;
     const chats = [...this.chats.values()];
     this.chats.clear();
+    for (const chat of chats) await chat.then((open) => saveState(open), () => {});
     await browser?.then((b) => b.close()).catch(() => {});
     for (const chat of chats) await chat.then(removeDownloads, () => {});
   }
@@ -196,10 +208,12 @@ export class BrowserPool {
       forcedColors: null,
       contrast: null,
       userAgent: this.userAgent,
+      // The chat's logins of its earlier sessions, kept in its workspace's folder.
+      storageState: place.dir ? await savedState(place.dir) : undefined,
     });
     const capture = new Capture();
     // `page` is set by the first tab, opened below: the `page` event sets it as it opens.
-    const chat = { context, capture, modal: [], watched: new WeakMap(), seen: new WeakMap(), dir: place.dir, downloads: [] } as Omit<Chat, "page"> as Chat;
+    const chat = { context, capture, modal: [], watched: new WeakMap(), seen: new WeakMap(), dir: place.dir, downloads: [], savedAt: Date.now() } as Omit<Chat, "page"> as Chat;
     const adopt = async (page: Page) => {
       page.on("dialog", (dialog) => {
         chat.dialog = dialog;
@@ -285,6 +299,39 @@ async function save(chat: Chat, download: Download): Promise<string> {
     return `- ${name} saved to ${path}`;
   } catch (error) {
     return `- ${name}: the download failed (${errorText(error)})`;
+  }
+}
+
+function stateFile(dir: string): string {
+  return join(dir, "state.json");
+}
+
+/** The logins a chat saved, when it saved any that still read. */
+async function savedState(dir: string): Promise<string | undefined> {
+  const path = stateFile(dir);
+  try {
+    JSON.parse(await readFile(path, "utf8"));
+    return path;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Saves a chat's cookies and storage in its folder, the user's alone, replaced whole; `throttled`
+ * skips it when it was saved a short while ago.
+ */
+async function saveState(chat: Chat, { throttled = false } = {}): Promise<void> {
+  if (!chat.dir || (throttled && Date.now() - chat.savedAt < SAVE_EVERY_MS)) return;
+  chat.savedAt = Date.now();
+  try {
+    const state = await chat.context.storageState();
+    const path = stateFile(chat.dir);
+    await mkdir(chat.dir, { recursive: true, mode: 0o700 });
+    await writeFile(`${path}.tmp`, JSON.stringify(state), { mode: 0o600 });
+    await rename(`${path}.tmp`, path);
+  } catch {
+    // A context closing under the save: the last save stands.
   }
 }
 
