@@ -1,7 +1,7 @@
 import { Code2, Maximize2, Workflow } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { highlight } from "@/lib/highlight";
-import { drawMermaid } from "@/lib/mermaid";
+import { cachedMermaid, drawMermaid } from "@/lib/mermaid";
 import { CopyCodeButton } from "./CopyCodeButton";
 import { Lightbox } from "./Lightbox";
 
@@ -10,7 +10,7 @@ import { Lightbox } from "./Lightbox";
  * While the message streams, or when the source is not a valid diagram, the code shows.
  */
 export function MermaidDiagram({ source, streaming }: { source: string; streaming: boolean }) {
-  const [svg, setSvg] = useState<string | null>(null);
+  const [svg, setSvg] = useState(() => cachedMermaid(source));
   const [error, setError] = useState<string | null>(null);
   const [showCode, setShowCode] = useState(false);
   const [open, setOpen] = useState(false);
