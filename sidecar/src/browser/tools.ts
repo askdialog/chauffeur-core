@@ -281,6 +281,22 @@ export function browserToolSchema(name: BrowserToolName): JsonValue {
 /** What a session needs to call the browser tools: the host, scoped to the chat. */
 export type BrowserCall = (tool: BrowserToolName, args: unknown, signal?: AbortSignal) => Promise<BrowserResult>;
 
+/**
+ * The one browser tool that is not allowed by the chat itself: it can send any local file to a
+ * site, so it goes through the session's permission rules, as other sensitive tools do.
+ */
+export const FILE_UPLOAD = "browser_file_upload";
+
+/** What the user is asked for an upload: the files it would send. */
+export function uploadTitle(args: unknown): string {
+  const paths = (args as { paths?: unknown } | null)?.paths;
+  const files = Array.isArray(paths) ? paths.filter((p): p is string => typeof p === "string") : [];
+  return files.length > 0 ? `Upload ${files.join(", ")} to the page?` : "Cancel the page's file chooser?";
+}
+
+/** The answer when the user did not allow an upload. */
+export const UPLOAD_REFUSED = "The user did not allow this upload: no file was sent. Go on without it, or ask the user.";
+
 /** A tool's answer when it could not run at all. */
 export function browserError(text: string): BrowserResult {
   return { content: [{ type: "text", text }], isError: true };

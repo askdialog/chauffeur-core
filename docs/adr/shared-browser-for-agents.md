@@ -16,6 +16,10 @@ Decided with Justin 2026-12-11:
 3. **When the setting is on, Chauffeur does not start the user's own Playwright MCP servers in its Claude and Codex sessions**, so that an agent never pays for two browsers. Outside Chauffeur their configuration is untouched: the user's `~/.claude` and `~/.codex` files are never edited, the servers are filtered out when each session starts.
 4. **Logins kept from one session to the next** (asked by Justin, 2026-12-12): each chat's cookies and storage are saved in the daemon's data dir, in its workspace's folder (`~/.chauffeur/browser/<workspace>/<chat>/state.json`, the user's alone), and restored when the chat's context is recreated. Never shared between chats nor workspaces; deleted with the chat, with its workspace's archive, or by the agent's `browser_close`.
 
+Decided with Justin 2026-12-12, on the open questions of the first pull request:
+
+6. **The browser tools are allowed without a permission prompt, but `browser_file_upload`**: it can send any local file to a site, so it goes through the session's normal permission rules, as other sensitive tools do (Claude: no allow rule of the chat's, Claude Code's mode decides; Codex: Chauffeur asks the user, but in bypass mode, Always allow holding for the chat; Vibe: the mode decides, as for other MCP tools). A design chat, which never asks, is left as it was.
+
 The study's four conditions are required:
 
 1. The host runs in its own process, launched from the sidecar's binary (`chauffeur-sidecar browser-host`, `playwright-core` compiled in by `bun build --compile`), not Node.

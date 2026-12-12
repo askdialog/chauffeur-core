@@ -53,6 +53,7 @@ import { mergeRepoLayers, readRepoLayers, type RepoLayer, threadOverrides, withR
 import { DELEGATE } from "../delegate-tool.ts";
 import { codexChauffeurTools, codexDesignBrowserTools, codexToolCall, type FinishedToolCall, hasBoardTools, hasBrowserTools, heldBackDelegate } from "./repo-tools.ts";
 import { playwrightServers } from "../../browser/user-playwright.ts";
+import { FILE_UPLOAD, UPLOAD_REFUSED, uploadTitle } from "../../browser/tools.ts";
 import { codexSkills, repoSkillRoots, skillInput } from "./skills.ts";
 import {
   appServerArgs,
@@ -1128,6 +1129,14 @@ export class CodexSession implements AgentSession {
         const startedAt = Date.now();
         const held = heldBackDelegate(message.params, this.lastToolCall, startedAt);
         if (held) return { contentItems: [{ type: "inputText", text: held.text }], success: false };
+        // The browser's file upload can send any local file to a site: the user is asked, but in
+        // bypass mode (and in a design chat, which never asks), Always allow holding for the chat.
+        if (message.params.tool === FILE_UPLOAD && this.mode !== "bypass_permissions" && !this.params.design_dir) {
+          const name = `mcp__${message.params.namespace}__${FILE_UPLOAD}`;
+          const input = (message.params.arguments ?? {}) as Record<string, JsonValue>;
+          const outcome = await this.askPermission(message.id, name, input, uploadTitle(input), [name]);
+          if (outcome.type !== "allow") return { contentItems: [{ type: "inputText", text: UPLOAD_REFUSED }], success: false };
+        }
         const call = { abort: new AbortController(), detach: new AbortController(), delegate: message.params.tool === DELEGATE };
         this.toolCalls.set(message.id, call);
         try {

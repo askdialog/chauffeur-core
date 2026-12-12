@@ -12,6 +12,7 @@ import { FakeAppServer } from "./support/codex-fakes.ts";
 import { FakeHost } from "./support/fakes.ts";
 import { CodexSession } from "../src/agents/codex/session.ts";
 import { parseStartParams } from "../src/dispatch.ts";
+import { decide } from "../src/agents/acp/permissions.ts";
 
 const BROWSER = { chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", dir: "/home/me/.chauffeur/browser/w/c" };
 const PLAYWRIGHT = { type: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest"] };
@@ -77,6 +78,8 @@ describe("the user's own Playwright servers", () => {
     expect(on.enabledPlugins).toEqual({ "playwright@claude-plugins-official": false });
     expect(on.permissions?.allow).toContain("mcp__chauffeur__browser_navigate");
     expect(on.permissions?.allow).toContain("mcp__chauffeur__browser_take_screenshot");
+    // The file upload goes through the session's permission rules: no allow rule of the chat's.
+    expect(on.permissions?.allow).not.toContain("mcp__chauffeur__browser_file_upload");
 
     const off = (buildClaudeOptions(startParams({}), { ...deps, userPlaywright }).settings ?? {}) as Settings;
     expect(off.deniedMcpServers).toBeUndefined();
@@ -215,4 +218,12 @@ describe("Vibe and the browser", () => {
     const without = vibeChauffeurTools(new FakeHost(), new PendingRequests(() => {}), { delegate: false, interrupted: () => new AbortController().signal, followUp: () => {} });
     expect(without.some((tool) => tool.name.startsWith("browser_"))).toBe(false);
   });
+});
+
+test("in Vibe, the browser's file upload is decided by the mode, its other tools allowed", () => {
+  const context = { mode: "default" as const, readOnly: false, designDir: undefined, cwd: "/w", roots: ["/w"], clones: [] };
+  const tool = (name: string) => ({ name, kind: "other", title: name, paths: [] }) as never;
+  expect(decide(tool("mcp__chauffeur__browser_navigate"), context)).toEqual({ type: "allow" });
+  expect(decide(tool("mcp__chauffeur__browser_file_upload"), context).type).toBe("ask");
+  expect(decide(tool("mcp__chauffeur__browser_file_upload"), { ...context, mode: "bypass_permissions" })).toEqual({ type: "allow" });
 });
