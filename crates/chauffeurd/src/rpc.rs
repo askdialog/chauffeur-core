@@ -874,6 +874,10 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::PrOverview(_) => to_value(PrOverviewResult {
             workspaces: prs::overview(daemon).await?,
         }),
+        ClientCall::PrCheckMerges(_) => {
+            Box::pin(crate::merged_prs::check_open(daemon)).await?;
+            to_value(EmptyParams {})
+        }
         ClientCall::PrMerge(params) => to_value(MergePrsResult {
             outcomes: prs::merge(daemon, &params).await?,
         }),

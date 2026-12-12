@@ -109,7 +109,7 @@ import { chatIdsOf, pendingCount, shareIndicator } from "@/lib/workspaceShare";
 import { useWorkspaceShares } from "@/state/workspaceShares";
 import { PR_STATUS_LABEL, prSummary, prSummaryTitle, type PrStatusKind } from "@/lib/prSummary";
 import { useForge } from "@/state/gitlab";
-import { useSidebarPrOverview, useWorkspacePrs } from "@/state/workspacePrs";
+import { useWorkspacePrs } from "@/state/workspacePrs";
 import { TransferDialog } from "./TransferDialog";
 import { devServicesCopy } from "@/lib/devServices";
 import { batchCounts, transferCopy, transferUnavailable } from "@/lib/transfer";
@@ -162,8 +162,6 @@ export function Sidebar() {
   const groups = useMemo(() => sidebarGroups(workspaces, sections), [workspaces, sections]);
   const routines = useApp((s) => s.routines);
   const routinesSectionId = useMemo(() => routinesSection(routines, workspaces), [routines, workspaces]);
-  const showPrs = useApp((s) => !!s.appearance?.sidebar_pr_status);
-  useSidebarPrOverview(showPrs);
   const activeCount = groups.reduce((n, g) => n + g.rows.length, 0);
   // ⌘1–9 follow the rows shown: folded sections and folded children are skipped.
   const collapsedList = useApp((s) => s.collapsedParents);

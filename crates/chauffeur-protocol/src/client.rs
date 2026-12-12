@@ -1270,6 +1270,11 @@ methods! {
         #[access(User)]
         #[relay(Read)]
         PrOverview(EmptyParams) -> PrOverviewResult,
+        /// Check known open pull requests for merges while the sidebar hides PR status.
+        #[serde(rename = "pr.check_merges")]
+        #[access(User)]
+        #[relay(Read)]
+        PrCheckMerges(EmptyParams) -> EmptyParams,
         #[serde(rename = "pr.create")]
         #[access(Any)]
         #[relay(Act)]

@@ -6756,7 +6756,14 @@ async fn a_merged_pull_request_is_told_to_its_workspace_s_chat_and_to_its_parent
         "gh",
         &format!(
             r#"case "$(basename "$PWD") $1 $2 $3 $4" in
-  "repo-a pr list --head "*child*) printf '[{{"number":7,"baseRefName":"main","url":"https://example.com/pull/7","state":"%s","title":"Child","isDraft":false,"statusCheckRollup":[],"reviewDecision":"","mergeable":"UNKNOWN","headRefName":"%s","isCrossRepository":false}}]' "$(cat '{state}')" "$4" ;;
+  "repo-a pr list --state open")
+    echo list >> '{state}.calls'
+    case "$(cat '{state}')" in
+      OPEN) echo '[{{"number":7}}]' ;;
+      ERROR) exit 1 ;;
+      *) echo '[]' ;;
+    esac ;;
+  "repo-a pr list --head "*child*) echo read >> '{state}.calls'; printf '[{{"number":7,"baseRefName":"main","url":"https://example.com/pull/7","state":"%s","title":"Child","isDraft":false,"statusCheckRollup":[],"reviewDecision":"","mergeable":"UNKNOWN","headRefName":"%s","isCrossRepository":false}}]' "$(cat '{state}')" "$4" ;;
   *" pr list"*) echo '[]' ;;
   *) exit 1 ;;
 esac"#,
@@ -6808,8 +6815,15 @@ esac"#,
 
     let read = || async { chauffeurd::prs::status(d, &child.id).await.unwrap() };
     assert_eq!(read().await[0].state.as_deref(), Some("OPEN"));
+    let calls = || std::fs::read_to_string(state.with_extension("calls")).unwrap();
+    chauffeurd::merged_prs::check_open(d).await.unwrap();
+    std::fs::write(&state, "ERROR").unwrap();
+    chauffeurd::merged_prs::check_open(d).await.unwrap();
+    assert_eq!(calls(), "read\nlist\nlist\n", "still open or unavailable");
+
     std::fs::write(&state, "MERGED").unwrap();
-    assert_eq!(read().await[0].state.as_deref(), Some("MERGED"));
+    // No sidebar or workspace refresh after the merge.
+    chauffeurd::merged_prs::check_open(d).await.unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while (told(&child_chat.id).is_empty() || told(&parent_chat.id).is_empty())
         && std::time::Instant::now() < deadline
@@ -6830,6 +6844,10 @@ esac"#,
     assert_eq!(parents.len(), 1, "{parents:?}");
     assert_eq!(parents[0].1, expected);
     assert!(parents[0].0.contains(&child.id), "{}", parents[0].0);
+
+    let after_merge = calls();
+    chauffeurd::merged_prs::check_open(d).await.unwrap();
+    assert_eq!(calls(), after_merge, "a merged PR is no longer polled");
 
     // Read merged again: told once.
     read().await;

@@ -674,6 +674,7 @@ export type ClientMethods = {
   "terminal.cwd": [TerminalParams, TerminalCwdResult];
   "pr.status": [WorkspaceParams, PrStatusResult];
   "pr.overview": [EmptyParams, PrOverviewResult];
+  "pr.check_merges": [EmptyParams, EmptyParams];
   "pr.create": [CreatePrParams, ChatInfo];
   "pr.merge": [MergePrsParams, MergePrsResult];
   "pr.shipped": [ShippedParams, ShippedResult];
@@ -1117,6 +1118,7 @@ export const METHOD_NAMES = [
   "terminal.cwd",
   "pr.status",
   "pr.overview",
+  "pr.check_merges",
   "pr.create",
   "pr.merge",
   "pr.shipped",
