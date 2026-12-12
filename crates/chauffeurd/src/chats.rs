@@ -23,15 +23,15 @@ use chauffeur_protocol::model::{
     WorktreeOrigin,
 };
 use chauffeur_protocol::sidecar::{
-    AgentBriefParams, AgentBriefResult, AgentBrowser, AgentCommandsParams, AgentCommandsResult,
-    AgentForkParams, AgentForkResult, AgentRetitleParams, AgentSubagentMessagesParams,
-    AgentSubagentMessagesResult, AgentTitleParams, AgentTitleResult, CloseIdleResult, DelegateTier,
-    McpConnectResult, MemoryFoldersParams, MemoryFoldersResult, SessionConfigureParams,
-    SessionContextUsageParams, SessionContextUsageResult, SessionMcpParams, SessionParams,
-    SessionRespondParams, SessionSendParams, SessionStartParams, SessionStartResult,
-    SessionTaskParams, SessionWithdrawParams, SessionWithdrawResult, SidecarCall,
-    ToolAddRepoResult, ToolDelegateChildParams, ToolDelegateParams, ToolDelegateResult,
-    ToolDelegateStarted, ToolListReposResult, ToolRepo,
+    AgentBriefParams, AgentBriefResult, AgentCommandsParams, AgentCommandsResult, AgentForkParams,
+    AgentForkResult, AgentRetitleParams, AgentSubagentMessagesParams, AgentSubagentMessagesResult,
+    AgentTitleParams, AgentTitleResult, CloseIdleResult, DelegateTier, McpConnectResult,
+    MemoryFoldersParams, MemoryFoldersResult, SessionConfigureParams, SessionContextUsageParams,
+    SessionContextUsageResult, SessionMcpParams, SessionParams, SessionRespondParams,
+    SessionSendParams, SessionStartParams, SessionStartResult, SessionTaskParams,
+    SessionWithdrawParams, SessionWithdrawResult, SidecarCall, ToolAddRepoResult,
+    ToolDelegateChildParams, ToolDelegateParams, ToolDelegateResult, ToolDelegateStarted,
+    ToolListReposResult, ToolRepo,
 };
 
 use crate::events::Activity;
@@ -1285,11 +1285,14 @@ impl ChatManager {
                 tool_notices(chat.agent, design_dir.is_some()),
                 &settings,
             ),
-            browser: agent_browser(
+            browser: crate::agent_browser::for_chat(
                 &d,
                 &settings,
-                chat.agent,
-                workspace.explore || design_dir.is_some(),
+                // A design chat's own headless browser runs there too; an exploration's chat
+                // browses nothing: its network stays GitHub's.
+                workspace.explore && design_dir.is_none(),
+                &workspace.id,
+                &chat.id,
             ),
             board_notice: (chat.agent == AgentKind::Codex && design_dir.is_none())
                 .then(|| CODEX_BOARD_NOTICE.to_owned()),
@@ -3890,6 +3893,11 @@ impl ChatManager {
             d.shares.stop_for_chat(&chat.id, &chat.workspace_id);
             d.store.delete_chat(&chat.id)?;
         }
+        if let Err(error) =
+            crate::agent_browser::remove_chat(&d.paths.home, &chat.workspace_id, &chat.id)
+        {
+            tracing::warn!(%error, "could not remove a deleted chat's browser folder");
+        }
         self.forget_chat(&chat.id);
         d.events.registry(RegistryEvent::ChatRemoved {
             workspace_id: chat.workspace_id.clone(),
@@ -5722,30 +5730,6 @@ pub(crate) fn open_request_events(store: &crate::store::Store, chat_id: &str) ->
     read().unwrap_or_else(|error| {
         tracing::warn!("could not read chat {chat_id}'s open requests: {error:#}");
         Vec::new()
-    })
-}
-
-/// Chauffeur's browser for a chat's agent (docs/adr/shared-browser-for-agents.md): a Claude or Codex
-/// chat's, but an exploration's or a design chat's (`apart`), when the user turned it on and a
-/// Chrome is found. Without one the chat keeps the user's own browser tools.
-fn agent_browser(
-    d: &Daemon,
-    settings: &crate::settings::UserSettings,
-    agent: AgentKind,
-    apart: bool,
-) -> Option<AgentBrowser> {
-    if !settings.agent_browser || apart || agent == AgentKind::Vibe {
-        return None;
-    }
-    let path = d.shell_env.vars().get("PATH").cloned();
-    let Some(chrome) = crate::design_export::find_windowed_chrome(path.as_deref()) else {
-        tracing::warn!(
-            "no chrome found for chauffeur's browser: the chat keeps its own browser tools"
-        );
-        return None;
-    };
-    Some(AgentBrowser {
-        chrome: chrome.to_string_lossy().into_owned(),
     })
 }
 

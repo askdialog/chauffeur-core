@@ -8,6 +8,12 @@ import { silentLogger } from "../src/log.ts";
 import type { Board, BoardOp, ChatEvent } from "../src/protocol.ts";
 import { CONFIG_OPTIONS } from "./support/acp-fakes.ts";
 import { FakeHost, flush } from "./support/fakes.ts";
+import type { ToolText } from "../src/agents/repo-tools.ts";
+import type { BrowserResult } from "../src/browser/tools.ts";
+
+/** A tool's text, whichever form it answered in. */
+const textOf = (said: ToolText | BrowserResult | undefined): string =>
+  !said ? "" : "text" in said ? said.text : said.content.map((item) => (item.type === "text" ? item.text : "")).join("\n");
 
 function tools(host: FakeHost, followUps: string[], options: { delegate?: boolean } = {}) {
   const events: ChatEvent[] = [];
@@ -28,7 +34,7 @@ test("add_repo answers within its limit, and the user's later answer comes as a 
   const { served, requests } = tools(host, followUps);
   const addRepo = served.find((tool) => tool.name === "add_repo");
   const said = await addRepo?.run({ repo: "analytics", reason: "Dashboards" }, new AbortController().signal);
-  expect(said?.text).toContain("has not answered yet");
+  expect(textOf(said)).toContain("has not answered yet");
   requests.respond("req-1", { type: "allow", always: false });
   await flush();
   expect(host.added).toEqual(["analytics"]);
@@ -39,7 +45,7 @@ test("delegate leaves a delegated chat that takes too long to work on, its answe
   const host = new FakeHost();
   const { served } = tools(host, []);
   const said = await served.find((tool) => tool.name === "delegate")?.run({ prompt: "Review the diff" }, new AbortController().signal);
-  expect(said?.text).toContain("works on: its answer will come to you as a new message");
+  expect(textOf(said)).toContain("works on: its answer will come to you as a new message");
   expect(host.detached).toEqual(["sub-1"]);
 });
 
@@ -62,7 +68,7 @@ test("read_board and update_board reach the daemon for the chat, never asking th
     if (!tool) throw new Error(`no tool ${name}`);
     return tool.run(input, new AbortController().signal);
   };
-  expect(JSON.parse((await run("read_board", {})).text)).toEqual(BOARD);
+  expect(JSON.parse(textOf(await run("read_board", {})))).toEqual(BOARD);
   const ops: BoardOp[] = [{ op: "add", text: "Ticket 2", planned_on: "2026-12-01" }, { op: "set_status", id: "s2", status: "in_progress" }];
   expect(await run("update_board", { ops })).toEqual({ text: JSON.stringify(BOARD, null, 2), error: false });
   expect(host.boardChanges).toEqual([ops]);

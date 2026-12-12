@@ -7,7 +7,7 @@
 import type { Subprocess } from "bun";
 import { errorMessage, type Logger } from "../log.ts";
 import { type BrowserResult, type BrowserToolName, browserError } from "./tools.ts";
-import { chromeMark } from "./host.ts";
+import { chromeMark, type HostPlace } from "./host.ts";
 
 /** How long the host stays up without any chat's context. */
 export const IDLE_STOP_MS = 5 * 60_000;
@@ -16,7 +16,7 @@ const CALL_TIMEOUT_MS = 3 * 60_000;
 
 const STOPPED =
   "Chauffeur's browser stopped while this chat used it, and will start again at the next browser tool: this chat's " +
-  "tabs, logins and storage are gone.";
+  "tabs are gone, its logins and storage are as last saved.";
 
 export interface BrowserHostOptions {
   /** The command that runs the host: this sidecar's own binary in `browser-host` mode. */
@@ -66,20 +66,37 @@ export class BrowserHost {
   }
 
   /** Runs a chat's browser tool, starting the host if needed. */
-  async call(chatId: string, tool: BrowserToolName, args: unknown, chrome: string | undefined): Promise<BrowserResult> {
+  /**
+   * `signal`: the agent gave up on the call (the user interrupted the turn). The call answers at
+   * once, and the host cancels it.
+   */
+  async call(chatId: string, tool: BrowserToolName, args: unknown, browser: HostPlace, signal?: AbortSignal): Promise<BrowserResult> {
     this.cancelIdle();
     const lost = this.lost.delete(chatId);
     if (tool === "browser_close") this.open.delete(chatId);
     else this.open.add(chatId);
     let result: BrowserResult;
     try {
-      result = (await this.request("call", { chat: chatId, tool, args, chrome }, this.options.callTimeoutMs ?? CALL_TIMEOUT_MS)) as BrowserResult;
+      const params = { chat: chatId, tool, args, chrome: browser.chrome, dir: browser.dir };
+      const answer = this.request("call", params, this.options.callTimeoutMs ?? CALL_TIMEOUT_MS) as Promise<BrowserResult>;
+      result = signal ? await Promise.race([answer, this.cancelled(chatId, tool, signal)]) : await answer;
     } catch (error) {
       result = browserError(`Chauffeur's browser could not run ${tool}: ${errorMessage(error)}`);
     }
     if (lost && tool !== "browser_close") result.content.unshift({ type: "text", text: STOPPED });
     this.scheduleIdle();
     return result;
+  }
+
+  private cancelled(chatId: string, tool: BrowserToolName, signal: AbortSignal): Promise<BrowserResult> {
+    return new Promise((resolve) => {
+      const stop = () => {
+        if (this.running) void this.request("cancel", { chat: chatId }, 10_000).catch(() => {});
+        resolve(browserError(`${tool} was cancelled: the user interrupted the turn.`));
+      };
+      if (signal.aborted) stop();
+      else signal.addEventListener("abort", stop, { once: true });
+    });
   }
 
   /** A chat's session ended: its context closes, and its memory comes back. */

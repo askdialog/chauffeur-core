@@ -23,7 +23,7 @@ const ELEMENT = z
 
 const OWN =
   "Runs in Chauffeur's browser: the user's Google Chrome, without a window, with a browser context of this chat's " +
-  "own (its cookies, storage and tabs are seen by no other chat).";
+  "own (its cookies, storage and tabs are seen by no other chat; its logins are kept for its next sessions).";
 
 /** Every tool, its description and its input, by name without the `mcp__chauffeur__` prefix. */
 export const BROWSER_TOOLS = {
@@ -41,8 +41,9 @@ export const BROWSER_TOOLS = {
   },
   browser_snapshot: {
     description:
-      "Capture the accessibility snapshot of this chat's current page: its elements with their refs, which the other " +
-      "browser tools take as `target`. Better than a screenshot for acting on the page.",
+      "Capture the whole accessibility snapshot of this chat's current page: its elements with their refs, which the " +
+      "other browser tools take as `target`. Better than a screenshot for acting on the page. After an action, the " +
+      "tools give only what changed since the snapshot you last saw when that is shorter; this one always gives the whole.",
     input: {},
     readOnly: true,
   },
@@ -128,6 +129,13 @@ export const BROWSER_TOOLS = {
       target: TARGET.optional().describe("An element's ref, to capture that element only."),
       element: ELEMENT,
       scale: z.enum(["css", "device"]).optional().describe("One pixel per CSS pixel (default), or per device pixel."),
+      devicePixelRatio: z
+        .union([z.literal(1), z.literal(2)])
+        .optional()
+        .describe(
+          "2 draws this capture at a Retina display's scale, as the user's Chrome shows the page (sharper text and images, " +
+            "a four times larger image); 1, the default, as the browser runs. Use 2 only when the capture needs it.",
+        ),
     },
     readOnly: true,
   },
@@ -154,10 +162,79 @@ export const BROWSER_TOOLS = {
   },
   browser_network_requests: {
     description:
-      "The network requests of this chat's pages, the latest 200, oldest first, each with its status. Images, " +
-      "stylesheets, fonts and scripts that loaded are left out unless `includeStatic` is set.",
+      "The network requests of this chat's pages, the latest 200, oldest first, each with its number and status " +
+      "(browser_network_request gives one's detail). Images, stylesheets, fonts and scripts that loaded are left out " +
+      "unless `includeStatic` is set.",
     input: { includeStatic: z.boolean().optional().describe("Also list the static resources that loaded.") },
     readOnly: true,
+  },
+  browser_network_request: {
+    description:
+      "The detail of one network request of browser_network_requests, by its number: its headers both ways, the data " +
+      "it sent, its timing, and its response body when the browser still has it (text, cut at 20,000 characters).",
+    input: { id: z.number().int().min(1).describe("The request's number, as browser_network_requests lists it (#12).") },
+    readOnly: true,
+  },
+  browser_drag: {
+    description: "Drag an element and drop it onto another, then return the page's snapshot.",
+    input: {
+      startTarget: TARGET.describe("The ref of the element to drag."),
+      startElement: ELEMENT,
+      endTarget: TARGET.describe("The ref of the element to drop it onto."),
+      endElement: ELEMENT,
+    },
+    readOnly: false,
+  },
+  browser_drop: {
+    description:
+      "Drop local files onto an element, as a user dragging them from their desktop would (a drop zone), then return the " +
+      "page's snapshot. For a file input, click it and use browser_file_upload instead.",
+    input: {
+      target: TARGET,
+      element: ELEMENT,
+      paths: z.array(z.string()).min(1).describe("Absolute paths of the files to drop."),
+    },
+    readOnly: false,
+  },
+  browser_resize: {
+    description: "Resize this chat's current tab to a viewport of this size, in CSS pixels (a phone's, a tablet's…).",
+    input: {
+      width: z.number().int().min(200).max(4000).describe("The viewport's width."),
+      height: z.number().int().min(200).max(4000).describe("The viewport's height."),
+    },
+    readOnly: false,
+  },
+  browser_emulate_media: {
+    description:
+      "Emulate CSS media features in the current tab: a color scheme, print media, reduced motion, forced colors or " +
+      "contrast. By default the page follows the user's system as their Chrome does; `null` for a feature returns to it.",
+    input: {
+      media: z.enum(["screen", "print"]).nullable().optional().describe("The media type."),
+      colorScheme: z.enum(["light", "dark", "no-preference"]).nullable().optional().describe("prefers-color-scheme."),
+      reducedMotion: z.enum(["reduce", "no-preference"]).nullable().optional().describe("prefers-reduced-motion."),
+      forcedColors: z.enum(["active", "none"]).nullable().optional().describe("forced-colors."),
+      contrast: z.enum(["more", "no-preference"]).nullable().optional().describe("prefers-contrast."),
+    },
+    readOnly: false,
+  },
+  browser_find: {
+    description:
+      "Find elements of the current page by their role and accessible name, or by their text, and return each match's " +
+      "part of the snapshot with its refs: quicker than reading a whole snapshot of a long page.",
+    input: {
+      role: z.string().optional().describe("An ARIA role: button, link, textbox, heading, checkbox…"),
+      name: z.string().optional().describe("With `role`: the accessible name to match."),
+      text: z.string().optional().describe("Without `role`: the text to match."),
+      exact: z.boolean().optional().describe("Match the name or the text exactly, case included."),
+    },
+    readOnly: true,
+  },
+  browser_pdf_save: {
+    description:
+      "Save the current page as a PDF in this chat's own folder, and return its path. Files the page downloads are saved " +
+      "there too, their paths given with the next snapshot. The folder is emptied when this chat's browser closes.",
+    input: { filename: z.string().optional().describe("The file's name, the page's title by default.") },
+    readOnly: false,
   },
   browser_tabs: {
     description: "List, open, select or close the tabs of this chat (other chats' tabs are never seen).",
@@ -185,8 +262,8 @@ export const BROWSER_TOOLS = {
   },
   browser_close: {
     description:
-      "Close this chat's browser: its tabs, cookies and storage are gone, and its memory is given back. The next " +
-      "browser tool starts afresh.",
+      "Close this chat's browser: its tabs, cookies and storage are gone, its saved logins forgotten, and its memory is " +
+      "given back. The next browser tool starts afresh, logged out.",
     input: {},
     readOnly: false,
   },
@@ -209,7 +286,23 @@ export function browserToolSchema(name: BrowserToolName): JsonValue {
 }
 
 /** What a session needs to call the browser tools: the host, scoped to the chat. */
-export type BrowserCall = (tool: BrowserToolName, args: unknown) => Promise<BrowserResult>;
+export type BrowserCall = (tool: BrowserToolName, args: unknown, signal?: AbortSignal) => Promise<BrowserResult>;
+
+/**
+ * The one browser tool that is not allowed by the chat itself: it can send any local file to a
+ * site, so it goes through the session's permission rules, as other sensitive tools do.
+ */
+export const FILE_UPLOAD = "browser_file_upload";
+
+/** What the user is asked for an upload: the files it would send. */
+export function uploadTitle(args: unknown): string {
+  const paths = (args as { paths?: unknown } | null)?.paths;
+  const files = Array.isArray(paths) ? paths.filter((p): p is string => typeof p === "string") : [];
+  return files.length > 0 ? `Upload ${files.join(", ")} to the page?` : "Cancel the page's file chooser?";
+}
+
+/** The answer when the user did not allow an upload. */
+export const UPLOAD_REFUSED = "The user did not allow this upload: no file was sent. Go on without it, or ask the user.";
 
 /** A tool's answer when it could not run at all. */
 export function browserError(text: string): BrowserResult {

@@ -35,6 +35,7 @@ import {
   TOOLS_DESCRIPTION,
 } from "../repo-tools.ts";
 import type { DynamicToolCallParams, DynamicToolCallResponse, DynamicToolSpec } from "./protocol.ts";
+import { DESIGN_BROWSER } from "../design-browser.ts";
 import { BROWSER_TOOL_NAMES, BROWSER_TOOLS, type BrowserCall, browserToolSchema, isBrowserTool } from "../../browser/tools.ts";
 
 /**
@@ -58,17 +59,24 @@ export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure
           : []),
         { type: "function", name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: NO_INPUT_SCHEMA },
         { type: "function", name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_SCHEMA },
-        ...(options.browser
-          ? BROWSER_TOOL_NAMES.map((name) => ({
-              type: "function" as const,
-              name,
-              description: BROWSER_TOOLS[name].description,
-              inputSchema: browserToolSchema(name),
-            }))
-          : []),
+        ...(options.browser ? browserSpecs() : []),
       ],
     },
   ];
+}
+
+/** A design chat's browser on the shared host: the browser tools, in the namespace its instructions name. */
+export function codexDesignBrowserTools(): DynamicToolSpec[] {
+  return [{ type: "namespace", name: DESIGN_BROWSER, description: "A browser without a window, to check the design's screens.", tools: browserSpecs() }];
+}
+
+function browserSpecs() {
+  return BROWSER_TOOL_NAMES.map((name) => ({
+    type: "function" as const,
+    name,
+    description: BROWSER_TOOLS[name].description,
+    inputSchema: browserToolSchema(name),
+  }));
 }
 
 /**
@@ -104,7 +112,9 @@ export async function codexToolCall(
   requests: PendingRequests,
   options: AddRepoOptions & { detach?: AbortSignal } = {},
 ): Promise<DynamicToolCallResponse> {
-  if (params.namespace === CHAUFFEUR_TOOLS && isBrowserTool(params.tool)) return browserCall(host.browser, params);
+  if ((params.namespace === CHAUFFEUR_TOOLS || params.namespace === DESIGN_BROWSER) && isBrowserTool(params.tool)) {
+    return browserCall(host.browser, params, options.signal);
+  }
   let answer: ToolText;
   if (params.namespace !== CHAUFFEUR_TOOLS) answer = { text: `Chauffeur has no tool ${params.tool}.`, error: true };
   else if (params.tool === LIST_REPOS) answer = await listRepos(host);
@@ -122,12 +132,12 @@ export async function codexToolCall(
  * A browser tool, its images given to the model as data URLs. A thread keeps the tools it started
  * with: one given the browser before the user turned it off is told so.
  */
-async function browserCall(browser: BrowserCall | undefined, params: DynamicToolCallParams): Promise<DynamicToolCallResponse> {
+async function browserCall(browser: BrowserCall | undefined, params: DynamicToolCallParams, signal?: AbortSignal): Promise<DynamicToolCallResponse> {
   if (!browser || !isBrowserTool(params.tool)) {
     const off = "Chauffeur's browser is turned off in Chauffeur's settings: use another way to browse, or ask the user to turn it on.";
     return { contentItems: [{ type: "inputText", text: off }], success: false };
   }
-  const result = await browser(params.tool, params.arguments);
+  const result = await browser(params.tool, params.arguments, signal);
   return {
     contentItems: result.content.map((item) =>
       item.type === "text" ? { type: "inputText", text: item.text } : { type: "inputImage", imageUrl: `data:${item.mimeType};base64,${item.data}` },

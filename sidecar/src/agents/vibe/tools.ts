@@ -32,6 +32,17 @@ import {
   type ToolText,
 } from "../repo-tools.ts";
 import type { ServedTool } from "../acp/tools-server.ts";
+import { BROWSER_TOOL_NAMES, BROWSER_TOOLS, type BrowserCall, browserToolSchema } from "../../browser/tools.ts";
+
+/** Chauffeur's browser tools, for a session given the browser. */
+export function vibeBrowserTools(call: BrowserCall): ServedTool[] {
+  return BROWSER_TOOL_NAMES.map((name) => ({
+    name,
+    description: BROWSER_TOOLS[name].description,
+    inputSchema: browserToolSchema(name),
+    run: (input, signal) => call(name, input, signal),
+  }));
+}
 
 export const ANSWER_WITHIN_MS = 45_000;
 
@@ -44,7 +55,7 @@ export interface VibeToolsOptions {
   answerWithinMs?: number;
 }
 
-export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost & BoardToolsHost, requests: PendingRequests, options: VibeToolsOptions): ServedTool[] {
+export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost & BoardToolsHost & { browser?: BrowserCall }, requests: PendingRequests, options: VibeToolsOptions): ServedTool[] {
   const within = options.answerWithinMs ?? ANSWER_WITHIN_MS;
   const tools: ServedTool[] = [
     { name: LIST_REPOS, description: LIST_REPOS_DESCRIPTION, inputSchema: NO_INPUT_SCHEMA, run: () => listRepos(host) },
@@ -84,7 +95,7 @@ export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost & BoardToo
       },
     });
   }
-  return tools;
+  return host.browser ? [...tools, ...vibeBrowserTools(host.browser)] : tools;
 }
 
 async function answerWithin(promise: Promise<ToolText>, ms: number): Promise<ToolText | undefined> {

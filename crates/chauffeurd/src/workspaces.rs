@@ -2963,6 +2963,10 @@ impl WorkspaceManager {
         if let Err(error) = crate::explore_tmp::remove(&d.paths.explore_tmp_root, &row.id) {
             errors.push(format!("temporary folder: {error}"));
         }
+        // The chats' browser downloads and logins: never kept past the workspace.
+        if let Err(error) = crate::agent_browser::remove_workspace(&d.paths.home, &row.id) {
+            errors.push(format!("browser folder: {error}"));
+        }
         d.terminals.close_workspace(&row.id);
         d.procs.stop_workspace(&row.id).await;
         let killed = procs::kill_inside(&root, Duration::from_secs(3)).await;
