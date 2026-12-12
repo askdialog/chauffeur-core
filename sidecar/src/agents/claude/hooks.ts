@@ -50,6 +50,7 @@ export function buildHooks(
   sources?: { clones: SourceClone[]; cwd: string },
   board?: string,
   unattended?: string[],
+  readOnlyTool: ReadOnlyTool = async () => false,
 ): Hooks {
   const worktreeCreate: HookCallback = async (input) => {
     if (input.hook_event_name !== "WorktreeCreate") return {};
@@ -80,8 +81,9 @@ export function buildHooks(
         : [guardWorktreeAdd, guardAddRepo];
   if (unattended) bash.push(guardUnattended(unattended));
   const preToolUse: HookCallbackMatcher[] = [{ matcher: "Bash", hooks: bash }];
-  // A review fix's chat: no MCP tool but Chauffeur's, whatever the permission mode allows.
-  if (unattended) preToolUse.push({ hooks: [guardUnattendedTools] });
+  // A review fix's chat: no MCP tool but Chauffeur's and read-only ones, whatever the permission
+  // mode allows.
+  if (unattended) preToolUse.push({ hooks: [guardUnattendedTools(readOnlyTool)] });
   // Every tool, no matcher: the guards pick the file-writing ones (and Bash) by name themselves.
   // A confined session's guard says why the board is refused, rather than why its own folder
   // is the only one it writes.
@@ -114,12 +116,21 @@ export function guardUnattended(protectedBranches: string[]): HookCallback {
   };
 }
 
-/** PreToolUse on every tool, in a review fix's chat: denies MCP tools that are not Chauffeur's. */
-export const guardUnattendedTools: HookCallback = async (input) => {
-  if (input.hook_event_name !== "PreToolUse") return {};
-  const refusal = unattendedToolRefusal(input.tool_name);
-  return refusal === undefined ? {} : denied(refusal);
-};
+/** Whether an MCP tool, by its full name (`mcp__<server>__<tool>`), is one its server marks read-only. */
+export type ReadOnlyTool = (toolName: string) => Promise<boolean>;
+
+/**
+ * PreToolUse on every tool, in a review fix's chat: denies MCP tools that are neither Chauffeur's
+ * nor marked read-only by their server.
+ */
+export function guardUnattendedTools(readOnlyTool: ReadOnlyTool): HookCallback {
+  return async (input) => {
+    if (input.hook_event_name !== "PreToolUse") return {};
+    if (unattendedToolRefusal(input.tool_name) === undefined) return {};
+    const refusal = unattendedToolRefusal(input.tool_name, await readOnlyTool(input.tool_name));
+    return refusal === undefined ? {} : denied(refusal);
+  };
+}
 
 /** PreToolUse on Bash, in an exploration: denies git and GitHub writes, even once approved. */
 export const guardReadOnly: HookCallback = bashGuard(writesOutsideTheCheckout, READ_ONLY_DENIAL);
