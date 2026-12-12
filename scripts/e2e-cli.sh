@@ -49,6 +49,7 @@ repo_order = ["beta", "alpha"]
 branch_prefix = "e2e"
 clone_roots = ["$T/clones"]
 port_range_start = 47100
+codex_auto_update = false
 linear_enabled = false
 daily_review = { enabled = false }
 # The developer's own Ollama is never started for search.

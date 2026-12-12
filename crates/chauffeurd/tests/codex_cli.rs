@@ -202,3 +202,20 @@ for line in sys.stdin:
     );
     assert_eq!(catalog().await, "0.172.0");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scheduled_codex_updates_default_on_and_respect_the_saved_preference() {
+    let f = Fixture::new().await;
+    assert!(f.daemon.settings.get().codex_auto_update);
+    f.daemon.codex_cli.check_for_update(&f.daemon).await;
+    assert_eq!(f.after_update().await.version.as_deref(), Some("0.172.0"));
+
+    let call = serde_json::from_value(json!({
+        "method": "settings.set", "params": { "codex_auto_update": false }
+    }))
+    .unwrap();
+    rpc::handle(&f.daemon, call).await.unwrap();
+    std::fs::write(f.fake.join("version"), "0.167.0").unwrap();
+    f.daemon.codex_cli.check_for_update(&f.daemon).await;
+    assert_eq!(f.after_update().await.version.as_deref(), Some("0.167.0"));
+}

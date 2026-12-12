@@ -212,7 +212,7 @@ case "\$1 \$2 \$3" in
       *"--dry-run"*) echo "/usr/bin/ssh -t -i $T/user/.ssh/google_compute_engine -o HostKeyAlias=compute.42 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes e2e@127.0.0.1" ;;
       *"--command bash -s"*)
         cat > "\$F/install.sh"
-        printf 'github_org = ""\ngithub_sources = false\nport_range_start = 47900\nlinear_enabled = false\n[office]\nurl = ""\n' > "$T/wrk/.chauffeur/settings.toml"
+        printf 'github_org = ""\ngithub_sources = false\nport_range_start = 47900\ncodex_auto_update = false\nlinear_enabled = false\n[office]\nurl = ""\n' > "$T/wrk/.chauffeur/settings.toml"
         HOME="$T/wrk/home" CHAUFFEUR_HOME="$T/wrk/.chauffeur" CHAUFFEUR_WORKSPACES_DIR="$T/wrk/workspaces" \\
           CHAUFFEUR_REPOS_DIR="$T/wrk/repos" CHAUFFEUR_PORT_OVERRIDE=0 CHAUFFEURD="$BIN/chauffeurd" \\
           CHAUFFEUR_GCLOUD="$T/fake/gcloud" \\
@@ -273,6 +273,7 @@ default_repos = ["alpha"]
 branch_prefix = "e2e"
 clone_roots = ["$T/clones"]
 port_range_start = $port
+codex_auto_update = false
 linear_enabled = false
 TOML
   port=$((port + 100))

@@ -39,6 +39,7 @@ export const SETTINGS_OPTIONS: readonly SettingsOption[] = [
   { section: "llms", label: "Model for chauffeur new", target: "cli-model-switch", keywords: "cli default"  },
   { section: "daily-review", label: "Daily session review", target: "daily-review-enabled", keywords: "schedule 18:00"  },
   { section: "daily-review", label: "Daily review model", target: "daily-review-model-override", keywords: "agent"  },
+  { section: "agents", label: "Automatically update Codex", target: "codex-auto-update", keywords: "CLI automatic updates models" },
   { section: "agents", label: "Idle agents", target: "idle-minutes", keywords: "memory timeout"  },
   { section: "agents", label: "Suggest my next message", target: "prompt-suggestions", keywords: "prompt suggestions"  },
   { section: "sleep", label: "Wake for the daily review", target: "daily-review-wake", keywords: "schedule"  },

@@ -812,6 +812,14 @@ function Agents({ settings, update, busy }: SectionProps) {
         onChange={(on) => void update({ agent_browser: on })}
         testId="agent-browser"
       />
+      <Switch
+        label="Automatically update Codex"
+        hint="Check for Codex CLI updates at startup and every hour. Working chats finish their current turn."
+        on={settings.codex_auto_update}
+        disabled={busy}
+        onChange={(on) => void update({ codex_auto_update: on })}
+        testId="codex-auto-update"
+      />
       <CodexCliSettings />
     </>
   );

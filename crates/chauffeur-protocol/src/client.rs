@@ -4218,6 +4218,9 @@ pub struct AppSettings {
     /// After each turn, Claude suggests the user's next message, offered in the empty composer
     /// (`prompt_suggestions`).
     pub prompt_suggestions: bool,
+    /// Install Codex CLI updates in the background.
+    #[serde(default)]
+    pub codex_auto_update: bool,
     /// Chats browse with Chauffeur's browser, one shared Chrome with a context per chat, instead
     /// of the user's own Playwright MCP servers (`agent_browser`;
     /// docs/adr/shared-browser-for-agents.md).
@@ -4610,6 +4613,8 @@ pub struct SettingsUpdate {
     pub prompt_suggestions: Option<bool>,
     #[serde(default)]
     pub agent_browser: Option<bool>,
+    #[serde(default)]
+    pub codex_auto_update: Option<bool>,
     /// Empty removes it: the first favorite of the model picker again.
     #[serde(default)]
     pub default_agent: Option<String>,

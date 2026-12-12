@@ -72,6 +72,7 @@ default_repos = ["alpha"]
 branch_prefix = "e2e"
 clone_roots = ["$T/clones"]
 port_range_start = $port
+codex_auto_update = false
 linear_enabled = false
 TOML
   port=$((port + 100))
