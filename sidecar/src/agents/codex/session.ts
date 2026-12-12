@@ -51,7 +51,7 @@ import { readSessionMeta, readThreadHistory } from "./history.ts";
 import { compactCodexHistory, compactionSummary, type JevAsker, jevAsker, removedTokens } from "./jev.ts";
 import { mergeRepoLayers, readRepoLayers, type RepoLayer, threadOverrides, withRepoLayers } from "./repo-config.ts";
 import { DELEGATE } from "../delegate-tool.ts";
-import { codexChauffeurTools, codexToolCall, type FinishedToolCall, hasBoardTools, hasBrowserTools, heldBackDelegate } from "./repo-tools.ts";
+import { codexChauffeurTools, codexDesignBrowserTools, codexToolCall, type FinishedToolCall, hasBoardTools, hasBrowserTools, heldBackDelegate } from "./repo-tools.ts";
 import { playwrightServers } from "../../browser/user-playwright.ts";
 import { codexSkills, repoSkillRoots, skillInput } from "./skills.ts";
 import {
@@ -546,7 +546,7 @@ export class CodexSession implements AgentSession {
       config: {
         ...threadOverrides(repoConfig, {
           ...threadConfig(design ? [] : this.params.additional_directories, trust, exploration, socket, this.params.gitlab_host),
-          ...(design ? designThreadConfig(design) : {}),
+          ...(design ? designThreadConfig(design, !!this.params.browser) : {}),
           ...playwrightOff,
         }),
         // Codex has no metadata for a local model: it would assume a hosted model's window.
@@ -558,7 +558,8 @@ export class CodexSession implements AgentSession {
     // A design chat adds no repo, delegates nothing and keeps no board: no Chauffeur tools. An
     // exploration's agent has no CLI: `session_ensure` is its `chauffeur session ensure`.
     const tools = { delegate: this.params.delegate, sessionEnsure: this.params.read_only, browser };
-    this.threadSettings = { ...common, ...instructions(!design), dynamicTools: design ? [] : codexChauffeurTools(tools) };
+    const designTools = design && this.params.browser ? codexDesignBrowserTools() : [];
+    this.threadSettings = { ...common, ...instructions(!design), dynamicTools: design ? designTools : codexChauffeurTools(tools) };
     const response = resumed
       ? await this.resumeThread(server, resumed, { ...common, ...instructions(!design && hasBoardTools(resumedTools)) })
       : await server.request("thread/start", this.threadSettings);

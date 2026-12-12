@@ -56,6 +56,19 @@ describe("the user's own Playwright servers", () => {
     expect(found.plugins).toEqual(["playwright@claude-plugins-official"]);
   });
 
+  test("a Claude design chat's headless browser is the shared host's, and the user's Playwright stays", () => {
+    const designBrowser = createSdkMcpServer({ name: "headless-browser", tools: [] });
+    const options = buildClaudeOptions(startParams({ browser: BROWSER, design_dir: "/w/.chauffeur/designs/c" }), {
+      ...optionDeps,
+      designBrowser,
+      userPlaywright: { servers: ["playwright"], plugins: [] },
+    });
+    expect(options.mcpServers?.["headless-browser"]).toBe(designBrowser);
+    expect((options.settings as Settings | undefined)?.deniedMcpServers).toBeUndefined();
+    const own = buildClaudeOptions(startParams({ design_dir: "/w/.chauffeur/designs/c" }), optionDeps);
+    expect(own.mcpServers?.["headless-browser"]).toMatchObject({ type: "stdio", command: "npx" });
+  });
+
   test("a Claude chat given the browser leaves them out of its session and allows the browser tools", () => {
     const deps = { ...optionDeps, repoTools: createSdkMcpServer({ name: "chauffeur", tools: [] }) };
     const userPlaywright = { servers: ["playwright"], plugins: ["playwright@claude-plugins-official"] };
@@ -135,6 +148,23 @@ describe("Codex's browser tools", () => {
     await session.stop();
     return start;
   }
+
+  test("a design chat's headless browser runs on the shared host when given the browser, the user's Playwright kept", async () => {
+    const design = { design_dir: "/w/.chauffeur/designs/c", cwd: "/w/.chauffeur/designs/c" };
+    const shared = await threadStart({ ...design, browser: BROWSER });
+    expect(Object.keys(shared.config).filter((key) => key.startsWith("mcp_servers."))).toEqual([]);
+    const namespaces = shared.dynamicTools as Array<{ name: string; tools: Array<{ name: string }> }>;
+    expect(namespaces.map((n) => n.name)).toEqual(["headless-browser"]);
+    expect(namespaces[0]!.tools.map((t) => t.name)).toContain("browser_navigate");
+
+    const own = await threadStart(design);
+    expect(own.config["mcp_servers.headless-browser"]).toMatchObject({ command: "npx" });
+    expect(own.dynamicTools).toEqual([]);
+
+    const host = Object.assign(new FakeHost(), { browser: async (tool: string) => ({ content: [{ type: "text" as const, text: `ran ${tool}` }] }) });
+    const call = { threadId: "t", turnId: "u", callId: "c", namespace: "headless-browser", tool: "browser_snapshot", arguments: {} };
+    expect((await codexToolCall(call, host, new PendingRequests(() => {}))).contentItems).toEqual([{ type: "inputText", text: "ran browser_snapshot" }]);
+  });
 
   test("a thread given the browser turns the user's Playwright servers off for itself only", async () => {
     const on = await threadStart({ browser: BROWSER });

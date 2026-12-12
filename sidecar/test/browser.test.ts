@@ -340,6 +340,17 @@ describe.skipIf(!CHROME)("the browser host", () => {
   );
 
   test(
+    "a design chat's screens, files of its folder, open in its own context",
+    async () => {
+      const screen = join(HOME, "screen.html");
+      await Bun.write(screen, "<!doctype html><title>Checkout screen</title><h1>Pay now</h1>");
+      expect(textOf(await call("design", "browser_navigate", { url: `file://${screen}` }))).toContain('heading "Pay now"');
+      await host.closeChat("design");
+    },
+    30_000,
+  );
+
+  test(
     "a dialog stops the page until the agent answers it",
     async () => {
       await call("d", "browser_navigate", { url: `${origin}/dialog` });

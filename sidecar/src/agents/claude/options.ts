@@ -187,6 +187,8 @@ export interface OptionDeps {
   repoTools?: McpSdkServerConfigWithInstance;
   /** The user's memories of the workspace's repos, read from their clones for this session. */
   memories?: CloneMemory[];
+  /** A design chat's browser on Chauffeur's shared host, when the chat was given it. */
+  designBrowser?: McpSdkServerConfigWithInstance;
   /** The user's own Playwright MCP servers, left out of a session given Chauffeur's browser. */
   userPlaywright?: ClaudePlaywright;
 }
@@ -252,7 +254,7 @@ export function buildClaudeOptions(params: SessionStartParams, deps: OptionDeps)
     options.allowDangerouslySkipPermissions = false;
     options.disallowedTools = DESIGN_DISALLOWED_TOOLS;
     options.sandbox = designSandbox(params.additional_directories, params.gitlab_host);
-    options.mcpServers = { [DESIGN_BROWSER]: designBrowser(params.design_dir) };
+    options.mcpServers = { [DESIGN_BROWSER]: deps.designBrowser ?? designBrowser(params.design_dir) };
   } else if (params.read_only) {
     options.permissionMode = "plan";
     options.allowDangerouslySkipPermissions = false;

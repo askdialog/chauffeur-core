@@ -46,9 +46,10 @@ fn gone(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// Chauffeur's browser for a chat's agent, whatever the agent, but an exploration's or a design
-/// chat's (`apart`), when the user turned it on and a Chrome is found. Without one the chat keeps
-/// the user's own browser tools.
+/// Chauffeur's browser for a chat's agent, whatever the agent, but an exploration's (`apart`), when
+/// the user turned it on and a Chrome is found. A design chat gets it as its `headless-browser`.
+/// Without one the chat keeps the user's own browser tools, and a design chat its own
+/// `headless-browser` server.
 pub fn for_chat(
     d: &Daemon,
     settings: &UserSettings,

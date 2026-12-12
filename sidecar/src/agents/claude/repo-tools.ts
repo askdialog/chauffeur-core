@@ -114,6 +114,14 @@ export function claudeRepoTools(
   });
 }
 
+/**
+ * A design chat's browser on the shared host: an in-process server under the name its
+ * instructions give (`headless-browser`), its tools Chauffeur's browser tools.
+ */
+export function claudeDesignBrowser(name: string, call: BrowserCall): McpSdkServerConfigWithInstance {
+  return createSdkMcpServer({ name, version: SIDECAR_VERSION, tools: browserTools(call) });
+}
+
 /** The browser tools: loaded with the server's others, as the server's `alwaysLoad` makes them. */
 function browserTools(call: BrowserCall) {
   return BROWSER_TOOL_NAMES.map((name) => {
