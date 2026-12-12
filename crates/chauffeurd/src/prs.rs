@@ -110,7 +110,13 @@ pub async fn overview(daemon: &Arc<Daemon>) -> Result<Vec<WorkspacePrs>> {
         let forge = daemon.settings.get().forge;
         let listings: HashMap<String, Option<Vec<Value>>> =
             futures_util::future::join_all(clones.into_iter().map(|clone| async move {
-                let prs = open_prs(forge, &daemon.shell_env, Path::new(clone)).await;
+                let prs = open_prs(
+                    forge,
+                    &daemon.shell_env,
+                    Path::new(clone),
+                    &format!("{STATUS_FIELDS},{IDENTITY_FIELDS}"),
+                )
+                .await;
                 (clone.to_string(), prs)
             }))
             .await
@@ -551,12 +557,16 @@ fn is_object_id(oid: &str) -> bool {
 
 /// Every open PR of the clone's repo, as `pr_list` gives them; `None` when the forge's CLI fails.
 /// A GitLab's carry no pipeline: a pipeline's end shows at the next full read.
-async fn open_prs(forge: Forge, env: &ShellEnv, clone: &Path) -> Option<Vec<Value>> {
+pub(crate) async fn open_prs(
+    forge: Forge,
+    env: &ShellEnv,
+    clone: &Path,
+    fields: &str,
+) -> Option<Vec<Value>> {
     match forge {
         Forge::Github => {
-            let fields = format!("{STATUS_FIELDS},{IDENTITY_FIELDS}");
             let args = [
-                "pr", "list", "--state", "open", "--limit", "200", "--json", &fields,
+                "pr", "list", "--state", "open", "--limit", "200", "--json", fields,
             ];
             gh_json(env, clone, &args).await
         }

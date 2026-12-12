@@ -42,6 +42,7 @@ import { sidebarGroups, visibleRows } from "./lib/workspaceOrder";
 
 import { GlobalExtensionView } from "./extensions";
 import { BrandEditor } from "./components/BrandEditor";
+import { useSidebarPrOverview } from "./state/workspacePrs";
 import { refreshGitlab } from "./state/gitlab";
 
 export function App() {
@@ -59,6 +60,8 @@ export function App() {
   const reviewsShown = useApp((s) => s.reviewsShown);
   const sharingShown = useApp((s) => s.sharingShown);
   const officeShown = useApp((s) => s.officeShown);
+  const showPrs = useApp((s) => !!s.appearance?.sidebar_pr_status);
+  useSidebarPrOverview(!sidebarHidden && !officeShown && showPrs);
   const brandEditor = useApp((s) => s.brandEditor);
   // The Office is there only while it shows: closed, it lets go of its scene, models and textures,
   // so that it costs nothing to whoever does not look at it.
