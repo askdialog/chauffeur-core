@@ -217,7 +217,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [One shared Chrome for every chat's browser, with a context per chat](shared-browser-for-agents.md) | 2026-12-11 | accepted |
 | [Automatically update the Codex CLI by default](automatic-codex-updates.md) | 2026-12-12 | accepted |
 | [A memory guard frees idle agents and names who uses the memory](memory-guard.md) | 2026-12-12 | measurement and late connections superseded by [memory-guard-footprint-and-standing-warning](memory-guard-footprint-and-standing-warning.md) |
-| [Excluding the workspaces folder from Spotlight: guided, never automatic](spotlight-exclusion-guided.md) | 2026-12-12 | accepted |
+| [Excluding Chauffeur's folder from Spotlight: guided, never automatic](spotlight-exclusion-guided.md) | 2026-12-12 | accepted |
 | [Mac notification banners and Dock badge](mac-notifications.md) | 2026-12-13 | accepted |
 | [The memory guard counts the physical footprint, and an app connecting later finds its warning](memory-guard-footprint-and-standing-warning.md) | 2026-12-13 | accepted |
 | [Reinstall a Codex that no longer runs, beside the chat that could not start](reinstall-a-broken-codex.md) | 2026-12-13 | accepted |

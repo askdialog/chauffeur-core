@@ -4,7 +4,7 @@ import { folderName, guideSteps, offerExclusion, spotlightLabel, stillChecking }
 
 const status = (change: Partial<SpotlightStatus>): SpotlightStatus => ({
   state: "indexed",
-  folder: "/Users/me/chauffeur/workspaces",
+  folder: "/Users/me/chauffeur",
   offered: false,
   ...change,
 });
@@ -34,7 +34,7 @@ describe("stillChecking", () => {
 
 describe("spotlightLabel", () => {
   test("names each state, and hides the row where there is no Spotlight", () => {
-    expect(spotlightLabel("indexed")).toBe("Indexes your workspaces");
+    expect(spotlightLabel("indexed")).toBe("Indexes your workspaces and clones");
     expect(spotlightLabel("excluded")).toBe("Excluded");
     expect(spotlightLabel("off")).toBe("Spotlight is off on this disk");
     expect(spotlightLabel("checking")).toBe("Checking…");
@@ -44,10 +44,10 @@ describe("spotlightLabel", () => {
 
 describe("guideSteps", () => {
   test("names the folder to drag as Finder shows it", () => {
-    expect(folderName("/Users/me/chauffeur/workspaces/")).toBe("workspaces");
-    const steps = guideSteps("/Users/me/chauffeur/workspaces");
+    expect(folderName("/Users/me/chauffeur/")).toBe("chauffeur");
+    const steps = guideSteps("/Users/me/chauffeur");
     expect(steps).toHaveLength(3);
     expect(steps[0]).toContain("Search Privacy…");
-    expect(steps[1]).toContain("“workspaces”");
+    expect(steps[1]).toContain("“chauffeur”");
   });
 });
