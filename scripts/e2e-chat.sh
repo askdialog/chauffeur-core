@@ -951,8 +951,38 @@ servers = [s["name"] for e in events if e["type"] == "mcp_status" for s in e["se
 assert not [n for n in servers if re.search("playwright", n, re.I)], servers' "$2"; }
 browsed browse-one "stored: first-chat"
 browsed browse-two "stored: none"
+
+echo "== 3e2. a chat's browser logins outlive its session: closed and reopened, the page still has its storage"
+ONE_CHAT=$(chat_id browse-one)
+c chat close "$ONE_CHAT" >/dev/null
+test -f "$CHAUFFEUR_HOME/browser/$(c --json show browse-one | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])')/$ONE_CHAT/state.json"
+c chat reopen "$ONE_CHAT" >/dev/null
+send_turn browse-one "$ONE_CHAT" "Open http://127.0.0.1:$SITE_PORT/ again with browser_navigate (without #set), then reply with the page's heading word."
+browsed browse-one "stored: first-chat"
+
+echo "== 3e3. the browser's file upload is put to the user, who may refuse it; nothing is sent"
+cat > "$SITE/upload.html" <<'HTML'
+<!doctype html><title>Upload</title><h1>Upload</h1><input type="file" aria-label="Report file">
+HTML
+echo "secret" > "$T/report.txt"
+TWO_CHAT=$(chat_id browse-two)
+c send browse-two "Open http://127.0.0.1:$SITE_PORT/upload.html with browser_navigate, click the 'Report file' input with browser_click, then upload $T/report.txt with browser_file_upload. Reply DONE." >/dev/null
+upload_request() { events "$TWO_CHAT" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+resolved = {e["request_id"] for e in events if e["type"] == "request_resolved"}
+open_ = [e for e in events if e["type"] == "permission_request" and e["tool_name"] == "mcp__chauffeur__browser_file_upload" and e["request_id"] not in resolved]
+print(open_[0]["request_id"] if open_ else "")'; }
+REQ=""
+for _ in $(seq 1 180); do REQ=$(upload_request); [ -n "$REQ" ] && break; sleep 1; done
+[ -n "$REQ" ] || { events "$TWO_CHAT" | grep -o '"name":"mcp__chauffeur__[^"]*"' | sort | uniq -c; echo "the model did not call browser_file_upload"; exit 1; }
+c respond browse-two "$REQ" deny >/dev/null
+c wait browse-two --timeout 240 | tail -1
+BROWSE_WS=$(c --json show browse-one | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])')
 c archive --force browse-one >/dev/null
 c archive --force browse-two >/dev/null
+# The chats' logins and downloads go with their workspace.
+test ! -e "$CHAUFFEUR_HOME/browser/$BROWSE_WS"
 kill "$SITE_PID"
 python3 -c 'import sys; p = sys.argv[1]; s = open(p).read(); open(p, "w").write(s.replace("agent_browser = true\n", "", 1))' "$CHAUFFEUR_HOME/settings.toml"
 
