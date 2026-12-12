@@ -868,45 +868,12 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
                 .to_string_lossy()
                 .into_owned(),
         }),
-        ClientCall::PrStatus(params) => to_value(PrStatusResult {
-            prs: prs::cached_status(daemon, &params.workspace).await?,
-        }),
-        ClientCall::PrOverview(_) => to_value(PrOverviewResult {
-            workspaces: prs::overview(daemon).await?,
-        }),
-        ClientCall::PrCheckMerges(_) => {
-            Box::pin(crate::merged_prs::check_open(daemon)).await?;
-            to_value(EmptyParams {})
-        }
-        ClientCall::PrMerge(params) => to_value(MergePrsResult {
-            outcomes: prs::merge(daemon, &params).await?,
-        }),
-        ClientCall::PrShipped(params) => {
-            let prs = crate::shipped::shipped(daemon, &params.since, params.team).await?;
-            let (projects, unassigned) = match params.team {
-                true => crate::shipped::board(daemon, &prs).await,
-                false => (Vec::new(), Vec::new()),
-            };
-            to_value(ShippedResult {
-                prs,
-                projects,
-                unassigned,
-            })
-        }
-        ClientCall::PrCreate(params) => {
-            let row = daemon.workspaces.row(&params.workspace)?;
-            crate::workspaces::read_only(&row, "it opens no pull request")?;
-            let statuses = prs::status(daemon, &row.id).await?;
-            let tickets: Vec<String> = row.tickets.iter().map(|t| t.identifier.clone()).collect();
-            let prompt = prs::create_prompt(
-                daemon.settings.get().forge,
-                &statuses,
-                &tickets,
-                params.draft,
-                params.instructions.as_deref(),
-            );
-            to_value(daemon.chats.send(&row.id, &prompt).await?)
-        }
+        call @ (ClientCall::PrStatus(_)
+        | ClientCall::PrOverview(_)
+        | ClientCall::PrCheckMerges(_)
+        | ClientCall::PrMerge(_)
+        | ClientCall::PrShipped(_)
+        | ClientCall::PrCreate(_)) => handle_prs(daemon, call).await,
         ClientCall::NewsState(_) => to_value(crate::news::state(daemon).await?),
         ClientCall::NewsMarkRead(params) => {
             daemon.store.mark_news_read(&params.ids)?;
@@ -1234,6 +1201,59 @@ fn handle_remote(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::RemoteCheck(params) => to_value(daemon.remote.check(&params.device_id)?),
         _ => unreachable!("only remote trust calls reach this handler"),
     }
+}
+
+/// Keep the PR futures off the dispatch stack when a transfer reenters it in debug builds.
+#[inline(never)]
+fn handle_prs(
+    daemon: &Arc<Daemon>,
+    call: ClientCall,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>> {
+    Box::pin(async move {
+        match call {
+            ClientCall::PrStatus(params) => to_value(PrStatusResult {
+                prs: prs::cached_status(daemon, &params.workspace).await?,
+            }),
+            ClientCall::PrOverview(_) => to_value(PrOverviewResult {
+                workspaces: prs::overview(daemon).await?,
+            }),
+            ClientCall::PrCheckMerges(_) => {
+                crate::merged_prs::check_open(daemon).await?;
+                to_value(EmptyParams {})
+            }
+            ClientCall::PrMerge(params) => to_value(MergePrsResult {
+                outcomes: prs::merge(daemon, &params).await?,
+            }),
+            ClientCall::PrShipped(params) => {
+                let prs = crate::shipped::shipped(daemon, &params.since, params.team).await?;
+                let (projects, unassigned) = match params.team {
+                    true => crate::shipped::board(daemon, &prs).await,
+                    false => (Vec::new(), Vec::new()),
+                };
+                to_value(ShippedResult {
+                    prs,
+                    projects,
+                    unassigned,
+                })
+            }
+            ClientCall::PrCreate(params) => {
+                let row = daemon.workspaces.row(&params.workspace)?;
+                crate::workspaces::read_only(&row, "it opens no pull request")?;
+                let statuses = prs::status(daemon, &row.id).await?;
+                let tickets: Vec<String> =
+                    row.tickets.iter().map(|t| t.identifier.clone()).collect();
+                let prompt = prs::create_prompt(
+                    daemon.settings.get().forge,
+                    &statuses,
+                    &tickets,
+                    params.draft,
+                    params.instructions.as_deref(),
+                );
+                to_value(daemon.chats.send(&row.id, &prompt).await?)
+            }
+            _ => unreachable!("only pull request calls reach this handler"),
+        }
+    })
 }
 
 /// Reviews: out of `handle_other`, whose poll frame is at the edge of a worker's stack when a
