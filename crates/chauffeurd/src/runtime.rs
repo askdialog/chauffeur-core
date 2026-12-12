@@ -65,6 +65,7 @@ async fn run(paths: Paths, extensions: Vec<crate::extensions::Registration>) -> 
     daemon.error_reports.spawn_flush(daemon.shutdown.clone());
     crate::idle::spawn(daemon.clone());
     crate::debug_mode::spawn(daemon.clone());
+    crate::memory_guard::spawn(daemon.clone());
     crate::search::spawn(daemon.clone());
     crate::power::spawn(daemon.clone());
     crate::codex_cli::spawn(daemon.clone());

@@ -4303,6 +4303,10 @@ pub struct WorkspaceDefaults {
     pub snapshot_retention_days: u32,
     /// Minutes without activity after which an agent's session closes (0 keeps them).
     pub idle_session_minutes: u32,
+    /// The memory guard's limit, in percent of the machine's memory, for what Chauffeur's
+    /// processes use together; 0 turns the guard off (docs/adr/memory-guard.md).
+    #[serde(default)]
+    pub memory_guard_percent: u32,
     /// A clone outside the clone folders, or another default branch, by repo.
     pub repos: Vec<RepoSetting>,
 }
@@ -4781,6 +4785,9 @@ pub struct WorkspaceDefaultsUpdate {
     pub snapshot_retention_days: Option<u32>,
     #[serde(default)]
     pub idle_session_minutes: Option<u32>,
+    /// 0 turns the memory guard off.
+    #[serde(default)]
+    pub memory_guard_percent: Option<u32>,
     /// The whole list: each `[repos.<name>]` gets the row's `path` and `default_branch`, its other
     /// keys (`scripts`, `env`…) kept; a table without a row is removed.
     #[serde(default)]

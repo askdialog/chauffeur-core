@@ -3154,9 +3154,10 @@ impl ChatManager {
 
     /// Closes the sessions of the chats idle for `after`, to free their memory; the sidecar keeps
     /// one that is still busy (a background task that will wake the agent). The next message
-    /// resumes the chat with its whole conversation.
-    pub async fn close_idle_sessions(&self, after: std::time::Duration) {
+    /// resumes the chat with its whole conversation. Returns the chats whose session closed.
+    pub async fn close_idle_sessions(&self, after: std::time::Duration) -> Vec<String> {
         let live: Vec<String> = self.live.lock().unwrap().iter().cloned().collect();
+        let mut closed = Vec::new();
         for id in live {
             if self.quiet_for(&id) < after {
                 continue;
@@ -3187,11 +3188,13 @@ impl ChatManager {
                     self.live.lock().unwrap().remove(&id);
                     self.kept_open.lock().unwrap().remove(&id);
                     tracing::info!(chat = %id, "idle session closed");
+                    closed.push(id);
                 }
                 Ok(result) => self.log_kept_open(&id, result.kept_by.unwrap_or_default()),
                 Err(error) => tracing::warn!(%error, chat = %id, "could not close an idle session"),
             }
         }
+        closed
     }
 
     /// Logs what keeps an idle chat's session, and its memory, open: once, then on each change, so

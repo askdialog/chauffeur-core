@@ -57,6 +57,7 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
                 as u32,
             snapshot_retention_days: settings.snapshot_retention_days.max(0) as u32,
             idle_session_minutes: settings.idle_session_minutes.min(u32::MAX.into()) as u32,
+            memory_guard_percent: settings.memory_guard_percent.min(100) as u32,
             repos: settings
                 .repos
                 .iter()
@@ -453,6 +454,12 @@ const TEMPLATE: &str = r#"# Chauffeur's settings. The app's Settings (⌘,) chan
 # nothing else runs there (the next nx command starts one). 0 keeps them.
 # idle_session_minutes = 30
 
+# The memory guard: when what Chauffeur launched (agents, their MCP servers, builds and browsers,
+# run scripts, terminals) uses more than this percent of the machine's memory together, the idle
+# agents' sessions close at once, and if that is not enough you are told who uses the most. A
+# working agent, a run script or a terminal is never stopped. 0 turns it off.
+# memory_guard_percent = 60
+
 # Keep the machine awake while agents work: "never"; "while_working" (no idle sleep, the display
 # may sleep, closing a laptop's lid still sleeps it); or "lid_closed" (macOS: no sleep at all,
 # even with the lid closed, through a sudoers rule the settings window installs with your
@@ -618,6 +625,10 @@ fn set_workspace_limits(d: &Daemon, update: &WorkspaceDefaultsUpdate) -> Result<
     if let Some(v) = update.idle_session_minutes {
         let v = in_range("Idle agents", v, 0, 1440)?;
         numbers.push(("idle_session_minutes", v as i64));
+    }
+    if let Some(v) = update.memory_guard_percent {
+        let v = in_range("Memory guard", v, 0, 95)?;
+        numbers.push(("memory_guard_percent", v as i64));
     }
     let org = update.github_org.as_ref().map(|o| o.trim().to_string());
     if let Some(org) = &org
