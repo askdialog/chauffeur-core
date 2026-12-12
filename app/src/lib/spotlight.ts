@@ -1,12 +1,12 @@
-// Excluding the workspaces folder from Spotlight, guided (docs/adr/spotlight-exclusion-guided.md):
+// Excluding Chauffeur's folder (~/chauffeur: the workspaces and the clones) from Spotlight, guided (docs/adr/spotlight-exclusion-guided.md):
 // what each place shows and when. Chauffeur never changes Spotlight's settings itself.
 
 import type { SpotlightState, SpotlightStatus } from "@chauffeur/protocol";
 
 /** Why Chauffeur recommends it, and what it costs: shown wherever the exclusion is offered. */
 export const SPOTLIGHT_WHY =
-  "Each workspace adds tens of thousands of files (dependencies, builds) that Spotlight re-indexes, which uses CPU and battery and heats the Mac.";
-export const SPOTLIGHT_COST = "Excluding the folder only means Spotlight search won't find files inside your workspaces. Nothing else changes.";
+  "Each workspace and repo clone adds tens of thousands of files (dependencies, builds) that Spotlight re-indexes, which uses CPU and battery and heats the Mac.";
+export const SPOTLIGHT_COST = "Excluding Chauffeur's folder only means Spotlight search won't find files inside your workspaces and clones. Nothing else changes.";
 export const SPOTLIGHT_OPTIONAL = "Optional: skipping is fine, you can do it later in Settings › General.";
 
 /** How often the state is asked again while the guide is open, or while it is still being checked
@@ -33,7 +33,7 @@ export function guideSteps(folder: string): string[] {
 export function spotlightLabel(state: SpotlightState): string | null {
   switch (state) {
     case "indexed":
-      return "Indexes your workspaces";
+      return "Indexes your workspaces and clones";
     case "excluded":
       return "Excluded";
     case "off":
