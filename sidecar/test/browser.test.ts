@@ -117,6 +117,9 @@ describe.skipIf(!CHROME)("the browser host", () => {
           return new Response("quarterly numbers", { headers: { "content-type": "text/plain", "content-disposition": 'attachment; filename="report.txt"' } });
         }
         if (url.pathname === "/files") return html(`<h1>Files</h1><a href="/report.txt">Get report</a>`);
+        if (url.pathname === "/outer") return html(`<h1>Outer</h1><iframe src="http://127.0.0.1:${url.port}/inner"></iframe>`);
+        if (url.pathname === "/inner") return html(`<script>setTimeout(() => { console.log("from the iframe"); fetch("/iframe-ping?n=1") }, 400)</script>inner`);
+        if (url.pathname === "/iframe-ping") return new Response("pong");
         if (url.pathname === "/echo") return Response.json({ echoed: await request.text(), token: request.headers.get("x-token") });
         if (url.pathname === "/tools") {
           return html(`<div id="card" draggable="true" ondragstart="event.dataTransfer.setData('text', 'card')">Card</div>
@@ -240,6 +243,20 @@ describe.skipIf(!CHROME)("the browser host", () => {
 
       await host.closeChat("p");
       expect(existsSync(join(HOME, "p", "downloads"))).toBe(false);
+    },
+    60_000,
+  );
+
+  test(
+    "an iframe of another site, in its own process, reaches the chat's console and network too",
+    async () => {
+      await call("o", "browser_navigate", { url: `${origin}/outer` });
+      await Bun.sleep(800);
+      const port = new URL(origin).port;
+      expect(textOf(await call("o", "browser_network_requests"))).toContain(`[GET] http://127.0.0.1:${port}/iframe-ping?n=1 => 200`);
+      expect(textOf(await call("o", "browser_console_messages"))).toContain("[info] from the iframe");
+      expect(textOf(await call("b", "browser_network_requests"))).not.toContain("iframe-ping");
+      await host.closeChat("o");
     },
     60_000,
   );

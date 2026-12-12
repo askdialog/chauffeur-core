@@ -3,7 +3,7 @@
 // makes Playwright keep an object (with its handles) for every event while the page lives, which
 // grew the driver by hundreds of megabytes on a talkative page (docs/shared-browser-study.md).
 
-import type { CDPSession, Page } from "playwright-core";
+import type { CDPSession, Frame, Page } from "playwright-core";
 
 /** Entries kept per chat, the newest ones, for each of the console and the network. */
 export const KEEP = 200;
@@ -146,12 +146,37 @@ export class Capture {
 
   /** Starts reading `page`'s console and network through a CDP session of its own. */
   async watch(page: Page): Promise<void> {
-    const session = await page.context().newCDPSession(page);
+    await this.attach(await page.context().newCDPSession(page));
+    // An iframe of another site runs in a process of its own, a target the page's session does not
+    // see: each one gets a session of its own, feeding the same buffers.
+    const watchFrame = (frame: Frame) => void this.watchFrame(page, frame);
+    page.on("frameattached", watchFrame);
+    page.on("framenavigated", watchFrame);
+    page.on("framedetached", (frame) => void this.frames.get(frame)?.detach().catch(() => {}));
+  }
+
+  /** Sessions of the out-of-process iframes, by frame. */
+  private readonly frames = new WeakMap<Frame, CDPSession>();
+
+  private async watchFrame(page: Page, frame: Frame): Promise<void> {
+    if (frame === page.mainFrame()) return;
+    // A frame that navigated may have changed process: its old session goes, a new one is tried.
+    await this.frames.get(frame)?.detach().catch(() => {});
+    this.frames.delete(frame);
+    let session: CDPSession;
+    try {
+      session = await page.context().newCDPSession(frame);
+    } catch {
+      // A frame of the page's own process: its requests already reach the page's session.
+      return;
+    }
+    this.frames.set(frame, session);
+    await this.attach(session).catch(() => {});
+  }
+
+  private async attach(session: CDPSession): Promise<void> {
     this.listen(session);
-    await Promise.all([
-      session.send("Runtime.enable"),
-      session.send("Network.enable", BODY_BUFFER),
-    ]);
+    await Promise.all([session.send("Runtime.enable"), session.send("Network.enable", BODY_BUFFER)]);
   }
 
   /** Feeds the buffers from a CDP session's events (exported for tests). */
