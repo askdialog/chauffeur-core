@@ -639,6 +639,7 @@ async function snapshot(chat: Chat, { full = false } = {}): Promise<BrowserResul
 }
 
 async function screenshot(chat: Chat, args: Record<string, unknown>): Promise<BrowserResult> {
+  if (args.devicePixelRatio === 2) return doubleScaleScreenshot(chat, args);
   const type = args.type === "jpeg" ? "jpeg" : "png";
   const scale = args.scale === "device" ? "device" : "css";
   const options = { type, scale, timeout: ACTION_TIMEOUT_MS * 2, ...(type === "jpeg" ? { quality: 80 } : {}) } as const;
@@ -694,6 +695,56 @@ async function find(chat: Chat, args: Record<string, unknown>): Promise<BrowserR
   );
   const more = count > shown ? `\n${count - shown} more match: narrow the search.` : "";
   return text(limit(`${count} element${count > 1 ? "s" : ""} match.\n${parts.join("\n")}${more}`));
+}
+
+/**
+ * A capture at a device pixel ratio of 2, as on a Retina display, the page then back to how the
+ * browser runs (DPR 1, to spare the renderers' memory). The override lives on a CDP session of its
+ * own, which also takes the capture: Playwright's would not see it. A size the agent set stays.
+ */
+async function doubleScaleScreenshot(chat: Chat, args: Record<string, unknown>): Promise<BrowserResult> {
+  const page = chat.page;
+  const format = args.type === "jpeg" ? "jpeg" : "png";
+  const view = page.viewportSize() ?? (await page.evaluate<{ width: number; height: number }>("({ width: innerWidth, height: innerHeight })"));
+  const ref = str(args.target);
+  let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
+  if (ref) {
+    const box = await page.locator(`aria-ref=${ref}`).boundingBox({ timeout: ACTION_TIMEOUT_MS });
+    if (!box) return browserError("That element is not visible: it has nothing to capture.");
+    clip = { ...box, scale: 1 };
+  } else if (bool(args.fullPage)) {
+    const size = await page.evaluate<{ width: number; height: number }>(
+      "({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight })",
+    );
+    // Half the longest side models take: the image is twice as large.
+    const max = SCREENSHOT_MAX_PX / 2;
+    clip = { x: 0, y: 0, width: Math.min(size.width, max), height: Math.min(size.height, max), scale: 1 };
+  }
+  const session = await page.context().newCDPSession(page);
+  let data: string;
+  try {
+    await session.send("Emulation.setDeviceMetricsOverride", { width: view.width, height: view.height, deviceScaleFactor: 2, mobile: false });
+    ({ data } = await session.send("Page.captureScreenshot", {
+      format,
+      ...(format === "jpeg" ? { quality: 80 } : {}),
+      ...(clip ? { clip, captureBeyondViewport: true } : {}),
+    }));
+  } finally {
+    // The page's emulation is one, whatever the session: a size the agent set is put back as it
+    // was (Playwright's, at DPR 1), none is cleared.
+    const set = page.viewportSize();
+    await (set
+      ? session.send("Emulation.setDeviceMetricsOverride", { width: set.width, height: set.height, deviceScaleFactor: 1, mobile: false })
+      : session.send("Emulation.clearDeviceMetricsOverride")
+    ).catch(() => {});
+    await session.detach().catch(() => {});
+  }
+  return {
+    content: [
+      { type: "text", text: `Screenshot at a device pixel ratio of 2 of ${ref ? `${str(args.element) ?? ref} on ` : ""}${page.url()}` },
+      { type: "image", mimeType: format === "png" ? "image/png" : "image/jpeg", data },
+    ],
+  };
 }
 
 async function tabs(chat: Chat, args: Record<string, unknown>): Promise<BrowserResult> {

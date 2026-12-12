@@ -129,6 +129,13 @@ export const BROWSER_TOOLS = {
       target: TARGET.optional().describe("An element's ref, to capture that element only."),
       element: ELEMENT,
       scale: z.enum(["css", "device"]).optional().describe("One pixel per CSS pixel (default), or per device pixel."),
+      devicePixelRatio: z
+        .union([z.literal(1), z.literal(2)])
+        .optional()
+        .describe(
+          "2 draws this capture at a Retina display's scale, as the user's Chrome shows the page (sharper text and images, " +
+            "a four times larger image); 1, the default, as the browser runs. Use 2 only when the capture needs it.",
+        ),
     },
     readOnly: true,
   },

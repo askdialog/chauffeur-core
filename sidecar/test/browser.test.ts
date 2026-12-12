@@ -351,6 +351,29 @@ describe.skipIf(!CHROME)("the browser host", () => {
   );
 
   test(
+    "a screenshot at a device pixel ratio of 2 on demand, the page back at 1 afterwards, its size kept",
+    async () => {
+      const width = (result: BrowserResult) => {
+        const image = result.content.find((item) => item.type === "image");
+        return image?.type === "image" ? Buffer.from(image.data, "base64").readUInt32BE(16) : 0;
+      };
+      await call("r", "browser_navigate", { url: `${origin}/` });
+      await call("r", "browser_resize", { width: 600, height: 400 });
+      expect(width(await call("r", "browser_take_screenshot"))).toBe(600);
+      expect(width(await call("r", "browser_take_screenshot", { devicePixelRatio: 2 }))).toBe(1200);
+      expect(await evaluate("r", "() => [devicePixelRatio, innerWidth, innerHeight].join(' ')")).toContain("1 600 400");
+      // Without a size of the agent's, the page goes back to the window's.
+      await call("q", "browser_navigate", { url: `${origin}/` });
+      const before = await evaluate("q", "() => [devicePixelRatio, innerWidth, innerHeight].join(' ')");
+      expect(width(await call("q", "browser_take_screenshot", { devicePixelRatio: 2 }))).toBe(2 * Number(/"1 (\d+)/.exec(before)?.[1]));
+      expect(await evaluate("q", "() => [devicePixelRatio, innerWidth, innerHeight].join(' ')")).toBe(before);
+      await host.closeChat("r");
+      await host.closeChat("q");
+    },
+    30_000,
+  );
+
+  test(
     "a dialog stops the page until the agent answers it",
     async () => {
       await call("d", "browser_navigate", { url: `${origin}/dialog` });
