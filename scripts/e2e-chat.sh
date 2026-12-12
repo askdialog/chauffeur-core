@@ -82,6 +82,7 @@ default_repos = ["alpha", "beta"]
 branch_prefix = "e2e"
 clone_roots = ["$T/clones"]
 port_range_start = 47300
+codex_auto_update = false
 linear_enabled = false
 # The night's pass over a repo's memory runs on the daily review's agent and model (step 1-mem-pass).
 daily_review = { enabled = false, agent = "claude", model = "$MODEL" }

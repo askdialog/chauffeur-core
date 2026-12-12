@@ -21,7 +21,7 @@ for name in shop-web shop-api; do       # one or more repos, each with an "origi
   git clone -q $T/origin/$name.git $T/clones/$name
 done
 for v in $(env | grep -oE '^CHAUFFEUR_[A-Z0-9_]+'); do unset $v; done   # this workspace's own (see below)
-printf 'github_org = ""\ndefault_repos = ["shop-web", "shop-api"]\nbranch_prefix = "jc"\nclone_roots = ["%s/clones"]\nport_range_start = 47950\nlinear_enabled = false\n[office]\nurl = ""\n' $T > $T/home/settings.toml
+printf 'github_org = ""\ndefault_repos = ["shop-web", "shop-api"]\nbranch_prefix = "jc"\nclone_roots = ["%s/clones"]\nport_range_start = 47950\ncodex_auto_update = false\nlinear_enabled = false\n[office]\nurl = ""\n' $T > $T/home/settings.toml
 export CHAUFFEUR_HOME=$T/home CHAUFFEUR_WORKSPACES_DIR=$T/workspaces CHAUFFEUR_REPOS_DIR=$T/repos \
   CHAUFFEUR_PORT_OVERRIDE=0 CHAUFFEURD=$PWD/target/debug/chauffeurd CHAUFFEUR_VITE_PORT=5299
 C=target/debug/chauffeur

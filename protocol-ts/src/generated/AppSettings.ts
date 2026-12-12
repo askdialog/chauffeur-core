@@ -36,6 +36,10 @@ start_at_login: boolean,
  */
 prompt_suggestions: boolean, 
 /**
+ * Install Codex CLI updates in the background.
+ */
+codex_auto_update: boolean, 
+/**
  * Chats browse with Chauffeur's browser, one shared Chrome with a context per chat, instead
  * of the user's own Playwright MCP servers (`agent_browser`;
  * docs/adr/shared-browser-for-agents.md).

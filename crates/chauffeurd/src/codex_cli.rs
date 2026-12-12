@@ -50,7 +50,38 @@ impl Default for CodexCli {
     }
 }
 
+/// Check at startup and hourly, even with no settings window open.
+pub fn spawn(daemon: Arc<Daemon>) {
+    tokio::spawn(async move {
+        loop {
+            daemon.codex_cli.check_for_update(&daemon).await;
+            tokio::select! {
+                _ = daemon.shutdown.cancelled() => return,
+                _ = tokio::time::sleep(LATEST_TTL) => {}
+            }
+        }
+    });
+}
+
 impl CodexCli {
+    /// One scheduled check. Read the preference again after the network request in case
+    /// the user disabled updates while it was pending.
+    pub async fn check_for_update(&self, daemon: &Arc<Daemon>) {
+        if !daemon.settings.get().codex_auto_update {
+            return;
+        }
+        let (_, Some(installed)) = self.installed(daemon).await else {
+            return;
+        };
+        if let Some(latest) = self.latest().await
+            && older(&installed, &latest)
+            && daemon.settings.get().codex_auto_update
+            && let Err(error) = self.update(daemon).await
+        {
+            tracing::debug!(%error, "could not start automatic Codex update");
+        }
+    }
+
     /// Tests read the latest version from a server of their own.
     pub fn set_latest_url(&self, url: &str) {
         *self.latest_url.lock().unwrap() = url.into();

@@ -24,7 +24,7 @@ child_models?: ChildModelSettings,
 /**
  * Replaces the daily review settings.
  */
-daily_review?: DailyReviewSettings, workspaces?: WorkspaceDefaultsUpdate, linear?: LinearUpdate, jev?: JevUpdate, appearance?: AppearanceUpdate, notifications?: NotificationsUpdate, keyboard?: KeyboardUpdate, power?: PowerUpdate, search?: SearchUpdate, start_at_login?: boolean, prompt_suggestions?: boolean, agent_browser?: boolean, 
+daily_review?: DailyReviewSettings, workspaces?: WorkspaceDefaultsUpdate, linear?: LinearUpdate, jev?: JevUpdate, appearance?: AppearanceUpdate, notifications?: NotificationsUpdate, keyboard?: KeyboardUpdate, power?: PowerUpdate, search?: SearchUpdate, start_at_login?: boolean, prompt_suggestions?: boolean, agent_browser?: boolean, codex_auto_update?: boolean, 
 /**
  * Empty removes it: the first favorite of the model picker again.
  */

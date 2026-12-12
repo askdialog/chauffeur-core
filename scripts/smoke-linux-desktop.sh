@@ -40,7 +40,7 @@ docker run --rm --platform linux/amd64 -e "VERSION=$version" \
     export CHAUFFEUR_HOME=/tmp/home CHAUFFEUR_WORKSPACES_DIR=/tmp/workspaces CHAUFFEUR_REPOS_DIR=/tmp/repos
     export CHAUFFEUR_PORT_OVERRIDE=0
     mkdir -p "$CHAUFFEUR_HOME"
-    printf "linear_enabled = false\n[office]\nurl = \"\"\n" > "$CHAUFFEUR_HOME/settings.toml"
+    printf "codex_auto_update = false\nlinear_enabled = false\n[office]\nurl = \"\"\n" > "$CHAUFFEUR_HOME/settings.toml"
     chauffeur daemon start >/dev/null || { tail -n 40 "$CHAUFFEUR_HOME/logs/chauffeurd.log" >&2; exit 1; }
     chauffeur ls >/dev/null
     chauffeur daemon stop >/dev/null

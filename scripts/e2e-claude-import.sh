@@ -20,6 +20,7 @@ mkdir -p "$CHAUFFEUR_HOME"
 cat > "$CHAUFFEUR_HOME/settings.toml" <<'TOML'
 github_sources = false
 default_repos = []
+codex_auto_update = false
 linear_enabled = false
 daily_review = { enabled = false }
 [office]

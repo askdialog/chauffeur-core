@@ -215,3 +215,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [⌘K ranks a search in one list](search-one-ranking.md) | 2026-12-09 | accepted |
 | [Editing a routine's schedule and run notifications](routine-run-notifications.md) | 2026-12-11 | accepted |
 | [One shared Chrome for every chat's browser, with a context per chat](shared-browser-for-agents.md) | 2026-12-11 | accepted |
+| [Automatically update the Codex CLI by default](automatic-codex-updates.md) | 2026-12-12 | accepted |

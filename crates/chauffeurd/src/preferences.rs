@@ -114,6 +114,7 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
         daemon_port: settings.daemon_port,
         start_at_login: Login::for_paths(&d.paths).enabled(),
         prompt_suggestions: settings.prompt_suggestions,
+        codex_auto_update: settings.codex_auto_update,
         agent_browser: settings.agent_browser,
         workers: Some(chauffeur_protocol::client::WorkerConfiguration {
             project: settings.workers.project.clone(),
@@ -258,6 +259,11 @@ pub async fn set(d: &Arc<Daemon>, update: SettingsUpdate) -> Result<AppSettings>
             .map_err(refused)?;
         // Idle Claude chats take the change at their next message.
         d.chats.restart_idle(AgentKind::Claude).await;
+    }
+    if let Some(on) = update.codex_auto_update {
+        d.settings
+            .update(|doc| doc["codex_auto_update"] = toml_edit::value(on))
+            .map_err(refused)?;
     }
     if let Some(on) = update.agent_browser
         && on != d.settings.get().agent_browser
@@ -462,6 +468,9 @@ const TEMPLATE: &str = r#"# Chauffeur's settings. The app's Settings (⌘,) chan
 # tabs no other chat sees). Their sessions then do not start your own Playwright MCP servers; your
 # Claude Code and Codex configuration stays as it is outside Chauffeur.
 # agent_browser = false
+
+# Install newer versions of the Codex CLI at startup and hourly.
+# codex_auto_update = true
 
 # Report the errors the app shows to Chauffeur's developers (Sentry): "always", "ask" (each error
 # offers to send its report) or "never". A report carries the error, the versions and the daemon's

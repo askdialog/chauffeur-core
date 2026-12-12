@@ -63,7 +63,7 @@ unset CHAUFFEUR_WORKSPACE_ID
 export CHAUFFEUR_HOME="$work/home" CHAUFFEUR_WORKSPACES_DIR="$work/workspaces" CHAUFFEUR_REPOS_DIR="$work/repos"
 export CHAUFFEUR_PORT_OVERRIDE=0 CHAUFFEURD="$bin/chauffeurd"
 mkdir -p "$CHAUFFEUR_HOME"
-printf 'linear_enabled = false\n[office]\nurl = ""\n' > "$CHAUFFEUR_HOME/settings.toml"
+printf 'codex_auto_update = false\nlinear_enabled = false\n[office]\nurl = ""\n' > "$CHAUFFEUR_HOME/settings.toml"
 "$bin/chauffeur" daemon start >/dev/null
 "$bin/chauffeur" ls >/dev/null
 
