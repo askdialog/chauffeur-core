@@ -6,6 +6,7 @@ import type { CommentsDigest } from "./CommentsDigest";
 import type { ExtensionInfo } from "./ExtensionInfo";
 import type { IdentityState } from "./IdentityState";
 import type { LoadoutEntry } from "./LoadoutEntry";
+import type { MemoryWarning } from "./MemoryWarning";
 import type { Mentioned } from "./Mentioned";
 import type { RoutineFindInfo } from "./RoutineFindInfo";
 import type { RoutineInfo } from "./RoutineInfo";
@@ -26,7 +27,7 @@ error: string | null, } | { "type": "identity_changed", identity: IdentityState,
 /**
  * The ids of those that just came: clients tell the user of each, once.
  */
-new?: Array<string>, } | { "type": "comments_digest", digests: Array<CommentsDigest>, } | { "type": "login_ended", agent: AgentKind, 
+new?: Array<string>, } | { "type": "comments_digest", digests: Array<CommentsDigest>, } | { "type": "memory_pressure", warning: MemoryWarning | null, } | { "type": "login_ended", agent: AgentKind, 
 /**
  * The worker it ran on (`worker.login`); none for this machine's own.
  */

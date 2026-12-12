@@ -289,6 +289,23 @@ impl ProcessManager {
             .collect()
     }
 
+    /// Every running script's process group (its shell's pid), with its workspace and name.
+    pub fn running_roots(&self) -> Vec<(i32, String, ProcessKind, String)> {
+        let procs = self.procs.lock().unwrap();
+        procs
+            .values()
+            .filter(|proc| proc.info.running)
+            .filter_map(|proc| {
+                Some((
+                    proc.pgid?,
+                    proc.info.workspace_id.clone(),
+                    proc.info.kind,
+                    proc.info.name.clone(),
+                ))
+            })
+            .collect()
+    }
+
     /// Running run scripts of a repo in any workspace, for non-concurrent repos.
     pub fn running_runs_of_repo(&self, repo: &str) -> Vec<ProcessInfo> {
         let procs = self.procs.lock().unwrap();

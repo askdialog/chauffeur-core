@@ -25326,3 +25326,120 @@ async fn chauffeurs_browser_is_given_to_a_workspaces_chats_only_once_turned_on()
         .unwrap();
     assert!(starts().last().unwrap()["params"].get("browser").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_memory_guard_closes_idle_sessions_only_warns_once_and_does_nothing_when_off() {
+    use chauffeur_protocol::client::{SettingsUpdate, WorkspaceDefaultsUpdate};
+    use chauffeur_protocol::events::{MemoryWarning, RegistryEvent};
+    use chauffeurd::procs::ProcessUsage;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let f = fixture(49987);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("memory-guard".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let chat = || {
+        d.chats.create(CreateChatParams {
+            workspace: ws.id.clone(),
+            ..Default::default()
+        })
+    };
+    let idle = chat().await.unwrap().id;
+    let working = chat().await.unwrap().id;
+    for id in [&idle, &working] {
+        d.chats.send(id, "first message").await.unwrap();
+    }
+    d.chats.on_event(&working, ChatEvent::TurnStarted);
+    let closes = |chat_id: &str| {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|line| {
+                line.contains(r#""method":"session.close_idle""#) && line.contains(chat_id)
+            })
+            .count()
+    };
+    // A fake process table: the daemon alone, using `used` megabytes, on a 1000 MB machine whose
+    // guard's limit is 60 %.
+    let used = Arc::new(AtomicU64::new(700));
+    let sample = || {
+        let used = used.clone();
+        async move {
+            vec![ProcessUsage {
+                pid: std::process::id() as i32,
+                ppid: 1,
+                rss_kb: used.load(Ordering::SeqCst) * 1024,
+                cpu_percent: 0.0,
+                age_secs: 60,
+                command: "/x/chauffeurd".into(),
+            }]
+        }
+    };
+    let mut live = d.events.subscribe();
+    let mut pressure = move || -> Vec<Option<MemoryWarning>> {
+        let mut seen = Vec::new();
+        while let Ok(envelope) = live.try_recv() {
+            if let Event::Registry {
+                event: RegistryEvent::MemoryPressure { warning },
+            } = &envelope.event
+            {
+                seen.push(warning.clone());
+            }
+        }
+        seen
+    };
+    let check = || d.memory_guard.check(d, 1000, Duration::ZERO, sample);
+
+    // Past the limit: the idle chat's session is closed, the working one untouched, and the user
+    // warned since the table still says 700 MB.
+    let warning = check().await.expect("a warning past the limit");
+    assert_eq!((warning.used_mb, warning.limit_mb), (700, 600));
+    assert_eq!(warning.closed_sessions, 1);
+    assert_eq!((closes(&idle), closes(&working)), (1, 0));
+    assert_eq!(
+        d.chats.resolve(&working).unwrap().status,
+        ChatStatus::Working
+    );
+    assert_eq!(pressure(), vec![Some(warning)]);
+
+    // Still past it: no second close nor warning.
+    assert!(check().await.is_none());
+    assert_eq!((closes(&idle), closes(&working)), (1, 0));
+    assert!(pressure().is_empty());
+
+    // Under the lower mark the warning is withdrawn; the next crossing acts again.
+    used.store(500, Ordering::SeqCst);
+    assert!(check().await.is_none());
+    assert_eq!(pressure(), vec![None]);
+    used.store(700, Ordering::SeqCst);
+    assert!(check().await.is_some());
+    assert_eq!(pressure().len(), 1);
+
+    // Turned off, it withdraws its warning and does nothing more.
+    chauffeurd::preferences::set(
+        d,
+        SettingsUpdate {
+            workspaces: Some(WorkspaceDefaultsUpdate {
+                memory_guard_percent: Some(0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(check().await.is_none());
+    assert_eq!(pressure(), vec![None]);
+    used.store(5000, Ordering::SeqCst);
+    assert!(check().await.is_none());
+    assert!(pressure().is_empty());
+    assert_eq!(closes(&working), 0);
+}

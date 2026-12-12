@@ -115,9 +115,11 @@ impl DebugMode {
     }
 }
 
-fn append(daemon: &Daemon, snapshot: &crate::resource_snapshot::Snapshot) -> std::io::Result<()> {
+/// Appends a line to `logs/resources.log` (the memory guard's checks too, while debug mode is
+/// on).
+pub(crate) fn append(daemon: &Daemon, entry: &impl serde::Serialize) -> std::io::Result<()> {
     use std::io::Write;
-    let mut line = serde_json::to_string(snapshot).expect("snapshots serialize");
+    let mut line = serde_json::to_string(entry).expect("resource lines serialize");
     line.push('\n');
     crate::paths::open_private_log(&daemon.paths.logs_dir.join("resources.log"))?
         .write_all(line.as_bytes())

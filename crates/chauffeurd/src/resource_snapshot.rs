@@ -94,23 +94,13 @@ pub struct Snapshot {
 /// Takes a snapshot of the daemon's process tree now.
 pub async fn take(daemon: &Daemon) -> Snapshot {
     let procs = crate::procs::usage().await;
-    let roots: Vec<AgentRoot> = crate::workspace_launches::recent_roots(&daemon.store)
-        .unwrap_or_else(|error| {
-            tracing::debug!(%error, "could not read the agents' processes");
-            Vec::new()
-        })
-        .into_iter()
-        .map(|(pid, workspace, chat)| AgentRoot {
-            pid,
-            chat,
-            workspace,
-        })
-        .collect();
+    let roots = agent_roots(daemon);
     let Summary {
         tree,
         mut agents,
         browser,
         others,
+        ..
     } = summarize(&procs, std::process::id() as i32, &roots);
     let mut slugs: HashMap<String, String> = HashMap::new();
     let mut slug = |id: &str| -> String {
@@ -160,6 +150,22 @@ pub async fn take(daemon: &Daemon) -> Snapshot {
     }
 }
 
+/// The agents' own processes the sidecar registered, the newest first.
+pub fn agent_roots(daemon: &Daemon) -> Vec<AgentRoot> {
+    crate::workspace_launches::recent_roots(&daemon.store)
+        .unwrap_or_else(|error| {
+            tracing::debug!(%error, "could not read the agents' processes");
+            Vec::new()
+        })
+        .into_iter()
+        .map(|(pid, workspace, chat)| AgentRoot {
+            pid,
+            chat,
+            workspace,
+        })
+        .collect()
+}
+
 /// The daemon's process tree, split.
 #[derive(Default)]
 pub struct Summary {
@@ -167,6 +173,8 @@ pub struct Summary {
     pub agents: Vec<AgentUsage>,
     pub browser: Option<BrowserUsage>,
     pub others: Vec<Group>,
+    /// The pids of the processes counted in `others`.
+    pub other_pids: Vec<i32>,
 }
 
 /// The daemon's subtree in total, each agent's own subtree (agents found among `roots`, the
@@ -239,6 +247,7 @@ pub fn summarize<'a>(procs: &'a [ProcessUsage], daemon_pid: i32, roots: &[AgentR
         agents,
         browser,
         others: groups(&rest),
+        other_pids: rest.iter().map(|p| p.pid).collect(),
     }
 }
 
@@ -298,7 +307,7 @@ const INTERPRETERS: &[&str] = &[
 
 /// A process's name from its command line: its program's file name, and for an interpreter its
 /// script's (or its subcommand's) file name; never the rest of its arguments.
-fn name(command: &str) -> String {
+pub(crate) fn name(command: &str) -> String {
     let mut words = command.split_whitespace();
     let program = base(words.next().unwrap_or(""));
     let mut name = program.to_string();
@@ -439,6 +448,7 @@ mod tests {
             agents,
             browser,
             others,
+            ..
         } = summarize(&procs, 100, &roots);
         assert_eq!(browser, None);
         assert_eq!(
