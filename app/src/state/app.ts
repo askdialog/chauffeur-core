@@ -49,7 +49,7 @@ import { openChats, shownChat, withoutChat } from "@/lib/chatTabs";
 import { drafts } from "@/lib/drafts";
 import { basename, buildIndex, type FileIndex } from "@/lib/files";
 import { workspaceName } from "@/lib/format";
-import { warningNotification } from "@/lib/memoryGuard";
+import { standingWarning, warningNotification } from "@/lib/memoryGuard";
 import { appendDraft, type PageScreen } from "@/lib/designHandoff";
 import { AGENT_SHORT_NAMES, AGENT_NAMES, effectiveLoadout, initialChoice, type ModelChoice } from "@/lib/models";
 import { notify, openExternal, resolveConnection, setAppZoom, setMenuKeys, setTrayAttention, windowFocused } from "@/lib/native";
@@ -182,6 +182,8 @@ export type AppState = {
   notifySessions: boolean;
   /** The memory guard's warning, until memory comes back under its limit or the user closes it. */
   memoryWarning: MemoryWarning | null;
+  /** The warning the user closed: a reconnection does not show it again. */
+  memoryWarningDismissed: MemoryWarning | null;
   /** Settings › Keyboard; Vim off and the default keys until read from the daemon. */
   keyboard: KeyboardSettings;
   repos: RepoInfo[] | null;
@@ -291,6 +293,7 @@ export const useApp = create<AppState>(() => ({
   notificationSound: "",
   notifySessions: false,
   memoryWarning: null,
+  memoryWarningDismissed: null,
   keyboard: { vim_mode: false, bindings: {}, binding_errors: [] },
   repos: null,
   reposError: null,
@@ -1118,7 +1121,18 @@ function memoryPressure(warning: MemoryWarning | null) {
 
 /** The user closed the memory guard's card: it comes back at the guard's next warning. */
 export function dismissMemoryWarning() {
-  set({ memoryWarning: null });
+  set((s) => ({ memoryWarning: null, memoryWarningDismissed: s.memoryWarning }));
+}
+
+/** The guard's warning standing now, for an app that connects after it was given. */
+async function loadMemoryWarning() {
+  try {
+    const { warning } = await client.call("memory_guard.state", {});
+    set((s) => ({ memoryWarning: standingWarning(warning, s.memoryWarningDismissed) }));
+  } catch (error) {
+    // A daemon without the guard's state: the next `memory_pressure` shows its warning.
+    console.warn("the memory guard's state", errorMessage(error));
+  }
 }
 
 /** A mention's thread was opened: it is read, here and on the share service. */
@@ -1766,6 +1780,7 @@ export function startApp() {
       void loadAppearance();
       void loadIdentity();
       void loadMentions();
+      void loadMemoryWarning();
       void loadExtensions().catch((error) => toast(`Could not load extensions: ${errorMessage(error)}`, "error"));
       resumeFailedTurns();
       if (get().repos == null) void loadRepos();

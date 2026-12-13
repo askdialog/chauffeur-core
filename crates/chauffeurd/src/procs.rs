@@ -631,8 +631,9 @@ pub async fn listing() -> Vec<RunningProcess> {
 pub struct ProcessUsage {
     pub pid: i32,
     pub ppid: i32,
-    /// Resident memory, in kilobytes.
-    pub rss_kb: u64,
+    /// Memory, in kilobytes: on macOS the physical footprint (Activity Monitor's figure) where the
+    /// system gives it, else the resident memory.
+    pub memory_kb: u64,
     /// `ps`'s `%cpu`: a recent average on macOS, the process's lifetime one on Linux.
     pub cpu_percent: f64,
     /// Seconds since it started.
@@ -651,12 +652,50 @@ pub async fn usage() -> Vec<ProcessUsage> {
     let Ok(output) = output else {
         return Vec::new();
     };
-    String::from_utf8_lossy(&output.stdout)
+    let procs = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(parse_usage)
         // This very `ps`.
         .filter(|p| !(p.ppid == std::process::id() as i32 && p.command.starts_with("ps -axo")))
-        .collect()
+        .collect::<Vec<_>>();
+    with_footprints(procs, footprint_kb)
+}
+
+/// Each process's resident memory replaced by its physical footprint where `footprint` reads one.
+/// macOS compresses and swaps out the pages of a process that keeps its memory: its resident
+/// memory can fall from gigabytes to megabytes while its footprint, compressed and swapped pages
+/// included, stays.
+fn with_footprints(
+    mut procs: Vec<ProcessUsage>,
+    footprint: impl Fn(i32) -> Option<u64>,
+) -> Vec<ProcessUsage> {
+    for p in &mut procs {
+        if let Some(kb) = footprint(p.pid) {
+            p.memory_kb = kb;
+        }
+    }
+    procs
+}
+
+/// A process's physical footprint, in kilobytes; none for a process of another user or gone.
+#[cfg(target_os = "macos")]
+fn footprint_kb(pid: i32) -> Option<u64> {
+    // SAFETY: zeroes are a valid rusage_info_v2, a plain struct of integers.
+    let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    // SAFETY: the buffer is the rusage_info_v2 the flavor RUSAGE_INFO_V2 fills.
+    let status = unsafe {
+        libc::proc_pid_rusage(
+            pid,
+            libc::RUSAGE_INFO_V2,
+            (&mut info as *mut libc::rusage_info_v2).cast::<libc::rusage_info_t>(),
+        )
+    };
+    (status == 0).then_some(info.ri_phys_footprint / 1024)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn footprint_kb(_pid: i32) -> Option<u64> {
+    None
 }
 
 fn parse_usage(line: &str) -> Option<ProcessUsage> {
@@ -664,7 +703,7 @@ fn parse_usage(line: &str) -> Option<ProcessUsage> {
     Some(ProcessUsage {
         pid: fields.next()?.parse().ok()?,
         ppid: fields.next()?.parse().ok()?,
-        rss_kb: fields.next()?.parse().ok()?,
+        memory_kb: fields.next()?.parse().ok()?,
         cpu_percent: fields.next()?.replace(',', ".").parse().ok()?,
         age_secs: elapsed_secs(fields.next()?)?,
         command: fields.collect::<Vec<_>>().join(" "),
@@ -929,7 +968,7 @@ mod tests {
             Some(ProcessUsage {
                 pid: 412,
                 ppid: 1,
-                rss_kb: 204_800,
+                memory_kb: 204_800,
                 cpu_percent: 12.5,
                 age_secs: 2 * 86_400 + 3 * 3600 + 4 * 60 + 5,
                 command: "node /x/mcp-server-playwright --headless".into(),
@@ -937,6 +976,37 @@ mod tests {
         );
         assert_eq!(elapsed_secs("07:09"), Some(429));
         assert_eq!(parse_usage("garbage"), None);
+    }
+
+    #[test]
+    fn a_process_footprint_replaces_its_resident_memory_where_the_system_gives_one() {
+        let ps = |pid, kb| ProcessUsage {
+            pid,
+            ppid: 1,
+            memory_kb: kb,
+            cpu_percent: 0.0,
+            age_secs: 1,
+            command: "x".into(),
+        };
+        // pid 10's pages were swapped out: 6 MB resident, 1.5 GB kept.
+        let procs = with_footprints(vec![ps(10, 6_000), ps(11, 900)], |pid| {
+            (pid == 10).then_some(1_536_000)
+        });
+        assert_eq!(
+            procs.iter().map(|p| p.memory_kb).collect::<Vec<_>>(),
+            vec![1_536_000, 900]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_gives_this_process_footprint_with_the_memory_it_holds() {
+        let before = footprint_kb(std::process::id() as i32).expect("our own footprint");
+        let held = vec![1u8; 64 * 1024 * 1024];
+        let after = footprint_kb(std::process::id() as i32).expect("our own footprint");
+        assert!(after >= before + 60 * 1024, "{before} KB, then {after} KB");
+        assert_eq!(held.iter().map(|b| *b as usize).sum::<usize>(), held.len());
+        assert_eq!(footprint_kb(-1), None);
     }
 
     const NX: &str = "/usr/bin/node --conditions development /ws/.worktrees/abc-1/shop/node_modules/.pnpm/nx@23.2.1/node_modules/nx/dist/src/daemon/server/start.js";

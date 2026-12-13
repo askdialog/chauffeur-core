@@ -25405,7 +25405,7 @@ async fn the_memory_guard_closes_idle_sessions_only_warns_once_and_does_nothing_
             vec![ProcessUsage {
                 pid: std::process::id() as i32,
                 ppid: 1,
-                rss_kb: used.load(Ordering::SeqCst) * 1024,
+                memory_kb: used.load(Ordering::SeqCst) * 1024,
                 cpu_percent: 0.0,
                 age_secs: 60,
                 command: "/x/chauffeurd".into(),
@@ -25426,6 +25426,20 @@ async fn the_memory_guard_closes_idle_sessions_only_warns_once_and_does_nothing_
         seen
     };
     let check = || d.memory_guard.check(d, 1000, Duration::ZERO, sample);
+    // What an app connecting now reads.
+    let standing = || async {
+        let state: chauffeur_protocol::client::MemoryGuardStateResult = serde_json::from_value(
+            chauffeurd::rpc::handle(
+                d,
+                chauffeur_protocol::client::ClientCall::MemoryGuardState(Default::default()),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        state.warning
+    };
+    assert_eq!(standing().await, None);
 
     // Past the limit: the idle chat's session is closed, the working one untouched, and the user
     // warned since the table still says 700 MB.
@@ -25437,19 +25451,23 @@ async fn the_memory_guard_closes_idle_sessions_only_warns_once_and_does_nothing_
         d.chats.resolve(&working).unwrap().status,
         ChatStatus::Working
     );
-    assert_eq!(pressure(), vec![Some(warning)]);
+    assert_eq!(pressure(), vec![Some(warning.clone())]);
+    assert_eq!(standing().await, Some(warning.clone()));
 
     // Still past it: no second close nor warning.
     assert!(check().await.is_none());
     assert_eq!((closes(&idle), closes(&working)), (1, 0));
     assert!(pressure().is_empty());
+    assert_eq!(standing().await, Some(warning));
 
     // Under the lower mark the warning is withdrawn; the next crossing acts again.
     used.store(500, Ordering::SeqCst);
     assert!(check().await.is_none());
     assert_eq!(pressure(), vec![None]);
+    assert_eq!(standing().await, None);
     used.store(700, Ordering::SeqCst);
     assert!(check().await.is_some());
+    assert!(standing().await.is_some());
     assert_eq!(pressure().len(), 1);
 
     // Turned off, it withdraws its warning and does nothing more.
@@ -25467,6 +25485,7 @@ async fn the_memory_guard_closes_idle_sessions_only_warns_once_and_does_nothing_
     .unwrap();
     assert!(check().await.is_none());
     assert_eq!(pressure(), vec![None]);
+    assert_eq!(standing().await, None);
     used.store(5000, Ordering::SeqCst);
     assert!(check().await.is_none());
     assert!(pressure().is_empty());

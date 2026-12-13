@@ -12,7 +12,7 @@ export function gigabytes(mb: number): string {
 /** `rustc in my-workspace: 4.9 GB`, the workspace named by `nameOf` (its id when unknown). */
 export function culpritText(culprit: MemoryCulprit, nameOf: (workspaceId: string) => string | undefined): string {
   const place = culprit.workspace_id ? ` in ${nameOf(culprit.workspace_id) ?? culprit.workspace_id}` : "";
-  return `${culprit.what}${place}: ${gigabytes(culprit.rss_mb)}`;
+  return `${culprit.what}${place}: ${gigabytes(culprit.memory_mb)}`;
 }
 
 /** The card's heading: what Chauffeur uses against the machine's memory. */
@@ -33,4 +33,13 @@ export function warningDetail(warning: MemoryWarning): string {
 export function warningNotification(warning: MemoryWarning, nameOf: (workspaceId: string) => string | undefined): string {
   const top = warning.culprits.slice(0, 2).map((c) => culpritText(c, nameOf));
   return top.length ? `${warningTitle(warning)}. Most: ${top.join(", ")}` : warningTitle(warning);
+}
+
+/**
+ * The warning to show once connected, from `memory_guard.state`: the standing one, unless the user
+ * already closed that very warning (a reconnection does not bring a closed card back).
+ */
+export function standingWarning(standing: MemoryWarning | null, dismissed: MemoryWarning | null): MemoryWarning | null {
+  if (!standing) return null;
+  return dismissed && JSON.stringify(dismissed) === JSON.stringify(standing) ? null : standing;
 }

@@ -214,6 +214,7 @@ import type { McpConnectParams } from "./McpConnectParams";
 import type { McpConnectResult } from "./McpConnectResult";
 import type { MemoryFoldersParams } from "./MemoryFoldersParams";
 import type { MemoryFoldersResult } from "./MemoryFoldersResult";
+import type { MemoryGuardStateResult } from "./MemoryGuardStateResult";
 import type { MentionSeenParams } from "./MentionSeenParams";
 import type { MentionsResult } from "./MentionsResult";
 import type { MergePrsParams } from "./MergePrsParams";
@@ -715,6 +716,7 @@ export type ClientMethods = {
   "power.get": [EmptyParams, PowerState];
   "errors.report": [ErrorReportParams, ErrorReportOutcome];
   "logs.export": [LogsExportParams, LogsExportResult];
+  "memory_guard.state": [EmptyParams, MemoryGuardStateResult];
   "update.status": [EmptyParams, UpdateStatus];
   "update.check": [EmptyParams, UpdateStatus];
   "update.install": [EmptyParams, UpdateStatus];
@@ -1159,6 +1161,7 @@ export const METHOD_NAMES = [
   "power.get",
   "errors.report",
   "logs.export",
+  "memory_guard.state",
   "update.status",
   "update.check",
   "update.install",

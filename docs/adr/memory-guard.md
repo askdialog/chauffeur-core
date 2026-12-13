@@ -1,7 +1,7 @@
 # A memory guard frees idle agents and names who uses the memory
 
 - **Date:** 2026-12-12
-- **Status:** accepted
+- **Status:** measurement and late connections superseded by [memory-guard-footprint-and-standing-warning](memory-guard-footprint-and-standing-warning.md)
 
 ## Context
 

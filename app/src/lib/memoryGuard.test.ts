@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { MemoryWarning } from "@chauffeur/protocol";
-import { culpritText, warningDetail, warningNotification, warningTitle } from "./memoryGuard";
+import { culpritText, standingWarning, warningDetail, warningNotification, warningTitle } from "./memoryGuard";
 
 const warning: MemoryWarning = {
   used_mb: 22_000,
@@ -8,9 +8,9 @@ const warning: MemoryWarning = {
   total_mb: 32_768,
   closed_sessions: 2,
   culprits: [
-    { what: "rustc", workspace_id: "w1", chat_id: "c1", rss_mb: 5017 },
-    { what: "3 agents", workspace_id: "w2", chat_id: null, rss_mb: 3072 },
-    { what: "Chauffeur's browser", workspace_id: null, chat_id: null, rss_mb: 2000 },
+    { what: "rustc", workspace_id: "w1", chat_id: "c1", memory_mb: 5017 },
+    { what: "3 agents", workspace_id: "w2", chat_id: null, memory_mb: 3072 },
+    { what: "Chauffeur's browser", workspace_id: null, chat_id: null, memory_mb: 2000 },
   ],
 };
 const names: Record<string, string> = { w1: "fast-build" };
@@ -34,5 +34,13 @@ describe("the memory guard's warning", () => {
       "Chauffeur uses 21.5 GB of 32.0 GB. Most: rustc in fast-build: 4.9 GB, 3 agents in w2: 3.0 GB",
     );
     expect(warningNotification({ ...warning, culprits: [] }, nameOf)).toBe("Chauffeur uses 21.5 GB of 32.0 GB");
+  });
+
+  test("an app connecting after the warning shows it, unless the user closed that same warning", () => {
+    expect(standingWarning(warning, null)).toEqual(warning);
+    expect(standingWarning(null, warning)).toBeNull();
+    expect(standingWarning(warning, { ...warning })).toBeNull();
+    const newer = { ...warning, used_mb: 25_000 };
+    expect(standingWarning(newer, warning)).toEqual(newer);
   });
 });
