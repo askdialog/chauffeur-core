@@ -59,6 +59,8 @@ export const SETTINGS_OPTIONS: readonly SettingsOption[] = [
   { section: "appearance", label: "Also colour the interface", target: "theme-interface", keywords: "theme colors colours"  },
   { section: "keyboard", label: "Vim mode", target: "vim-mode", keywords: "editor"  },
   { section: "keyboard", label: "Keyboard shortcuts", target: "shortcuts-list", keywords: "key bindings hotkeys"  },
+  { section: "notifications", label: "Show notifications", target: "notify-banners", keywords: "desktop macOS banners errors approvals comments mentions test" },
+  { section: "notifications", label: "Show a badge", target: "notify-badge", keywords: "dock count unread conversations" },
   { section: "notifications", label: "Sound", target: "sound-choice", keywords: "audio chime bell station file notification"  },
   { section: "repositories", label: "Default repositories", target: "default-repos", keywords: "repos new workspace"  },
   { section: "workspaces", label: "Branch prefix", target: "branch-prefix", keywords: "git"  },
@@ -107,6 +109,7 @@ export function searchSettings(query: string, member: boolean, forge?: Forge): S
   const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
   return SETTINGS_OPTIONS.flatMap((option) => {
+    if (option.target === "notify-badge" && !/Mac/.test(globalThis.navigator?.platform ?? "")) return [];
     if (!member && MEMBERS_ONLY_SECTIONS.includes(option.section)) return [];
     if (forge === "github" && option.target === "gitlab-group") return [];
     if (forge === "gitlab" && option.target === "github-org") return [];

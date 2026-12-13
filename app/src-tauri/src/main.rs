@@ -12,6 +12,8 @@ mod document_window;
 mod downloads;
 mod drops;
 mod menu;
+#[cfg(target_os = "macos")]
+mod notifications;
 mod screen_snapshot;
 mod slack;
 #[cfg(target_os = "linux")]
@@ -205,7 +207,7 @@ fn take_workspace_share_link(state: tauri::State<'_, SharedWorkspaceLink>) -> Op
 fn main() {
     #[cfg(target_os = "linux")]
     work_around_webkitgtk();
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             #[cfg(target_os = "linux")]
             for argument in args.iter().skip(1) {
@@ -249,6 +251,10 @@ fn main() {
             screen_snapshot::screen_snapshots_release,
             #[cfg(target_os = "linux")]
             tray::set_attention,
+            #[cfg(target_os = "macos")]
+            notifications::send_banner,
+            #[cfg(target_os = "macos")]
+            notifications::take_banner_target,
             #[cfg(target_os = "macos")]
             menu::set_menu_keys
         ])
@@ -339,22 +345,25 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building the Chauffeur app")
-        .run(|app, event| {
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Opened { urls } = event {
-                for url in urls {
-                    if let Some(link) = workspace_share_link(&url) {
-                        *app.state::<SharedWorkspaceLink>().0.lock().unwrap() = Some(link);
-                        let _ = app.emit("workspace-share-link", ());
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
+        .expect("error while building the Chauffeur app");
+    // Install the delegate before macOS finishes launching, including a launch from a banner.
+    #[cfg(target_os = "macos")]
+    notifications::setup(app.handle());
+    app.run(|app, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = event {
+            for url in urls {
+                if let Some(link) = workspace_share_link(&url) {
+                    *app.state::<SharedWorkspaceLink>().0.lock().unwrap() = Some(link);
+                    let _ = app.emit("workspace-share-link", ());
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.set_focus();
                     }
                 }
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (app, event);
-        });
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app, event);
+    });
 }
