@@ -91,6 +91,29 @@ try {
         await bottom(page);
       }
     });
+    if (scenario.name === "late-layout") await check("a measured diagram returns without resizing its row to the source code", async () => {
+      const list = page.locator(selector);
+      await page.getByRole("button", { name: "Top", exact: true }).click();
+      await list.locator("[data-mermaid]").waitFor({ state: "detached" });
+      // Even one commit with the code block lets Virtuoso measure the wrong height.
+      await list.evaluate(el => {
+        const observer = new MutationObserver(records => {
+          for (const record of records) for (const node of record.addedNodes) {
+            if (!(node instanceof Element)) continue;
+            const block = node.querySelector(".language-mermaid, [data-mermaid]");
+            if (block) {
+              observer.disconnect();
+              el.dataset.firstDiagram = block.hasAttribute("data-mermaid") ? "svg" : "code";
+              return;
+            }
+          }
+        });
+        observer.observe(el, { childList: true, subtree: true });
+        el.scrollTop = el.scrollHeight;
+      });
+      await page.locator("[data-first-diagram]").waitFor();
+      assert.equal(await list.getAttribute("data-first-diagram"), "svg", "The cached diagram flashed its source on remount");
+    });
     if (scenario.name === "partial-search") await check("a global search result survives the history remount", async () => {
       await page.getByTestId("audit-global-find").click();
       await page.getByTestId("audit-history").click();

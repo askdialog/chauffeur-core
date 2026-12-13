@@ -6,7 +6,7 @@ type Mermaid = (typeof import("mermaid"))["default"];
 let library: Promise<Mermaid> | null = null;
 let queue: Promise<unknown> = Promise.resolve();
 let counter = 0;
-const drawn = new Map<string, Promise<string>>();
+const drawn = new Map<string, Promise<string> | string>();
 
 function load(): Promise<Mermaid> {
   library ??= import("mermaid").then(({ default: mermaid }) => {
@@ -25,10 +25,16 @@ function load(): Promise<Mermaid> {
   return library;
 }
 
+/** A virtualised row needs its final height on the first render, before effects run. */
+export function cachedMermaid(source: string): string | null {
+  const value = drawn.get(source);
+  return typeof value === "string" ? value : null;
+}
+
 /** The SVG of a diagram; rejects with Mermaid's message when the source is not a valid diagram. */
 export function drawMermaid(source: string): Promise<string> {
   const known = drawn.get(source);
-  if (known) return known;
+  if (known) return Promise.resolve(known);
   // Mermaid keeps global state while it draws: one diagram at a time.
   const result = queue.then(async () => {
     const mermaid = await load();
@@ -45,6 +51,9 @@ export function drawMermaid(source: string): Promise<string> {
   });
   queue = result.catch(() => undefined);
   drawn.set(source, result);
-  result.catch(() => drawn.delete(source));
+  result.then(
+    (svg) => drawn.set(source, svg),
+    () => drawn.delete(source),
+  );
   return result;
 }
