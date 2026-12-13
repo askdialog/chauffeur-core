@@ -1,20 +1,10 @@
 name: Linux desktop
-# Packaging changes are checked immediately; the nightly build covers ordinary source changes.
-# The private distribution also verifies packages before publishing a release.
+# A pull request that changes how the package is made is checked before it merges. Everything
+# else, dependency updates and source changes included, is left to the nightly build on `main`,
+# which also saves the cache pull requests restore: a 12 to 24 minute build on every Cargo.lock or
+# package.json change delayed most pull requests for what the nightly run catches a day later.
+# Every release builds and smoke-tests the package again before publishing it.
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/linux-desktop.yml
-      - scripts/package-linux*.sh
-      - scripts/smoke-linux-desktop.sh
-      - app/src-tauri/**
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - '**/package.json'
-      - '**/bun.lock'
-      - sidecar/scripts/**
   pull_request:
     paths:
       - .github/workflows/linux-desktop.yml
@@ -23,12 +13,11 @@ on:
       - scripts/release-channel.sh
       - scripts/package*.sh
       - scripts/smoke-linux-desktop.sh
-      - app/src-tauri/**
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - '**/package.json'
-      - '**/bun.lock'
+      - app/src-tauri/Cargo.toml
+      - app/src-tauri/tauri*.json
+      - app/src-tauri/build.rs
+      - app/src-tauri/capabilities/**
+      - app/src-tauri/icons/**
       - sidecar/scripts/**
   schedule:
     - cron: '23 3 * * *'

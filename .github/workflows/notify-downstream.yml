@@ -1,0 +1,31 @@
+name: Notify downstream
+# Tells a repository built on Core that `main` moved, so it imports the change now instead of
+# polling for it. Which repository, and the token that may dispatch there, live in the `downstream`
+# environment (the DOWNSTREAM_REPOSITORY variable and the DOWNSTREAM_DISPATCH_TOKEN secret), whose
+# deployment branches are limited to `main`: no other branch's workflow can read the token. Without
+# them, this run says so and passes.
+on:
+  push:
+    branches: [main]
+permissions: {}
+concurrency:
+  group: notify-downstream
+  # Only the newest `main` matters: the import reads `main`, not the pushed commit.
+  cancel-in-progress: true
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: downstream
+    steps:
+      - name: Send the repository dispatch
+        env:
+          GH_TOKEN: ${{ secrets.DOWNSTREAM_DISPATCH_TOKEN }}
+          REPOSITORY: ${{ vars.DOWNSTREAM_REPOSITORY }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ -z "$GH_TOKEN" ] || [ -z "$REPOSITORY" ]; then
+            echo "::notice::No downstream repository configured: nothing to notify."
+            exit 0
+          fi
+          gh api "repos/$REPOSITORY/dispatches" -f event_type=source-merged -f "client_payload[sha]=$SHA" --silent
