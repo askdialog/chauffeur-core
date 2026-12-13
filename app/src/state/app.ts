@@ -54,6 +54,7 @@ import { appendDraft, type PageScreen } from "@/lib/designHandoff";
 import { AGENT_SHORT_NAMES, AGENT_NAMES, effectiveLoadout, initialChoice, type ModelChoice } from "@/lib/models";
 import { notify, openExternal, resolveConnection, setAppZoom, setMenuKeys, setTrayAttention, windowFocused } from "@/lib/native";
 import { stepZoom, storedZoom, ZOOM_KEY } from "@/lib/appZoom";
+import { storedWorkspaceColors, withWorkspaceColor, type WorkspaceColor, type WorkspaceColors } from "@/lib/workspaceColors";
 import { clampSidebarWidth, SIDEBAR_WIDTH_KEY, storedSidebarWidth } from "@/lib/sidebarWidth";
 import { inBrowserOffice } from "@/lib/browserOffice";
 import { applyFonts } from "@/lib/fonts";
@@ -222,6 +223,7 @@ export type AppState = {
   designChatHidden: boolean;
   /** The parents whose child workspaces are folded in the sidebar (kept by the app, per machine). */
   collapsedParents: string[];
+  workspaceColors: WorkspaceColors;
 };
 
 export type TerminalRequest = { command: string; nonce: number };
@@ -229,6 +231,7 @@ export type TerminalRequest = { command: string; nonce: number };
 const SELECTED_KEY = "chauffeur.selected";
 const SIDEBAR_KEY = "chauffeur.sidebarHidden";
 const DESIGN_CHAT_HIDDEN_KEY = "chauffeur.designChatHidden";
+const WORKSPACE_COLORS_KEY = "chauffeur.workspaceColors";
 const COLLAPSED_PARENTS_KEY = "chauffeur.collapsedParents";
 
 function storedCollapsedParents(raw: string | null): string[] {
@@ -311,6 +314,7 @@ export const useApp = create<AppState>(() => ({
   mentionsConnection: { state: "off" },
   threadTarget: null,
   designChatHidden: localStorage.getItem(DESIGN_CHAT_HIDDEN_KEY) === "1",
+  workspaceColors: storedWorkspaceColors(localStorage.getItem(WORKSPACE_COLORS_KEY)),
   collapsedParents: storedCollapsedParents(localStorage.getItem(COLLAPSED_PARENTS_KEY)),
 }));
 
@@ -979,6 +983,16 @@ async function loadOffice() {
   const configured = await client.call("office.state", {}).then((state) => state.configured, () => false);
   const officeEnabled = configured && viewAvailable(get().extensions, "office");
   set({ officeEnabled, ...(officeEnabled ? {} : { officeShown: false, officeChat: null }) });
+}
+
+export function setWorkspaceColor(ids: string[], color: WorkspaceColor | null) {
+  const workspaceColors = withWorkspaceColor(get().workspaceColors, ids, color);
+  set({ workspaceColors });
+  try {
+    localStorage.setItem(WORKSPACE_COLORS_KEY, JSON.stringify(workspaceColors));
+  } catch {
+    toast("Could not save workspace colors. They will reset when you restart the app.", "error");
+  }
 }
 
 /** Folds or unfolds the child workspaces shown under a parent in the sidebar. */

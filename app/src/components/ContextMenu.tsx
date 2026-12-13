@@ -10,6 +10,8 @@ export type MenuItem =
   | {
       label: string;
       icon?: ReactNode;
+      /** A row of controls sharing a single menu line. */
+      inline?: (close: () => void) => ReactNode;
       /** One letter, pressed while the menu is open. */
       shortcut?: string;
       danger?: boolean;
@@ -171,6 +173,13 @@ function MenuRow({
     onHover();
     requestAnimationFrame(() => submenu.current?.querySelector<HTMLElement>(ENABLED_ITEM)?.focus());
   };
+  if (item.inline) {
+    return (
+      <div role="group" aria-label={item.label} onMouseEnter={onHover} onFocus={onBack}>
+        {item.inline(onClose)}
+      </div>
+    );
+  }
   return (
     <>
       <button
