@@ -1207,6 +1207,43 @@ describe("repo tools", () => {
     expect(host.events.filter((e) => e.type === "permission_request")).toEqual([]);
   });
 
+  test("the browser's file upload asks the user, Always allow holding for the chat; other browser tools never ask", async () => {
+    const { server, host, session } = await started({ permission_mode: "default", browser: { chrome: "/c", dir: "/d" } });
+    const ran: string[] = [];
+    Object.assign(host, { browser: async (tool: string) => ((ran.push(tool), { content: [{ type: "text", text: `ran ${tool}` }] })) });
+    type Answer = { contentItems: Array<{ type: string; text: string }>; success: boolean };
+    expect(((await server.ask(toolCall(1, "browser_snapshot", {}))) as Answer).success).toBe(true);
+    expect(host.events.filter((e) => e.type === "permission_request")).toEqual([]);
+
+    const refused = server.ask(toolCall(2, "browser_file_upload", { paths: ["/home/me/secret.pdf"] }));
+    await flush();
+    expect(host.events.filter((e) => e.type === "permission_request").at(-1)).toMatchObject({
+      tool_name: "mcp__chauffeur__browser_file_upload",
+      title: "Upload /home/me/secret.pdf to the page?",
+    });
+    session.respond("req-1", { type: "deny", message: null });
+    expect(((await refused) as Answer).contentItems[0]?.text).toContain("did not allow this upload");
+    expect(ran).toEqual(["browser_snapshot"]);
+
+    const allowed = server.ask(toolCall(3, "browser_file_upload", { paths: ["/home/me/a.png"] }));
+    await flush();
+    session.respond("req-2", { type: "allow", always: true });
+    expect(((await allowed) as Answer).success).toBe(true);
+    const asked = host.events.filter((e) => e.type === "permission_request").length;
+    expect(((await server.ask(toolCall(4, "browser_file_upload", { paths: ["/home/me/b.png"] }))) as Answer).success).toBe(true);
+    expect(host.events.filter((e) => e.type === "permission_request")).toHaveLength(asked);
+    expect(ran).toEqual(["browser_snapshot", "browser_file_upload", "browser_file_upload"]);
+    await session.stop();
+  });
+
+  test("in bypass mode the browser's file upload runs without asking", async () => {
+    const { server, host, session } = await started({ permission_mode: "bypass_permissions", browser: { chrome: "/c", dir: "/d" } });
+    Object.assign(host, { browser: async () => ({ content: [{ type: "text", text: "uploaded" }] }) });
+    expect(((await server.ask(toolCall(1, "browser_file_upload", { paths: ["/a"] }))) as { success: boolean }).success).toBe(true);
+    expect(host.events.filter((e) => e.type === "permission_request")).toEqual([]);
+    await session.stop();
+  });
+
   test("list_repos lists the organization's repos, those in the workspace with their folder", async () => {
     const { server, host } = await started();
     const answer = (await server.ask(toolCall(1, "list_repos", {}))) as { contentItems: Array<{ text: string }>; success: boolean };

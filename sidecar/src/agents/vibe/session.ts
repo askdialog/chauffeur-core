@@ -25,11 +25,12 @@ import { CHAUFFEUR_TOOLS, TOOLS_DESCRIPTION } from "../repo-tools.ts";
 import type { AcpConnection, SpawnAcp } from "../acp/connection.ts";
 import { AcpEventMapper, describe, type AcpToolCall } from "../acp/events.ts";
 import { decide } from "../acp/permissions.ts";
+import { vibePlaywrightEnv } from "../../browser/user-playwright.ts";
 import { type GuardedClone, withRealPaths } from "../../guard/clone-guard.ts";
 import { ACP_PROTOCOL_VERSION, type ContentBlock, type InitializeResponse, type McpServerSpec, type NewSessionResponse, type PermissionOption, type PromptResponse, type RequestPermissionOutcome, type RequestPermissionRequest, type SessionNotification, type ToolCallFields } from "../acp/protocol.ts";
 import { serveTools, type ToolsServer } from "../acp/tools-server.ts";
 import { isGitHubPullRequestRead } from "./github-reads.ts";
-import { vibeChauffeurTools } from "./tools.ts";
+import { vibeBrowserTools, vibeChauffeurTools } from "./tools.ts";
 import { observedWorktree } from "./worktree.ts";
 
 export interface VibeSessionDeps {
@@ -119,7 +120,12 @@ export class VibeSession implements AgentSession {
   async start(): Promise<SessionStartResult> {
     if (this.state !== "new") throw new RpcError(ErrorCode.CONFLICT, "session already started");
     this.state = "starting";
-    const env = { ...this.deps.baseEnv, ...this.params.env };
+    const base = { ...this.deps.baseEnv, ...this.params.env };
+    // Given Chauffeur's browser, the user's own Playwright servers are not started in this session.
+    const env =
+      this.params.browser && !this.params.design_dir
+        ? { ...base, ...vibePlaywrightEnv({ env: base, cwd: this.params.cwd, directories: this.params.additional_directories }) }
+        : base;
     // A resumed session takes no instructions, so no memory either.
     const clones = this.params.memory_clones ?? [];
     if (!this.params.resume_session_id && clones.length > 0) {
@@ -292,6 +298,10 @@ export class VibeSession implements AgentSession {
   /** Chauffeur's tools (not in a design chat), and a design chat's headless browser. */
   private mcpServers(): McpServerSpec[] {
     const design = this.params.design_dir;
+    if (design && this.host.browser) {
+      this.tools = serveTools(DESIGN_BROWSER, "A browser without a window, to check the design's screens.", vibeBrowserTools(this.host.browser), this.host.log);
+      return [this.tools.spec];
+    }
     if (design) {
       const browser = designBrowserCommand(design);
       return [{ name: DESIGN_BROWSER, command: browser.command, args: browser.args, env: [] }];

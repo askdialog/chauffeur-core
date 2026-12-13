@@ -104,13 +104,17 @@ export function designSandboxPolicy(designDir: string): SandboxPolicy {
  * tools are approved by config: a design chat never asks, and `never` refuses any MCP tool that
  * would need an approval.
  */
-export function designThreadConfig(designDir: string): Record<string, JsonValue> {
+export function designThreadConfig(designDir: string, sharedBrowser = false): Record<string, JsonValue> {
   return {
     "sandbox_workspace_write.writable_roots": [],
     "sandbox_workspace_write.network_access": false,
     "sandbox_workspace_write.exclude_slash_tmp": true,
     "sandbox_workspace_write.exclude_tmpdir_env_var": true,
-    [`mcp_servers.${DESIGN_BROWSER}`]: { ...designBrowserCommand(designDir), default_tools_approval_mode: "approve" },
+    // With Chauffeur's browser on, the design chat's browser is a namespace of dynamic tools on the
+    // shared host (repo-tools.ts) rather than an MCP server of its own.
+    ...(sharedBrowser
+      ? {}
+      : { [`mcp_servers.${DESIGN_BROWSER}`]: { ...designBrowserCommand(designDir), default_tools_approval_mode: "approve" } }),
   };
 }
 

@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { createSdkMcpServer, type Settings } from "@anthropic-ai/claude-agent-sdk";
 import { buildClaudeOptions } from "../src/agents/claude/options.ts";
 import { codexChauffeurTools, codexToolCall, hasBrowserTools } from "../src/agents/codex/repo-tools.ts";
-import { claudePlaywright, isPlaywrightServer, playwrightServers } from "../src/browser/user-playwright.ts";
+import { claudePlaywright, isPlaywrightServer, playwrightServers, vibePlaywrightEnv } from "../src/browser/user-playwright.ts";
+import { vibeChauffeurTools } from "../src/agents/vibe/tools.ts";
 import { BROWSER_TOOL_NAMES, browserToolSchema } from "../src/browser/tools.ts";
 import type { SessionStartParams } from "../src/protocol.ts";
 import { PendingRequests } from "../src/agents/pending.ts";
@@ -11,8 +12,9 @@ import { FakeAppServer } from "./support/codex-fakes.ts";
 import { FakeHost } from "./support/fakes.ts";
 import { CodexSession } from "../src/agents/codex/session.ts";
 import { parseStartParams } from "../src/dispatch.ts";
+import { decide } from "../src/agents/acp/permissions.ts";
 
-const BROWSER = { chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" };
+const BROWSER = { chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", dir: "/home/me/.chauffeur/browser/w/c" };
 const PLAYWRIGHT = { type: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest"] };
 
 test("a session's start keeps the browser the daemon gives it, and none when it gives none", () => {
@@ -55,6 +57,19 @@ describe("the user's own Playwright servers", () => {
     expect(found.plugins).toEqual(["playwright@claude-plugins-official"]);
   });
 
+  test("a Claude design chat's headless browser is the shared host's, and the user's Playwright stays", () => {
+    const designBrowser = createSdkMcpServer({ name: "headless-browser", tools: [] });
+    const options = buildClaudeOptions(startParams({ browser: BROWSER, design_dir: "/w/.chauffeur/designs/c" }), {
+      ...optionDeps,
+      designBrowser,
+      userPlaywright: { servers: ["playwright"], plugins: [] },
+    });
+    expect(options.mcpServers?.["headless-browser"]).toBe(designBrowser);
+    expect((options.settings as Settings | undefined)?.deniedMcpServers).toBeUndefined();
+    const own = buildClaudeOptions(startParams({ design_dir: "/w/.chauffeur/designs/c" }), optionDeps);
+    expect(own.mcpServers?.["headless-browser"]).toMatchObject({ type: "stdio", command: "npx" });
+  });
+
   test("a Claude chat given the browser leaves them out of its session and allows the browser tools", () => {
     const deps = { ...optionDeps, repoTools: createSdkMcpServer({ name: "chauffeur", tools: [] }) };
     const userPlaywright = { servers: ["playwright"], plugins: ["playwright@claude-plugins-official"] };
@@ -63,6 +78,8 @@ describe("the user's own Playwright servers", () => {
     expect(on.enabledPlugins).toEqual({ "playwright@claude-plugins-official": false });
     expect(on.permissions?.allow).toContain("mcp__chauffeur__browser_navigate");
     expect(on.permissions?.allow).toContain("mcp__chauffeur__browser_take_screenshot");
+    // The file upload goes through the session's permission rules: no allow rule of the chat's.
+    expect(on.permissions?.allow).not.toContain("mcp__chauffeur__browser_file_upload");
 
     const off = (buildClaudeOptions(startParams({}), { ...deps, userPlaywright }).settings ?? {}) as Settings;
     expect(off.deniedMcpServers).toBeUndefined();
@@ -135,6 +152,23 @@ describe("Codex's browser tools", () => {
     return start;
   }
 
+  test("a design chat's headless browser runs on the shared host when given the browser, the user's Playwright kept", async () => {
+    const design = { design_dir: "/w/.chauffeur/designs/c", cwd: "/w/.chauffeur/designs/c" };
+    const shared = await threadStart({ ...design, browser: BROWSER });
+    expect(Object.keys(shared.config).filter((key) => key.startsWith("mcp_servers."))).toEqual([]);
+    const namespaces = shared.dynamicTools as Array<{ name: string; tools: Array<{ name: string }> }>;
+    expect(namespaces.map((n) => n.name)).toEqual(["headless-browser"]);
+    expect(namespaces[0]!.tools.map((t) => t.name)).toContain("browser_navigate");
+
+    const own = await threadStart(design);
+    expect(own.config["mcp_servers.headless-browser"]).toMatchObject({ command: "npx" });
+    expect(own.dynamicTools).toEqual([]);
+
+    const host = Object.assign(new FakeHost(), { browser: async (tool: string) => ({ content: [{ type: "text" as const, text: `ran ${tool}` }] }) });
+    const call = { threadId: "t", turnId: "u", callId: "c", namespace: "headless-browser", tool: "browser_snapshot", arguments: {} };
+    expect((await codexToolCall(call, host, new PendingRequests(() => {}))).contentItems).toEqual([{ type: "inputText", text: "ran browser_snapshot" }]);
+  });
+
   test("a thread given the browser turns the user's Playwright servers off for itself only", async () => {
     const on = await threadStart({ browser: BROWSER });
     expect(on.config["mcp_servers.playwright.enabled"]).toBe(false);
@@ -145,4 +179,51 @@ describe("Codex's browser tools", () => {
     expect(Object.keys(off.config).filter((key) => key.startsWith("mcp_servers."))).toEqual([]);
     expect(hasBrowserTools(off.dynamicTools)).toBe(false);
   });
+});
+
+describe("Vibe and the browser", () => {
+  test("the user's Playwright servers go to Vibe's environment as disabled copies, theirs kept beside", () => {
+    const files: Record<string, unknown> = {
+      "/home/me/.vibe/config.toml": {
+        mcp_servers: [
+          { name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest"] },
+          { name: "linear", transport: "http", url: "https://mcp.linear.app/mcp" },
+        ],
+      },
+      "/w/repo/.vibe/config.toml": { mcp_servers: [{ name: "qa", transport: "stdio", command: "mcp-server-playwright" }] },
+    };
+    const env = vibePlaywrightEnv({
+      env: { HOME: "/home/me", VIBE_MCP_SERVERS: JSON.stringify([{ name: "mine", transport: "stdio", command: "x" }]) },
+      cwd: "/w",
+      directories: ["/w/repo"],
+      readToml: (path) => files[path],
+    });
+    expect(JSON.parse(env.VIBE_MCP_SERVERS!)).toEqual([
+      { name: "mine", transport: "stdio", command: "x" },
+      { name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest"], disabled: true },
+      { name: "qa", transport: "stdio", command: "mcp-server-playwright", disabled: true },
+    ]);
+    expect(vibePlaywrightEnv({ env: { HOME: "/home/me" }, cwd: "/w", directories: [], readToml: () => undefined })).toEqual({});
+  });
+
+  test("a Vibe session given the browser serves its tools, images included", async () => {
+    const host = Object.assign(new FakeHost(), {
+      browser: async (tool: string) => ({ content: [{ type: "text" as const, text: tool }, { type: "image" as const, mimeType: "image/png", data: "AAAA" }] }),
+    });
+    const served = vibeChauffeurTools(host, new PendingRequests(() => {}), { delegate: false, interrupted: () => new AbortController().signal, followUp: () => {} });
+    const shot = served.find((tool) => tool.name === "browser_take_screenshot");
+    expect(await shot?.run({}, new AbortController().signal)).toEqual({
+      content: [{ type: "text", text: "browser_take_screenshot" }, { type: "image", mimeType: "image/png", data: "AAAA" }],
+    });
+    const without = vibeChauffeurTools(new FakeHost(), new PendingRequests(() => {}), { delegate: false, interrupted: () => new AbortController().signal, followUp: () => {} });
+    expect(without.some((tool) => tool.name.startsWith("browser_"))).toBe(false);
+  });
+});
+
+test("in Vibe, the browser's file upload is decided by the mode, its other tools allowed", () => {
+  const context = { mode: "default" as const, readOnly: false, designDir: undefined, cwd: "/w", roots: ["/w"], clones: [] };
+  const tool = (name: string) => ({ name, kind: "other", title: name, paths: [] }) as never;
+  expect(decide(tool("mcp__chauffeur__browser_navigate"), context)).toEqual({ type: "allow" });
+  expect(decide(tool("mcp__chauffeur__browser_file_upload"), context).type).toBe("ask");
+  expect(decide(tool("mcp__chauffeur__browser_file_upload"), { ...context, mode: "bypass_permissions" })).toEqual({ type: "allow" });
 });

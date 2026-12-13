@@ -40,7 +40,8 @@ import { buildHooks, type Confinement, type WriteFolder, writeRefusal } from "./
 import { jevPluginDir } from "./jev.ts";
 import { type CloneMemory, memoriesGiven, readCloneMemories } from "../clone-memory.ts";
 import { buildClaudeOptions, effortLevel, PERMISSION_MODES } from "./options.ts";
-import { claudeRepoTools } from "./repo-tools.ts";
+import { claudeDesignBrowser, claudeRepoTools } from "./repo-tools.ts";
+import { DESIGN_BROWSER } from "../design-browser.ts";
 import { claudePlaywright } from "../../browser/user-playwright.ts";
 import { PendingRequests } from "../pending.ts";
 import { AlwaysAllowed } from "./always.ts";
@@ -246,6 +247,7 @@ export class ClaudeSession implements AgentSession {
         repoTools: design
           ? undefined
           : claudeRepoTools(this.host, this.requests, { delegate: this.params.delegate, sessionEnsure: this.params.read_only }),
+        designBrowser: design && this.host.browser ? claudeDesignBrowser(DESIGN_BROWSER, this.host.browser) : undefined,
         userPlaywright: this.params.browser
           ? claudePlaywright({ env: { ...this.deps.baseEnv, ...this.params.env }, cwd, directories: this.params.additional_directories })
           : undefined,

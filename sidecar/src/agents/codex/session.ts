@@ -51,8 +51,9 @@ import { readSessionMeta, readThreadHistory } from "./history.ts";
 import { compactCodexHistory, compactionSummary, type JevAsker, jevAsker, removedTokens } from "./jev.ts";
 import { mergeRepoLayers, readRepoLayers, type RepoLayer, threadOverrides, withRepoLayers } from "./repo-config.ts";
 import { DELEGATE } from "../delegate-tool.ts";
-import { codexChauffeurTools, codexToolCall, type FinishedToolCall, hasBoardTools, hasBrowserTools, heldBackDelegate } from "./repo-tools.ts";
+import { codexChauffeurTools, codexDesignBrowserTools, codexToolCall, type FinishedToolCall, hasBoardTools, hasBrowserTools, heldBackDelegate } from "./repo-tools.ts";
 import { playwrightServers } from "../../browser/user-playwright.ts";
+import { FILE_UPLOAD, UPLOAD_REFUSED, uploadTitle } from "../../browser/tools.ts";
 import { codexSkills, repoSkillRoots, skillInput } from "./skills.ts";
 import {
   appServerArgs,
@@ -546,7 +547,7 @@ export class CodexSession implements AgentSession {
       config: {
         ...threadOverrides(repoConfig, {
           ...threadConfig(design ? [] : this.params.additional_directories, trust, exploration, socket, this.params.gitlab_host),
-          ...(design ? designThreadConfig(design) : {}),
+          ...(design ? designThreadConfig(design, !!this.params.browser) : {}),
           ...playwrightOff,
         }),
         // Codex has no metadata for a local model: it would assume a hosted model's window.
@@ -558,7 +559,8 @@ export class CodexSession implements AgentSession {
     // A design chat adds no repo, delegates nothing and keeps no board: no Chauffeur tools. An
     // exploration's agent has no CLI: `session_ensure` is its `chauffeur session ensure`.
     const tools = { delegate: this.params.delegate, sessionEnsure: this.params.read_only, browser };
-    this.threadSettings = { ...common, ...instructions(!design), dynamicTools: design ? [] : codexChauffeurTools(tools) };
+    const designTools = design && this.params.browser ? codexDesignBrowserTools() : [];
+    this.threadSettings = { ...common, ...instructions(!design), dynamicTools: design ? designTools : codexChauffeurTools(tools) };
     const response = resumed
       ? await this.resumeThread(server, resumed, { ...common, ...instructions(!design && hasBoardTools(resumedTools)) })
       : await server.request("thread/start", this.threadSettings);
@@ -1127,6 +1129,14 @@ export class CodexSession implements AgentSession {
         const startedAt = Date.now();
         const held = heldBackDelegate(message.params, this.lastToolCall, startedAt);
         if (held) return { contentItems: [{ type: "inputText", text: held.text }], success: false };
+        // The browser's file upload can send any local file to a site: the user is asked, but in
+        // bypass mode (and in a design chat, which never asks), Always allow holding for the chat.
+        if (message.params.tool === FILE_UPLOAD && this.mode !== "bypass_permissions" && !this.params.design_dir) {
+          const name = `mcp__${message.params.namespace}__${FILE_UPLOAD}`;
+          const input = (message.params.arguments ?? {}) as Record<string, JsonValue>;
+          const outcome = await this.askPermission(message.id, name, input, uploadTitle(input), [name]);
+          if (outcome.type !== "allow") return { contentItems: [{ type: "inputText", text: UPLOAD_REFUSED }], success: false };
+        }
         const call = { abort: new AbortController(), detach: new AbortController(), delegate: message.params.tool === DELEGATE };
         this.toolCalls.set(message.id, call);
         try {

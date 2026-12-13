@@ -888,8 +888,8 @@ pub struct SessionStartParams {
     /// `prompt_suggestions` in settings.toml).
     #[serde(default)]
     pub prompt_suggestions: bool,
-    /// Chauffeur's browser for agents (docs/adr/shared-browser-for-agents.md), given to a Claude or
-    /// Codex chat, but an exploration's or a design chat's, when the user turned it on and a
+    /// Chauffeur's browser for agents (docs/adr/shared-browser-for-agents.md), given to a chat of
+    /// any agent but an exploration's (a design chat gets it as its `headless-browser`), when the user turned it on and a
     /// Chrome was found: the agent gets the `browser_*` tools, and the user's own Playwright MCP
     /// servers are not started in its session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -928,6 +928,10 @@ pub struct SessionStartParams {
 pub struct AgentBrowser {
     /// The Chrome the browser host launches: the user's installed Google Chrome when there is one.
     pub chrome: String,
+    /// The chat's own folder, made by the daemon (`~/.chauffeur/browser/<workspace>/<chat>`): the
+    /// host keeps the chat's downloads and PDFs there (emptied when its context closes) and its
+    /// saved logins. Removed when the chat is deleted or its workspace archived.
+    pub dir: String,
 }
 
 /// What the guard of an unattended chat needs: the branches it never pushes to.

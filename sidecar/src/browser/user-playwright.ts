@@ -2,8 +2,8 @@
 // (docs/adr/shared-browser-for-agents.md): an agent never pays for two browsers, nor sees two sets
 // of browser tools. Their files are only read, never written: the servers are left out of the
 // session itself (Claude Code's `deniedMcpServers` and `enabledPlugins` as flag settings, Codex's
-// `mcp_servers.<name>.enabled = false` as the thread's config), so the user's configuration stays
-// whole outside Chauffeur.
+// `mcp_servers.<name>.enabled = false` as the thread's config, Vibe's `VIBE_MCP_SERVERS` in the
+// session's environment), so the user's configuration stays whole outside Chauffeur.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -74,6 +74,50 @@ function field(node: unknown, key: string): unknown {
 function readJson(path: string): unknown {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Vibe's environment for a session given Chauffeur's browser: `VIBE_MCP_SERVERS` holding a disabled
+ * copy of each Playwright server of the user's config (`$VIBE_HOME/config.toml`, else
+ * `~/.vibe/config.toml`) and of the folder's and repos' `.vibe/config.toml`. Vibe's environment
+ * ranks above those files and merges servers by name, and never starts a disabled one. A
+ * `VIBE_MCP_SERVERS` the user set already is kept, its Playwright servers disabled too. None when
+ * there is nothing to turn off.
+ */
+export function vibePlaywrightEnv(context: ClaudeConfigContext & { readToml?: (path: string) => unknown }): Record<string, string> {
+  const read = context.readToml ?? readToml;
+  const servers = new Map<string, Record<string, unknown>>();
+  const add = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const entry of list) {
+      if (!entry || typeof entry !== "object") continue;
+      const server = entry as Record<string, unknown>;
+      if (typeof server.name === "string" && isPlaywrightServer(server.name, server)) servers.set(server.name, { ...server, disabled: true });
+    }
+  };
+  const home = context.env.VIBE_HOME ?? (context.env.HOME ? join(context.env.HOME, ".vibe") : undefined);
+  if (home) add(field(read(join(home, "config.toml")), "mcp_servers"));
+  for (const dir of [context.cwd, ...context.directories]) add(field(read(join(dir, ".vibe", "config.toml")), "mcp_servers"));
+  let own: unknown[] = [];
+  try {
+    own = context.env.VIBE_MCP_SERVERS ? (JSON.parse(context.env.VIBE_MCP_SERVERS) as unknown[]) : [];
+  } catch {
+    own = [];
+  }
+  add(own);
+  if (servers.size === 0) return {};
+  const kept = (Array.isArray(own) ? own : []).filter(
+    (entry) => !(entry && typeof entry === "object" && servers.has(String((entry as Record<string, unknown>).name))),
+  );
+  return { VIBE_MCP_SERVERS: JSON.stringify([...kept, ...servers.values()]) };
+}
+
+function readToml(path: string): unknown {
+  try {
+    return Bun.TOML.parse(readFileSync(path, "utf8"));
   } catch {
     return undefined;
   }

@@ -20,7 +20,7 @@ import { type CloneMemory, memoriesPrompt, memoryDirs } from "../clone-memory.ts
 import { DELEGATE_TOOL } from "../delegate-tool.ts";
 import { DESIGN_BROWSER, designBrowserCommand } from "../design-browser.ts";
 import { ADD_REPO_TOOL, CHAUFFEUR_TOOLS, LIST_REPOS_TOOL, UPDATE_PLAN_TOOL } from "../repo-tools.ts";
-import { BROWSER_TOOL_NAMES } from "../../browser/tools.ts";
+import { BROWSER_TOOL_NAMES, FILE_UPLOAD } from "../../browser/tools.ts";
 import type { ClaudePlaywright } from "../../browser/user-playwright.ts";
 import { SESSION_ENSURE_TOOL } from "../session-tool.ts";
 import { READ_BOARD_TOOL, UPDATE_BOARD_TOOL } from "../board-tools.ts";
@@ -187,12 +187,17 @@ export interface OptionDeps {
   repoTools?: McpSdkServerConfigWithInstance;
   /** The user's memories of the workspace's repos, read from their clones for this session. */
   memories?: CloneMemory[];
+  /** A design chat's browser on Chauffeur's shared host, when the chat was given it. */
+  designBrowser?: McpSdkServerConfigWithInstance;
   /** The user's own Playwright MCP servers, left out of a session given Chauffeur's browser. */
   userPlaywright?: ClaudePlaywright;
 }
 
-/** Chauffeur's browser tools, which act on the chat's own browser context only. */
-export const BROWSER_TOOL_RULES = BROWSER_TOOL_NAMES.map((name) => `mcp__${CHAUFFEUR_TOOLS}__${name}`);
+/**
+ * Chauffeur's browser tools, which act on the chat's own browser context only; but the file upload,
+ * which goes through the session's permission rules (it can send any local file to a site).
+ */
+export const BROWSER_TOOL_RULES = BROWSER_TOOL_NAMES.filter((name) => name !== FILE_UPLOAD).map((name) => `mcp__${CHAUFFEUR_TOOLS}__${name}`);
 
 /**
  * Chauffeur's own tools, allowed by the chat: `add_repo` asks the user itself, and a subagent
@@ -252,7 +257,7 @@ export function buildClaudeOptions(params: SessionStartParams, deps: OptionDeps)
     options.allowDangerouslySkipPermissions = false;
     options.disallowedTools = DESIGN_DISALLOWED_TOOLS;
     options.sandbox = designSandbox(params.additional_directories, params.gitlab_host);
-    options.mcpServers = { [DESIGN_BROWSER]: designBrowser(params.design_dir) };
+    options.mcpServers = { [DESIGN_BROWSER]: deps.designBrowser ?? designBrowser(params.design_dir) };
   } else if (params.read_only) {
     options.permissionMode = "plan";
     options.allowDangerouslySkipPermissions = false;

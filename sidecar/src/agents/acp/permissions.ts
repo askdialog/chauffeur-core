@@ -17,6 +17,7 @@
 //   `default` and `plan`; shell commands run in `bypass_permissions` only; other tools (MCP
 //   servers') run but in `default` and `plan`.
 
+import { FILE_UPLOAD } from "../../browser/tools.ts";
 import { resolve, sep } from "node:path";
 import type { PermissionMode } from "../../protocol.ts";
 import { boardPathsRefusal } from "../../guard/board-guard.ts";
@@ -61,7 +62,8 @@ const CHAUFFEUR_TOOL_PREFIX = "mcp__chauffeur__";
 export function decide(tool: AcpToolCall, context: PermissionContext): Decision {
   const external = context.unattended && unattendedToolRefusal(tool.name);
   if (external) return deny(external);
-  if (tool.name.startsWith(CHAUFFEUR_TOOL_PREFIX) && !context.designDir) return ALLOW;
+  // The browser's file upload can send any local file to a site: the mode decides, as for other MCP tools.
+  if (tool.name.startsWith(CHAUFFEUR_TOOL_PREFIX) && !context.designDir && tool.name !== `${CHAUFFEUR_TOOL_PREFIX}${FILE_UPLOAD}`) return ALLOW;
   // A call the agent said nothing of (Vibe names one by its tool alone when it has not announced
   // it): no guard can read it, so the user decides.
   if (tool.kind === null && tool.title === null) return ASK;
