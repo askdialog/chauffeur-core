@@ -6,10 +6,11 @@
 //!
 //! Detection asks Spotlight's index about files Chauffeur knows exist: a probe file it keeps at
 //! the workspaces folder's root, and the `CLAUDE.md` of a few workspaces: an exclusion of the
-//! workspaces folder or of any folder holding it reads the same. One `mdutil` and one `mdls` per
+//! workspaces folder or of any folder holding it reads the same. One `mdutil` and one `mdfind` per
 //! call; the app asks only while it shows the state, never in the background.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 #[cfg(any(target_os = "macos", test))]
 use std::time::Duration;
 #[cfg(target_os = "macos")]
@@ -42,10 +43,14 @@ pub async fn status(daemon: &Daemon) -> Result<SpotlightStatus> {
     let offered = daemon.store.kv_get(OFFERED_KEY)?.is_some();
     let state = tokio::task::spawn_blocking({
         let workspaces = daemon.paths.workspaces_dir.clone();
-        move || detect(&workspaces)
+        let seen = daemon.spotlight_seen.load(Ordering::Relaxed);
+        move || detect(&workspaces, seen)
     })
     .await
     .map_err(anyhow::Error::from)??;
+    if state == SpotlightState::Indexed {
+        daemon.spotlight_seen.store(true, Ordering::Relaxed);
+    }
     Ok(SpotlightStatus {
         state,
         folder: folder.to_string_lossy().into_owned(),
@@ -128,12 +133,12 @@ async fn run(program: &str, args: &[&std::ffi::OsStr]) -> Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn detect(_folder: &Path) -> Result<SpotlightState> {
+fn detect(_folder: &Path, _seen: bool) -> Result<SpotlightState> {
     Ok(SpotlightState::Unsupported)
 }
 
 #[cfg(target_os = "macos")]
-fn detect(folder: &Path) -> Result<SpotlightState> {
+fn detect(folder: &Path, seen: bool) -> Result<SpotlightState> {
     use std::process::Command;
 
     std::fs::create_dir_all(folder)?;
@@ -159,13 +164,19 @@ fn detect(folder: &Path) -> Result<SpotlightState> {
 
     let mut files = vec![probe];
     files.extend(sample(folder));
-    let found = Command::new("/usr/bin/mdls")
-        .args(["-raw", "-name", "kMDItemFSName"])
-        .args(&files)
-        .output()
-        .map(|output| any_indexed(&output.stdout))
-        .unwrap_or(false);
-    Ok(verdict(indexing, found, probe_age))
+    // mdls can return filesystem metadata even after Search Privacy removed the index entries.
+    let output = Command::new("/usr/bin/mdfind")
+        .args(["-0", "-onlyin"])
+        .arg(folder)
+        .arg(format!(
+            r#"kMDItemFSName == "{PROBE}" || kMDItemFSName == "CLAUDE.md""#
+        ))
+        .output()?;
+    let found = output
+        .status
+        .success()
+        .then(|| any_indexed(&output.stdout, &files));
+    Ok(verdict(indexing, found, probe_age, seen))
 }
 
 /// The `CLAUDE.md` Chauffeur wrote in a few workspaces, the oldest first: an old file is one
@@ -222,24 +233,30 @@ fn volume_indexing(output: &str) -> Option<bool> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-/// Whether `mdls -raw` found any of the files in the index: it prints `(null)` for a file the
-/// index does not hold, each value ended by a NUL.
-fn any_indexed(raw: &[u8]) -> bool {
-    raw.split(|byte| *byte == 0)
-        .map(|value| String::from_utf8_lossy(value).trim().to_string())
-        .any(|value| !value.is_empty() && value != "(null)")
+/// A clone or dependency may have its own CLAUDE.md. Only count the sampled files.
+fn any_indexed(raw: &[u8], files: &[PathBuf]) -> bool {
+    raw.split(|byte| *byte == 0).any(|path| {
+        files
+            .iter()
+            .any(|file| file.as_os_str().as_encoded_bytes() == path)
+    })
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn verdict(indexing: Option<bool>, found: bool, probe_age: Duration) -> SpotlightState {
+fn verdict(
+    indexing: Option<bool>,
+    found: Option<bool>,
+    probe_age: Duration,
+    seen: bool,
+) -> SpotlightState {
     if indexing == Some(false) {
-        SpotlightState::Off
-    } else if found {
-        SpotlightState::Indexed
-    } else if probe_age >= SETTLE {
-        SpotlightState::Excluded
-    } else {
-        SpotlightState::Checking
+        return SpotlightState::Off;
+    }
+    match found {
+        Some(true) => SpotlightState::Indexed,
+        // Once the index held a sample, its disappearance is no longer an initial indexing delay.
+        Some(false) if seen || probe_age >= SETTLE => SpotlightState::Excluded,
+        _ => SpotlightState::Checking,
     }
 }
 
@@ -248,26 +265,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_file_found_in_the_index_means_the_folder_is_indexed() {
-        assert!(any_indexed(b"(null)\0CLAUDE.md\0"));
+    fn only_search_results_for_the_probe_or_sampled_files_count() {
+        let files = [
+            PathBuf::from("/ws/.chauffeur-spotlight"),
+            PathBuf::from("/ws/a/CLAUDE.md"),
+        ];
+        assert!(!any_indexed(b"CLAUDE.md\0.chauffeur-spotlight", &files));
+        assert!(!any_indexed(b"/ws/a/repo/CLAUDE.md\0", &files));
+        assert!(!any_indexed(b"", &files));
+        assert!(any_indexed(
+            b"/ws/a/repo/CLAUDE.md\0/ws/a/CLAUDE.md\0",
+            &files
+        ));
+        assert!(any_indexed(b"/ws/.chauffeur-spotlight\0", &files));
+    }
+
+    #[test]
+    fn a_disappearing_result_closes_the_guide_even_for_a_new_probe() {
+        let age = Duration::from_secs(5);
         assert_eq!(
-            verdict(Some(true), true, Duration::ZERO),
+            verdict(Some(true), Some(false), age, false),
+            SpotlightState::Checking
+        );
+        assert_eq!(
+            verdict(Some(true), Some(true), age, false),
             SpotlightState::Indexed
+        );
+        assert_eq!(
+            verdict(Some(true), Some(false), age, true),
+            SpotlightState::Excluded
+        );
+        assert_eq!(
+            verdict(None, Some(false), SETTLE, false),
+            SpotlightState::Excluded
         );
     }
 
     #[test]
-    fn an_old_probe_spotlight_does_not_know_means_the_folder_is_excluded() {
-        assert!(!any_indexed(b"(null)\0(null)\0"));
-        assert_eq!(verdict(Some(true), false, SETTLE), SpotlightState::Excluded);
-        // `mdutil` saying neither does not prevent the verdict.
-        assert_eq!(verdict(None, false, SETTLE), SpotlightState::Excluded);
-    }
-
-    #[test]
-    fn a_recent_probe_spotlight_does_not_know_yet_is_still_checking() {
+    fn a_failed_search_does_not_confirm_exclusion() {
         assert_eq!(
-            verdict(Some(true), false, Duration::from_secs(5)),
+            verdict(Some(true), None, SETTLE, true),
             SpotlightState::Checking
         );
     }
@@ -283,13 +320,10 @@ mod tests {
             Some(true)
         );
         assert_eq!(volume_indexing("\tError: unknown indexing state.\n"), None);
-        assert_eq!(verdict(Some(false), true, SETTLE), SpotlightState::Off);
-    }
-
-    #[test]
-    fn nothing_printed_is_nothing_found() {
-        assert!(!any_indexed(b""));
-        assert!(!any_indexed(b"\n"));
+        assert_eq!(
+            verdict(Some(false), Some(true), SETTLE, true),
+            SpotlightState::Off
+        );
     }
 
     #[test]

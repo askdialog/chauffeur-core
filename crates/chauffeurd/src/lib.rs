@@ -163,6 +163,7 @@ pub struct Daemon {
     /// Installed extension UIs over HTTP, and the Office's browser gateway.
     pub extension_web: extensions::web::ExtensionWeb,
     pub paths: paths::Paths,
+    spotlight_seen: std::sync::atomic::AtomicBool,
     pub settings: Arc<settings::LiveSettings>,
     pub(crate) review_insights: reviews::ReviewInsights,
     pub(crate) review_settings_lock: tokio::sync::Mutex<()>,
@@ -301,6 +302,7 @@ impl Daemon {
             power: power::Power::new(&paths.home),
             search: search::Search::new(weak.clone(), &paths),
             paths,
+            spotlight_seen: Default::default(),
             review_insights: Default::default(),
             review_settings_lock: tokio::sync::Mutex::new(()),
             settings,
