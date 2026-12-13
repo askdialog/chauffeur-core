@@ -1,0 +1,48 @@
+diff --git a/lib/coreBundle.js b/lib/coreBundle.js
+index a2f40465dea70eb75ddc4ebcee44d907b743ff54..6ae90b9131d994d0e1b0a882009c10e9ea2b79bd 100644
+--- a/lib/coreBundle.js
++++ b/lib/coreBundle.js
+@@ -12343,7 +12343,7 @@ var init_package = __esm({
+     "use strict";
+     import_path8 = __toESM(require("path"));
+     packageRoot = import_path8.default.join(__dirname, "..");
+-    packageJSON = require(import_path8.default.join(packageRoot, "package.json"));
++    packageJSON = require("../package.json");
+     binPath = import_path8.default.join(packageRoot, "bin");
+   }
+ });
+@@ -36104,7 +36104,7 @@ ${e.stack}`);
+         return [...new Set(executables)];
+       }
+     };
+-    registry = new Registry(require(import_path19.default.join(packageRoot, "browsers.json")));
++    registry = new Registry(require("../browsers.json"));
+   }
+ });
+ 
+diff --git a/lib/package.js b/lib/package.js
+index 607f39ea91d75d70824ff14ac84f4d8ccfc92ea0..ec240a989c019fc437128d9e182526886f6f5867 100644
+--- a/lib/package.js
++++ b/lib/package.js
+@@ -36,7 +36,7 @@ __export(package_exports, {
+ module.exports = __toCommonJS(package_exports);
+ var import_path = __toESM(require("path"));
+ const packageRoot = import_path.default.join(__dirname, "..");
+-const packageJSON = require(import_path.default.join(packageRoot, "package.json"));
++const packageJSON = require("../package.json");
+ const binPath = import_path.default.join(packageRoot, "bin");
+ function libPath(...parts) {
+   return import_path.default.join(packageRoot, "lib", ...parts);
+diff --git a/lib/serverRegistry.js b/lib/serverRegistry.js
+index 93c65c8e8180872de5537cbb730e2e572e6ff0a2..a834a766dc8e37ccbf839adbb29e353788cd76fc 100644
+--- a/lib/serverRegistry.js
++++ b/lib/serverRegistry.js
+@@ -1733,7 +1733,7 @@ var esm_default = { watch, FSWatcher };
+ // packages/playwright-core/src/package.ts
+ var import_path = __toESM(require("path"));
+ var packageRoot = import_path.default.join(__dirname, "..");
+-var packageJSON = require(import_path.default.join(packageRoot, "package.json"));
++var packageJSON = require("../package.json");
+ var binPath = import_path.default.join(packageRoot, "bin");
+ 
+ // packages/playwright-core/src/serverRegistry.ts
