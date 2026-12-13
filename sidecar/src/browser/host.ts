@@ -9,7 +9,7 @@
 // (docs/shared-browser-study.md, render parity): the user's binary, no forced sRGB, no emulated
 // color scheme, `navigator.webdriver` false, the user agent without `HeadlessChrome`.
 
-import { chromium, type Browser, type BrowserContext, type Dialog, type Download, type FileChooser, type Page } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type CDPSession, type Dialog, type Download, type FileChooser, type Page } from "playwright-core";
 import { createInterface } from "node:readline";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
@@ -697,6 +697,19 @@ async function find(chat: Chat, args: Record<string, unknown>): Promise<BrowserR
   return text(limit(`${count} element${count > 1 ? "s" : ""} match.\n${parts.join("\n")}${more}`));
 }
 
+const scaleSessions = new WeakMap<Page, Promise<CDPSession>>();
+
+/** The CDP session of a page's captures at DPR 2, attached once and closed with the page. */
+function scaleSession(page: Page): Promise<CDPSession> {
+  let session = scaleSessions.get(page);
+  if (!session) {
+    session = page.context().newCDPSession(page);
+    session.catch(() => scaleSessions.delete(page));
+    scaleSessions.set(page, session);
+  }
+  return session;
+}
+
 /**
  * A capture at a device pixel ratio of 2, as on a Retina display, the page then back to how the
  * browser runs (DPR 1, to spare the renderers' memory). The override lives on a CDP session of its
@@ -720,7 +733,7 @@ async function doubleScaleScreenshot(chat: Chat, args: Record<string, unknown>):
     const max = SCREENSHOT_MAX_PX / 2;
     clip = { x: 0, y: 0, width: Math.min(size.width, max), height: Math.min(size.height, max), scale: 1 };
   }
-  const session = await page.context().newCDPSession(page);
+  const session = await scaleSession(page);
   let data: string;
   try {
     await session.send("Emulation.setDeviceMetricsOverride", { width: view.width, height: view.height, deviceScaleFactor: 2, mobile: false });
@@ -730,14 +743,12 @@ async function doubleScaleScreenshot(chat: Chat, args: Record<string, unknown>):
       ...(clip ? { clip, captureBeyondViewport: true } : {}),
     }));
   } finally {
-    // The page's emulation is one, whatever the session: a size the agent set is put back as it
-    // was (Playwright's, at DPR 1), none is cleared.
+    // The page's emulation is one, whatever the session: clearing this session's override clears
+    // the page's, and a size the agent set is then put back by Playwright's own session (at DPR 1).
+    // The session stays attached: detaching it reset the emulation too, at a time of Chrome's.
+    await session.send("Emulation.clearDeviceMetricsOverride").catch(() => {});
     const set = page.viewportSize();
-    await (set
-      ? session.send("Emulation.setDeviceMetricsOverride", { width: set.width, height: set.height, deviceScaleFactor: 1, mobile: false })
-      : session.send("Emulation.clearDeviceMetricsOverride")
-    ).catch(() => {});
-    await session.detach().catch(() => {});
+    if (set) await page.setViewportSize(set).catch(() => {});
   }
   return {
     content: [

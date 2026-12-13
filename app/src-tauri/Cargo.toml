@@ -40,7 +40,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The one wry links; `v2_38` for `enable-webrtc`.
-webkit2gtk = { version = "2", features = ["v2_38"] }
+webkit2gtk = { version = "3", features = ["v2_38"] }
 # The tray icon is Linux's only (src/tray.rs).
 tauri = { version = "2", features = ["tray-icon"] }
 url.workspace = true
