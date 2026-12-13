@@ -4,7 +4,7 @@ import { domTest } from "@/test/dom";
 
 const status = (change: Partial<SpotlightStatus> = {}): SpotlightStatus => ({
   state: "indexed",
-  folder: "/Users/me/chauffeur/workspaces",
+  folder: "/Users/me/chauffeur",
   offered: false,
   ...change,
 });
@@ -25,7 +25,7 @@ domTest("the suggestion after a creation shows once, says why, and Not now never
     await render(<SpotlightSuggestion />);
     const card = document.querySelector('[data-testid="spotlight-suggestion"]');
     expect(card?.textContent).toContain("heats the Mac");
-    expect(card?.textContent).toContain("won't find files inside your workspaces");
+    expect(card?.textContent).toContain("won't find files inside your workspaces and clones");
     expect(card?.textContent).toContain("Fine to skip");
     expect(offered).toBe(true);
     await click('[data-testid="spotlight-suggestion-skip"]');
@@ -67,13 +67,14 @@ domTest("the Settings row shows the state, why, and opens the guide on Exclude",
   });
   try {
     await render(<><SpotlightSettingsRow /><SpotlightGuide /></>);
-    await until(() => document.querySelector('[data-testid="spotlight-state"]')?.textContent === "Indexes your workspaces");
+    await until(() => document.querySelector('[data-testid="spotlight-state"]')?.textContent === "Indexes your workspaces and clones");
     expect(document.querySelector('[data-testid="spotlight-row"]')?.textContent).toContain("heats the Mac");
     expect(document.querySelector('[data-testid="spotlight-row"]')?.textContent).toContain("Optional");
     await click('[data-testid="spotlight-exclude"]');
     expect(call.mock.calls.some(([method]) => method === "spotlight.exclude")).toBe(true);
     expect(useSpotlight.getState().guide).toBe(true);
     expect(document.querySelector('[data-testid="spotlight-guide"]')?.textContent).toContain("Search Privacy…");
+    expect(document.querySelector('[data-testid="spotlight-guide"]')?.textContent).toContain("“chauffeur” folder");
     expect(document.body.textContent).toContain("skipping is fine");
 
     state = "excluded";

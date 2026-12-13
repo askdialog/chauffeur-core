@@ -26,12 +26,12 @@ function Why({ className = "" }: { className?: string }) {
 export function SpotlightGuide() {
   const open = useSpotlight((s) => s.guide);
   const { status, done } = useSpotlightGuide();
-  const steps = guideSteps(status?.folder ?? "workspaces");
+  const steps = guideSteps(status?.folder ?? "chauffeur");
   return (
     <Modal
       open={open}
       onClose={closeSpotlightGuide}
-      title="Exclude workspaces from Spotlight"
+      title="Exclude Chauffeur's folder from Spotlight"
       width={460}
       footer={
         done ? null : (
@@ -98,7 +98,7 @@ export function SpotlightSettingsRow() {
         </div>
         <p className="mt-1 text-[11.5px] leading-snug text-faint">
           {status.state === "excluded"
-            ? "Spotlight leaves your workspaces' files alone. To undo it, remove the folder from System Settings › Spotlight › Search Privacy."
+            ? "Spotlight leaves your workspaces alone. To undo it, remove the folder from System Settings › Spotlight › Search Privacy."
             : status.state === "off"
               ? "Nothing to do: Spotlight indexes nothing on the disk of your workspaces."
               : `${SPOTLIGHT_WHY} ${SPOTLIGHT_COST} Optional: leaving it as it is works too.`}
@@ -127,7 +127,7 @@ export function SpotlightOnboarding() {
     <div className="w-full max-w-[460px] space-y-2 rounded-lg border border-line bg-raised p-4 text-left" data-testid="spotlight-onboarding">
       <div className="flex items-center gap-1.5 font-medium text-fg">
         {excluded ? <CircleCheck size={14} className="text-success" /> : <Search size={14} />}
-        {excluded ? "Workspaces excluded from Spotlight" : "Keep Spotlight off your workspaces"}
+        {excluded ? "Chauffeur's folder excluded from Spotlight" : "Keep Spotlight off your workspaces"}
         <span className="ml-auto text-[11px] font-normal text-faint">Optional</span>
       </div>
       {!excluded && (
@@ -155,7 +155,7 @@ export function SpotlightSuggestion() {
   return (
     <div role="status" className="pointer-events-auto rounded-md border border-line-strong bg-raised px-3 py-2.5 text-[12.5px] text-fg shadow-xl" data-testid="spotlight-suggestion">
       <div className="mb-1 flex items-center gap-1.5 font-medium">
-        <Search size={13} /> Exclude workspaces from Spotlight?
+        <Search size={13} /> Exclude Chauffeur's folder from Spotlight?
         <button onClick={closeSpotlightSuggestion} className="ml-auto flex h-5 w-5 items-center justify-center text-faint hover:text-fg" aria-label="Dismiss">
           <X size={12} />
         </button>
