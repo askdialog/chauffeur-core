@@ -743,12 +743,16 @@ async function doubleScaleScreenshot(chat: Chat, args: Record<string, unknown>):
       ...(clip ? { clip, captureBeyondViewport: true } : {}),
     }));
   } finally {
-    // The page's emulation is one, whatever the session: clearing this session's override clears
-    // the page's, and a size the agent set is then put back by Playwright's own session (at DPR 1).
-    // The session stays attached: detaching it reset the emulation too, at a time of Chrome's.
-    await session.send("Emulation.clearDeviceMetricsOverride").catch(() => {});
+    // Playwright caches the last metrics and can skip a resize to the same size. Restore them
+    // on the capture session and keep it attached: detaching can reset the page's emulation.
     const set = page.viewportSize();
-    if (set) await page.setViewportSize(set).catch(() => {});
+    if (set) {
+      await session.send("Emulation.setDeviceMetricsOverride", {
+        ...set, screenWidth: set.width, screenHeight: set.height, deviceScaleFactor: 1, mobile: false,
+      });
+    } else {
+      await session.send("Emulation.clearDeviceMetricsOverride");
+    }
   }
   return {
     content: [
