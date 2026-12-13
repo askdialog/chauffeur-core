@@ -123,6 +123,8 @@ pub enum RoutineTrigger {
     Manual,
     /// Its schedule, a missed occurrence caught up included.
     Schedule,
+    /// Once more, later, after a scheduled run that missed a login nobody renewed in time.
+    Retry,
 }
 
 impl RoutineTrigger {
@@ -130,6 +132,7 @@ impl RoutineTrigger {
         match self {
             Self::Manual => "manual",
             Self::Schedule => "schedule",
+            Self::Retry => "retry",
         }
     }
 }

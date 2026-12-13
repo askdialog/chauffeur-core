@@ -166,6 +166,7 @@ fn run_line(run: &RoutineRun) -> String {
     let how = match run.trigger {
         RoutineTrigger::Manual => "by hand",
         RoutineTrigger::Schedule => "on schedule",
+        RoutineTrigger::Retry => "again, after a missed login",
     };
     format!(
         "run {} {how}, v{}, {}{}  chat {}",

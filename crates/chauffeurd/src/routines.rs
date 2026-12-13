@@ -35,6 +35,10 @@ const FILE: &str = ".chauffeur/routine.toml";
 /// In the routine's workspace: the conversation it was made from, or the user's description.
 const SOURCE: &str = ".chauffeur/routine-source.md";
 
+/// How long after a scheduled run that missed a login its routine tries once more: later the
+/// same morning for a routine of the early hours, when the user may be there to log in.
+pub const RETRY_AFTER: Duration = Duration::from_secs(2 * 60 * 60);
+
 /// One run or edit at a time: a scheduled run and Run now never start two runs together.
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -50,6 +54,8 @@ struct Row {
     checked_until: Option<String>,
     error: Option<String>,
     created_at: String,
+    /// RFC 3339: when to run again a scheduled run that missed a login, once.
+    retry_at: Option<String>,
 }
 
 struct RunRow {
@@ -57,6 +63,14 @@ struct RunRow {
     version: u32,
     trigger: RoutineTrigger,
     started_at: String,
+}
+
+fn trigger_of(text: &str) -> RoutineTrigger {
+    match text {
+        "schedule" => RoutineTrigger::Schedule,
+        "retry" => RoutineTrigger::Retry,
+        _ => RoutineTrigger::Manual,
+    }
 }
 
 fn state_of(text: &str) -> RoutineState {
@@ -72,7 +86,7 @@ impl Store {
         self.with(|c| {
             c.prepare(
                 "SELECT id, workspace_id, refine_chat, source_chat, state, version, checked_until,
-                 error, created_at FROM routines ORDER BY created_at",
+                 error, created_at, retry_at FROM routines ORDER BY created_at",
             )?
             .query_map([], |r| {
                 Ok(Row {
@@ -85,6 +99,7 @@ impl Store {
                     checked_until: r.get(6)?,
                     error: r.get(7)?,
                     created_at: r.get(8)?,
+                    retry_at: r.get(9)?,
                 })
             })?
             .collect()
@@ -157,6 +172,29 @@ impl Store {
         Ok(())
     }
 
+    fn set_routine_retry(&self, id: &str, at: Option<&str>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE routines SET retry_at = ?2 WHERE id = ?1",
+                params![id, at],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The routine a run's chat belongs to, and what started that run.
+    fn routine_run_of(&self, chat: &str) -> Result<Option<(String, RoutineTrigger)>> {
+        use rusqlite::OptionalExtension;
+        self.with(|c| {
+            c.query_row(
+                "SELECT routine_id, trigger FROM routine_runs WHERE chat_id = ?1",
+                [chat],
+                |r| Ok((r.get(0)?, trigger_of(&r.get::<_, String>(1)?))),
+            )
+            .optional()
+        })
+    }
+
     fn set_refine_chat(&self, id: &str, chat: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
@@ -205,10 +243,7 @@ impl Store {
                 Ok(RunRow {
                     chat_id: r.get(0)?,
                     version: r.get(1)?,
-                    trigger: match r.get::<_, String>(2)?.as_str() {
-                        "schedule" => RoutineTrigger::Schedule,
-                        _ => RoutineTrigger::Manual,
-                    },
+                    trigger: trigger_of(&r.get::<_, String>(2)?),
                     started_at: r.get(3)?,
                 })
             })?
@@ -518,9 +553,13 @@ fn info(d: &Daemon, row: &Row) -> Result<RoutineInfo> {
 fn info_with_file(d: &Daemon, row: &Row, file: String, spec: RoutineSpec) -> Result<RoutineInfo> {
     let now = Local::now();
     let active = row.state == RoutineState::Active;
-    let next_run_at = next_occurrence(&spec.schedule, &now)
-        .filter(|_| active)
-        .map(|t| rfc3339(t.with_timezone(&Utc)));
+    let retry = row.retry_at.as_deref().and_then(parse_instant);
+    let next_run_at = match (next_occurrence(&spec.schedule, &now), retry) {
+        (Some(next), Some(retry)) => Some(next.min(retry)),
+        (next, retry) => next.or(retry),
+    }
+    .filter(|_| active)
+    .map(|t| rfc3339(t.with_timezone(&Utc)));
     let pending = active
         && row
             .checked_until
@@ -684,7 +723,7 @@ pub(crate) fn render(spec: &RoutineSpec) -> String {
     ));
     if !spec.sessions.is_empty() {
         out.push_str(&format!(
-            "# Declared sessions a run needs; it waits for the user to log in to one that expired.\nsessions = [{}]\n\n",
+            "# Declared sessions a run needs; one that expired is asked for in the run's chat, which starts at once.\nsessions = [{}]\n\n",
             list(spec.sessions.iter().map(|s| quote(s)).collect())
         ));
     }
@@ -988,6 +1027,7 @@ async fn make(
         checked_until: None,
         error: None,
         created_at: now(),
+        retry_at: None,
     };
     // Before its chat starts: the agent's first `chauffeur routine edit` finds the routine.
     d.store.insert_routine(&row, &file)?;
@@ -1157,7 +1197,9 @@ pub async fn set_active(d: &Arc<Daemon>, key: &str, active: bool) -> Result<Rout
         // The occurrences before the activation are not missed ones.
         d.store
             .set_routine(&row.id, RoutineState::Active, Some(&now()), None)?;
+        d.store.set_routine_retry(&row.id, None)?;
     } else if row.state == RoutineState::Active {
+        d.store.set_routine_retry(&row.id, None)?;
         d.store.set_routine(
             &row.id,
             RoutineState::Paused,
@@ -1286,15 +1328,26 @@ async fn refresh_worktrees(d: &Daemon, workspace_id: &str) -> Result<Vec<String>
     Ok(left)
 }
 
+/// What a run's agent is told of the logins its workspace declares: `expired` those that did not
+/// hold when it started, `declared` all of them.
+struct Logins<'a> {
+    declared: &'a [String],
+    expired: &'a [String],
+}
+
 fn run_prompt(
     spec: &RoutineSpec,
     version: u32,
     trigger: RoutineTrigger,
     left: &[String],
+    logins: Logins,
 ) -> String {
     let how = match trigger {
         RoutineTrigger::Manual => "started by hand",
         RoutineTrigger::Schedule => "started on its schedule",
+        RoutineTrigger::Retry => {
+            "started again on its own: its scheduled run missed a login nobody renewed in time"
+        }
     };
     let mut prompt = format!(
         "{}\n\n---\nThis is a run of the Chauffeur routine {:?} (version {version}, {how}). Nobody watches it as it runs: work it through, and ask only for a decision you cannot take yourself.",
@@ -1308,6 +1361,23 @@ fn run_prompt(
         for line in left {
             prompt.push_str(&format!("\n- {line}"));
         }
+    }
+    if !logins.expired.is_empty() {
+        prompt.push_str(&format!(
+            "\nThese logins did not hold when the run started: {}. A request to log in to each waits in this chat. Do first the steps that do not need them; before a step that does, run `chauffeur session ensure <name>`, which waits for the login.",
+            logins.expired.join(", ")
+        ));
+    }
+    if !logins.declared.is_empty() {
+        let retry = match trigger {
+            RoutineTrigger::Schedule => {
+                " and, as nobody logged in, Chauffeur runs the routine once more later this morning"
+            }
+            RoutineTrigger::Manual | RoutineTrigger::Retry => "",
+        };
+        prompt.push_str(&format!(
+            "\nIf `chauffeur session ensure` fails for a login, stop only the steps that need it: do every step that does not, and end by saying which were skipped and why. When this run ends, Chauffeur withdraws the requests to log in still open{retry}."
+        ));
     }
     prompt
 }
@@ -1333,7 +1403,20 @@ async fn run(
     let _admission = d.execution.admit(&workspace.id)?;
     let left = refresh_worktrees(d, &workspace.id).await?;
     let expired = expired_sessions(d, &workspace.id, &spec.sessions).await?;
-    let prompt = run_prompt(spec, row.version, trigger, &left);
+    let declared = d.sessions.names(d, &workspace.id).unwrap_or_else(|error| {
+        tracing::warn!(%error, routine = row.id, "could not read the workspace's sessions");
+        Vec::new()
+    });
+    let prompt = run_prompt(
+        spec,
+        row.version,
+        trigger,
+        &left,
+        Logins {
+            declared: &declared,
+            expired: &expired,
+        },
+    );
     let started_at = now();
     let chat = d
         .chats
@@ -1355,14 +1438,11 @@ async fn run(
         started_at,
     };
     d.store.insert_routine_run(&row.id, &run)?;
-    if expired.is_empty() {
-        // Record the run before its first turn can finish, including an immediate startup failure.
-        if let Err(error) = d.chats.send(&chat.id, &prompt).await {
-            d.chats.mark_run_failed(&chat);
-            tracing::warn!(%error, chat = chat.id, "the routine prompt could not start the agent");
-        }
-    } else {
-        start_once_logged_in(d.clone(), row.id.clone(), chat.id.clone(), expired, prompt);
+    ask_to_log_in(d, &workspace.id, &chat.id, expired);
+    // Record the run before its first turn can finish, including an immediate startup failure.
+    if let Err(error) = d.chats.send(&chat.id, &prompt).await {
+        d.chats.mark_run_failed(&chat);
+        tracing::warn!(%error, chat = chat.id, "the routine prompt could not start the agent");
     }
     for earlier in d.store.routine_runs(&row.id)?.into_iter().skip(1) {
         let Some(earlier) = d.store.chat(&earlier.chat_id)? else {
@@ -1395,66 +1475,64 @@ async fn expired_sessions(
     Ok(expired)
 }
 
-/// Asks the user in the run's chat to log in to each expired session, then sends the run's
-/// prompt; a session declined or left unanswered ends the run there, and the routine says why.
-fn start_once_logged_in(
-    d: Arc<Daemon>,
-    routine: String,
-    chat: String,
-    expired: Vec<String>,
-    prompt: String,
-) {
-    tokio::spawn(async move {
-        let Ok(workspace) = d
-            .store
-            .chat(&chat)
-            .map(|chat| chat.map(|chat| chat.workspace_id))
-        else {
-            return;
+/// Asks the user in the run's chat to log in to each expired session, without holding the run:
+/// its agent does the steps that need none meanwhile, and waits on a request with
+/// `chauffeur session ensure` before a step that needs one.
+fn ask_to_log_in(d: &Arc<Daemon>, workspace: &str, chat: &str, expired: Vec<String>) {
+    for name in expired {
+        let d = d.clone();
+        let params = LoginSessionEnsureParams {
+            workspace: workspace.to_string(),
+            name,
+            chat: Some(chat.to_string()),
         };
-        let Some(workspace) = workspace else { return };
-        for name in expired {
-            let ensured = d
-                .sessions
-                .ensure(
-                    &d,
-                    LoginSessionEnsureParams {
-                        workspace: workspace.clone(),
-                        name,
-                        chat: Some(chat.clone()),
-                    },
-                )
-                .await;
-            if let Err(error) = ensured {
-                let _guard = LOCK.lock().await;
-                let recorded = d.store.routines().and_then(|rows| {
-                    let Some(row) = rows.into_iter().find(|row| row.id == routine) else {
-                        return Ok(());
-                    };
-                    if let Some(chat) = d.store.chat(&chat)? {
-                        d.chats.mark_run_failed(&chat);
-                    }
-                    let why = format!("the run did not start: {error}");
-                    d.store.set_routine(
-                        &row.id,
-                        row.state,
-                        row.checked_until.as_deref(),
-                        Some(&why),
-                    )
-                });
-                if let Err(error) = recorded.and_then(|()| publish(&d, &routine).map(|_| ())) {
-                    tracing::warn!(%error, routine, "could not record why a run did not start");
-                }
-                return;
+        tokio::spawn(async move {
+            if let Err(error) = d.sessions.ensure(&d, params).await {
+                tracing::info!(%error, "a routine run's login was not renewed");
             }
-        }
-        if let Err(error) = d.chats.send(&chat, &prompt).await {
-            if let Ok(Some(chat)) = d.store.chat(&chat) {
-                d.chats.mark_run_failed(&chat);
-            }
-            tracing::warn!(%error, routine, "could not send a run's prompt once logged in");
-        }
-    });
+        });
+    }
+}
+
+/// After a turn of a routine's run: withdraws the requests to log in it left open, and when a
+/// scheduled run missed a login nobody renewed, runs the routine once more `RETRY_AFTER` later,
+/// unless its schedule runs it before.
+pub(crate) async fn turn_ended(d: &Arc<Daemon>, chat: &str) -> Result<()> {
+    let Some((routine, trigger)) = d.store.routine_run_of(chat)? else {
+        // Another chat's unanswered requests are not kept; its open ones stay.
+        d.sessions.forget_unanswered(chat);
+        return Ok(());
+    };
+    // A background task of the turn may still wait on a login.
+    if d.chats.running_tasks(chat) > 0 {
+        return Ok(());
+    }
+    let missed = d.sessions.end_of_turn(chat);
+    if missed.is_empty() || trigger != RoutineTrigger::Schedule {
+        return Ok(());
+    }
+    let _guard = LOCK.lock().await;
+    let Some(row) = d.store.routines()?.into_iter().find(|r| r.id == routine) else {
+        return Ok(());
+    };
+    if row.state != RoutineState::Active || row.retry_at.is_some() {
+        return Ok(());
+    }
+    let (_, spec) = spec_of(d, &row)?;
+    let now = Local::now();
+    let at = now + chrono::Duration::from_std(RETRY_AFTER).expect("a short delay");
+    if next_occurrence(&spec.schedule, &now).is_some_and(|next| next <= at) {
+        return Ok(());
+    }
+    tracing::info!(
+        routine,
+        ?missed,
+        "a run missed a login: the routine runs again later"
+    );
+    d.store
+        .set_routine_retry(&row.id, Some(&rfc3339(at.with_timezone(&Utc))))?;
+    publish(d, &row.id)?;
+    Ok(())
 }
 
 /// The scheduler: never on a cloud worker (nor a transfer controller, which does not start it).
@@ -1507,7 +1585,13 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
         let Ok((_, spec)) = spec_of(d, &row) else {
             continue;
         };
-        if latest_occurrence(&spec.schedule, &after, &now).is_none() {
+        let scheduled = latest_occurrence(&spec.schedule, &after, &now).is_some();
+        let retry = row
+            .retry_at
+            .as_deref()
+            .and_then(parse_instant)
+            .is_some_and(|at| at <= now);
+        if !scheduled && !retry {
             continue;
         }
         // Still busy: the occurrence waits, and is caught up once that run is done.
@@ -1515,6 +1599,16 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
             continue;
         }
         // Reserved before the run starts: a daemon stopped in the middle never runs it twice.
+        // A scheduled run replaces a retry still to come, which is tried once.
+        d.store.set_routine_retry(&row.id, None)?;
+        if !scheduled {
+            if let Err(error) = run(d, &row, &spec, RoutineTrigger::Retry).await {
+                record_start_failure(d, &row, &spec, &error.to_string())?;
+                continue;
+            }
+            publish(d, &row.id)?;
+            continue;
+        }
         d.store
             .set_routine(&row.id, row.state, Some(&stamp), row.error.as_deref())?;
         match run(d, &row, &spec, RoutineTrigger::Schedule).await {

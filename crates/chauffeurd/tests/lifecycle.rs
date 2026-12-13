@@ -23971,6 +23971,153 @@ login = "true"
     assert!(again.to_string().contains("no open request"), "{again}");
 }
 
+async fn until_idle(d: &Daemon, chat: &str) {
+    for _ in 0..100 {
+        let chat = d.store.chat(chat).unwrap().unwrap();
+        if !d.chats.agent_busy(&chat).unwrap() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the run's chat still waits");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routine_run_missing_a_login_works_without_it_withdraws_its_request_and_tries_once_more()
+{
+    use chauffeur_protocol::routines::{RoutineCreateParams, RoutineEditParams, RoutineTrigger};
+    use chauffeurd::routines;
+    let f = fixture_with(
+        49950,
+        r#"
+[repos.repo-a.sessions.svc]
+label = "Service (production)"
+check = "false"
+login = "true"
+"#,
+    );
+    let d = &f.daemon;
+    d.chats
+        .sidecar
+        .use_binary(fake_sidecar(&f.root, &f.root.join("sidecar.log")));
+    let source = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            repos: vec!["repo-a".into()],
+            prompt: Some("Read last night's metrics".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .chat
+        .unwrap();
+    let routine = routines::create(
+        d,
+        RoutineCreateParams {
+            chat: source.id.clone(),
+            name: Some("Metrics".into()),
+        },
+    )
+    .await
+    .unwrap();
+    // Every day, three hours before now: the next occurrence is far past the retry.
+    let time = (chrono::Local::now() - chrono::Duration::hours(3)).format("%H:%M");
+    let start = routine.file.find("[schedule]").unwrap();
+    let file = format!(
+        "sessions = [\"svc\"]\n{}[schedule]\ndays = [\"mon\", \"tue\", \"wed\", \"thu\", \"fri\", \"sat\", \"sun\"]\ntimes = [\"{time}\"]\n",
+        &routine.file[..start]
+    );
+    routines::edit(
+        d,
+        RoutineEditParams {
+            routine: routine.id.clone(),
+            file,
+        },
+    )
+    .await
+    .unwrap();
+    routines::set_active(d, &routine.id, true).await.unwrap();
+
+    // The login does not hold: the run starts at once, told so, and the request waits in its chat.
+    let tomorrow = chrono::Local::now() + chrono::Duration::days(1);
+    routines::run_due(d, tomorrow).await.unwrap();
+    let history = routines::history(d, &routine.id).unwrap();
+    assert_eq!(history.runs.len(), 1);
+    let run = history.runs[0].chat_id.clone();
+    assert_eq!(history.runs[0].trigger, RoutineTrigger::Schedule);
+    let prompt = first_prompt(d, &run);
+    assert!(
+        prompt.contains("did not hold when the run started: svc"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("stop only the steps that need it"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("once more later this morning"), "{prompt}");
+    until_requested(d, &run, 1).await;
+    assert!(routines::get(d, &routine.id).unwrap().error.is_none());
+
+    // The run ends with nobody logged in: its request is withdrawn, and a retry comes later.
+    d.chats.on_event(&run, ChatEvent::TurnStarted);
+    end_turn(d, &run);
+    until_idle(d, &run).await;
+    let resolved = d
+        .store
+        .events_of_type_after(&run, "request_resolved", 0)
+        .unwrap();
+    assert_eq!(resolved.len(), 1, "the open request is closed");
+    // The retry is recorded right after the request closes.
+    let soon = chrono::Local::now() + chrono::Duration::hours(2);
+    let mut next = String::new();
+    for _ in 0..100 {
+        next = routines::get(d, &routine.id).unwrap().next_run_at.unwrap();
+        let at = chrono::DateTime::parse_from_rfc3339(&next).unwrap();
+        if (at.with_timezone(&chrono::Local) - soon)
+            .num_minutes()
+            .abs()
+            <= 1
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let at = chrono::DateTime::parse_from_rfc3339(&next).unwrap();
+    assert!(
+        (at.with_timezone(&chrono::Local) - soon)
+            .num_minutes()
+            .abs()
+            <= 1,
+        "retried two hours later: {next}"
+    );
+
+    // Not before its time; then once, with the run saying why it runs again.
+    routines::run_due(d, chrono::Local::now() + chrono::Duration::minutes(90))
+        .await
+        .unwrap();
+    assert_eq!(routines::history(d, &routine.id).unwrap().runs.len(), 1);
+    let later = chrono::Local::now() + chrono::Duration::minutes(121);
+    routines::run_due(d, later).await.unwrap();
+    let history = routines::history(d, &routine.id).unwrap();
+    assert_eq!(history.runs.len(), 2);
+    assert_eq!(history.runs[0].trigger, RoutineTrigger::Retry);
+    let retry = history.runs[0].chat_id.clone();
+    let prompt = first_prompt(d, &retry);
+    assert!(prompt.contains("started again on its own"), "{prompt}");
+    assert!(!prompt.contains("once more later this morning"), "{prompt}");
+
+    // The retry misses the login again: no third run.
+    until_requested(d, &retry, 1).await;
+    d.chats.on_event(&retry, ChatEvent::TurnStarted);
+    end_turn(d, &retry);
+    until_idle(d, &retry).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    routines::run_due(d, later + chrono::Duration::hours(3))
+        .await
+        .unwrap();
+    assert_eq!(routines::history(d, &routine.id).unwrap().runs.len(), 2);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_explorations_agent_ensures_its_workspaces_sessions_through_its_tool_asked_in_its_chat()
 {
