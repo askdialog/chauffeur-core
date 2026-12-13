@@ -132,7 +132,7 @@ pub struct MemoryCulprit {
     /// The chat it belongs to, when it belongs to a single one.
     pub chat_id: Option<String>,
     #[ts(type = "number")]
-    pub rss_mb: u64,
+    pub memory_mb: u64,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]

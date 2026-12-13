@@ -13,6 +13,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use chauffeur_protocol::client::MemoryGuardStateResult;
 use chauffeur_protocol::events::{MemoryCulprit, MemoryWarning, ProcessKind, RegistryEvent};
 use serde::Serialize;
 
@@ -41,8 +42,8 @@ pub struct MemoryGuard {
 struct State {
     /// When it last acted, while the use has not gone back under the lower mark since.
     acted_at: Option<Instant>,
-    /// The user was warned and has not been told it is over.
-    warned: bool,
+    /// The warning the user was given, until they are told it is over.
+    warning: Option<MemoryWarning>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Clone, Copy)]
@@ -57,7 +58,7 @@ impl State {
     fn step(&mut self, used_mb: u64, limit_mb: u64, now: Instant) -> Step {
         if used_mb * 100 < limit_mb * REARM_PERCENT {
             self.acted_at = None;
-            return if std::mem::take(&mut self.warned) {
+            return if self.warning.take().is_some() {
                 Step::Relieved
             } else {
                 Step::Wait
@@ -91,6 +92,13 @@ pub struct WorkspaceRoot {
 }
 
 impl MemoryGuard {
+    /// The warning standing now: what `memory_pressure` last said.
+    pub fn state(&self) -> MemoryGuardStateResult {
+        MemoryGuardStateResult {
+            warning: self.state.lock().unwrap().warning.clone(),
+        }
+    }
+
     /// Measures with `sample` (one `ps`), against `ram_mb` of memory, and acts when due. Returns
     /// the warning given to the user, if this check gave one.
     pub async fn check<F, Fut>(
@@ -106,8 +114,8 @@ impl MemoryGuard {
     {
         let percent = daemon.settings.get().memory_guard_percent.min(95);
         if percent == 0 {
-            let warned = std::mem::take(&mut *self.state.lock().unwrap()).warned;
-            if warned {
+            let warned = std::mem::take(&mut *self.state.lock().unwrap()).warning;
+            if warned.is_some() {
                 tracing::info!("memory guard turned off: its warning is withdrawn");
                 daemon
                     .events
@@ -202,7 +210,7 @@ impl MemoryGuard {
             closed_sessions: closed.len() as u32,
             culprits,
         };
-        self.state.lock().unwrap().warned = true;
+        self.state.lock().unwrap().warning = Some(warning.clone());
         daemon.events.registry(RegistryEvent::MemoryPressure {
             warning: Some(warning.clone()),
         });
@@ -242,7 +250,7 @@ fn physical_memory_mb() -> Option<u64> {
 }
 
 fn tree_mb(procs: &[ProcessUsage], daemon_pid: i32) -> u64 {
-    summarize(procs, daemon_pid, &[]).tree.rss_mb
+    summarize(procs, daemon_pid, &[]).tree.memory_mb
 }
 
 /// The guard's check in `logs/resources.log`, while debug mode is on.
@@ -303,7 +311,7 @@ fn describe(daemon: &Daemon, culprits: &[MemoryCulprit]) -> String {
                     format!(" in {slug}")
                 })
                 .unwrap_or_default();
-            format!("{}{place}: {:.1} GB", c.what, c.rss_mb as f64 / 1024.0)
+            format!("{}{place}: {:.1} GB", c.what, c.memory_mb as f64 / 1024.0)
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -324,33 +332,33 @@ pub fn culprits(
     let mut rows: BTreeMap<(String, Option<String>), (u64, BTreeSet<String>)> = BTreeMap::new();
     let mut agents_of: BTreeMap<String, (u64, BTreeSet<String>)> = BTreeMap::new();
     for agent in &summary.agents {
-        let mut rest = agent.totals.rss_mb;
+        let mut rest = agent.totals.memory_mb;
         for group in &agent.by_name {
-            if group.name == agent.agent || group.rss_mb < HEAVY_MB {
+            if group.name == agent.agent || group.memory_mb < HEAVY_MB {
                 continue;
             }
-            rest = rest.saturating_sub(group.rss_mb);
+            rest = rest.saturating_sub(group.memory_mb);
             let row = rows
                 .entry((group.name.clone(), Some(agent.workspace.clone())))
                 .or_default();
-            row.0 += group.rss_mb;
+            row.0 += group.memory_mb;
             row.1.insert(agent.chat.clone());
         }
         let entry = agents_of.entry(agent.workspace.clone()).or_default();
         entry.0 += rest;
         entry.1.insert(agent.chat.clone());
     }
-    for (workspace, (rss_mb, chats)) in agents_of {
+    for (workspace, (memory_mb, chats)) in agents_of {
         let what = match chats.len() {
             1 => "1 agent".to_string(),
             n => format!("{n} agents"),
         };
-        rows.insert((what, Some(workspace)), (rss_mb, chats));
+        rows.insert((what, Some(workspace)), (memory_mb, chats));
     }
     if let Some(browser) = &summary.browser {
         rows.insert(
             ("Chauffeur's browser".into(), None),
-            (browser.totals.rss_mb, BTreeSet::new()),
+            (browser.totals.memory_mb, BTreeSet::new()),
         );
     }
     let by_pid: HashMap<i32, &ProcessUsage> = summary
@@ -373,7 +381,7 @@ pub fn culprits(
             if !seen.insert(pid) {
                 continue;
             }
-            kb += by_pid[&pid].rss_kb;
+            kb += by_pid[&pid].memory_kb;
             stack.extend(children.get(&pid).into_iter().flatten().copied());
         }
         rows.entry((root.what.clone(), Some(root.workspace.clone())))
@@ -384,7 +392,7 @@ pub fn culprits(
     for p in by_pid.values().filter(|p| !seen.contains(&p.pid)) {
         *leftover
             .entry(crate::resource_snapshot::name(&p.command))
-            .or_default() += p.rss_kb;
+            .or_default() += p.memory_kb;
     }
     for (name, kb) in leftover {
         if kb / 1024 >= HEAVY_MB {
@@ -393,15 +401,15 @@ pub fn culprits(
     }
     let mut culprits: Vec<MemoryCulprit> = rows
         .into_iter()
-        .filter(|(_, (rss_mb, _))| *rss_mb > 0)
-        .map(|((what, workspace_id), (rss_mb, chats))| MemoryCulprit {
+        .filter(|(_, (memory_mb, _))| *memory_mb > 0)
+        .map(|((what, workspace_id), (memory_mb, chats))| MemoryCulprit {
             what,
             workspace_id,
             chat_id: (chats.len() == 1).then(|| chats.into_iter().next().expect("one chat")),
-            rss_mb,
+            memory_mb,
         })
         .collect();
-    culprits.sort_by(|a, b| b.rss_mb.cmp(&a.rss_mb).then(a.what.cmp(&b.what)));
+    culprits.sort_by(|a, b| b.memory_mb.cmp(&a.memory_mb).then(a.what.cmp(&b.what)));
     culprits.truncate(MAX_CULPRITS);
     culprits
 }
@@ -410,11 +418,11 @@ pub fn culprits(
 mod tests {
     use super::*;
 
-    fn p(pid: i32, ppid: i32, rss_mb: u64, command: &str) -> ProcessUsage {
+    fn p(pid: i32, ppid: i32, memory_mb: u64, command: &str) -> ProcessUsage {
         ProcessUsage {
             pid,
             ppid,
-            rss_kb: rss_mb * 1024,
+            memory_kb: memory_mb * 1024,
             cpu_percent: 0.0,
             age_secs: 60,
             command: command.into(),
@@ -480,7 +488,7 @@ mod tests {
                     c.what.as_str(),
                     c.workspace_id.as_deref(),
                     c.chat_id.as_deref(),
-                    c.rss_mb,
+                    c.memory_mb,
                 )
             })
             .collect();
@@ -517,7 +525,13 @@ mod tests {
         let t0 = Instant::now();
         assert_eq!(state.step(500, 1000, t0), Step::Wait);
         assert_eq!(state.step(1000, 1000, t0), Step::Act);
-        state.warned = true;
+        state.warning = Some(MemoryWarning {
+            used_mb: 1000,
+            limit_mb: 1000,
+            total_mb: 2000,
+            closed_sessions: 0,
+            culprits: Vec::new(),
+        });
         // Still past the limit, or just under it: nothing more.
         let minute = Duration::from_secs(60);
         assert_eq!(state.step(1200, 1000, t0 + minute), Step::Wait);

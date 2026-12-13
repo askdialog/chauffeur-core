@@ -1026,6 +1026,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::LogsExport(params) => {
             to_value(crate::logs_export::export(daemon, params).await?)
         }
+        ClientCall::MemoryGuardState(_) => to_value(daemon.memory_guard.state()),
         ClientCall::UpdateStatus(_) => to_value(daemon.updates.status()),
         ClientCall::UpdateCheck(_) => to_value(daemon.updates.check_now(daemon).await),
         ClientCall::UpdateInstall(_) => to_value(daemon.updates.install(daemon)?),

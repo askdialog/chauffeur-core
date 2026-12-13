@@ -16,4 +16,4 @@ workspace_id: string | null,
 /**
  * The chat it belongs to, when it belongs to a single one.
  */
-chat_id: string | null, rss_mb: number, };
+chat_id: string | null, memory_mb: number, };

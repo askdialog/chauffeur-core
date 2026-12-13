@@ -21,7 +21,7 @@ pub struct AgentRoot {
 #[derive(Serialize, Debug, Default, PartialEq)]
 pub struct Totals {
     pub processes: usize,
-    pub rss_mb: u64,
+    pub memory_mb: u64,
     pub cpu_percent: f64,
 }
 
@@ -30,7 +30,7 @@ pub struct Totals {
 pub struct Group {
     pub name: String,
     pub count: usize,
-    pub rss_mb: u64,
+    pub memory_mb: u64,
     pub cpu_percent: f64,
 }
 
@@ -223,7 +223,7 @@ pub fn summarize<'a>(procs: &'a [ProcessUsage], daemon_pid: i32, roots: &[AgentR
             by_name: groups(&own),
         });
     }
-    agents.sort_by_key(|a| std::cmp::Reverse(a.totals.rss_mb));
+    agents.sort_by_key(|a| std::cmp::Reverse(a.totals.memory_mb));
     let browser = tree
         .iter()
         .find(|p| !claimed.contains(&p.pid) && is_browser_host(&p.command))
@@ -267,7 +267,7 @@ fn is_browser_host(command: &str) -> bool {
 fn totals(procs: &[&ProcessUsage]) -> Totals {
     Totals {
         processes: procs.len(),
-        rss_mb: procs.iter().map(|p| p.rss_kb).sum::<u64>() / 1024,
+        memory_mb: procs.iter().map(|p| p.memory_kb).sum::<u64>() / 1024,
         cpu_percent: tenths(procs.iter().map(|p| p.cpu_percent).sum()),
     }
 }
@@ -278,19 +278,19 @@ fn groups(procs: &[&ProcessUsage]) -> Vec<Group> {
     for p in procs {
         let entry = by_name.entry(name(&p.command)).or_default();
         entry.0 += 1;
-        entry.1 += p.rss_kb;
+        entry.1 += p.memory_kb;
         entry.2 += p.cpu_percent;
     }
     let mut groups: Vec<Group> = by_name
         .into_iter()
-        .map(|(name, (count, rss_kb, cpu))| Group {
+        .map(|(name, (count, memory_kb, cpu))| Group {
             name,
             count,
-            rss_mb: rss_kb / 1024,
+            memory_mb: memory_kb / 1024,
             cpu_percent: tenths(cpu),
         })
         .collect();
-    groups.sort_by(|a, b| b.rss_mb.cmp(&a.rss_mb).then(a.name.cmp(&b.name)));
+    groups.sort_by(|a, b| b.memory_mb.cmp(&a.memory_mb).then(a.name.cmp(&b.name)));
     groups
 }
 
@@ -371,11 +371,11 @@ fn macos_swap_used(text: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
-    fn p(pid: i32, ppid: i32, rss_mb: u64, cpu: f64, command: &str) -> ProcessUsage {
+    fn p(pid: i32, ppid: i32, memory_mb: u64, cpu: f64, command: &str) -> ProcessUsage {
         ProcessUsage {
             pid,
             ppid,
-            rss_kb: rss_mb * 1024,
+            memory_kb: memory_mb * 1024,
             cpu_percent: cpu,
             age_secs: 60,
             command: command.into(),
@@ -455,7 +455,7 @@ mod tests {
             tree,
             Totals {
                 processes: 7,
-                rss_mb: 1770,
+                memory_mb: 1770,
                 cpu_percent: 66.5
             }
         );
@@ -466,7 +466,7 @@ mod tests {
             agent.totals,
             Totals {
                 processes: 4,
-                rss_mb: 1610,
+                memory_mb: 1610,
                 cpu_percent: 65.0
             }
         );
@@ -474,7 +474,7 @@ mod tests {
             agent
                 .by_name
                 .iter()
-                .map(|g| (g.name.as_str(), g.count, g.rss_mb))
+                .map(|g| (g.name.as_str(), g.count, g.memory_mb))
                 .collect::<Vec<_>>(),
             vec![
                 ("Chromium", 1, 900),
@@ -507,7 +507,7 @@ mod tests {
         let summary = summarize(&procs, 100, &roots);
         let browser = summary.browser.expect("the browser host is found");
         assert_eq!((browser.pid, browser.totals.processes), (210, 3));
-        assert_eq!(browser.totals.rss_mb, 1120);
+        assert_eq!(browser.totals.memory_mb, 1120);
         assert_eq!(
             summary
                 .others

@@ -1477,6 +1477,12 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         LogsExport(LogsExportParams) -> LogsExportResult,
+        /// The memory guard's warning while it stands (docs/adr/memory-guard.md): what an app that
+        /// connects after `memory_pressure` was sent shows.
+        #[serde(rename = "memory_guard.state")]
+        #[access(User)]
+        #[relay(Local)]
+        MemoryGuardState(EmptyParams) -> MemoryGuardStateResult,
         /// Whether a newer packaged Chauffeur is published, and where its installation stands.
         #[serde(rename = "update.status")]
         #[access(Any)]
@@ -4723,6 +4729,14 @@ pub struct SpotlightStatus {
     pub folder: String,
     /// The one-time offer to exclude it was already made (`spotlight.dismiss`).
     pub offered: bool,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct MemoryGuardStateResult {
+    /// The warning given past the limit, until the use falls back under the lower mark or the
+    /// guard is turned off; none otherwise.
+    pub warning: Option<crate::events::MemoryWarning>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, Default)]

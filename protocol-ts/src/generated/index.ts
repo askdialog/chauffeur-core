@@ -359,6 +359,7 @@ export type { MemoryCulprit } from "./MemoryCulprit";
 export type { MemoryFoldersParams } from "./MemoryFoldersParams";
 export type { MemoryFoldersResult } from "./MemoryFoldersResult";
 export type { MemoryGiven } from "./MemoryGiven";
+export type { MemoryGuardStateResult } from "./MemoryGuardStateResult";
 export type { MemoryTakeUp } from "./MemoryTakeUp";
 export type { MemoryWarning } from "./MemoryWarning";
 export type { Mention } from "./Mention";
