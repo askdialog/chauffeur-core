@@ -2,6 +2,8 @@ import type { ChatProgress, OpenApp, SectionInfo, WorkspaceInfo } from "@chauffe
 import {
   AlarmClock,
   Archive,
+  Ban,
+  Check,
   ChevronRight,
   ClipboardCheck,
   Copy,
@@ -82,6 +84,7 @@ import {
   toggleChildren,
   toggleSidebar,
   pinWorkspace,
+  setWorkspaceColor,
   selectWorkspace,
   setUnread,
   setWorkspaceSection,
@@ -92,6 +95,7 @@ import {
   upsertWorkspace,
   useApp,
 } from "@/state/app";
+import { colorChoices, palette } from "@/lib/workspaceColors";
 import { ArchiveDialog, archiveWorkspace } from "./ArchiveDialog";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { AppIcon } from "./OpenButton";
@@ -1024,6 +1028,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
   sections: SectionInfo[];
   actions: RowActions;
 }) {
+  const color = useApp((s) => s.workspaceColors[workspace.id]);
   const onPick = (range: boolean) => actions.pick(workspace, range);
   const onArchive = () => actions.archive(workspace);
   // In the Office, the workspace whose chat is open beside the scene.
@@ -1078,6 +1083,14 @@ const WorkspaceRow = memo(function WorkspaceRow({
           {depth > 0 ? (
             <CornerDownRight size={11} className="-ml-3.5 shrink-0 text-faint" />
           ) : null}
+          {color && (
+            <span
+              aria-label={color + " workspace"}
+              role="img"
+              className="pointer-events-none absolute inset-y-1.5 -left-1.5 w-[3px] rounded-full"
+              style={{ backgroundColor: palette[color] }}
+            />
+          )}
           <StatusDot workspace={workspace} />
           {renaming ? (
             <RenameField workspace={workspace} onDone={() => setRenaming(false)} />
@@ -1219,6 +1232,49 @@ function RowTag({
   );
 }
 
+function WorkspacePalette({ id, close }: { id: string; close: () => void }) {
+  const picked = useTransfers((s) => s.picked);
+  const ids = picked.includes(id) ? picked : [id];
+  const colors = useApp((s) => s.workspaceColors);
+  const scope = ids.length > 1 ? " for " + ids.length + " workspaces" : "";
+  return (
+    <div className="flex h-9 items-center justify-between">
+      {colorChoices.map((color) => {
+        const current = ids.every((key) => (colors[key] ?? null) === color);
+        const label = color ? "Set color" + scope + ": " + color : "Clear color" + scope;
+        return (
+          <button
+            key={color ?? "clear"}
+            type="button"
+            role="menuitem"
+            title={label}
+            aria-label={label}
+            aria-current={current || undefined}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              event.preventDefault();
+              const button = event.currentTarget;
+              const next = event.key === "ArrowLeft" ? button.previousElementSibling : button.nextElementSibling;
+              if (next instanceof HTMLElement) next.focus();
+            }}
+            className="flex size-7 items-center justify-center rounded-lg hover:bg-hover focus-visible:bg-hover"
+            onClick={() => {
+              close();
+              setWorkspaceColor(ids, color);
+            }}
+          >
+            {color ? (
+              <span className="grid size-4 place-items-center rounded-full text-black" style={{ backgroundColor: palette[color] }}>
+                {current && <Check size={11} strokeWidth={3} />}
+              </span>
+            ) : <Ban size={16} className="text-muted" />}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** The right-click menu of a sidebar row. */
 function rowMenu(
   workspace: WorkspaceInfo,
@@ -1246,6 +1302,10 @@ function rowMenu(
     workspace.pinned
       ? { label: "Unpin", icon: <PinOff size={13} />, shortcut: "p", onSelect: () => void pinWorkspace(workspace.id, false) }
       : { label: "Pin", icon: <Pin size={13} />, shortcut: "p", onSelect: () => void pinWorkspace(workspace.id, true) },
+    {
+      label: "Workspace color",
+      inline: (close) => <WorkspacePalette id={workspace.id} close={close} />,
+    },
     { label: "Rename", icon: <Pencil size={13} />, onSelect: actions.onRename },
     { label: "Auto-rename…", icon: <Sparkles size={13} />, disabled: !ready, hint: ready ? "Name from recent messages" : "Available once the workspace is ready", onSelect: actions.onAutoRename },
   ];
