@@ -4,21 +4,87 @@
 //! workspace first read with its pull request already merged tells nothing. Reads happen while the
 //! app shows the workspaces, so a merge made while it was closed is told once it opens again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chauffeur_protocol::client::PrInfo;
 use chauffeur_protocol::events::MergedPr;
 use chauffeur_protocol::model::{ChatInfo, ChatKind, ChatStatus, SendMode, WorkspaceState};
+use futures_util::StreamExt;
 
-use crate::Daemon;
 use crate::chats::Sender;
 use crate::store::WorkspaceRow;
+use crate::{Daemon, Result};
 
 /// Per workspace, the state of each of its pull requests at the last whole read, by `repo#number`.
 const KEY: &str = "merged_prs.states.";
 
 type States = BTreeMap<String, String>;
+
+/// Check only clones with a known open PR. Absence from the listing can also mean
+/// closure or pagination, so only a whole workspace read can announce a merge.
+pub async fn check_open(d: &Arc<Daemon>) -> Result<()> {
+    let candidates = d.store.with(|conn| {
+        let mut query = conn.prepare(
+            "SELECT w.id, k.value FROM workspaces w JOIN kv k ON k.key = ?1 || w.id
+             WHERE w.state = 'ready' AND w.explore = 0",
+        )?;
+        query
+            .query_map([KEY], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+    })?;
+    let mut watched = HashMap::<String, Vec<(String, u64)>>::new();
+    for (id, value) in candidates {
+        let Ok(states) = serde_json::from_str::<States>(&value) else {
+            continue;
+        };
+        if !states.values().any(|state| state == "OPEN")
+            || crate::cloud_transfer_driver::moved_to(d, &id).is_some()
+        {
+            continue;
+        }
+        let trees = d.store.worktrees_of(&id)?;
+        for (key, state) in states {
+            if state == "OPEN"
+                && let Some((repo, number)) = key.rsplit_once('#')
+                && let Ok(number) = number.parse()
+                && let Some(tree) = trees.iter().find(|w| !w.removed && w.repo == repo)
+            {
+                watched
+                    .entry(tree.clone_path.clone())
+                    .or_default()
+                    .push((id.clone(), number));
+            }
+        }
+    }
+
+    let forge = d.settings.get().forge;
+    let mut due = HashSet::new();
+    for (clone, prs) in watched {
+        let Some(open) =
+            crate::prs::open_prs(forge, &d.shell_env, Path::new(&clone), "number").await
+        else {
+            continue;
+        };
+        for (id, number) in prs {
+            if !open.iter().any(|pr| pr["number"].as_u64() == Some(number)) {
+                due.insert(id);
+            }
+        }
+    }
+    futures_util::stream::iter(due)
+        .for_each_concurrent(3, |id| async move {
+            crate::prs::forget_status(&id);
+            if let Err(error) = crate::prs::cached_status(d, &id).await {
+                tracing::warn!(%error, workspace = %id, "could not check for merged pull requests");
+            }
+        })
+        .await;
+    Ok(())
+}
 
 /// Records the states of a workspace's pull requests, read whole, and tells its chat and its
 /// parent's chat of those merged since the previous read.

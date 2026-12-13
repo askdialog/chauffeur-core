@@ -18,6 +18,7 @@ export function recordPrs(workspace: string, prs: PrInfo[]) {
 /** Between the end of one `pr.overview` and the next. The daemon may answer with what it read up to
  * 10 s earlier for another window: a change shows within 30 s. */
 const PACE = 20_000;
+const MERGE_PACE = 30_000;
 
 function onVisibility(change: () => void) {
   document.addEventListener("visibilitychange", change);
@@ -30,24 +31,29 @@ export function useWindowShown(): boolean {
   return useSyncExternalStore(onVisibility, () => !document.hidden);
 }
 
-/** Asks the daemon for every ready workspace's PRs while `on` and the window is shown, then again
- *  `PACE` after each answer; at once when the window shows again. */
+/** The overview already detects merges. When the badges are hidden, keep watching
+ *  known open PRs so a merge can wake the workspace and its parent. */
 export function useSidebarPrOverview(on: boolean) {
   const connected = useApp((s) => s.connection.status === "open");
   const shown = useWindowShown();
   useEffect(() => {
-    if (!on || !connected || !shown) return;
+    if (!connected || !shown) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const load = async () => {
       try {
+        if (!on) {
+          await client.call("pr.check_merges", {});
+          return;
+        }
         const { workspaces } = await client.call("pr.overview", {});
         if (cancelled) return;
         useWorkspacePrs.setState(Object.fromEntries(workspaces.map((w) => [w.workspace, w.prs])));
       } catch {
-        // The rows keep what they showed; the next call asks again.
+        // Keep the last reading and retry on the next poll.
+      } finally {
+        if (!cancelled) timer = setTimeout(load, on ? PACE : MERGE_PACE);
       }
-      if (!cancelled) timer = setTimeout(load, PACE);
     };
     void load();
     return () => {
