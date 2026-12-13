@@ -52,7 +52,8 @@ import { workspaceName } from "@/lib/format";
 import { standingWarning, warningNotification } from "@/lib/memoryGuard";
 import { appendDraft, type PageScreen } from "@/lib/designHandoff";
 import { AGENT_SHORT_NAMES, AGENT_NAMES, effectiveLoadout, initialChoice, type ModelChoice } from "@/lib/models";
-import { notify, openExternal, resolveConnection, setAppZoom, setMenuKeys, setTrayAttention, windowFocused } from "@/lib/native";
+import { bannerEnabled, dockLabel, useDesktopNotifications, type BannerTarget } from "@/lib/desktopNotifications";
+import { listenForBanners, macDesktop, setDockLabel, notify, openExternal, resolveConnection, setAppZoom, setMenuKeys, setTrayAttention, windowFocused } from "@/lib/native";
 import { stepZoom, storedZoom, ZOOM_KEY } from "@/lib/appZoom";
 import { storedWorkspaceColors, withWorkspaceColor, type WorkspaceColor, type WorkspaceColors } from "@/lib/workspaceColors";
 import { clampSidebarWidth, SIDEBAR_WIDTH_KEY, storedSidebarWidth } from "@/lib/sidebarWidth";
@@ -911,8 +912,9 @@ export function setNotificationSound(sound: string) {
 }
 
 /** Plays the notification sound the user picked, if any. */
-export function playNotificationSound(sound = get().notificationSound): Promise<void> {
-  return playSound(sound, () => client.httpUrl("/sound"));
+export function playNotificationSound(preview?: string): Promise<void> {
+  if (preview === undefined && !bannerEnabled()) return Promise.resolve();
+  return playSound(preview ?? get().notificationSound, () => client.httpUrl("/sound"));
 }
 
 export function setKeyboard(keyboard: KeyboardSettings) {
@@ -1063,7 +1065,10 @@ export function reviewerCommented(workspaceId: string, state: DesignShareState) 
   const on = state.chat.startsWith("file:") ? last.screen : (get().chats[state.chat]?.title ?? "a design");
   const what = `${last.author} commented on ${on}: ${last.text}`;
   if (viewing(workspaceId)) toast(what);
-  else void notify(get().workspaces[workspaceId]?.slug ?? "Chauffeur", what);
+  else {
+    const chat = state.chat.startsWith("file:") ? undefined : state.chat;
+    void notify(get().workspaces[workspaceId]?.slug ?? "Chauffeur", what, { workspace: workspaceId, chat }, "comments");
+  }
 }
 
 // --- mentions (docs/adr/mentions-in-share-comments.md) ---
@@ -1086,9 +1091,9 @@ function mentionsChanged(mentions: Mentioned[], fresh: readonly string[]) {
     const mention = mentions.find((m) => m.id === id);
     if (!mention || mention.seen) continue;
     const what = `${mention.author.name} mentioned you on ${mention.share_title}: ${mentionExcerpt(mention.text)}`;
-    if (windowFocused()) toast(what);
-    else {
-      void notify("Chauffeur", what);
+    if (windowFocused() && (!macDesktop || !bannerEnabled("comments") || (mention.chat && lookingAtChat(mention.chat)))) toast(what);
+    else if (bannerEnabled("comments")) {
+      void notify("Chauffeur", what, { mention: id }, "comments");
       playNotificationSound().catch(() => {});
     }
   }
@@ -1102,7 +1107,7 @@ function commentsWaited(digests: CommentsDigest[]) {
   for (const digest of digests) {
     const what = digestText(digest);
     if (windowFocused()) toast(what);
-    else void notify("Chauffeur", what);
+    else void notify("Chauffeur", what, undefined, "comments");
   }
 }
 
@@ -1480,6 +1485,12 @@ export async function refreshWorkspaces() {
     const workspaces: Record<string, WorkspaceInfo> = {};
     for (const workspace of result.workspaces) workspaces[workspace.id] = workspace;
     set({ workspaces, sections: result.sections ?? [], workspacesLoaded: true });
+    if (macDesktop) {
+      // The registry lists workspaces, but the Dock counts individual conversations.
+      for (const w of result.workspaces) {
+        if (w.state === "ready" && (w.activity === "needs_input" || (w.unread && w.activity !== "idle"))) loadChats(w.id);
+      }
+    }
     const selected = get().selectedId;
     if (selected && viewing(selected)) markSeen(selected);
   } catch (error) {
@@ -1583,6 +1594,13 @@ export async function setSuggestion(suggestion: RoutineSuggestion, state: "later
 
 // --- registry: workspaces and chats, unread markers, notifications ---
 
+function lookingAtChat(id: string) {
+  const s = get();
+  const workspace = s.selectedId;
+  return !!workspace && viewing(workspace) && !s.sharingShown && !s.settingsOpen &&
+    mainView(s, workspace) === "chat" && shownChatOf(s, workspace)?.id === id;
+}
+
 function onChatUpserted(chat: ChatInfo) {
   const state = get();
   const workspace = state.workspaces[chat.workspace_id];
@@ -1592,22 +1610,22 @@ function onChatUpserted(chat: ChatInfo) {
   // A server the agent needed while it was broken: said once, while the app is not in front
   // (in front, the chat's composer shows it).
   const needed = newlyNeeded(state.chats[chat.id]?.mcp_servers, chat.mcp_servers);
-  if (needed.length > 0 && !windowFocused()) {
+  if (needed.length > 0 && !windowFocused() && bannerEnabled("failed")) {
     const names = needed.map((server) => server.name).join(", ");
     const what = `${names} ${needed.length === 1 ? "is" : "are"} disconnected`;
-    void notify(workspace?.slug ?? "Chauffeur", chat.title ? `${what}: ${chat.title} needs it` : what);
+    void notify(workspace?.slug ?? "Chauffeur", chat.title ? `${what}: ${chat.title} needs it` : what, { workspace: chat.workspace_id, chat: chat.id }, "failed");
     playNotificationSound().catch(() => {});
   }
-  if (windowFocused()) return;
+  if (windowFocused() && (!macDesktop || lookingAtChat(chat.id))) return;
   const alert = notificationAttention(attention, chat.routine_notification);
-  if (alert) void notifyAttention(chat, workspace?.slug ?? "Chauffeur", alert);
+  if (alert && bannerEnabled(alert)) void notifyAttention(chat, workspace?.slug ?? "Chauffeur", alert);
 }
 
 async function notifyAttention(chat: ChatInfo, title: string, attention: Attention) {
   // A chat that only waits on a declared session's login notifies when the user turned it on.
   if (attention === "needs_input" && !get().notifySessions && (await waitsOnlyOnSessions(chat))) return;
   const what = attentionText(attention, AGENT_SHORT_NAMES[chat.agent]);
-  void notify(title, chat.title ? `${what}: ${chat.title}` : what);
+  void notify(title, chat.title ? `${what}: ${chat.title}` : what, { workspace: chat.workspace_id, chat: chat.id }, attention);
   playNotificationSound().catch(() => {});
 }
 
@@ -1659,7 +1677,7 @@ function onRegistry(envelope: EventEnvelope) {
   } else if (event.event.type === "routine_upserted") {
     const routine = event.event.routine;
     upsertRoutine(routine);
-    if (event.event.routine_notification === "failed" && !windowFocused()) {
+    if (event.event.routine_notification === "failed" && !windowFocused() && bannerEnabled("failed")) {
       void notify(routine.spec.name, routine.error ?? "The routine could not start");
       playNotificationSound().catch(() => {});
     }
@@ -1743,7 +1761,7 @@ function announceTransferEnded(transfer: TransferInfo) {
   const ended = endedNotification(transfer, name, transferCopy(navigator.language.startsWith("fr")));
   if (!ended) return;
   if (!windowFocused()) {
-    void notify("Chauffeur", ended.text);
+    void notify("Chauffeur", ended.text, { workspace: transfer.workspace_id });
     playNotificationSound().catch(() => {});
   } else if (!viewing(transfer.workspace_id)) {
     toast(ended.text, ended.failed ? "error" : "info");
@@ -1757,6 +1775,36 @@ function resumeFailedTurns() {
   if (get().connection.status !== "open") return;
   // A failure changes nothing for the user: the chat still waits for a message.
   client.call("chat.resume_failed", {}).catch(() => {});
+}
+
+async function openBanner(target: BannerTarget) {
+  try {
+    if (get().connection.status !== "open") {
+      await new Promise<void>((resolve) => {
+        const unsubscribe = useApp.subscribe((state) => {
+          if (state.connection.status === "open") {
+            unsubscribe();
+            resolve();
+          }
+        });
+      });
+    }
+    openSettings(false);
+    if ("mention" in target) {
+      if (!get().mentions.some((m) => m.id === target.mention)) await loadMentions();
+      const mention = get().mentions.find((m) => m.id === target.mention);
+      if (mention) {
+        set({ officeShown: false });
+        openMention(mention);
+      } else toast("This mention is no longer available.", "error");
+    } else if (target.chat) {
+      await openReviewConversation(target.workspace, target.chat);
+    } else if (target.workspace) {
+      leaveOfficeFor(target.workspace);
+    }
+  } catch (error) {
+    toast(`Could not open the notification: ${errorMessage(error)}`, "error");
+  }
 }
 
 /** Connects to the daemon and follows the registry. Idempotent. */
@@ -1803,6 +1851,22 @@ export function startApp() {
     onRegistry,
   );
   client.start();
+  if (macDesktop) {
+    let last: string | null | undefined = null;
+    const sync = () => {
+      const s = get();
+      const label = dockLabel(s.workspaces, s.chats, s.mentions, useDesktopNotifications.getState());
+      if (label === last) return;
+      last = label;
+      void setDockLabel(label).catch((error) => console.warn("Dock badge update failed", error));
+    };
+    useDesktopNotifications.subscribe(sync);
+    useApp.subscribe((s, prev) => {
+      if (s.chats !== prev.chats || s.workspaces !== prev.workspaces || s.mentions !== prev.mentions) sync();
+    });
+    sync();
+    void listenForBanners(openBanner).catch((error) => console.warn("notification listener failed", error));
+  }
   // The tray is told only when the count changes, and once after a reload of the page.
   let needing: number | null = null;
   useApp.subscribe((s) => {

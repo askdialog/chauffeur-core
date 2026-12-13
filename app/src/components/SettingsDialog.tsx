@@ -30,7 +30,8 @@ import { secretStore } from "@/lib/secretStore";
 import { daemonMismatch, updateNote } from "@/lib/about";
 import { pullLabel } from "@/lib/localModels";
 import { semanticLine } from "@/lib/search";
-import { openExternal, setMenuKeys } from "@/lib/native";
+import { useDesktopNotifications } from "@/lib/desktopNotifications";
+import { sendBanner, openExternal, setMenuKeys } from "@/lib/native";
 import { version as APP_VERSION } from "../../package.json";
 import appIcon from "../../src-tauri/icons/128x128@2x.png";
 import {
@@ -1319,6 +1320,51 @@ function KeyboardSection({ settings, update, busy }: SectionProps) {
 }
 
 /** The sound of a chat that finishes or needs you: none, one of the app's own, or your file. */
+const bannerOptions = [
+  ["finished", "Completed turns", "An agent finished its work."],
+  ["needs_input", "Questions and approvals", "An agent needs an answer or permission."],
+  ["failed", "Errors", "A turn or routine failed."],
+  ["comments", "Mentions and comments", "Someone mentioned you or commented on a share."],
+] as const;
+
+function DesktopAlerts() {
+  const prefs = useDesktopNotifications();
+  const [testing, setTesting] = useState(false);
+  async function test() {
+    setTesting(true);
+    try {
+      await sendBanner("Chauffeur", "Your notifications are working.");
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    } finally {
+      setTesting(false);
+    }
+  }
+  return (
+    <>
+      <Heading title="Desktop notifications">These settings apply to this device only.</Heading>
+      <Switch label="Show notifications" hint="Show banners for activity outside the conversation in view."
+        on={prefs.banners} onChange={(banners) => useDesktopNotifications.setState({ banners })} testId="notify-banners" />
+      {bannerOptions.map(([key, label, hint]) => (
+        <Switch key={key} label={label} hint={hint} disabled={!prefs.banners} on={prefs[key]}
+          onChange={(on) => useDesktopNotifications.setState({ [key]: on })} testId={`notify-${key}`} />
+      ))}
+      <div>
+        <Button size="sm" disabled={!prefs.banners || testing} onClick={() => void test()}>Send test notification</Button>
+      </div>
+      {/Mac/.test(navigator.platform) && (
+        <>
+          <Heading title="Dock">Keep the badge on even when banners are off.</Heading>
+          <Switch label="Show a badge" hint="A dot marks unread activity." on={prefs.badge}
+            onChange={(badge) => useDesktopNotifications.setState({ badge })} testId="notify-badge" />
+          <Switch label="Count conversations" hint="Show a number for pending requests, unread errors and mentions."
+            on={prefs.count} disabled={!prefs.badge} onChange={(count) => useDesktopNotifications.setState({ count })} testId="notify-count" />
+        </>
+      )}
+    </>
+  );
+}
+
 function Notifications({ settings, update, busy }: SectionProps) {
   const { sound, sound_error } = settings.notifications;
   const custom = sound !== "" && !BUILT_IN_SOUNDS[sound];
@@ -1348,8 +1394,9 @@ function Notifications({ settings, update, busy }: SectionProps) {
   };
   return (
     <>
+      <DesktopAlerts />
       <Heading title="Sound">
-        Played with the notification when a chat finishes, fails or needs you while Chauffeur is not in front. Also
+        Played when a chat finishes, fails or needs you and its notification is enabled. Also
         sound in the [notifications] table of settings.toml.
       </Heading>
       <Field label="Sound" hint="the app's own sounds are made by Chauffeur">

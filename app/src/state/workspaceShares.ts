@@ -61,7 +61,7 @@ function announce(chatId: string, what: string) {
   const app = useApp.getState();
   const chat = app.chats[chatId];
   if (windowFocused() && chat && app.selectedId === chat.workspace_id) toast(what);
-  else void notify(chat ? (app.workspaces[chat.workspace_id]?.slug ?? "Chauffeur") : "Chauffeur", what);
+  else void notify(chat ? (app.workspaces[chat.workspace_id]?.slug ?? "Chauffeur") : "Chauffeur", what, chat && { workspace: chat.workspace_id, chat: chatId }, "comments");
 }
 
 /** The share's owner: the user, as the share names them. */

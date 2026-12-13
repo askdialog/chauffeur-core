@@ -3,6 +3,7 @@
 
 import type { ShortcutId } from "@chauffeur/protocol";
 import { browserConnection, inBrowserOffice } from "./browserOffice";
+import { bannerEnabled, type BannerCategory, type BannerTarget } from "./desktopNotifications";
 import type { FileDrop } from "./fileDrops";
 import type { SnapshotRequest } from "./screenSnapshots";
 import type { ConnectionInfo } from "./rpc";
@@ -77,24 +78,57 @@ async function notificationsAllowed(): Promise<boolean> {
   return (await Notification.requestPermission()) === "granted";
 }
 
-/** Shows a macOS notification (a web notification in a browser). Never throws. */
-export async function notify(title: string, body: string): Promise<void> {
-  try {
-    permission ??= notificationsAllowed();
-    if (!(await permission)) return;
-    if (isTauri) {
-      const api = await import("@tauri-apps/plugin-notification");
-      api.sendNotification({ title, body });
-    } else {
-      new Notification(title, { body });
+export const macDesktop = isTauri && /Mac/.test(navigator.platform || navigator.userAgent);
+
+export async function setDockLabel(label?: string) {
+  if (!macDesktop) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().setBadgeLabel(label);
+}
+
+/** Listen before draining a click that launched the app. */
+export async function listenForBanners(open: (target: BannerTarget) => Promise<void>) {
+  if (!macDesktop) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  const { listen } = await import("@tauri-apps/api/event");
+  async function take() {
+    try {
+      const id = await invoke<string | null>("take_banner_target");
+      if (id?.startsWith("{")) await open(JSON.parse(id));
+    } catch (error) {
+      console.warn("could not open notification", error);
     }
+  }
+  await listen("banner-click", take);
+  await take();
+}
+
+export async function sendBanner(title: string, body: string, target?: BannerTarget) {
+  if (macDesktop) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("send_banner", { title, body, target: target ? JSON.stringify(target) : crypto.randomUUID() });
+    return;
+  }
+  permission ??= notificationsAllowed();
+  if (!(await permission)) throw new Error("Allow notifications in system settings.");
+  if (isTauri) {
+    const api = await import("@tauri-apps/plugin-notification");
+    api.sendNotification({ title, body });
+  } else {
+    new Notification(title, { body });
+  }
+}
+
+export async function notify(title: string, body: string, target?: BannerTarget, category?: BannerCategory) {
+  if (!bannerEnabled(category)) return;
+  try {
+    await sendBanner(title, body, target);
   } catch (error) {
     console.warn("notification failed", error);
   }
 }
 
 /** The macOS app's menu: the keys of its items follow the user's (see src-tauri/src/menu.rs). */
-const hasMenu = isTauri && /Mac/.test(navigator.platform || navigator.userAgent);
 const menuKeys: { bindings: Partial<Record<ShortcutId, string>>; recording: boolean; terminal: boolean; member: boolean } = {
   bindings: {},
   recording: false,
@@ -110,7 +144,7 @@ const menuKeys: { bindings: Partial<Record<ShortcutId, string>>; recording: bool
  */
 export function setMenuKeys(change: Partial<typeof menuKeys>): void {
   Object.assign(menuKeys, change);
-  if (!hasMenu) return;
+  if (!macDesktop) return;
   const { bindings, recording, terminal, member } = menuKeys;
   void import("@tauri-apps/api/core")
     .then(({ invoke }) => invoke("set_menu_keys", { bindings, recording, terminal, member }))
