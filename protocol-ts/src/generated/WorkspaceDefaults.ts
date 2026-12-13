@@ -62,6 +62,11 @@ snapshot_retention_days: number,
  */
 idle_session_minutes: number, 
 /**
+ * The memory guard's limit, in percent of the machine's memory, for what Chauffeur's
+ * processes use together; 0 turns the guard off (docs/adr/memory-guard.md).
+ */
+memory_guard_percent: number, 
+/**
  * A clone outside the clone folders, or another default branch, by repo.
  */
 repos: Array<RepoSetting>, };

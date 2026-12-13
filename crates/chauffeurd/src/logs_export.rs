@@ -73,6 +73,7 @@ fn about(daemon: &Daemon) -> String {
          keep_awake: {keep_awake}\n\
          keep_awake_min_battery: {battery}\n\
          idle_session_minutes: {idle}\n\
+         memory_guard_percent: {guard}\n\
          resume_interrupted_turns: {resume}\n\
          settings.toml: {file}\n",
         version = env!("CARGO_PKG_VERSION"),
@@ -83,6 +84,7 @@ fn about(daemon: &Daemon) -> String {
         keep_awake = settings.keep_awake.as_str(),
         battery = settings.keep_awake_min_battery,
         idle = settings.idle_session_minutes,
+        guard = settings.memory_guard_percent,
         resume = settings.resume_interrupted_turns,
         file = if daemon.settings.error().is_some() {
             "not applied (it does not parse)"

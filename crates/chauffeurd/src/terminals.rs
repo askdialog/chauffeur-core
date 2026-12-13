@@ -429,6 +429,20 @@ impl TerminalManager {
             .collect()
     }
 
+    /// Every running terminal's shell pid, with its workspace.
+    pub fn roots(&self) -> Vec<(i32, String)> {
+        self.terminals
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|t| {
+                let info = t.info.lock().unwrap();
+                let pid = t.pid.filter(|_| info.running)?;
+                Some((pid as i32, info.workspace_id.clone()))
+            })
+            .collect()
+    }
+
     fn ordered(&self, workspace_id: &str) -> Vec<Arc<Terminal>> {
         let mut list: Vec<(Option<u32>, String, Arc<Terminal>)> = self
             .terminals

@@ -74,6 +74,7 @@ impl Event {
                 | RegistryEvent::IdleReminder { .. }
                 | RegistryEvent::WeeklyReviewReady { .. }
                 | RegistryEvent::RemoteTrustChanged
+                | RegistryEvent::MemoryPressure { .. }
                 | RegistryEvent::RoutineUpserted { .. }
                 | RegistryEvent::RoutineRemoved { .. }
                 | RegistryEvent::RoutineSuggestionsChanged { .. } => None,
@@ -97,6 +98,41 @@ impl Event {
             _ => None,
         }
     }
+}
+
+/// The memory guard's warning: what Chauffeur's process tree uses past its limit, and who uses
+/// the most.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct MemoryWarning {
+    /// What Chauffeur's processes use together, in megabytes.
+    #[ts(type = "number")]
+    pub used_mb: u64,
+    /// The guard's limit, in megabytes.
+    #[ts(type = "number")]
+    pub limit_mb: u64,
+    /// The machine's memory, in megabytes.
+    #[ts(type = "number")]
+    pub total_mb: u64,
+    /// Idle sessions the guard closed just before.
+    pub closed_sessions: u32,
+    /// The heaviest first.
+    pub culprits: Vec<MemoryCulprit>,
+}
+
+/// What uses much of the memory: a program an agent launched (`rustc`), a workspace's agents
+/// with what they launched, a run script or terminal, Chauffeur's browser.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct MemoryCulprit {
+    /// `rustc`, `3 agents`, `run script dev`, `terminal`, `Chauffeur's browser`.
+    pub what: String,
+    /// The workspace it runs in, when it runs in one.
+    pub workspace_id: Option<String>,
+    /// The chat it belongs to, when it belongs to a single one.
+    pub chat_id: Option<String>,
+    #[ts(type = "number")]
+    pub rss_mb: u64,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
@@ -197,6 +233,12 @@ pub enum RegistryEvent {
     /// clients tell the user once. Ephemeral.
     CommentsDigest {
         digests: Vec<crate::design_share::CommentsDigest>,
+    },
+    /// What Chauffeur's processes use went past the memory guard's limit and stayed there once
+    /// the idle sessions were closed (`warning`), or came back under it (none): clients show the
+    /// warning until then (docs/adr/memory-guard.md). Ephemeral.
+    MemoryPressure {
+        warning: Option<MemoryWarning>,
     },
     /// A login `agent.login` or `worker.login` started ended: completed, failed, cancelled or
     /// given up after its timeout. One replaced by a newer login of the same agent is not told.

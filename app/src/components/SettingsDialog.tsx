@@ -798,6 +798,16 @@ function Agents({ settings, update, busy }: SectionProps) {
           testId="idle-minutes"
         />
       </Field>
+      <Field label="Memory guard" hint="percent of memory Chauffeur may use before closing idle agents and naming who uses it; 0 off">
+        <NumberField
+          value={settings.workspaces.memory_guard_percent}
+          min={0}
+          max={95}
+          busy={busy}
+          onSave={(v) => update({ workspaces: { memory_guard_percent: v } })}
+          testId="memory-guard-percent"
+        />
+      </Field>
       <Switch
         label="Suggest my next message"
         hint="After each turn, Claude guesses what you will ask next and offers it in the empty composer: Tab takes it, Esc sets it aside."

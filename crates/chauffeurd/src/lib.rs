@@ -73,6 +73,7 @@ pub mod linear;
 pub mod linked_files;
 pub mod login;
 pub mod logs_export;
+pub mod memory_guard;
 pub mod memory_notes;
 pub mod memory_pass;
 pub mod mentions;
@@ -221,6 +222,7 @@ pub struct Daemon {
     /// Reports of the app's error toasts to Chauffeur's Sentry.
     pub error_reports: Arc<error_reports::ErrorReports>,
     pub debug_mode: debug_mode::DebugMode,
+    pub memory_guard: memory_guard::MemoryGuard,
     pub shutdown: tokio_util::sync::CancellationToken,
 }
 
@@ -310,6 +312,7 @@ impl Daemon {
             extension_web: Default::default(),
             error_reports,
             debug_mode: Default::default(),
+            memory_guard: Default::default(),
             shutdown,
         });
         Ok(daemon)

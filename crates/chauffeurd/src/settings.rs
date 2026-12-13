@@ -56,6 +56,10 @@ pub struct UserSettings {
     /// Minutes without activity after which a chat's agent session is closed (the next message
     /// resumes it) and a workspace's Nx daemons stopped; 0 keeps them.
     pub idle_session_minutes: u64,
+    /// The memory guard's limit, in percent of the machine's memory: past it, what Chauffeur's
+    /// processes use together has the idle sessions closed and the user told who uses the most
+    /// (`memory_guard`); 0 turns it off.
+    pub memory_guard_percent: u64,
     /// Keep the machine awake while agents work: `never`, `while_working` (no idle sleep) or
     /// `lid_closed` (macOS: no sleep at all, the lid closed included; see `power`).
     pub keep_awake: KeepAwake,
@@ -585,6 +589,7 @@ impl Default for UserSettings {
             archive_script_timeout_secs: 300,
             snapshot_retention_days: 30,
             idle_session_minutes: 30,
+            memory_guard_percent: 60,
             keep_awake: KeepAwake::default(),
             keep_awake_min_battery: 20,
             prompt_suggestions: true,

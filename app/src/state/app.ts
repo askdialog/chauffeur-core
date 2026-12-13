@@ -27,6 +27,7 @@ import type {
   DesignShareState,
   CommentsDigest,
   Mentioned,
+  MemoryWarning,
   ShareConnection,
 } from "@chauffeur/protocol";
 import { create } from "zustand";
@@ -48,6 +49,7 @@ import { openChats, shownChat, withoutChat } from "@/lib/chatTabs";
 import { drafts } from "@/lib/drafts";
 import { basename, buildIndex, type FileIndex } from "@/lib/files";
 import { workspaceName } from "@/lib/format";
+import { warningNotification } from "@/lib/memoryGuard";
 import { appendDraft, type PageScreen } from "@/lib/designHandoff";
 import { AGENT_SHORT_NAMES, AGENT_NAMES, effectiveLoadout, initialChoice, type ModelChoice } from "@/lib/models";
 import { notify, openExternal, resolveConnection, setAppZoom, setMenuKeys, setTrayAttention, windowFocused } from "@/lib/native";
@@ -177,6 +179,8 @@ export type AppState = {
   notificationSound: string;
   /** A chat waiting only on a declared session's login notifies too (`[notifications] sessions`). */
   notifySessions: boolean;
+  /** The memory guard's warning, until memory comes back under its limit or the user closes it. */
+  memoryWarning: MemoryWarning | null;
   /** Settings › Keyboard; Vim off and the default keys until read from the daemon. */
   keyboard: KeyboardSettings;
   repos: RepoInfo[] | null;
@@ -283,6 +287,7 @@ export const useApp = create<AppState>(() => ({
   appearance: null,
   notificationSound: "",
   notifySessions: false,
+  memoryWarning: null,
   keyboard: { vim_mode: false, bindings: {}, binding_errors: [] },
   repos: null,
   reposError: null,
@@ -1083,6 +1088,25 @@ function commentsWaited(digests: CommentsDigest[]) {
   }
 }
 
+/**
+ * The memory guard warned, or memory came back under its limit (docs/adr/memory-guard.md): the
+ * sidebar's card shows the warning, and a notification tells it when the window is not in front.
+ */
+function memoryPressure(warning: MemoryWarning | null) {
+  set({ memoryWarning: warning });
+  if (!warning || windowFocused()) return;
+  void notify("Chauffeur", warningNotification(warning, (id) => {
+    const workspace = get().workspaces[id];
+    return workspace && workspaceName(workspace);
+  }));
+  playNotificationSound().catch(() => {});
+}
+
+/** The user closed the memory guard's card: it comes back at the guard's next warning. */
+export function dismissMemoryWarning() {
+  set({ memoryWarning: null });
+}
+
 /** A mention's thread was opened: it is read, here and on the share service. */
 export async function markMentionSeen(id: string) {
   const mention = get().mentions.find((m) => m.id === id);
@@ -1621,6 +1645,8 @@ function onRegistry(envelope: EventEnvelope) {
     void loadMentions();
   } else if (event.event.type === "mentions_changed") {
     mentionsChanged(event.event.mentions, event.event.new ?? []);
+  } else if (event.event.type === "memory_pressure") {
+    memoryPressure(event.event.warning);
   } else if (event.event.type === "comments_digest") {
     commentsWaited(event.event.digests);
   } else if (event.event.type === "account_changed") {

@@ -42,6 +42,7 @@ export const SETTINGS_OPTIONS: readonly SettingsOption[] = [
   { section: "daily-review", label: "Daily review model", target: "daily-review-model-override", keywords: "agent"  },
   { section: "agents", label: "Automatically update Codex", target: "codex-auto-update", keywords: "CLI automatic updates models" },
   { section: "agents", label: "Idle agents", target: "idle-minutes", keywords: "memory timeout"  },
+  { section: "agents", label: "Memory guard", target: "memory-guard-percent", keywords: "memory ram limit warning"  },
   { section: "agents", label: "Suggest my next message", target: "prompt-suggestions", keywords: "prompt suggestions"  },
   { section: "sleep", label: "Wake for the daily review", target: "daily-review-wake", keywords: "schedule"  },
   { section: "sleep", label: "Keep the machine awake", target: "keep-awake-never", keywords: "battery lid power sleep"  },
