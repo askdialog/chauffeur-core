@@ -261,6 +261,9 @@ pub struct MobileSettings {
 pub struct SlackSettings {
     /// The service, `https://…` (no path).
     pub url: String,
+    /// The repos an alarm's investigation reads. Empty, the default: alarms posted in the
+    /// service's watched channels open nothing on this desktop.
+    pub alarm_repos: Vec<String>,
 }
 
 /// `[office]` (docs/office.md): the office server, and the Google OAuth client every sign-in to

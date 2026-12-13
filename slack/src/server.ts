@@ -1,7 +1,11 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { formatContext, parseMessage, parseShortcut, type Message, type Shortcut } from "./context";
+import { formatAlarm, formatContext, parseMessage, parseShortcut, type Message, type Shortcut } from "./context";
 
 const TTL = 10 * 60 * 1000;
+/** An alarm older than this is no longer worth an investigation: a desktop opened later skips it. */
+const ALARM_TTL = 60 * 60 * 1000;
+/** How long one desktop of a user holds an alarm before another of theirs may open it. */
+const ALARM_CLAIM = 60 * 1000;
 const MAX_BODY = 256 * 1024;
 const MAX_CONTEXT = 256 * 1024;
 const headers = {
@@ -11,6 +15,11 @@ const headers = {
 };
 type Draft = { shortcut: Shortcut; expires: number; thread?: Promise<Context>; desktop?: string; acknowledged?: boolean };
 type Context = { prompt: string; warning: string | null };
+type Alarm = {
+  expires: number; prompt: Promise<string>;
+  /** The Slack users whose desktop opened it, and the desktop that holds it per user meanwhile. */
+  acknowledged: Set<string>; claims: Map<string, { desktop: string; until: number }>;
+};
 type Options = {
   signingSecret: string;
   botToken: string;
@@ -19,6 +28,8 @@ type Options = {
   fetch?: typeof fetch;
   now?: () => number;
   identity: (request: Request) => { user_id: string; team_id: string } | null;
+  /** Channel IDs whose new messages are alarms, each opening an investigation on the desktops that ask for them. */
+  alarmChannels?: string[];
 };
 
 function response(body: string, status = 200) { return new Response(body, { status, headers }); }
@@ -56,7 +67,10 @@ export function createSlackHandler(options: Options) {
   const drafts = new Map<string, Draft>();
   const desktops = new Map<string, { user: string; team: string; seen: number; focused: number }>();
   const requests = new Map<string, number>();
+  const alarms = new Map<string, Alarm>();
+  const alarmChannels = new Set(options.alarmChannels ?? []);
   const prune = () => {
+    for (const [id, alarm] of alarms) if (alarm.expires <= now()) alarms.delete(id);
     for (const [id, desktop] of desktops) if (desktop.seen + 15_000 <= now()) desktops.delete(id);
     for (const [token, draft] of drafts) if (draft.expires <= now()) drafts.delete(token);
     for (const [key, expires] of requests) if (expires <= now()) requests.delete(key);
@@ -111,6 +125,19 @@ export function createSlackHandler(options: Options) {
     }
   }
 
+  /** The permalink and the channel's name are a courtesy: without them the alarm still opens. */
+  async function alarmPrompt(channel: string, message: Message): Promise<string> {
+    const [permalink, name] = await Promise.all([
+      slack("chat.getPermalink", { channel, message_ts: message.ts }, 3000).then(
+        (value) => typeof value.permalink === "string" && /^https:\/\/[^/]+\.slack\.com\//.test(value.permalink) ? value.permalink : null,
+        () => null),
+      slack("conversations.info", { channel }, 3000).then(
+        (value) => value.channel && typeof value.channel === "object" && "name" in value.channel && typeof value.channel.name === "string" ? value.channel.name : undefined,
+        () => undefined),
+    ]);
+    return formatAlarm({ id: channel, name }, permalink, message);
+  }
+
   async function handle(request: Request): Promise<Response> {
     prune();
     const url = new URL(request.url);
@@ -122,8 +149,10 @@ export function createSlackHandler(options: Options) {
       if (!credential) return response("Unauthorized", 401);
       let body: unknown;
       try { body = JSON.parse(await boundedBody(request)); } catch { return response("Invalid body", 400); }
+      const token = (value: unknown) => value === undefined || value === null || typeof value === "string" && /^[\w-]{43}$/.test(value);
       if (!body || typeof body !== "object" || !("focused" in body) || typeof body.focused !== "boolean"
-        || ("ack" in body && body.ack !== null && (typeof body.ack !== "string" || !/^[\w-]{43}$/.test(body.ack)))) return response("Invalid body", 400);
+        || !token((body as Record<string, unknown>).ack) || !token((body as Record<string, unknown>).alarm_ack)
+        || "alarms" in body && typeof body.alarms !== "boolean") return response("Invalid body", 400);
       // A session identifies one installation; no credential is retained in memory.
       const id = createHash("sha256").update(credential).digest("base64url");
       const previous = desktops.get(id);
@@ -133,12 +162,56 @@ export function createSlackHandler(options: Options) {
         const draft = drafts.get(body.ack);
         if (draft?.desktop === id) draft.acknowledged = true;
       }
+      if ("alarm_ack" in body && typeof body.alarm_ack === "string") {
+        const alarm = alarms.get(body.alarm_ack);
+        if (alarm?.claims.get(user.user_id)?.desktop === id) alarm.acknowledged.add(user.user_id);
+      }
       const entry = [...drafts].find(([, draft]) => draft.desktop === id && !draft.acknowledged
         && draft.shortcut.user.id === user.user_id && draft.shortcut.team.id === user.team_id);
-      if (!entry) return json({ link: null });
-      const [token, draft] = entry;
-      const scope = draft.shortcut.message.thread_ts || (draft.shortcut.message.reply_count ?? 0) > 0 ? "thread" : "message";
-      return json({ link: `chauffeur://slack/${token}?scope=${scope}` });
+      let link: string | null = null;
+      if (entry) {
+        const [draftToken, draft] = entry;
+        const scope = draft.shortcut.message.thread_ts || (draft.shortcut.message.reply_count ?? 0) > 0 ? "thread" : "message";
+        link = `chauffeur://slack/${draftToken}?scope=${scope}`;
+      }
+      if (!("alarms" in body) || body.alarms !== true || user.team_id !== options.teamId) return json({ link });
+      // One investigation per Slack user: the desktop that claims an alarm keeps it until it acknowledges.
+      const next = [...alarms].find(([, alarm]) => {
+        const claim = alarm.claims.get(user.user_id);
+        return !alarm.acknowledged.has(user.user_id) && (!claim || claim.desktop === id || claim.until <= now());
+      });
+      if (!next) return json({ link, alarm: null });
+      const [alarmId, alarm] = next;
+      alarm.claims.set(user.user_id, { desktop: id, until: now() + ALARM_CLAIM });
+      return json({ link, alarm: { id: alarmId, prompt: await alarm.prompt } });
+    }
+    if (url.pathname === "/slack/events" && request.method === "POST") {
+      let body: string;
+      try { body = await boundedBody(request); } catch { return response("Payload too large", 413); }
+      if (!signed(body, request.headers.get("x-slack-request-timestamp"), request.headers.get("x-slack-signature"), options.signingSecret, now())) return response("Unauthorized", 401);
+      let value: unknown;
+      try { value = JSON.parse(body); } catch { return response("Invalid payload", 400); }
+      if (!value || typeof value !== "object" || Array.isArray(value)) return response("Invalid payload", 400);
+      const payload = value as Record<string, unknown>;
+      if (payload.type === "url_verification" && typeof payload.challenge === "string") return json({ challenge: payload.challenge });
+      if (payload.type !== "event_callback" || payload.team_id !== options.teamId) return response("Invalid event", 403);
+      const event = payload.event;
+      if (!event || typeof event !== "object" || Array.isArray(event)) return response("");
+      // Only a new message at the top of a watched channel: no edit, deletion, join or thread reply.
+      const { type, subtype, channel, ts, thread_ts } = event as Record<string, unknown>;
+      if (type !== "message" || typeof channel !== "string" || !alarmChannels.has(channel)
+        || subtype !== undefined && subtype !== "bot_message" || typeof thread_ts === "string" && thread_ts !== ts) return response("");
+      const message = parseMessage(event);
+      if (!message) return response("");
+      // Slack retries an event it believes missed; the message's timestamp names it in its channel.
+      const key = `alarm:${channel}:${message.ts}`;
+      if (requests.has(key)) return response("");
+      requests.set(key, now() + ALARM_TTL);
+      if (alarms.size >= 128) alarms.delete(alarms.keys().next().value!);
+      alarms.set(randomBytes(32).toString("base64url"), {
+        expires: now() + ALARM_TTL, prompt: alarmPrompt(channel, message), acknowledged: new Set(), claims: new Map(),
+      });
+      return response("");
     }
     if (url.pathname === "/slack/actions" && request.method === "POST") {
       let body: string;
@@ -205,5 +278,5 @@ export function createSlackHandler(options: Options) {
     const link = `chauffeur://slack/${token}?scope=${scope}`;
     return new Response(`<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Ouvrir dans Chauffeur</title><style>body{font:17px system-ui;max-width:36rem;margin:15vh auto;padding:24px;background:#141414;color:#eee}a{display:inline-block;padding:14px 20px;background:#eee;color:#141414;border-radius:8px;text-decoration:none}p{line-height:1.6;color:#bbb}</style><h1>Continuer dans Chauffeur</h1><p>Ouvre le formulaire de nouvelle session, avec le ${scope === "thread" ? "fil Slack" : "message Slack"} prérempli. Tu pourras le modifier avant de créer la session.</p><a href="${link}">Ouvrir Chauffeur</a><p>Chauffeur doit être installé sur cet ordinateur et à jour. Si ton navigateur demande d’ouvrir l’application, accepte pour continuer.</p></html>`, { headers: { ...headers, "content-type": "text/html; charset=utf-8" } });
   }
-  return { handle, close: () => { clearInterval(cleanup); drafts.clear(); requests.clear(); desktops.clear(); } };
+  return { handle, close: () => { clearInterval(cleanup); drafts.clear(); requests.clear(); desktops.clear(); alarms.clear(); } };
 }

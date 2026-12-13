@@ -45,6 +45,37 @@ webhooks and other settings. `manifest.json` describes the additions:
    server's root-only environment file. This one-time administrator step is not
    shown to colleagues. Never paste the client secret into a conversation.
 
+## Alarm investigations
+
+A channel where monitoring posts its alarms (CloudWatch through a webhook or
+AWS Chatbot, say) can open an investigation by itself: each new message at the
+top of a watched channel opens, on the desktops that asked for alarms, an
+exploration (read-only, at the base branch) whose first chat quotes the alarm,
+its Slack link and its logs' link, and asks for a diagnosis. Nothing is written
+and nothing is posted back to Slack.
+
+1. **Event Subscriptions**: enable events with Request URL
+   `https://<service-host>/slack/events` (the service answers Slack's
+   verification), and subscribe to the bot events `message.channels` and, for a
+   private channel, `message.groups`. Add bot scopes `channels:history`,
+   `groups:history` and, for the channel's name in the prompt, `channels:read`,
+   `groups:read`; reinstall the app and invite the bot to the alarm channel.
+2. Name the watched channels by ID in the service's environment:
+   `SLACK_ALARM_CHANNELS=C0123456789` (comma-separated). Other channels' messages
+   are ignored, as are edits, deletions, joins and thread replies.
+3. Each colleague who wants the investigations names the repos they read in
+   their `settings.toml`, and is signed in under **Settings → Slack**:
+
+   ```toml
+   [slack]
+   alarm_repos = ["api", "infrastructure"]
+   ```
+
+   Empty, the default, a desktop asks for no alarm. An alarm opens once per
+   Slack account, on the first of its desktops to poll while Chauffeur is open;
+   one still unopened after an hour is dropped. Like imports, alarms live only
+   in the service's memory: a restart drops those not yet opened.
+
 ## Host the service
 
 This is a separate process from the opaque mobile relay: Slack context is not
@@ -61,6 +92,8 @@ SLACK_BOT_TOKEN=...
 SLACK_TEAM_ID=T...
 SLACK_CLIENT_ID=...
 SLACK_CLIENT_SECRET=...
+# Optional: channels whose alarms open investigations (see above).
+SLACK_ALARM_CHANNELS=
 SLACK_DATABASE=/data/slack.sqlite
 SLACK_PUBLIC_URL=https://<service-host>
 PORT=8091

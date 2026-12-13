@@ -14,6 +14,7 @@ const auth = process.env.SLACK_CLIENT_SECRET ? createSlackAuth({
 const handler = createSlackHandler({
   signingSecret: required("SLACK_SIGNING_SECRET"), botToken: required("SLACK_BOT_TOKEN"),
   teamId: required("SLACK_TEAM_ID"), publicUrl, identity: request => auth?.identity(request) ?? null,
+  alarmChannels: (process.env.SLACK_ALARM_CHANNELS ?? "").split(",").map(id => id.trim()).filter(Boolean),
 });
 const server = Bun.serve({
   hostname: "127.0.0.1", port: Number(process.env.PORT ?? "8091"),

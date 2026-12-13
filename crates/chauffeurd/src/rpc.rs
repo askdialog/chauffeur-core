@@ -1004,7 +1004,13 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::SlackPoll(_) => to_value(daemon.slack.poll().await?),
         ClientCall::SlackCancel(_) => to_value(daemon.slack.cancel().await?),
         ClientCall::SlackLogout(_) => to_value(daemon.slack.logout().await?),
-        ClientCall::SlackReceive(params) => to_value(daemon.slack.receive(params).await?),
+        ClientCall::SlackReceive(params) => {
+            let received = daemon.slack.receive(params).await?;
+            if let Some(alarm) = &received.alarm {
+                daemon.slack.investigate(&daemon.workspaces, alarm).await;
+            }
+            to_value(received.delivery)
+        }
         ClientCall::SlackContext(params) => to_value(daemon.slack.context(&params.link).await?),
         ClientCall::SettingsGet(_) => to_value(crate::preferences::get(daemon).await?),
         ClientCall::SettingsSet(params) => {
