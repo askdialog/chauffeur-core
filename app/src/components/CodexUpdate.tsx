@@ -1,9 +1,11 @@
 // Updating the Codex CLI from Chauffeur (`codex.update`): in Settings › Agents, and beside a failed
-// turn whose model this Codex's catalog lacks (a newer Codex may offer it).
+// turn whose model this Codex's catalog lacks (a newer Codex may offer it). Reinstalling it
+// (`codex.reinstall`) beside a chat that could not start for a Codex missing or that no longer runs,
+// as an npm install cut short leaves it.
 
 import { useEffect, useState } from "react";
 import type { CodexCliStatus } from "@chauffeur/protocol";
-import { Download } from "lucide-react";
+import { Download, RotateCcw } from "lucide-react";
 import { client } from "@/state/app";
 import { errorMessage } from "@/lib/rpc";
 import { codexOutdated, codexStateLabel } from "@/lib/codexCli";
@@ -32,11 +34,11 @@ function useCodexCli(load: boolean) {
     return () => clearInterval(timer);
   }, [status?.updating]);
 
-  const update = async () => {
+  const run = async (method: "codex.update" | "codex.reinstall") => {
     setError(null);
     setStarted(false);
     try {
-      setStatus(await client.call("codex.update", {}));
+      setStatus(await client.call(method, {}));
       setStarted(true);
     } catch (err) {
       setError(errorMessage(err));
@@ -44,7 +46,13 @@ function useCodexCli(load: boolean) {
   };
   /** The update this view started ended well. */
   const done = started && !!status && !status.updating && !status.error && !error;
-  return { status, error: error ?? (status && !status.updating ? status.error : null), done, update };
+  return {
+    status,
+    error: error ?? (status && !status.updating ? status.error : null),
+    done,
+    update: () => run("codex.update"),
+    reinstall: () => run("codex.reinstall"),
+  };
 }
 
 /** Settings › Agents: the installed Codex, and its update. */
@@ -82,6 +90,28 @@ export function UpdateCodexRemedy() {
         <Button size="sm" busy={updating} disabled={updating} onClick={() => void update()}>
           {!updating && <Download size={12} />}
           {updating ? "Updating Codex…" : "Update Codex"}
+        </Button>
+      )}
+      {done && (
+        <span className="text-muted">
+          Codex {status?.version ? `${status.version} ` : ""}is installed. Resend your message.
+        </span>
+      )}
+      {error && <span className="whitespace-pre-wrap text-danger selectable">{error}</span>}
+    </div>
+  );
+}
+
+/** Beside a chat that could not start, Codex missing or failing to run: reinstall it, then resend. */
+export function ReinstallCodexRemedy() {
+  const { status, error, done, reinstall } = useCodexCli(false);
+  const updating = !!status?.updating;
+  return (
+    <div className="mt-1 flex flex-col items-center gap-1 text-[12px]" data-testid="reinstall-codex-remedy">
+      {!done && (
+        <Button size="sm" busy={updating} disabled={updating} onClick={() => void reinstall()}>
+          {!updating && <RotateCcw size={12} />}
+          {updating ? "Reinstalling Codex…" : "Reinstall Codex"}
         </Button>
       )}
       {done && (

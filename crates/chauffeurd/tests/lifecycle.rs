@@ -3170,6 +3170,10 @@ while IFS= read -r line; do
     *'"method":"session.withdraw"'*)
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"withdrawn":true}}}}\n' "$id" ;;
     *'"method":"session.start"'*)
+      if [ -e '{root}/start-fails' ]; then
+        printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32010,"message":"codex is not installed: no codex on PATH"}}}}\n' "$id"
+        continue
+      fi
       clone=$(printf '%s' "$line" | sed -n 's/.*"memory_clones":\["\([^"]*\)".*/\1/p')
       if [ -n "$clone" ]; then
         printf '{{"jsonrpc":"2.0","id":%s,"result":{{"agent_session_id":null,"memory":[{{"clone":"%s","chars":120,"cut":true}},{{"clone":"/not/of/the/workspace","chars":7,"cut":false}}]}}}}\n' "$id" "$clone"
@@ -3215,6 +3219,74 @@ fn notices(d: &Daemon, chat_id: &str) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_chat_that_cannot_start_for_lack_of_codex_offers_its_reinstall() {
+    use chauffeur_protocol::events::{ChatEvent, TurnRemedy};
+    let f = fixture(47382);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    std::fs::write(f.root.join("start-fails"), "").unwrap();
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            repos: vec!["repo-a".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    // No `codex` on the login shell's PATH.
+    let mut vars = d.shell_env.vars();
+    vars.insert("PATH".into(), "/usr/bin:/bin".into());
+    d.shell_env.set_vars(vars);
+    let mut remedies = Vec::new();
+    for agent in [AgentKind::Codex, AgentKind::Claude] {
+        let chat = d
+            .chats
+            .create(CreateChatParams {
+                workspace: ws.id.clone(),
+                agent: Some(agent),
+                model: None,
+                effort: None,
+                fast: None,
+                permission_mode: None,
+                prompt: None,
+                images: None,
+                title: None,
+                kind: None,
+                source_chat: None,
+            })
+            .await
+            .unwrap();
+        assert!(d.chats.send(&chat.id, "go").await.is_err());
+        let events = d
+            .store
+            .events_after(
+                0,
+                &EventFilter {
+                    chats: vec![chat.id.clone()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        remedies.push(events.into_iter().find_map(|e| match e.event {
+            Event::Chat {
+                event: ChatEvent::Notice {
+                    message, remedy, ..
+                },
+                ..
+            } if message.starts_with("could not start the agent") => Some(remedy),
+            _ => None,
+        }));
+    }
+    // A Claude chat that fails to start has nothing to do with Codex.
+    assert_eq!(
+        remedies,
+        [Some(Some(TurnRemedy::ReinstallCodex)), Some(None)]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

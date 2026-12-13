@@ -14,7 +14,7 @@ use chauffeur_protocol::client::{
 use chauffeur_protocol::events::{
     ChatEvent, CompactionBy, ContextCategoryKind, ContextCompaction, ContextUsage, DelegatedAnswer,
     Event, EventEnvelope, ForkPoint, MergedPr, NoticeLevel, RegistryEvent, RoutineNotification,
-    TaskKind, TaskStatus,
+    TaskKind, TaskStatus, TurnRemedy,
 };
 use chauffeur_protocol::model::{
     AgentKind, AgentModels, Attachment, BriefState, ChatInfo, ChatKind, ChatProgress, ChatStatus,
@@ -1346,10 +1346,14 @@ impl ChatManager {
             // see the cut turn, as the sidecar's exit leaves a working one.
             Err(error) if d.shutdown.is_cancelled() => Err(error),
             Err(error) => {
-                self.notice(
+                // A Codex missing or that no longer runs is offered its reinstall.
+                let remedy = (chat.agent == AgentKind::Codex && d.codex_cli.broken(&d).await)
+                    .then_some(TurnRemedy::ReinstallCodex);
+                self.notice_with(
                     &chat,
                     NoticeLevel::Error,
                     format!("could not start the agent: {error}"),
+                    remedy,
                 );
                 self.set_status(&chat, ChatStatus::Error);
                 Err(error)
@@ -2568,6 +2572,16 @@ impl ChatManager {
     }
 
     fn notice(&self, chat: &ChatInfo, level: NoticeLevel, message: String) {
+        self.notice_with(chat, level, message, None);
+    }
+
+    fn notice_with(
+        &self,
+        chat: &ChatInfo,
+        level: NoticeLevel,
+        message: String,
+        remedy: Option<TurnRemedy>,
+    ) {
         self.d().events.chat(
             &chat.workspace_id,
             &chat.id,
@@ -2575,6 +2589,7 @@ impl ChatManager {
                 level,
                 message,
                 badge: None,
+                remedy,
             },
         );
     }

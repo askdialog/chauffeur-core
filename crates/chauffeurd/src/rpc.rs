@@ -1035,7 +1035,8 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::OllamaPull(_)
         | ClientCall::OllamaDelete(_)
         | ClientCall::CodexStatus(_)
-        | ClientCall::CodexUpdate(_)) => handle_local_tools(daemon, call).await,
+        | ClientCall::CodexUpdate(_)
+        | ClientCall::CodexReinstall(_)) => handle_local_tools(daemon, call).await,
         ClientCall::GithubStatus(_) => to_value(daemon.github.status().await),
         ClientCall::GithubConnect(_) => {
             daemon.github.connect()?;
@@ -1300,6 +1301,7 @@ fn handle_local_tools(
             }
             ClientCall::CodexStatus(_) => to_value(daemon.codex_cli.status(daemon).await),
             ClientCall::CodexUpdate(_) => to_value(daemon.codex_cli.update(daemon).await?),
+            ClientCall::CodexReinstall(_) => to_value(daemon.codex_cli.reinstall(daemon).await?),
             _ => unreachable!("only Ollama and Codex CLI calls reach this handler"),
         }
     })

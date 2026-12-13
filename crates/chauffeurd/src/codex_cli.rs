@@ -3,7 +3,9 @@
 //! new model only to a Codex recent enough for it: an older one leaves it out of its catalog, and
 //! a chat on that model cannot start. `codex update` updates Codex the way it was installed (npm,
 //! Homebrew, its own installer); the daemon runs it with the login shell's environment, the one
-//! the sidecar runs `codex` with, so it updates that `codex`.
+//! the sidecar runs `codex` with, so it updates that `codex`. A Codex npm installed that no longer
+//! runs, an install cut short having dropped its binary, is reinstalled with npm
+//! (`codex.reinstall`, see docs/adr/reinstall-a-broken-codex.md).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -26,6 +28,8 @@ const LATEST_TTL: Duration = Duration::from_secs(60 * 60);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Lines of `codex update`'s output kept to say why it failed.
 const OUTPUT_LINES: usize = 12;
+/// What reinstalls a Codex npm installed.
+const REINSTALL: &str = "npm install -g @openai/codex@latest";
 
 pub struct CodexCli {
     http: reqwest::Client,
@@ -131,54 +135,123 @@ impl CodexCli {
         let path = executable(&env).ok_or_else(|| {
             Error::BadRequest("Codex is not installed: no `codex` on the login shell's PATH".into())
         })?;
-        {
-            let mut updating = self.updating.lock().unwrap();
-            if *updating {
-                return Err(Error::Conflict("Codex is already being updated".into()));
-            }
-            *updating = true;
-        }
-        *self.error.lock().unwrap() = None;
+        self.begin()?;
         let before = version_of(&path, &env).await;
         let task = daemon.clone();
         tokio::spawn(async move {
-            let result = run_update(&path, &env).await;
-            let cli = &task.codex_cli;
-            let result = match result {
-                Ok(()) => {
-                    let after = executable(&env);
-                    let after = match &after {
-                        Some(path) => version_of(path, &env).await,
-                        None => None,
-                    };
-                    let latest = cli.latest().await;
-                    match (&after, &latest) {
-                        (Some(after), Some(latest)) if older(after, latest) => Err(format!(
-                            "`codex update` ended, but Codex is still {after} ({latest} is out)"
-                        )),
-                        _ => {
-                            tracing::info!(?before, ?after, "Codex updated");
-                            Ok(after)
-                        }
-                    }
-                }
+            let result = match run_update(&path, &env).await {
+                Ok(()) => task.codex_cli.after("`codex update`", &env, true).await,
                 Err(error) => Err(error),
             };
-            match result {
-                Ok(after) => {
-                    *cli.observed_version.lock().await = after;
-                    Self::refresh_chats_and_models(&task).await;
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "could not update Codex");
-                    *cli.error.lock().unwrap() = Some(error);
-                }
-            }
-            *cli.updating.lock().unwrap() = false;
+            task.codex_cli.finish(&task, before, result).await;
         });
+        self.started(daemon).await
+    }
+
+    /// Whether Codex cannot run: no `codex` on the login shell's PATH, or one that fails
+    /// `codex --version`, as an npm install cut short leaves it (npm drops the platform
+    /// binary it could not download, an optional dependency, and still ends well).
+    pub async fn broken(&self, daemon: &Arc<Daemon>) -> bool {
+        let env = daemon.shell_env.vars();
+        match executable(&env) {
+            Some(path) => !runs(&path, &env).await,
+            None => true,
+        }
+    }
+
+    /// Starts `npm install -g @openai/codex@latest`, for a Codex npm installed that no longer
+    /// runs; `codex.status` follows it. Refused when npm's global folder holds no Codex: it
+    /// was installed another way, which Chauffeur does not guess.
+    pub async fn reinstall(&self, daemon: &Arc<Daemon>) -> Result<CodexCliStatus> {
+        let env = daemon.shell_env.vars();
+        let npm = crate::github::find(&env, "npm")
+            .ok_or_else(|| Error::BadRequest(not_from_npm("no `npm` on the login shell's PATH")))?;
+        let root = npm_root(&npm, &env)
+            .await
+            .ok_or_else(|| Error::BadRequest(not_from_npm("`npm root -g` did not answer")))?;
+        if !root.join("@openai/codex").is_dir() {
+            return Err(Error::BadRequest(not_from_npm(
+                "npm's global folder holds no Codex",
+            )));
+        }
+        self.begin()?;
+        let before = None;
+        let task = daemon.clone();
+        tokio::spawn(async move {
+            let result = match run_reinstall(&npm, &env).await {
+                Ok(()) => task.codex_cli.after(REINSTALL, &env, false).await,
+                Err(error) => Err(error),
+            };
+            task.codex_cli.finish(&task, before, result).await;
+        });
+        self.started(daemon).await
+    }
+
+    /// One update or reinstall at a time.
+    fn begin(&self) -> Result<()> {
+        let mut updating = self.updating.lock().unwrap();
+        if *updating {
+            return Err(Error::Conflict("Codex is already being updated".into()));
+        }
+        *updating = true;
+        *self.error.lock().unwrap() = None;
+        Ok(())
+    }
+
+    async fn started(&self, daemon: &Arc<Daemon>) -> Result<CodexCliStatus> {
         let mut status = self.status(daemon).await;
         status.updating = true;
         Ok(status)
+    }
+
+    /// The Codex `what` left, once it ended well: one that runs, and when `latest` is asked,
+    /// the latest published.
+    async fn after(
+        &self,
+        what: &str,
+        env: &BTreeMap<String, String>,
+        latest: bool,
+    ) -> std::result::Result<Option<String>, String> {
+        let Some(path) = executable(env) else {
+            return Err(format!(
+                "{what} ended, but there is no `codex` on the login shell's PATH"
+            ));
+        };
+        if !runs(&path, env).await {
+            return Err(format!(
+                "{what} ended, but `codex --version` fails: run `{REINSTALL}` in a terminal to see why"
+            ));
+        }
+        let after = version_of(&path, env).await;
+        if latest
+            && let (Some(after), Some(latest)) = (&after, &self.latest().await)
+            && older(after, latest)
+        {
+            return Err(format!(
+                "{what} ended, but Codex is still {after} ({latest} is out)"
+            ));
+        }
+        Ok(after)
+    }
+
+    async fn finish(
+        &self,
+        daemon: &Arc<Daemon>,
+        before: Option<String>,
+        result: std::result::Result<Option<String>, String>,
+    ) {
+        match result {
+            Ok(after) => {
+                tracing::info!(?before, ?after, "Codex updated");
+                *self.observed_version.lock().await = after;
+                Self::refresh_chats_and_models(daemon).await;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not update Codex");
+                *self.error.lock().unwrap() = Some(error);
+            }
+        }
+        *self.updating.lock().unwrap() = false;
     }
 
     /// The latest version published, read at most hourly; none when npm could not say.
@@ -224,7 +297,25 @@ fn executable(env: &BTreeMap<String, String>) -> Option<PathBuf> {
 
 /// `codex --version` → `0.167.0`.
 async fn version_of(path: &PathBuf, env: &BTreeMap<String, String>) -> Option<String> {
-    let output = tokio::time::timeout(
+    let output = version_output(path, env).await?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// `codex --version` ends well.
+async fn runs(path: &PathBuf, env: &BTreeMap<String, String>) -> bool {
+    version_output(path, env)
+        .await
+        .is_some_and(|output| output.status.success())
+}
+
+async fn version_output(
+    path: &PathBuf,
+    env: &BTreeMap<String, String>,
+) -> Option<std::process::Output> {
+    tokio::time::timeout(
         Duration::from_secs(10),
         Command::new(path)
             .arg("--version")
@@ -236,11 +327,33 @@ async fn version_of(path: &PathBuf, env: &BTreeMap<String, String>) -> Option<St
     )
     .await
     .ok()?
+    .ok()
+}
+
+/// npm's global `node_modules` (`npm root -g`).
+async fn npm_root(npm: &PathBuf, env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        Command::new(npm)
+            .args(["root", "-g"])
+            .env_clear()
+            .envs(env)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
     .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_version(&String::from_utf8_lossy(&output.stdout))
+    let root = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !root.is_empty()).then(|| PathBuf::from(root))
+}
+
+/// Why Chauffeur cannot reinstall Codex, and how the user can.
+fn not_from_npm(why: &str) -> String {
+    format!(
+        "Chauffeur reinstalls a Codex installed with npm only ({why}): reinstall Codex the way you installed it, with npm `{REINSTALL}`"
+    )
 }
 
 /// The version in `codex-cli 0.167.0`.
@@ -264,22 +377,46 @@ async fn run_update(
     path: &PathBuf,
     env: &BTreeMap<String, String>,
 ) -> std::result::Result<(), String> {
-    let child = Command::new(path)
-        .arg("update")
+    run(path, &["update"], env, "`codex update`").await
+}
+
+async fn run_reinstall(
+    npm: &PathBuf,
+    env: &BTreeMap<String, String>,
+) -> std::result::Result<(), String> {
+    run(
+        npm,
+        &["install", "-g", "@openai/codex@latest"],
+        env,
+        &format!("`{REINSTALL}`"),
+    )
+    .await
+}
+
+/// Runs `program` in the background of an update, saying why it failed with the end of its
+/// output.
+async fn run(
+    program: &PathBuf,
+    args: &[&str],
+    env: &BTreeMap<String, String>,
+    what: &str,
+) -> std::result::Result<(), String> {
+    let child = Command::new(program)
+        .args(args)
         .env_clear()
         .envs(env)
-        // Its installer asks nothing then; nothing can answer a question anyway.
+        // Codex's installer asks nothing then; nothing can answer a question anyway.
         .env("CODEX_NON_INTERACTIVE", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| format!("could not run `codex update`: {error}"))?;
+        .map_err(|error| format!("could not run {what}: {error}"))?;
     let output = tokio::time::timeout(UPDATE_TIMEOUT, child.wait_with_output())
         .await
-        .map_err(|_| "`codex update` did not finish in 15 minutes".to_string())?
-        .map_err(|error| format!("`codex update` failed: {error}"))?;
+        .map_err(|_| format!("{what} did not finish in 15 minutes"))?
+        .map_err(|error| format!("{what} failed: {error}"))?;
     if output.status.success() {
         return Ok(());
     }
@@ -293,10 +430,7 @@ async fn run_update(
         .filter(|line| !line.trim().is_empty())
         .collect();
     let tail = lines[lines.len().saturating_sub(OUTPUT_LINES)..].join("\n");
-    Err(format!(
-        "`codex update` failed ({}):\n{tail}",
-        output.status
-    ))
+    Err(format!("{what} failed ({}):\n{tail}", output.status))
 }
 
 #[cfg(test)]

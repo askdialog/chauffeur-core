@@ -726,6 +726,7 @@ export type ClientMethods = {
   "ollama.delete": [OllamaModelParams, EmptyParams];
   "codex.status": [EmptyParams, CodexCliStatus];
   "codex.update": [EmptyParams, CodexCliStatus];
+  "codex.reinstall": [EmptyParams, CodexCliStatus];
   "github.status": [EmptyParams, GithubStatus];
   "github.connect": [EmptyParams, EmptyParams];
   "github.cancel": [EmptyParams, EmptyParams];
@@ -1171,6 +1172,7 @@ export const METHOD_NAMES = [
   "ollama.delete",
   "codex.status",
   "codex.update",
+  "codex.reinstall",
   "github.status",
   "github.connect",
   "github.cancel",

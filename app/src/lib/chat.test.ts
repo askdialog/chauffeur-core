@@ -406,6 +406,7 @@ describe("reduceChat", () => {
       p({ type: "user_message", text: "also do this", queued: true }),
       p({ type: "notice", level: "error", message: "could not start the agent: sidecar missing" }),
       p({ type: "notice", level: "warning", message: "Auto mode blocked a Bash call", badge: "Credential materialization" }),
+      p({ type: "notice", level: "error", message: "could not start the agent: codex is not installed", remedy: "reinstall_codex" }),
     ]);
     expect(view.sessionId).toBe("sess");
     expect(view.model).toBe("opus");
@@ -413,6 +414,8 @@ describe("reduceChat", () => {
     expect(view.items[1]).toMatchObject({ kind: "notice", level: "error" });
     expect(view.items[1]).not.toHaveProperty("badge");
     expect(view.items[2]).toMatchObject({ kind: "notice", message: "Auto mode blocked a Bash call", badge: "Credential materialization" });
+    expect(view.items[1]).not.toHaveProperty("remedy");
+    expect(view.items[3]).toMatchObject({ kind: "notice", level: "error", remedy: "reinstall_codex" });
   });
 
   test("identical notices in a row fold into one that counts them", () => {

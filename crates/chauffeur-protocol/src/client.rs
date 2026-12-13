@@ -1538,6 +1538,14 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         CodexUpdate(EmptyParams) -> CodexCliStatus,
+        /// Runs `npm install -g @openai/codex@latest` in the background, for a Codex npm
+        /// installed that is missing from the PATH or no longer runs (an install cut short);
+        /// returns at once, `codex.status` follows it, as for `codex.update`. Refused while an
+        /// update runs, or when npm's global folder holds no Codex.
+        #[serde(rename = "codex.reinstall")]
+        #[access(User)]
+        #[relay(Local)]
+        CodexReinstall(EmptyParams) -> CodexCliStatus,
         /// GitHub as Chauffeur reaches it: git found or not, `gh` found or not, the account it is
         /// signed in to and that account's organizations, and a connection under way.
         #[serde(rename = "github.status")]

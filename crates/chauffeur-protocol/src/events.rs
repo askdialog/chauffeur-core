@@ -392,13 +392,17 @@ pub struct MergedPr {
     pub url: Option<String>,
 }
 
-/// What the user can do about a failed turn (`turn_ended`'s `remedy`).
+/// What the user can do about a failed turn (`turn_ended`'s `remedy`) or a chat whose agent
+/// could not start (`notice`'s).
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum TurnRemedy {
     /// Update the Codex CLI (`codex.update`), then resend the message.
     UpdateCodex,
+    /// Reinstall the Codex CLI, missing or failing to run (`codex.reinstall`), then resend the
+    /// message.
+    ReinstallCodex,
 }
 
 /// What happens in a chat, independent of the agent behind it.
@@ -622,6 +626,11 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         badge: Option<String>,
+        /// What the user can do about it: Codex is missing or does not run. Absent from most
+        /// notices.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        remedy: Option<TurnRemedy>,
     },
     /// Ephemeral: a command the user runs from the chat (`chat.shell`) started; its
     /// `shell_ended` follows, with the same `shell_id`.
