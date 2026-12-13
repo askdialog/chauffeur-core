@@ -6,6 +6,7 @@ import type { ErrorReports } from "./ErrorReports";
 import type { JevUpdate } from "./JevUpdate";
 import type { KeyboardUpdate } from "./KeyboardUpdate";
 import type { LinearUpdate } from "./LinearUpdate";
+import type { LoadoutEntry } from "./LoadoutEntry";
 import type { NotificationsUpdate } from "./NotificationsUpdate";
 import type { PowerUpdate } from "./PowerUpdate";
 import type { SearchUpdate } from "./SearchUpdate";
@@ -36,4 +37,4 @@ transfer?: TransferSettings, workers?: WorkerConfiguration, error_reports?: Erro
 /**
  * True turns debug mode on for 24 hours from now (again, when it is on); false turns it off.
  */
-debug_mode?: boolean, };
+debug_mode?: boolean, chat_default?: LoadoutEntry, default_effort?: string, default_fast?: boolean, };

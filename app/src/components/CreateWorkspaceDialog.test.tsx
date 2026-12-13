@@ -51,7 +51,7 @@ domTest("a retry keeps its initiating chat and distinguishes a rule from an expl
     await act(async () => tabs.resolve([chat]));
     expect(document.querySelector<HTMLButtonElement>(submit)?.disabled).toBe(true);
     await act(async () => catalogLoaded.resolve(catalog));
-    await until(() => document.body.textContent?.includes("Model from the parent rule: Claude · Opus") === true);
+    await until(() => document.body.textContent?.includes("Parent exception: Claude · Opus") === true);
     expect(document.querySelector('[data-testid="model-picker"]')?.textContent).toContain("gpt");
     await click(submit);
     const params = () => call.mock.calls.filter(([method]) => method === "workspace.create").at(-1)?.[1];
@@ -60,7 +60,7 @@ domTest("a retry keeps its initiating chat and distinguishes a rule from an expl
     const draft = useApp.getState().creations.child;
     expect(draft.choice).toBeNull();
     await act(async () => useApp.setState({ createRetry: { draft, error: "setup failed" }, createOpen: true }));
-    await until(() => document.body.textContent?.includes("Model from the parent rule: Claude · Opus") === true);
+    await until(() => document.body.textContent?.includes("Parent exception: Claude · Opus") === true);
     await click('[data-testid="model-picker"]');
     await click('[data-popover] [role="option"]');
     await click(submit);
@@ -76,5 +76,32 @@ domTest("a retry keeps its initiating chat and distinguishes a rule from an expl
     await click(submit);
     expect(params()).toMatchObject({ ...favorite });
     expect(params()).toMatchObject({ parent_chat_id: undefined });
+  } finally { call.mockRestore(); }
+});
+
+domTest("a child without a selected parent chat previews its own default and leaves fallbacks to the daemon", import.meta.path, async ({ render, click, until }) => {
+  const { client, useApp, openCreate } = await import("@/state/app");
+  const { CreateWorkspaceDialog } = await import("./CreateWorkspaceDialog");
+  const primary = { agent: "codex", model: "sol", effort: "medium", fast: true };
+  const chatDefault = { agent: "claude" as const, model: "sonnet", fast: false };
+  useApp.setState({ workspaces: { ws: workspace }, selectedId: null, chats: {}, models: [], loadout: [chatDefault], repos: [repo("shop", true)] });
+  const call = spyOn(client, "call").mockImplementation(async (method) => {
+    if (method === "settings.get") return {
+      ...settings, chat_default: chatDefault,
+      child_models: { enabled: true, rules: [], default: primary, fallbacks: [chatDefault] },
+    };
+    if (method === "workspace.create") return { workspace: { ...workspace, id: "child" }, chat: null };
+    if (method === "commands.list") return { commands: [] };
+    return {};
+  });
+  try {
+    openCreate(true, false, "ws");
+    await render(<CreateWorkspaceDialog />);
+    await until(() => document.body.textContent?.includes("Fallbacks enabled") === true);
+    expect(document.querySelector('[data-testid="model-picker"]')?.textContent).toContain("sol");
+    await click(submit);
+    const params = call.mock.calls.find(([method]) => method === "workspace.create")?.[1];
+    expect(params).toMatchObject({ parent: "ws" });
+    for (const key of ["agent", "model", "effort", "fast"]) expect(params).not.toHaveProperty(key);
   } finally { call.mockRestore(); }
 });

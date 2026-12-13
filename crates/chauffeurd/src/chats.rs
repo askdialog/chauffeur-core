@@ -35,6 +35,7 @@ use chauffeur_protocol::sidecar::{
 };
 
 use crate::events::Activity;
+use crate::models::ChildRoute;
 use crate::sidecar::Sidecar;
 use crate::store::{WorkspaceRow, now};
 use crate::{Daemon, Error, Result, attachments, design};
@@ -378,7 +379,15 @@ impl ChatManager {
     }
 
     pub async fn create(&self, params: CreateChatParams) -> Result<ChatInfo> {
-        self.create_in(params, None, None).await
+        self.create_first(params, ChildRoute::Ordinary).await
+    }
+
+    pub(crate) async fn create_first(
+        &self,
+        params: CreateChatParams,
+        route: ChildRoute,
+    ) -> Result<ChatInfo> {
+        self.create_in(params, None, None, route).await
     }
 
     /// Retries an unstarted automatic chat without logging its first message twice.
@@ -423,6 +432,7 @@ impl ChatManager {
         params: CreateChatParams,
         parent: Option<Delegation>,
         admitted: Option<&crate::workspace_execution::Admission>,
+        route: ChildRoute,
     ) -> Result<ChatInfo> {
         let d = self.d();
         let workspace = d.workspaces.row(&params.workspace)?;
@@ -464,9 +474,12 @@ impl ChatManager {
             .as_deref()
             .map(str::trim)
             .filter(|model| !model.is_empty());
-        let owner = match named {
-            Some(model) => model_owner(&d.models.list(&d, false).await, model),
-            None => None,
+        // A routed child already checked its own catalog at creation.
+        let owner = match (&route, named) {
+            (ChildRoute::Ordinary, Some(model)) => {
+                model_owner(&d.models.list(&d, false).await, model)
+            }
+            _ => None,
         };
         if let (Some(asked), Some(owner), Some(model)) = (params.agent, owner, named)
             && asked != owner
@@ -489,8 +502,8 @@ impl ChatManager {
         let chosen = params.model.filter(|m| !m.is_empty());
         // The default model, with its effort and speed, belongs to the default agent.
         let (model, effort, fast) = match chosen {
-            None if agent == default.agent && !default.model.is_empty() => (
-                Some(default.model),
+            None if agent == default.agent => (
+                (!default.model.is_empty()).then_some(default.model),
                 params.effort.filter(|e| !e.is_empty()).or(default.effort),
                 params.fast.unwrap_or(default.fast),
             ),
@@ -583,6 +596,9 @@ impl ChatManager {
             self.spawn_brief(&chat.id);
         }
         let images = params.images.unwrap_or_default();
+        if self.child_unavailable(&chat, &workspace, route, prompt.as_deref(), &images)? {
+            return self.current(&chat.id);
+        }
         if creating {
             if prompt.is_some() || !images.is_empty() {
                 self.hold_first_message(&chat, &workspace, prompt.unwrap_or_default(), &images)?;
@@ -2974,28 +2990,62 @@ impl ChatManager {
         }
     }
 
-    /// Shows the first message of a chat whose workspace is being created, and keeps it for the
-    /// agent until the workspace is ready.
+    /// Keep a blocked task in history, including attachments, without scheduling a turn.
+    fn child_unavailable(
+        &self,
+        chat: &ChatInfo,
+        workspace: &WorkspaceRow,
+        route: ChildRoute,
+        prompt: Option<&str>,
+        images: &[ImageInput],
+    ) -> Result<bool> {
+        match route {
+            ChildRoute::Unavailable(reason) => {
+                if prompt.is_some() || !images.is_empty() {
+                    self.record_first_message(
+                        chat,
+                        workspace,
+                        prompt.unwrap_or_default().into(),
+                        images,
+                    )?;
+                    self.set_status(chat, ChatStatus::Error);
+                }
+                self.notice(chat, NoticeLevel::Error, reason);
+                return Ok(true);
+            }
+            ChildRoute::Selected(Some(message)) => self.notice(chat, NoticeLevel::Info, message),
+            _ => {}
+        }
+        Ok(false)
+    }
+
     /// The first message of a chat made while its workspace is being created, given once the
     /// chat exists (an imported design's chat, whose folder the message names): the agent gets
     /// it once the workspace is ready, as `create`'s prompt.
     pub(crate) fn hold_first(
         &self,
         chat: &ChatInfo,
-        text: String,
+        text: Option<String>,
         images: &[ImageInput],
+        route: ChildRoute,
     ) -> Result<()> {
         let workspace = self.d().workspaces.row(&chat.workspace_id)?;
-        self.hold_first_message(chat, &workspace, text, images)
+        if self.child_unavailable(chat, &workspace, route, text.as_deref(), images)? {
+            return Ok(());
+        }
+        if let Some(text) = text {
+            self.hold_first_message(chat, &workspace, text, images)?;
+        }
+        Ok(())
     }
 
-    fn hold_first_message(
+    fn record_first_message(
         &self,
         chat: &ChatInfo,
         workspace: &WorkspaceRow,
         text: String,
         images: &[ImageInput],
-    ) -> Result<()> {
+    ) -> Result<FirstMessage> {
         let d = self.d();
         let attachments = attachments::save(&workspace.path, images, attachments::Accept::Files)?;
         if let Err(error) = d.store.count_turn(&chat.workspace_id) {
@@ -3018,17 +3068,29 @@ impl ChatManager {
             )
             .seq
             .unwrap_or(i64::MAX);
+        Ok(FirstMessage {
+            chat_id: chat.id.clone(),
+            text,
+            attachments,
+            sent,
+        })
+    }
+
+    fn hold_first_message(
+        &self,
+        chat: &ChatInfo,
+        workspace: &WorkspaceRow,
+        text: String,
+        images: &[ImageInput],
+    ) -> Result<()> {
+        let d = self.d();
+        let first = self.record_first_message(chat, workspace, text, images)?;
         self.first_messages
             .lock()
             .unwrap()
             .entry(workspace.id.clone())
             .or_default()
-            .push(FirstMessage {
-                chat_id: chat.id.clone(),
-                text,
-                attachments,
-                sent,
-            });
+            .push(first);
         // A creation that failed meanwhile took the chat away, maybe after it forgot the first
         // messages: this one would be kept for nothing.
         if d.store.chat(&chat.id)?.is_none() {
@@ -3567,6 +3629,7 @@ impl ChatManager {
                 },
                 None,
                 Some(admission),
+                ChildRoute::Ordinary,
             )
             .await?;
         }
@@ -4431,6 +4494,7 @@ impl ChatManager {
                         tool_use: params.tool_use_id.filter(|id| !id.is_empty()),
                     }),
                     None,
+                    ChildRoute::Ordinary,
                 ))
                 .await?
             }
@@ -5063,7 +5127,7 @@ pub fn needs_attention(before: ChatStatus, after: ChatStatus) -> bool {
 }
 
 /// What a chat started without agent or model gets: `default_agent` and `default_model` from
-/// settings.toml when set, else the first favorite of the app's model picker, else Claude.
+/// settings.toml when set, else the chat default, first favorite or Claude.
 pub(crate) fn default_choice(d: &Daemon) -> Result<LoadoutEntry> {
     let settings = d.settings.get();
     if settings.default_agent.is_some() || settings.default_model.is_some() {
@@ -5074,9 +5138,12 @@ pub(crate) fn default_choice(d: &Daemon) -> Result<LoadoutEntry> {
                 .and_then(AgentKind::parse)
                 .unwrap_or_default(),
             model: settings.default_model.clone().unwrap_or_default(),
-            effort: None,
-            fast: false,
+            effort: settings.default_effort.clone(),
+            fast: settings.default_fast.unwrap_or(false),
         });
+    }
+    if let Some(entry) = &settings.chat_default {
+        return Ok(entry.clone());
     }
     Ok(crate::models::loadout(d)?
         .into_iter()

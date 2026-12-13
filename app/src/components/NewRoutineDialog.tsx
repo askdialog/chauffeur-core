@@ -20,6 +20,7 @@ export function NewRoutineDialog() {
 
 function Dialog() {
   const saved = useApp((s) => s.loadout);
+  const preferred = useApp((s) => s.chatDefault);
   const catalog = useApp((s) => s.models);
   const [name, setName] = useState("");
   const [repos, setRepos] = useState<string[]>([]);
@@ -32,8 +33,7 @@ function Dialog() {
     if (!catalog) void loadModels();
     if (!saved) void loadLoadout();
   }, [catalog, saved]);
-  // The composer's first favorite, as a new chat would start.
-  const model = choice ?? initialChoice(effectiveLoadout(saved, catalog));
+  const model = choice ?? initialChoice(effectiveLoadout(saved, catalog), preferred);
   const valid = name.trim() !== "" && repos.length > 0 && description.trim() !== "";
   const toggleRepo = (key: string) => setRepos((current) => (current.includes(key) ? current.filter((r) => r !== key) : [...current, key]));
   const close = () => showNewRoutine(false);

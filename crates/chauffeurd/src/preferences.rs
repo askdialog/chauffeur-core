@@ -112,6 +112,9 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
         search: settings.search.clone(),
         default_agent: settings.default_agent.clone(),
         default_model: settings.default_model.clone(),
+        default_effort: settings.default_effort.clone(),
+        default_fast: settings.default_fast,
+        chat_default: settings.chat_default.clone(),
         daemon_port: settings.daemon_port,
         start_at_login: Login::for_paths(&d.paths).enabled(),
         prompt_suggestions: settings.prompt_suggestions,
@@ -839,12 +842,43 @@ fn set_agent_and_port(d: &Daemon, update: &SettingsUpdate) -> Result<()> {
         .daemon_port
         .map(|p| in_range("Daemon port", p, 1024, 65535))
         .transpose()?;
-    if agent.is_none() && model.is_none() && port.is_none() {
+    let effort = update.default_effort.as_ref().map(|e| e.trim().to_string());
+    let chat = update
+        .chat_default
+        .as_ref()
+        .filter(|entry| !entry.model.is_empty())
+        .map(toml_edit::ser::to_document)
+        .transpose()
+        .map_err(anyhow::Error::from)?;
+    if agent.is_none()
+        && model.is_none()
+        && port.is_none()
+        && effort.is_none()
+        && update.default_fast.is_none()
+        && update.chat_default.is_none()
+    {
         return Ok(());
     }
     d.settings
         .update(|doc| {
-            for (key, value) in [("default_agent", &agent), ("default_model", &model)] {
+            if let Some(chat) = chat {
+                doc["chat_default"] = chat.into_table().into();
+            } else if update.chat_default.is_some() {
+                doc.remove("chat_default");
+            }
+            // Older clients can change the CLI model without sending its new options.
+            if agent.is_some() || model.is_some() {
+                doc.remove("default_effort");
+                doc.remove("default_fast");
+            }
+            if let Some(fast) = update.default_fast {
+                doc["default_fast"] = toml_edit::value(fast);
+            }
+            for (key, value) in [
+                ("default_agent", &agent),
+                ("default_model", &model),
+                ("default_effort", &effort),
+            ] {
                 match value.as_deref() {
                     Some("") => {
                         doc.remove(key);

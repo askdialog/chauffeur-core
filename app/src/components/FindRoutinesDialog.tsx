@@ -35,6 +35,7 @@ export function FindRoutinesDialog() {
 function Dialog() {
   const find = useApp((s) => s.routineFind);
   const saved = useApp((s) => s.loadout);
+  const preferred = useApp((s) => s.chatDefault);
   const catalog = useApp((s) => s.models);
   const [days, setDays] = useState(last.days);
   const [choice, setChoice] = useState<ModelChoice | null>(last.choice);
@@ -43,8 +44,7 @@ function Dialog() {
     if (!catalog) void loadModels();
     if (!saved) void loadLoadout();
   }, [catalog, saved]);
-  // The composer's first favorite, as a new chat would start.
-  const model = choice ?? initialChoice(effectiveLoadout(saved, catalog));
+  const model = choice ?? initialChoice(effectiveLoadout(saved, catalog), preferred);
   const count = Number(days);
   const valid = Number.isSafeInteger(count) && count >= 1 && count <= 90;
   const running = find?.running ?? null;

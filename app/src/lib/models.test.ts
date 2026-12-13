@@ -8,6 +8,7 @@ import {
   findModel,
   designChoice,
   initialChoice,
+  newChatChoice,
   isEntry,
   loadoutIn,
   modelName,
@@ -167,4 +168,13 @@ describe("search", () => {
     expect(searchModels(CATALOG, "opus 5.5").map((h) => h.agent)).toEqual(["claude"]);
     expect(searchModels(null, "opus")).toEqual([]);
   });
+});
+
+test("reordering shortcuts leaves a chosen default intact unless the remote host lacks it", () => {
+  const preferred = { agent: "codex" as const, model: SOL.id, effort: "medium", fast: true };
+  const fallback = { agent: "claude" as const, model: OPUS.id, effort: "low", fast: false };
+  expect(newChatChoice([fallback], null, preferred, false)).toEqual(preferred);
+  expect(newChatChoice([fallback], CATALOG, preferred, true)).toEqual(preferred);
+  expect(newChatChoice([fallback], [CATALOG[0]], preferred, true)).toEqual(fallback);
+  expect(newChatChoice([fallback], CATALOG, undefined, false)).toEqual(fallback);
 });

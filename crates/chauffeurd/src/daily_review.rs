@@ -2,7 +2,7 @@
 use std::{collections::BTreeSet, io::Write, sync::Arc, time::Duration};
 
 use chauffeur_protocol::client::{CreateChatParams, CreateWorkspaceParams, DailyReviewSettings};
-use chauffeur_protocol::model::WorkspaceState;
+use chauffeur_protocol::model::{LoadoutEntry, WorkspaceState};
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Timelike, Utc};
 use rusqlite::{OptionalExtension, params};
 
@@ -482,12 +482,28 @@ This is an analysis only: do not edit code, create tickets, post comments, push,
     let chat = match chat {
         Some(chat) => d.chats.retry_first_message(&chat.id, &prompt).await?,
         None => {
+            let fallback = if settings.agent.is_none() && settings.model.is_none() {
+                review_default(d).await?
+            } else {
+                None
+            };
+            let inherited = fallback.as_ref();
             d.chats
                 .create(CreateChatParams {
                     workspace: workspace.id,
                     title: Some(format!("{} review — {date}", kind.label())),
-                    agent: settings.agent,
-                    model: settings.model.clone(),
+                    agent: settings
+                        .agent
+                        .or_else(|| inherited.map(|entry| entry.agent)),
+                    model: settings
+                        .model
+                        .clone()
+                        .or_else(|| inherited.map(|entry| entry.model.clone())),
+                    effort: settings
+                        .effort
+                        .clone()
+                        .or_else(|| inherited.and_then(|entry| entry.effort.clone())),
+                    fast: settings.fast.or_else(|| inherited.map(|entry| entry.fast)),
                     prompt: Some(prompt),
                     ..Default::default()
                 })
@@ -501,6 +517,32 @@ This is an analysis only: do not edit code, create tickets, post comments, push,
         )));
     }
     Ok(true)
+}
+
+/// The CLI override must not leak into a review that follows the app's new-chat model.
+async fn review_default(d: &Arc<Daemon>) -> Result<Option<LoadoutEntry>> {
+    if let Some(entry) = &d.settings.get().chat_default {
+        return Ok(Some(entry.clone()));
+    }
+    if let Some(first) = crate::models::loadout(d)?.into_iter().next() {
+        return Ok(Some(first));
+    }
+    // Same initial favorites as the app's defaultLoadout before any have been saved.
+    Ok(d.models
+        .list(d, false)
+        .await
+        .into_iter()
+        .find_map(|catalog| {
+            let model = catalog.models.into_iter().find(|m| m.is_default)?;
+            Some(LoadoutEntry {
+                agent: catalog.agent,
+                model: model.id,
+                effort: model
+                    .default_effort
+                    .or_else(|| model.efforts.into_iter().find(|e| e == "high")),
+                fast: false,
+            })
+        }))
 }
 
 pub async fn set_settings(d: &Arc<Daemon>, review: DailyReviewSettings) -> Result<()> {
@@ -527,12 +569,18 @@ pub async fn set_settings(d: &Arc<Daemon>, review: DailyReviewSettings) -> Resul
             let table = &mut doc["daily_review"];
             table["enabled"] = toml_edit::value(review.enabled);
             table["wake"] = toml_edit::value(review.wake);
+            if let Some(fast) = review.fast {
+                table["fast"] = toml_edit::value(fast);
+            } else if let Some(table) = table.as_table_like_mut() {
+                table.remove("fast");
+            }
             for (key, value) in [
                 (
                     "agent",
                     review.agent.map(|agent| agent.as_str().to_string()),
                 ),
                 ("model", review.model.clone()),
+                ("effort", review.effort.clone()),
             ] {
                 match value {
                     Some(value) => table[key] = toml_edit::value(value),
@@ -767,6 +815,32 @@ mod tests {
         let again = section(&d).unwrap();
         assert!(crate::sections::resolve(&d, &again).unwrap().folded);
         assert_eq!(crate::sections::list(&d).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn reviews_inherit_the_first_favorite_even_with_a_separate_cli_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths::new(
+            dir.path().join("home"),
+            dir.path().join("workspaces"),
+            dir.path().join("repos"),
+        );
+        paths.ensure().unwrap();
+        std::fs::write(
+            &paths.settings,
+            "linear_enabled = false\ndefault_model = 'opus'\n",
+        )
+        .unwrap();
+        let d = Daemon::open(paths).unwrap();
+        let entry = LoadoutEntry {
+            agent: chauffeur_protocol::model::AgentKind::Codex,
+            model: "sol".into(),
+            effort: Some("high".into()),
+            fast: true,
+        };
+        crate::models::set_loadout(&d, std::slice::from_ref(&entry)).unwrap();
+        assert_eq!(review_default(&d).await.unwrap(), Some(entry));
+        assert_eq!(crate::chats::default_choice(&d).unwrap().model, "opus");
     }
 
     #[test]

@@ -16,6 +16,14 @@ const TTL: Duration = Duration::from_secs(60 * 60);
 const LOADOUT_KEY: &str = "loadout";
 
 #[derive(Default)]
+pub(crate) enum ChildRoute {
+    #[default]
+    Ordinary,
+    Selected(Option<String>),
+    Unavailable(String),
+}
+
+#[derive(Default)]
 pub struct ModelCatalog {
     /// An old in-flight listing must finish before its cached result is discarded.
     codex_listing: tokio::sync::Mutex<()>,
@@ -64,6 +72,54 @@ impl ModelCatalog {
                     .is_some_and(|id| resolved_model(&catalog.models, id) == key)
             })
             .or(wide)
+    }
+
+    /// Choose once before creating the chat. A failed catalog read is not proof
+    /// that a model disappeared. The last usage reading is the same one delegate uses.
+    pub(crate) async fn child_target(
+        &self,
+        daemon: &Arc<Daemon>,
+        primary: LoadoutEntry,
+        fallbacks: &[LoadoutEntry],
+    ) -> (LoadoutEntry, ChildRoute) {
+        // A CLI-only daemon may have no readings yet. A slow usage probe should
+        // not block workspace creation for the full timeout of every agent.
+        let usage = tokio::time::timeout(Duration::from_secs(5), daemon.usage.get(daemon, false));
+        let (catalogs, _) = tokio::join!(self.list(daemon, false), Box::pin(usage));
+        let mut skipped = Vec::new();
+        for entry in std::iter::once(&primary).chain(fallbacks) {
+            let name = format!(
+                "{} / {}",
+                crate::chats::agent_name(entry.agent),
+                entry.model
+            );
+            let catalog = catalogs.iter().find(|c| c.agent == entry.agent);
+            let why = if crate::ollama::is_local(&entry.model) {
+                daemon.usage.missing(entry.agent)
+            } else {
+                daemon.usage.spent(entry.agent)
+            };
+            if let Some(reason) = why {
+                skipped.push(format!("{name} {reason}"));
+            } else if catalog.is_some_and(|c| {
+                (c.error.is_none() || crate::ollama::is_local(&entry.model))
+                    && !c
+                        .models
+                        .iter()
+                        .any(|m| m.id == entry.model || m.resolved.as_deref() == Some(&entry.model))
+            }) {
+                skipped.push(format!("{name} is missing from the catalog"));
+            } else {
+                let notice = (!skipped.is_empty())
+                    .then(|| format!("Using {name} because {}.", skipped.join(", ")));
+                return (entry.clone(), ChildRoute::Selected(notice));
+            }
+        }
+        let notice = format!(
+            "No child model is available ({}). Choose another model and send the task again.",
+            skipped.join(", ")
+        );
+        (primary, ChildRoute::Unavailable(notice))
     }
 
     /// Drops `agent`'s cached catalog: its CLI changed, and its next listing asks it again.
