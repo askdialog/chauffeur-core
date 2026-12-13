@@ -24,5 +24,8 @@
     "@types/bun": "1.4.5",
     "typescript": "7.0.2",
     "zod": "4.6.7"
+  },
+  "patchedDependencies": {
+    "playwright-core@1.66.0": "patches/playwright-core@1.66.0.patch"
   }
 }
