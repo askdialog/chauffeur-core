@@ -78,6 +78,11 @@ describe("the guard of a review fix's chat", () => {
     expect(unattendedToolRefusal("Bash")).toBeUndefined();
   });
 
+  test("lets MCP tools their server marks read-only read other systems", () => {
+    expect(unattendedToolRefusal("mcp__claude_ai_Slack__slack_read_thread", true)).toBeUndefined();
+    expect(unattendedToolRefusal("mcp__claude_ai_Slack__slack_send_message", false)).toBe(UNATTENDED_TOOL_DENIAL);
+  });
+
   test("reaches Claude's hooks, Codex's hook and Vibe's permissions only when the chat is unattended", async () => {
     const host = { createWorktree: async () => "", removeWorktree: async () => {}, log: { warn: () => {} } } as never;
     const ask = async (hooks: ReturnType<typeof buildHooks>, tool: string, input: unknown) => {
@@ -96,6 +101,18 @@ describe("the guard of a review fix's chat", () => {
     const guarded = buildHooks(host, undefined, undefined, undefined, undefined, PROTECTED);
     expect(await ask(guarded, "Bash", { command: "gh pr merge 1" })).toBe(UNATTENDED_DENIAL);
     expect(await ask(guarded, "mcp__linear__save_issue", {})).toBe(UNATTENDED_TOOL_DENIAL);
+    const asked: string[] = [];
+    const readOnly = async (tool: string) => {
+      asked.push(tool);
+      return tool === "mcp__slack__slack_read_thread";
+    };
+    const reading = buildHooks(host, undefined, undefined, undefined, undefined, PROTECTED, readOnly);
+    expect(await ask(reading, "mcp__slack__slack_read_thread", {})).toBeUndefined();
+    expect(await ask(reading, "mcp__slack__slack_send_message", {})).toBe(UNATTENDED_TOOL_DENIAL);
+    // Chauffeur's own tools and built-in ones are not looked up.
+    expect(await ask(reading, "mcp__chauffeur__delegate", {})).toBeUndefined();
+    expect(await ask(reading, "Read", {})).toBeUndefined();
+    expect(asked).toEqual(["mcp__slack__slack_read_thread", "mcp__slack__slack_send_message"]);
     const plain = buildHooks(host);
     expect(await ask(plain, "Bash", { command: "gh pr merge 1" })).toBeUndefined();
 
