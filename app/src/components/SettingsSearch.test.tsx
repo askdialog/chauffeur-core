@@ -16,6 +16,8 @@ domTest("settings search opens and highlights an option and hides stale content 
   try {
     await render(<SettingsDialog />);
     await until(() => !!document.querySelector('[data-testid="start-at-login"]'));
+    expect(document.querySelectorAll('nav[aria-label="Settings sections"] button')).toHaveLength(7);
+    expect(document.querySelector('nav[aria-label="Preferences"] [aria-current]')?.textContent).toBe("General");
     await fill('[aria-label="Search settings"]', "terminal font");
     expect(document.querySelector('[data-testid="settings-content"]')?.textContent).toContain("Preferences › Appearance");
     expect(document.querySelector('[data-testid="start-at-login"]')).toBeNull();

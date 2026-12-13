@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { AgentModels, ChildModelRule } from "@chauffeur/protocol";
-import { childWorkspaceRule, creationModelFields } from "./childWorkspaceModel";
+import { childChoice, childWorkspaceRule, creationModelFields } from "./childWorkspaceModel";
 
 const general: ChildModelRule = { parent_agent: "claude", child_agent: "codex", child_model: "gpt" };
 const alias = { ...general, parent_model: "opus", child_model: "fast" };
@@ -29,4 +29,13 @@ test("only an automatic rule leaves all first-chat model fields to the daemon", 
   const choice = { agent: "codex", model: "gpt", effort: "high", fast: true } as const;
   expect(creationModelFields(choice, true)).toEqual({});
   expect(creationModelFields(choice, false)).toEqual(choice);
+});
+
+test("an exception replaces the child default as a whole, including reasoning and speed", () => {
+  const entry = { agent: "claude" as const, model: "opus", effort: "medium", fast: true };
+  const routing = { ...settings, default: entry };
+  expect(childChoice(routing)).toEqual(entry);
+  expect(childChoice(routing, general)).toEqual({ agent: "codex", model: "gpt", effort: null, fast: false });
+  expect(childChoice(routing, { ...general, effort: "high", fast: true })).toMatchObject({ effort: "high", fast: true });
+  expect(childChoice({ ...routing, enabled: false })).toBeUndefined();
 });

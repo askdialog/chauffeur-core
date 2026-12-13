@@ -1,5 +1,4 @@
 import type {
-  LoadoutEntry,
   ChatInfo,
   ConfigureChatParams,
   DesignBrief,
@@ -74,7 +73,7 @@ import {
 } from "@/state/app";
 import { CatalogContext, useCatalog, useRemoteCatalog, useWorkspaceCatalog } from "@/state/catalog";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
-import { AGENTS, AGENT_NAMES, designChoice, effectiveLoadout, initialChoice, loadoutIn, type ModelChoice } from "@/lib/models";
+import { AGENTS, AGENT_NAMES, designChoice, effectiveLoadout, newChatChoice, type ModelChoice } from "@/lib/models";
 import { ExploreModePicker } from "../ExploreModePicker";
 import { ModelPicker } from "../ModelPicker";
 import { PermissionPicker } from "../PermissionPicker";
@@ -204,12 +203,13 @@ function WorkspaceChats({ workspace, session, setup = null, onCloseShortcut, inU
   const readOnly = (workspace.state !== "ready" && workspace.state !== "creating") || (!!workspace.moved_to && !reachable);
   const actions = tabActions(workspace.state, workspace.moved_to ?? null, reachable);
 
-  // New chats start on the first loadout entry, or on what the empty composer picked.
   const catalog = useCatalog();
   // On another machine, only the favorites its agents have.
   const remote = useRemoteCatalog();
-  const loadoutHere = (saved: LoadoutEntry[] | null) => (remote ? loadoutIn(saved, catalog) : effectiveLoadout(saved, catalog));
-  const startChoice = () => initialChoice(loadoutHere(useApp.getState().loadout));
+  const startChoice = () => {
+    const { loadout, chatDefault } = useApp.getState();
+    return newChatChoice(loadout, catalog, chatDefault, remote);
+  };
   const newChat = async (prompt?: string, choice: ModelChoice = startChoice(), images: PendingImage[] = []) => {
     setCreating(true);
     try {
@@ -809,7 +809,8 @@ function NoChat({
   const remote = useRemoteCatalog();
   const loadout = useApp((s) => s.loadout);
   const [picked, setPicked] = useState<ModelChoice | null>(null);
-  const choice = picked ?? initialChoice(remote ? loadoutIn(loadout, models) : effectiveLoadout(loadout, models));
+  const preferred = useApp((s) => s.chatDefault);
+  const choice = picked ?? newChatChoice(loadout, models, preferred, remote);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 flex-1">

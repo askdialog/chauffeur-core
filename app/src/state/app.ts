@@ -195,6 +195,7 @@ export type AppState = {
   /** The agents' model catalogs; null until listed. */
   models: AgentModels[] | null;
   modelsLoading: boolean;
+  chatDefault?: LoadoutEntry;
   /** The saved loadout; empty means the default one (see effectiveLoadout). */
   loadout: LoadoutEntry[] | null;
   /** What `/` offers, by `commandsKey`; absent until asked for. */
@@ -463,7 +464,7 @@ export async function createSection(name: string, workspace?: string, repos: str
 
 export async function createInSection(section: SectionInfo) {
   const { models, loadout } = get();
-  const choice = initialChoice(effectiveLoadout(loadout, models));
+  const choice = initialChoice(effectiveLoadout(loadout, models), get().chatDefault);
   const { workspace, chat } = await client.call("workspace.create", {
     section: section.id,
     repos: [],
@@ -936,7 +937,7 @@ async function loadAppearance() {
     setErrorReports(settings);
     setAppearance(settings.appearance);
     setNotificationSound(settings.notifications.sound);
-    set({ notifySessions: settings.notifications.sessions ?? false });
+    set({ chatDefault: settings.chat_default, notifySessions: settings.notifications.sessions ?? false });
     setKeyboard(settings.keyboard);
   } catch {
     // The app's own fonts stay.
@@ -1202,7 +1203,7 @@ export async function sendToChat(workspaceId: string, target: ChatInfo | null, m
   if (!chat) {
     try {
       const { loadout, models } = get();
-      const choice = initialChoice(effectiveLoadout(loadout, models));
+      const choice = initialChoice(effectiveLoadout(loadout, models), get().chatDefault);
       chat = await client.call("chat.create", {
         workspace: workspaceId,
         agent: choice.agent,
@@ -1453,13 +1454,23 @@ export async function loadLoadout() {
 }
 
 export async function saveLoadout(entries: LoadoutEntry[]) {
-  const previous = get().loadout;
-  set({ loadout: entries });
+  const { loadout: previous, models, chatDefault } = get();
   try {
+    // The composer and Settings both edit shortcuts. Preserve the implicit choice
+    // before either can reorder it, including an unsaved catalog default.
+    const first = effectiveLoadout(previous, models)[0];
+    if (!chatDefault && first) {
+      const current = await client.call("settings.get", {});
+      if (!current.chat_default) await client.call("settings.set", { chat_default: first });
+      set({ chatDefault: current.chat_default ?? first });
+    }
+    set({ loadout: entries });
     await client.call("loadout.set", { entries });
+    return true;
   } catch (error) {
     set({ loadout: previous });
     toast(`Could not save the model loadout: ${errorMessage(error)}`, "error");
+    return false;
   }
 }
 

@@ -3,9 +3,9 @@
 // at once; the rest of settings.toml opens in the editor from General.
 
 import type { AppSettings, ErrorReports, Forge, KeepAwake, OllamaPull, Palette, RepoSetting, SearchStatus, SettingsUpdate, ShortcutId, UpdateStatus } from "@chauffeur/protocol";
-import { ArrowRightLeft, Bell, Bug, Download, CircleUser, Bot, Coffee, Cpu, ExternalLink, FileText, FolderGit2, GitBranch, Info, Keyboard, KeyRound, Layers, MessageSquareText, Palette as PaletteIcon, Play, Plus, Power, Package, ScrollText, Search, Settings2, Smartphone, Type, X } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { effectiveLoadout, type ModelChoice } from "@/lib/models";
+import { Bot, Bug, Download, ExternalLink, FileText, FolderGit2, Info, Layers, Play, Plus, Power, ScrollText, Settings2, X } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { effectiveLoadout, modelName } from "@/lib/models";
 import { GithubSetup } from "./GithubSetup";
 import { GitlabSetup } from "./GitlabSetup";
 import { forgeName, forgeWords } from "@/lib/forge";
@@ -21,8 +21,8 @@ import { AccountSettings } from "./AccountSettings";
 import { BrandsSettings } from "./BrandsSettings";
 import { GlobalInstructionsSettings } from "./GlobalInstructionsSettings";
 import { PromptsSettings } from "./PromptsSettings";
-import { searchSettings, type SettingsSection } from "@/lib/settingsSearch";
-import { MEMBERS_ONLY_SECTIONS } from "@/lib/members";
+import { availableGroups, sectionNames, searchSettings, settingsGroups, type SettingsSection } from "@/lib/settingsSearch";
+import { ModelSettings } from "./ModelSettings";
 import { errorMessage } from "@/lib/rpc";
 import { setErrorReports } from "@/state/errorReports";
 import { debugModeLabel } from "@/lib/debugMode";
@@ -48,9 +48,6 @@ import {
 } from "@/state/app";
 import { useRepoCatalog } from "@/state/repos";
 import { RepoOrder } from "./RepoOrder";
-import { ModelPicker } from "./ModelPicker";
-import { ChildModelRules } from "./ChildModelRules";
-import { LlmFavorites } from "./LlmFavorites";
 import { isMac, kbd } from "@/lib/keys";
 import { BUILT_IN_SOUNDS } from "@/lib/sounds";
 import { conflictsOf, keysOf, labelOf, rebind, recordBinding, RESERVED, SHORTCUT_IDS, SHORTCUTS } from "@/lib/shortcuts";
@@ -61,38 +58,10 @@ import { SpotlightSettingsRow } from "./SpotlightExclusion";
 
 type Section = SettingsSection;
 
-const SECTIONS: Array<{ id: Section; label: string; icon: ReactNode }> = [
-  { id: "account", label: "Account", icon: <CircleUser size={13} /> },
-  { id: "extensions", label: "Extensions", icon: <Package size={13} /> },
-  { id: "transfer", label: navigator.language.startsWith("fr") ? "Transferts" : "Transfers", icon: <ArrowRightLeft size={13} /> },
-  { id: "slack", label: "Slack", icon: <Layers size={13} /> },
-  { id: "mobile", label: "Mobile", icon: <Smartphone size={13} /> },
-  { id: "general", label: "General", icon: <Settings2 size={13} /> },
-  { id: "github", label: "GitHub / GitLab", icon: <GitBranch size={13} /> },
-  { id: "appearance", label: "Appearance", icon: <Type size={13} /> },
-  { id: "keyboard", label: "Keyboard", icon: <Keyboard size={13} /> },
-  { id: "notifications", label: "Notifications", icon: <Bell size={13} /> },
-  { id: "workspaces", label: "Workspaces", icon: <FolderGit2 size={13} /> },
-  { id: "llms", label: "LLMs", icon: <Settings2 size={13} /> },
-  { id: "daily-review", label: "Daily review", icon: <FileText size={13} /> },
-  { id: "brands", label: "Brands", icon: <PaletteIcon size={13} /> },
-  { id: "prompts", label: "Prompts", icon: <MessageSquareText size={13} /> },
-  { id: "global-instructions", label: "Global instructions", icon: <ScrollText size={13} /> },
-  { id: "agents", label: "Agents", icon: <Bot size={13} /> },
-  { id: "local-models", label: "Local models", icon: <Cpu size={13} /> },
-  { id: "search", label: "Search", icon: <Search size={13} /> },
-  { id: "sleep", label: "Sleep", icon: <Coffee size={13} /> },
-  { id: "linear", label: "Linear", icon: <Layers size={13} /> },
-  { id: "compaction", label: "Compaction", icon: <KeyRound size={13} /> },
-  { id: "about", label: "About Chauffeur", icon: <Info size={13} /> },
-];
-
-const SECTION_GROUPS: Array<{ label: string; sections: Section[] }> = [
-  { label: "Preferences", sections: ["general", "appearance", "keyboard", "notifications", "sleep"] },
-  { label: "Work", sections: ["workspaces", "agents", "llms", "local-models", "search", "compaction", "daily-review", "brands", "prompts", "global-instructions"] },
-  { label: "Connections", sections: ["account", "transfer", "mobile", "github", "linear", "slack", "extensions"] },
-  { label: "Application", sections: ["about"] },
-];
+const groupIcons = {
+  "Agents & models": Bot, Workspaces: FolderGit2, "Daily review": FileText, Instructions: ScrollText,
+  Preferences: Settings2, Connections: Layers, "About Chauffeur": Info,
+} satisfies Record<typeof settingsGroups[number]["label"], typeof Bot>;
 
 type Update = (change: SettingsUpdate) => Promise<boolean>;
 
@@ -100,21 +69,29 @@ export function SettingsDialog() {
   const open = useApp((s) => s.settingsOpen);
   const askedSection = useApp((s) => s.settingsSection);
   const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [section, setSection] = useState<Section>("general");
+  const [section, setSection] = useState<Section>("llms");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState("");
   const [target, setTarget] = useState<string | null>(null);
   const content = useRef<HTMLDivElement>(null);
   const member = useApp((s) => s.identity?.member ?? false);
-  const offered = (id: Section) => member || !MEMBERS_ONLY_SECTIONS.includes(id);
-
+  const groups = availableGroups(member);
+  const sections = groups.flatMap(({ sections }) => sections);
+  const active = groups.find((group) => group.sections.includes(section)) ?? groups[0];
+  const navigate = (id: Section, control: string | null = null) => {
+    setSection(id);
+    setSearch("");
+    setTarget(control);
+    if (settings) setError(null);
+  };
   useEffect(() => {
-    if (open && askedSection && SECTIONS.some((s) => s.id === askedSection && offered(s.id))) setSection(askedSection as Section);
-  }, [open, askedSection]);
-  // Signed out of a member's account while one of their sections shows.
+    if (!open || !askedSection) return;
+    const destination = sections.find((id) => id === askedSection);
+    if (destination) navigate(destination);
+  }, [open, askedSection, member]);
   useEffect(() => {
-    if (!offered(section)) setSection("account");
+    if (!sections.includes(section)) navigate("account");
   }, [member, section]);
 
   useEffect(() => {
@@ -131,6 +108,7 @@ export function SettingsDialog() {
   }, [open]);
 
   const settingsLoaded = settings !== null;
+  const modelsReady = useApp((s) => section === "llms" && !!s.models && !!s.loadout);
   useEffect(() => {
     if (!open || !target || search.trim() || !settingsLoaded) return;
     const control = content.current?.querySelector<HTMLElement>(`[data-testid="${target}"]`);
@@ -149,11 +127,17 @@ export function SettingsDialog() {
         else destination.setAttribute("tabindex", previousTabIndex);
       }
     };
-  }, [target, section, search, settingsLoaded, open]);
+  }, [target, section, search, settingsLoaded, open, modelsReady]);
 
-  const results = searchSettings(search, member);
-  const matchingSections = SECTIONS.filter((s) => offered(s.id) &&
-    `${s.label} ${s.id} ${SECTION_GROUPS.find((g) => g.sections.includes(s.id))?.label ?? ""}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const results = searchSettings(search, member, settings?.workspaces?.forge);
+  const query = search.trim().toLocaleLowerCase();
+  const matchingSections = sections.filter((id) =>
+    (sectionNames[id].toLocaleLowerCase().includes(query) || id.includes(query)) &&
+    !results.some((result) => result.section === id && result.label === sectionNames[id]));
+  const path = (id: Section) => {
+    const group = groups.find((group) => group.sections.includes(id));
+    return group?.label === sectionNames[id] ? sectionNames[id] : `${group?.label} › ${sectionNames[id]}`;
+  };
 
   const update: Update = async (change) => {
     setBusy(true);
@@ -164,7 +148,7 @@ export function SettingsDialog() {
       setErrorReports(next);
       setAppearance(next.appearance);
       setNotificationSound(next.notifications.sound);
-      useApp.setState({ notifySessions: next.notifications.sessions ?? false });
+      useApp.setState({ chatDefault: next.chat_default, notifySessions: next.notifications.sessions ?? false });
       setKeyboard(next.keyboard);
       // The create dialog's preselected repos.
       if (change.workspaces) await loadAllRepos();
@@ -186,98 +170,95 @@ export function SettingsDialog() {
             className="h-8 min-h-8 w-full rounded-md border border-line bg-bg px-3 text-[12.5px] text-fg placeholder:text-muted focus:border-accent/60 focus:outline-none" />
         </div>
         <div className="flex min-h-0 flex-1 gap-5">
-
-          <nav className="flex w-36 shrink-0 flex-col gap-0.5 overflow-y-auto" aria-label="Settings sections">
-            {SECTION_GROUPS.map((group) => {
-              const items = group.sections.filter(offered).map((id) => SECTIONS.find((s) => s.id === id)!);
-              if (!items.length) return null;
-              return <div key={group.label} className="mb-2">
-                <p className="mb-1 px-2 text-[11px] font-medium text-muted">{group.label}</p>
-                {items.map((s) => (
-              <button
-                key={s.id}
-                onClick={() => {
-                  setSection(s.id);
-                  setSearch("");
-                  setTarget(null);
-                  setError(null);
-                }}
-                aria-current={section === s.id ? "page" : undefined}
-                className={cx(
-                  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px]",
-                  section === s.id ? "bg-hover text-fg" : "text-muted hover:bg-hover/60 hover:text-fg",
-                )}
-                data-testid={`settings-${s.id}`}
-              >
-                {s.icon}
-                {s.label}
-              </button>
-            ))}
-              </div>;
+          <nav className="flex w-40 shrink-0 flex-col gap-1 overflow-y-auto" aria-label="Settings sections">
+            {groups.map(({ label, sections }) => {
+              const Icon = groupIcons[label];
+              const selected = label === active.label;
+              return (
+                <button key={label} type="button" aria-current={selected ? "page" : undefined}
+                  onClick={() => navigate(selected ? section : sections[0])}
+                  className={cx("flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px]",
+                    selected ? "bg-hover text-fg" : "text-muted hover:bg-hover/60 hover:text-fg")}>
+                  <Icon size={14} />{label}
+                </button>
+              );
             })}
-
           </nav>
-          <div ref={content} key={section} className="min-w-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] [&_[data-search-match]]:rounded-md [&_[data-search-match]]:outline-2 [&_[data-search-match]]:outline-accent [&_[data-search-match]]:outline-offset-2" data-testid="settings-content">
-            {search.trim() ? (
-              <div className="space-y-2" aria-label="Settings search results">
-                <p role="status" className="text-[12px] text-muted">{results.length + matchingSections.length ? `${results.length + matchingSections.length} matching settings` : "No matching settings. Try font, terminal, sound or startup."}</p>
-                {results.map((result) => (
-                  <button key={result.target} type="button" className="block w-full rounded-md border border-line px-3 py-2 text-left hover:bg-hover"
-                    onClick={() => { setSection(result.section); setTarget(result.target); setSearch(""); setError(null); }}
-                    data-testid={`settings-result-${result.target}`}>
-                    <span className="block text-[11px] text-muted">{SECTION_GROUPS.find((g) => g.sections.includes(result.section))?.label} › {SECTIONS.find((s) => s.id === result.section)?.label}</span>
-                    <span className="text-[12.5px] text-fg">{result.label}</span>
+          <div className="flex min-w-0 flex-1 flex-col">
+            {!search.trim() && active.sections.length > 1 && (
+              <nav aria-label={active.label} className="mb-4 flex shrink-0 flex-wrap gap-x-3 border-b border-line">
+                {active.sections.map((id) => (
+                  <button type="button" key={id} onClick={() => navigate(id)} data-testid={`settings-${id}`}
+                    aria-current={section === id ? "page" : undefined}
+                    className={cx("border-b-2 px-0.5 pb-2 pt-1 text-[12px] font-medium",
+                      section === id ? "border-accent text-fg" : "border-transparent text-muted hover:text-fg")}>
+                    {sectionNames[id]}
                   </button>
                 ))}
-                {matchingSections.map((s) => (
-                  <button key={s.id} type="button" className="block w-full rounded-md border border-line px-3 py-2 text-left text-[12.5px] text-fg hover:bg-hover"
-                    onClick={() => { setSection(s.id); setTarget(null); setSearch(""); setError(null); }}>
-                    {SECTION_GROUPS.find((g) => g.sections.includes(s.id))?.label} › {s.label}
-                  </button>
-                ))}
-              </div>
-            ) : !settings ? (
-              <div className="flex items-center gap-2 text-[12.5px] text-muted">
-                {error ? <span className="text-danger">{error}</span> : <Spinner />}
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {settings.file_error && (
-                  <p className="rounded-md border border-attention/30 bg-attention/10 px-3 py-2 text-[12px] text-attention selectable">
-                    settings.toml does not parse, so its last valid version is in force: {settings.file_error}
-                  </p>
-                )}
-                {section === "transfer" && (
-                  <div className="space-y-8">
-                    <TransferSettings settings={settings} update={update} busy={busy} />
-                    <WorkerSettings key={`${settings.workers?.project}:${settings.workers?.zone}`} />
-                  </div>
-                )}
-                {section === "account" && <AccountSettings />}
-                {section === "extensions" && <ExtensionMarketplace />}
-                {section === "slack" && member && <SlackSettings />}
-                {section === "mobile" && <MobileSettings />}
-                {section === "general" && <General settings={settings} update={update} busy={busy} onError={setError} />}
-                {section === "github" && <ForgeSection settings={settings} update={update} busy={busy} />}
-                {section === "appearance" && <AppearanceSection settings={settings} update={update} busy={busy} />}
-                {section === "keyboard" && <KeyboardSection settings={settings} update={update} busy={busy} />}
-                {section === "notifications" && <Notifications settings={settings} update={update} busy={busy} />}
-                {section === "workspaces" && <Workspaces settings={settings} update={update} busy={busy} />}
-                {section === "llms" && <Llms settings={settings} update={update} busy={busy} />}
-                {section === "daily-review" && <DailyReview settings={settings} update={update} busy={busy} />}
-                {section === "agents" && <Agents settings={settings} update={update} busy={busy} />}
-                {section === "local-models" && <LocalModelsSettings />}
-                {section === "search" && <SearchSection settings={settings} update={update} busy={busy} />}
-                {section === "sleep" && <Sleep settings={settings} update={update} busy={busy} />}
-                {section === "linear" && <Linear settings={settings} update={update} busy={busy} />}
-                {section === "compaction" && <Compaction settings={settings} update={update} busy={busy} />}
-                {section === "brands" && <BrandsSettings />}
-                {section === "prompts" && <PromptsSettings />}
-                {section === "global-instructions" && <GlobalInstructionsSettings />}
-                {section === "about" && <About />}
-                {error && <p className="text-[12px] text-danger selectable">{error}</p>}
-              </div>
+              </nav>
             )}
+            <div ref={content} key={search.trim() ? "results" : section} className="min-h-0 min-w-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] [&_[data-search-match]]:rounded-md [&_[data-search-match]]:outline-2 [&_[data-search-match]]:outline-accent [&_[data-search-match]]:outline-offset-2" data-testid="settings-content">
+              {search.trim() ? (
+                <div className="space-y-2" aria-label="Settings search results">
+                  <p role="status" className="text-[12px] text-muted">{results.length + matchingSections.length ? `${results.length + matchingSections.length} matching settings` : "No matching settings. Try font, terminal, sound or startup."}</p>
+                  {results.map((result) => (
+                    <button key={result.target} type="button" className="block w-full rounded-md border border-line px-3 py-2 text-left hover:bg-hover"
+                      onClick={() => navigate(result.section, result.target)}
+                      data-testid={`settings-result-${result.target}`}>
+                      <span className="block text-[11px] text-muted">{path(result.section)}</span>
+                      <span className="text-[12.5px] text-fg">{result.label}</span>
+                    </button>
+                  ))}
+                  {matchingSections.map((id) => (
+                    <button key={id} type="button" className="block w-full rounded-md border border-line px-3 py-2 text-left text-[12.5px] text-fg hover:bg-hover"
+                      onClick={() => navigate(id)}>{path(id)}</button>
+                  ))}
+                </div>
+              ) : !settings ? (
+                <div className="flex items-center gap-2 text-[12.5px] text-muted">
+                  {error ? <span className="text-danger">{error}</span> : <Spinner />}
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {settings.file_error && (
+                    <p className="rounded-md border border-attention/30 bg-attention/10 px-3 py-2 text-[12px] text-attention selectable">
+                      settings.toml does not parse, so its last valid version is in force: {settings.file_error}
+                    </p>
+                  )}
+                  {section === "transfer" && (
+                    <div className="space-y-8">
+                      <TransferSettings settings={settings} update={update} busy={busy} />
+                      <WorkerSettings key={`${settings.workers?.project}:${settings.workers?.zone}`} />
+                    </div>
+                  )}
+                  {section === "account" && <AccountSettings />}
+                  {section === "extensions" && <ExtensionMarketplace />}
+                  {section === "slack" && member && <SlackSettings />}
+                  {section === "mobile" && <MobileSettings />}
+                  {section === "general" && <General settings={settings} update={update} busy={busy} onError={setError} />}
+                  {section === "github" && <ForgeSection settings={settings} update={update} busy={busy} />}
+                  {section === "appearance" && <AppearanceSection settings={settings} update={update} busy={busy} />}
+                  {section === "keyboard" && <KeyboardSection settings={settings} update={update} busy={busy} />}
+                  {section === "notifications" && <Notifications settings={settings} update={update} busy={busy} />}
+                  {section === "workspaces" && <Workspaces onRepositories={() => navigate("repositories")} settings={settings} update={update} busy={busy} />}
+                  {section === "llms" && <ModelSettings target={target} settings={settings} update={update} busy={busy} />}
+                  {section === "daily-review" && <DailyReview onSleep={() => navigate("sleep")} onModel={() => navigate("llms", "daily-review-model-override")} settings={settings} update={update} busy={busy} />}
+                  {section === "weekly" && <WeeklyReview />}
+                  {section === "repositories" && <Repositories settings={settings} update={update} busy={busy} />}
+                  {section === "agents" && <Agents settings={settings} update={update} busy={busy} />}
+                  {section === "local-models" && <LocalModelsSettings />}
+                  {section === "search" && <SearchSection settings={settings} update={update} busy={busy} />}
+                  {section === "sleep" && <Sleep onReview={() => navigate("daily-review")} settings={settings} update={update} busy={busy} />}
+                  {section === "linear" && <Linear settings={settings} update={update} busy={busy} />}
+                  {section === "compaction" && <Compaction settings={settings} update={update} busy={busy} />}
+                  {section === "brands" && <BrandsSettings />}
+                  {section === "prompts" && <PromptsSettings />}
+                  {section === "global-instructions" && <GlobalInstructionsSettings />}
+                  {section === "about" && <About />}
+                  {error && <p className="text-[12px] text-danger selectable">{error}</p>}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -469,9 +450,9 @@ function ErrorReportsChoice({ settings, update, busy }: SectionProps) {
   );
 }
 
-function Workspaces({ settings, update, busy }: SectionProps) {
+function Repositories({ settings, update, busy }: SectionProps) {
   const { repos, error: reposError, refresh } = useRepoCatalog("all");
-  const { default_repos, branch_prefix, github_login, clone_roots } = settings.workspaces;
+  const { default_repos, clone_roots } = settings.workspaces;
   const w = settings.workspaces;
   // On a GitLab installation, the main owner is a group (docs/adr/gitlab-as-the-forge.md).
   const gitlab = w.forge === "gitlab";
@@ -482,60 +463,9 @@ function Workspaces({ settings, update, busy }: SectionProps) {
     if (org.trim() === mainOwner) return;
     void update({ workspaces: gitlab ? { gitlab_group: org.trim() } : { github_org: org.trim() } });
   };
-  const [prefix, setPrefix] = useState(branch_prefix);
-  useEffect(() => setPrefix(branch_prefix), [branch_prefix]);
-  const savePrefix = () => {
-    if (prefix.trim() !== branch_prefix) void update({ workspaces: { branch_prefix: prefix.trim() } });
-  };
-  const example = `${prefix.trim() || github_login || "your-github-login"}/fix-price-filter`;
-
   return (
     <>
-      <Heading title="Workspaces" />
-      <Field label="Repos a new workspace starts with" hint="you can change them when you create one">
-        <ListEditor
-          values={default_repos}
-          suggestions={(repos ?? []).map((r) => r.key)}
-          placeholder="Add a repo…"
-          disabled={busy}
-          onChange={(values) => void update({ workspaces: { default_repos: values } })}
-          testId="default-repos"
-        />
-      </Field>
-      <RepoOrder repos={repos} order={w.repo_order} busy={busy} error={reposError} onRefresh={refresh}
-        onSave={(repo_order) => void update({ workspaces: { repo_order } })} />
-      <Field label="Branch prefix" hint={<span className="font-mono">{example}</span>}>
-        <input
-          value={prefix}
-          onChange={(event) => setPrefix(event.target.value)}
-          onBlur={savePrefix}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") savePrefix();
-          }}
-          placeholder={
-            gitlab
-              ? github_login
-                ? `${github_login} (your GitLab username)`
-                : "your GitLab username"
-              : github_login
-                ? `${github_login} (your GitHub login)`
-                : "your GitHub login"
-          }
-          spellCheck={false}
-          className={inputClass}
-          data-testid="branch-prefix"
-        />
-      </Field>
-      <Field label="Folders with your clones" hint="a repo found there is reused rather than cloned">
-        <ListEditor
-          values={clone_roots}
-          placeholder="Add a folder, e.g. ~/code"
-          disabled={busy}
-          mono
-          onChange={(values) => void update({ workspaces: { clone_roots: values } })}
-          testId="clone-roots"
-        />
-      </Field>
+      <Heading title={gitlab ? "GitLab project sources" : "GitHub repository sources"} />
       <Field
         label={gitlab ? "Main GitLab group" : "Main GitHub organization"}
         hint={gitlab ? "its projects go without their group's path" : "its repos go without their owner's name"}
@@ -565,8 +495,72 @@ function Workspaces({ settings, update, busy }: SectionProps) {
         onChange={(on) => void update({ workspaces: { github_sources: on } }).then(() => loadAllRepos(true))}
         testId="github-sources"
       />
+      <Heading title="Workspace defaults" />
+      <Field label="Repos a new workspace starts with" hint="you can change them when you create one">
+        <ListEditor
+          values={default_repos}
+          suggestions={(repos ?? []).map((r) => r.key)}
+          placeholder="Add a repo…"
+          disabled={busy}
+          onChange={(values) => void update({ workspaces: { default_repos: values } })}
+          testId="default-repos"
+        />
+      </Field>
+      <RepoOrder repos={repos} order={w.repo_order} busy={busy} error={reposError} onRefresh={refresh}
+        onSave={(repo_order) => void update({ workspaces: { repo_order } })} />
+      <Field label="Folders with your clones" hint="a repo found there is reused rather than cloned">
+        <ListEditor
+          values={clone_roots}
+          placeholder="Add a folder, e.g. ~/code"
+          disabled={busy}
+          mono
+          onChange={(values) => void update({ workspaces: { clone_roots: values } })}
+          testId="clone-roots"
+        />
+      </Field>
       <Field label="Repos elsewhere" hint="a clone outside these folders, or another default branch">
         <RepoTable repos={w.repos} busy={busy} onSave={(repos) => update({ workspaces: { repos } })} />
+      </Field>
+    </>
+  );
+}
+
+function Workspaces({ settings, update, busy, onRepositories }: SectionProps & { onRepositories: () => void }) {
+  const w = settings.workspaces;
+  const { branch_prefix, github_login } = w;
+  const gitlab = w.forge === "gitlab";
+  const [prefix, setPrefix] = useState(branch_prefix);
+  useEffect(() => setPrefix(branch_prefix), [branch_prefix]);
+  const savePrefix = () => {
+    if (prefix.trim() !== branch_prefix) void update({ workspaces: { branch_prefix: prefix.trim() } });
+  };
+  const example = `${prefix.trim() || github_login || "your-github-login"}/fix-price-filter`;
+
+  return (
+    <>
+      <Heading title="Workspaces" />
+      <Button variant="ghost" size="sm" onClick={onRepositories}>Repository sources and defaults →</Button>
+      <Field label="Branch prefix" hint={<span className="font-mono">{example}</span>}>
+        <input
+          value={prefix}
+          onChange={(event) => setPrefix(event.target.value)}
+          onBlur={savePrefix}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") savePrefix();
+          }}
+          placeholder={
+            gitlab
+              ? github_login
+                ? `${github_login} (your GitLab username)`
+                : "your GitLab username"
+              : github_login
+                ? `${github_login} (your GitHub login)`
+                : "your GitHub login"
+          }
+          spellCheck={false}
+          className={inputClass}
+          data-testid="branch-prefix"
+        />
       </Field>
       <Field label="Ports" hint="a block per new workspace (CHAUFFEUR_PORT)">
         <div className="flex items-center gap-2 text-[12.5px] text-muted">
@@ -690,66 +684,17 @@ function RepoTable({ repos, busy, onSave }: { repos: RepoSetting[]; busy: boolea
   );
 }
 
-function Llms({ settings, update, busy }: SectionProps) {
-  const catalog = useApp((s) => s.models);
-  const saved = useApp((s) => s.loadout);
-  useEffect(() => {
-    if (!catalog) void loadModels();
-    if (!saved) void loadLoadout();
-  }, [catalog, saved]);
-  const loadout = useMemo(() => effectiveLoadout(saved, catalog), [saved, catalog]);
-  const first = loadout[0];
-
+function WeeklyReview() {
   return (
-    <>
-      <Heading title="LLMs" />
-      <LlmFavorites />
-      <Switch
-        label="Another model for chauffeur new"
-        hint="For chats the CLI starts without --model; the app's chats use the first favorite."
-        on={!!settings.default_agent}
-        disabled={busy || !catalog || !first}
-        onChange={(on) =>
-          void update(
-            on && first
-              ? { default_agent: first.agent, default_model: first.model ?? "" }
-              : { default_agent: "", default_model: "" },
-          )
-        }
-        testId="cli-model-switch"
-      />
-      {settings.default_agent && catalog && (
-        <Field label="chauffeur new uses">
-          <div data-testid="cli-model">
-            <ModelPicker
-              value={{ agent: settings.default_agent as ModelChoice["agent"], model: settings.default_model ?? null, effort: null, fast: false }}
-              onChange={(choice) => void update({ default_agent: choice.agent, default_model: choice.model ?? "" })}
-              field
-            />
-          </div>
-        </Field>
-      )}
-      <Switch
-        label="Use model rules for sub-workspaces"
-        hint="Choose which model starts a child workspace based on its parent chat."
-        on={settings.child_models?.enabled ?? false}
-        disabled={busy}
-        onChange={(enabled) => void update({ child_models: { enabled, rules: settings.child_models?.rules ?? [] } })}
-        testId="child-model-switch"
-      />
-      {settings.child_models?.enabled && (
-        <ChildModelRules
-          rules={settings.child_models.rules}
-          catalog={catalog}
-          busy={busy}
-          save={(rules) => update({ child_models: { enabled: true, rules } })}
-        />
-      )}
-    </>
+    <div className="text-[12px] text-muted" data-testid="weekly-review-settings">
+      <p className="font-medium text-fg">Weekly synthesis</p>
+      <p className="mt-1">Sunday at 18:00 local time, for active weeks. Uses the same enablement and model.</p>
+      <p className="mt-1">Daily context: 7 calendar days + latest weekly synthesis. Weekly context: 4 weeks. Schedule and windows are fixed.</p>
+    </div>
   );
 }
 
-function DailyReview({ settings, update, busy }: SectionProps) {
+function DailyReview({ settings, update, busy, onModel, onSleep }: SectionProps & { onSleep: () => void; onModel: () => void }) {
   const review = settings.daily_review;
   const saved = useApp((s) => s.loadout);
   const catalog = useApp((s) => s.models);
@@ -757,7 +702,7 @@ function DailyReview({ settings, update, busy }: SectionProps) {
     if (!catalog) void loadModels();
     if (!saved) void loadLoadout();
   }, [catalog, saved]);
-  const first = effectiveLoadout(saved, catalog)[0];
+  const selected = review.agent ? review : settings.chat_default ?? effectiveLoadout(saved, catalog)[0];
   return <>
     <Heading title="Daily review" />
     {settings.daily_review_error && <p className="text-[12px] text-danger selectable">{settings.daily_review_error}</p>}
@@ -765,22 +710,16 @@ function DailyReview({ settings, update, busy }: SectionProps) {
       hint="Uses your local time. On days with session activity, opens a dedicated exploration to review code, Linear, GitHub and opportunities to improve. Missed reviews run when Chauffeur is back."
       on={review.enabled} disabled={busy} testId="daily-review-enabled"
       onChange={(enabled) => void update({ daily_review: { ...review, enabled } })} />
-    <Switch label="Use another model for daily reviews"
-      hint="Otherwise uses your default agent and model, or your first favorite."
-      on={review.agent !== null} disabled={busy || !first} testId="daily-review-model-override"
-      onChange={(on) => void update({ daily_review: { ...review, agent: on && first ? first.agent : null, model: on && first ? first.model : null } })} />
-    {review.agent && <Field label="Review model">
-      <ModelPicker field disabled={busy}
-        value={{ agent: review.agent, model: review.model, effort: null, fast: false }}
-        onChange={(choice) => void update({ daily_review: { ...review, agent: choice.agent, model: choice.model } })} />
-    </Field>}
-    <div className="border-t border-line pt-3 text-[12px] text-muted" data-testid="weekly-review-settings">
-      <p className="font-medium text-fg">Weekly synthesis</p>
-      <p className="mt-1">Sunday at 18:00 local time, for active weeks. Uses the same enablement and model.</p>
-      <p className="mt-1">Daily context: 7 calendar days + latest weekly synthesis. Weekly context: 4 weeks. Schedule and windows are fixed.</p>
-    </div>
+    <button type="button" className="flex w-full items-center justify-between rounded-md border border-line p-3 text-[12.5px] hover:bg-hover" onClick={onModel}>
+      Review model
+      <span className="text-muted">{!review.agent && "Default · "}{selected?.agent ? modelName(catalog, { agent: selected.agent, model: selected.model }) : "Loading…"} →</span>
+    </button>
+    <Switch label="Wake for the daily review at 18:00"
+      hint={isMac ? "Requires administrator permission once. Only schedules a wake after session activity, when daily reviews are enabled and sleep is not set to Never. Low battery cancels it; closed-lid wake depends on your Mac and power supply. Otherwise reviews catch up after wake." : "Scheduled wake is available on macOS. Reviews catch up when this computer wakes."}
+      on={settings.daily_review.wake} disabled={busy || !isMac} testId="daily-review-wake"
+      onChange={(wake) => void update({ daily_review: { ...settings.daily_review, wake } })} />
     <p className="text-[12px] text-muted">The report appears in its workspace. Reviews analyze your sessions and propose changes; they do not apply them.</p>
-    <Button size="sm" variant="ghost" onClick={() => openSettings(true, "sleep")}>Configure wake in Sleep settings</Button>
+    <Button size="sm" variant="ghost" onClick={onSleep}>Sleep settings →</Button>
   </>;
 }
 
@@ -856,7 +795,7 @@ const KEEP_AWAKE: Array<{ id: KeepAwake; label: string; detail: string }> = [
 ];
 
 /** `keep_awake`: never, while agents work, or even with the lid closed (macOS). */
-function Sleep({ settings, update, busy }: SectionProps) {
+function Sleep({ settings, update, busy, onReview }: SectionProps & { onReview: () => void }) {
   const power = settings.power;
   const [pending, setPending] = useState<KeepAwake | null>(null);
   const choose = async (mode: KeepAwake) => {
@@ -875,10 +814,7 @@ function Sleep({ settings, update, busy }: SectionProps) {
         When the machine sleeps, the agents and the commands they run stop until it wakes. Chauffeur can keep it awake
         while they work.
       </Heading>
-      <Switch label="Wake for the daily review at 18:00"
-        hint={isMac ? "Requires administrator permission once. Only schedules a wake after session activity, when daily reviews are enabled and sleep is not set to Never. Low battery cancels it; closed-lid wake depends on your Mac and power supply. Otherwise reviews catch up after wake." : "Scheduled wake is available on macOS. Reviews catch up when this computer wakes."}
-        on={settings.daily_review.wake} disabled={busy || !isMac} testId="daily-review-wake"
-        onChange={(wake) => void update({ daily_review: { ...settings.daily_review, wake } })} />
+      <Button size="sm" variant="ghost" onClick={onReview}>Wake for the daily review →</Button>
       <div className="space-y-1.5" role="radiogroup" aria-label="Keep the machine awake">
         {choices.map((c) => (
           <button

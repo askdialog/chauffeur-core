@@ -128,10 +128,17 @@ export function loadoutIn(saved: LoadoutEntry[] | null, catalog: AgentModels[] |
   return runnable.length > 0 ? runnable : defaultLoadout(catalog);
 }
 
-/** The choice a new chat or workspace starts with: the first loadout entry. */
-export function initialChoice(loadout: LoadoutEntry[]): ModelChoice {
-  const first = loadout[0];
+/** Existing installations use their first favorite until they choose a separate default. */
+export function initialChoice(loadout: LoadoutEntry[], preferred?: LoadoutEntry): ModelChoice {
+  const first = preferred ?? loadout[0];
   return first ? fromEntry(first) : { agent: "claude", model: null, effort: null, fast: false };
+}
+
+/** A transferred workspace can only start a chat on a model offered by its host. */
+export function newChatChoice(saved: LoadoutEntry[] | null, catalog: AgentModels[] | null, preferred: LoadoutEntry | undefined, remote: boolean) {
+  if (!remote) return initialChoice(effectiveLoadout(saved, catalog), preferred);
+  const available = preferred && findModel(catalog, preferred.agent, preferred.model);
+  return initialChoice(loadoutIn(saved, catalog), available ? preferred : undefined);
 }
 
 /** The choice a design chat starts with: the first loadout entry of its agent (Claude Code unless

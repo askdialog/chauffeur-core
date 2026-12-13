@@ -4180,6 +4180,12 @@ pub struct LoadoutParams {
 #[serde(default)]
 #[ts(export)]
 pub struct DailyReviewSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fast: Option<bool>,
     pub enabled: bool,
     pub agent: Option<AgentKind>,
     pub model: Option<String>,
@@ -4192,6 +4198,8 @@ impl Default for DailyReviewSettings {
             enabled: true,
             agent: None,
             model: None,
+            effort: None,
+            fast: None,
             wake: false,
         }
     }
@@ -4200,6 +4208,12 @@ impl Default for DailyReviewSettings {
 #[derive(Serialize, Deserialize, TS, Clone, Debug, Default, PartialEq)]
 #[ts(export)]
 pub struct ChildModelSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default: Option<LoadoutEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fallbacks: Option<Vec<LoadoutEntry>>,
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
@@ -4210,6 +4224,12 @@ pub struct ChildModelSettings {
 #[ts(export)]
 #[ts(optional_fields)]
 pub struct ChildModelRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallbacks: Option<Vec<LoadoutEntry>>,
     pub parent_agent: AgentKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_model: Option<String>,
@@ -4273,6 +4293,16 @@ pub struct AppSettings {
     pub file: String,
     /// Why the file's current content is not in force (it does not parse).
     pub file_error: Option<String>,
+    // The default for new chats, independent of the order of favorites.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub chat_default: Option<LoadoutEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_fast: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
@@ -4666,6 +4696,13 @@ pub struct SettingsUpdate {
     /// True turns debug mode on for 24 hours from now (again, when it is on); false turns it off.
     #[serde(default)]
     pub debug_mode: Option<bool>,
+    // A blank model clears the chat default and follows the first favorite again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_default: Option<LoadoutEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_fast: Option<bool>,
 }
 
 /// `[search]` in `settings.toml`: search by meaning, beside keywords.

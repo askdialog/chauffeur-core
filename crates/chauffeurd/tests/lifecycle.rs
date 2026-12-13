@@ -271,6 +271,88 @@ async fn child_models_follow_the_initiating_chat_and_preserve_explicit_choices()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn child_models_skip_spent_and_missing_targets_once_and_keep_overrides() {
+    let f = fixture(46100);
+    let d = &f.daemon;
+    d.chats
+        .sidecar
+        .use_binary(catalog_sidecar(&f.root, 100, true));
+    let parent = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("parent".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let update = serde_json::from_value(serde_json::json!({"child_models":{
+        "enabled":true, "rules":[],
+        "default":{"agent":"claude","model":"opus"},
+        "fallbacks":[
+            {"agent":"codex","model":"gone"},
+            {"agent":"codex","model":"gpt-6.1-sol","effort":"high","fast":true},
+            {"agent":"codex","model":"gpt-6-luna"}
+        ]
+    }}))
+    .unwrap();
+    chauffeurd::preferences::set(d, update).await.unwrap();
+    for explicit in [false, true] {
+        let chat = d
+            .workspaces
+            .create(CreateWorkspaceParams {
+                name: Some(format!("child-{explicit}")),
+                parent: Some(parent.id.clone()),
+                effort: explicit.then(|| "low".to_string()),
+                fast: explicit.then_some(false),
+                prompt: Some("Read the brief".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .chat
+            .unwrap();
+        assert_eq!(chat.agent, AgentKind::Codex);
+        assert_eq!(chat.model.as_deref(), Some("gpt-6.1-sol"));
+        assert_eq!(
+            chat.effort.as_deref(),
+            Some(if explicit { "low" } else { "high" })
+        );
+        assert_eq!(chat.fast, !explicit);
+        let events = d.store.events_of_chat(&chat.id).unwrap();
+        assert!(events.iter().any(|e| matches!(&e.event, Event::Chat { event: ChatEvent::Notice { message, .. }, .. } if message.contains("gpt-6.1-sol") && message.contains("gone") && message.contains("100%"))));
+        assert_eq!(events.iter().filter(|e| matches!(&e.event, Event::Chat { event: ChatEvent::UserMessage { text, .. }, .. } if text == "Read the brief")).count(),1);
+    }
+    let source = new_chat(d, &parent.id).await;
+    let update = serde_json::from_value(serde_json::json!({"child_models":{
+        "enabled":true, "rules":[{"parent_agent":"claude","child_agent":"codex","child_model":"gone","effort":"high","fast":true,
+            "fallbacks":[{"agent":"claude","model":"sonnet"}]}],
+        "default":{"agent":"codex","model":"gpt-6-luna"}
+    }})).unwrap();
+    chauffeurd::preferences::set(d, update).await.unwrap();
+    let chat = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("blocked".into()),
+            parent: Some(parent.id.clone()),
+            parent_chat_id: Some(source.id),
+            prompt: Some("Keep this task".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .chat
+        .unwrap();
+    assert_eq!(chat.status, ChatStatus::Error);
+    assert_eq!(chat.effort.as_deref(), Some("high"));
+    assert!(chat.fast);
+    assert!(chat.agent_session_id.is_none());
+    let events = d.store.events_of_chat(&chat.id).unwrap();
+    assert!(events.iter().any(|e| matches!(&e.event, Event::Chat { event: ChatEvent::UserMessage { text, .. }, .. } if text == "Keep this task")));
+    assert!(events.iter().any(|e| matches!(&e.event, Event::Chat { event: ChatEvent::Notice { message, .. }, .. } if message.contains("gone") && message.contains("sonnet"))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn workspaces_and_explorations_cannot_skip_repos() {
     let f = fixture(46100);
     for explore in [false, true] {
@@ -1254,6 +1336,44 @@ async fn chat_settings_fast_mode_agent_switch_and_loadout() {
         },
     ];
     chauffeurd::models::set_loadout(d, &entries).unwrap();
+    let set = |json| async move {
+        chauffeurd::preferences::set(d, serde_json::from_value(json).unwrap())
+            .await
+            .unwrap()
+    };
+    let create = || {
+        d.chats.create(CreateChatParams {
+            workspace: ws.id.clone(),
+            ..Default::default()
+        })
+    };
+    set(serde_json::json!({"chat_default":entries[1]})).await;
+    let chat = create().await.unwrap();
+    assert_eq!(chat.agent, AgentKind::Codex);
+    assert!(chat.fast);
+    set(serde_json::json!({"default_agent":"claude","default_model":"sonnet","default_effort":"medium","default_fast":true,
+        "daily_review":{"agent":"codex","model":"gpt-6.1-sol","effort":"high","fast":true,"enabled":false}
+    })).await;
+    assert_eq!(
+        d.settings.get().daily_review.effort.as_deref(),
+        Some("high")
+    );
+    assert_eq!(d.settings.get().daily_review.fast, Some(true));
+    let chat = create().await.unwrap();
+    assert_eq!(chat.model.as_deref(), Some("sonnet"));
+    assert_eq!(chat.effort.as_deref(), Some("medium"));
+    assert!(chat.fast);
+    let changed = set(serde_json::json!({"default_model":"opus"})).await;
+    assert_eq!(changed.default_effort, None);
+    assert_eq!(changed.default_fast, None);
+    set(serde_json::json!({"default_agent":"","default_model":""})).await;
+    assert_eq!(create().await.unwrap().agent, AgentKind::Codex);
+    let reset = set(serde_json::json!({"chat_default":{"agent":"claude","model":""},"daily_review":{"enabled":false}})).await;
+    assert_eq!(reset.daily_review.fast, None);
+    assert_eq!(reset.daily_review.effort, None);
+    assert_eq!(reset.default_fast, None);
+    assert_eq!(reset.default_effort, None);
+    assert_eq!(create().await.unwrap().model.as_deref(), Some("opus"));
     assert_eq!(chauffeurd::models::loadout(d).unwrap(), entries);
 }
 

@@ -4,4 +4,4 @@ import type { AgentKind } from "./AgentKind";
 /**
  * The daily session review; no model override follows the usual chat default.
  */
-export type DailyReviewSettings = { enabled: boolean, agent: AgentKind | null, model: string | null, wake: boolean, };
+export type DailyReviewSettings = { effort?: string, fast?: boolean, enabled: boolean, agent: AgentKind | null, model: string | null, wake: boolean, };

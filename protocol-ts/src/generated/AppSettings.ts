@@ -6,6 +6,7 @@ import type { ErrorReports } from "./ErrorReports";
 import type { JevSettings } from "./JevSettings";
 import type { KeyboardSettings } from "./KeyboardSettings";
 import type { LinearSettings } from "./LinearSettings";
+import type { LoadoutEntry } from "./LoadoutEntry";
 import type { NotificationSettings } from "./NotificationSettings";
 import type { PowerSettings } from "./PowerSettings";
 import type { SearchSettings } from "./SearchSettings";
@@ -69,4 +70,4 @@ file: string,
 /**
  * Why the file's current content is not in force (it does not parse).
  */
-file_error: string | null, };
+file_error: string | null, chat_default?: LoadoutEntry, default_effort?: string, default_fast?: boolean, };

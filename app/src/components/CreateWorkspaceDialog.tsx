@@ -1,4 +1,4 @@
-import type { ChildModelSettings, LinearIssue, LinearMilestone, PermissionMode, TicketRef, WorkspaceSharePreview } from "@chauffeur/protocol";
+import type { ChildModelSettings, LoadoutEntry, LinearIssue, LinearMilestone, PermissionMode, TicketRef, WorkspaceSharePreview } from "@chauffeur/protocol";
 import {
   AlertTriangle,
   Diamond,
@@ -41,7 +41,7 @@ import {
   useApp,
 } from "@/state/app";
 import { AGENT_SHORT_NAMES, designChoice, effectiveLoadout, initialChoice, modelName, type ModelChoice } from "@/lib/models";
-import { childWorkspaceRule, creationModelFields } from "@/lib/childWorkspaceModel";
+import { childChoice, childWorkspaceRule, creationModelFields } from "@/lib/childWorkspaceModel";
 import { toImageInputs } from "@/lib/images";
 import { fixNote } from "@/lib/reviews";
 import {
@@ -106,7 +106,7 @@ export function CreateWorkspaceDialog() {
 type FormError = { message: string; created: boolean; branch: { suggestion: string | null } | null };
 
 /** The settings the form previews with: the branch prefix and the move to In Progress. */
-type FormSettings = { prefix: string; startTickets: boolean; childModels?: ChildModelSettings; failed?: boolean };
+type FormSettings = { prefix: string; startTickets: boolean; childModels?: ChildModelSettings; chatDefault?: LoadoutEntry; failed?: boolean };
 
 function CreateForm({ onClose }: { onClose: () => void }) {
   // PRs on GitHub, MRs on GitLab (docs/adr/gitlab-as-the-forge.md).
@@ -118,7 +118,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     let live = true;
     client.call("settings.get", {}).then(
-      (s) => { if (live) setSettings({ prefix: branchPrefix(s.workspaces), startTickets: s.linear.enabled && s.linear.start_tickets, childModels: s.child_models }); },
+      (s) => { if (live) setSettings({ prefix: branchPrefix(s.workspaces), startTickets: s.linear.enabled && s.linear.start_tickets, childModels: s.child_models, chatDefault: s.chat_default }); },
       () => { if (live) setSettings({ prefix: branchPrefix(null), startTickets: false, failed: true }); },
     );
     return () => { live = false; };
@@ -176,11 +176,11 @@ function CreateForm({ onClose }: { onClose: () => void }) {
   );
   const models = useApp((s) => s.models);
   const loadout = useApp((s) => s.loadout);
-  // The first loadout entry until the user picks something else.
   const [picked, setPicked] = useState<ModelChoice | null>(retry?.draft.choice ?? null);
   const favorites = effectiveLoadout(loadout, models);
   const rule = childWorkspaceRule(settings?.childModels, initiator, models);
-  const ruleChoice = rule ? { agent: rule.child_agent, model: rule.child_model, effort: null, fast: false } : null;
+  const preferred = useApp((s) => s.chatDefault);
+  const ruleChoice = parentId ? childChoice(settings?.childModels, rule) : undefined;
   const ruleSource = rule && (rule.parent_model
     ? modelName(models, { agent: rule.parent_agent, model: rule.parent_model })
     : "all models");
@@ -191,8 +191,8 @@ function CreateForm({ onClose }: { onClose: () => void }) {
     if (needsCatalog && !models) void loadModels();
   }, [needsCatalog, models]);
   const modelsLoading = useApp((s) => s.modelsLoading);
-  const rulePending = !picked && (parentChatId === undefined || (!!initiator && (!settings || settings.failed || (needsCatalog && !models))));
-  const choice = picked ?? ruleChoice ?? (designChat ? designChoice(favorites) : initialChoice(favorites));
+  const rulePending = !picked && (parentChatId === undefined || (!!parentId && (!settings || settings.failed || (needsCatalog && !models))));
+  const choice = picked ?? ruleChoice ?? (designChat ? designChoice(favorites) : initialChoice(favorites, settings && !settings.failed ? settings.chatDefault : preferred));
   const [mode, setMode] = useState<PermissionMode>(retry?.draft.mode ?? DEFAULT_PERMISSION_MODE);
   const [prompt, setPrompt] = useState(retry?.draft.prompt ?? "");
   // From the 3D view, a design can come with the work (docs/office.md).
@@ -301,7 +301,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
         chat_kind: designChat ? "design" : undefined,
         prompt: prompt.trim() || undefined,
         images: toImageInputs(attachments.images),
-        ...creationModelFields(choice, !!rule && !picked),
+        ...creationModelFields(choice, !!ruleChoice && !picked),
         // An exploration's chats are read-only whatever is asked.
         permission_mode: explore || designChat ? undefined : mode,
         background: true,
@@ -571,11 +571,13 @@ function CreateForm({ onClose }: { onClose: () => void }) {
             <p className="text-[11.5px] text-muted" role="status">
               {(!chatLoadFailed && parentChatId === undefined) || !settings || modelsLoading ? "Checking the parent chat’s model rule…" : "Could not check the parent chat’s model rule. Pick a model or reopen this form to retry."}
             </p>
-          ) : rule && (
+          ) : ruleChoice && (
             <p className="text-[11.5px] text-muted">
-              {picked ? "Model overridden. Parent rule" : "Model from the parent rule"}: {AGENT_SHORT_NAMES[rule.parent_agent]} · {ruleSource}.
+              {picked && "Model overridden. "}
+              {rule ? `Parent exception: ${AGENT_SHORT_NAMES[rule.parent_agent]} · ${ruleSource}` : "Sub-workspace default"}.
+              {!picked && !!(rule ? rule.fallbacks : settings?.childModels?.fallbacks)?.length && " Fallbacks enabled."}
               {picked && <button type="button" className="ml-1 text-accent hover:underline" onClick={() => setPicked(null)}>
-                Use {modelName(models, { agent: rule.child_agent, model: rule.child_model })}
+                Use {modelName(models, ruleChoice)}
               </button>}
             </p>
           )}

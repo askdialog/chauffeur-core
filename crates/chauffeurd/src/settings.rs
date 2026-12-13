@@ -47,6 +47,9 @@ pub struct UserSettings {
     /// the first favorite of the app's model picker (the loadout), else Claude.
     pub default_agent: Option<String>,
     pub default_model: Option<String>,
+    pub default_effort: Option<String>,
+    pub default_fast: Option<bool>,
+    pub chat_default: Option<chauffeur_protocol::model::LoadoutEntry>,
     /// TCP port of the daemon's WebSocket endpoint.
     pub daemon_port: u16,
     /// Seconds an archive script may run.
@@ -585,6 +588,9 @@ impl Default for UserSettings {
             child_models: Default::default(),
             default_agent: None,
             default_model: None,
+            default_effort: None,
+            default_fast: None,
+            chat_default: None,
             daemon_port: 47833,
             archive_script_timeout_secs: 300,
             snapshot_retention_days: 30,
@@ -641,7 +647,25 @@ pub fn set_distribution_defaults(text: &str) -> anyhow::Result<()> {
 fn parse(text: &str) -> anyhow::Result<UserSettings> {
     let settings = parse_with(DISTRIBUTION_DEFAULTS.get(), text)?;
     let mut sources = std::collections::HashSet::new();
-    for rule in &settings.child_models.rules {
+    let children = &settings.child_models;
+    for target in settings
+        .chat_default
+        .iter()
+        .chain(children.default.iter())
+        .chain(children.fallbacks.iter().flatten())
+        .chain(
+            children
+                .rules
+                .iter()
+                .flat_map(|rule| rule.fallbacks.iter().flatten()),
+        )
+    {
+        anyhow::ensure!(
+            !target.model.is_empty() && target.model.trim() == target.model,
+            "choose a model id without leading or trailing whitespace"
+        );
+    }
+    for rule in &children.rules {
         for model in std::iter::once(&rule.child_model).chain(rule.parent_model.as_ref()) {
             anyhow::ensure!(
                 !model.is_empty() && model.trim() == model,

@@ -14,12 +14,13 @@ use chauffeur_protocol::client::{
 };
 use chauffeur_protocol::events::{ProcessKind, RegistryEvent, WorkspaceEvent};
 use chauffeur_protocol::model::{
-    Activity, ChatInfo, ChatKind, ChatStatus, SectionInfo, TicketRef, WorkspaceInfo,
+    Activity, ChatInfo, ChatKind, ChatStatus, LoadoutEntry, SectionInfo, TicketRef, WorkspaceInfo,
     WorkspaceState, WorktreeInfo, WorktreeOrigin,
 };
 use globset::{Glob, GlobSetBuilder};
 
 use crate::git::{Git, validate_branch_name};
+use crate::models::ChildRoute;
 use crate::paths::{AGENT_WORKTREES_DIR, NOTES_DIR};
 use crate::procs::{self, ScriptSpec};
 use crate::repos::{ResolvedRepo, parse_repo_ref, repo_folder};
@@ -100,6 +101,7 @@ pub struct UnreadTickets {
 
 /// What `create` decided, handed to `finish_create` (inline or in the background).
 struct Creation {
+    route: ChildRoute,
     shared: Option<crate::workspace_share::SharedWorkspaceCopy>,
     row: WorkspaceRow,
     params: CreateWorkspaceParams,
@@ -908,9 +910,10 @@ impl WorkspaceManager {
             Some(key) => Some(self.check_parent(key)?),
             None => None,
         };
-        if let Some(parent) = &parent {
-            Box::pin(self.apply_child_model(&parent.id, &mut params)).await?;
-        }
+        let mut route = match &parent {
+            Some(parent) => Box::pin(self.apply_child_model(&parent.id, &mut params)).await?,
+            None => ChildRoute::Ordinary,
+        };
         // Read before anything exists: a link that cannot be read refuses the creation.
         let design = match &params.design {
             Some(design) => Some(self.read_design(design).await?),
@@ -1073,9 +1076,12 @@ impl WorkspaceManager {
                             let starts_agent = !matches!(&source, DesignSource::Claude(_))
                                 || has_prompt
                                 || !images.is_empty();
-                            if starts_agent
-                                && let Err(error) = d.chats.hold_first(&chat, prompt, &images)
-                            {
+                            if let Err(error) = d.chats.hold_first(
+                                &chat,
+                                starts_agent.then_some(prompt),
+                                &images,
+                                std::mem::take(&mut route),
+                            ) {
                                 return Err(self.abandon(&row, error).await);
                             }
                             first_made_chat = Some(chat.clone());
@@ -1113,7 +1119,10 @@ impl WorkspaceManager {
             let prompt = params.prompt.take().unwrap_or_default();
             let images = params.images.take().unwrap_or_default();
             let continued = match d.workspace_shares.import_chat(chat_params, &history).await {
-                Ok(chat) => d.chats.hold_first(&chat, prompt, &images).map(|()| chat),
+                Ok(chat) => d
+                    .chats
+                    .hold_first(&chat, Some(prompt), &images, std::mem::take(&mut route))
+                    .map(|()| chat),
                 Err(error) => Err(error),
             };
             match continued {
@@ -1122,7 +1131,8 @@ impl WorkspaceManager {
             }
         }
 
-        let job = Creation {
+        let mut job = Creation {
+            route,
             shared,
             row: row.clone(),
             params,
@@ -1136,7 +1146,11 @@ impl WorkspaceManager {
             // The first message shows in its chat at once; the agent gets it once the workspace
             // is ready (see ChatManager::workspace_ready).
             let chat = match self.first_chat(&job) {
-                Some(params) => match d.chats.create(params).await {
+                Some(params) => match d
+                    .chats
+                    .create_first(params, std::mem::take(&mut job.route))
+                    .await
+                {
                     Ok(chat) => Some(chat),
                     Err(error) => return Err(self.abandon(&row, error).await),
                 },
@@ -1164,6 +1178,7 @@ impl WorkspaceManager {
     async fn finish_create(&self, job: Creation) -> Result<Option<ChatInfo>> {
         let d = self.d();
         let Creation {
+            route,
             shared,
             row,
             params,
@@ -1262,7 +1277,7 @@ impl WorkspaceManager {
             return Ok(None);
         }
         let chat = match first_chat_params(&row.id, &params) {
-            Some(chat) => Some(d.chats.create(chat).await?),
+            Some(chat) => Some(d.chats.create_first(chat, route).await?),
             None => None,
         };
         Ok(chat)
@@ -1487,28 +1502,48 @@ impl WorkspaceManager {
         &self,
         parent_id: &str,
         params: &mut CreateWorkspaceParams,
-    ) -> Result<()> {
-        let Some(chat_id) = &params.parent_chat_id else {
-            return Ok(());
-        };
+    ) -> Result<ChildRoute> {
         let d = self.d();
         let settings = d.settings.get();
-        if !settings.child_models.enabled || params.agent.is_some() || params.model.is_some() {
-            return Ok(());
+        let children = &settings.child_models;
+        if !children.enabled || params.agent.is_some() || params.model.is_some() {
+            return Ok(ChildRoute::Ordinary);
         }
-        if let Some(chat) = d
-            .store
-            .chat(chat_id)?
-            .filter(|chat| chat.workspace_id == parent_id)
-            && let Some(rule) = d
-                .models
-                .child_rule(&d, &settings.child_models.rules, &chat)
-                .await
-        {
-            params.agent = Some(rule.child_agent);
-            params.model = Some(rule.child_model.clone());
-        }
-        Ok(())
+        let chat = params
+            .parent_chat_id
+            .as_deref()
+            .map(|id| d.store.chat(id))
+            .transpose()?
+            .flatten()
+            .filter(|chat| chat.workspace_id == parent_id);
+        let rule = match chat {
+            Some(chat) => d.models.child_rule(&d, &children.rules, &chat).await,
+            None => None,
+        };
+        let (primary, fallbacks) = if let Some(rule) = rule {
+            (
+                LoadoutEntry {
+                    agent: rule.child_agent,
+                    model: rule.child_model.clone(),
+                    effort: rule.effort.clone(),
+                    fast: rule.fast.unwrap_or(false),
+                },
+                rule.fallbacks.as_deref(),
+            )
+        } else if let Some(default) = &children.default {
+            (default.clone(), children.fallbacks.as_deref())
+        } else {
+            return Ok(ChildRoute::Ordinary);
+        };
+        let (entry, route) = d
+            .models
+            .child_target(&d, primary, fallbacks.unwrap_or_default())
+            .await;
+        params.agent = Some(entry.agent);
+        params.model = Some(entry.model);
+        params.effort = params.effort.take().or(entry.effort);
+        params.fast = params.fast.or(Some(entry.fast));
+        Ok(route)
     }
 
     fn check_parent(&self, key: &str) -> Result<WorkspaceRow> {
