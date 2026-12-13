@@ -1082,6 +1082,7 @@ fn chat_event(event: &ChatEvent, chat_hint: &str) -> Option<String> {
             level,
             message,
             badge,
+            ..
         } => match badge {
             Some(badge) => format!("! {level:?}: {message} [{badge}]"),
             None => format!("! {level:?}: {message}"),

@@ -40,3 +40,45 @@ domTest("a picker with a loaded catalog offers the new model after updating Code
     expect(document.querySelector('[data-testid="model-picker"]')?.textContent).toContain("Sol 2.0");
   } finally { call.mockRestore(); start.mockRestore(); subscriptions.mockRestore(); }
 });
+
+domTest("a chat that could not start for a broken Codex reinstalls it, then asks to resend", import.meta.path, async ({ render, click, until }) => {
+  const { client } = await import("@/state/app");
+  const { ReinstallCodexRemedy } = await import("./CodexUpdate");
+  let reinstalled = false;
+  let polls = 0;
+  const call = spyOn(client, "call").mockImplementation(async (method) => {
+    if (method === "codex.reinstall") {
+      reinstalled = true;
+      return { path: "/fake/codex", version: null, latest: "2.0", updating: true, error: null };
+    }
+    if (method === "codex.status") {
+      polls += 1;
+      return { path: "/fake/codex", version: "2.0", latest: "2.0", updating: false, error: null };
+    }
+    throw new Error("Unexpected RPC " + method);
+  });
+  try {
+    await render(<ReinstallCodexRemedy />);
+    expect(document.body.textContent).toContain("Reinstall Codex");
+    await click('[data-testid="reinstall-codex-remedy"] button');
+    expect(reinstalled).toBe(true);
+    expect(document.body.textContent).toContain("Reinstalling Codex…");
+    await until(() => document.body.textContent?.includes("Codex 2.0 is installed. Resend your message.") === true);
+    expect(polls).toBeGreaterThan(0);
+  } finally { call.mockRestore(); }
+});
+
+domTest("a Codex not installed with npm shows how to reinstall it", import.meta.path, async ({ render, click, until }) => {
+  const { client } = await import("@/state/app");
+  const { ReinstallCodexRemedy } = await import("./CodexUpdate");
+  const call = spyOn(client, "call").mockImplementation(async (method) => {
+    if (method === "codex.reinstall") throw new Error("Chauffeur reinstalls a Codex installed with npm only (npm's global folder holds no Codex): reinstall Codex the way you installed it, with npm `npm install -g @openai/codex@latest`");
+    throw new Error("Unexpected RPC " + method);
+  });
+  try {
+    await render(<ReinstallCodexRemedy />);
+    await click('[data-testid="reinstall-codex-remedy"] button');
+    await until(() => document.body.textContent?.includes("npm install -g @openai/codex@latest") === true);
+    expect(document.body.textContent).toContain("Reinstall Codex");
+  } finally { call.mockRestore(); }
+});

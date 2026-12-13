@@ -75,7 +75,7 @@ import { saveFiles } from "../saveFiles";
 import { canDownload, type Download as DownloadFile } from "@/lib/downloads";
 import { Badge, Button, cx, IconButton, Spinner } from "../ui";
 import { AgentIcon } from "../AgentIcon";
-import { UpdateCodexRemedy } from "../CodexUpdate";
+import { ReinstallCodexRemedy, UpdateCodexRemedy } from "../CodexUpdate";
 import { AGENT_SHORT_NAMES } from "@/lib/models";
 
 export type Respond = (requestId: string, response: RequestResponse) => Promise<void>;
@@ -1130,7 +1130,7 @@ function Notice({ item }: { item: NoticeItem }) {
     </div>
   );
   const Icon = item.level === "info" ? Info : AlertTriangle;
-  return (
+  const notice = (
     <div
       className={cx(
         "my-1 flex items-start gap-2 rounded-md px-2.5 py-1.5 text-[12px]",
@@ -1152,6 +1152,13 @@ function Notice({ item }: { item: NoticeItem }) {
           {item.badge}
         </Badge>
       )}
+    </div>
+  );
+  if (item.remedy !== "reinstall_codex") return notice;
+  return (
+    <div className="mb-2">
+      {notice}
+      <ReinstallCodexRemedy />
     </div>
   );
 }

@@ -148,7 +148,12 @@ remedy?: TurnRemedy, } | { "type": "status_changed", status: ChatStatus, } | { "
  * A short label shown beside the message: the category of a call auto mode blocked
  * (`Credential materialization`). Absent from most notices, and from older events.
  */
-badge?: string, } | { "type": "shell_started", shell_id: string, command: string, } | { "type": "shell_ended", shell_id: string, command: string, 
+badge?: string, 
+/**
+ * What the user can do about it: Codex is missing or does not run. Absent from most
+ * notices.
+ */
+remedy?: TurnRemedy, } | { "type": "shell_started", shell_id: string, command: string, } | { "type": "shell_ended", shell_id: string, command: string, 
 /**
  * None when it was killed: past its timeout, or by a signal.
  */

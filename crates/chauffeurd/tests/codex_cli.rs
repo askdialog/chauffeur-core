@@ -1,5 +1,6 @@
 //! Updating the Codex CLI from Chauffeur (`codex.status`, `codex.update`), against a fake `codex`
-//! whose `update` changes the version it reports, and a fake npm registry.
+//! whose `update` changes the version it reports, a fake `npm` that reinstalls it
+//! (`codex.reinstall`), and a fake npm registry.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -13,6 +14,8 @@ use chauffeurd::{Daemon, paths::Paths, rpc};
 use serde_json::{Value, json};
 
 const FAKE_CODEX: &str = r#"#!/bin/sh
+# An npm install cut short leaves a `codex` whose platform binary is missing.
+[ -f "$FAKE_CODEX_DIR/broken" ] && { echo "Error: Missing optional dependency @openai/codex-darwin-arm64" >&2; exit 1; }
 case "$1" in
   --version) echo "codex-cli $(cat "$FAKE_CODEX_DIR/version")" ;;
   update)
@@ -23,7 +26,22 @@ case "$1" in
       exit 1
     fi
     [ "$CODEX_NON_INTERACTIVE" = 1 ] || exit 3
+    [ -f "$FAKE_CODEX_DIR/update-breaks" ] && touch "$FAKE_CODEX_DIR/broken"
     echo "0.172.0" > "$FAKE_CODEX_DIR/version" ;;
+  *) exit 2 ;;
+esac
+"#;
+
+/// npm's global folder is `$FAKE_CODEX_DIR/npm-root`; its install mends Codex unless the
+/// download is cut again (`cut`), which npm still ends well.
+const FAKE_NPM: &str = r#"#!/bin/sh
+case "$*" in
+  "root -g") echo "$FAKE_CODEX_DIR/npm-root" ;;
+  "install -g @openai/codex@latest")
+    [ -f "$FAKE_CODEX_DIR/slow" ] && sleep 1
+    [ -f "$FAKE_CODEX_DIR/cut" ] || rm -f "$FAKE_CODEX_DIR/broken"
+    echo "0.172.0" > "$FAKE_CODEX_DIR/version"
+    echo "changed 1 package in 20s" ;;
   *) exit 2 ;;
 esac
 "#;
@@ -44,9 +62,13 @@ impl Fixture {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(home.join("settings.toml"), "linear_enabled = false\n").unwrap();
-        let codex = bin.join("codex");
-        std::fs::write(&codex, FAKE_CODEX).unwrap();
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (name, script) in [("codex", FAKE_CODEX), ("npm", FAKE_NPM)] {
+            let path = bin.join(name);
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // Codex was installed with npm.
+        std::fs::create_dir_all(fake.join("npm-root/@openai/codex")).unwrap();
         std::fs::write(fake.join("version"), "0.167.0\n").unwrap();
         let daemon = Daemon::open(Paths::new(
             home,
@@ -218,4 +240,62 @@ async fn scheduled_codex_updates_default_on_and_respect_the_saved_preference() {
     std::fs::write(f.fake.join("version"), "0.167.0").unwrap();
     f.daemon.codex_cli.check_for_update(&f.daemon).await;
     assert_eq!(f.after_update().await.version.as_deref(), Some("0.167.0"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_npm_left_broken_is_reinstalled_from_chauffeur() {
+    let f = Fixture::new().await;
+    assert!(!f.daemon.codex_cli.broken(&f.daemon).await);
+    std::fs::write(f.fake.join("broken"), "").unwrap();
+    assert!(f.daemon.codex_cli.broken(&f.daemon).await);
+    assert_eq!(f.call("codex.status").await.unwrap().version, None);
+
+    std::fs::write(f.fake.join("slow"), "").unwrap();
+    let started = f.call("codex.reinstall").await.unwrap();
+    assert!(started.updating);
+    // One update or reinstall at a time.
+    let again = f.call("codex.update").await;
+    assert!(
+        matches!(again, Err(chauffeurd::Error::Conflict(_))),
+        "{again:?}"
+    );
+
+    let done = f.after_update().await;
+    assert_eq!(done.error, None);
+    assert_eq!(done.version.as_deref(), Some("0.172.0"));
+    assert!(!f.daemon.codex_cli.broken(&f.daemon).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reinstall_that_npm_cut_again_says_codex_still_does_not_run() {
+    let f = Fixture::new().await;
+    std::fs::write(f.fake.join("broken"), "").unwrap();
+    std::fs::write(f.fake.join("cut"), "").unwrap();
+    f.call("codex.reinstall").await.unwrap();
+    let failed = f.after_update().await;
+    let error = failed.error.expect("the failure is kept");
+    assert!(error.contains("`codex --version` fails"), "{error}");
+    assert!(f.daemon.codex_cli.broken(&f.daemon).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_that_leaves_codex_unable_to_run_is_a_failure() {
+    let f = Fixture::new().await;
+    std::fs::write(f.fake.join("update-breaks"), "").unwrap();
+    f.call("codex.update").await.unwrap();
+    let error = f.after_update().await.error.expect("the failure is kept");
+    assert!(error.contains("`codex --version` fails"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_installed_without_npm_is_not_reinstalled() {
+    let f = Fixture::new().await;
+    std::fs::remove_dir_all(f.fake.join("npm-root/@openai")).unwrap();
+    std::fs::write(f.fake.join("broken"), "").unwrap();
+    let refused = f.call("codex.reinstall").await;
+    let Err(chauffeurd::Error::BadRequest(why)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(why.contains("npm install -g @openai/codex@latest"), "{why}");
+    assert!(!f.call("codex.status").await.unwrap().updating);
 }
