@@ -87,14 +87,21 @@ export function formatContext(shortcut: Shortcut, messages: Message[], thread: b
   const root = thread ? shortcut.message.thread_ts ?? shortcut.message.ts : shortcut.message.ts;
   const source = `https://${shortcut.team.domain}.slack.com/archives/${shortcut.channel.id}/p${root.replace(".", "")}`;
   const heading = `${thread ? "Fil" : "Message"} Slack — #${shortcut.channel.name ?? shortcut.channel.id}\n${source}`;
-  return [heading, ...messages.map((message) => {
-    const author = message.username ?? message.user ?? "Slack";
-    const at = new Date(Number(message.ts) * 1000);
-    const date = Number.isNaN(at.getTime()) ? message.ts : at.toISOString();
-    // Slack escapes these three characters in mrkdwn. Keep its links and mentions as source text.
-    const text = [message.text, ...(message.attachments ?? [])].filter(Boolean).join("\n\n")
-      .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-    const files = (message.files ?? []).map((file) => `${file.title ?? file.name ?? "Pièce jointe"}${file.permalink ? `: ${file.permalink}` : " (à consulter dans Slack)"}`);
-    return `${author} — ${date}\n${[text, ...files].filter(Boolean).join("\n")}`;
-  })].join("\n\n");
+  return [heading, ...messages.map(formatMessage)].join("\n\n");
+}
+
+function formatMessage(message: Message): string {
+  const author = message.username ?? message.user ?? "Slack";
+  const at = new Date(Number(message.ts) * 1000);
+  const date = Number.isNaN(at.getTime()) ? message.ts : at.toISOString();
+  // Slack escapes these three characters in mrkdwn. Keep its links and mentions as source text.
+  const text = [message.text, ...(message.attachments ?? [])].filter(Boolean).join("\n\n")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const files = (message.files ?? []).map((file) => `${file.title ?? file.name ?? "Pièce jointe"}${file.permalink ? `: ${file.permalink}` : " (à consulter dans Slack)"}`);
+  return `${author} — ${date}\n${[text, ...files].filter(Boolean).join("\n")}`;
+}
+
+/** An alarm posted in a watched channel, as its investigation's first prompt quotes it. */
+export function formatAlarm(channel: { id: string; name?: string }, permalink: string | null, message: Message): string {
+  return [`Alarme Slack — #${channel.name ?? channel.id}${permalink ? `\n${permalink}` : ""}`, formatMessage(message)].join("\n\n");
 }

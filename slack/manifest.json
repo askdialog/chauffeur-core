@@ -21,7 +21,9 @@
       "bot": [
         "commands",
         "channels:history",
-        "groups:history"
+        "groups:history",
+        "channels:read",
+        "groups:read"
       ]
     },
     "redirect_urls": [
@@ -32,6 +34,13 @@
     "interactivity": {
       "is_enabled": true,
       "request_url": "https://YOUR-SERVICE-HOST/slack/actions"
+    },
+    "event_subscriptions": {
+      "request_url": "https://YOUR-SERVICE-HOST/slack/events",
+      "bot_events": [
+        "message.channels",
+        "message.groups"
+      ]
     },
     "socket_mode_enabled": false
   }

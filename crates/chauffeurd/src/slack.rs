@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::VecDeque,
     sync::{
         Mutex as StdMutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -38,6 +39,32 @@ pub struct Slack {
     pending: Mutex<Option<Pending>>,
     credential: StdMutex<Option<Option<String>>>,
     receive_down: AtomicBool,
+    alarms: StdMutex<Alarms>,
+}
+/// The alarms this desktop already opened, so that one the service delivers again is only
+/// acknowledged, and the acknowledgement the next poll carries.
+#[derive(Default)]
+struct Alarms {
+    opened: VecDeque<String>,
+    ack: Option<String>,
+}
+/// What a desktop poll brought: an import for the app, and an alarm for the daemon to investigate.
+#[derive(Debug)]
+pub struct Received {
+    pub delivery: SlackDelivery,
+    /// The alarm as the service quoted it, never opened before on this desktop.
+    pub alarm: Option<String>,
+}
+#[derive(Deserialize)]
+struct Polled {
+    link: Option<String>,
+    #[serde(default)]
+    alarm: Option<PolledAlarm>,
+}
+#[derive(Deserialize)]
+struct PolledAlarm {
+    id: String,
+    prompt: String,
 }
 fn unavailable() -> Error {
     Error::Unavailable("Connexion Slack indisponible ; réessaie dans Réglages → Slack.".into())
@@ -82,6 +109,7 @@ impl Slack {
             pending: Mutex::new(None),
             credential: StdMutex::new(None),
             receive_down: AtomicBool::new(false),
+            alarms: StdMutex::default(),
         }
     }
     /// The Slack service, without a trailing slash; refused while `[slack] url` is empty.
@@ -267,19 +295,32 @@ impl Slack {
         }
         Ok(())
     }
-    pub async fn receive(&self, params: SlackReceiveParams) -> Result<SlackDelivery> {
+    pub async fn receive(&self, params: SlackReceiveParams) -> Result<Received> {
         if params.ack.as_ref().is_some_and(|ack| !valid_token(ack)) {
             return Err(Error::BadRequest(
                 "Accusé de réception Slack invalide.".into(),
             ));
         }
-        let Some(token) = self.credential()? else {
-            return Ok(SlackDelivery { link: None });
+        let nothing = || Received {
+            delivery: SlackDelivery { link: None },
+            alarm: None,
         };
+        let Some(token) = self.credential()? else {
+            return Ok(nothing());
+        };
+        let alarms = !self.settings.get().slack.alarm_repos.is_empty();
+        // Taken before the poll: lost with a failed one, the service delivers the alarm again,
+        // and it is acknowledged then.
+        let alarm_ack = self.alarms.lock().unwrap().ack.take();
         let response = match client()?
             .post(format!("{}/slack/desktop", self.service()?))
             .bearer_auth(token)
-            .json(&params)
+            .json(&json!({
+                "focused": params.focused,
+                "ack": params.ack,
+                "alarms": alarms,
+                "alarm_ack": alarm_ack,
+            }))
             .send()
             .await
         {
@@ -296,10 +337,10 @@ impl Slack {
         if status == reqwest::StatusCode::UNAUTHORIZED {
             // An expired or revoked session is a desktop that is not connected, as without one:
             // Settings → Slack shows it signed out and Slack's modal says how to reconnect.
-            return Ok(SlackDelivery { link: None });
+            return Ok(nothing());
         }
-        let delivery: SlackDelivery = read(response).await.map_err(|_| offline())?;
-        if delivery
+        let polled: Polled = read(response).await.map_err(|_| offline())?;
+        if polled
             .link
             .as_ref()
             .is_some_and(|link| context_path(link).is_none())
@@ -307,7 +348,40 @@ impl Slack {
             tracing::warn!("the Slack imports service delivered an invalid link");
             return Err(unavailable());
         }
-        Ok(delivery)
+        let alarm = polled
+            .alarm
+            .filter(|alarm| alarms && valid_token(&alarm.id) && !alarm.prompt.trim().is_empty())
+            .and_then(|alarm| {
+                let mut state = self.alarms.lock().unwrap();
+                state.ack = Some(alarm.id.clone());
+                if state.opened.contains(&alarm.id) {
+                    return None;
+                }
+                if state.opened.len() >= 256 {
+                    state.opened.pop_front();
+                }
+                state.opened.push_back(alarm.id);
+                Some(alarm.prompt)
+            });
+        Ok(Received {
+            delivery: SlackDelivery { link: polled.link },
+            alarm,
+        })
+    }
+    /// Opens an exploration of `[slack] alarm_repos` whose first chat investigates `alarm`.
+    /// A failure is logged: the app's poll that brought the alarm must not fail with it.
+    pub async fn investigate(&self, workspaces: &crate::workspaces::WorkspaceManager, alarm: &str) {
+        let repos = self.settings.get().slack.alarm_repos.clone();
+        let params = chauffeur_protocol::client::CreateWorkspaceParams {
+            repos,
+            prompt: Some(investigation_prompt(alarm)),
+            explore: true,
+            background: true,
+            ..Default::default()
+        };
+        if let Err(error) = workspaces.create(params).await {
+            tracing::warn!(%error, "could not open the investigation of a Slack alarm");
+        }
     }
     /// Logs only when imports stop: the app polls every few seconds, offline for hours at times.
     fn receive_failed(&self, error: impl std::fmt::Display) -> Error {
@@ -341,6 +415,16 @@ impl Slack {
         }
         Ok(context)
     }
+}
+/// The first prompt of an alarm's exploration: the alarm as Slack shows it, then the request.
+fn investigation_prompt(alarm: &str) -> String {
+    format!(
+        "{}\n\nCette alarme vient d’arriver dans Slack. Enquête en lecture seule : ouvre les logs \
+         ou l’alarme qu’elle cite, trouve ce qui l’a déclenchée et pourquoi, dans le code et les \
+         données que tu peux lire, puis dis si elle demande une action, laquelle et avec quelle \
+         urgence.",
+        alarm.trim()
+    )
 }
 fn valid_token(value: &str) -> bool {
     value.len() == 43
@@ -433,6 +517,7 @@ mod tests {
                 })
                 .await
                 .unwrap()
+                .delivery
                 .link
                 .is_none()
         );
@@ -456,6 +541,10 @@ mod tests {
                 axum::http::StatusCode::from_u16(status).unwrap()
             }),
         );
+        signed_in(app, "").await
+    }
+    /// A signed-in daemon whose Slack service is `app`, with `settings` added under `[slack]`.
+    async fn signed_in(app: axum::Router, settings: &str) -> (tempfile::TempDir, Slack) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -468,13 +557,35 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("home")).unwrap();
         std::fs::write(
             &paths.settings,
-            format!("[slack]\nurl = \"http://127.0.0.1:{port}\"\n"),
+            format!("[slack]\nurl = \"http://127.0.0.1:{port}\"\n{settings}"),
         )
         .unwrap();
         let settings = std::sync::Arc::new(LiveSettings::load(&paths).unwrap());
         let slack = Slack::new(Secrets::for_paths(&paths), settings);
         *slack.credential.lock().unwrap() = Some(Some("a".repeat(43)));
         (dir, slack)
+    }
+    /// A service that delivers the same alarm at every poll, and the polls it received.
+    fn alarm_service() -> (
+        axum::Router,
+        std::sync::Arc<StdMutex<Vec<serde_json::Value>>>,
+    ) {
+        let polls = std::sync::Arc::new(StdMutex::new(Vec::new()));
+        let seen = polls.clone();
+        let app = axum::Router::new().route(
+            "/slack/desktop",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let seen = seen.clone();
+                async move {
+                    seen.lock().unwrap().push(body);
+                    axum::Json(json!({
+                        "link": null,
+                        "alarm": {"id": "b".repeat(43), "prompt": "Alarme Slack — #alarms"},
+                    }))
+                }
+            }),
+        );
+        (app, polls)
     }
     fn poll() -> SlackReceiveParams {
         SlackReceiveParams {
@@ -485,7 +596,34 @@ mod tests {
     #[tokio::test]
     async fn an_expired_session_waits_for_a_new_sign_in_instead_of_failing_every_poll() {
         let (_dir, slack) = signed_in_against(401).await;
-        assert!(slack.receive(poll()).await.unwrap().link.is_none());
+        let received = slack.receive(poll()).await.unwrap();
+        assert!(received.delivery.link.is_none() && received.alarm.is_none());
+    }
+    #[tokio::test]
+    async fn an_alarm_opens_once_and_its_acknowledgement_rides_the_next_poll() {
+        let (app, polls) = alarm_service();
+        let (_dir, slack) = signed_in(app, "alarm_repos = [\"api\"]\n").await;
+        let first = slack.receive(poll()).await.unwrap();
+        assert_eq!(first.alarm.as_deref(), Some("Alarme Slack — #alarms"));
+        // Delivered again before the service read the acknowledgement: nothing opens twice.
+        assert!(slack.receive(poll()).await.unwrap().alarm.is_none());
+        let polls = polls.lock().unwrap();
+        assert_eq!(polls[0]["alarms"], true);
+        assert_eq!(polls[0]["alarm_ack"], serde_json::Value::Null);
+        assert_eq!(polls[1]["alarm_ack"], "b".repeat(43));
+    }
+    #[tokio::test]
+    async fn a_desktop_without_alarm_repos_neither_asks_for_alarms_nor_opens_one() {
+        let (app, polls) = alarm_service();
+        let (_dir, slack) = signed_in(app, "").await;
+        assert!(slack.receive(poll()).await.unwrap().alarm.is_none());
+        assert_eq!(polls.lock().unwrap()[0]["alarms"], false);
+    }
+    #[test]
+    fn an_investigation_quotes_the_alarm_and_asks_for_a_read_only_diagnosis() {
+        let prompt = investigation_prompt("Alarme Slack — #alarms\n\nAWS — Errors\n");
+        assert!(prompt.starts_with("Alarme Slack — #alarms\n\nAWS — Errors\n\n"));
+        assert!(prompt.contains("lecture seule"));
     }
     #[tokio::test]
     async fn a_service_outage_says_chauffeur_retries_rather_than_sending_to_settings() {
