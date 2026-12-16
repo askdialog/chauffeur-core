@@ -1,6 +1,7 @@
 # Official extensions
 
-Settings → Extensions manages Database and Office. Both are installed and enabled by default.
+Settings → Extensions manages Database, Office and Linear Map
+([linear-map-extension](adr/linear-map-extension.md), proposed). All are installed and enabled by default.
 Updates are automatic by default, with a separate switch for each extension; turning this off
 keeps manual updates available. Disabling or removing an extension preserves its data and policy.
 

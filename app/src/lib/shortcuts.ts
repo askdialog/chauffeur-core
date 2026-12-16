@@ -68,6 +68,7 @@ export const SHORTCUTS: Record<Id, Shortcut> = {
   // The macOS menu's (File › Close Window); Linux has no menu.
   "window.close": { label: "Close the window", where: "Anywhere", mac: ["⇧⌘W"], other: [], fixed: true },
   "office.show": { label: "The 3D Office, and back", where: "Anywhere", mac: ["⇧⌘O"], terminal: "shell" },
+  "linear_map.show": { label: "The Linear Map, and back", where: "Anywhere", mac: ["⇧⌘L"], terminal: "shell" },
   "zoom.in": { label: "Zoom in", where: "Anywhere", mac: ["⌘=", "⌘+"], terminal: "shell" },
   "zoom.out": { label: "Zoom out", where: "Anywhere", mac: ["⌘-"], terminal: "shell" },
   "zoom.reset": { label: "Actual size", where: "Anywhere", mac: ["⌘0"], terminal: "shell" },
@@ -119,6 +120,7 @@ export const SHORTCUTS: Record<Id, Shortcut> = {
   "view.database": { label: "The Database view", where: "A workspace", mac: ["⌥⌘6"], other: ["⌥6"], terminal: "app" },
   "view.processes": { label: "The Processes view", where: "A workspace", mac: ["⌥⌘5"], other: ["⌥5"], terminal: "app" },
   "view.board": { label: "The Board view", where: "A workspace", mac: ["⌥⌘7"], other: ["⌥7"], terminal: "app" },
+  "view.agent_context": { label: "The Agent context view", where: "A workspace", mac: ["⌥⌘8"], other: ["⌥8"], terminal: "app" },
   "chat.find": { label: "Find in the chat", where: "A chat", mac: ["⌘F"], fixed: true },
   "find.step": { label: "Next or previous match", where: "A chat's find bar", mac: ["⌘G", "⇧⌘G"], fixed: true },
   "chat.top": { label: "The chat's first message", where: "A chat", mac: ["⌘↑"] },
@@ -441,6 +443,7 @@ const VIEW_KEYS: Array<[ViewId, Id]> = [
   ["processes", "view.processes"],
   ["database", "view.database"],
   ["board", "view.board"],
+  ["agent_context", "view.agent_context"],
 ];
 
 /** The shortcut that shows `view`, for its tab's tooltip. */

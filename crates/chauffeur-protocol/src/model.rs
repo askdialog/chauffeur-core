@@ -695,6 +695,69 @@ pub struct LinearState {
     pub color: String,
 }
 
+/// A Linear project as the Linear Map lists it (`linear.projects`).
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct LinearProjectSummary {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    /// Its status's name, e.g. `In Progress`.
+    pub status: Option<String>,
+    /// Its status's kind: `backlog`, `planned`, `started`, `paused`, `completed` or `canceled`.
+    pub status_type: Option<String>,
+    /// From 0 to 1, as Linear computes it.
+    pub progress: f64,
+    pub target_date: Option<String>,
+    pub lead: Option<String>,
+}
+
+/// A Linear project with its milestones and issues (`linear.project`): what the Linear Map
+/// draws as a tree.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct LinearProjectGraph {
+    pub project: LinearProjectSummary,
+    /// In the project's order.
+    pub milestones: Vec<LinearGraphMilestone>,
+    pub issues: Vec<LinearGraphIssue>,
+    /// Linear held more issues than were read.
+    pub truncated: bool,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct LinearGraphMilestone {
+    pub id: String,
+    pub name: String,
+    pub target_date: Option<String>,
+}
+
+/// An issue as the Linear Map draws it: its place in its project, its state and priority, and
+/// the issues it blocks.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct LinearGraphIssue {
+    pub identifier: String,
+    pub title: String,
+    pub url: String,
+    pub branch_name: Option<String>,
+    pub state: Option<String>,
+    /// `triage`, `backlog`, `unstarted`, `started`, `completed` or `canceled`.
+    pub state_type: Option<String>,
+    pub state_color: Option<String>,
+    /// Linear's: 0 none, 1 urgent, 2 high, 3 medium, 4 low.
+    pub priority: u8,
+    pub project: Option<String>,
+    pub project_name: Option<String>,
+    pub milestone: Option<String>,
+    /// The parent issue's identifier.
+    pub parent: Option<String>,
+    /// Identifiers of the issues this one blocks.
+    pub blocks: Vec<String>,
+    pub assignee: Option<String>,
+}
+
 /// A model from an agent's own catalog (Claude Code's `supportedModels`, Codex's `model/list`).
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 #[ts(export)]

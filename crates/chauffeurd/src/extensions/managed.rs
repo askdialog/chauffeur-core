@@ -87,6 +87,13 @@ pub fn registrations(bootstrap: PathBuf) -> Vec<Registration> {
             "askdialog/chauffeur-core",
             *include_bytes!("office.pub"),
         ),
+        (
+            ExtensionId::LinearMap,
+            "Linear Map",
+            "See your Linear projects and their agents as trees, and start tasks from them.",
+            "askdialog/chauffeur-core",
+            *include_bytes!("linear_map.pub"),
+        ),
     ]
     .into_iter()
     .map(|(id, name, description, repository, public_key)| {
@@ -104,6 +111,11 @@ pub fn registrations(bootstrap: PathBuf) -> Vec<Registration> {
                 ExtensionId::Office => {
                     &["Global 3D Office view", "Team presence, activity and calls"]
                 }
+                ExtensionId::LinearMap => &[
+                    "Global Linear Map view",
+                    "Workspace Agent context view",
+                    "Reads Linear; moves a started task to In Progress",
+                ],
             },
             build: Arc::new(move |daemon, paths, store| {
                 Arc::new(Managed::new(

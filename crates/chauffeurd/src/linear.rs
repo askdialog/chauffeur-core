@@ -6,7 +6,10 @@
 //! Linux, the Secret Service item `service=chauffeur-linear` (GNOME Keyring, KWallet…), else the
 //! file `~/.config/chauffeur/linear-api-key`.
 
-use chauffeur_protocol::model::{LinearIssue, LinearMilestone, LinearState, TicketRef};
+use chauffeur_protocol::model::{
+    LinearGraphIssue, LinearGraphMilestone, LinearIssue, LinearMilestone, LinearProjectGraph,
+    LinearProjectSummary, LinearState, TicketRef,
+};
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
@@ -434,6 +437,91 @@ impl Linear {
         Ok((id, states))
     }
 
+    /// The open projects of the user's teams, or those named like `text`, latest updated first.
+    pub async fn projects(&self, text: Option<&str>) -> Result<Vec<LinearProjectSummary>> {
+        let open = json!({ "type": { "nin": ["completed", "canceled"] } });
+        let filter = match text.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(text) => json!({ "name": { "containsIgnoreCase": text }, "status": open }),
+            None => json!({
+                "accessibleTeams": { "some": { "members": { "some": { "isMe": { "eq": true } } } } },
+                "status": open,
+            }),
+        };
+        let query = format!(
+            "query($filter: ProjectFilter) {{ projects(first: 50, filter: $filter, orderBy: updatedAt) {{ nodes {{ {PROJECT_FIELDS} }} }} }}"
+        );
+        let data = self.query(&query, json!({ "filter": filter })).await?;
+        Ok(data["projects"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(project_summary)
+            .collect())
+    }
+
+    /// A project, by id, slug id or URL, with its milestones and its issues but the canceled ones.
+    pub async fn project(&self, key: &str) -> Result<LinearProjectGraph> {
+        let id = project_key(key);
+        let query = format!(
+            "query($id: String!) {{ project(id: $id) {{ {PROJECT_FIELDS} projectMilestones(first: 50) {{ nodes {{ id name targetDate sortOrder }} }} issues(first: {GRAPH_ISSUES}, filter: {{ state: {{ type: {{ neq: \"canceled\" }} }} }}) {{ pageInfo {{ hasNextPage }} nodes {{ {GRAPH_ISSUE_FIELDS} }} }} }} }}"
+        );
+        let data = self.query(&query, json!({ "id": id })).await?;
+        let node = &data["project"];
+        let project = project_summary(node)
+            .ok_or_else(|| Error::not_found(format!("Linear project {key}")))?;
+        let mut milestones: Vec<&Value> = node["projectMilestones"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .collect();
+        milestones.sort_by(|a, b| {
+            let order = |n: &Value| n["sortOrder"].as_f64().unwrap_or(0.0);
+            order(a).total_cmp(&order(b))
+        });
+        Ok(LinearProjectGraph {
+            project,
+            milestones: milestones
+                .into_iter()
+                .filter_map(|m| {
+                    Some(LinearGraphMilestone {
+                        id: m["id"].as_str()?.to_string(),
+                        name: m["name"].as_str()?.to_string(),
+                        target_date: m["targetDate"].as_str().map(String::from),
+                    })
+                })
+                .collect(),
+            issues: node["issues"]["nodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(graph_issue)
+                .collect(),
+            truncated: node["issues"]["pageInfo"]["hasNextPage"]
+                .as_bool()
+                .unwrap_or(false),
+        })
+    }
+
+    /// Issues by identifier, as the Linear Map draws them; those Linear does not know are left out.
+    pub async fn graph_issues(&self, identifiers: &[String]) -> Result<Vec<LinearGraphIssue>> {
+        if identifiers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let params: Vec<String> = (0..identifiers.len())
+            .map(|i| format!("$i{i}: String!"))
+            .collect();
+        let fields: Vec<String> = (0..identifiers.len())
+            .map(|i| format!("i{i}: issue(id: $i{i}) {{ {GRAPH_ISSUE_FIELDS} }}"))
+            .collect();
+        let query = format!("query({}) {{ {} }}", params.join(", "), fields.join(" "));
+        let data = self
+            .query_partial(&query, numbered("i", identifiers))
+            .await?;
+        Ok((0..identifiers.len())
+            .filter_map(|i| graph_issue(&data[format!("i{i}")]))
+            .collect())
+    }
+
     async fn update_state(&self, id: &str, state: &str) -> Result<()> {
         self.query(
             "mutation($id: String!, $state: String!) { issueUpdate(id: $id, input: { stateId: $state }) { success } }",
@@ -573,6 +661,65 @@ fn errors_of(body: &Value) -> Option<String> {
         .filter_map(|e| e.get("message").and_then(Value::as_str))
         .collect();
     (!errors.is_empty()).then(|| messages.join("; "))
+}
+
+const PROJECT_FIELDS: &str = "id name url progress targetDate status { name type } lead { name }";
+
+/// Issues of a project read at once: Linear's query complexity grows with their relations.
+const GRAPH_ISSUES: usize = 150;
+
+const GRAPH_ISSUE_FIELDS: &str = "identifier title url branchName priority state { name type color } project { id name } projectMilestone { id } parent { identifier } assignee { name } relations(first: 20) { nodes { type relatedIssue { identifier } } }";
+
+/// The id Linear's `project(id:)` takes from an id, a slug id or a project's URL
+/// (`…/project/<name>-<slug id>/overview`).
+fn project_key(key: &str) -> String {
+    let key = key.trim();
+    match key.split_once("/project/") {
+        Some((_, rest)) => {
+            let slug = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+            slug.rsplit('-').next().unwrap_or(slug).to_string()
+        }
+        None => key.to_string(),
+    }
+}
+
+fn project_summary(node: &Value) -> Option<LinearProjectSummary> {
+    Some(LinearProjectSummary {
+        id: node["id"].as_str()?.to_string(),
+        name: node["name"].as_str()?.to_string(),
+        url: node["url"].as_str().unwrap_or_default().to_string(),
+        status: node["status"]["name"].as_str().map(String::from),
+        status_type: node["status"]["type"].as_str().map(String::from),
+        progress: node["progress"].as_f64().unwrap_or(0.0),
+        target_date: node["targetDate"].as_str().map(String::from),
+        lead: node["lead"]["name"].as_str().map(String::from),
+    })
+}
+
+fn graph_issue(node: &Value) -> Option<LinearGraphIssue> {
+    let text = |value: &Value| value.as_str().map(String::from);
+    Some(LinearGraphIssue {
+        identifier: node["identifier"].as_str()?.to_string(),
+        title: node["title"].as_str().unwrap_or_default().to_string(),
+        url: node["url"].as_str().unwrap_or_default().to_string(),
+        branch_name: text(&node["branchName"]),
+        state: text(&node["state"]["name"]),
+        state_type: text(&node["state"]["type"]),
+        state_color: text(&node["state"]["color"]),
+        priority: node["priority"].as_u64().unwrap_or(0).min(4) as u8,
+        project: text(&node["project"]["id"]),
+        project_name: text(&node["project"]["name"]),
+        milestone: text(&node["projectMilestone"]["id"]),
+        parent: text(&node["parent"]["identifier"]),
+        blocks: node["relations"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["type"].as_str() == Some("blocks"))
+            .filter_map(|r| text(&r["relatedIssue"]["identifier"]))
+            .collect(),
+        assignee: text(&node["assignee"]["name"]),
+    })
 }
 
 /// What the EOW board needs of an issue: its project, if any, and whether someone is assigned.
@@ -794,6 +941,39 @@ pub fn briefing_sections(text: &str, identifiers: &[String]) -> HashMap<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_is_named_by_id_slug_or_url() {
+        assert_eq!(project_key("2f1c-uuid"), "2f1c-uuid");
+        assert_eq!(
+            project_key("https://linear.app/acme/project/checkout-v2-8a7b6c5d4e3f/overview"),
+            "8a7b6c5d4e3f"
+        );
+        assert_eq!(
+            project_key("https://linear.app/acme/project/checkout-8a7b6c5d4e3f"),
+            "8a7b6c5d4e3f"
+        );
+    }
+
+    #[test]
+    fn a_graph_issue_keeps_only_the_issues_it_blocks() {
+        let node = json!({
+            "identifier": "DEC-1", "title": "Flag", "url": "u", "branchName": "dec-1-flag", "priority": 2,
+            "state": { "name": "Todo", "type": "unstarted", "color": "#aaa" },
+            "project": { "id": "p", "name": "Checkout" }, "projectMilestone": { "id": "m" },
+            "parent": null, "assignee": null,
+            "relations": { "nodes": [
+                { "type": "blocks", "relatedIssue": { "identifier": "DEC-2" } },
+                { "type": "related", "relatedIssue": { "identifier": "DEC-3" } },
+            ] },
+        });
+        let issue = graph_issue(&node).unwrap();
+        assert_eq!(issue.blocks, vec!["DEC-2".to_string()]);
+        assert_eq!(issue.priority, 2);
+        assert_eq!(issue.milestone.as_deref(), Some("m"));
+        assert_eq!(issue.project_name.as_deref(), Some("Checkout"));
+        assert!(graph_issue(&Value::Null).is_none());
+    }
 
     #[test]
     fn milestones_still_to_reach_come_nearest_first_with_their_open_issues() {

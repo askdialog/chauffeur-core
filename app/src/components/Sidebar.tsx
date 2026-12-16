@@ -1,4 +1,5 @@
 import type { ChatProgress, OpenApp, SectionInfo, WorkspaceInfo } from "@chauffeur/protocol";
+import { viewAvailable } from "@/lib/extensions";
 import {
   AlarmClock,
   Archive,
@@ -43,6 +44,7 @@ import {
   Users,
   X,
   type LucideIcon,
+  Network,
 } from "lucide-react";
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -90,6 +92,7 @@ import {
   setWorkspaceSection,
   showFindRoutines,
   showNewRoutine,
+  showLinearMap,
   showOffice,
   toast,
   upsertWorkspace,
@@ -163,6 +166,7 @@ export function Sidebar() {
   const loaded = useApp((s) => s.workspacesLoaded);
   const connection = useApp((s) => s.connection);
   const officeEnabled = useApp((s) => s.officeEnabled);
+  const linearMapEnabled = useApp((s) => viewAvailable(s.extensions, "linear_map"));
   const sidebarWidth = useApp((s) => s.sidebarWidth);
   const groups = useMemo(() => sidebarGroups(workspaces, sections), [workspaces, sections]);
   const routines = useApp((s) => s.routines);
@@ -483,6 +487,7 @@ export function Sidebar() {
             <Package size={14} />
           </IconButton>
           {officeEnabled && <OfficeButton />}
+          {linearMapEnabled && <LinearMapButton />}
           <MentionsButton />
           <PowerIndicator />
           <BatchPill />
@@ -600,6 +605,15 @@ function BatchPill() {
       {counts.running > 0 ? <Spinner size={10} /> : <ArrowRightLeft size={11} />}
       {copy.batchPill(batch.items.length - counts.running, batch.items.length)}
     </button>
+  );
+}
+
+/** Opens the Linear Map, which folds the sidebar; its own "Workspaces" button (⌘B) comes back. */
+function LinearMapButton() {
+  return (
+    <IconButton title={`Linear Map: your projects and their agents (${kbd("⇧⌘L")})`} onClick={() => showLinearMap(true)} data-testid="linear-map-button">
+      <Network size={14} />
+    </IconButton>
   );
 }
 

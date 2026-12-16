@@ -28,6 +28,7 @@ pub fn slug(id: ExtensionId) -> &'static str {
     match id {
         ExtensionId::Database => "database",
         ExtensionId::Office => "office",
+        ExtensionId::LinearMap => "linear_map",
     }
 }
 
