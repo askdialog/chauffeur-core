@@ -25,7 +25,7 @@ pub const API_KEY: SecretName<'static> = SecretName {
 };
 
 const ISSUE_FIELDS: &str = r#"
-    id identifier title url branchName description
+    id identifier title url branchName description updatedAt
     state { name type position }
     team { key }
     assignee { name }
@@ -46,6 +46,8 @@ pub struct IssueDetails {
     pub id: String,
     pub state_type: Option<String>,
     pub comments: Vec<(String, String)>,
+    /// Linear's `updatedAt` when it was read.
+    pub updated_at: Option<String>,
 }
 
 impl Linear {
@@ -163,6 +165,7 @@ impl Linear {
             id: node["id"].as_str().unwrap_or_default().to_string(),
             state_type: node["state"]["type"].as_str().map(String::from),
             comments,
+            updated_at: node["updatedAt"].as_str().map(String::from),
         })
     }
 
@@ -359,13 +362,14 @@ impl Linear {
         Ok(issues)
     }
 
-    /// Moves an issue to its team's first "started" state, unless it is already started or done.
-    pub async fn start(&self, details: &IssueDetails) -> Result<bool> {
+    /// Moves an issue to its team's first "started" state, unless it is already started or done;
+    /// moved, Linear's new `updatedAt` (empty when Linear did not say it).
+    pub async fn start(&self, details: &IssueDetails) -> Result<Option<String>> {
         if matches!(
             details.state_type.as_deref(),
             Some("started" | "completed" | "canceled")
         ) {
-            return Ok(false);
+            return Ok(None);
         }
         let (_, states) = self.team_states(&details.id).await?;
         let started: Vec<&LinearState> = states.iter().filter(|s| s.kind == "started").collect();
@@ -374,10 +378,13 @@ impl Linear {
             .find(|s| s.name == "In Progress")
             .or(started.first());
         let Some(state) = preferred else {
-            return Ok(false);
+            return Ok(None);
         };
-        self.update_state(&details.id, &state.id).await?;
-        Ok(true)
+        Ok(Some(
+            self.update_state(&details.id, &state.id)
+                .await?
+                .unwrap_or_default(),
+        ))
     }
 
     /// The workflow states of the issue's team, in Linear's order: by kind (triage first,
@@ -522,13 +529,16 @@ impl Linear {
             .collect())
     }
 
-    async fn update_state(&self, id: &str, state: &str) -> Result<()> {
-        self.query(
-            "mutation($id: String!, $state: String!) { issueUpdate(id: $id, input: { stateId: $state }) { success } }",
+    /// Moves the issue; Linear's new `updatedAt` for it.
+    async fn update_state(&self, id: &str, state: &str) -> Result<Option<String>> {
+        let data = self.query(
+            "mutation($id: String!, $state: String!) { issueUpdate(id: $id, input: { stateId: $state }) { success issue { updatedAt } } }",
             json!({ "id": id, "state": state }),
         )
         .await?;
-        Ok(())
+        Ok(data["issueUpdate"]["issue"]["updatedAt"]
+            .as_str()
+            .map(String::from))
     }
 }
 
@@ -668,7 +678,7 @@ const PROJECT_FIELDS: &str = "id name url progress targetDate status { name type
 /// Issues of a project read at once: Linear's query complexity grows with their relations.
 const GRAPH_ISSUES: usize = 150;
 
-const GRAPH_ISSUE_FIELDS: &str = "identifier title url branchName priority state { name type color } project { id name } projectMilestone { id } parent { identifier } assignee { name } relations(first: 20) { nodes { type relatedIssue { identifier } } }";
+const GRAPH_ISSUE_FIELDS: &str = "identifier title url branchName priority state { name type color } project { id name } projectMilestone { id } parent { identifier } assignee { name } updatedAt relations(first: 20) { nodes { type relatedIssue { identifier } } }";
 
 /// The id Linear's `project(id:)` takes from an id, a slug id or a project's URL
 /// (`…/project/<name>-<slug id>/overview`).
@@ -719,6 +729,7 @@ fn graph_issue(node: &Value) -> Option<LinearGraphIssue> {
             .filter_map(|r| text(&r["relatedIssue"]["identifier"]))
             .collect(),
         assignee: text(&node["assignee"]["name"]),
+        updated_at: text(&node["updatedAt"]),
     })
 }
 
@@ -780,6 +791,7 @@ fn ticket(node: &Value) -> Option<TicketRef> {
         identifier: node["identifier"].as_str()?.to_string(),
         title: node["title"].as_str().map(String::from),
         url: node["url"].as_str().map(String::from),
+        updated_at: None,
     })
 }
 
@@ -1070,6 +1082,7 @@ mod tests {
             })),
             id: String::new(),
             state_type: None,
+            updated_at: None,
             comments: vec![("Bob".into(), "a comment".into())],
         }
     }

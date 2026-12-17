@@ -90,6 +90,12 @@ pub struct TicketRef {
     pub identifier: String,
     pub title: Option<String>,
     pub url: Option<String>,
+    /// When Linear last changed the ticket as Chauffeur knows it: read into the briefing, or
+    /// moved to In Progress by Chauffeur. A later `updatedAt` in Linear means the agents' briefing
+    /// is behind (docs/adr/linear-ticket-changes.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub updated_at: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
@@ -756,6 +762,8 @@ pub struct LinearGraphIssue {
     /// Identifiers of the issues this one blocks.
     pub blocks: Vec<String>,
     pub assignee: Option<String>,
+    /// When Linear last changed the issue.
+    pub updated_at: Option<String>,
 }
 
 /// A model from an agent's own catalog (Claude Code's `supportedModels`, Codex's `model/list`).

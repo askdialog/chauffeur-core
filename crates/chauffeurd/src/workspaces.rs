@@ -1259,11 +1259,14 @@ impl WorkspaceManager {
                     .any(|t| t.eq_ignore_ascii_case(&i.issue.identifier))
             }) {
                 match d.linear.start(details).await {
-                    Ok(true) => self.progress(
-                        &row.id,
-                        format!("{} moved to In Progress", details.issue.identifier),
-                    ),
-                    Ok(false) => {}
+                    Ok(Some(updated_at)) => {
+                        self.stamp_ticket(&row.id, &details.issue.identifier, updated_at);
+                        self.progress(
+                            &row.id,
+                            format!("{} moved to In Progress", details.issue.identifier),
+                        )
+                    }
+                    Ok(None) => {}
                     Err(error) => self.warn(
                         &row.id,
                         format!("could not start {}: {error}", details.issue.identifier),
@@ -1466,6 +1469,7 @@ impl WorkspaceManager {
                         identifier: issue.issue.identifier.clone(),
                         title: Some(issue.issue.title.clone()),
                         url: Some(issue.issue.url.clone()),
+                        updated_at: issue.updated_at.clone(),
                     });
                     for child in &issue.issue.children {
                         if !refs.iter().any(|t| t.identifier == child.identifier) {
@@ -1478,6 +1482,7 @@ impl WorkspaceManager {
                     identifier,
                     title: None,
                     url: None,
+                    updated_at: None,
                 }),
             }
         }
@@ -1583,6 +1588,28 @@ impl WorkspaceManager {
         Ok(())
     }
 
+    /// Records Linear's `updatedAt` after Chauffeur itself changed the ticket (its move to In
+    /// Progress), so that its own write never reads as a change the agents have not seen.
+    fn stamp_ticket(&self, workspace_id: &str, identifier: &str, updated_at: String) {
+        if updated_at.is_empty() {
+            return;
+        }
+        let d = self.d();
+        let stamped = (|| -> Result<()> {
+            let mut tickets = self.row(workspace_id)?.tickets;
+            let Some(ticket) = tickets.iter_mut().find(|t| t.identifier == identifier) else {
+                return Ok(());
+            };
+            ticket.updated_at = Some(updated_at);
+            d.store.set_workspace_tickets(workspace_id, &tickets)?;
+            self.publish(workspace_id);
+            Ok(())
+        })();
+        if let Err(error) = stamped {
+            tracing::warn!(%error, identifier, "could not record the ticket's last change");
+        }
+    }
+
     fn ticket_lock(&self, workspace_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.ticket_locks
             .lock()
@@ -1626,11 +1653,14 @@ impl WorkspaceManager {
         if d.settings.get().linear_start_tickets && !row.explore {
             for details in &update.attached {
                 match d.linear.start(details).await {
-                    Ok(true) => self.progress(
-                        &row.id,
-                        format!("{} moved to In Progress", details.issue.identifier),
-                    ),
-                    Ok(false) => {}
+                    Ok(Some(updated_at)) => {
+                        self.stamp_ticket(&row.id, &details.issue.identifier, updated_at);
+                        self.progress(
+                            &row.id,
+                            format!("{} moved to In Progress", details.issue.identifier),
+                        )
+                    }
+                    Ok(None) => {}
                     Err(error) => {
                         let warning =
                             format!("could not start {}: {error}", details.issue.identifier);
@@ -1722,6 +1752,7 @@ impl WorkspaceManager {
                             identifier: identifier.clone(),
                             title: None,
                             url: None,
+                            updated_at: None,
                         })
                         .collect(),
                     Vec::new(),
@@ -4090,6 +4121,7 @@ mod tests {
             identifier: identifier.into(),
             title: Some(format!("{identifier} title")),
             url: None,
+            updated_at: None,
         }
     }
 

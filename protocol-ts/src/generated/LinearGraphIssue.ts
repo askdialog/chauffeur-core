@@ -20,4 +20,8 @@ parent: string | null,
 /**
  * Identifiers of the issues this one blocks.
  */
-blocks: Array<string>, assignee: string | null, };
+blocks: Array<string>, assignee: string | null, 
+/**
+ * When Linear last changed the issue.
+ */
+updated_at: string | null, };

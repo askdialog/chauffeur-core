@@ -544,6 +544,7 @@ async fn ticket(d: &Daemon, branch: &str) -> Option<TicketRef> {
         identifier: details.issue.identifier,
         title: Some(details.issue.title),
         url: Some(details.issue.url),
+        updated_at: None,
     })
 }
 
