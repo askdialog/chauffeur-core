@@ -198,6 +198,7 @@ import type { LinearIssue } from "./LinearIssue";
 import type { LinearIssueParams } from "./LinearIssueParams";
 import type { LinearIssuesParams } from "./LinearIssuesParams";
 import type { LinearIssuesResult } from "./LinearIssuesResult";
+import type { LinearLoneIssuesParams } from "./LinearLoneIssuesParams";
 import type { LinearProjectGraph } from "./LinearProjectGraph";
 import type { LinearProjectParams } from "./LinearProjectParams";
 import type { LinearProjectsParams } from "./LinearProjectsParams";
@@ -692,6 +693,7 @@ export type ClientMethods = {
   "linear.projects": [LinearProjectsParams, LinearProjectsResult];
   "linear.project": [LinearProjectParams, LinearProjectGraph];
   "linear.issues": [LinearIssuesParams, LinearIssuesResult];
+  "linear.lone_issues": [LinearLoneIssuesParams, LinearIssuesResult];
   "news.state": [EmptyParams, NewsState];
   "news.mark_read": [NewsMarkReadParams, EmptyParams];
   "news.add_feed": [NewsFeedParams, NewsState];
@@ -1141,6 +1143,7 @@ export const METHOD_NAMES = [
   "linear.projects",
   "linear.project",
   "linear.issues",
+  "linear.lone_issues",
   "news.state",
   "news.mark_read",
   "news.add_feed",

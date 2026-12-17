@@ -895,6 +895,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::LinearProjects(_)
         | ClientCall::LinearProject(_)
         | ClientCall::LinearIssues(_)
+        | ClientCall::LinearLoneIssues(_)
             if !daemon.settings.get().linear_enabled =>
         {
             Err(Error::Unavailable(
@@ -950,6 +951,18 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         }),
         ClientCall::LinearProject(params) => {
             to_value(daemon.linear.project(&params.project).await?)
+        }
+        ClientCall::LinearLoneIssues(params) => {
+            if let Some(since) = &params.completed_since {
+                chrono::DateTime::parse_from_rfc3339(since)
+                    .map_err(|_| Error::BadRequest(format!("{since:?} is not an RFC 3339 date")))?;
+            }
+            to_value(LinearIssuesResult {
+                issues: daemon
+                    .linear
+                    .lone_issues(params.completed_since.as_deref())
+                    .await?,
+            })
         }
         ClientCall::LinearIssues(params) => {
             if params.identifiers.len() > 50 {

@@ -716,6 +716,9 @@ pub struct LinearProjectSummary {
     pub progress: f64,
     pub target_date: Option<String>,
     pub lead: Option<String>,
+    /// The lead's Linear user id and avatar, for the Linear Map's people.
+    pub lead_id: Option<String>,
+    pub lead_avatar_url: Option<String>,
 }
 
 /// A Linear project with its milestones and issues (`linear.project`): what the Linear Map
@@ -762,8 +765,25 @@ pub struct LinearGraphIssue {
     /// Identifiers of the issues this one blocks.
     pub blocks: Vec<String>,
     pub assignee: Option<String>,
+    /// The assignee's Linear user id and avatar, for the Linear Map's people.
+    pub assignee_id: Option<String>,
+    pub assignee_avatar_url: Option<String>,
     /// When Linear last changed the issue.
     pub updated_at: Option<String>,
+    /// When it was completed, if it was.
+    pub completed_at: Option<String>,
+    /// The cycle it is planned in, if any.
+    pub cycle: Option<LinearCycle>,
+}
+
+/// A team's cycle, as an issue names it.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct LinearCycle {
+    pub id: String,
+    pub number: u32,
+    pub starts_at: Option<String>,
+    pub ends_at: Option<String>,
 }
 
 /// A model from an agent's own catalog (Claude Code's `supportedModels`, Codex's `model/list`).

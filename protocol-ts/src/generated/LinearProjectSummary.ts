@@ -15,4 +15,8 @@ status_type: string | null,
 /**
  * From 0 to 1, as Linear computes it.
  */
-progress: number, target_date: string | null, lead: string | null, };
+progress: number, target_date: string | null, lead: string | null, 
+/**
+ * The lead's Linear user id and avatar, for the Linear Map's people.
+ */
+lead_id: string | null, lead_avatar_url: string | null, };

@@ -1324,6 +1324,12 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         LinearIssues(LinearIssuesParams) -> LinearIssuesResult,
+        /// The issues of the user's teams that belong to no project, open or completed since a
+        /// moment, a hundred at most: the Linear Map's tasks without a project.
+        #[serde(rename = "linear.lone_issues")]
+        #[access(User)]
+        #[relay(Local)]
+        LinearLoneIssues(LinearLoneIssuesParams) -> LinearIssuesResult,
         /// The Office's news kiosk: Hacker News and the user's feeds, each fetched again first when
         /// its last fetch is 15 minutes old.
         #[serde(rename = "news.state")]
@@ -4048,6 +4054,15 @@ pub struct LinearProjectsResult {
 pub struct LinearProjectParams {
     /// The project's id, slug id or URL.
     pub project: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, Default)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct LinearLoneIssuesParams {
+    /// RFC 3339: also the issues completed since then; none: only the open ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_since: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

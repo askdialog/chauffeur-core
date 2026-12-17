@@ -132,6 +132,8 @@ export type AppState = {
   createOpen: boolean;
   createWorkspaceShare: string;
   createPrefill: string;
+  /** Repos a caller chose for the next "New workspace" (`prefillCreate`), read once by the dialog. */
+  createRepos: string[] | null;
   /** The experiment whose fix the create dialog starts: a decision is recorded once the workspace exists. */
   createReview: { experimentId: string | null; title: string } | null;
   /** The create dialog opens on an exploration rather than a workspace. */
@@ -269,6 +271,7 @@ export const useApp = create<AppState>(() => ({
   createOpen: false,
   createWorkspaceShare: "",
   createPrefill: "",
+  createRepos: null,
   createReview: null,
   createExplore: false,
   createParent: null,
@@ -833,9 +836,14 @@ export function openCreate(open = true, explore = false, parent: string | null =
 }
 
 /** Prefills a new workspace, appending context when the user already has a form open. */
-export function prefillCreate(prompt: string) {
+/**
+ * Opens "New workspace" with `prompt` in its composer (added to what it holds) and, when the dialog
+ * is not open yet, `repos` chosen instead of the default ones (an extension's "New task here").
+ */
+export function prefillCreate(prompt: string, options: { repos?: string[] } = {}) {
   if (inBrowserOffice) return toast(IN_THE_APP);
   set((s) => ({
+    createRepos: !s.createOpen && options.repos?.length ? options.repos : s.createRepos,
     createOpen: true,
     createWorkspaceShare: s.createOpen ? s.createWorkspaceShare : "",
     createPrefill: s.createPrefill ? `${s.createPrefill}\n\n${prompt}` : prompt,

@@ -7,8 +7,8 @@
 //! file `~/.config/chauffeur/linear-api-key`.
 
 use chauffeur_protocol::model::{
-    LinearGraphIssue, LinearGraphMilestone, LinearIssue, LinearMilestone, LinearProjectGraph,
-    LinearProjectSummary, LinearState, TicketRef,
+    LinearCycle, LinearGraphIssue, LinearGraphMilestone, LinearIssue, LinearMilestone,
+    LinearProjectGraph, LinearProjectSummary, LinearState, TicketRef,
 };
 use std::collections::HashMap;
 
@@ -509,6 +509,35 @@ impl Linear {
         })
     }
 
+    /// The issues of the user's teams in no project: open ones, and with `completed_since` those
+    /// completed since then; the latest updated first, a hundred at most.
+    pub async fn lone_issues(
+        &self,
+        completed_since: Option<&str>,
+    ) -> Result<Vec<LinearGraphIssue>> {
+        let mut filter = json!({
+            "project": { "null": true },
+            "team": { "members": { "some": { "isMe": { "eq": true } } } },
+            "state": { "type": { "neq": "canceled" } },
+        });
+        filter["or"] = match completed_since {
+            Some(since) => {
+                json!([{ "completedAt": { "null": true } }, { "completedAt": { "gt": since } }])
+            }
+            None => json!([{ "completedAt": { "null": true } }]),
+        };
+        let query = format!(
+            "query($filter: IssueFilter) {{ issues(first: 100, filter: $filter, orderBy: updatedAt) {{ nodes {{ {GRAPH_ISSUE_FIELDS} }} }} }}"
+        );
+        let data = self.query(&query, json!({ "filter": filter })).await?;
+        Ok(data["issues"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(graph_issue)
+            .collect())
+    }
+
     /// Issues by identifier, as the Linear Map draws them; those Linear does not know are left out.
     pub async fn graph_issues(&self, identifiers: &[String]) -> Result<Vec<LinearGraphIssue>> {
         if identifiers.is_empty() {
@@ -673,12 +702,13 @@ fn errors_of(body: &Value) -> Option<String> {
     (!errors.is_empty()).then(|| messages.join("; "))
 }
 
-const PROJECT_FIELDS: &str = "id name url progress targetDate status { name type } lead { name }";
+const PROJECT_FIELDS: &str =
+    "id name url progress targetDate status { name type } lead { id name avatarUrl }";
 
 /// Issues of a project read at once: Linear's query complexity grows with their relations.
 const GRAPH_ISSUES: usize = 150;
 
-const GRAPH_ISSUE_FIELDS: &str = "identifier title url branchName priority state { name type color } project { id name } projectMilestone { id } parent { identifier } assignee { name } updatedAt relations(first: 20) { nodes { type relatedIssue { identifier } } }";
+const GRAPH_ISSUE_FIELDS: &str = "identifier title url branchName priority state { name type color } project { id name } projectMilestone { id } parent { identifier } assignee { id name avatarUrl } updatedAt completedAt cycle { id number startsAt endsAt } relations(first: 20) { nodes { type relatedIssue { identifier } } }";
 
 /// The id Linear's `project(id:)` takes from an id, a slug id or a project's URL
 /// (`…/project/<name>-<slug id>/overview`).
@@ -703,6 +733,8 @@ fn project_summary(node: &Value) -> Option<LinearProjectSummary> {
         progress: node["progress"].as_f64().unwrap_or(0.0),
         target_date: node["targetDate"].as_str().map(String::from),
         lead: node["lead"]["name"].as_str().map(String::from),
+        lead_id: node["lead"]["id"].as_str().map(String::from),
+        lead_avatar_url: node["lead"]["avatarUrl"].as_str().map(String::from),
     })
 }
 
@@ -729,7 +761,19 @@ fn graph_issue(node: &Value) -> Option<LinearGraphIssue> {
             .filter_map(|r| text(&r["relatedIssue"]["identifier"]))
             .collect(),
         assignee: text(&node["assignee"]["name"]),
+        assignee_id: text(&node["assignee"]["id"]),
+        assignee_avatar_url: text(&node["assignee"]["avatarUrl"]),
         updated_at: text(&node["updatedAt"]),
+        completed_at: text(&node["completedAt"]),
+        cycle: (|| {
+            let cycle = &node["cycle"];
+            Some(LinearCycle {
+                id: cycle["id"].as_str()?.to_string(),
+                number: cycle["number"].as_u64().unwrap_or(0) as u32,
+                starts_at: text(&cycle["startsAt"]),
+                ends_at: text(&cycle["endsAt"]),
+            })
+        })(),
     })
 }
 
