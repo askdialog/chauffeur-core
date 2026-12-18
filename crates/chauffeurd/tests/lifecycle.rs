@@ -4744,7 +4744,9 @@ async fn fake_linear(state: Arc<FakeLinear>) -> String {
                     .unwrap()
                     .push((id.to_string(), state.to_string())),
             }
-            return Json(json!({ "data": { "issueUpdate": { "success": true } } }));
+            return Json(
+                json!({ "data": { "issueUpdate": { "success": true, "issue": { "updatedAt": "2026-12-01T10:05:00.000Z" } } } }),
+            );
         }
         if query.contains("states(") {
             // Not in Linear's order, which the daemon puts them back in.
@@ -4766,7 +4768,7 @@ async fn fake_linear(state: Arc<FakeLinear>) -> String {
         Json(json!({ "data": { "issue": {
             "id": id, "identifier": id, "title": title,
             "url": format!("https://linear.app/acme/issue/{id}"), "branchName": null,
-            "description": format!("What {id} asks."),
+            "description": format!("What {id} asks."), "updatedAt": "2026-12-01T10:00:00.000Z",
             "state": { "name": "Todo", "type": "unstarted", "position": 0.0 },
             "team": { "key": "DEC" }, "assignee": null, "parent": null,
             "children": { "nodes": [] }, "comments": { "nodes": [] }
@@ -4906,6 +4908,13 @@ async fn tickets_are_read_from_linear_when_attached_refreshed_or_found_missing()
     assert!(read(&briefing).contains("What ABC-1 asks."));
     assert!(read(&root.join("CLAUDE.md")).contains("Linear tickets: ABC-1 (Facet filters)"));
     assert_eq!(*linear.started.lock().unwrap(), ["ABC-1"]);
+    // Chauffeur's own move is recorded as the last change the agents know of.
+    assert_eq!(
+        d.workspaces.get(&ws.id).unwrap().tickets[0]
+            .updated_at
+            .as_deref(),
+        Some("2026-12-01T10:05:00.000Z")
+    );
     assert!(read(&log).contains("session.close_idle"));
     d.chats.send(&chat.id, "and now?").await.unwrap();
     let starts: Vec<String> = read(&log)
@@ -5083,6 +5092,7 @@ fn workspaces_without_a_title_take_their_first_tickets_title_once_migrated() {
         identifier: identifier.into(),
         title: title.map(String::from),
         url: None,
+        updated_at: None,
     };
     let row = |id: &str, tickets: Vec<TicketRef>, title: Option<&str>, state| WorkspaceRow {
         id: id.into(),
@@ -11402,6 +11412,7 @@ fn only_a_title_chauffeur_chose_is_named_again_from_the_conversation() {
         identifier: "XYZ-1".into(),
         title: None,
         url: None,
+        updated_at: None,
     };
     let row = |id: &str, tickets: Vec<TicketRef>, title_source: Option<TitleSource>, state| {
         WorkspaceRow {

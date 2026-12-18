@@ -196,10 +196,18 @@ import type { JukeboxResolveParams } from "./JukeboxResolveParams";
 import type { JukeboxStream } from "./JukeboxStream";
 import type { LinearIssue } from "./LinearIssue";
 import type { LinearIssueParams } from "./LinearIssueParams";
+import type { LinearIssuesParams } from "./LinearIssuesParams";
+import type { LinearIssuesResult } from "./LinearIssuesResult";
+import type { LinearLoneIssuesParams } from "./LinearLoneIssuesParams";
+import type { LinearProjectGraph } from "./LinearProjectGraph";
+import type { LinearProjectParams } from "./LinearProjectParams";
+import type { LinearProjectsParams } from "./LinearProjectsParams";
+import type { LinearProjectsResult } from "./LinearProjectsResult";
 import type { LinearSearchParams } from "./LinearSearchParams";
 import type { LinearSearchResult } from "./LinearSearchResult";
 import type { LinearSetStateParams } from "./LinearSetStateParams";
 import type { LinearStatesResult } from "./LinearStatesResult";
+import type { LinearUser } from "./LinearUser";
 import type { ListWorkspacesParams } from "./ListWorkspacesParams";
 import type { LoadoutParams } from "./LoadoutParams";
 import type { LoginSessionEnsureParams } from "./LoginSessionEnsureParams";
@@ -424,7 +432,7 @@ import type { WorktreeCreateResult } from "./WorktreeCreateResult";
 import type { WorktreeObservedParams } from "./WorktreeObservedParams";
 import type { WorktreeRemoveParams } from "./WorktreeRemoveParams";
 
-export const PROTOCOL_VERSION = 31;
+export const PROTOCOL_VERSION = 32;
 export const MIN_PROTOCOL_VERSION = 1;
 export const PEER_PROTOCOL_VERSION = 4;
 
@@ -683,6 +691,11 @@ export type ClientMethods = {
   "linear.issue": [LinearIssueParams, LinearIssue];
   "linear.states": [LinearIssueParams, LinearStatesResult];
   "linear.set_state": [LinearSetStateParams, LinearIssue];
+  "linear.projects": [LinearProjectsParams, LinearProjectsResult];
+  "linear.project": [LinearProjectParams, LinearProjectGraph];
+  "linear.issues": [LinearIssuesParams, LinearIssuesResult];
+  "linear.viewer": [EmptyParams, LinearUser];
+  "linear.lone_issues": [LinearLoneIssuesParams, LinearIssuesResult];
   "news.state": [EmptyParams, NewsState];
   "news.mark_read": [NewsMarkReadParams, EmptyParams];
   "news.add_feed": [NewsFeedParams, NewsState];
@@ -1129,6 +1142,11 @@ export const METHOD_NAMES = [
   "linear.issue",
   "linear.states",
   "linear.set_state",
+  "linear.projects",
+  "linear.project",
+  "linear.issues",
+  "linear.viewer",
+  "linear.lone_issues",
   "news.state",
   "news.mark_read",
   "news.add_feed",

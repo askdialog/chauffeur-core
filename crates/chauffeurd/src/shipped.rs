@@ -378,6 +378,7 @@ mod tests {
                 identifier: ticket.into(),
                 title: None,
                 url: Some(format!("https://linear.app/x/issue/{ticket}")),
+                updated_at: None,
             }],
             created_at: created_at.into(),
             archived_at: None,

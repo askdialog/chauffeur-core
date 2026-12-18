@@ -31,6 +31,7 @@ import * as ArchiveDialog from "../components/ArchiveDialog";
 import * as ErrorBoundary from "../components/ErrorBoundary";
 import * as Markdown from "../components/Markdown";
 import * as ChatPanel from "../components/chat/ChatPanel";
+import * as DraftComposer from "../components/chat/DraftComposer";
 import * as ui from "../components/ui";
 import * as audioHold from "../lib/audioHold";
 import * as browserOffice from "../lib/browserOffice";
@@ -75,6 +76,7 @@ const namespaces: Record<string, object> = {
   "@chauffeur/core/components/ErrorBoundary": ErrorBoundary,
   "@chauffeur/core/components/Markdown": Markdown,
   "@chauffeur/core/components/chat/ChatPanel": ChatPanel,
+  "@chauffeur/core/components/chat/DraftComposer": DraftComposer,
   "@chauffeur/core/components/ui": ui,
   "@chauffeur/core/extensions/sdk": sdk,
   "@chauffeur/core/lib/audioHold": audioHold,

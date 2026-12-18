@@ -34,7 +34,11 @@ async fn a_core_only_build_has_no_extensions_but_keeps_identity_and_workspace_li
             .unwrap()
     );
     assert!(daemon.workspaces.list(false, None).unwrap().is_empty());
-    for id in [ExtensionId::Database, ExtensionId::Office] {
+    for id in [
+        ExtensionId::Database,
+        ExtensionId::Office,
+        ExtensionId::LinearMap,
+    ] {
         assert!(matches!(
             handle(
                 &daemon,

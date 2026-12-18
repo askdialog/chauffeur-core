@@ -221,7 +221,8 @@ pub fn matches(filter: &EventFilter, envelope: &EventEnvelope) -> bool {
     if let Event::Extension { id, .. } = envelope.event {
         return match id {
             chauffeur_protocol::extensions::ExtensionId::Office => filter.office,
-            chauffeur_protocol::extensions::ExtensionId::Database => filter.registry,
+            chauffeur_protocol::extensions::ExtensionId::Database
+            | chauffeur_protocol::extensions::ExtensionId::LinearMap => filter.registry,
         };
     }
     if filter.registry && for_registry(&envelope.event) {

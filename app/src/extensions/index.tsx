@@ -15,7 +15,7 @@ import { holdLease, loadExtensionUi, retryLeases, useExtensionUi, useLease, type
 type WorkspaceContribution = Extract<(typeof EXTENSION_VIEWS)[number], { placement: "workspace" }>;
 export const WORKSPACE_EXTENSION_VIEWS = EXTENSION_VIEWS.filter((view): view is WorkspaceContribution => view.placement === "workspace");
 
-const LABELS: Record<ExtensionId, string> = { database: "Database", office: "Office" };
+const LABELS: Record<ExtensionId, string> = { database: "Database", office: "Office", linear_map: "Linear Map" };
 const NO_UI_RETRY_MS = 1000;
 
 /** Why a package cannot be shown yet, from the catalogue; null when it should be ready. */
