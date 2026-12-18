@@ -8,7 +8,7 @@
 
 use chauffeur_protocol::model::{
     LinearCycle, LinearGraphIssue, LinearGraphMilestone, LinearIssue, LinearMilestone,
-    LinearProjectGraph, LinearProjectSummary, LinearState, TicketRef,
+    LinearProjectGraph, LinearProjectSummary, LinearState, LinearUser, TicketRef,
 };
 use std::collections::HashMap;
 
@@ -444,16 +444,14 @@ impl Linear {
         Ok((id, states))
     }
 
-    /// The open projects of the user's teams, or those named like `text`, latest updated first.
-    pub async fn projects(&self, text: Option<&str>) -> Result<Vec<LinearProjectSummary>> {
-        let open = json!({ "type": { "nin": ["completed", "canceled"] } });
-        let filter = match text.map(str::trim).filter(|t| !t.is_empty()) {
-            Some(text) => json!({ "name": { "containsIgnoreCase": text }, "status": open }),
-            None => json!({
-                "accessibleTeams": { "some": { "members": { "some": { "isMe": { "eq": true } } } } },
-                "status": open,
-            }),
-        };
+    /// The open projects of the user's teams, or those named like `text`, latest updated first;
+    /// with `mine`, only those the user leads, is a member of, or has an issue assigned in.
+    pub async fn projects(
+        &self,
+        text: Option<&str>,
+        mine: bool,
+    ) -> Result<Vec<LinearProjectSummary>> {
+        let filter = projects_filter(text, mine);
         let query = format!(
             "query($filter: ProjectFilter) {{ projects(first: 50, filter: $filter, orderBy: updatedAt) {{ nodes {{ {PROJECT_FIELDS} }} }} }}"
         );
@@ -506,6 +504,19 @@ impl Linear {
             truncated: node["issues"]["pageInfo"]["hasNextPage"]
                 .as_bool()
                 .unwrap_or(false),
+        })
+    }
+
+    /// The Linear user whose key Chauffeur uses.
+    pub async fn viewer(&self) -> Result<LinearUser> {
+        let data = self
+            .query("query { viewer { id name avatarUrl } }", json!({}))
+            .await?;
+        let viewer = &data["viewer"];
+        Ok(LinearUser {
+            id: viewer["id"].as_str().unwrap_or_default().to_string(),
+            name: viewer["name"].as_str().unwrap_or_default().to_string(),
+            avatar_url: viewer["avatarUrl"].as_str().map(String::from),
         })
     }
 
@@ -700,6 +711,28 @@ fn errors_of(body: &Value) -> Option<String> {
         .filter_map(|e| e.get("message").and_then(Value::as_str))
         .collect();
     (!errors.is_empty()).then(|| messages.join("; "))
+}
+
+/// Linear's filter for `projects`: open projects of the user's teams or named like `text`, and
+/// with `mine` only those the user leads, is a member of, or has an issue assigned in.
+fn projects_filter(text: Option<&str>, mine: bool) -> Value {
+    let open = json!({ "type": { "nin": ["completed", "canceled"] } });
+    let me = json!({ "isMe": { "eq": true } });
+    let mut filter = match text.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(text) => json!({ "name": { "containsIgnoreCase": text }, "status": open }),
+        None => json!({
+            "accessibleTeams": { "some": { "members": { "some": me } } },
+            "status": open,
+        }),
+    };
+    if mine {
+        filter["or"] = json!([
+            { "lead": me },
+            { "members": { "some": me } },
+            { "issues": { "some": { "assignee": me } } },
+        ]);
+    }
+    filter
 }
 
 const PROJECT_FIELDS: &str =
@@ -997,6 +1030,25 @@ pub fn briefing_sections(text: &str, identifiers: &[String]) -> HashMap<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn my_projects_are_those_i_lead_belong_to_or_have_an_issue_in() {
+        let all = projects_filter(None, false);
+        assert!(all.get("or").is_none());
+        assert_eq!(
+            all["status"]["type"]["nin"],
+            json!(["completed", "canceled"])
+        );
+        let mine = projects_filter(None, true);
+        let me = json!({ "isMe": { "eq": true } });
+        assert_eq!(
+            mine["or"],
+            json!([{ "lead": me }, { "members": { "some": me } }, { "issues": { "some": { "assignee": me } } }])
+        );
+        let named = projects_filter(Some(" Search "), true);
+        assert_eq!(named["name"]["containsIgnoreCase"], json!("Search"));
+        assert!(named.get("or").is_some());
+    }
 
     #[test]
     fn a_project_is_named_by_id_slug_or_url() {

@@ -19,8 +19,8 @@ use crate::events::{ChatEvent, ContextUsage, EventEnvelope, ProcessKind};
 use crate::model::{
     AgentKind, AgentModels, ChatInfo, ChatKind, ImageInput, KeepAwake, LinearGraphIssue,
     LinearIssue, LinearMilestone, LinearProjectGraph, LinearProjectSummary, LinearState,
-    LoadoutEntry, OpenApp, PermissionMode, QueuedMessage, RepoInfo, RequestResponse, SectionInfo,
-    SendMode, SlashCommand, TerminalInfo, TicketRef, WorkspaceInfo, WorktreeInfo,
+    LinearUser, LoadoutEntry, OpenApp, PermissionMode, QueuedMessage, RepoInfo, RequestResponse,
+    SectionInfo, SendMode, SlashCommand, TerminalInfo, TicketRef, WorkspaceInfo, WorktreeInfo,
 };
 
 methods! {
@@ -1324,6 +1324,11 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         LinearIssues(LinearIssuesParams) -> LinearIssuesResult,
+        /// The Linear user whose key Chauffeur uses: who "you" are in the Linear Map.
+        #[serde(rename = "linear.viewer")]
+        #[access(User)]
+        #[relay(Local)]
+        LinearViewer(EmptyParams) -> LinearUser,
         /// The issues of the user's teams that belong to no project, open or completed since a
         /// moment, a hundred at most: the Linear Map's tasks without a project.
         #[serde(rename = "linear.lone_issues")]
@@ -4041,6 +4046,10 @@ pub struct LinearProjectsParams {
     /// Free text matched against the projects' names; none: the open projects of the user's teams.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    /// Only the user's own: those they lead or are a member of, or where an issue is assigned to
+    /// them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mine: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

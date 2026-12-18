@@ -207,6 +207,7 @@ import type { LinearSearchParams } from "./LinearSearchParams";
 import type { LinearSearchResult } from "./LinearSearchResult";
 import type { LinearSetStateParams } from "./LinearSetStateParams";
 import type { LinearStatesResult } from "./LinearStatesResult";
+import type { LinearUser } from "./LinearUser";
 import type { ListWorkspacesParams } from "./ListWorkspacesParams";
 import type { LoadoutParams } from "./LoadoutParams";
 import type { LoginSessionEnsureParams } from "./LoginSessionEnsureParams";
@@ -693,6 +694,7 @@ export type ClientMethods = {
   "linear.projects": [LinearProjectsParams, LinearProjectsResult];
   "linear.project": [LinearProjectParams, LinearProjectGraph];
   "linear.issues": [LinearIssuesParams, LinearIssuesResult];
+  "linear.viewer": [EmptyParams, LinearUser];
   "linear.lone_issues": [LinearLoneIssuesParams, LinearIssuesResult];
   "news.state": [EmptyParams, NewsState];
   "news.mark_read": [NewsMarkReadParams, EmptyParams];
@@ -1143,6 +1145,7 @@ export const METHOD_NAMES = [
   "linear.projects",
   "linear.project",
   "linear.issues",
+  "linear.viewer",
   "linear.lone_issues",
   "news.state",
   "news.mark_read",

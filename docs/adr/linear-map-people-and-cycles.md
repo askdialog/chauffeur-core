@@ -13,6 +13,8 @@ Proposed by Benjamin 2026-12-17, to be settled with Justin:
 
 - `linear.project` and `linear.issues` give each issue its assignee's Linear id and avatar, its completion date and its cycle (number, start, end); `linear.projects` gives each project its lead's id and avatar.
 - `linear.lone_issues` lists the issues of the user's teams in no project, open or completed since a given moment, a hundred at most.
+- `linear.projects` takes `mine`: only the projects the user leads, is a member of, or has an issue assigned in, so that the map shows the user's own projects without pinning them (added 2026-12-18, asked by Benjamin after trying it on his Linear).
+- `linear.viewer` says who the user is in Linear (id, name, avatar), so that the map never guesses "you".
 - `prefillCreate(prompt, { repos })` opens "New workspace" with those repos chosen instead of the default ones, when it was closed; the dialog itself is unchanged (⌘N still opens it with the defaults).
 
 ## Consequences

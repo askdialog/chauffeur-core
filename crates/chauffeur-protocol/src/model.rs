@@ -776,6 +776,15 @@ pub struct LinearGraphIssue {
     pub cycle: Option<LinearCycle>,
 }
 
+/// A Linear user.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct LinearUser {
+    pub id: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+}
+
 /// A team's cycle, as an issue names it.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 #[ts(export)]

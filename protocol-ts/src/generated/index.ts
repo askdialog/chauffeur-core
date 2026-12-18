@@ -350,6 +350,7 @@ export type { LinearSettings } from "./LinearSettings";
 export type { LinearState } from "./LinearState";
 export type { LinearStatesResult } from "./LinearStatesResult";
 export type { LinearUpdate } from "./LinearUpdate";
+export type { LinearUser } from "./LinearUser";
 export type { ListWorkspacesParams } from "./ListWorkspacesParams";
 export type { LoadoutEntry } from "./LoadoutEntry";
 export type { LoadoutParams } from "./LoadoutParams";

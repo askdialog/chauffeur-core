@@ -4,4 +4,9 @@ export type LinearProjectsParams = {
 /**
  * Free text matched against the projects' names; none: the open projects of the user's teams.
  */
-query?: string, };
+query?: string, 
+/**
+ * Only the user's own: those they lead or are a member of, or where an issue is assigned to
+ * them.
+ */
+mine?: boolean, };
