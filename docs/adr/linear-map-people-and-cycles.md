@@ -15,6 +15,7 @@ Proposed by Benjamin 2026-12-17, to be settled with Justin:
 - `linear.lone_issues` lists the issues of the user's teams in no project, open or completed since a given moment, a hundred at most.
 - `linear.projects` takes `mine`: only the projects the user leads, is a member of, or has an issue assigned in, so that the map shows the user's own projects without pinning them (added 2026-12-18, asked by Benjamin after trying it on his Linear).
 - `linear.viewer` says who the user is in Linear (id, name, avatar), so that the map never guesses "you".
+- `DraftComposer`, the "New workspace" dialog's composer for a chat that does not exist yet (attach, model, permission mode or read-only, `/` skills, Enter sends), is shared with extensions, so that the map's chat for a task or project without an agent is Core's own composer; its first message creates the workspace or exploration, then Core's chat takes over (added 2026-12-18, asked by Benjamin).
 - `prefillCreate(prompt, { repos })` opens "New workspace" with those repos chosen instead of the default ones, when it was closed; the dialog itself is unchanged (⌘N still opens it with the defaults).
 
 ## Consequences
