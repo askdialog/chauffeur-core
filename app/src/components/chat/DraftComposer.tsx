@@ -83,7 +83,7 @@ export function DraftComposer({
     <div
       {...attachments.dropTarget}
       className={cx(
-        "relative rounded-lg border border-line-strong bg-bg focus-within:border-accent/55 focus-within:ring-[3px] focus-within:ring-accent/10",
+        "@container relative rounded-lg border border-line-strong bg-bg focus-within:border-accent/55 focus-within:ring-[3px] focus-within:ring-accent/10",
         className,
       )}
       data-testid="draft-composer"
@@ -110,13 +110,15 @@ export function DraftComposer({
         disabled={sending}
         className="block min-h-[76px] w-full resize-none bg-transparent px-3 pt-[11px] pb-1.5 text-[13.5px] leading-normal text-fg placeholder:text-faint focus:outline-none"
       />
-      <div className="flex items-center gap-1 px-1.5 pb-1.5">
+      {/* In a narrow side panel, the keyboard hint goes first, then nothing wraps. */}
+      <div className="flex min-w-0 items-center gap-1 px-1.5 pb-1.5">
         <AttachButton onFiles={(files) => void attachments.addFiles(files)} disabled={sending} />
         <ModelPicker value={choice} onChange={setPicked} shortcuts />
         {readOnly ? <ReadOnlyMode /> : <PermissionPicker value={mode} onChange={setMode} />}
-        <span className="ml-auto truncate pr-1 text-[11px] text-faint">
+        <span className="ml-auto hidden truncate pr-1 text-[11px] whitespace-nowrap text-faint @[480px]:inline">
           <Kbd>/</Kbd> skills · <Kbd>↵</Kbd> send
         </span>
+        <span className="ml-auto @[480px]:hidden" />
         <button
           type="button"
           onClick={() => void submit()}
