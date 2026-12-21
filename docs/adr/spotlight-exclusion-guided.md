@@ -20,7 +20,7 @@ Decided with Justin on 2026-12-12. Chauffeur does not exclude the folder itself:
 
 ## Consequences
 
-- The daemon keeps a probe file, `.chauffeur-spotlight`, at the root of the workspaces folder, written once and never touched again. A folder is indexed when Spotlight's index holds the probe or the `CLAUDE.md` of one of the oldest workspaces (`mdls`), excluded when it holds none of them and the probe is more than 10 minutes old, and not known yet ("checking") before. Spotlight off on the disk comes from `mdutil -s` on the folder's volume.
+- The daemon keeps a probe file, `.chauffeur-spotlight`, at the root of the workspaces folder, written once and never touched again. The daemon searches for the probe and the oldest workspaces' `CLAUDE.md` files with `mdfind` because `mdls` can still return their names after exclusion. A matching path means indexed. An empty result means excluded once this daemon has seen a match or the probe is at least 10 minutes old. Until then the state is "checking". Spotlight off on the disk comes from `mdutil -s` on the folder's volume.
 - A fresh install can show "checking" for a few seconds to a few minutes, until Spotlight indexes the probe; the onboarding step appears as soon as it is.
 - The one-time offer is one flag in the daemon's store (`spotlight.offered`), set when the onboarding step or the suggestion shows: a new user who saw the step gets no suggestion later.
 - The folder to exclude is the closest one holding both `CHAUFFEUR_WORKSPACES_DIR` and `CHAUFFEUR_REPOS_DIR` (`~/chauffeur` by default). When they share no folder but the home folder, one above it or the disk's root, the guide names the workspaces folder alone: Chauffeur never leads the user to hide their own files from Spotlight.
