@@ -152,6 +152,19 @@ domTest("a click toggles a repo in place: rows keep their order until the filter
 
     await click('[data-repo="second"]');
     expect(checked("second")).toBe("true");
+    const button = document.querySelector<HTMLElement>('[data-testid="add-repo"]')!;
+    const picker = document.querySelector<HTMLElement>('[data-testid="repo-popover"]')!;
+    const left = picker.style.left;
+    // Simulate the new chip pushing the button to the right in a browser.
+    button.getBoundingClientRect = () => new window.DOMRect(160, 100, 80, 22);
+    await act(async () => {
+      document.querySelector("#repo-options")!.dispatchEvent(new Event("scroll"));
+    });
+    expect(picker.style.left).toBe(left);
+    await act(async () => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(picker.style.left).not.toBe(left);
     expect(order()).toEqual(["chosen", "first", "second", "third"]);
     await click('[data-repo="chosen"]');
     expect(checked("chosen")).toBe("false");

@@ -650,7 +650,10 @@ export function usePopoverPosition(
 ): React.CSSProperties {
   const [style, setStyle] = useState<React.CSSProperties>({ visibility: "hidden" });
   useLayoutEffect(() => {
-    const place = () => {
+    const place = (event?: Event) => {
+      // Only scrolling an ancestor moves the anchor. Scrolling the picker itself
+      // must not make it jump to a button displaced by newly selected chips.
+      if (event?.type === "scroll" && event.target instanceof Node && !event.target.contains(anchor.current)) return;
       const rect = anchor.current?.getBoundingClientRect();
       if (!rect) return;
       const left = Math.max(8, Math.min(rect.left - 6, window.innerWidth - width - 8));
