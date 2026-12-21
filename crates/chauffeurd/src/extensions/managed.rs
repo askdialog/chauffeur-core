@@ -79,6 +79,7 @@ pub fn registrations(bootstrap: PathBuf) -> Vec<Registration> {
             "Explore PostgreSQL tables, run SQL and bring results into a chat.",
             "askdialog/chauffeur-core",
             *include_bytes!("database.pub"),
+            true,
         ),
         (
             ExtensionId::Office,
@@ -86,52 +87,58 @@ pub fn registrations(bootstrap: PathBuf) -> Vec<Registration> {
             "Meet colleagues and see your team's agents in a 3D village.",
             "askdialog/chauffeur-core",
             *include_bytes!("office.pub"),
+            true,
         ),
         (
             ExtensionId::LinearMap,
             "Linear Map",
             "See your Linear projects and their agents as trees, and start tasks from them.",
-            "askdialog/chauffeur-core",
+            // Open source and released with its code; installed only when the user asks.
+            "askdialog/chauffeur-extensions",
             *include_bytes!("linear_map.pub"),
+            false,
         ),
     ]
     .into_iter()
-    .map(|(id, name, description, repository, public_key)| {
-        let bootstrap = bootstrap.clone();
-        Registration {
-            id,
-            name,
-            description,
-            version: "—",
-            capabilities: match id {
-                ExtensionId::Database => &[
-                    "Workspace Database view",
-                    "Protected PostgreSQL connections and queries",
-                ],
-                ExtensionId::Office => {
-                    &["Global 3D Office view", "Team presence, activity and calls"]
-                }
-                ExtensionId::LinearMap => &[
-                    "Global Linear Map view",
-                    "Workspace Agent context view",
-                    "Reads Linear; moves a started task to In Progress",
-                ],
-            },
-            build: Arc::new(move |daemon, paths, store| {
-                Arc::new(Managed::new(
-                    daemon,
-                    paths,
-                    store,
-                    Catalogue {
-                        id,
-                        repository,
-                        public_key,
-                    },
-                    bootstrap.clone(),
-                ))
-            }),
-        }
-    })
+    .map(
+        |(id, name, description, repository, public_key, installed_by_default)| {
+            let bootstrap = bootstrap.clone();
+            Registration {
+                id,
+                name,
+                description,
+                version: "—",
+                capabilities: match id {
+                    ExtensionId::Database => &[
+                        "Workspace Database view",
+                        "Protected PostgreSQL connections and queries",
+                    ],
+                    ExtensionId::Office => {
+                        &["Global 3D Office view", "Team presence, activity and calls"]
+                    }
+                    ExtensionId::LinearMap => &[
+                        "Global Linear Map view",
+                        "Workspace Agent context view",
+                        "Reads Linear; moves a started task to In Progress",
+                    ],
+                },
+                build: Arc::new(move |daemon, paths, store| {
+                    Arc::new(Managed::new(
+                        daemon,
+                        paths,
+                        store,
+                        Catalogue {
+                            id,
+                            repository,
+                            public_key,
+                            installed_by_default,
+                        },
+                        bootstrap.clone(),
+                    ))
+                }),
+            }
+        },
+    )
     .collect()
 }
 
@@ -150,7 +157,15 @@ impl Managed {
                 .transpose()
         });
         let (journal, error) = match loaded {
-            Ok(value) => (value.unwrap_or_default(), None),
+            // A first launch: an extension not installed by default starts as removed, so neither
+            // the bundled package nor an automatic update installs it before Install.
+            Ok(value) => (
+                value.unwrap_or_else(|| Journal {
+                    removed: !catalogue.installed_by_default,
+                    ..Default::default()
+                }),
+                None,
+            ),
             Err(error) => (
                 Journal {
                     removed: true,
@@ -1317,6 +1332,7 @@ mod tests {
                         id: ExtensionId::Office,
                         repository: "fixture",
                         public_key: SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes(),
+                        installed_by_default: true,
                     },
                     bootstrap.clone(),
                 ))
@@ -1577,6 +1593,36 @@ for line in sys.stdin:
         assert!(!reopened.package_info().unwrap().desired_installed);
         reopened.0.bootstrap().await.unwrap();
         assert!(reopened.0.process.lock().unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_extension_not_installed_by_default_waits_for_install() {
+        let (_dir, daemon) = fixture();
+        let runtime = daemon
+            .extensions
+            .get::<Managed>(ExtensionId::Office)
+            .unwrap();
+        let catalogue = Catalogue {
+            installed_by_default: false,
+            ..runtime.0.catalogue.clone()
+        };
+        let bootstrap = runtime.0.bootstrap.parent().unwrap().to_path_buf();
+        daemon.store.kv_delete("extension_office_package").unwrap();
+        let fresh = Managed::new(
+            Arc::downgrade(&daemon),
+            &daemon.paths,
+            daemon.store.clone(),
+            catalogue,
+            bootstrap,
+        );
+        let info = fresh.package_info().unwrap();
+        assert!(!info.desired_installed);
+        assert_eq!(info.phase, ExtensionPackagePhase::Missing);
+        assert!(info.error.is_none());
+        // No bundled package, and no failure for its absence.
+        fresh.0.bootstrap().await.unwrap();
+        assert!(fresh.0.process.lock().unwrap().is_none());
+        assert!(fresh.watch().is_err());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

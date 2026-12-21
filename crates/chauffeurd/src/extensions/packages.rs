@@ -20,8 +20,12 @@ const MAX_ENTRIES: usize = 20_000;
 #[derive(Clone)]
 pub struct Catalogue {
     pub id: ExtensionId,
+    /// Where its signed releases are published (`<slug>-v<version>` tags).
     pub repository: &'static str,
     pub public_key: [u8; 32],
+    /// Installed on first launch, from the bundled package or a download. When false, the
+    /// extension waits for Install in Settings › Extensions.
+    pub installed_by_default: bool,
 }
 
 pub fn slug(id: ExtensionId) -> &'static str {
@@ -368,6 +372,7 @@ mod tests {
             id: ExtensionId::Database,
             repository: "fixture",
             public_key: key.verifying_key().to_bytes(),
+            installed_by_default: true,
         };
         let json = serde_json::to_string(&ExtensionRelease {
             manifest_version: 1,
