@@ -13,7 +13,7 @@
     "gen:codex": "rm -rf src/agents/codex/generated && codex app-server generate-ts --out src/agents/codex/generated && codex --version"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.339",
+    "@anthropic-ai/claude-agent-sdk": "0.3.354",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "playwright-core": "1.66.0"
