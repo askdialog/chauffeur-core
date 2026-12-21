@@ -4722,6 +4722,12 @@ struct FakeLinear {
     started: std::sync::Mutex<Vec<String>>,
     /// Issues moved to another state, with its id.
     moved: std::sync::Mutex<Vec<(String, String)>>,
+    /// While true, a move to In Progress waits before Linear answers it.
+    start_held: tokio::sync::watch::Sender<bool>,
+    /// The issue whose reading waits while `fetch_held`, and the issues read.
+    held_issue: std::sync::Mutex<Option<String>>,
+    fetch_held: tokio::sync::watch::Sender<bool>,
+    fetched: std::sync::Mutex<Vec<String>>,
 }
 
 async fn fake_linear(state: Arc<FakeLinear>) -> String {
@@ -4736,6 +4742,14 @@ async fn fake_linear(state: Arc<FakeLinear>) -> String {
         let query = body["query"].as_str().unwrap_or_default();
         let id = body["variables"]["id"].as_str().unwrap_or_default();
         if query.contains("issueUpdate") {
+            let mut held = s.start_held.subscribe();
+            if body["variables"]["state"] == "in-progress" {
+                s.started.lock().unwrap().push(id.to_string());
+                held.wait_for(|held| !*held).await.unwrap();
+                return Json(
+                    json!({ "data": { "issueUpdate": { "success": true, "issue": { "updatedAt": "2026-12-01T10:05:00.000Z" } } } }),
+                );
+            }
             match body["variables"]["state"].as_str().unwrap_or_default() {
                 "in-progress" => s.started.lock().unwrap().push(id.to_string()),
                 state => s
@@ -4759,6 +4773,11 @@ async fn fake_linear(state: Arc<FakeLinear>) -> String {
             ] } } } } }),
             );
         }
+        s.fetched.lock().unwrap().push(id.to_string());
+        if s.held_issue.lock().unwrap().as_deref() == Some(id) {
+            let mut held = s.fetch_held.subscribe();
+            held.wait_for(|held| !*held).await.unwrap();
+        }
         let title = match id {
             "ABC-1" => "Facet filters",
             "ABC-2" => "Price slider",
@@ -4781,6 +4800,95 @@ async fn fake_linear(state: Arc<FakeLinear>) -> String {
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{address}/graphql")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ticket_edit_during_a_move_to_in_progress_keeps_both_changes() {
+    use chauffeur_protocol::client::{LinearUpdate, SettingsUpdate};
+    let f = fixture(47760);
+    let d = f.daemon.clone();
+    // Never the real Linear: every request goes to the stand-in, before Linear is turned on.
+    let linear = Arc::new(FakeLinear::default());
+    d.linear.set_endpoint(&fake_linear(linear.clone()).await);
+    chauffeurd::preferences::set(
+        &d,
+        SettingsUpdate {
+            linear: Some(LinearUpdate {
+                enabled: Some(true),
+                start_tickets: Some(true),
+                api_key: Some("lin_api_fake".into()),
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            tickets: vec!["ABC-1".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let tickets = |d: &Daemon| d.workspaces.get(&ws.id).unwrap().tickets;
+
+    // ABC-2 is attached; Linear has not answered its move to In Progress yet.
+    linear.start_held.send_replace(true);
+    let attach = tokio::spawn({
+        let (d, slug) = (d.clone(), ws.slug.clone());
+        async move {
+            d.workspaces
+                .set_tickets(&slug, &["ABC-1".into(), "ABC-2".into()])
+                .await
+        }
+    });
+    eventually("ABC-2 asked to move to In Progress", || {
+        linear
+            .started
+            .lock()
+            .unwrap()
+            .contains(&"ABC-2".to_string())
+    })
+    .await;
+
+    // Meanwhile another edit removes ABC-1 and adds ABC-3, and waits on Linear's reading of ABC-3
+    // with the ticket lock held.
+    *linear.held_issue.lock().unwrap() = Some("ABC-3".into());
+    linear.fetch_held.send_replace(true);
+    let edit = tokio::spawn({
+        let (d, slug) = (d.clone(), ws.slug.clone());
+        async move {
+            d.workspaces
+                .set_tickets(&slug, &["ABC-2".into(), "ABC-3".into()])
+                .await
+        }
+    });
+    eventually("ABC-3 read for the second edit", || {
+        linear
+            .fetched
+            .lock()
+            .unwrap()
+            .contains(&"ABC-3".to_string())
+    })
+    .await;
+
+    // Linear answers the move first, then the reading: the stamp waits for the edit.
+    linear.start_held.send_replace(false);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    linear.fetch_held.send_replace(false);
+    attach.await.unwrap().unwrap();
+    edit.await.unwrap().unwrap();
+
+    let after = tickets(&d);
+    let ids: Vec<&str> = after.iter().map(|t| t.identifier.as_str()).collect();
+    assert_eq!(ids, ["ABC-2", "ABC-3"], "ABC-1 stays removed");
+    assert_eq!(
+        after[0].updated_at.as_deref(),
+        Some("2026-12-01T10:05:00.000Z"),
+        "the move's stamp survives the edit"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

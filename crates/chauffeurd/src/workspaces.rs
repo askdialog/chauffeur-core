@@ -1260,7 +1260,8 @@ impl WorkspaceManager {
             }) {
                 match d.linear.start(details).await {
                     Ok(Some(updated_at)) => {
-                        self.stamp_ticket(&row.id, &details.issue.identifier, updated_at);
+                        self.stamp_ticket(&row.id, &details.issue.identifier, updated_at)
+                            .await;
                         self.progress(
                             &row.id,
                             format!("{} moved to In Progress", details.issue.identifier),
@@ -1589,12 +1590,16 @@ impl WorkspaceManager {
     }
 
     /// Records Linear's `updatedAt` after Chauffeur itself changed the ticket (its move to In
-    /// Progress), so that its own write never reads as a change the agents have not seen.
-    fn stamp_ticket(&self, workspace_id: &str, identifier: &str, updated_at: String) {
+    /// Progress), so that its own write never reads as a change the agents have not seen. Under
+    /// the workspace's ticket lock, taken again after the Linear call: an edit of the tickets
+    /// meanwhile is read here, never overwritten by a list read before it.
+    async fn stamp_ticket(&self, workspace_id: &str, identifier: &str, updated_at: String) {
         if updated_at.is_empty() {
             return;
         }
         let d = self.d();
+        let lock = self.ticket_lock(workspace_id);
+        let _guard = lock.lock().await;
         let stamped = (|| -> Result<()> {
             let mut tickets = self.row(workspace_id)?.tickets;
             let Some(ticket) = tickets.iter_mut().find(|t| t.identifier == identifier) else {
@@ -1654,7 +1659,8 @@ impl WorkspaceManager {
             for details in &update.attached {
                 match d.linear.start(details).await {
                     Ok(Some(updated_at)) => {
-                        self.stamp_ticket(&row.id, &details.issue.identifier, updated_at);
+                        self.stamp_ticket(&row.id, &details.issue.identifier, updated_at)
+                            .await;
                         self.progress(
                             &row.id,
                             format!("{} moved to In Progress", details.issue.identifier),
