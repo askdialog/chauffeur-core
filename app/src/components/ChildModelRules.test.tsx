@@ -6,6 +6,7 @@ import { domTest } from "@/test/dom";
 const sol: LoadoutEntry = { agent: "codex", model: "sol", fast: false };
 const luna = { ...sol, model: "luna" };
 const nova = { ...sol, model: "nova" };
+const exception = '[aria-label="Parent exception 1"]';
 const save = '[data-testid="save-model"]';
 
 async function setup(target: string | null, settings: Partial<AppSettings> = {}, success = true) {
@@ -38,14 +39,41 @@ domTest("a new child rule saves only after the user picks both models", import.m
   await click('[data-testid="add-exception"]');
   const disabled = () => document.querySelector<HTMLButtonElement>(save)!.disabled;
   expect(disabled()).toBe(true);
-  await choose("select", "Codex · sol", 2);
+  await choose(`${exception} select`, "Codex · sol", 1);
   expect(disabled()).toBe(true);
-  await choose("select", "Claude Code · All models", 1);
+  await choose(`${exception} select`, "Claude Code · All models");
   expect(disabled()).toBe(false);
   await click(save);
   expect(update).toHaveBeenCalledWith({ child_models: { enabled: true, rules: [
     { parent_agent: "claude", child_agent: "codex", child_model: "sol", fast: false },
   ] } });
+});
+
+domTest("editing inherited effort keeps the new-chat model and Fast mode for children", import.meta.path, async ({ render, click }) => {
+  const { panel, update } = await setup("child-effort", { chat_default: { ...luna, fast: true } });
+  await render(panel);
+  expect(document.querySelector('[data-testid="child-fast"]')?.getAttribute("aria-checked")).toBe("true");
+  await choose('[data-testid="child-effort"]', "High");
+  await click(save);
+  expect(update).toHaveBeenCalledWith({ child_models: { enabled: true, rules: [],
+    default: { ...luna, fast: true, effort: "high" } } });
+});
+
+domTest("adding a fallback pins the inherited default and preserves exceptions", import.meta.path, async ({ render, click }) => {
+  const rule = { parent_agent: "claude", child_agent: "codex", child_model: "nova" } as const;
+  const { panel, update } = await setup("child-model-switch", { child_models: { enabled: true, rules: [rule] } });
+  await render(panel);
+  await click('[data-testid="add-fallback"]');
+  await click(save);
+  expect(update).toHaveBeenCalledWith({ child_models: { enabled: true, rules: [rule], default: sol, fallbacks: [luna] } });
+});
+
+domTest("returning to new chats clears child options and fallbacks", import.meta.path, async ({ render, click }) => {
+  const { panel, update } = await setup("child-fast", { child_models: { enabled: true, default: luna, fallbacks: [nova], rules: [] } });
+  await render(panel);
+  await choose("select", "Same as new chats · sol");
+  await click(save);
+  expect(update).toHaveBeenCalledWith({ child_models: { enabled: true, rules: [] } });
 });
 
 domTest("disabled exceptions survive editing the primary and reordering fallbacks", import.meta.path, async ({ render, click }) => {
@@ -104,10 +132,9 @@ domTest("a rule keeps its own fallback options when the default is inherited", i
   const rule = { parent_agent: "claude", child_agent: "codex", child_model: "luna" } as const;
   const { panel, update } = await setup("child-effort", { child_models: { enabled: true, rules: [rule] } });
   await render(panel);
-  expect(document.querySelector('[data-testid="child-effort"] select')).not.toBeNull();
-  await click('[data-testid="add-fallback"]');
-  await click('[aria-label="Fast mode for sol"]');
-  await choose('[aria-label="Reasoning effort for sol"]', "High");
+  await click(`${exception} [data-testid="add-fallback"]`);
+  await click(`${exception} [aria-label="Fast mode for sol"]`);
+  await choose(`${exception} [aria-label="Reasoning effort for sol"]`, "High");
   await click(save);
   expect(update).toHaveBeenCalledWith({ child_models: { enabled: true, rules: [
     { ...rule, fallbacks: [{ ...sol, fast: true, effort: "high" }] },

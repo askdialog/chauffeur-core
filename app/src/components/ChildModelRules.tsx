@@ -46,23 +46,40 @@ function Fallbacks({ primary, entries = [], catalog, change }: {
   );
 }
 
-export function ChildModelRules({ value, catalog, change, inherit }: {
+export function ChildModelRules({ value, catalog, change, inherit, chat }: {
   value: ChildDraft;
   catalog: AgentModels[] | null;
   change: (draft: ChildDraft) => void;
   inherit: string;
+  chat?: LoadoutEntry;
 }) {
   const { rules, enabled } = value;
+  const primary = value.default ?? chat;
   const [expanded, setExpanded] = useState(rules.length > 0);
   const replace = (index: number, patch: Partial<ChildModelRule>) =>
     change({ ...value, rules: rules.map((rule, i) => i === index ? { ...rule, ...patch } : rule) });
   return (
     <div className="space-y-2">
       <div className="rounded-lg border border-line px-3 py-2">
-        <EntryFields label="Default for all parents" prefix="child" catalog={catalog} entry={value.default} inherit={inherit}
-          change={(entry) => change({ ...value, default: entry, fallbacks: entry ? value.fallbacks : undefined })} />
-        {value.default && <Fallbacks primary={value.default} entries={value.fallbacks} catalog={catalog}
-          change={(entries) => change({ ...value, fallbacks: entries.length ? entries : undefined })} />}
+        <ModelField label="Default for all parents" catalog={catalog} value={value.default} inherit={inherit}
+          change={(choice) => change({ ...value,
+            default: choice?.model ? { agent: choice.agent, model: choice.model, fast: false } : undefined,
+            fallbacks: choice ? value.fallbacks : undefined,
+          })} />
+        {!value.default && (
+          <p className="mt-1 text-[11.5px] text-muted">
+            {primary ? "Editing these options or adding a fallback pins the current model for sub-workspaces."
+              : "Choose a model to set reasoning effort, Fast mode and fallbacks."}
+          </p>
+        )}
+        {primary && <>
+          <div className="mt-2 flex items-end gap-3">
+            <ModelOptions prefix="child" entry={primary} catalog={catalog}
+              change={(entry) => change({ ...value, default: entry })} />
+          </div>
+          <Fallbacks primary={primary} entries={value.fallbacks} catalog={catalog}
+            change={(entries) => change({ ...value, default: primary, fallbacks: entries.length ? entries : undefined })} />
+        </>}
       </div>
       <button className="flex w-full items-center gap-2 rounded py-1 text-muted hover:text-fg" aria-expanded={expanded}
         onClick={() => setExpanded(!expanded)}>
@@ -74,7 +91,7 @@ export function ChildModelRules({ value, catalog, change, inherit }: {
           const entry = rule.child_agent && rule.child_model
             ? { agent: rule.child_agent, model: rule.child_model, effort: rule.effort, fast: rule.fast ?? false } : undefined;
           return (
-            <div key={index} className="rounded-lg border border-line px-3 py-2">
+            <div key={index} role="group" aria-label={`Parent exception ${index + 1}`} className="rounded-lg border border-line px-3 py-2">
               <div className="flex items-end gap-2">
                 <ModelField parent label="When the parent uses" catalog={catalog}
                   value={rule.parent_agent && { agent: rule.parent_agent, model: rule.parent_model }}

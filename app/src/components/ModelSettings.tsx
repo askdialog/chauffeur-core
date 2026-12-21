@@ -85,7 +85,7 @@ function Models({ settings, update, busy, target }: Props) {
           </div>
         )}
       {task ? (
-        <Editor task={task} settings={settings} target={target} busy={busy} update={update} initial={entries[task.id]} chat={chat}
+        <Editor task={task} settings={settings} busy={busy} update={update} initial={entries[task.id]} chat={chat}
           close={() => {
             setEditing(undefined);
             requestAnimationFrame(() => panel.current?.querySelector<HTMLElement>(`[data-testid="${task.id}"]`)?.focus());
@@ -120,7 +120,7 @@ function Models({ settings, update, busy, target }: Props) {
   );
 }
 
-function Editor({ task, initial, chat, settings, busy, update, close, target }: Props & {
+function Editor({ task, initial, chat, settings, busy, update, close }: Omit<Props, "target"> & {
   task: typeof tasks[number];
   initial?: LoadoutEntry;
   chat?: LoadoutEntry;
@@ -165,16 +165,13 @@ function Editor({ task, initial, chat, settings, busy, update, close, target }: 
       <p className="mb-2 mt-1 text-[12px] text-muted">{task.hint}</p>
       <div ref={fields} data-testid={task.id}>
         {task.id === "child-model-switch" ? (
-          <div data-testid={!children.default && (target === "child-effort" || target === "child-fast") ? target : undefined}>
-            {!children.default && (target === "child-effort" || target === "child-fast") && (
-              <p className="mb-2 text-[12px] text-muted">Choose a model below to override reasoning effort and Fast mode for sub-workspaces.</p>
-            )}
-            <ChildModelRules value={children} catalog={catalog} inherit={inherit} change={(next) => {
+          <>
+            <ChildModelRules value={children} catalog={catalog} inherit={inherit} chat={chat} change={(next) => {
               const firstChoice = !children.default && !children.rules.length;
               setChildren(firstChoice ? { ...next, enabled: true } : next);
             }} />
             {typeof checked === "string" && <p role="alert" className="mt-2 text-[12px] text-attention">{checked}</p>}
-          </div>
+          </>
         ) : (
           <div className="rounded-lg border border-line px-3 py-2">
             <EntryFields label="Model" entry={entry} catalog={catalog} change={(value) => setDraft(value ?? null)}
