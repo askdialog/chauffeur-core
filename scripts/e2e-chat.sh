@@ -299,7 +299,9 @@ r = json.load(sys.stdin); u = r["usage"]
 names = [c["name"] for c in u["categories"]]
 print(u["percent"], "%", u["used_tokens"], "/", u["max_tokens"], names)
 assert r["live"] and r["read_at"], r
-assert u["percent"] > 0 and u["used_tokens"] > 0 and "Messages" in names, u
+# Claude Code can omit Messages for a short conversation.
+assert u["percent"] > 0 and u["used_tokens"] > 0, u["used_tokens"]
+assert any(c["kind"] == "used" and c["tokens"] > 0 for c in u["categories"]), names
 assert u["compaction"] and u["compaction"]["by"] == "claude_code", u
 d = u["details"]
 assert d is not None and isinstance(d["mcp_tools"], list) and isinstance(d["memory_files"], list), d'
