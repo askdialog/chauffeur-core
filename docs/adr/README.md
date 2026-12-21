@@ -223,3 +223,6 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Reinstall a Codex that no longer runs, beside the chat that could not start](reinstall-a-broken-codex.md) | 2026-12-13 | accepted |
 | [Settings navigation and task-specific model defaults](settings-navigation-and-model-defaults.md) | 2026-12-13 | accepted |
 | [Personal workspace colors in the sidebar](workspace-colors.md) | 2026-12-13 | accepted |
+| [Linear Map: an official extension that shows Linear projects and their agents as trees](linear-map-extension.md) | 2026-12-16 | proposed (asked by Benjamin 2026-12-16; awaiting Justin) |
+| [Core reads Linear's people, cycles and loose issues for the Linear Map's Bubbles mode](linear-map-people-and-cycles.md) | 2026-12-17 | proposed (asked by Benjamin 2026-12-17; awaiting Justin) |
+| [A ticket remembers when Linear last changed it as its agents know it](linear-ticket-changes.md) | 2026-12-17 | proposed (asked by Benjamin 2026-12-17; awaiting Justin) |

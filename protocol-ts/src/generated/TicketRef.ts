@@ -4,4 +4,10 @@ export type TicketRef = {
 /**
  * Linear identifier, e.g. `XYZ-1374`.
  */
-identifier: string, title: string | null, url: string | null, };
+identifier: string, title: string | null, url: string | null, 
+/**
+ * When Linear last changed the ticket as Chauffeur knows it: read into the briefing, or
+ * moved to In Progress by Chauffeur. A later `updatedAt` in Linear means the agents' briefing
+ * is behind (docs/adr/linear-ticket-changes.md).
+ */
+updated_at?: string, };

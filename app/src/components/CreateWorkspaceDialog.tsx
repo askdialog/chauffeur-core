@@ -157,8 +157,14 @@ function CreateForm({ onClose }: { onClose: () => void }) {
   const parentChat = useApp((s) => parentChatId ? s.chats[parentChatId] : undefined);
   const initiator = parentChat && parentChat.workspace_id === parentId ? parentChat : null;
   const inherited = parent ? workspaceRepoNames(parent) : [];
+  // Repos a caller chose (`prefillCreate`), read once: the next "New workspace" starts from the defaults.
+  const [chosen] = useState(() => {
+    const repos = useApp.getState().createRepos;
+    if (repos) useApp.setState({ createRepos: null });
+    return repos;
+  });
   const repoChoice = useWorkspaceRepoSelection({
-    selection: retry?.draft.repos ?? (inherited.length > 0 ? inherited : null),
+    selection: retry?.draft.repos ?? chosen ?? (inherited.length > 0 ? inherited : null),
     sources: retry?.draft.repoSources ?? {},
   });
   const { repos, selection, sources: repoSources, pending: reposPending, empty: noRepo, toggle: toggleRepo } = repoChoice;

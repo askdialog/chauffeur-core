@@ -8,6 +8,7 @@ use ts_rs::TS;
 pub enum ExtensionId {
     Database,
     Office,
+    LinearMap,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

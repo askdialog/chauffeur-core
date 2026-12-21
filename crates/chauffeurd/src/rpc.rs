@@ -13,10 +13,10 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 use chauffeur_protocol::client::{
-    CommandsListResult, DiffResult, FileContent, FileKind, FilesListResult, LinearSearchResult,
-    LinearStatesResult, LoadoutParams, MergePrsResult, ModelsListResult, OpenAppsResult,
-    PrOverviewResult, PrStatusResult, QueueResult, ShippedResult, TerminalCwdResult,
-    TerminalSnapshotResult, TerminalsResult,
+    CommandsListResult, DiffResult, FileContent, FileKind, FilesListResult, LinearIssuesResult,
+    LinearProjectsResult, LinearSearchResult, LinearStatesResult, LoadoutParams, MergePrsResult,
+    ModelsListResult, OpenAppsResult, PrOverviewResult, PrStatusResult, QueueResult, ShippedResult,
+    TerminalCwdResult, TerminalSnapshotResult, TerminalsResult,
 };
 use chauffeur_protocol::events::RegistryEvent;
 
@@ -892,6 +892,11 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::LinearIssue(_)
         | ClientCall::LinearStates(_)
         | ClientCall::LinearSetState(_)
+        | ClientCall::LinearProjects(_)
+        | ClientCall::LinearProject(_)
+        | ClientCall::LinearIssues(_)
+        | ClientCall::LinearLoneIssues(_)
+        | ClientCall::LinearViewer(_)
             if !daemon.settings.get().linear_enabled =>
         {
             Err(Error::Unavailable(
@@ -941,6 +946,41 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             let mut issue = daemon.linear.set_state(&identifier, &params.state).await?;
             keep_known_repos(daemon, &mut issue.repos).await?;
             to_value(issue)
+        }
+        ClientCall::LinearProjects(params) => to_value(LinearProjectsResult {
+            projects: daemon
+                .linear
+                .projects(params.query.as_deref(), params.mine.unwrap_or(false))
+                .await?,
+        }),
+        ClientCall::LinearProject(params) => {
+            to_value(daemon.linear.project(&params.project).await?)
+        }
+        ClientCall::LinearViewer(_) => to_value(daemon.linear.viewer().await?),
+        ClientCall::LinearLoneIssues(params) => {
+            if let Some(since) = &params.completed_since {
+                chrono::DateTime::parse_from_rfc3339(since)
+                    .map_err(|_| Error::BadRequest(format!("{since:?} is not an RFC 3339 date")))?;
+            }
+            to_value(LinearIssuesResult {
+                issues: daemon
+                    .linear
+                    .lone_issues(params.completed_since.as_deref())
+                    .await?,
+            })
+        }
+        ClientCall::LinearIssues(params) => {
+            if params.identifiers.len() > 50 {
+                return Err(Error::BadRequest("fifty issues at most".into()));
+            }
+            let identifiers = params
+                .identifiers
+                .iter()
+                .map(|identifier| crate::linear::ticket_identifier(identifier))
+                .collect::<Result<Vec<_>>>()?;
+            to_value(LinearIssuesResult {
+                issues: daemon.linear.graph_issues(&identifiers).await?,
+            })
         }
         ClientCall::UsageGet(params) => to_value(chauffeur_protocol::client::UsageResult {
             agents: daemon.usage.get(daemon, params.refresh).await,

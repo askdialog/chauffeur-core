@@ -17,10 +17,10 @@ use ts_rs::TS;
 
 use crate::events::{ChatEvent, ContextUsage, EventEnvelope, ProcessKind};
 use crate::model::{
-    AgentKind, AgentModels, ChatInfo, ChatKind, ImageInput, KeepAwake, LinearIssue,
-    LinearMilestone, LinearState, LoadoutEntry, OpenApp, PermissionMode, QueuedMessage, RepoInfo,
-    RequestResponse, SectionInfo, SendMode, SlashCommand, TerminalInfo, TicketRef, WorkspaceInfo,
-    WorktreeInfo,
+    AgentKind, AgentModels, ChatInfo, ChatKind, ImageInput, KeepAwake, LinearGraphIssue,
+    LinearIssue, LinearMilestone, LinearProjectGraph, LinearProjectSummary, LinearState,
+    LinearUser, LoadoutEntry, OpenApp, PermissionMode, QueuedMessage, RepoInfo, RequestResponse,
+    SectionInfo, SendMode, SlashCommand, TerminalInfo, TicketRef, WorkspaceInfo, WorktreeInfo,
 };
 
 methods! {
@@ -1309,6 +1309,32 @@ methods! {
         #[access(Any)]
         #[relay(Local)]
         LinearSetState(LinearSetStateParams) -> LinearIssue,
+        /// The open projects of the user's teams (or those named like `query`), for the Linear Map.
+        #[serde(rename = "linear.projects")]
+        #[access(User)]
+        #[relay(Local)]
+        LinearProjects(LinearProjectsParams) -> LinearProjectsResult,
+        /// A project with its milestones and open issues, their parents and blocking relations.
+        #[serde(rename = "linear.project")]
+        #[access(User)]
+        #[relay(Local)]
+        LinearProject(LinearProjectParams) -> LinearProjectGraph,
+        /// Issues by identifier, as the Linear Map draws them (a pinned task without a project).
+        #[serde(rename = "linear.issues")]
+        #[access(User)]
+        #[relay(Local)]
+        LinearIssues(LinearIssuesParams) -> LinearIssuesResult,
+        /// The Linear user whose key Chauffeur uses: who "you" are in the Linear Map.
+        #[serde(rename = "linear.viewer")]
+        #[access(User)]
+        #[relay(Local)]
+        LinearViewer(EmptyParams) -> LinearUser,
+        /// The issues of the user's teams that belong to no project, open or completed since a
+        /// moment, a hundred at most: the Linear Map's tasks without a project.
+        #[serde(rename = "linear.lone_issues")]
+        #[access(User)]
+        #[relay(Local)]
+        LinearLoneIssues(LinearLoneIssuesParams) -> LinearIssuesResult,
         /// The Office's news kiosk: Hacker News and the user's feeds, each fetched again first when
         /// its last fetch is 15 minutes old.
         #[serde(rename = "news.state")]
@@ -4013,6 +4039,55 @@ pub struct LinearStatesResult {
     pub states: Vec<LinearState>,
 }
 
+#[derive(Serialize, Deserialize, TS, Clone, Debug, Default)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct LinearProjectsParams {
+    /// Free text matched against the projects' names; none: the open projects of the user's teams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Only the user's own: those they lead or are a member of, or where an issue is assigned to
+    /// them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mine: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct LinearProjectsResult {
+    pub projects: Vec<LinearProjectSummary>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct LinearProjectParams {
+    /// The project's id, slug id or URL.
+    pub project: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, Default)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct LinearLoneIssuesParams {
+    /// RFC 3339: also the issues completed since then; none: only the open ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_since: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct LinearIssuesParams {
+    /// Identifiers (`TEAM-123`), fifty at most.
+    pub identifiers: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct LinearIssuesResult {
+    /// Those Linear knows, in the order asked.
+    pub issues: Vec<LinearGraphIssue>,
+}
+
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
 #[ts(export)]
 pub struct LinearSetStateParams {
@@ -4484,6 +4559,8 @@ pub enum ShortcutId {
     SettingsOpen,
     #[serde(rename = "office.show")]
     OfficeShow,
+    #[serde(rename = "linear_map.show")]
+    LinearMapShow,
     #[serde(rename = "zoom.in")]
     ZoomIn,
     #[serde(rename = "zoom.out")]
@@ -4528,6 +4605,8 @@ pub enum ShortcutId {
     ViewDatabase,
     #[serde(rename = "view.board")]
     ViewBoard,
+    #[serde(rename = "view.agent_context")]
+    ViewAgentContext,
     #[serde(rename = "chat.top")]
     ChatTop,
     #[serde(rename = "chat.bottom")]

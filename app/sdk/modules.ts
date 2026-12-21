@@ -48,6 +48,7 @@ export const SHARED_CORE = [
   "@chauffeur/core/components/ErrorBoundary",
   "@chauffeur/core/components/Markdown",
   "@chauffeur/core/components/chat/ChatPanel",
+  "@chauffeur/core/components/chat/DraftComposer",
   "@chauffeur/core/components/ui",
   "@chauffeur/core/extensions/sdk",
   "@chauffeur/core/lib/audioHold",

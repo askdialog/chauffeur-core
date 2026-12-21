@@ -29,6 +29,7 @@ import {
   openSwitcher,
   requestFiles,
   selectWorkspace,
+  showLinearMap,
   showOffice,
   startApp,
   toggleSidebar,
@@ -60,6 +61,7 @@ export function App() {
   const reviewsShown = useApp((s) => s.reviewsShown);
   const sharingShown = useApp((s) => s.sharingShown);
   const officeShown = useApp((s) => s.officeShown);
+  const linearMapShown = useApp((s) => s.linearMapShown);
   const showPrs = useApp((s) => !!s.appearance?.sidebar_pr_status);
   useSidebarPrOverview(!sidebarHidden && !officeShown && showPrs);
   const brandEditor = useApp((s) => s.brandEditor);
@@ -69,7 +71,7 @@ export function App() {
   return (
     <div className="flex h-full">
       {/* The 3D view has its own bar of workspaces, at its top. */}
-      {!sidebarHidden && !officeShown && <Sidebar />}
+      {!sidebarHidden && !officeShown && !linearMapShown && <Sidebar />}
       <main className="relative flex min-w-0 flex-1 flex-col">
         <ConnectionBanner />
         {officeShown && (
@@ -79,7 +81,14 @@ export function App() {
             </ErrorBoundary>
           </div>
         )}
-        {officeShown ? null : brandEditor ? <ErrorBoundary key={brandEditor.chat}><BrandEditor editor={brandEditor} /></ErrorBoundary> : reviewsShown ? <ErrorBoundary><ReviewsPage onOpenSource={openReviewConversation} /></ErrorBoundary> : sharingShown ? <SharingPage /> : workspace ? (
+        {linearMapShown && !officeShown && (
+          <div className="relative min-h-0 flex-1" data-testid="linear-map-view">
+            <ErrorBoundary>
+              <GlobalExtensionView id="linear_map" />
+            </ErrorBoundary>
+          </div>
+        )}
+        {officeShown || linearMapShown ? null : brandEditor ? <ErrorBoundary key={brandEditor.chat}><BrandEditor editor={brandEditor} /></ErrorBoundary> : reviewsShown ? <ErrorBoundary><ReviewsPage onOpenSource={openReviewConversation} /></ErrorBoundary> : sharingShown ? <SharingPage /> : workspace ? (
           <ErrorBoundary key={workspace.id}>
             <WorkspaceView workspace={workspace} />
           </ErrorBoundary>
@@ -138,9 +147,16 @@ function useShortcuts() {
         // On macOS the Window menu takes ⇧⌘O first; this is Linux's, which has no menu.
         event.preventDefault();
         showOffice();
+      } else if (on("linear_map.show")) {
+        event.preventDefault();
+        showLinearMap();
       } else if (on("sidebar.toggle")) {
         event.preventDefault();
-        toggleSidebar();
+        // The Linear Map folds the sidebar: ⌘B there brings the workspaces back and leaves the map.
+        if (useApp.getState().linearMapShown) {
+          showLinearMap(false);
+          if (useApp.getState().sidebarHidden) toggleSidebar();
+        } else toggleSidebar();
       } else if (on("zoom.in") || on("zoom.out") || on("zoom.reset")) {
         // A full-screen image takes + − 0 for itself before this.
         event.preventDefault();

@@ -681,7 +681,7 @@ export function ReadOnlyMode() {
   return (
     <span
       title="An exploration's agents read and explain: they cannot edit, commit, push or open pull requests"
-      className="inline-flex h-6 items-center gap-1 rounded-md border border-line bg-raised px-1.5 text-[12px] text-muted"
+      className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-line bg-raised px-1.5 text-[12px] text-muted"
       data-testid="read-only-mode"
     >
       <Lock size={10} className="text-faint" /> Read-only

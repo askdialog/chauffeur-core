@@ -132,6 +132,8 @@ export type AppState = {
   createOpen: boolean;
   createWorkspaceShare: string;
   createPrefill: string;
+  /** Repos a caller chose for the next "New workspace" (`prefillCreate`), read once by the dialog. */
+  createRepos: string[] | null;
   /** The experiment whose fix the create dialog starts: a decision is recorded once the workspace exists. */
   createReview: { experimentId: string | null; title: string } | null;
   /** The create dialog opens on an exploration rather than a workspace. */
@@ -159,6 +161,8 @@ export type AppState = {
   brandEditor: { brand: string; name: string; chat: string; workspace: string } | null;
   /** The 3D Office (docs/office.md) fills the main area instead of the selected workspace. */
   officeShown: boolean;
+  /** The Linear Map extension's view fills the main area, the sidebar folded (docs/adr/linear-map-extension.md). */
+  linearMapShown: boolean;
   /** The daemon's Office is on (`office.state` says it is configured); off, nothing shows it. */
   officeEnabled: boolean;
   /** The extensions this user is offered (`visibleExtensions`); null until read from the daemon. */
@@ -267,6 +271,7 @@ export const useApp = create<AppState>(() => ({
   createOpen: false,
   createWorkspaceShare: "",
   createPrefill: "",
+  createRepos: null,
   createReview: null,
   createExplore: false,
   createParent: null,
@@ -283,6 +288,7 @@ export const useApp = create<AppState>(() => ({
   reviewsShown: false,
   brandEditor: null,
   officeShown: false,
+  linearMapShown: false,
   officeEnabled: false,
   extensions: null,
   identity: null,
@@ -344,7 +350,7 @@ export function selectWorkspace(id: string | null) {
 /** Leaves the Office for a workspace's full view: the chat panel's ↗. */
 export function leaveOfficeFor(id: string) {
   select(id);
-  set({ officeShown: false });
+  set({ officeShown: false, linearMapShown: false });
 }
 
 function select(id: string | null) {
@@ -380,7 +386,23 @@ function reachable(workspaces: Record<string, WorkspaceInfo>, id: string): boole
 /** Shows the 3D Office in the main area, or the selected workspace again. */
 export function showOffice(shown = !get().officeShown) {
   if (shown && !get().officeEnabled) return;
-  set({ sharingShown: false, reviewsShown: false, brandEditor: null, officeShown: shown });
+  set({ sharingShown: false, reviewsShown: false, brandEditor: null, officeShown: shown, ...(shown ? { linearMapShown: false } : {}) });
+}
+
+/**
+ * Shows the Linear Map in the main area, the sidebar folded, or the selected workspace and the
+ * sidebar again; does nothing while the extension is off.
+ */
+export function showLinearMap(shown = !get().linearMapShown) {
+  if (shown && !viewAvailable(get().extensions, "linear_map")) return;
+  set({ sharingShown: false, reviewsShown: false, brandEditor: null, linearMapShown: shown, ...(shown ? { officeShown: false } : {}) });
+}
+
+/** Leaves the Linear Map for a workspace's full view, the sidebar back. */
+export function leaveLinearMapFor(id: string, chat?: string) {
+  select(id);
+  if (chat) selectChat(id, chat);
+  set({ linearMapShown: false });
 }
 
 /** Said in the Office in the browser of what only the app does. */
@@ -814,9 +836,14 @@ export function openCreate(open = true, explore = false, parent: string | null =
 }
 
 /** Prefills a new workspace, appending context when the user already has a form open. */
-export function prefillCreate(prompt: string) {
+/**
+ * Opens "New workspace" with `prompt` in its composer (added to what it holds) and, when the dialog
+ * is not open yet, `repos` chosen instead of the default ones (an extension's "New task here").
+ */
+export function prefillCreate(prompt: string, options: { repos?: string[] } = {}) {
   if (inBrowserOffice) return toast(IN_THE_APP);
   set((s) => ({
+    createRepos: !s.createOpen && options.repos?.length ? options.repos : s.createRepos,
     createOpen: true,
     createWorkspaceShare: s.createOpen ? s.createWorkspaceShare : "",
     createPrefill: s.createPrefill ? `${s.createPrefill}\n\n${prompt}` : prompt,
@@ -825,7 +852,7 @@ export function prefillCreate(prompt: string) {
     switcherOpen: false,
     settingsOpen: false,
     sharingShown: false,
-    officeShown: false,
+    officeShown: false, linearMapShown: false,
   }));
 }
 
@@ -842,7 +869,7 @@ export function startReviewFix(prompt: string, experimentId: string | null, titl
     switcherOpen: false,
     settingsOpen: false,
     sharingShown: false,
-    officeShown: false,
+    officeShown: false, linearMapShown: false,
   });
 }
 
@@ -957,7 +984,8 @@ export function applyExtensions(all: ExtensionInfo[]) {
     const split = Object.fromEntries(Object.entries(state.split).map(([id, layout]) => [id, availableLayout(extensions, layout)]));
     const tab = Object.fromEntries(Object.entries(state.tab).map(([id, view]) => [id, viewAvailable(extensions, view) ? view : defaultMain(split[id] ?? DEFAULT_LAYOUT)]));
     const officeEnabled = viewAvailable(extensions, "office") && state.officeEnabled;
-    return { extensions, split, tab, officeEnabled, ...(officeEnabled ? {} : { officeShown: false, officeChat: null }) };
+    const linearMap = state.linearMapShown && viewAvailable(extensions, "linear_map");
+    return { extensions, split, tab, officeEnabled, linearMapShown: linearMap, ...(officeEnabled ? {} : { officeShown: false, officeChat: null }) };
   });
   try { localStorage.setItem(LAYOUTS_KEY, JSON.stringify(get().split)); }
   catch { /* The in-memory layout still holds when storage is unavailable. */ }
@@ -1794,7 +1822,7 @@ async function openBanner(target: BannerTarget) {
       if (!get().mentions.some((m) => m.id === target.mention)) await loadMentions();
       const mention = get().mentions.find((m) => m.id === target.mention);
       if (mention) {
-        set({ officeShown: false });
+        set({ officeShown: false, linearMapShown: false });
         openMention(mention);
       } else toast("This mention is no longer available.", "error");
     } else if (target.chat) {
@@ -1903,7 +1931,7 @@ export function chatsOf(chats: Record<string, ChatInfo>, workspaceId: string): C
 }
 
 export function showSharing() {
-  set({ sharingShown: true, reviewsShown: false, brandEditor: null, officeShown: false });
+  set({ sharingShown: true, reviewsShown: false, brandEditor: null, officeShown: false, linearMapShown: false });
 }
 
 /** Shows a brand's editor in the main area: the chat that makes it beside its specimen and layouts. */
@@ -1915,7 +1943,7 @@ export function openBrandEditor(brand: { id: string; name: string }, chat: ChatI
     settingsSection: null,
     reviewsShown: false,
     sharingShown: false,
-    officeShown: false,
+    officeShown: false, linearMapShown: false,
   });
 }
 
@@ -1925,7 +1953,7 @@ export function closeBrandEditor() {
 
 /** Opens the global review overview without changing any report conversation. */
 export function showReviews() {
-  set({ reviewsShown: true, sharingShown: false, brandEditor: null, officeShown: false });
+  set({ reviewsShown: true, sharingShown: false, brandEditor: null, officeShown: false, linearMapShown: false });
 }
 
 /** Opens a live or archived review source at its cited event, preserving its closed state. */
@@ -1937,7 +1965,7 @@ export async function openReviewConversation(workspaceId: string, chatId: string
   if (!result.chats.some(c => c.id === chatId)) throw new Error("This source conversation is no longer available");
   upsertWorkspace(workspace);
   upsertChats(result.chats);
-  set({officeShown: false});
+  set({officeShown: false, linearMapShown: false});
   if (sourceSeq !== undefined) openSearchMatch(workspaceId, chatId, sourceSeq, "");
   else {
     selectWorkspace(workspaceId);

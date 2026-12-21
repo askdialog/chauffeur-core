@@ -86,6 +86,7 @@ fn key(id: ExtensionId) -> &'static str {
     match id {
         ExtensionId::Database => "extension_database_enabled",
         ExtensionId::Office => "extension_office_enabled",
+        ExtensionId::LinearMap => "extension_linear_map_enabled",
     }
 }
 
@@ -93,6 +94,7 @@ fn name(id: ExtensionId) -> &'static str {
     match id {
         ExtensionId::Database => "Database",
         ExtensionId::Office => "Office",
+        ExtensionId::LinearMap => "Linear Map",
     }
 }
 

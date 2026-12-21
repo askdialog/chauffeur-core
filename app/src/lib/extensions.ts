@@ -8,6 +8,8 @@ import type { SplitLayout, ViewId } from "./splitLayout";
 export const EXTENSION_VIEWS = [
   { extension: "database", id: "database", label: "Database", placement: "workspace" },
   { extension: "office", id: "office", label: "Office", placement: "global" },
+  { extension: "linear_map", id: "linear_map", label: "Linear Map", placement: "global" },
+  { extension: "linear_map", id: "agent_context", label: "Agent context", placement: "workspace" },
 ] as const;
 
 export function extensionOfView(view: string): ExtensionId | undefined {

@@ -90,6 +90,12 @@ pub struct TicketRef {
     pub identifier: String,
     pub title: Option<String>,
     pub url: Option<String>,
+    /// When Linear last changed the ticket as Chauffeur knows it: read into the briefing, or
+    /// moved to In Progress by Chauffeur. A later `updatedAt` in Linear means the agents' briefing
+    /// is behind (docs/adr/linear-ticket-changes.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub updated_at: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
@@ -693,6 +699,100 @@ pub struct LinearState {
     pub kind: String,
     /// As Linear shows it, e.g. `#f2c94c`.
     pub color: String,
+}
+
+/// A Linear project as the Linear Map lists it (`linear.projects`).
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct LinearProjectSummary {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    /// Its status's name, e.g. `In Progress`.
+    pub status: Option<String>,
+    /// Its status's kind: `backlog`, `planned`, `started`, `paused`, `completed` or `canceled`.
+    pub status_type: Option<String>,
+    /// From 0 to 1, as Linear computes it.
+    pub progress: f64,
+    pub target_date: Option<String>,
+    pub lead: Option<String>,
+    /// The lead's Linear user id and avatar, for the Linear Map's people.
+    pub lead_id: Option<String>,
+    pub lead_avatar_url: Option<String>,
+}
+
+/// A Linear project with its milestones and issues (`linear.project`): what the Linear Map
+/// draws as a tree.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct LinearProjectGraph {
+    pub project: LinearProjectSummary,
+    /// In the project's order.
+    pub milestones: Vec<LinearGraphMilestone>,
+    pub issues: Vec<LinearGraphIssue>,
+    /// Linear held more issues than were read.
+    pub truncated: bool,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct LinearGraphMilestone {
+    pub id: String,
+    pub name: String,
+    pub target_date: Option<String>,
+}
+
+/// An issue as the Linear Map draws it: its place in its project, its state and priority, and
+/// the issues it blocks.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct LinearGraphIssue {
+    pub identifier: String,
+    pub title: String,
+    pub url: String,
+    pub branch_name: Option<String>,
+    pub state: Option<String>,
+    /// `triage`, `backlog`, `unstarted`, `started`, `completed` or `canceled`.
+    pub state_type: Option<String>,
+    pub state_color: Option<String>,
+    /// Linear's: 0 none, 1 urgent, 2 high, 3 medium, 4 low.
+    pub priority: u8,
+    pub project: Option<String>,
+    pub project_name: Option<String>,
+    pub milestone: Option<String>,
+    /// The parent issue's identifier.
+    pub parent: Option<String>,
+    /// Identifiers of the issues this one blocks.
+    pub blocks: Vec<String>,
+    pub assignee: Option<String>,
+    /// The assignee's Linear user id and avatar, for the Linear Map's people.
+    pub assignee_id: Option<String>,
+    pub assignee_avatar_url: Option<String>,
+    /// When Linear last changed the issue.
+    pub updated_at: Option<String>,
+    /// When it was completed, if it was.
+    pub completed_at: Option<String>,
+    /// The cycle it is planned in, if any.
+    pub cycle: Option<LinearCycle>,
+}
+
+/// A Linear user.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct LinearUser {
+    pub id: String,
+    pub name: String,
+    pub avatar_url: Option<String>,
+}
+
+/// A team's cycle, as an issue names it.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct LinearCycle {
+    pub id: String,
+    pub number: u32,
+    pub starts_at: Option<String>,
+    pub ends_at: Option<String>,
 }
 
 /// A model from an agent's own catalog (Claude Code's `supportedModels`, Codex's `model/list`).
