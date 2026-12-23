@@ -20,6 +20,7 @@ const BASE: SessionStartParams = {
   cwd: "/workspaces/ws-1",
   additional_directories: ["/extra"],
   fast: false,
+  ultracode: false,
   prompt_attachments: [],
   permission_mode: "default",
   read_only: false,
@@ -1031,6 +1032,21 @@ describe("configure and stop", () => {
     expect(query.calls).toEqual(['applyFlagSettings:{"fastMode":false}']);
     const plain = await started();
     expect((plain.query.options.settings as Settings | undefined)?.fastMode).toBeUndefined();
+  });
+
+  test("ultracode is a flag setting, at start and live, kept when the effort changes", async () => {
+    const { session, query } = await started({ ultracode: true });
+    expect((query.options.settings as Settings).ultracode).toBe(true);
+    await session.configure({ effort: "low" });
+    await session.configure({ ultracode: false });
+    await session.configure({ effort: "high" });
+    expect(query.calls).toEqual([
+      'applyFlagSettings:{"effortLevel":"low","ultracode":true}',
+      'applyFlagSettings:{"ultracode":false}',
+      'applyFlagSettings:{"effortLevel":"high"}',
+    ]);
+    const plain = await started();
+    expect((plain.query.options.settings as Settings).ultracode).toBeUndefined();
   });
 
   test("tells the user when effort cannot change live", async () => {

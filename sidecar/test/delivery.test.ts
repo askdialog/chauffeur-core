@@ -12,6 +12,7 @@ const BASE: SessionStartParams = {
   cwd: "/w",
   additional_directories: [],
   fast: false,
+  ultracode: false,
   prompt_attachments: [],
   permission_mode: "default",
   read_only: false,

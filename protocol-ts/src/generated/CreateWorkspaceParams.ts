@@ -57,7 +57,11 @@ chat_kind?: ChatKind,
 /**
  * Images sent with the first prompt.
  */
-images?: Array<ImageInput>, agent?: AgentKind, model?: string, effort?: string, fast?: boolean, permission_mode?: PermissionMode, 
+images?: Array<ImageInput>, agent?: AgentKind, model?: string, effort?: string, fast?: boolean, 
+/**
+ * Ultracode: Claude plans multi-agent workflows on its own. Off unless asked for.
+ */
+ultracode?: boolean, permission_mode?: PermissionMode, 
 /**
  * Return as soon as the workspace exists, in `creating` state; worktrees, setup and the
  * first chat follow, reported by `state_changed` (an error ends in `archived` with it).

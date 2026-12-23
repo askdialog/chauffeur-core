@@ -58,6 +58,7 @@ const fixtureChat = (id: string, title: string, agent: AgentKind): ChatInfo => (
   model: null,
   effort: null,
   fast: false,
+  ultracode: false,
   permission_mode: "auto",
   title,
   status: "idle",

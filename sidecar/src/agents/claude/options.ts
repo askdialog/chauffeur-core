@@ -269,6 +269,7 @@ export function buildClaudeOptions(params: SessionStartParams, deps: OptionDeps)
   // Flag-tier settings: they apply to this session only, never written to the user's settings.
   const settings: Settings = {};
   if (params.fast) settings.fastMode = true;
+  if (params.ultracode) settings.ultracode = true;
   // Plans in the workspace's notes (Files tab, kept on archive) rather than ~/.claude/plans; Claude
   // Code's plan mode names that folder to the model and lets it write its plan file there.
   // A design chat never plans (no ExitPlanMode, and its write guard keeps it to its design folder).

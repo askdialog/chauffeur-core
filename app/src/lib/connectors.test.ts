@@ -78,6 +78,7 @@ const chat = (id: string, agent: ChatInfo["agent"], mcp_servers: McpServer[], mo
   model: null,
   effort: null,
   fast: false,
+  ultracode: false,
   permission_mode: "auto",
   title: id,
   status: "idle",

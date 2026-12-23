@@ -25,6 +25,7 @@ const chat = (id: string, more: Partial<ChatInfo> = {}): ChatInfo => ({
   model: null,
   effort: null,
   fast: false,
+  ultracode: false,
   permission_mode: "auto",
   title: null,
   status: "idle",

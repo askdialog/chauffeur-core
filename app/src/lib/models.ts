@@ -9,6 +9,8 @@ export type ModelChoice = {
   model: string | null;
   effort: string | null;
   fast: boolean;
+  /** A chat's own switch, never part of a favorite: Claude plans multi-agent workflows on its own. */
+  ultracode?: boolean;
 };
 
 export const AGENT_NAMES: Record<AgentKind, string> = { claude: "Claude Code", codex: "Codex", vibe: "Mistral Vibe" };
@@ -60,7 +62,7 @@ export function shownEffort(catalog: AgentModels[] | null, choice: ModelChoice):
   return findModel(catalog, choice.agent, choice.model)?.default_effort ?? null;
 }
 
-/** Moving to another model keeps the effort and fast mode when the new model has them. */
+/** Moving to another model keeps the effort, fast mode and ultracode when the new model has them. */
 export function withModel(choice: ModelChoice | null, agent: AgentKind, model: AgentModel): ModelChoice {
   const effort =
     choice?.effort && model.efforts.includes(choice.effort) ? choice.effort : (model.default_effort ?? null);
@@ -69,7 +71,19 @@ export function withModel(choice: ModelChoice | null, agent: AgentKind, model: A
     model: model.id,
     effort: model.efforts.length > 0 ? effort : null,
     fast: model.supports_fast && (choice?.fast ?? false),
+    ...(choice?.ultracode && supportsUltracode(agent, model) && { ultracode: true }),
   };
+}
+
+/** Claude Code offers ultracode on the models that take `xhigh`; its catalog does not say it apart. */
+export function supportsUltracode(agent: AgentKind, model: AgentModel | null): boolean {
+  return agent === "claude" && !!model?.efforts.includes("xhigh");
+}
+
+/** Moving to a favorite takes its settings, and keeps ultracode when its model has it. */
+export function withEntry(catalog: AgentModels[] | null, choice: ModelChoice, entry: LoadoutEntry): ModelChoice {
+  const model = findModel(catalog, entry.agent, entry.model);
+  return { ...fromEntry(entry), ...(choice.ultracode && supportsUltracode(entry.agent, model) && { ultracode: true }) };
 }
 
 /** The next effort level of the model, wrapping around. */

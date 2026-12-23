@@ -221,6 +221,7 @@ function WorkspaceChats({ workspace, session, setup = null, onCloseShortcut, inU
         model: choice.model ?? undefined,
         effort: choice.effort ?? undefined,
         fast: choice.fast || undefined,
+        ultracode: choice.ultracode || undefined,
       });
       upsertChats([created]);
       selectChat(workspace.id, created.id);
@@ -838,7 +839,7 @@ function NoChat({
           onInterrupt={() => {}}
           controls={
             <>
-              <ModelPicker value={choice} onChange={setPicked} shortcuts />
+              <ModelPicker value={choice} onChange={setPicked} offersUltracode shortcuts />
               {explore && <ExploreModePicker workspaceId={workspaceId} />}
             </>
           }
@@ -1198,7 +1199,8 @@ export function ChatConversation({
     () => (
       <>
         <ModelPicker
-          value={{ agent: chat.agent, model: chat.model, effort: chat.effort, fast: chat.fast }}
+          value={{ agent: chat.agent, model: chat.model, effort: chat.effort, fast: chat.fast, ultracode: chat.ultracode }}
+          offersUltracode
           lockedAgent={providerBusy ? chat.agent : null}
           lockReason={providerBusy ? "Finish or stop the chat's work before changing provider" : undefined}
           disabled={changingProvider || providerChoice !== null}
@@ -1530,6 +1532,7 @@ function changes(chat: ChatInfo, next: ModelChoice): Omit<ConfigureChatParams, "
   if (next.model && (next.model !== chat.model || patch.agent)) patch.model = next.model;
   if (next.effort && (next.effort !== chat.effort || patch.agent)) patch.effort = next.effort;
   if (next.fast !== chat.fast || patch.agent) patch.fast = next.fast;
+  if ((next.ultracode ?? false) !== (chat.ultracode ?? false)) patch.ultracode = next.ultracode ?? false;
   return patch;
 }
 

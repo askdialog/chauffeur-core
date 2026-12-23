@@ -362,6 +362,9 @@ pub struct ChatInfo {
     /// Fast mode: the model's faster, pricier service tier, when it has one.
     #[serde(default)]
     pub fast: bool,
+    /// Ultracode: Claude plans multi-agent workflows on its own, at any effort. Claude chats only.
+    #[serde(default)]
+    pub ultracode: bool,
     pub permission_mode: PermissionMode,
     pub title: Option<String>,
     pub status: ChatStatus,

@@ -16,7 +16,11 @@ routine_notification?: RoutineNotification, id: string, workspace_id: string, ag
 /**
  * Fast mode: the model's faster, pricier service tier, when it has one.
  */
-fast: boolean, permission_mode: PermissionMode, title: string | null, status: ChatStatus, 
+fast: boolean, 
+/**
+ * Ultracode: Claude plans multi-agent workflows on its own, at any effort. Claude chats only.
+ */
+ultracode: boolean, permission_mode: PermissionMode, title: string | null, status: ChatStatus, 
 /**
  * The agent's own session id, used to resume after a restart.
  */

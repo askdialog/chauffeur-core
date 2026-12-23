@@ -93,6 +93,7 @@ const START = {
   cwd: "/w",
   additional_directories: [],
   fast: false,
+  ultracode: false,
   prompt_attachments: [],
   permission_mode: "bypass_permissions",
   read_only: false,

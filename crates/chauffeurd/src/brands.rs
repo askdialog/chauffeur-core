@@ -188,6 +188,7 @@ async fn open_chat(
             model,
             effort: None,
             fast: None,
+            ultracode: None,
             permission_mode: None,
             prompt: None,
             images: None,

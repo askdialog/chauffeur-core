@@ -65,6 +65,7 @@ describe("a subagent's text, live", () => {
         cwd: "/w",
         additional_directories: [],
         fast: false,
+        ultracode: false,
         permission_mode: "auto",
         read_only: false,
         env: {},

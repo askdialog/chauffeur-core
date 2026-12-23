@@ -1056,6 +1056,7 @@ impl WorkspaceManager {
                     chat_params.model = params.model.clone();
                     chat_params.effort = params.effort.clone();
                     chat_params.fast = params.fast;
+                    chat_params.ultracode = params.ultracode;
                 }
                 let created = d.chats.create(chat_params).await;
                 match created {
@@ -1112,6 +1113,7 @@ impl WorkspaceManager {
                 model: params.model.clone(),
                 effort: params.effort.clone(),
                 fast: params.fast,
+                ultracode: params.ultracode,
                 permission_mode: params.permission_mode,
                 title: source.title,
                 ..Default::default()
@@ -4110,6 +4112,7 @@ fn first_chat_params(
             model: params.model.clone(),
             effort: params.effort.clone(),
             fast: params.fast,
+            ultracode: params.ultracode,
             images: params.images.clone(),
             permission_mode: params.permission_mode,
             prompt,

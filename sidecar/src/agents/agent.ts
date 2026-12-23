@@ -87,6 +87,7 @@ export interface SessionChanges {
   model?: string | undefined;
   effort?: string | undefined;
   fast?: boolean | undefined;
+  ultracode?: boolean | undefined;
   permissionMode?: PermissionMode | undefined;
 }
 

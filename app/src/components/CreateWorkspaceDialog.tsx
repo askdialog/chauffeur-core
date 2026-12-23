@@ -339,6 +339,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
               model: choice.model ?? undefined,
               effort: choice.effort ?? undefined,
               fast: choice.fast || undefined,
+              ultracode: choice.ultracode || undefined,
             })
             .catch((error: unknown) => {
               toast(`Could not start a chat in ${result.workspace.slug}: ${errorMessage(error)}`, "error");
@@ -559,7 +560,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
             />
             <div className="flex items-center gap-1 px-1.5 pb-1.5">
               <AttachButton onFiles={(files) => void attachments.addFiles(files)} />
-              <ModelPicker value={choice} onChange={setPicked} shortcuts />
+              <ModelPicker value={choice} onChange={setPicked} offersUltracode shortcuts />
               {designChat ? (
                 <DesignOnlyMode agent={choice.agent} />
               ) : explore ? (

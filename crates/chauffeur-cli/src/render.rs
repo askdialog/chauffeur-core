@@ -1680,6 +1680,7 @@ mod tests {
             model: None,
             effort: None,
             fast: false,
+            ultracode: false,
             permission_mode: chauffeur_protocol::model::PermissionMode::Default,
             title: Some("fix \x1b[31mred\x1b[0m".into()),
             status: ChatStatus::Idle,

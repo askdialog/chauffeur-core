@@ -11,7 +11,7 @@ const paragraphs = Math.max(1, Number(params.get("paragraphs") ?? 1));
 const tall = params.get("tall") ?? "none";
 const chat: ChatInfo = {
   id: "scroll", workspace_id: "fixture", agent: "claude", model: "opus", effort: null,
-  fast: false, permission_mode: "default", title: "Scroll audit", status: "idle",
+  fast: false, ultracode: false, permission_mode: "default", title: "Scroll audit", status: "idle",
   agent_session_id: null, created_at: "2026-11-14T00:00:00Z", running_tasks: 0,
   closed: false, last_activity_at: null, mcp_servers: [], kind: "chat",
 };
