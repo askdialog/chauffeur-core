@@ -256,6 +256,10 @@ fn main() {
             #[cfg(target_os = "macos")]
             notifications::take_banner_target,
             #[cfg(target_os = "macos")]
+            notifications::banner_permission,
+            #[cfg(target_os = "macos")]
+            notifications::open_banner_settings,
+            #[cfg(target_os = "macos")]
             menu::set_menu_keys
         ])
         .setup(|app| {

@@ -1,6 +1,9 @@
 //! UserNotifications delivers clicks even when the main web view is still starting.
 //! The request identifier carries only the destination, never the message text.
-use std::sync::{Mutex, OnceLock};
+use std::{
+    ptr::NonNull,
+    sync::{Mutex, OnceLock},
+};
 
 use block2::{DynBlock, RcBlock};
 use objc2::{
@@ -10,9 +13,10 @@ use objc2::{
 };
 use objc2_foundation::{NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
-    UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
-    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNAlertStyle, UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent,
+    UNNotification, UNNotificationPresentationOptions, UNNotificationRequest,
+    UNNotificationResponse, UNNotificationSettings, UNUserNotificationCenter,
+    UNUserNotificationCenterDelegate,
 };
 use tauri::Emitter;
 use tokio::sync::oneshot;
@@ -85,16 +89,67 @@ pub fn take_banner_target(window: tauri::WebviewWindow) -> Option<String> {
         .flatten()
 }
 
+/// Whether macOS lets Chauffeur's banners show.
+#[derive(serde::Serialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum BannerPermission {
+    /// macOS has not asked the user yet, or its question went unanswered.
+    Unasked,
+    Denied,
+    /// Allowed, but off the desktop: only Notification Center lists them.
+    Hidden,
+    Allowed,
+}
+
+/// `ask` has macOS put its question to the user first; it does so once, then remembers the answer.
+/// `None` outside an installed app, which has no notifications of its own.
 #[tauri::command]
-pub async fn send_banner(
-    window: tauri::WebviewWindow,
-    title: String,
-    body: String,
-    target: String,
-) -> Result<(), String> {
-    if window.label() != "main" || APP.get().is_none() {
-        return Err("Open the installed Chauffeur app to use notifications.".into());
+pub async fn banner_permission(ask: bool) -> Result<Option<BannerPermission>, String> {
+    if APP.get().is_none() {
+        return Ok(None);
     }
+    if ask {
+        authorized().await?;
+    }
+    let (tx, rx) = oneshot::channel();
+    {
+        let tx = Mutex::new(Some(tx));
+        let read = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+            // SAFETY: macOS keeps the settings alive for the length of the call.
+            let settings = unsafe { settings.as_ref() };
+            let permission = match settings.authorizationStatus() {
+                UNAuthorizationStatus::NotDetermined => BannerPermission::Unasked,
+                UNAuthorizationStatus::Denied => BannerPermission::Denied,
+                _ if settings.alertStyle() == UNAlertStyle::None => BannerPermission::Hidden,
+                _ => BannerPermission::Allowed,
+            };
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(permission);
+            }
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getNotificationSettingsWithCompletionHandler(&read);
+    }
+    rx.await
+        .map(Some)
+        .map_err(|_| "Could not check notification permissions.".into())
+}
+
+/// Opens System Settings on Chauffeur's own notifications (macOS 13 and later).
+#[tauri::command]
+pub fn open_banner_settings(app: tauri::AppHandle) -> Result<(), String> {
+    let pane = format!(
+        "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={}",
+        app.config().identifier
+    );
+    std::process::Command::new("/usr/bin/open")
+        .arg(pane)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+async fn authorized() -> Result<bool, String> {
     let (tx, rx) = oneshot::channel();
     {
         let tx = Mutex::new(Some(tx));
@@ -110,7 +165,22 @@ pub async fn send_banner(
             );
     }
     rx.await
-        .map_err(|_| "Could not check notification permissions.")?
+        .map_err(|_| "Could not check notification permissions.".into())
+}
+
+#[tauri::command]
+pub async fn send_banner(
+    window: tauri::WebviewWindow,
+    title: String,
+    subtitle: Option<String>,
+    body: String,
+    target: String,
+) -> Result<(), String> {
+    if window.label() != "main" || APP.get().is_none() {
+        return Err("Open the installed Chauffeur app to use notifications.".into());
+    }
+    authorized()
+        .await?
         .then_some(())
         .ok_or("Allow Chauffeur in System Settings → Notifications.")?;
 
@@ -118,6 +188,9 @@ pub async fn send_banner(
     {
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(&title));
+        if let Some(subtitle) = subtitle {
+            content.setSubtitle(&NSString::from_str(&subtitle));
+        }
         content.setBody(&NSString::from_str(&body));
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
             &NSString::from_str(&target),

@@ -2,6 +2,7 @@ import type { ChatInfo, Mentioned, WorkspaceInfo } from "@chauffeur/protocol";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { Attention } from "./attention";
+import type { BannerPermission } from "./native";
 
 export type BannerCategory = Attention | "comments";
 export type BannerTarget = { workspace: string; chat?: string } | { mention: string };
@@ -14,6 +15,8 @@ const defaults = {
   comments: true,
   badge: true,
   count: true,
+  /** The state of macOS's permission whose card the user closed: another state shows again. */
+  closedPermission: null as BannerPermission | null,
 };
 
 export const useDesktopNotifications = create(
