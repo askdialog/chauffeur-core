@@ -2937,7 +2937,6 @@ impl WorkspaceManager {
         let admission = d.execution.admit(&row.id)?;
         self.check_archivable(&row, force)?;
         self.set_state(&row.id, WorkspaceState::Archiving, None)?;
-        d.workspace_shares.stop_for_workspace(&row.id);
         let info = self.info(&self.row(&row.id)?)?;
         tokio::spawn(async move {
             let _admission = admission;
@@ -3002,6 +3001,7 @@ impl WorkspaceManager {
     /// cleanup step failed.
     async fn archive_checked(&self, row: WorkspaceRow, force: bool) -> Result<WorkspaceInfo> {
         let d = self.d();
+        d.workspace_shares.stop_for_workspace(&row.id);
         // Children first: archiving the parent archives its children.
         let children: Vec<WorkspaceRow> = d
             .store

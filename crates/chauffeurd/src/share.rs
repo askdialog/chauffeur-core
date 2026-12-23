@@ -37,6 +37,12 @@ const PAST_REVIEWERS_MAX: usize = 30;
 /// How often a shared design's folder is looked at for changes.
 const SCAN_EVERY: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// How long before the service is asked again for a stop it did not take, doubled each time up to
+/// the longest wait.
+const FIRST_STOP_WAIT: Duration = Duration::from_secs(1);
+const MAX_STOP_WAIT: Duration = Duration::from_secs(600);
+/// Set once the stops recorded before the daemon waited for the service's answer are confirmed.
+const STOPS_CONFIRMED_KEY: &str = "share_stops_confirmed";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Larger files stay on the Mac (the service refuses them too).
 const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
@@ -651,6 +657,43 @@ impl Shares {
         for row in rows {
             self.spawn(row);
         }
+        let shares = self.clone();
+        tokio::spawn(async move { shares.confirm_past_stops().await });
+    }
+
+    /// An earlier version recorded a stop whatever the service answered, so a link told stopped
+    /// may still open: asks for each again, until all are confirmed once.
+    async fn confirm_past_stops(&self) {
+        let store = &self.d().store;
+        if !matches!(store.kv_get(STOPS_CONFIRMED_KEY), Ok(None)) {
+            return;
+        }
+        let Ok((designs, workspaces)) = store.stopped_shares() else {
+            return;
+        };
+        let mut left: Vec<String> = designs
+            .iter()
+            .map(|id| format!("shares/{id}"))
+            .chain(workspaces.iter().map(|id| format!("workspace-shares/{id}")))
+            .collect();
+        let mut wait = FIRST_STOP_WAIT;
+        loop {
+            let mut refused = Vec::new();
+            for share in left {
+                if self.withdraw(&share).await.is_err() {
+                    refused.push(share);
+                }
+            }
+            left = refused;
+            if left.is_empty() {
+                break;
+            }
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(MAX_STOP_WAIT);
+        }
+        if let Err(error) = store.kv_set(STOPS_CONFIRMED_KEY, "1") {
+            tracing::warn!(%error, "could not record that the past stops are confirmed");
+        }
     }
 
     fn spawn(self: &Arc<Self>, row: DesignShareRow) {
@@ -665,12 +708,17 @@ impl Shares {
             // must not stay readable on the service.
             (None, Some((workspace_id, path))) => {
                 tracing::info!(path, "a shared file is gone; its share stops");
-                let shares = self.clone();
                 let workspace_id = workspace_id.to_string();
-                tokio::spawn(async move { shares.end(&row, &workspace_id).await });
+                self.end_in_background(row, Some(workspace_id));
                 return;
             }
-            (None, None) => return,
+            (None, None) => {
+                // Its chat was deleted before the service took the stop.
+                if matches!(self.d().store.chat(&row.chat_id), Ok(None)) {
+                    self.end_in_background(row, None);
+                }
+                return;
+            }
         };
         let stop = Arc::new(Notify::new());
         {
@@ -728,7 +776,7 @@ impl Shares {
     }
 
     /// The workspace is archived, or its archive stopped halfway: its notes are in the archive.
-    fn archived(&self, workspace_id: &str) -> bool {
+    pub(crate) fn archived(&self, workspace_id: &str) -> bool {
         self.d().workspaces.row(workspace_id).is_ok_and(|w| {
             matches!(
                 w.state,
@@ -1117,7 +1165,7 @@ impl Shares {
             .design_share(&chat.id)?
             .filter(|r| r.stopped_at.is_none())
             .ok_or_else(|| Error::NotFound("This design is not shared".into()))?;
-        self.end(&row, &chat.workspace_id).await;
+        self.end(&row, Some(&chat.workspace_id)).await?;
         Ok(self.state_of(&chat.id))
     }
 
@@ -1131,44 +1179,77 @@ impl Shares {
             .design_share(&key)?
             .filter(|r| r.stopped_at.is_none())
             .ok_or_else(|| Error::NotFound(format!("{path} is not shared")))?;
-        self.end(&share, &row.id).await;
+        self.end(&share, Some(&row.id)).await?;
         Ok(self.state_of(&key))
     }
 
-    async fn end(&self, row: &DesignShareRow, workspace_id: &str) {
-        if let (Some(base), Ok(token)) = (self.base_url(), self.token().await) {
-            let deleted = self
-                .http
-                .delete(format!("{base}/v1/shares/{}", row.share_id))
-                .bearer_auth(&token)
-                .send()
-                .await;
-            if let Err(error) = deleted {
-                tracing::warn!(%error, chat = row.chat_id, "the share service did not take the stop; the link ends anyway");
-            }
+    /// Asks the service to drop its copy of a share, whose link opens until it does.
+    pub(crate) async fn withdraw(&self, share: &str) -> Result<()> {
+        let open = |why: String| Error::Unavailable(format!("the link is still open. {why}"));
+        let base = self
+            .base_url()
+            .ok_or_else(|| open("Sharing is off: set design_share.url in settings.toml".into()))?;
+        let token = self.token().await.map_err(open)?;
+        let response = self
+            .http
+            .delete(format!("{base}/v1/{share}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|error| {
+                let error = error.without_url();
+                open(format!("Could not reach the share service: {error}"))
+            })?;
+        // Stopped there already, or unknown there: the service's own answer, in JSON, not the
+        // page of whatever listens at a wrong address.
+        let json = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"));
+        match response.status() {
+            reqwest::StatusCode::GONE => Ok(()),
+            reqwest::StatusCode::NOT_FOUND if json => Ok(()),
+            _ => accepted(response).await.map(drop).map_err(open),
         }
-        if let Some(link) = self.links.lock().unwrap().remove(&row.chat_id) {
-            link.stop.notify_waiters();
-        }
-        let _ = self.d().store.design_share_put(&DesignShareRow {
-            stopped_at: Some(crate::store::now()),
-            ..row.clone()
-        });
-        self.publish(workspace_id, &row.chat_id);
-        tracing::info!(chat = row.chat_id, "design share stopped");
     }
 
-    /// A chat deleted: its share stops with it (best effort, in the background).
+    /// Ends a share once the service dropped its copy, and tells the clients of its workspace.
+    /// Refused or out of reach, the share stays live here too: its link still opens.
+    async fn end(&self, row: &DesignShareRow, workspace_id: Option<&str>) -> Result<()> {
+        self.withdraw(&format!("shares/{}", row.share_id)).await?;
+        self.unlink(&row.chat_id);
+        self.d().store.share_stopped(&row.share_id)?;
+        if let Some(workspace_id) = workspace_id {
+            self.publish(workspace_id, &row.chat_id);
+        }
+        tracing::info!(chat = row.chat_id, "design share stopped");
+        Ok(())
+    }
+
+    /// Ends a share with nobody to tell a failure to (its chat deleted, its file gone): nothing
+    /// more is sent, and the service is asked until it drops its copy, after a restart too.
+    fn end_in_background(self: &Arc<Self>, row: DesignShareRow, workspace_id: Option<String>) {
+        self.unlink(&row.chat_id);
+        let shares = self.clone();
+        tokio::spawn(async move {
+            insist(&row.share_id, || shares.end(&row, workspace_id.as_deref())).await;
+        });
+    }
+
+    fn unlink(&self, key: &str) {
+        if let Some(link) = self.links.lock().unwrap().remove(key) {
+            link.stop.notify_waiters();
+        }
+    }
+
+    /// A chat deleted: its share stops with it.
     pub fn stop_for_chat(self: &Arc<Self>, chat_id: &str, workspace_id: &str) {
         let Ok(Some(row)) = self.d().store.design_share(chat_id) else {
             return;
         };
-        if row.stopped_at.is_some() {
-            return;
+        if row.stopped_at.is_none() {
+            self.end_in_background(row, Some(workspace_id.to_string()));
         }
-        let shares = self.clone();
-        let workspace_id = workspace_id.to_string();
-        tokio::spawn(async move { shares.end(&row, &workspace_id).await });
     }
 
     /// The link: connects and connects again while the share lives.
@@ -1199,10 +1280,7 @@ impl Shares {
                 Ok(Ended::Stopped) => {
                     // The service says the share is gone: nothing to reconnect to.
                     self.links.lock().unwrap().remove(&row.chat_id);
-                    let _ = self.d().store.design_share_put(&DesignShareRow {
-                        stopped_at: Some(crate::store::now()),
-                        ..row.clone()
-                    });
+                    let _ = self.d().store.share_stopped(&row.share_id);
                     self.publish(&workspace_id, &row.chat_id);
                     return;
                 }
@@ -1616,6 +1694,19 @@ pub(crate) async fn accepted(response: reqwest::Response) -> Result<reqwest::Res
         .ok()
         .and_then(|body| body.get("error")?.as_str().map(str::to_string));
     Err(said.unwrap_or_else(|| format!("The share service refused ({status})")))
+}
+
+/// Asks for a stop until the service takes it, less and less often.
+pub(crate) async fn insist<F: Future<Output = Result<()>>>(share: &str, stop: impl Fn() -> F) {
+    let mut wait = FIRST_STOP_WAIT;
+    let mut told = false;
+    while let Err(error) = stop().await {
+        if !std::mem::replace(&mut told, true) {
+            tracing::warn!(%error, share, "the share service did not take a stop; asking again until it does");
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(MAX_STOP_WAIT);
+    }
 }
 
 /// What the service held back of a share it saved (invitations not e-mailed), told to the owner

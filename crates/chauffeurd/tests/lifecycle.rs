@@ -23629,10 +23629,249 @@ async fn find_routines_proposes_from_the_users_requests_and_a_suggestion_becomes
     assert!(find_routines::create(d, &installs.id).await.is_err());
 }
 
+/// A share service that only hears stops: what it answers them, and the shares it was asked to
+/// stop, in order.
+struct StopService {
+    /// The settings that point a fixture at it.
+    settings: String,
+    answer: Arc<std::sync::atomic::AtomicU16>,
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl StopService {
+    async fn start(answer: u16) -> StopService {
+        let answer = Arc::new(std::sync::atomic::AtomicU16::new(answer));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (said, heard) = (answer.clone(), asked.clone());
+        let router = axum::Router::new().route(
+            "/v1/{kind}/{id}",
+            axum::routing::delete(
+                move |axum::extract::Path((_, id)): axum::extract::Path<(String, String)>| async move {
+                    heard.lock().unwrap().push(id);
+                    let status = said.load(std::sync::atomic::Ordering::Relaxed);
+                    (
+                        axum::http::StatusCode::from_u16(status).unwrap(),
+                        axum::Json(serde_json::json!({"error": "The service is being updated"})),
+                    )
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let settings = format!(
+            "[design_share]\nurl = \"http://{}\"\n\n[office]\ndev_email = \"alice@example.com\"\n",
+            listener.local_addr().unwrap()
+        );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        StopService {
+            settings,
+            answer,
+            asked,
+        }
+    }
+
+    fn answers(&self, status: u16) {
+        self.answer
+            .store(status, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn times_asked(&self, id: &str) -> usize {
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| *a == id)
+            .count()
+    }
+}
+
+fn design_share_row(key: &str, share: &str) -> chauffeurd::store::DesignShareRow {
+    chauffeurd::store::DesignShareRow {
+        chat_id: key.into(),
+        share_id: share.into(),
+        url: format!("https://example.test/s/{share}"),
+        reviewers: vec![],
+        team: false,
+        linked: false,
+        created_at: chauffeurd::store::now(),
+        stopped_at: None,
+    }
+}
+
+fn workspace_share_row(workspace: &str, share: &str) -> chauffeurd::store::WorkspaceShareRow {
+    chauffeurd::store::WorkspaceShareRow {
+        workspace_id: workspace.into(),
+        share_id: share.into(),
+        url: format!("https://example.test/w/{share}"),
+        guests: vec![],
+        team: false,
+        chat_ids: None,
+        created_at: chauffeurd::store::now(),
+        stopped_at: None,
+    }
+}
+
+async fn new_design(d: &Arc<Daemon>, workspace: &str) -> chauffeur_protocol::model::ChatInfo {
+    d.chats
+        .create(CreateChatParams {
+            workspace: workspace.into(),
+            kind: Some(chauffeur_protocol::model::ChatKind::Design),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_share_the_service_does_not_stop_stays_listed_and_says_why() {
+    use chauffeurd::Error;
+    let service = StopService::start(503).await;
+    let f = fixture_with(47700, &service.settings);
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams::default())
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_design(d, &ws.id).await;
+    let file = "repo-a/README.md";
+    d.store
+        .design_share_put(&design_share_row(&chat.id, "design-link"))
+        .unwrap();
+    d.store
+        .design_share_put(&design_share_row(
+            &format!("file:{}:{file}", ws.id),
+            "file-link",
+        ))
+        .unwrap();
+    d.store
+        .workspace_share_put(&workspace_share_row(&ws.id, "workspace-link"))
+        .unwrap();
+
+    for refused in [
+        d.shares.stop(&chat.id).await.map(drop),
+        d.shares.stop_file(&ws.id, file).await.map(drop),
+        d.workspace_shares.stop(&ws.id).await.map(drop),
+    ] {
+        assert!(
+            matches!(&refused, Err(Error::Unavailable(m))
+                if m.contains("still open") && m.contains("being updated")),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(d.shares.list().unwrap().len(), 3);
+
+    // Taken at last, stopped there already, or unknown there: gone here too.
+    service.answers(200);
+    d.shares.stop(&chat.id).await.unwrap();
+    service.answers(410);
+    d.shares.stop_file(&ws.id, file).await.unwrap();
+    service.answers(404);
+    d.workspace_shares.stop(&ws.id).await.unwrap();
+    assert!(d.shares.list().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_nobody_waits_for_is_asked_again_until_the_service_takes_it() {
+    let service = StopService::start(503).await;
+    let f = fixture_with(47720, &service.settings);
+    let d = &f.daemon;
+    let parent = d
+        .workspaces
+        .create(CreateWorkspaceParams::default())
+        .await
+        .unwrap()
+        .workspace;
+    let child = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            parent: Some(parent.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_design(d, &parent.id).await;
+    d.store
+        .design_share_put(&design_share_row(&chat.id, "deleted-design"))
+        .unwrap();
+    for (workspace, share) in [(&parent, "parent-link"), (&child, "child-link")] {
+        d.store
+            .workspace_share_put(&workspace_share_row(&workspace.id, share))
+            .unwrap();
+    }
+
+    d.chats.delete(&chat.id, true).await.unwrap();
+    d.workspaces.archive(&parent.id, true).await.unwrap();
+    for share in ["deleted-design", "parent-link", "child-link"] {
+        eventually(share, || service.times_asked(share) >= 2).await;
+    }
+    assert_eq!(d.store.design_shares_live().unwrap().len(), 1);
+    assert_eq!(d.store.workspace_shares_live().unwrap().len(), 2);
+
+    service.answers(200);
+    eventually("every share stopped", || {
+        d.store.design_shares_live().unwrap().is_empty()
+            && d.store.workspace_shares_live().unwrap().is_empty()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_starting_ends_the_shares_whose_stop_the_service_never_took() {
+    let service = StopService::start(200).await;
+    let f = fixture_with(47740, &service.settings);
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams::default())
+        .await
+        .unwrap()
+        .workspace;
+    d.workspaces.archive(&ws.id, true).await.unwrap();
+    // The daemon stopped before the service took these two.
+    d.store
+        .design_share_put(&design_share_row("a-deleted-chat", "deleted-design"))
+        .unwrap();
+    d.store
+        .workspace_share_put(&workspace_share_row(&ws.id, "archived-workspace"))
+        .unwrap();
+    // And an earlier version recorded this stop without the service's answer.
+    d.store
+        .design_share_put(&chauffeurd::store::DesignShareRow {
+            stopped_at: Some(chauffeurd::store::now()),
+            ..design_share_row("another-chat", "unconfirmed-stop")
+        })
+        .unwrap();
+
+    d.shares.resume();
+    d.workspace_shares.resume();
+    for share in ["deleted-design", "archived-workspace", "unconfirmed-stop"] {
+        eventually(share, || service.times_asked(share) == 1).await;
+    }
+    eventually("the past stop confirmed", || {
+        d.store
+            .kv_get("share_stops_confirmed")
+            .is_ok_and(|done| done.is_some())
+    })
+    .await;
+    eventually("no live share left", || {
+        d.store.design_shares_live().unwrap().is_empty()
+            && d.store.workspace_shares_live().unwrap().is_empty()
+    })
+    .await;
+
+    // Confirmed once, never asked again.
+    d.shares.resume();
+    d.workspace_shares.resume();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(service.asked.lock().unwrap().len(), 3);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn archived_designs_and_files_keep_links_while_workspace_shares_stop() {
-    use chauffeurd::store::{DesignShareRow, WorkspaceShareRow};
-    let f = fixture(47680);
+    let service = StopService::start(200).await;
+    let f = fixture_with(47680, &service.settings);
     let d = &f.daemon;
     let ws = d
         .workspaces
@@ -23643,40 +23882,14 @@ async fn archived_designs_and_files_keep_links_while_workspace_shares_stop() {
         .await
         .unwrap()
         .workspace;
-    let chat = d
-        .chats
-        .create(CreateChatParams {
-            workspace: ws.id.clone(),
-            kind: Some(chauffeur_protocol::model::ChatKind::Design),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    let chat = new_design(d, &ws.id).await;
     let dir = chauffeurd::design::design_dir(&ws.path, &chat.id).unwrap();
     std::fs::write(Path::new(&dir).join("index.html"), "<h1>Kept</h1>").unwrap();
     d.store
-        .design_share_put(&DesignShareRow {
-            chat_id: chat.id.clone(),
-            share_id: "design-link".into(),
-            url: "https://example.test/s/design".into(),
-            reviewers: vec![],
-            team: false,
-            linked: false,
-            created_at: chauffeurd::store::now(),
-            stopped_at: None,
-        })
+        .design_share_put(&design_share_row(&chat.id, "design-link"))
         .unwrap();
     d.store
-        .workspace_share_put(&WorkspaceShareRow {
-            workspace_id: ws.id.clone(),
-            share_id: "workspace-link".into(),
-            url: "https://example.test/s/workspace".into(),
-            guests: vec![],
-            team: false,
-            chat_ids: None,
-            created_at: chauffeurd::store::now(),
-            stopped_at: None,
-        })
+        .workspace_share_put(&workspace_share_row(&ws.id, "workspace-link"))
         .unwrap();
     let document = ".chauffeur/artifacts/report/index.html";
     std::fs::create_dir_all(Path::new(&ws.path).join(".chauffeur/artifacts/report")).unwrap();
@@ -23685,16 +23898,10 @@ async fn archived_designs_and_files_keep_links_while_workspace_shares_stop() {
     std::fs::write(Path::new(&ws.path).join(readme), "Shared repository file").unwrap();
     for (path, share_id) in [(document, "document-link"), (readme, "file-link")] {
         d.store
-            .design_share_put(&DesignShareRow {
-                chat_id: format!("file:{}:{path}", ws.id),
-                share_id: share_id.into(),
-                url: format!("https://example.test/s/{share_id}"),
-                reviewers: vec![],
-                team: false,
-                linked: false,
-                created_at: chauffeurd::store::now(),
-                stopped_at: None,
-            })
+            .design_share_put(&design_share_row(
+                &format!("file:{}:{path}", ws.id),
+                share_id,
+            ))
             .unwrap();
     }
     d.chats.close(&chat.id, false).await.unwrap();
