@@ -1,5 +1,5 @@
 import { expect,test } from "bun:test";
-import { notificationPayload, fcmSender } from "../src/fcm";
+import { notificationPayload, fcmSender, type PushMessage } from "../src/fcm";
 import { pushKind, PushObserver } from "../src/push-observer";
 import { startRelay } from "../src/server";
 import type { EventEnvelope, RemoteDevice, PushPreferences } from "@chauffeur/protocol";
@@ -24,6 +24,32 @@ test("FCM payload has only approved labels and optional workspace name",()=>{
  expect(payload.message.notification.title).toBe("My workspace");expect(payload.message.notification.body).toContain("autorisation");expect(payload.message.android.notification.channel_id).toBe("approvals");expect(payload.message.data).toEqual({chauffeur:"update",kind:"approval"});
  expect(notificationPayload({token:"token",kind:"completed",language:"en"}).message.notification.title).toBe("Chauffeur");
 });
+const workspace_id="01a2a1c1-ac06-707f-a0a1-6bd757a0ea8e",chat_id="01a2a1c1-ac38-74de-a058-d6fddebf36cb";
+test("a notification names its conversation, and only that conversation's next one replaces it",()=>{
+ const push=(kind:PushMessage["kind"],about:Partial<PushMessage>)=>notificationPayload({token:"token",kind,language:"en",...about}).message;
+ const asked=push("approval",{workspace_id,chat_id});
+ expect(asked.data).toEqual({chauffeur:"update",kind:"approval",workspace_id,chat_id});
+ const tag=(message:ReturnType<typeof push>)=>{expect(message.android.collapse_key).toBe(message.android.notification.tag);return message.android.notification.tag;};
+ expect(tag(push("completed",{workspace_id,chat_id}))).toBe(tag(asked));
+ expect(tag(push("approval",{workspace_id,chat_id:chat_id.replace("01a2","01a3")}))).not.toBe(tag(asked));
+ expect(tag(push("error",{workspace_id}))).not.toBe(tag(push("error",{workspace_id:chat_id})));
+ expect(tag(push("idle",{}))).toBe("chauffeur-idle");
+});
+test("a push names the one conversation or workspace its event is about, whatever the name's preference",async()=>{
+ const phone=device();phone.push!.preferences.weekly_review=true;const sends:any[]=[];
+ const daemon:DaemonConnection={onEvent:()=>{},onClose:()=>{},close(){},async call(method){return method==="events.subscribe"?{subscription:"s"}:{};}};
+ const observer=new PushObserver(daemon,()=>[phone],()=>false,(async(_url:unknown,options?:RequestInit)=>{sends.push(JSON.parse(String(options?.body)));return new Response("ok");}) as unknown as typeof fetch);
+ await observer.start();
+ const registry=(value:object):EventEnvelope=>({seq:3,ts:"now",event:{scope:"registry",event:value as never}});
+ const target=async(envelope:EventEnvelope)=>{daemon.onEvent({params:{envelope}});await Bun.sleep(20);const {workspace_id,chat_id}=sends.at(-1);return {workspace_id,chat_id};};
+ expect(await target(event("question"))).toEqual({workspace_id:"w",chat_id:"c"});
+ expect(await target(registry({type:"chat_upserted",chat:{id:"run",workspace_id:"routine",routine_notification:"finished"}}))).toEqual({workspace_id:"routine",chat_id:"run"});
+ expect(await target(registry({type:"routine_upserted",routine:{id:"r",workspace_id:"routine"},routine_notification:"failed"}))).toEqual({workspace_id:"routine",chat_id:undefined});
+ expect(await target(registry({type:"idle_reminder",workspace_ids:["moved"]}))).toEqual({workspace_id:"moved",chat_id:undefined});
+ expect(await target(registry({type:"idle_reminder",workspace_ids:["w1","w2"]}))).toEqual({workspace_id:undefined,chat_id:undefined});
+ expect(await target(registry({type:"weekly_review_ready",week:"2026-12-20"}))).toEqual({workspace_id:undefined,chat_id:undefined});
+ expect(sends).toHaveLength(6);observer.stop();
+});
 test("observer respects preferences, foreground, revocation, and does not replay history",async()=>{
  let devices=[device()];let connected=true;let calls:{method:string;params:any}[]=[];let sends:any[]=[];
  const daemon:DaemonConnection={onEvent:()=>{},onClose:()=>{},close(){},async call(method,params){calls.push({method,params});if(method==="events.subscribe")return {subscription:"s"};if(method==="workspace.get")return {title:"Private workspace"};return {};}};
@@ -41,9 +67,10 @@ test("push endpoint requires host role and strips unknown fields before sending"
  try {
  await fetch(`${url}/v1/devices`,{method:"POST",headers:{Authorization:`Bearer ${"a".repeat(64)}`},body:JSON.stringify({deviceId:id,hostToken,phoneToken})});
  const send=(token:string,body:object)=>fetch(`${url}/v1/devices/${id}/push`,{method:"POST",headers:{Authorization:`Bearer ${token}`},body:JSON.stringify(body)});
- const body={token:"fcm_token_123456789",kind:"approval",language:"fr",workspace:"Workspace",text:"secret command"};
+ const body={token:"fcm_token_123456789",kind:"approval",language:"fr",workspace:"Workspace",workspace_id,chat_id,text:"secret command"};
  expect((await send(phoneToken,body)).status).toBe(401);expect((await send(hostToken,{...body,token:"bad"})).status).toBe(400);
- expect((await send(hostToken,body)).status).toBe(200);expect(sent).toHaveLength(1);expect(sent[0].text).toBeUndefined();expect((await send(hostToken,body)).status).toBe(429);
+ for(const about of [{chat_id:"a conversation's text"},{workspace_id:"../settings"},{chat_id:[chat_id]}])expect((await send(hostToken,{...body,...about})).status).toBe(400);
+ expect((await send(hostToken,body)).status).toBe(200);expect(sent).toHaveLength(1);expect(sent[0].text).toBeUndefined();expect(sent[0]).toMatchObject({workspace_id,chat_id});expect((await send(hostToken,body)).status).toBe(429);
  }finally{relay.stop();}
 });
 test("disabled notifications and category preferences prevent delivery", async () => {

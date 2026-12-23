@@ -72,6 +72,24 @@ test("sandbox is explicit and activity notifications have no sound", async () =>
   await sender({ ...message, token: "b".repeat(128), kind: "completed", workspace: "Example" });
 });
 
+test("an Apple notification names its conversation and replaces only that conversation's", async () => {
+  const workspace_id = "01a2a1c1-ac06-707f-a0a1-6bd757a0ea8e";
+  const chat_id = "01a2a1c1-ac38-74de-a058-d6fddebf36cb";
+  const collapsed: string[] = [];
+  const sender = apnsSender(config, async (_origin, headers, body) => {
+    // Apple refuses a longer identifier.
+    expect(Buffer.byteLength(headers["apns-collapse-id"]!)).toBeLessThanOrEqual(64);
+    collapsed.push(headers["apns-collapse-id"]!);
+    expect(JSON.parse(body)).toMatchObject({ workspace_id, chauffeur: "update" });
+    return { status: 200 };
+  });
+  await sender({ ...message, workspace_id, chat_id });
+  await sender({ ...message, workspace_id, chat_id, kind: "completed" });
+  await sender({ ...message, workspace_id, chat_id: workspace_id });
+  expect(collapsed[1]).toBe(collapsed[0]!);
+  expect(collapsed[2]).not.toBe(collapsed[0]!);
+});
+
 test("only a confirmed unregistered Apple token disables delivery", async () => {
   expect(
     await apnsSender(config, async () => ({

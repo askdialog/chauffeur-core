@@ -23,7 +23,7 @@ phone (Expo app) ── Noise XX over WSS ── relay (opaque) ── Mac mobil
 - The relay forwards ciphertext only: it cannot read commands, conversations or attachments. It runs where its operator deploys it (`relay/deploy/gcp.sh` provisions one on GCP, on a reserved public IPv4 with a public IP certificate or on a hostname). Core names no relay: `[mobile] relay` in `settings.toml` (Settings › Mobile) is empty by default, and mobile access stays off until it is set.
 - Pairing is a five-minute QR shown in a native window of the Mac app, approved on the Mac. Approved devices (16 at most) reconnect with a fresh, mutually pinned Noise handshake; the Mac revokes them from its pairing page.
 - The daemon supervises the bundled `chauffeur-mobile-host` once mobile access is on (Settings › Mobile). The host forwards an allowlist of RPCs over the daemon's private Unix socket: no terminals, files or settings, no workspace mutation but creating one, and the phone never receives the daemon's token.
-- Push (FCM on Android, APNs on iOS) is opt-in per category and carries no conversation content; workspace names only if the user allows it.
+- Push (FCM on Android, APNs on iOS) is opt-in per category and carries no conversation content; workspace names only if the user allows it. It carries the identifiers of its conversation and workspace, so that a tap opens them ([decision](adr/phone-notifications-open-their-conversation.md)).
 
 ## Delivery notes
 

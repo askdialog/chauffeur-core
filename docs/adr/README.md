@@ -226,3 +226,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Linear Map: an official extension that shows Linear projects and their agents as trees](linear-map-extension.md) | 2026-12-16 | proposed (asked by Benjamin 2026-12-16; awaiting Justin) |
 | [Core reads Linear's people, cycles and loose issues for the Linear Map's Bubbles mode](linear-map-people-and-cycles.md) | 2026-12-17 | proposed (asked by Benjamin 2026-12-17; awaiting Justin) |
 | [A ticket remembers when Linear last changed it as its agents know it](linear-ticket-changes.md) | 2026-12-17 | proposed (asked by Benjamin 2026-12-17; awaiting Justin) |
+| [A phone notification opens the conversation it is about](phone-notifications-open-their-conversation.md) | 2026-12-23 | accepted |
