@@ -54,6 +54,7 @@ import { standingWarning, warningNotification } from "@/lib/memoryGuard";
 import { hourly, stillOn, workerCopy } from "@/lib/workers";
 import { appendDraft, type PageScreen } from "@/lib/designHandoff";
 import { AGENT_SHORT_NAMES, AGENT_NAMES, effectiveLoadout, initialChoice, type ModelChoice } from "@/lib/models";
+import { bannerText } from "@/lib/bannerText";
 import { bannerEnabled, dockLabel, useDesktopNotifications, type BannerTarget } from "@/lib/desktopNotifications";
 import { listenForBanners, macDesktop, setDockLabel, notify, openExternal, resolveConnection, setAppZoom, setMenuKeys, setTrayAttention, windowFocused } from "@/lib/native";
 import { stepZoom, storedZoom, ZOOM_KEY } from "@/lib/appZoom";
@@ -1100,7 +1101,8 @@ export function reviewerCommented(workspaceId: string, state: DesignShareState) 
   if (viewing(workspaceId)) toast(what);
   else {
     const chat = state.chat.startsWith("file:") ? undefined : state.chat;
-    void notify(get().workspaces[workspaceId]?.slug ?? "Chauffeur", what, { workspace: workspaceId, chat }, "comments");
+    const workspace = get().workspaces[workspaceId];
+    void notify(workspace ? workspaceName(workspace) : "Chauffeur", what, { workspace: workspaceId, chat }, "comments");
   }
 }
 
@@ -1665,30 +1667,23 @@ function onChatUpserted(chat: ChatInfo) {
   if (needed.length > 0 && !windowFocused() && bannerEnabled("failed")) {
     const names = needed.map((server) => server.name).join(", ");
     const what = `${names} ${needed.length === 1 ? "is" : "are"} disconnected`;
-    void notify(workspace?.slug ?? "Chauffeur", chat.title ? `${what}: ${chat.title} needs it` : what, { workspace: chat.workspace_id, chat: chat.id }, "failed");
+    void notify(workspace ? workspaceName(workspace) : "Chauffeur", chat.title ? `${what}: ${chat.title} needs it` : what, { workspace: chat.workspace_id, chat: chat.id }, "failed");
     playNotificationSound().catch(() => {});
   }
   if (windowFocused() && (!macDesktop || lookingAtChat(chat.id))) return;
   const alert = notificationAttention(attention, chat.routine_notification);
-  if (alert && bannerEnabled(alert)) void notifyAttention(chat, workspace?.slug ?? "Chauffeur", alert);
+  if (alert && bannerEnabled(alert)) void notifyAttention(chat, workspace ? workspaceName(workspace) : "Chauffeur", alert);
 }
 
 async function notifyAttention(chat: ChatInfo, title: string, attention: Attention) {
+  // What the chat last said and asks. The banner still goes, with the chat's title, when it cannot be read.
+  const said = await client.call("workspace.wait", { workspace: chat.id, timeout_secs: 0 }).catch(() => null);
   // A chat that only waits on a declared session's login notifies when the user turned it on.
-  if (attention === "needs_input" && !get().notifySessions && (await waitsOnlyOnSessions(chat))) return;
+  if (attention === "needs_input" && !get().notifySessions && said && onlySessionRequests(said.open_requests, chat.id)) return;
   const what = attentionText(attention, AGENT_SHORT_NAMES[chat.agent]);
-  void notify(title, chat.title ? `${what}: ${chat.title}` : what, { workspace: chat.workspace_id, chat: chat.id }, attention);
+  const text = (said && bannerText(attention, chat.id, said)) ?? chat.title;
+  void notify(title, text ?? what, { workspace: chat.workspace_id, chat: chat.id }, attention, text ? what : undefined);
   playNotificationSound().catch(() => {});
-}
-
-/** Whether every request the chat waits on is a session request; false when it cannot be read. */
-async function waitsOnlyOnSessions(chat: ChatInfo): Promise<boolean> {
-  try {
-    const result = await client.call("workspace.wait", { workspace: chat.workspace_id, timeout_secs: 0 });
-    return onlySessionRequests(result.open_requests, chat.id);
-  } catch {
-    return false;
-  }
 }
 
 function onRegistry(envelope: EventEnvelope) {

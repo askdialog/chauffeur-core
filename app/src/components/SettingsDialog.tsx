@@ -14,6 +14,7 @@ import { LocalModelsSettings } from "./LocalModelsSettings";
 import { CodexCliSettings } from "./CodexUpdate";
 import { TransferSettings } from "./TransferSettings";
 import { WorkerSettings } from "./WorkerSettings";
+import { BannerPermissionRow } from "./BannerPermission";
 import { SlackSettings } from "./SlackSettings";
 import { ExtensionMarketplace } from "./ExtensionMarketplace";
 import { MobileSettings } from "./MobileSettings";
@@ -1345,6 +1346,7 @@ function DesktopAlerts() {
       <Heading title="Desktop notifications">These settings apply to this device only.</Heading>
       <Switch label="Show notifications" hint="Show banners for activity outside the conversation in view."
         on={prefs.banners} onChange={(banners) => useDesktopNotifications.setState({ banners })} testId="notify-banners" />
+      {prefs.banners && <BannerPermissionRow />}
       {bannerOptions.map(([key, label, hint]) => (
         <Switch key={key} label={label} hint={hint} disabled={!prefs.banners} on={prefs[key]}
           onChange={(on) => useDesktopNotifications.setState({ [key]: on })} testId={`notify-${key}`} />

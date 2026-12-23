@@ -103,12 +103,30 @@ export async function listenForBanners(open: (target: BannerTarget) => Promise<v
   await take();
 }
 
-export async function sendBanner(title: string, body: string, target?: BannerTarget) {
+/** Where macOS stands on Chauffeur's banners: `hidden` is allowed, but kept off the desktop. */
+export type BannerPermission = "unasked" | "denied" | "hidden" | "allowed";
+
+/** Null anywhere but in the installed Mac app. `ask` has macOS put its question first, which it does once. */
+export async function bannerPermission(ask = false): Promise<BannerPermission | null> {
+  if (!macDesktop) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<BannerPermission | null>("banner_permission", { ask });
+}
+
+/** System Settings, on Chauffeur's own notifications. */
+export async function openBannerSettings(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("open_banner_settings");
+}
+
+/** `subtitle` is a line of its own on a Mac, the start of the text elsewhere. */
+export async function sendBanner(title: string, body: string, target?: BannerTarget, subtitle?: string) {
   if (macDesktop) {
     const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("send_banner", { title, body, target: target ? JSON.stringify(target) : crypto.randomUUID() });
+    await invoke("send_banner", { title, subtitle, body, target: target ? JSON.stringify(target) : crypto.randomUUID() });
     return;
   }
+  if (subtitle) body = `${subtitle}: ${body}`;
   permission ??= notificationsAllowed();
   if (!(await permission)) throw new Error("Allow notifications in system settings.");
   if (isTauri) {
@@ -119,10 +137,10 @@ export async function sendBanner(title: string, body: string, target?: BannerTar
   }
 }
 
-export async function notify(title: string, body: string, target?: BannerTarget, category?: BannerCategory) {
+export async function notify(title: string, body: string, target?: BannerTarget, category?: BannerCategory, subtitle?: string) {
   if (!bannerEnabled(category)) return;
   try {
-    await sendBanner(title, body, target);
+    await sendBanner(title, body, target, subtitle);
   } catch (error) {
     console.warn("notification failed", error);
   }
