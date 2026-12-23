@@ -1,8 +1,11 @@
 // USD per million tokens, checked against https://developers.openai.com/api/docs/pricing
-// on 2026-10-29. Unknown and local models have no estimate; never guess another model's rate.
+// on 2026-12-23. Unknown and local models have no estimate; never guess another model's rate.
 import type { TokenUsageBreakdown } from "./protocol.ts";
 
 const RATES: Record<string, { input: number; cached: number; output: number; longContext: boolean }> = {
+  "gpt-6.3-astra": { input: 8, cached: 0.4, output: 40, longContext: true },
+  "gpt-6.2-astra": { input: 8, cached: 0.4, output: 40, longContext: true },
+  "gpt-6.2-sol": { input: 2, cached: 0.1, output: 10, longContext: true },
   "gpt-6-astra": { input: 10, cached: 1, output: 50, longContext: true },
   "gpt-6.1-sol": { input: 2, cached: 0.1, output: 10, longContext: true },
   "gpt-6-sol": { input: 2, cached: 0.2, output: 10, longContext: true },

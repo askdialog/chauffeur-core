@@ -10758,6 +10758,7 @@ fn catalog_sidecar(root: &Path, claude_5h: u32, codex_installed: bool) -> PathBu
     .join(",");
     let codex = [
         model("gpt-6.1-sol", levels, true),
+        model("gpt-6.3-astra", levels, false),
         model("gpt-6.2-astra", levels, false),
         model("gpt-6-luna", levels, false),
     ]
@@ -10930,7 +10931,7 @@ async fn a_delegated_chat_runs_on_its_parents_agent_and_model_and_a_review_on_th
         delegate(review(Some(DelegateTier::Strongest)))
             .await
             .unwrap(),
-        (AgentKind::Codex, Some("gpt-6.2-astra".into()), None)
+        (AgentKind::Codex, Some("gpt-6.3-astra".into()), None)
     );
     // A model of the other agent takes the task there; the agent named wins over a review.
     assert_eq!(
@@ -10961,6 +10962,61 @@ async fn a_delegated_chat_runs_on_its_parents_agent_and_model_and_a_review_on_th
     assert!(
         matches!(&effort, Err(Error::BadRequest(why)) if why.contains("takes no effort ultra")),
         "{effort:?}"
+    );
+}
+
+/// The model of a chat delegated to Codex on the strongest tier, its fake catalog changed by `edit`.
+async fn strongest_codex_model(port: u16, edit: fn(String) -> String) -> Option<String> {
+    use chauffeur_protocol::sidecar::{DelegateTier, ToolDelegateParams};
+    let f = fixture(port);
+    let d = &f.daemon;
+    let script = catalog_sidecar(&f.root, 10, true);
+    let edited = edit(std::fs::read_to_string(&script).unwrap());
+    std::fs::write(&script, edited).unwrap();
+    d.chats.sidecar.use_binary(script);
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("strongest".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let parent = d
+        .chats
+        .create(CreateChatParams {
+            workspace: ws.id.clone(),
+            agent: Some(AgentKind::Codex),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    d.chats
+        .tool_delegate(ToolDelegateParams {
+            chat_id: parent.id,
+            prompt: "Look at repo-a".into(),
+            tier: Some(DelegateTier::Strongest),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .model
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_strongest_tier_runs_the_newest_of_its_models_that_the_installed_codex_offers() {
+    // OpenAI gives a new model only to a recent `codex`: a chat on one it lacks fails at once.
+    let older = |script: String| script.replace("gpt-6.3-astra", "gpt-6-astra");
+    assert_eq!(
+        strongest_codex_model(49591, older).await.as_deref(),
+        Some("gpt-6.2-astra")
+    );
+    // A catalog that cannot be read says nothing about what Codex offers.
+    let unreadable = |script: String| script.replace("agent.models", "agent.unlisted");
+    assert_eq!(
+        strongest_codex_model(49594, unreadable).await.as_deref(),
+        Some("gpt-6.3-astra")
     );
 }
 

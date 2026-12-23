@@ -5333,7 +5333,7 @@ async fn delegate_choice(
             }
             (Some(model.to_string()), None, false)
         }
-        None => tier_choice(d, parent, agent, params.tier.unwrap_or_default())?,
+        None => tier_choice(d, parent, agent, params.tier.unwrap_or_default()).await?,
     };
     // An effort the model does not take is left out: the agent would refuse it.
     let accepts = |effort: &str| {
@@ -5363,13 +5363,13 @@ async fn delegate_choice(
 }
 
 /// A tier's model of `agent`, with the effort and speed it comes with.
-fn tier_choice(
-    d: &Daemon,
+async fn tier_choice(
+    d: &Arc<Daemon>,
     parent: &ChatInfo,
     agent: AgentKind,
     tier: DelegateTier,
 ) -> Result<(Option<String>, Option<String>, bool)> {
-    if let Some(model) = crate::models::tier_model(agent, tier) {
+    if let Some(model) = d.models.tier_model(d, agent, tier).await {
         return Ok((Some(model.to_string()), None, false));
     }
     let local = |model: &Option<String>| model.as_deref().is_some_and(crate::ollama::is_local);

@@ -12,6 +12,12 @@ test("cached reads and writes have their own rates, reasoning is not charged twi
   expect(estimateTokenCost("gpt-6.1-sol-2026-10-01", usage, true)).toBeCloseTo(0.582);
 });
 
+test("a chat on GPT-6.2 or GPT-6.3 has an estimate", () => {
+  expect(estimateTokenCost("gpt-6.3-astra", usage, false)).toBeCloseTo(1.164);
+  expect(estimateTokenCost("gpt-6.2-astra", usage, false)).toBeCloseTo(1.164);
+  expect(estimateTokenCost("gpt-6.2-sol", usage, true)).toBeCloseTo(0.582);
+});
+
 test("long context rates depend on each request, not the thread's accumulated tokens", () => {
   expect(estimateTokenCost("gpt-6.1-sol", { ...usage, inputTokens: 272_000 }, false)).toBeCloseTo(0.635);
   expect(estimateTokenCost("gpt-6.1-sol", { ...usage, inputTokens: 272_001 }, false)).toBeCloseTo(1.170004);
