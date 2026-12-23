@@ -129,11 +129,11 @@ export function withoutPrivate(path: string): string {
 }
 
 /**
- * The file a piece of chat text names, if it names exactly one: a path under the workspace
- * (`web/src/a.ts`), an absolute path inside it, a path inside one repo (`src/a.ts`), or a
- * unique base name with an extension. `:42`, `:42:7` and `#L42` give the line.
+ * The path a piece of chat text spells, relative to the workspace folder when it is absolute, with
+ * its line (`:42`, `:42:7`, `#L42`). Null for a URL, a text with a space or a path outside the
+ * workspace.
  */
-export function resolveFileRef(text: string, index: FileIndex, workspacePath: string | null): FileRef | null {
+function parseFileRef(text: string, workspacePath: string | null): FileRef | null {
   let ref = text.trim().replace(/^file:\/\//, "").replace(/^["'`(<]+|[)"'`>.,;:]+$/g, "");
   let line: number | null = null;
   const anchor = /#L(\d+)(?:-L?\d+)?$/.exec(ref);
@@ -154,7 +154,18 @@ export function resolveFileRef(text: string, index: FileIndex, workspacePath: st
     if (!base || !ref.startsWith(`${base}/`)) return null;
     ref = ref.slice(base.length + 1);
   }
-  ref = ref.replace(/^\.\//, "");
+  return { path: ref.replace(/^\.\//, ""), line };
+}
+
+/**
+ * The file a piece of chat text names, if it names exactly one: a path under the workspace
+ * (`web/src/a.ts`), an absolute path inside it, a path inside one repo (`src/a.ts`), or a
+ * unique base name with an extension. `:42`, `:42:7` and `#L42` give the line.
+ */
+export function resolveFileRef(text: string, index: FileIndex, workspacePath: string | null): FileRef | null {
+  const parsed = parseFileRef(text, workspacePath);
+  if (!parsed) return null;
+  const { path: ref, line } = parsed;
   if (index.set.has(ref)) return { path: ref, line };
   const inner = index.byInnerPath.get(ref);
   if (inner?.length === 1) return { path: inner[0], line };
@@ -163,6 +174,20 @@ export function resolveFileRef(text: string, index: FileIndex, workspacePath: st
     if (named?.length === 1) return { path: named[0], line };
   }
   return null;
+}
+
+/**
+ * The path a piece of chat text spells in full, under one of the workspace's roots
+ * (`web/src/a.ts`, `.chauffeur/notes.md`, an absolute path inside the workspace), whether or not
+ * the list of files holds it: the list stops at a number of files per root and leaves out what
+ * git ignores. Null for a path inside a repo or a bare name, which only the list can place.
+ */
+export function exactFileRef(text: string, index: FileIndex, workspacePath: string | null): FileRef | null {
+  const parsed = parseFileRef(text, workspacePath);
+  if (!parsed) return null;
+  const [root, ...rest] = parsed.path.split("/");
+  const isUnderRoot = rest.length > 0 && index.roots.some((r) => r.name === root);
+  return isUnderRoot && rest.every((part) => part !== "" && part !== "..") ? parsed : null;
 }
 
 /**

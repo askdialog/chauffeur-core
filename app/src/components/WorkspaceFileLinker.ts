@@ -1,9 +1,9 @@
 // The file linker of a workspace's chat, board and Files tab, built on its file index from the daemon.
 
 import { useEffect, useMemo, useRef } from "react";
-import { type FileRef, resolveFileRef, resolveWorkspacesPath } from "@/lib/files";
+import { exactFileRef, type FileRef, resolveFileRef, resolveWorkspacesPath } from "@/lib/files";
 import type { ViewId } from "@/lib/splitLayout";
-import { loadFileIndex, openFile, revealFile, useApp } from "@/state/app";
+import { client, loadFileIndex, openFile, revealFile, useApp } from "@/state/app";
 import { openFileBeside } from "@/state/split";
 import type { FileLinker } from "./FileLinks";
 
@@ -38,7 +38,8 @@ export function useWorkspaceFileLinker(workspaceId: string, workspacePath: strin
         resolveFresh: async (text: string) => {
           await loadFileIndex(workspaceId, 0);
           const fresh = useApp.getState().fileIndex[workspaceId]?.index;
-          return fresh ? resolveFileRef(text, fresh, workspacePath) : null;
+          if (!fresh) return null;
+          return resolveFileRef(text, fresh, workspacePath) ?? readableFileRef(workspaceId, exactFileRef(text, fresh, workspacePath));
         },
         resolveFolder: (text: string) => (here ? resolveWorkspacesPath(text, workspacePath) : null),
         open: (ref: FileRef) =>
@@ -53,4 +54,18 @@ export function useWorkspaceFileLinker(workspaceId: string, workspacePath: strin
       },
     [index, workspaceId, workspacePath, here, from],
   );
+}
+
+/**
+ * `ref` when the daemon reads a file at its path, which a list cut short or a `.gitignore` kept
+ * out of the list; null when it reads none there (a folder, a path that does not exist).
+ */
+async function readableFileRef(workspaceId: string, ref: FileRef | null): Promise<FileRef | null> {
+  if (!ref) return null;
+  try {
+    await client.call("files.read", { workspace: workspaceId, path: ref.path });
+    return ref;
+  } catch {
+    return null;
+  }
 }
