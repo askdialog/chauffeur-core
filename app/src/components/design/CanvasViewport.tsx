@@ -1,6 +1,6 @@
-// The canvas's viewport (story 47): the screens on one scaled layer, their sharp pictures over
-// them where the app takes some (see useScreenSnapshots), their titles, labels and outlines at
-// screen size, pan and zoom by pointer, wheel, pinch or keys, a click that selects
+// The canvas's viewport (story 47): the screens on one scaled layer, their sharp pictures in
+// place of them where the app takes some (see useScreenSnapshots), their titles, labels and
+// outlines at screen size, pan and zoom by pointer, wheel, pinch or keys, a click that selects
 // or, in Comment mode (story 51), pins a comment; the pins and the popover of the thread or
 // bubble open. It holds no state of the design: the app's canvas and the reviewer page of a
 // share both drive it.
@@ -25,11 +25,11 @@ import {
   zoomAround,
 } from "@/lib/canvas";
 import { type Draft, type DrawnPin, POPOVER_GAP, popoverAnchor, type Thread } from "@/lib/comments";
-import type { Snapshot } from "@/lib/screenSnapshots";
 import { cx, IconButton } from "../ui";
 import { PublishedLink } from "./CanvasOverlays";
 import { DraftPin, PinButton, PinPopover } from "./ScreenComments";
 import { ScreenFrame } from "./ScreenFrame";
+import type { CanvasPictures } from "./useScreenSnapshots";
 
 type GestureLike = Event & { scale: number; clientX: number; clientY: number };
 
@@ -80,7 +80,7 @@ export function CanvasViewport({
   onEscape,
   onToggleCommentMode,
   popover,
-  snapshots,
+  pictures,
   attachment,
 }: {
   layout: CanvasLayout;
@@ -111,19 +111,25 @@ export function CanvasViewport({
   onToggleCommentMode: () => void;
   /** The bubble or thread shown at the draft's or open thread's pin. */
   popover: ReactNode;
-  /** The picture laid over each screen occurrence, by its layout id; none on a share's reviewer page. */
-  snapshots?: Record<string, Snapshot>;
+  /** The screens' pictures and the pages still run under them; without it (a share's reviewer page), every page runs. */
+  pictures?: CanvasPictures;
   attachment?: { selected: string[]; onToggle: (file: string) => void };
 }) {
   const element = useRef<HTMLDivElement>(null);
   const frames = useRef(new Map<string, { file: string; frame: HTMLIFrameElement }>());
+  /** The pages that loaded, by layout id. */
+  const [loadedPages, setLoadedPages] = useState<ReadonlySet<string>>(new Set());
+  const pictured = pictures != null;
   const trackFrame = useCallback((id: string, file: string, frame: HTMLIFrameElement | null, loaded: boolean) => {
     if (frame) frames.current.set(id, { file, frame });
     else frames.current.delete(id);
+    if (pictured && (loaded || !frame)) {
+      setLoadedPages((ids) => (ids.has(id) === loaded ? ids : new Set(loaded ? [...ids, id] : [...ids].filter((other) => other !== id))));
+    }
     // Removing one occurrence must not unregister another occurrence of the same file.
     const remaining = frame ?? [...frames.current.values()].find((entry) => entry.file === file)?.frame ?? null;
     onFrame(file, remaining, loaded);
-  }, [onFrame]);
+  }, [onFrame, pictured]);
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
   const [space, setSpace] = useState(false);
@@ -359,37 +365,42 @@ export function CanvasViewport({
       >
         {visible.map((screens, index) => {
           const top = rowLayerY(layout, zoom.scale, index);
-          return screens.map((placed) => (
-            <div
-              key={placed.id}
-              data-canvas-screen
-              data-file={placed.screen.file}
-              className="absolute overflow-hidden bg-white shadow-lg shadow-black/40"
-              style={{ left: placed.x, top, width: placed.width, height: placed.height }}
-            >
-              {/* The scale only sizes the "file is missing" card: a served screen gets a constant one, so zooming does not re-render its memoized frame. */}
-              <CanvasFrame id={placed.id} screen={placed.screen} scale={placed.screen.url ? 1 : zoom.scale} onFrame={trackFrame} />
-              {/* Takes the pointer: on the canvas a screen is not interactive. */}
-              <div className="absolute inset-0" />
-            </div>
-          ));
+          return screens.map((placed) => {
+            const runs = !pictures || !placed.screen.url || pictures.live.has(placed.id);
+            return (
+              <div
+                key={placed.id}
+                data-canvas-screen
+                data-file={placed.screen.file}
+                className={cx("absolute overflow-hidden shadow-lg shadow-black/40", runs ? "bg-white" : "bg-raised")}
+                style={{ left: placed.x, top, width: placed.width, height: placed.height }}
+              >
+                {/* The scale only sizes the "file is missing" card: a served screen gets a constant one, so zooming does not re-render its memoized frame. */}
+                {runs && <CanvasFrame id={placed.id} screen={placed.screen} scale={placed.screen.url ? 1 : zoom.scale} onFrame={trackFrame} />}
+                {/* Takes the pointer: on the canvas a screen is not interactive. */}
+                <div className="absolute inset-0" />
+              </div>
+            );
+          });
         })}
       </div>
       {/* The screens' pictures, laid out at their size on screen: a picture on the scaled layer
           would be drawn at 100% and shrunk by the GPU, as the frames are. */}
-      {snapshots && (
+      {pictures && (
         <div className="pointer-events-none absolute inset-0" data-testid="canvas-snapshots">
           {visible.map((screens, index) => {
             const row = rowTop(layout, zoom, index);
-            return screens.map((placed) => {
-              const picture = snapshots[placed.id];
-              if (!picture) return null;
-              return (
+            return screens.flatMap((placed) => {
+              // Over a page that shows, only what is sharper than it.
+              const pageShows = pictures.live.has(placed.id) && loadedPages.has(placed.id);
+              return (pictures.laid[placed.id] ?? []).filter((picture) => picture.sharp || !pageShows).map((picture) => (
                 <img
-                  key={placed.id}
+                  key={`${placed.id} ${picture.url}`}
                   src={picture.url}
                   alt=""
+                  decoding="sync"
                   draggable={false}
+                  onLoad={() => pictures.onDrawn(picture.url)}
                   className="absolute max-w-none select-none"
                   style={{
                     left: zoom.x + zoom.scale * (placed.x + picture.rect.x),
@@ -398,7 +409,7 @@ export function CanvasViewport({
                     height: zoom.scale * picture.rect.height,
                   }}
                 />
-              );
+              ));
             });
           })}
         </div>

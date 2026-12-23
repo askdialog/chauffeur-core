@@ -5,13 +5,18 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PinElement } from "@chauffeur/protocol";
-import { type DrawnPin, type FoundIn, mergeFound, pinsOf, selectorsToCheck, type Thread } from "@/lib/comments";
+import { type DrawnPin, type FoundIn, mergeFound, pinsOf, selectorsToCheck, type Thread, withCapture } from "@/lib/comments";
 import { elementAt, selectorsFound } from "./captureBridge";
+
+/** How long a comment waits for its screen's page, on a canvas that shows a picture in its place. */
+const PAGE_WAIT_MS = 5000;
 
 export function usePins(threads: readonly Thread[]) {
   const [found, setFound] = useState<Record<string, FoundIn>>({});
   const frames = useRef(new Map<string, HTMLIFrameElement>());
   const overlayFrames = useRef(new Map<string, HTMLIFrameElement>());
+  /** Who waits for the canvas's page of a screen to load, by file. */
+  const waiting = useRef(new Map<string, Set<(frame: HTMLIFrameElement) => void>>());
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
   const checkScreen = useCallback(async (file: string, current: readonly Thread[]) => {
@@ -32,7 +37,12 @@ export function usePins(threads: readonly Thread[]) {
     },
     [checkScreen],
   );
-  const onFrame = useCallback((file: string, frame: HTMLIFrameElement | null, loaded: boolean) => track(frames.current, file, frame, loaded), [track]);
+  const onFrame = useCallback((file: string, frame: HTMLIFrameElement | null, loaded: boolean) => {
+    track(frames.current, file, frame, loaded);
+    if (!frame || !loaded) return;
+    for (const resolve of waiting.current.get(file) ?? []) resolve(frame);
+    waiting.current.delete(file);
+  }, [track]);
   /** A frame of full screen or Present, mounted (null when gone) or loaded. */
   const onOverlayFrame = useCallback((file: string, frame: HTMLIFrameElement | null, loaded: boolean) => track(overlayFrames.current, file, frame, loaded), [track]);
   useEffect(() => {
@@ -44,13 +54,26 @@ export function usePins(threads: readonly Thread[]) {
     return byFile;
   }, [threads, found]);
   const stale = useMemo(() => new Set(Object.values(pins).flat().filter((p) => p.stale).map((p) => p.thread.comment.id)), [pins]);
+  /** Whether a version of a screen (its canvas source) still has pins to look for in its page. */
+  const unchecked = useCallback((file: string, src: string) => {
+    const known = found[file];
+    return selectorsToCheck(threads, file).some((selector) => known?.src !== withCapture(src) || !(selector in known.selectors));
+  }, [threads, found]);
   /**
    * The element under a point of a screen, from `frame` (the one the user clicked, full screen or
-   * in Present) else the canvas's; null when it does not answer.
+   * in Present) else the canvas's, which a canvas showing a picture starts for it; null when it
+   * does not answer.
    */
-  const elementUnder = useCallback((file: string, x: number, y: number, frame?: HTMLIFrameElement | null): Promise<PinElement | null> => {
-    const target = frame ?? frames.current.get(file);
-    return target ? elementAt(target, x, y) : Promise.resolve(null);
+  const elementUnder = useCallback(async (file: string, x: number, y: number, frame?: HTMLIFrameElement | null): Promise<PinElement | null> => {
+    const target = frame ?? frames.current.get(file) ?? await new Promise<HTMLIFrameElement | null>((resolve) => {
+      const waiters = waiting.current.get(file) ?? new Set();
+      waiting.current.set(file, waiters.add(resolve));
+      setTimeout(() => {
+        waiters.delete(resolve);
+        resolve(null);
+      }, PAGE_WAIT_MS);
+    });
+    return target ? elementAt(target, x, y) : null;
   }, []);
-  return { onFrame, onOverlayFrame, pins, stale, elementUnder };
+  return { onFrame, onOverlayFrame, pins, stale, unchecked, elementUnder };
 }

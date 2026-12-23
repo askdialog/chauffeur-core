@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import type { CanvasScreen } from "@chauffeur/protocol";
-import { HEADER, layoutCanvas, screenSrc, type View } from "./canvas";
+import { fitView, HEADER, layoutCanvas, type PlacedScreen, screenSrc, type View } from "./canvas";
 import {
   CACHE_PIXELS,
   currentPicture,
   KEPT,
   keepSnapshots,
+  laidSnapshots,
+  LIVE_FRAMES,
+  type LiveNeeds,
+  liveScreens,
   MAX_PIXELS,
   picturesToTake,
   pruneSnapshots,
@@ -117,6 +121,63 @@ describe("the picture laid over a screen", () => {
     const left = shot({ whole: false, density: 4, rect: { x: 0, y: 0, width: 600, height: 900 }, url: "blob:left" });
     const middle = shot({ whole: false, density: 4, rect: { x: 300, y: 0, width: 800, height: 900 }, url: "blob:middle" });
     expect(shownSnapshot([left, middle], "a", { x: 400, y: 100, width: 500, height: 400 }, 4, 1)?.url).toBe("blob:middle");
+  });
+});
+
+describe("the pictures laid over a screen", () => {
+  const far = shot({ density: 0.25, url: "blob:far" });
+  const near = shot({ density: 2, url: "blob:near" });
+  const laid = (pictures: Snapshot[], scale: number, part = visible) => laidSnapshots(pictures, "a", part, scale, 1).map(({ url, sharp }) => [url, sharp]);
+
+  test("are a soft one until a sharper one comes", () => {
+    expect(laid([far], 2)).toEqual([["blob:far", false]]);
+  });
+  test("keep the softer one under the sharp one, which shows while that one is drawn", () => {
+    expect(laid([near, far], 2)).toEqual([["blob:far", false], ["blob:near", true]]);
+    expect(laid([near, far], 0.25)).toEqual([["blob:far", true]]);
+  });
+  test("fill what the picture of a part leaves uncovered", () => {
+    const part = shot({ whole: false, density: 4, rect: { x: 0, y: 0, width: 200, height: 200 }, url: "blob:part" });
+    expect(laid([part, far], 4, { x: 100, y: 100, width: 200, height: 200 })).toEqual([["blob:far", false], ["blob:part", true]]);
+  });
+  test("are none of another version of the screen", () => {
+    expect(laid([shot({ src: "old" })], 1)).toEqual([]);
+  });
+});
+
+describe("the screens that run their page under the pictures", () => {
+  const layout = layoutCanvas(Array.from({ length: 5 }, (_, row) => ({
+    title: `Row ${row}`, unsorted: false, screens: Array.from({ length: 9 }, (_, i) => screen(`${row}-${i}.html`, 1440, 900)),
+  })));
+  const fit = fitView(layout, AREA);
+  const needs = (more: Partial<LiveNeeds> = {}): LiveNeeds => ({ pictured: () => false, failed: () => false, unchecked: () => false, asked: null, ...more });
+  const live = (more?: Partial<LiveNeeds>, view = fit) => {
+    const ids = liveScreens(layout, view, AREA, 2, needs(more));
+    return layout.sections.flatMap((section) => section.screens).filter((placed) => ids.has(placed.id)).map((placed) => placed.screen.file);
+  };
+  const files = (names: string[]) => (placed: PlacedScreen) => names.includes(placed.screen.file);
+
+  test("are the few nearest the middle when a page opens, not all forty-five", () => {
+    expect(live()).toHaveLength(LIVE_FRAMES);
+    expect(live()).toContain("2-4.html");
+    expect(live()).not.toContain("0-0.html");
+  });
+  test("leave as they are pictured, without another taking their place", () => {
+    expect(live({ pictured: files(["2-4.html"]) })).toHaveLength(LIVE_FRAMES - 1);
+    expect(live({ pictured: () => true })).toEqual([]);
+  });
+  test("are all those that could not be pictured", () => {
+    expect(live({ pictured: () => true, failed: () => true })).toHaveLength(45);
+  });
+  test("are those zoomed in past what one picture of them holds", () => {
+    const close: View = { scale: 2, x: 0, y: -HEADER };
+    expect(live({ pictured: () => true }, close)).toEqual(["0-0.html"]);
+  });
+  test("are those whose pins are to be checked, a few at a time, and always the one a pin is put on", () => {
+    expect(live({ pictured: () => true, unchecked: files(["0-0.html"]) })).toEqual(["0-0.html"]);
+    expect(live({ pictured: () => true, unchecked: () => true })).toHaveLength(LIVE_FRAMES);
+    expect(live({ asked: "0-0.html" })).toHaveLength(LIVE_FRAMES + 1);
+    expect(live({ pictured: () => true, asked: "4-8.html" })).toEqual(["4-8.html"]);
   });
 });
 

@@ -4,6 +4,7 @@ import { Window } from "happy-dom";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { layoutCanvas } from "@/lib/canvas";
+import type { LaidSnapshot } from "@/lib/screenSnapshots";
 import { CanvasViewport } from "./CanvasViewport";
 
 const noop = () => {};
@@ -56,6 +57,27 @@ test("an offscreen comment keeps its composer mounted while its frame is release
   expect(html.match(/<iframe /g)).toHaveLength(3);
 });
 
+const picture = (url: string, more: Partial<LaidSnapshot> = {}): LaidSnapshot => ({
+  src: "about:blank", url, rect: { x: 0, y: 0, width: 390, height: 844 }, density: 1, whole: true, sharp: true, ...more,
+});
+
+test("a screen whose picture stands in for its page no longer runs it; a missing file keeps its card", () => {
+  const layout = layoutCanvas([{ title: "Cart", unsorted: false, screens: [
+    { file: "runs.html", width: 390, height: 844, url: "https://screens.test/runs.html", modified_ms: 1 },
+    { file: "pictured.html", width: 390, height: 844, url: "https://screens.test/pictured.html", modified_ms: 1 },
+    { file: "gone.html", width: 390, height: 844 },
+  ] }]);
+  const [runs, pictured] = layout.sections[0].screens;
+  const html = renderToStaticMarkup(<CanvasViewport
+    {...props} layout={layout} area={{ width: 1400, height: 900 }} selection={[]}
+    pictures={{ laid: { [pictured.id]: [picture("blob:pictured")] }, live: new Set([runs.id]), onDrawn: noop }}
+  />);
+  expect(html.match(/<iframe /g)).toHaveLength(1);
+  expect(html).toContain('src="https://screens.test/runs.html?v=1&amp;capture=1"');
+  expect(html).toContain('src="blob:pictured"');
+  expect(html).toContain("gone.html is missing");
+});
+
 test("repeated files do not accumulate ghost screens when snapshots appear and disappear", async () => {
   const browser = new Window();
   const globals = { window: browser, document: browser.document, ResizeObserver: browser.ResizeObserver, IS_REACT_ACT_ENVIRONMENT: true };
@@ -71,11 +93,11 @@ test("repeated files do not accumulate ghost screens when snapshots appear and d
   const layout = layoutCanvas([{ title: "Repeated", unsorted: false, screens: [screen, { ...screen, height: 1120 }] }]);
   try {
     for (let i = 0; i < 12; i++) {
-      const snapshots = i % 3 === 0 ? {} : Object.fromEntries(layout.sections[0].screens.map((placed) => [placed.id, {
-        src: "about:blank", url: "data:image/png;base64,", rect: { x: 0, y: 0, width: placed.width, height: placed.height }, density: 1, whole: true,
-      }]));
-      await act(() => root.render(<CanvasViewport {...props} layout={layout} onFrame={onFrame} selection={[]} zoom={{ scale: i % 2 ? 0.44 : 0.3, x: 0, y: 0 }} snapshots={snapshots} />));
-      expect(container.querySelectorAll("iframe")).toHaveLength(2);
+      const placed = layout.sections[0].screens;
+      const laid = i % 3 === 0 ? {} : Object.fromEntries(placed.map(({ id }) => [id, [picture("data:image/png;base64,")]]));
+      const live = new Set(i % 3 === 2 ? [] : placed.map(({ id }) => id));
+      await act(() => root.render(<CanvasViewport {...props} layout={layout} onFrame={onFrame} selection={[]} zoom={{ scale: i % 2 ? 0.44 : 0.3, x: 0, y: 0 }} pictures={{ laid, live, onDrawn: noop }} />));
+      expect(container.querySelectorAll("iframe")).toHaveLength(live.size);
       expect(container.querySelectorAll('[data-testid="canvas-snapshots"] img')).toHaveLength(i % 3 === 0 ? 0 : 2);
     }
     await act(() => root.render(<CanvasViewport {...props} layout={layout} onFrame={onFrame} zoom={{ scale: 1, x: 0, y: 0 }} area={{ width: 100, height: 600 }} />));
