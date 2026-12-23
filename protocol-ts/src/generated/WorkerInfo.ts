@@ -40,4 +40,9 @@ log: Array<string>,
  * Why it failed; for a ready worker not `connected`, why its forward does not reach it now
  * (gcloud signed out, the key refused…), once a try ended.
  */
-error: string | null, created_at: string, };
+error: string | null, 
+/**
+ * Why it is still on, and billed, though no workspace uses it any more: the daemon asks
+ * again every ten minutes.
+ */
+stop_error: string | null, created_at: string, };

@@ -7,15 +7,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chauffeur_protocol::cloud_transfer::{TransferEndpoint, TransferInfo, TransferPhase};
+use chauffeur_protocol::model::WorkspaceState;
 use chauffeur_protocol::worker::{WorkerCreateParams, WorkerParams, WorkerState};
 use rusqlite::OptionalExtension;
 use tokio::sync::OwnedMutexGuard;
+use tokio::time::Instant;
 
 use crate::{Daemon, Error, Result};
 
 const OWNED: &str = "automatic-worker:";
 const USE: &str = "automatic-worker-use:";
 const DELETE: &str = "automatic-worker-delete:";
+/// How long the cleanup waits before it asks again for a stop gcloud did not make: signed out,
+/// gcloud stays so until the user acts.
+const STOP_AGAIN: Duration = Duration::from_secs(10 * 60);
 
 fn owned(daemon: &Daemon, worker: &str) -> Result<bool> {
     Ok(daemon.store.kv_get(&format!("{OWNED}{worker}"))?.is_some())
@@ -33,6 +38,11 @@ fn uses(daemon: &Daemon, worker: &str) -> Result<Vec<(String, String)>> {
         .into_iter()
         .map(|(key, value)| (key[prefix.len()..].to_owned(), value))
         .collect())
+}
+
+/// No workspace reserves it, on it or about to be.
+pub(crate) fn unused(daemon: &Daemon, worker: &str) -> bool {
+    uses(daemon, worker).is_ok_and(|uses| uses.is_empty())
 }
 
 fn use_key(worker: &str, workspace: &str) -> String {
@@ -342,6 +352,15 @@ pub async fn cleanup(daemon: &Arc<Daemon>) -> Result<()> {
             if let Some(info) = crate::cloud_transfer_driver::status(daemon, &workspace)? {
                 finished(daemon, &info)?;
             }
+            // Archived here, so not there: one that ran on the worker came back first. A failed
+            // transfer nobody retried or cancelled would otherwise keep the worker on for good.
+            if daemon
+                .store
+                .find_workspace(&workspace)?
+                .is_some_and(|w| w.state == WorkspaceState::Archived)
+            {
+                daemon.store.kv_delete(&use_key(&record.name, &workspace))?;
+            }
         }
         if !owned(daemon, &record.name)? || !uses(daemon, &record.name)?.is_empty() {
             continue;
@@ -364,6 +383,11 @@ pub async fn cleanup(daemon: &Arc<Daemon>) -> Result<()> {
             _ => continue,
         }
         if installed {
+            let failed = &daemon.workers.stop_failed;
+            let waits = |at: &Instant| at.elapsed() < STOP_AGAIN;
+            if failed.lock().unwrap().get(&record.name).is_some_and(waits) {
+                continue;
+            }
             // Held under the admission lock: a transfer to Cloud waits, then starts it again.
             if let Err(error) = crate::workers::stop(daemon, &record.name).await {
                 tracing::warn!(
@@ -371,8 +395,15 @@ pub async fn cleanup(daemon: &Arc<Daemon>) -> Result<()> {
                     worker = record.name,
                     "could not stop an unused automatic worker"
                 );
-            } else if previous {
-                daemon.store.kv_delete(&key)?;
+                failed
+                    .lock()
+                    .unwrap()
+                    .insert(record.name.clone(), Instant::now());
+            } else {
+                failed.lock().unwrap().remove(&record.name);
+                if previous {
+                    daemon.store.kv_delete(&key)?;
+                }
             }
             continue;
         }

@@ -74,6 +74,7 @@ impl Event {
                 | RegistryEvent::IdleReminder { .. }
                 | RegistryEvent::WeeklyReviewReady { .. }
                 | RegistryEvent::RemoteTrustChanged
+                | RegistryEvent::WorkerStopChanged
                 | RegistryEvent::MemoryPressure { .. }
                 | RegistryEvent::RoutineUpserted { .. }
                 | RegistryEvent::RoutineRemoved { .. }
@@ -201,6 +202,9 @@ pub enum RegistryEvent {
     /// `remote.state` again. Carries nothing, since grants hold secrets and every client hears
     /// registry events. Ephemeral.
     RemoteTrustChanged,
+    /// A worker no workspace uses any more could not be stopped, so it is still billed, or was
+    /// stopped at last: clients read `worker.list` again (`stop_error`). Ephemeral.
+    WorkerStopChanged,
     /// A transfer this daemon drove ended moved, back or failed (not cancelled): clients that do
     /// not follow the workspace tell the user.
     TransferEnded {
