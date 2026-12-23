@@ -1,15 +1,19 @@
 // Sharp pictures of a design chat's screens on the app's canvas (story 47), kept pure so that it
-// is tested in screenSnapshots.test.ts: what to picture for a view, which picture shows, which to
-// keep.
+// is tested in screenSnapshots.test.ts: what to picture for a view, which pictures show, which to
+// keep, and which screens still run their page.
 //
 // Under the canvas's zoom, WebKit draws a framed screen whose page holds a composited layer at
 // 100% and lets the GPU shrink that bitmap, which blurs it. On macOS the app pictures the screens
-// natively instead and lays the pictures over the live frames. A whole screen is pictured at a
+// natively instead and shows the pictures in place of the frames. A whole screen is pictured at a
 // density (device pixels per screen pixel) among the powers of two, so that one picture serves
 // every zoom it is at most twice as dense as (WebKit shrinks it sharply); a screen too large for
 // that at the zoom shown is pictured at the zoom's own density, only around the part on screen.
+//
+// A picture also replaces its screen's page: WebKit runs every framed page in the app's own
+// process and keeps each composited layer at 100% whatever the zoom, so a page of forty-five
+// screens held 4 GB under pictures that hid them (see liveScreens).
 
-import { type CanvasLayout, rowTop, screenSrc, type Size, type View } from "./canvas";
+import { type CanvasLayout, type PlacedScreen, rowTop, screenSrc, type Size, type View, visibleScreens } from "./canvas";
 
 /** A part of a screen, in its pixels. */
 export type Rect = { x: number; y: number; width: number; height: number };
@@ -142,9 +146,9 @@ export function satisfies(snapshot: Snapshot, src: string, wanted: { density: nu
 
 /**
  * The picture to lay over a screen now, while the view moves too: of the screen as it is, over
- * the part shown, and dense enough not to look softer than the live frame under it (stretched by
+ * the part shown, and dense enough not to look softer than the page it stands for (stretched by
  * at most `STRETCH`). The one covering the part shown first, then the least dense of those dense
- * enough, else the densest. Null to show the live frame.
+ * enough, else the densest. Null when none is.
  */
 export function shownSnapshot(snapshots: readonly Snapshot[], src: string, visible: Rect, scale: number, ratio: number): Snapshot | null {
   const need = scale * ratio;
@@ -158,6 +162,75 @@ export function shownSnapshot(snapshots: readonly Snapshot[], src: string, visib
   });
 }
 
+/** A picture laid over a screen, `sharp` when it is dense enough for the view. */
+export type LaidSnapshot = Snapshot & { sharp: boolean };
+
+/**
+ * The pictures to lay over a screen now, the lowest first: the one `shownSnapshot` picks, else the
+ * densest there is, softer until a better one comes; under it, the densest picture of the whole
+ * screen less dense than it, which fills what the first does not cover and shows while it is drawn.
+ */
+export function laidSnapshots(snapshots: readonly Snapshot[], src: string, visible: Rect, scale: number, ratio: number): LaidSnapshot[] {
+  const usable = snapshots.filter((s) => s.src === src && overlaps(s.rect, visible));
+  const densest = (list: Snapshot[]) => list.reduce<Snapshot | null>((best, s) => (best && best.density >= s.density ? best : s), null);
+  const sharp = shownSnapshot(usable, src, visible, scale, ratio);
+  const top = sharp ?? densest(usable);
+  if (!top) return [];
+  const under = densest(usable.filter((s) => s.whole && s.density < top.density));
+  return [...(under ? [{ ...under, sharp: false }] : []), { ...top, sharp: sharp != null }];
+}
+
+/** The screens on screen or just around it, the one whose part on screen is nearest the area's middle first. */
+function nearestFirst(layout: CanvasLayout, view: View, area: Size): Array<{ placed: PlacedScreen; visible: Rect | null }> {
+  return visibleScreens(layout, view, area)
+    .flatMap((screens, index) => {
+      const top = rowTop(layout, view, index);
+      return screens.map((placed) => {
+        const left = view.x + view.scale * placed.x;
+        const visible = visiblePart(placed, left, top, view.scale, area);
+        const { x, y, width, height } = visible ?? { x: 0, y: 0, width: placed.width, height: placed.height };
+        const middle = { x: left + view.scale * (x + width / 2), y: top + view.scale * (y + height / 2) };
+        return { placed, visible, distance: Math.hypot(middle.x - area.width / 2, middle.y - area.height / 2) };
+      });
+    })
+    .sort((a, b) => a.distance - b.distance);
+}
+
+/** How many screens run their page at once where pictures stand in for it. */
+export const LIVE_FRAMES = 6;
+
+/** What makes a screen run its page although the canvas pictures its screens. */
+export type LiveNeeds = {
+  /** Whether a picture of the whole screen, as it is now, shows. */
+  pictured: (placed: PlacedScreen) => boolean;
+  /** Whether it could not be pictured. */
+  failed: (placed: PlacedScreen) => boolean;
+  /** Whether its comments' pins have to be looked for in its page. */
+  unchecked: (placed: PlacedScreen) => boolean;
+  /** The screen a pin is being put on: its page tells the element under it. */
+  asked: string | null;
+};
+
+/**
+ * The screens that run their page, by layout id. Among the `LIVE_FRAMES` nearest the middle, those
+ * without a picture yet and those zoomed in past what one picture of them holds; then, as long as
+ * no more run, those whose pins are to be checked. A screen that could not be pictured, or that a
+ * pin is being put on, always runs.
+ */
+export function liveScreens(layout: CanvasLayout, view: View, area: Size, ratio: number, needs: LiveNeeds): Set<string> {
+  const near = nearestFirst(layout, view, area);
+  const live = new Set<string>();
+  near.forEach(({ placed, visible }, rank) => {
+    const pictured = needs.pictured(placed) && (!visible || wantedPicture(placed, visible, view.scale, ratio).whole);
+    if (needs.failed(placed) || placed.screen.file === needs.asked || (rank < LIVE_FRAMES && !pictured)) live.add(placed.id);
+  });
+  for (const { placed } of near) {
+    if (live.size >= LIVE_FRAMES) break;
+    if (needs.unchecked(placed)) live.add(placed.id);
+  }
+  return live;
+}
+
 /** The pictures to take for the view, the screen nearest the middle of the area first; none failed already. */
 export function picturesToTake(
   layout: CanvasLayout,
@@ -167,33 +240,24 @@ export function picturesToTake(
   have: (id: string) => readonly Snapshot[],
   failed: ReadonlySet<string>,
 ): SnapshotRequest[] {
-  const requests: Array<SnapshotRequest & { distance: number }> = [];
-  layout.sections.forEach((section, index) => {
-    const top = rowTop(layout, view, index);
-    for (const placed of section.screens) {
-      const src = screenSrc(placed.screen);
-      if (!src) continue;
-      const size = { width: placed.width, height: placed.height };
-      const left = view.x + view.scale * placed.x;
-      const visible = visiblePart(size, left, top, view.scale, area);
-      if (!visible) continue;
-      const wanted = wantedPicture(size, visible, view.scale, ratio);
-      if (have(placed.id).some((s) => satisfies(s, src, wanted, visible))) continue;
-      const request = {
-        id: placed.id,
-        file: placed.screen.file,
-        src,
-        width: placed.width,
-        height: placed.height,
-        ...wanted,
-        pixels: Math.max(1, Math.round(wanted.rect.width * wanted.density)),
-      };
-      if (failed.has(snapshotKey(request))) continue;
-      const middle = { x: left + view.scale * (visible.x + visible.width / 2), y: top + view.scale * (visible.y + visible.height / 2) };
-      requests.push({ ...request, distance: Math.hypot(middle.x - area.width / 2, middle.y - area.height / 2) });
-    }
-  });
-  return requests.sort((a, b) => a.distance - b.distance).map(({ distance: _, ...request }) => request);
+  const requests: SnapshotRequest[] = [];
+  for (const { placed, visible } of nearestFirst(layout, view, area)) {
+    const src = screenSrc(placed.screen);
+    if (!src || !visible) continue;
+    const wanted = wantedPicture(placed, visible, view.scale, ratio);
+    if (have(placed.id).some((s) => satisfies(s, src, wanted, visible))) continue;
+    const request = {
+      id: placed.id,
+      file: placed.screen.file,
+      src,
+      width: placed.width,
+      height: placed.height,
+      ...wanted,
+      pixels: Math.max(1, Math.round(wanted.rect.width * wanted.density)),
+    };
+    if (!failed.has(snapshotKey(request))) requests.push(request);
+  }
+  return requests;
 }
 
 /** Names a picture, to remember one that failed. */

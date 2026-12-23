@@ -3,7 +3,7 @@
 //! Under the canvas's zoom, WebKit draws a framed screen whose page holds a composited layer
 //! (`position: fixed`, `will-change`, `backdrop-filter`, a transform animation, a 3D transform)
 //! at 100% and lets the GPU shrink that bitmap, which blurs it. A WKWebView snapshot paints the
-//! page again at the size asked, so the canvas lays these pictures over its live frames. The
+//! page again at the size asked, so the canvas shows these pictures in place of its frames. The
 //! pages load in a few offscreen web views, reused because each one costs a WebContent process,
 //! with `snapshot=1` so that the daemon sandboxes them as the canvas's frames are. Elsewhere the
 //! commands refuse and the canvas keeps its live frames.

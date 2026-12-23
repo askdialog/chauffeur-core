@@ -183,7 +183,7 @@ export function DesignCanvas({ chat, view, headerStart }: { chat: ChatInfo; view
   const [panel, setPanel] = useState(false);
   const [filter, setFilter] = useState<Filter>("open");
   const [busy, setBusy] = useState(false);
-  const { onFrame, onOverlayFrame, pins, stale, elementUnder } = usePins(threads);
+  const { onFrame, onOverlayFrame, pins, stale, unchecked, elementUnder } = usePins(threads);
   const labelOf = useCallback(
     (file: string) => {
       for (const section of sections) for (const screen of section.screens) if (screen.file === file) return screen.label || file;
@@ -257,7 +257,7 @@ export function DesignCanvas({ chat, view, headerStart }: { chat: ChatInfo; view
     setAttaching(false);
   });
   const { localView, zoom, area, setArea, moveView, fit, zoomTo, reveal, revealComment, commentsPanel } = useCanvasView(layout, pageIndex, result, setPage, follow);
-  const snapshots = useScreenSnapshots(layout, zoom, area, picturesScreens);
+  const pictures = useScreenSnapshots(layout, zoom, area, picturesScreens, { unchecked, asked: draft && !draft.whole ? draft.file : null });
   const { advertised, shownPresentation, shownFullscreen, setPresenting, setFullScreen } = useCanvasFollowView({
     localView, remote: follow.remote, page: pageIndex, steps, selection, select,
   });
@@ -708,7 +708,7 @@ export function DesignCanvas({ chat, view, headerStart }: { chat: ChatInfo; view
               onFit={fit}
               onActualSize={() => zoomTo(1)}
               published={published}
-              snapshots={picturesScreens ? snapshots : undefined}
+              pictures={pictures}
               attachment={questionsOpen && attaching ? { selected: variants.map((option) => option.file), onToggle: toggleVariant } : undefined}
             />
           )}
