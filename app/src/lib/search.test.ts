@@ -13,6 +13,19 @@ test("an excerpt highlights several matched words while keeping markup as text",
   expect(searchExcerpt("")).toEqual([]);
 });
 
+test("an excerpt reads as text: no link address, bold mark, heading or table bar, its highlights kept", () => {
+  const text = (snippet: string) => searchExcerpt(snippet).map((part) => part.text).join("");
+  expect(text("## Fix\n\n**Twice** the [webhook](https://example.com/a) with `retry`")).toBe("Fix Twice the webhook with retry");
+  expect(text("| | Mode | [Docs](https://example.com) say so |\n|---|:-:|---|\n| Next | row")).toBe("Mode · Docs say so Next · row");
+  expect(text("see [the guide](https://example.com/very-lo…")).toBe("see the guide…");
+  // A pipe inside a line is a command's, not a table's.
+  expect(text("run cat a.log | grep webhook")).toBe("run cat a.log | grep webhook");
+  expect(searchExcerpt("[doc](https://\u0001example\u0002.com) then")).toEqual([
+    { text: "doc", highlight: false },
+    { text: " then", highlight: false },
+  ]);
+});
+
 const now = new Date("2026-11-08T12:00:00.000Z");
 
 test("choices left at any narrow nothing, and a date range counts back from now", () => {

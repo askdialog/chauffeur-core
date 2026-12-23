@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import type { OllamaStatus } from "@chauffeur/protocol";
+import type { OllamaModel, OllamaStatus } from "@chauffeur/protocol";
 import { Download, Trash2 } from "lucide-react";
-import { client } from "@/state/app";
+import { client, openSettings, openSwitcher } from "@/state/app";
 import { errorMessage } from "@/lib/rpc";
-import { installLabel, pullLabel, pullPercent, sizeLabel, SUGGESTED_MODELS } from "@/lib/localModels";
+import { installLabel, isEmbeddingModel, pullLabel, pullPercent, sizeLabel, SUGGESTED_MODELS } from "@/lib/localModels";
+import { labelOf } from "@/lib/shortcuts";
 import { Button, inputClass } from "./ui";
 
-/** Settings › Local models (story 52): Ollama's state, its models, downloads and deletes. */
+/** Settings › Local models (story 52): Ollama's state, its models by what they serve (chats, search), downloads and deletes. */
 export function LocalModelsSettings() {
   const [status, setStatus] = useState<OllamaStatus | null>(null);
   const [name, setName] = useState("");
@@ -69,6 +70,28 @@ export function LocalModelsSettings() {
     }
   }
 
+  const chatModels = status?.models.filter((model) => !isEmbeddingModel(model.name)) ?? [];
+  const searchModels = status?.models.filter((model) => isEmbeddingModel(model.name)) ?? [];
+  const list = (models: OllamaModel[]) => (
+    <ul className="divide-y divide-line rounded-md border border-line bg-raised">
+      {models.map((model) => (
+        <li key={model.name} className="flex items-center justify-between gap-3 px-3 py-2 text-[12.5px]">
+          <span className="min-w-0 truncate font-mono text-fg">{model.name}</span>
+          <span className="flex shrink-0 items-center gap-2 text-muted">
+            {sizeLabel(model.size)}
+            {deleting === model.name ? (
+              <>
+                <Button size="sm" variant="danger" disabled={busy} onClick={() => void remove(model.name)}>Delete {sizeLabel(model.size)}</Button>
+                <Button size="sm" disabled={busy} onClick={() => setDeleting(null)}>Cancel</Button>
+              </>
+            ) : (
+              <Button size="sm" disabled={busy} aria-label={`Delete ${model.name}`} onClick={() => setDeleting(model.name)}><Trash2 size={13} /></Button>
+            )}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
   const installed = new Set(status?.models.map((model) => model.name));
   const pulling = new Set(status?.pulls.filter((p) => !p.error).map((p) => p.model));
   const suggestions = SUGGESTED_MODELS.filter((model) => !installed.has(model.name) && !pulling.has(model.name));
@@ -78,7 +101,7 @@ export function LocalModelsSettings() {
       <div>
         <div className="mb-1 font-medium text-fg">Local models</div>
         <p className="text-[12px] leading-relaxed text-muted">
-          A model that runs on this Mac, through Ollama, works without the network: pick it in a Codex chat's model picker. It is slower and weaker than a hosted model, so keep it for small tasks you check.
+          They run on this Mac, through Ollama: they work without the network, and nothing you write leaves it. Two things use them: chats and the search.
         </p>
       </div>
       {status && (
@@ -117,26 +140,6 @@ export function LocalModelsSettings() {
           )}
         </div>
       )}
-      {status && status.models.length > 0 && (
-        <ul className="divide-y divide-line rounded-md border border-line bg-raised">
-          {status.models.map((model) => (
-            <li key={model.name} className="flex items-center justify-between gap-3 px-3 py-2 text-[12.5px]">
-              <span className="min-w-0 truncate font-mono text-fg">{model.name}</span>
-              <span className="flex shrink-0 items-center gap-2 text-muted">
-                {sizeLabel(model.size)}
-                {deleting === model.name ? (
-                  <>
-                    <Button size="sm" variant="danger" disabled={busy} onClick={() => void remove(model.name)}>Delete {sizeLabel(model.size)}</Button>
-                    <Button size="sm" disabled={busy} onClick={() => setDeleting(null)}>Cancel</Button>
-                  </>
-                ) : (
-                  <Button size="sm" disabled={busy} aria-label={`Delete ${model.name}`} onClick={() => setDeleting(model.name)}><Trash2 size={13} /></Button>
-                )}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
       {status && status.pulls.length > 0 && (
         <ul className="space-y-2" data-testid="ollama-pulls">
           {status.pulls.map((pull) => {
@@ -158,7 +161,29 @@ export function LocalModelsSettings() {
         </ul>
       )}
       {status?.executable && (
-        <div className="space-y-2">
+        <section className="space-y-2" aria-label="Search" data-testid="local-models-search">
+          <div>
+            <div className="font-medium text-fg">Search</div>
+            <p className="text-[12px] leading-relaxed text-muted">
+              {labelOf("switcher.open")} finds a message by what it says, even without its words. One small model is enough.
+            </p>
+          </div>
+          {searchModels.length > 0 && list(searchModels)}
+          <div className="flex gap-2">
+            <Button size="sm" onClick={() => openSettings(true, "search")}>{searchModels.length > 0 ? "Search settings" : "Set up search by meaning"}</Button>
+            {searchModels.length > 0 && <Button size="sm" onClick={() => { openSettings(false); openSwitcher(); }}>Try a search</Button>}
+          </div>
+        </section>
+      )}
+      {status?.executable && (
+        <section className="space-y-2" aria-label="Chats" data-testid="local-models-chats">
+          <div>
+            <div className="font-medium text-fg">Chats</div>
+            <p className="text-[12px] leading-relaxed text-muted">
+              Pick one in a chat's model picker, under Local models. Slower and weaker than a hosted model, and without your connectors: for small tasks you check.
+            </p>
+          </div>
+          {chatModels.length > 0 && list(chatModels)}
           <form
             className="flex gap-2"
             onSubmit={(event) => {
@@ -192,7 +217,7 @@ export function LocalModelsSettings() {
               <span className="flex shrink-0 items-center gap-1 text-muted"><Download size={12} /> {model.size}</span>
             </button>
           ))}
-        </div>
+        </section>
       )}
       {error && <p role="alert" className="text-[12px] text-danger selectable">{error}</p>}
     </div>

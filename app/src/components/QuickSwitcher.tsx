@@ -1,7 +1,7 @@
-import type { SearchHit, SearchResult } from "@chauffeur/protocol";
+import type { SearchHit, SearchResult, SearchStatus } from "@chauffeur/protocol";
 import { FileText, Folder, GitPullRequest, MapPin, MessageSquare, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { filterOptions, NO_CHOICES, type SearchChoices, searchExcerpt, searchFilters, semanticLine, workspaceKept } from "@/lib/search";
+import { filterOptions, NO_CHOICES, SEARCH_HINT, type SearchChoices, searchExcerpt, searchFilters, semanticLine, workspaceKept } from "@/lib/search";
 import { errorMessage } from "@/lib/rpc";
 import { relativeTime, workspaceName, workspaceRepoNames } from "@/lib/format";
 import { useExtensionMembers } from "@/extensions";
@@ -13,9 +13,8 @@ const STARTING_RETRY_MS = 1200;
 const STARTING_RETRIES = 15;
 
 /**
- * ⌘K: jump to a workspace by slug, ticket, branch or repo, and search every workspace's titles,
- * messages, notes and pull requests (by keywords and by meaning); in the Office, also go to a
- * member.
+ * ⌘K: search every workspace's titles, messages, notes and pull requests (by keywords and by
+ * meaning), or jump to a workspace from their list; in the Office, also go to a member.
  */
 export function QuickSwitcher() {
   const open = useApp((s) => s.switcherOpen);
@@ -102,14 +101,20 @@ function SwitcherPanel() {
       if (hit) pickHit(hit);
     }
   };
-  const line = result ? semanticLine(result.status) : null;
+  // Before anything is typed: what the search can do, and what search by meaning still needs.
+  const [status, setStatus] = useState<SearchStatus | null>(null);
+  useEffect(() => {
+    client.call("search.status", {}).then(setStatus, (error) => console.warn("the search's status", errorMessage(error)));
+  }, []);
+  const known = result?.status ?? status;
+  const line = known && (searching ? result : true) ? semanticLine(known) : null;
   const download = async () => {
-    if (!result) return;
+    if (!known) return;
     try {
-      await client.call("ollama.pull", { model: result.status.model });
-      toast(`Downloading ${result.status.model}: search by meaning starts once it is there (Settings › Search shows its progress).`);
+      await client.call("ollama.pull", { model: known.model });
+      toast(`Downloading ${known.model}: search by meaning starts once it is there (Settings › Search shows its progress).`);
     } catch (err) {
-      toast(`Could not download ${result.status.model}: ${errorMessage(err)}`, "error");
+      toast(`Could not download ${known.model}: ${errorMessage(err)}`, "error");
     }
   };
 
@@ -125,7 +130,7 @@ function SwitcherPanel() {
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-[14vh]" onMouseDown={() => openSwitcher(false)}>
       <div
         role="dialog"
-        aria-label="Switch workspace"
+        aria-label="Search everything"
         className="w-[680px] max-w-[calc(100vw-32px)] overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
@@ -145,7 +150,7 @@ function SwitcherPanel() {
                 setIndex((i) => Math.max(i - 1, 0));
               } else if (e.key === "Enter") pick(index);
             }}
-            placeholder={archivedOnly ? "Search archived workspaces and conversations…" : inOffice ? "Go to someone, or to a workspace's house…" : "Switch to a workspace, or search everything…"}
+            placeholder={archivedOnly ? "Search archived workspaces and conversations…" : inOffice ? "Go to someone, or to a workspace's house…" : "Search everything, or switch to a workspace…"}
             className="h-10 flex-1 bg-transparent text-[13px] text-fg placeholder:text-faint focus:outline-none"
           />
         </div>
@@ -214,11 +219,11 @@ function SwitcherPanel() {
             </>
           )}
         </div>
-        {searching && line && (
-          <div className="flex items-center gap-2 border-t border-line px-3 py-1.5 text-[11.5px] text-faint" data-testid="semantic-status">
-            <span className="flex-1">{line.text}</span>
-            {line.action === "download" && <Button size="sm" onClick={() => void download()}>Download</Button>}
-            {line.action === "settings" && <Button size="sm" onClick={() => openSettings(true, "search")}>Settings</Button>}
+        {(line || (!searching && !inOffice)) && (
+          <div className="flex items-center gap-2 border-t border-line px-3 py-1.5 text-[11.5px] text-muted" data-testid="semantic-status">
+            <span className="flex-1">{line?.text ?? SEARCH_HINT}</span>
+            {line?.action === "download" && <Button size="sm" onClick={() => void download()}>Download</Button>}
+            {line?.action === "settings" && <Button size="sm" onClick={() => openSettings(true, "search")}>Settings</Button>}
           </div>
         )}
       </div>

@@ -2,7 +2,7 @@
 // effort (⌘⇧/ cycles) and fast mode (⌘⇧E). Modelled on Conductor's.
 
 import type { AgentKind, AgentModel, LoadoutEntry } from "@chauffeur/protocol";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, GripVertical, Plus, RefreshCw, Search, Settings2, Star, Workflow, X, Zap } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, GripVertical, Laptop, Plus, RefreshCw, Search, Settings2, Star, Workflow, X, Zap } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -13,6 +13,7 @@ import {
   effortLabel,
   findModel,
   isEntry,
+  isLocalModel,
   type ModelChoice,
   modelName,
   moveEntry,
@@ -23,7 +24,8 @@ import {
   withEntry,
   withModel,
 } from "@/lib/models";
-import { saveLoadout, useApp } from "@/state/app";
+import { triedNote } from "@/lib/localModels";
+import { openSettings, saveLoadout, useApp } from "@/state/app";
 import { useCatalog, useCatalogLoader, useRemoteCatalog } from "@/state/catalog";
 import { AgentIcon } from "./AgentIcon";
 import { cx, Toggle, usePopoverPosition } from "./ui";
@@ -162,6 +164,7 @@ export function ModelPicker({
 type Row =
   | { kind: "entry"; index: number; entry: LoadoutEntry }
   | { kind: "browse" }
+  | { kind: "local" }
   | { kind: "add" }
   | { kind: "hit"; agent: AgentKind; model: AgentModel };
 
@@ -197,12 +200,13 @@ function PickerPopover({
   const modelsLoading = loader.loading;
   // Inside a moved workspace the loadout shown is the favorites that machine runs: saving it
   // would drop the others, so the favorites are edited outside it.
-  const editable = !useRemoteCatalog();
+  const remote = useRemoteCatalog();
+  const editable = !remote;
   const persist = (next: LoadoutEntry[]) => {
     if (editable) void saveLoadout(next);
   };
   const [query, setQuery] = useState("");
-  const [browsing, setBrowsing] = useState(false);
+  const [browsing, setBrowsing] = useState<"all" | "local" | null>(null);
   const [editing, setEditing] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
   // Opens on the loadout entry in use.
@@ -214,8 +218,12 @@ function PickerPopover({
   const effortRow = useRef<HTMLDivElement>(null);
   const position = usePopoverPosition(anchor, WIDTH, 380);
 
-  const searching = browsing || query.trim() !== "";
-  const hits = useMemo(() => (searching ? searchModels(catalog, query) : []), [searching, catalog, query]);
+  const searching = browsing !== null || query.trim() !== "";
+  const hits = useMemo(
+    () => (searching ? searchModels(catalog, query).filter((hit) => browsing !== "local" || isLocalModel(hit.model.id)) : []),
+    [searching, browsing, catalog, query],
+  );
+  const locals = useMemo(() => searchModels(catalog, "").filter((hit) => isLocalModel(hit.model.id)).length, [catalog]);
   const current = toEntry(catalog, value);
   const inLoadout = loadout.some((entry) => isEntry(catalog, entry, value));
   const shown = drag ? moveEntry(loadout, drag.from, drag.over) : loadout;
@@ -226,6 +234,8 @@ function PickerPopover({
         ...shown.map((entry, index) => ({ kind: "entry" as const, index, entry })),
         ...(editing && current && !inLoadout ? [{ kind: "add" as const }] : []),
         { kind: "browse" as const },
+        // Another machine's local models are set up on it.
+        ...(catalog && (locals > 0 || !remote) ? [{ kind: "local" as const }] : []),
       ];
   const selectable = (row: Row) =>
     row.kind === "entry" ? allowed(row.entry.agent) : row.kind === "hit" ? allowed(row.agent) : true;
@@ -258,7 +268,12 @@ function PickerPopover({
     if (!row || !selectable(row)) return;
     if (row.kind === "entry") onPickEntry(row.entry);
     else if (row.kind === "hit") onPickModel(row.agent, row.model);
-    else if (row.kind === "browse") setBrowsing(true);
+    else if (row.kind === "browse") setBrowsing("all");
+    else if (row.kind === "local" && locals > 0) setBrowsing("local");
+    else if (row.kind === "local") {
+      openSettings(true, "local-models");
+      onClose();
+    }
     else if (row.kind === "add" && current) persist([...loadout, current]);
   };
 
@@ -280,7 +295,7 @@ function PickerPopover({
   escape.current = () => {
     if (effortOpen) setEffortOpen(false);
     else if (query) setQuery("");
-    else if (browsing) setBrowsing(false);
+    else if (browsing) setBrowsing(null);
     else onClose();
   };
   useEffect(() => {
@@ -346,7 +361,7 @@ function PickerPopover({
               type="button"
               title="Back to the loadout"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setBrowsing(false)}
+              onClick={() => setBrowsing(null)}
               className="text-faint hover:text-fg"
             >
               <ChevronLeft size={14} />
@@ -462,6 +477,21 @@ function PickerPopover({
                   </MenuRow>
                 );
               }
+              if (row.kind === "local") {
+                return (
+                  <MenuRow
+                    key="local"
+                    active={highlight === i}
+                    onHover={() => setHighlight(i)}
+                    onClick={() => activate(row)}
+                    title="Models that run on this machine: no network, nothing leaves it"
+                  >
+                    <span className="ml-5 text-muted">Local models</span>
+                    <span className="ml-auto text-[11.5px] text-faint">{locals > 0 ? locals : "Set up"}</span>
+                    <ChevronRight size={13} className="text-faint" />
+                  </MenuRow>
+                );
+              }
               return (
                 <MenuRow key="browse" active={highlight === i} onHover={() => setHighlight(i)} onClick={() => activate(row)}>
                   <span className="ml-5 text-muted">All models</span>
@@ -537,7 +567,7 @@ function PickerPopover({
           hidden={!editable}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
-            setBrowsing(false);
+            setBrowsing(null);
             setQuery("");
             setEditing((e) => !e);
           }}
@@ -595,19 +625,24 @@ function SearchResults({
     );
   }
   const current = findModel(catalog, value.agent, value.model);
-  let lastAgent: AgentKind | null = null;
+  let lastGroup: AgentKind | "local" | null = null;
   return (
     <>
       {rows.map((row, i) => {
         if (row.kind !== "hit") return null;
+        const local = isLocalModel(row.model.id);
+        const group = local ? "local" : row.agent;
         const header =
-          row.agent !== lastAgent ? (
-            <div key={`h-${row.agent}`} className="flex items-center gap-1.5 px-3 pt-2 pb-1 text-[11px] font-medium text-faint">
-              <AgentIcon agent={row.agent} size={11} />
-              {AGENT_NAMES[row.agent]}
+          group !== lastGroup ? (
+            <div className="px-3 pt-2 pb-1 text-[11px] text-faint">
+              <div className="flex items-center gap-1.5 font-medium">
+                {local ? <Laptop size={11} /> : <AgentIcon agent={row.agent} size={11} />}
+                {local ? "Local models" : AGENT_NAMES[row.agent]}
+              </div>
+              {local && <p className="mt-0.5 leading-snug">They work without the network, and nothing leaves this machine. Slower and weaker than a hosted model, without your connectors: for small tasks you check.</p>}
             </div>
           ) : null;
-        lastAgent = row.agent;
+        lastGroup = group;
         const enabled = selectable(row);
         const starred = loadout.some((e) => e.agent === row.agent && findModel(catalog, row.agent, e.model)?.id === row.model.id);
         const active = value.agent === row.agent && current?.id === row.model.id;
@@ -630,11 +665,11 @@ function SearchResults({
             >
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
-                  <span className="truncate text-fg">{row.model.name}</span>
+                  <span className="truncate text-fg">{local ? row.model.name.replace(/ \(local\)$/, "") : row.model.name}</span>
                   {row.model.is_default && <span className="text-[10.5px] text-faint">default</span>}
                   {row.model.supports_fast && <Zap size={10} className="text-faint" />}
                 </div>
-                <div className="truncate text-[11.5px] text-faint">{row.model.description}</div>
+                <div className={cx("text-[11.5px] text-faint", local ? "line-clamp-2" : "truncate")}>{(local && triedNote(row.model.id)) || row.model.description}</div>
               </div>
               {active && <Check size={13} className="shrink-0 text-fg" />}
               {toggleStar && (

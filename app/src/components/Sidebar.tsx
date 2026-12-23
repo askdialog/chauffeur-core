@@ -127,6 +127,7 @@ import { batchCounts, transferCopy, transferUnavailable } from "@/lib/transfer";
 import { clearPicked, openBatch, pick, useTransfers } from "@/state/transfers";
 import { Badge, Button, cx, IconButton, Kbd, Popover, Spinner, StatusDot } from "./ui";
 import { kbd } from "../lib/keys";
+import { labelOf } from "../lib/shortcuts";
 import { sidebarScrollStep } from "@/lib/sidebarScroll";
 import { SIDEBAR_DEFAULT_WIDTH } from "@/lib/sidebarWidth";
 
@@ -449,9 +450,6 @@ export function Sidebar() {
           <IconButton title={`Hide the sidebar (${kbd("⌘B")})`} onClick={() => toggleSidebar(true)}>
             <PanelLeftClose size={14} />
           </IconButton>
-          <IconButton title={`Switch workspace (${kbd("⌘K")})`} onClick={() => openSwitcher()}>
-            <Search size={14} />
-          </IconButton>
           <IconButton title={`New exploration, read-only (${kbd("⇧⌘N")})`} onClick={() => openCreate(true, true)}>
             <Telescope size={14} />
           </IconButton>
@@ -460,6 +458,17 @@ export function Sidebar() {
           </IconButton>
         </div>
       </div>
+      <button
+        type="button"
+        onClick={() => openSwitcher()}
+        title="Messages, notes and pull requests of every workspace, archived ones included"
+        className="mx-2 mb-1.5 flex h-8 shrink-0 items-center gap-2 rounded-md border border-line bg-bg px-2.5 text-[12.5px] text-muted hover:border-line-strong hover:text-fg"
+        data-testid="sidebar-search"
+      >
+        <Search size={13} className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate text-left">Search everything</span>
+        <Kbd>{labelOf("switcher.open")}</Kbd>
+      </button>
 
       <nav ref={workspaceList} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 [&::-webkit-scrollbar]:w-2" aria-label="Workspaces">
         {!loaded && connection.status !== "open" ? (

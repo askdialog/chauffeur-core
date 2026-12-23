@@ -58,7 +58,7 @@ const digits = (modifiers: string) => Array.from({ length: 9 }, (_, i) => `${mod
 export const SHORTCUTS: Record<Id, Shortcut> = {
   "workspace.new": { label: "New workspace", where: "Anywhere", mac: ["⌘N"], terminal: "shell" },
   "exploration.new": { label: "New exploration, read-only", where: "Anywhere", mac: ["⇧⌘N"], terminal: "shell" },
-  "switcher.open": { label: "Switch workspace", where: "Anywhere", mac: ["⌘K"], terminal: "shell" },
+  "switcher.open": { label: "Search everything, or switch workspace", where: "Anywhere", mac: ["⌘K"], terminal: "shell" },
   "workspace.goto": { label: "Go to a workspace of the sidebar", where: "Anywhere", mac: digits("⌘"), terminal: "shell", fixed: true, range: "⌘1–9" },
   // `historyKey` reads them, by the key's place too: AZERTY types "[" with Shift.
   "workspace.back": { label: "The previous workspace shown", where: "Anywhere", mac: ["⌘["], terminal: "shell", fixed: true },

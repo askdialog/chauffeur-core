@@ -10,6 +10,7 @@ import {
   initialChoice,
   newChatChoice,
   isEntry,
+  isLocalModel,
   loadoutIn,
   modelName,
   moveEntry,
@@ -191,6 +192,16 @@ describe("search", () => {
     expect(searchModels(CATALOG, "codex sol").map((h) => h.model.name)).toEqual(["GPT-6.1 Sol"]);
     expect(searchModels(CATALOG, "opus 5.5").map((h) => h.agent)).toEqual(["claude"]);
     expect(searchModels(null, "opus")).toEqual([]);
+  });
+
+  test("lists the local models after every agent's, the ones we tried first", () => {
+    const local = (name: string) => model({ id: `ollama/${name}`, name: `${name} (local)` });
+    const catalog = [
+      { agent: "codex" as const, error: null, models: [local("gemma4:e2b"), local("glm-4.7-flash"), SOL, local("qwen3.8")] },
+      { agent: "vibe" as const, error: null, models: [model({ id: "medium", name: "Medium" })] },
+    ];
+    expect(searchModels(catalog, "").map((h) => h.model.id)).toEqual([SOL.id, "medium", "ollama/qwen3.8", "ollama/glm-4.7-flash", "ollama/gemma4:e2b"]);
+    expect([SOL.id, "ollama/qwen3.8", null].map(isLocalModel)).toEqual([false, true, false]);
   });
 });
 
