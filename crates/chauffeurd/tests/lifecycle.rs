@@ -4220,6 +4220,12 @@ async fn a_reactivated_exploration_s_chats_are_told_once_what_moved_since_the_ar
     })
     .await;
     assert!(to_agent(&second.id).starts_with("(Chauffeur: this exploration was archived"));
+    // Recorded once the agent took the message, a moment after it reads it.
+    eventually("the resumed chat to be recorded as told", || {
+        let told = format!("reactivation_told:{}", second.id);
+        d.store.kv_get(&told).is_ok_and(|at| at.is_some())
+    })
+    .await;
     turn_ends(&second.id, TurnOutcome::Success, None);
     assert_eq!(talks(&second.id, "hello").await, "hello");
     // Not a chat that talks only since.
