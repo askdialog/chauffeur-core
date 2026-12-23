@@ -2,7 +2,7 @@
 // effort (⌘⇧/ cycles) and fast mode (⌘⇧E). Modelled on Conductor's.
 
 import type { AgentKind, AgentModel, LoadoutEntry } from "@chauffeur/protocol";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, GripVertical, Plus, RefreshCw, Search, Settings2, Star, X, Zap } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, GripVertical, Plus, RefreshCw, Search, Settings2, Star, Workflow, X, Zap } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -12,14 +12,15 @@ import {
   loadoutIn,
   effortLabel,
   findModel,
-  fromEntry,
   isEntry,
   type ModelChoice,
   modelName,
   moveEntry,
   searchModels,
   shownEffort,
+  supportsUltracode,
   toEntry,
+  withEntry,
   withModel,
 } from "@/lib/models";
 import { saveLoadout, useApp } from "@/state/app";
@@ -39,11 +40,14 @@ export function ModelPicker({
   shortcuts = false,
   disabled = false,
   field = false,
+  offersUltracode = false,
 }: {
   value: ModelChoice;
   onChange: (choice: ModelChoice) => void;
   /** Shown as a form field (the settings) rather than the composer's compact button. */
   field?: boolean;
+  /** Shows the Ultracode switch: the choice is one chat's, not a routine's or a setting. */
+  offersUltracode?: boolean;
   /** Only this agent's models can be picked (a busy chat). */
   lockedAgent?: AgentKind | null;
   /** Why the other agents' models cannot be picked; by default, a new chat would take them. */
@@ -68,7 +72,7 @@ export function ModelPicker({
 
   const allowed = (agent: AgentKind) => lockedAgent == null || lockedAgent === agent;
   const pickEntry = (entry: LoadoutEntry) => {
-    if (allowed(entry.agent)) onChange(fromEntry(entry));
+    if (allowed(entry.agent)) onChange(withEntry(catalog, value, entry));
   };
   const toggleFast = () => {
     if (model?.supports_fast) onChange({ ...value, fast: !value.fast });
@@ -126,6 +130,7 @@ export function ModelPicker({
         <span className="truncate text-fg">{modelName(catalog, value)}</span>
         {effort && <span className="shrink-0 text-faint">{effortLabel(effort)}</span>}
         {value.fast && <Zap size={11} className="shrink-0 text-accent" fill="currentColor" />}
+        {offersUltracode && value.ultracode && <Workflow size={11} aria-label="Ultracode" className="shrink-0 text-accent" />}
         <ChevronDown size={12} className={cx("shrink-0 text-faint", field && "ml-auto")} />
       </button>
       {open && (
@@ -136,6 +141,7 @@ export function ModelPicker({
           loadout={loadout}
           allowed={allowed}
           lockReason={lockReason}
+          offersUltracode={offersUltracode}
           onPickEntry={(entry) => {
             pickEntry(entry);
             setOpen(false);
@@ -166,6 +172,7 @@ function PickerPopover({
   loadout,
   allowed,
   lockReason,
+  offersUltracode,
   onPickEntry,
   onPickModel,
   onChange,
@@ -178,6 +185,7 @@ function PickerPopover({
   loadout: LoadoutEntry[];
   allowed: (agent: AgentKind) => boolean;
   lockReason?: string;
+  offersUltracode: boolean;
   onPickEntry: (entry: LoadoutEntry) => void;
   onPickModel: (agent: AgentKind, model: AgentModel) => void;
   onChange: (choice: ModelChoice) => void;
@@ -319,6 +327,7 @@ function PickerPopover({
   };
 
   const efforts = model?.efforts ?? [];
+  const ultracode = supportsUltracode(value.agent, model);
   const effort = shownEffort(catalog, value);
 
   return createPortal(
@@ -502,6 +511,22 @@ function PickerPopover({
               </span>
               <Toggle on={value.fast && !!model?.supports_fast} />
             </MenuRow>
+            {offersUltracode && value.agent === "claude" && (
+              <MenuRow
+                onHover={() => setEffortOpen(false)}
+                disabled={!ultracode}
+                onClick={() => onChange({ ...value, ultracode: !value.ultracode })}
+                title={
+                  ultracode
+                    ? "For large tasks (audits, migrations): Claude runs multi-agent workflows on its own, in this chat only. Uses far more of your plan."
+                    : `${model?.name ?? "This model"} has no ultracode`
+                }
+              >
+                <span className="text-fg">Ultracode</span>
+                <span className="ml-auto text-[11.5px] text-faint">Far more usage</span>
+                <Toggle on={ultracode && !!value.ultracode} />
+              </MenuRow>
+            )}
           </div>
         )}
       </div>

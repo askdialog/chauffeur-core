@@ -187,6 +187,7 @@ const CLAUDE: SessionStartParams = {
   cwd: "/workspaces/ws-1",
   additional_directories: [],
   fast: false,
+  ultracode: false,
   prompt_attachments: [],
   permission_mode: "default",
   read_only: false,

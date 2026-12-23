@@ -10,4 +10,8 @@ agent?: AgentKind,
 /**
  * The current agent whose replacement the user confirmed; refuses stale confirmations.
  */
-confirm_agent?: AgentKind, model?: string, effort?: string, fast?: boolean, permission_mode?: PermissionMode, };
+confirm_agent?: AgentKind, model?: string, effort?: string, fast?: boolean, 
+/**
+ * Ultracode: Claude plans multi-agent workflows on its own. Off unless asked for.
+ */
+ultracode?: boolean, permission_mode?: PermissionMode, };

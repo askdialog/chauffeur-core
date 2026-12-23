@@ -19,7 +19,11 @@ additional_directories: Array<string>, model?: string, effort?: string,
 /**
  * Fast mode, for models that have one.
  */
-fast: boolean, permission_mode: PermissionMode, 
+fast: boolean, 
+/**
+ * Ultracode, for Claude models that have it: Claude plans multi-agent workflows on its own.
+ */
+ultracode: boolean, permission_mode: PermissionMode, 
 /**
  * An exploration's chat: nothing it runs may change the repos or reach beyond them (no
  * edits, commits, pushes, PRs); stronger than, and kept over, the permission mode.

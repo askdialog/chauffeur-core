@@ -184,6 +184,7 @@ const chat: ChatInfo = {
   model: "opus",
   effort: null,
   fast: false,
+  ultracode: false,
   permission_mode: "default",
   title: "Checkout",
   status: "needs_input",

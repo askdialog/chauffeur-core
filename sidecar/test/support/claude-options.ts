@@ -23,6 +23,7 @@ export function startParams(extra: Partial<SessionStartParams>): SessionStartPar
     cwd: "/w",
     additional_directories: [],
     fast: false,
+    ultracode: false,
     permission_mode: "default",
     read_only: false,
     env: {},

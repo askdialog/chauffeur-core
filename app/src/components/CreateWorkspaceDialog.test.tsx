@@ -12,7 +12,7 @@ const workspace: WorkspaceInfo = {
 };
 const chat: ChatInfo = {
   id: "source", workspace_id: workspace.id, kind: "chat", agent: "claude", model: "claude-opus-5-5", effort: null,
-  fast: false, permission_mode: "auto", title: null, status: "idle", agent_session_id: null,
+  fast: false, ultracode: false, permission_mode: "auto", title: null, status: "idle", agent_session_id: null,
   created_at: workspace.created_at, running_tasks: 0, closed: false, last_activity_at: null, mcp_servers: [],
 };
 const rule = { parent_agent: "claude", parent_model: "opus", child_agent: "codex", child_model: "gpt" };

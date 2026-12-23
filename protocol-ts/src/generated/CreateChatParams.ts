@@ -4,7 +4,11 @@ import type { ChatKind } from "./ChatKind";
 import type { ImageInput } from "./ImageInput";
 import type { PermissionMode } from "./PermissionMode";
 
-export type CreateChatParams = { workspace: string, agent?: AgentKind, model?: string, effort?: string, fast?: boolean, permission_mode?: PermissionMode, prompt?: string, 
+export type CreateChatParams = { workspace: string, agent?: AgentKind, model?: string, effort?: string, fast?: boolean, 
+/**
+ * Ultracode: Claude plans multi-agent workflows on its own. Off unless asked for.
+ */
+ultracode?: boolean, permission_mode?: PermissionMode, prompt?: string, 
 /**
  * Images sent with the prompt.
  */

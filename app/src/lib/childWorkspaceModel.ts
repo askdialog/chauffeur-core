@@ -38,5 +38,6 @@ export function creationModelFields(choice: ModelChoice, automaticRule: boolean)
     model: choice.model ?? undefined,
     effort: choice.effort ?? undefined,
     fast: choice.fast || undefined,
+    ...(choice.ultracode && { ultracode: true }),
   };
 }

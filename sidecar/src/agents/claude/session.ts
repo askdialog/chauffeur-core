@@ -167,6 +167,8 @@ export class ClaudeSession implements AgentSession {
   private memories: CloneMemory[] = [];
   /** The permission mode the chat asks for: auto may be unavailable, see `effectiveMode`. */
   private requestedMode: SdkPermissionMode;
+  /** Whether the chat asks for ultracode, which Claude Code drops when the effort changes alone. */
+  private ultracode: boolean;
   /** The permission mode Claude Code runs in, as last reported to the daemon. */
   private effectiveMode: PermissionMode | undefined;
   /** Whether the chat was told that auto mode is unavailable (once a session). */
@@ -191,6 +193,7 @@ export class ClaudeSession implements AgentSession {
     });
     // A design chat runs in auto mode whatever was asked: its guards and sandbox keep it to its
     // folder, the classifier decides the rest (MCP servers, reads elsewhere).
+    this.ultracode = params.ultracode;
     this.requestedMode = params.design_dir ? "auto" : params.read_only ? "plan" : PERMISSION_MODES[params.permission_mode];
     // Until Claude Code says otherwise, it runs in the mode asked: the daemon assumes so too.
     this.effectiveMode = OUR_PERMISSION_MODES.get(this.requestedMode);
@@ -478,9 +481,10 @@ export class ClaudeSession implements AgentSession {
     } catch (error) {
       throw new RpcError(ErrorCode.INTERNAL, `configure failed: ${errorMessage(error)}`);
     }
+    if (changes.ultracode !== undefined) this.ultracode = changes.ultracode;
     if (effort !== undefined) {
       try {
-        await query.applyFlagSettings({ effortLevel: effort });
+        await query.applyFlagSettings({ effortLevel: effort, ...(this.ultracode && { ultracode: true }) });
       } catch (error) {
         this.emit(notice("warning", `Effort "${effort}" will apply when the chat restarts (${errorMessage(error)})`));
       }
@@ -490,6 +494,13 @@ export class ClaudeSession implements AgentSession {
         await query.applyFlagSettings({ fastMode: changes.fast });
       } catch (error) {
         this.emit(notice("warning", `Fast mode will change when the chat restarts (${errorMessage(error)})`));
+      }
+    }
+    if (changes.ultracode !== undefined) {
+      try {
+        await query.applyFlagSettings({ ultracode: changes.ultracode });
+      } catch (error) {
+        this.emit(notice("warning", `Ultracode will change when the chat restarts (${errorMessage(error)})`));
       }
     }
   }

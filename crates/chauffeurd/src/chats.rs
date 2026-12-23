@@ -79,6 +79,17 @@ const PROGRESS_KEY: &str = "chat_progress:";
 const LOCAL_MODELS_RUN_IN_CODEX: &str =
     "local models run in Codex chats: pick Codex, or a hosted model for Claude Code";
 
+/// Ultracode is a setting of Claude Code, which decides whether the chat's model has it.
+fn check_ultracode(agent: AgentKind, ultracode: bool) -> Result<()> {
+    if ultracode && agent != AgentKind::Claude {
+        return Err(Error::BadRequest(format!(
+            "{} has no ultracode: choose a Claude model for it",
+            agent_name(agent)
+        )));
+    }
+    Ok(())
+}
+
 /// Refuses a model the agent cannot run: Ollama's models run in Codex only.
 pub(crate) fn check_agent_model(agent: AgentKind, model: Option<&str>) -> Result<()> {
     if agent != AgentKind::Codex && model.is_some_and(crate::ollama::is_local) {
@@ -514,6 +525,8 @@ impl ChatManager {
             ),
         };
         check_agent_model(agent, model.as_deref())?;
+        let ultracode = params.ultracode.unwrap_or(false);
+        check_ultracode(agent, ultracode)?;
         let prompt = params.prompt.filter(|p| !p.trim().is_empty());
         let chat = ChatInfo {
             routine_notification: None,
@@ -525,6 +538,7 @@ impl ChatManager {
             model,
             effort,
             fast,
+            ultracode,
             // A design chat runs in auto mode (accept edits where auto is unavailable), and its
             // writes stay in its own folder whatever the mode (the sidecar's guard and sandbox);
             // an exploration's chats plan, whatever was asked: they change nothing.
@@ -1250,6 +1264,7 @@ impl ChatManager {
             model: chat.model.clone(),
             effort: chat.effort.clone(),
             fast: chat.fast,
+            ultracode: chat.ultracode,
             permission_mode: chat.permission_mode,
             read_only: workspace.explore,
             unattended: crate::reviews::unattended(&d, &workspace.id),
@@ -1885,6 +1900,7 @@ impl ChatManager {
             chat.model = None;
             chat.effort = None;
             chat.fast = false;
+            chat.ultracode = false;
         }
         if let Some(model) = &params.model {
             // Codex takes a thread's provider only when the thread starts or resumes.
@@ -1910,6 +1926,10 @@ impl ChatManager {
         }
         if let Some(fast) = params.fast {
             chat.fast = fast;
+        }
+        if let Some(ultracode) = params.ultracode {
+            check_ultracode(chat.agent, ultracode)?;
+            chat.ultracode = ultracode;
         }
         if let Some(mode) = params.permission_mode {
             if mode != PermissionMode::Plan && d.workspaces.row(&chat.workspace_id)?.explore {
@@ -1969,6 +1989,7 @@ impl ChatManager {
                     model: params.model,
                     effort: params.effort,
                     fast: params.fast,
+                    ultracode: params.ultracode,
                     permission_mode: params.permission_mode,
                 }))
                 .await?;
@@ -4023,6 +4044,7 @@ impl ChatManager {
             model: Some(choice.model).filter(|model| !model.is_empty()),
             effort: choice.effort,
             fast: choice.fast,
+            ultracode: false,
             // An exploration's chats plan: they change nothing.
             permission_mode: if workspace.explore {
                 PermissionMode::Plan
@@ -4191,6 +4213,7 @@ impl ChatManager {
             model,
             effort,
             fast,
+            ultracode: source.ultracode && !across,
             permission_mode: source.permission_mode,
             title: Some(fork_title(label.as_deref())),
             status: ChatStatus::Idle,

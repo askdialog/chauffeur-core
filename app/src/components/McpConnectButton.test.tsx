@@ -9,7 +9,7 @@ const server = (status: McpServer["status"]): McpServer => ({
 });
 const chat = (status: McpServer["status"]): ChatInfo => ({
   id: "chat", workspace_id: "workspace", kind: "chat", agent: "claude", model: null, effort: null,
-  fast: false, permission_mode: "auto", title: "Support", status: "idle", agent_session_id: "session",
+  fast: false, ultracode: false, permission_mode: "auto", title: "Support", status: "idle", agent_session_id: "session",
   created_at: "2026-11-16T10:00:00Z", running_tasks: 0, closed: false, last_activity_at: null,
   mcp_servers: [server(status)],
 });

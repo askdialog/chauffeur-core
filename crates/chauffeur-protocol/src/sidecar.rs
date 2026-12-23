@@ -810,6 +810,9 @@ pub struct SessionStartParams {
     /// Fast mode, for models that have one.
     #[serde(default)]
     pub fast: bool,
+    /// Ultracode, for Claude models that have it: Claude plans multi-agent workflows on its own.
+    #[serde(default)]
+    pub ultracode: bool,
     pub permission_mode: PermissionMode,
     /// An exploration's chat: nothing it runs may change the repos or reach beyond them (no
     /// edits, commits, pushes, PRs); stronger than, and kept over, the permission mode.
@@ -1064,6 +1067,8 @@ pub struct SessionConfigureParams {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultracode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
 }

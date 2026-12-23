@@ -787,6 +787,12 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
     if !has_fast {
         conn.execute_batch("ALTER TABLE chats ADD COLUMN fast INTEGER NOT NULL DEFAULT 0")?;
     }
+    let has_ultracode = conn
+        .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'ultracode'")?
+        .exists([])?;
+    if !has_ultracode {
+        conn.execute_batch("ALTER TABLE chats ADD COLUMN ultracode INTEGER NOT NULL DEFAULT 0")?;
+    }
     let has_attention = conn
         .prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name = 'attention_at'")?
         .exists([])?;
@@ -1000,8 +1006,8 @@ fn insert_chat_event(
 /// Inserts a chat into a workspace that still exists: 1 row, or 0 when the workspace is gone.
 pub(crate) fn insert_chat_row(c: &Connection, chat: &ChatInfo) -> rusqlite::Result<usize> {
     c.execute(
-        "INSERT INTO chats (id, workspace_id, agent, model, effort, fast, permission_mode, title, status, agent_session_id, created_at, closed, auto_title, kind, source_chat, brief, parent_chat, parent_tool_use, tab_position, forked_from_agent, brand)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?8, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20
+        "INSERT INTO chats (id, workspace_id, agent, model, effort, fast, permission_mode, title, status, agent_session_id, created_at, closed, auto_title, kind, source_chat, brief, parent_chat, parent_tool_use, tab_position, forked_from_agent, brand, ultracode)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?8, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
          WHERE EXISTS (SELECT 1 FROM workspaces WHERE id = ?2)",
         params![
             chat.id,
@@ -1023,7 +1029,8 @@ pub(crate) fn insert_chat_row(c: &Connection, chat: &ChatInfo) -> rusqlite::Resu
             chat.parent_tool_use,
             chat.tab_position,
             chat.forked_from_agent.map(AgentKind::as_str),
-            chat.brand
+            chat.brand,
+            chat.ultracode
         ],
     )
 }
@@ -2129,7 +2136,7 @@ impl Store {
     pub fn update_chat(&self, chat: &ChatInfo) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "UPDATE chats SET model = ?2, effort = ?3, permission_mode = ?4, status = ?5, agent_session_id = ?6, fast = ?7, fork_sessions = CASE WHEN agent != ?8 THEN NULL ELSE fork_sessions END, agent = ?8, forked_from_agent = ?9 WHERE id = ?1",
+                "UPDATE chats SET model = ?2, effort = ?3, permission_mode = ?4, status = ?5, agent_session_id = ?6, fast = ?7, fork_sessions = CASE WHEN agent != ?8 THEN NULL ELSE fork_sessions END, agent = ?8, forked_from_agent = ?9, ultracode = ?10 WHERE id = ?1",
                 params![
                     chat.id,
                     chat.model,
@@ -2139,7 +2146,8 @@ impl Store {
                     chat.agent_session_id,
                     chat.fast,
                     chat.agent.as_str(),
-                    chat.forked_from_agent.map(AgentKind::as_str)
+                    chat.forked_from_agent.map(AgentKind::as_str),
+                    chat.ultracode
                 ],
             )
         })?;
@@ -2162,6 +2170,7 @@ impl Store {
             model: row.get("model")?,
             effort: row.get("effort")?,
             fast: row.get("fast")?,
+            ultracode: row.get("ultracode")?,
             permission_mode: PermissionMode::parse(&mode).unwrap_or_default(),
             title: row.get("title")?,
             status: ChatStatus::parse(&status).unwrap_or(ChatStatus::Error),

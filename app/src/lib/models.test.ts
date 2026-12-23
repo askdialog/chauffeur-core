@@ -15,7 +15,9 @@ import {
   moveEntry,
   searchModels,
   shownEffort,
+  supportsUltracode,
   toEntry,
+  withEntry,
   withModel,
 } from "./models";
 
@@ -54,6 +56,28 @@ describe("the loadout another machine runs", () => {
     expect(loadoutIn([saved[0]], there)).toEqual(defaultLoadout(there));
     // Not read yet: nothing to offer.
     expect(loadoutIn(saved, null)).toEqual([]);
+  });
+});
+
+describe("ultracode", () => {
+  const on = { agent: "claude" as const, model: "opus", effort: "max", fast: false, ultracode: true };
+
+  test("is offered on Claude's models that take xhigh", () => {
+    expect(supportsUltracode("claude", OPUS)).toBe(true);
+    expect(supportsUltracode("claude", SONNET)).toBe(false);
+    expect(supportsUltracode("codex", model({ efforts: ["high", "xhigh"] }))).toBe(false);
+    expect(supportsUltracode("claude", null)).toBe(false);
+  });
+
+  test("stays on with a model or favorite that has it, else goes off", () => {
+    expect(withModel(on, "claude", OPUS).ultracode).toBe(true);
+    expect(withModel(on, "claude", SONNET).ultracode).toBeUndefined();
+    expect(withEntry(CATALOG, on, { agent: "claude", model: "opus", effort: "low", fast: true })).toEqual({ ...on, effort: "low", fast: true });
+    expect(withEntry(CATALOG, on, { agent: "codex", model: "gpt-6.1-sol", fast: false }).ultracode).toBeUndefined();
+  });
+
+  test("is never saved in a favorite", () => {
+    expect(toEntry(CATALOG, on)).toEqual({ agent: "claude", model: "opus", effort: "max", fast: false });
   });
 });
 

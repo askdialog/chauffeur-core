@@ -70,6 +70,7 @@ session = agent.createSession(
     cwd,
     additional_directories: [],
     fast: false,
+    ultracode: false,
     permission_mode: "default",
     read_only: false,
     env: {},

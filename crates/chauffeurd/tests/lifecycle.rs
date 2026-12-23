@@ -1235,6 +1235,79 @@ async fn a_branch_another_workspace_holds_is_refused_before_creation_naming_the_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ultracode_is_a_claude_chats_own_and_off_unless_asked() {
+    let f = fixture(46710);
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("ultracode".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let params = |agent, ultracode| CreateChatParams {
+        workspace: ws.id.clone(),
+        agent: Some(agent),
+        ultracode,
+        ..Default::default()
+    };
+    let configure = |chat: &str, agent, ultracode| {
+        d.chats.configure(ConfigureChatParams {
+            chat: chat.into(),
+            agent,
+            confirm_agent: None,
+            model: None,
+            effort: None,
+            fast: None,
+            ultracode,
+            permission_mode: None,
+        })
+    };
+    let stored = |id: &str| d.store.chat(id).unwrap().unwrap().ultracode;
+
+    let plain = d
+        .chats
+        .create(params(AgentKind::Claude, None))
+        .await
+        .unwrap();
+    assert!(!plain.ultracode);
+    let chat = d
+        .chats
+        .create(params(AgentKind::Claude, Some(true)))
+        .await
+        .unwrap();
+    assert!(chat.ultracode && stored(&chat.id));
+    assert!(
+        !configure(&chat.id, None, Some(false))
+            .await
+            .unwrap()
+            .ultracode
+    );
+    assert!(
+        configure(&chat.id, None, Some(true))
+            .await
+            .unwrap()
+            .ultracode
+    );
+
+    // Another agent has none: the switch drops it, and asking for it is refused.
+    let switched = configure(&chat.id, Some(AgentKind::Codex), None)
+        .await
+        .unwrap();
+    assert!(!switched.ultracode && !stored(&chat.id));
+    let refused = configure(&chat.id, None, Some(true)).await.unwrap_err();
+    assert!(refused.to_string().contains("no ultracode"), "{refused}");
+    let refused = d
+        .chats
+        .create(params(AgentKind::Codex, Some(true)))
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("no ultracode"), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn chat_settings_fast_mode_agent_switch_and_loadout() {
     let f = fixture(46700);
     let d = &f.daemon;
@@ -1250,6 +1323,7 @@ async fn chat_settings_fast_mode_agent_switch_and_loadout() {
     let chat = d
         .chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: ws.id.clone(),
             agent: Some(AgentKind::Claude),
             model: Some("opus".into()),
@@ -1282,6 +1356,7 @@ async fn chat_settings_fast_mode_agent_switch_and_loadout() {
     let switched = d
         .chats
         .configure(ConfigureChatParams {
+            ultracode: None,
             confirm_agent: None,
             chat: chat.id.clone(),
             agent: Some(AgentKind::Codex),
@@ -1308,6 +1383,7 @@ async fn chat_settings_fast_mode_agent_switch_and_loadout() {
     let refused = d
         .chats
         .configure(ConfigureChatParams {
+            ultracode: None,
             confirm_agent: None,
             chat: chat.id.clone(),
             agent: Some(AgentKind::Claude),
@@ -1428,6 +1504,7 @@ async fn messages_sent_with_queue_wait_in_an_editable_queue_while_the_agent_work
     let chat = d
         .chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: ws.id.clone(),
             agent: Some(AgentKind::Claude),
             model: None,
@@ -1524,6 +1601,7 @@ async fn an_exploration_checks_out_the_base_branches_and_changes_nothing() {
     let chat = d
         .chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: ws.id.clone(),
             agent: Some(AgentKind::Claude),
             model: None,
@@ -1545,6 +1623,7 @@ async fn an_exploration_checks_out_the_base_branches_and_changes_nothing() {
     let refused = d
         .chats
         .configure(ConfigureChatParams {
+            ultracode: None,
             confirm_agent: None,
             chat: chat.id.clone(),
             agent: None,
@@ -2563,6 +2642,7 @@ async fn an_exploration_continues_as_a_workspace_with_its_chats() {
     let chat = d
         .chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: ws.id.clone(),
             agent: Some(AgentKind::Claude),
             model: None,
@@ -2615,6 +2695,7 @@ async fn an_exploration_continues_as_a_workspace_with_its_chats() {
     );
     d.chats
         .configure(ConfigureChatParams {
+            ultracode: None,
             confirm_agent: None,
             chat: chat.id.clone(),
             agent: None,
@@ -3247,6 +3328,7 @@ async fn a_codex_chat_that_cannot_start_for_lack_of_codex_offers_its_reinstall()
         let chat = d
             .chats
             .create(CreateChatParams {
+                ultracode: None,
                 workspace: ws.id.clone(),
                 agent: Some(agent),
                 model: None,
@@ -3307,6 +3389,7 @@ async fn a_message_steering_the_turn_is_taken_back_from_the_agent() {
     let chat = d
         .chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: ws.id.clone(),
             agent: Some(AgentKind::Claude),
             model: None,
@@ -3356,6 +3439,7 @@ async fn both_agents_receive_chauffeur_reply_and_design_instructions() {
             let chat = d
                 .chats
                 .create(CreateChatParams {
+                    ultracode: None,
                     workspace: ws.id.clone(),
                     agent: Some(agent),
                     model: None,
@@ -3589,6 +3673,7 @@ async fn sessions_of_every_agent_are_given_their_repos_clones_and_what_they_read
             let chat = d
                 .chats
                 .create(CreateChatParams {
+                    ultracode: None,
                     workspace: ws.id.clone(),
                     agent: Some(agent),
                     model: None,
@@ -3676,6 +3761,7 @@ async fn claude_chats_are_given_the_clones_local_allow_rules_as_they_are_at_sess
         let chat = d
             .chats
             .create(CreateChatParams {
+                ultracode: None,
                 workspace: ws.clone(),
                 agent: Some(agent),
                 model: None,
@@ -4149,6 +4235,7 @@ async fn a_reactivated_exploration_s_chats_are_told_once_what_moved_since_the_ar
     // again.
     d.chats
         .configure(chauffeur_protocol::client::ConfigureChatParams {
+            ultracode: None,
             chat: first.id.clone(),
             agent: Some(AgentKind::Codex),
             confirm_agent: Some(AgentKind::Claude),
@@ -4613,6 +4700,7 @@ async fn every_chat_is_given_each_source_clone_with_its_worktree_and_branches_th
 async fn new_chat(d: &Daemon, workspace: &str) -> chauffeur_protocol::model::ChatInfo {
     d.chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: workspace.to_string(),
             agent: Some(AgentKind::Claude),
             model: None,
@@ -5518,6 +5606,7 @@ async fn agent_tasks_are_counted_stopped_and_ended_with_their_session() {
     let codex = d
         .chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: ws.id.clone(),
             agent: Some(AgentKind::Codex),
             model: None,
@@ -6044,6 +6133,7 @@ async fn the_permission_mode_the_agent_runs_in_is_shown_on_the_chat() {
     // A new model for a chat without a session: as asked until its agent says otherwise.
     d.chats
         .configure(ConfigureChatParams {
+            ultracode: None,
             confirm_agent: None,
             chat: chat.id.clone(),
             agent: None,
@@ -6211,6 +6301,7 @@ done
     let codex = d
         .chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: ws.id.clone(),
             agent: Some(AgentKind::Codex),
             model: None,
@@ -6470,6 +6561,7 @@ done
     let codex = d
         .chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: ws.id.clone(),
             agent: Some(AgentKind::Codex),
             model: None,
@@ -7982,6 +8074,7 @@ async fn chats_are_renamed_closed_reopened_and_deleted() {
     let second = d
         .chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: ws.id.clone(),
             agent: Some(AgentKind::Claude),
             model: None,
@@ -8634,6 +8727,7 @@ async fn a_codex_chat_s_next_session_keeps_the_rules_allowed_always() {
     let codex = d
         .chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: ws.id.clone(),
             agent: Some(AgentKind::Codex),
             model: None,
@@ -8880,6 +8974,7 @@ async fn a_design_chat_starts_from_a_brief_and_writes_its_own_folder_only() {
     let moved = d
         .chats
         .configure(ConfigureChatParams {
+            ultracode: None,
             confirm_agent: None,
             chat: blank.id.clone(),
             agent: Some(AgentKind::Codex),
@@ -8939,6 +9034,7 @@ async fn a_design_chat_starts_from_a_brief_and_writes_its_own_folder_only() {
     let mode = d
         .chats
         .configure(ConfigureChatParams {
+            ultracode: None,
             confirm_agent: None,
             chat: chat.id.clone(),
             agent: None,
@@ -9482,6 +9578,7 @@ async fn an_agent_adds_a_repo_once_the_user_said_yes_and_the_chats_take_it_in() 
     let design = d
         .chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: ws.id.clone(),
             agent: Some(AgentKind::Claude),
             model: None,
@@ -21506,6 +21603,7 @@ async fn a_local_model_runs_in_a_codex_chat_and_never_replaces_a_hosted_one_mid_
         .unwrap()
         .workspace;
     let create = |agent, model: &str| CreateChatParams {
+        ultracode: None,
         workspace: ws.id.clone(),
         agent: Some(agent),
         model: Some(model.into()),
@@ -21519,6 +21617,7 @@ async fn a_local_model_runs_in_a_codex_chat_and_never_replaces_a_hosted_one_mid_
         source_chat: None,
     };
     let configure = |chat: &str, model: &str| ConfigureChatParams {
+        ultracode: None,
         confirm_agent: None,
         chat: chat.into(),
         agent: None,
@@ -21618,6 +21717,7 @@ async fn a_message_to_a_local_chat_starts_ollama_first_or_says_why_it_cannot() {
     let chat = d
         .chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: ws.id.clone(),
             agent: Some(AgentKind::Codex),
             model: Some("ollama/qwen3.8".into()),
@@ -25120,6 +25220,7 @@ async fn a_chats_agent_keeps_its_own_workspaces_board_through_its_tools() {
     let design = d
         .chats
         .create(CreateChatParams {
+            ultracode: None,
             workspace: ws.id.clone(),
             agent: Some(AgentKind::Claude),
             model: None,
@@ -25317,6 +25418,7 @@ async fn each_chat_of_the_workspace_is_told_the_users_changes_to_the_board_once_
     let exploration = create("looked", true).await.unwrap().workspace;
     let chat_of = |workspace: &str, agent: AgentKind, kind: ChatKind| {
         d.chats.create(CreateChatParams {
+            ultracode: None,
             workspace: workspace.to_string(),
             agent: Some(agent),
             model: None,

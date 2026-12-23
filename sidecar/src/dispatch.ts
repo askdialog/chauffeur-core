@@ -76,6 +76,7 @@ export function createDispatcher(
         model: optionalString(p, "model"),
         effort: optionalString(p, "effort"),
         fast: optionalBoolean(p, "fast"),
+        ultracode: optionalBoolean(p, "ultracode"),
         permissionMode: p.permission_mode == null ? undefined : permissionMode(p.permission_mode),
       });
       return {};
@@ -278,6 +279,7 @@ export function parseStartParams(params: unknown): SessionStartParams {
     cwd: string(p, "cwd"),
     additional_directories: directories(p.additional_directories),
     fast: optionalBoolean(p, "fast") ?? false,
+    ultracode: optionalBoolean(p, "ultracode") ?? false,
     permission_mode: permissionMode(p.permission_mode),
     read_only: optionalBoolean(p, "read_only") ?? false,
     env: env as Record<string, string>,
