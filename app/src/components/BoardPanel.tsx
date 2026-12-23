@@ -39,8 +39,9 @@ import { errorMessage } from "@/lib/rpc";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import { ContextMenu } from "./ContextMenu";
 import { FileLinkContext } from "./FileLinks";
-import { Markdown } from "./Markdown";
+import { ImageSourceContext, Markdown } from "./Markdown";
 import { Button, cx, EmptyState, IconButton, inputClass, Spinner } from "./ui";
+import { useImageSource } from "./useImageSource";
 import { useWorkspaceFileLinker } from "./WorkspaceFileLinker";
 
 // A step in progress or blocked is also named in words, in `wordColor`: they are the ones to look at.
@@ -68,6 +69,7 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
   const relay = useWorkspaceSelector(session, (s) => s.relay);
   // Files the note names open in the Files tab, as in a chat.
   const linker = useWorkspaceFileLinker(workspace.id, workspace.path, { from: "board" });
+  const imageSource = useImageSource(workspace.id, null);
   const draft = useSyncExternalStore(session.subscribe, () => session.noteDraft);
   // Where the focus goes once the note's editor opens, closes or is refused: never when the tab only shows again.
   const noteFocus = useRef<"field" | "opener" | null>(null);
@@ -162,6 +164,7 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
   const now = new Date();
   return (
     <FileLinkContext.Provider value={linker}>
+    <ImageSourceContext.Provider value={imageSource}>
       <div ref={panel} className="h-full overflow-y-auto" data-testid="board-panel">
         <div className="mx-auto flex min-h-full max-w-3xl flex-col gap-5 px-4 py-4">
           {lock && (
@@ -245,6 +248,7 @@ export function BoardPanel({ workspace, session }: { workspace: WorkspaceInfo; s
           )}
         </div>
       </div>
+    </ImageSourceContext.Provider>
     </FileLinkContext.Provider>
   );
 }

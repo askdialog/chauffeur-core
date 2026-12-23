@@ -1,5 +1,6 @@
 import { createContext, memo, useContext, useState } from "react";
 import type { Element } from "hast";
+import { ImageOff } from "lucide-react";
 import rehypeKatex from "rehype-katex";
 import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
 import "katex/dist/katex.min.css";
@@ -83,7 +84,7 @@ const components: Components = {
   },
 };
 
-/** Where an image the markdown names is loaded from: a chat serves local files through the daemon. */
+/** Where an image the markdown names is loaded from (`useImageSource`); null where no local file can be served, as on a share's page. */
 export const ImageSourceContext = createContext<((src: string) => string | null) | null>(null);
 
 function Image({ src, alt }: { src: string | undefined; alt: string | undefined }) {
@@ -92,9 +93,10 @@ function Image({ src, alt }: { src: string | undefined; alt: string | undefined 
   const linker = useFileLinker();
   const { onContextMenu, menu } = useFileMenu(linker);
   const [open, setOpen] = useState<{ images: LightboxImage[]; start: number } | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
   const local = src && !/^(https?:|data:|blob:)/.test(src) ? safeDecode(src) : null;
-  const url = local && resolve ? resolve(local) : src;
-  if (!url) return <span className="text-faint">{alt || src}</span>;
+  const url = local ? (resolve?.(local) ?? null) : src;
+  if (!url || failed === url) return <MissingImage src={src} alt={alt} />;
   return (
     <>
       <img
@@ -103,6 +105,7 @@ function Image({ src, alt }: { src: string | undefined; alt: string | undefined 
         title={alt || src}
         className={linked ? "md-image" : "md-image cursor-zoom-in"}
         loading="lazy"
+        onError={() => setFailed(url)}
         data-zoomable={linked ? undefined : ""}
         onClick={
           linked
@@ -118,6 +121,19 @@ function Image({ src, alt }: { src: string | undefined; alt: string | undefined 
       {open && <Lightbox images={open.images} start={open.start} onClose={() => setOpen(null)} />}
       {menu}
     </>
+  );
+}
+
+/**
+ * An image that is not shown, by its name. The name is drawn by the style sheet: as text, it would
+ * change what a comment quotes and what find in a chat counts, where the image shows and where not.
+ */
+function MissingImage({ src, alt }: { src: string | undefined; alt: string | undefined }) {
+  const name = alt || src || "Image";
+  return (
+    <span className="md-image-missing" role="img" aria-label={`Image not shown: ${name}`} data-name={name} title={`Image not shown: ${src ?? name}`}>
+      <ImageOff size={13} aria-hidden />
+    </span>
   );
 }
 

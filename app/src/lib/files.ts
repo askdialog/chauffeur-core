@@ -45,6 +45,11 @@ export function dirname(path: string): string {
   return index >= 0 ? path.slice(0, index) : "";
 }
 
+/** The path of an image a document names (`![](shots/a.png)`), from the document's folder; an absolute path stays as written. */
+export function imagePath(src: string, document: string): string {
+  return /^(\/|file:\/\/)/.test(src) ? src : `${dirname(document)}/${src}`;
+}
+
 export type TreeDir = { name: string; path: string; dirs: TreeDir[]; files: string[] };
 
 /** A root's files as nested folders, folders first, each level sorted. */
