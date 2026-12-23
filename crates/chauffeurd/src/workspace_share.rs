@@ -383,8 +383,14 @@ impl WorkspaceShares {
 
     /// Starts the links of the shares alive in the store: at the daemon's start.
     pub fn resume(self: &Arc<Self>) {
-        for row in self.d().store.workspace_shares_live().unwrap_or_default() {
-            self.spawn(row);
+        let d = self.d();
+        for row in d.store.workspace_shares_live().unwrap_or_default() {
+            // Archived before the service took the stop.
+            if d.shares.archived(&row.workspace_id) {
+                self.end_in_background(row);
+            } else {
+                self.spawn(row);
+            }
         }
     }
 
@@ -572,44 +578,46 @@ impl WorkspaceShares {
             .workspace_share(&workspace.id)?
             .filter(|r| r.stopped_at.is_none())
             .ok_or_else(|| Error::NotFound("This workspace is not shared".into()))?;
-        self.end(&row).await;
+        self.end(&row).await?;
         Ok(self.state_of(&workspace.id))
     }
 
-    async fn end(&self, row: &WorkspaceShareRow) {
+    /// Ends a share once the service dropped its copy, as a design's (`Shares::end`).
+    async fn end(&self, row: &WorkspaceShareRow) -> Result<()> {
         let d = self.d();
-        if let (Some(base), Ok(token)) = (d.shares.base_url(), d.shares.token().await) {
-            let deleted = self
-                .http
-                .delete(format!("{base}/v1/workspace-shares/{}", row.share_id))
-                .bearer_auth(&token)
-                .send()
-                .await;
-            if let Err(error) = deleted {
-                tracing::warn!(%error, workspace = row.workspace_id, "the share service did not take the stop; the link ends anyway");
-            }
-        }
-        if let Some(link) = self.links.lock().unwrap().remove(&row.workspace_id) {
-            link.stop.notify_waiters();
-        }
-        let _ = d.store.workspace_share_put(&WorkspaceShareRow {
-            stopped_at: Some(crate::store::now()),
-            ..row.clone()
-        });
+        d.shares
+            .withdraw(&format!("workspace-shares/{}", row.share_id))
+            .await?;
+        self.unlink(&row.workspace_id);
+        d.store.share_stopped(&row.share_id)?;
         self.publish(&row.workspace_id);
         tracing::info!(workspace = row.workspace_id, "workspace share stopped");
+        Ok(())
     }
 
-    /// A workspace archived: its share stops (best effort, in the background).
+    /// Ends a share with nobody to tell a failure to, as a design's (`Shares::end_in_background`).
+    fn end_in_background(self: &Arc<Self>, row: WorkspaceShareRow) {
+        self.unlink(&row.workspace_id);
+        let shares = self.clone();
+        tokio::spawn(async move {
+            crate::share::insist(&row.share_id, || shares.end(&row)).await;
+        });
+    }
+
+    fn unlink(&self, workspace_id: &str) {
+        if let Some(link) = self.links.lock().unwrap().remove(workspace_id) {
+            link.stop.notify_waiters();
+        }
+    }
+
+    /// A workspace archived: its share stops.
     pub fn stop_for_workspace(self: &Arc<Self>, workspace_id: &str) {
         let Ok(Some(row)) = self.d().store.workspace_share(workspace_id) else {
             return;
         };
-        if row.stopped_at.is_some() {
-            return;
+        if row.stopped_at.is_none() {
+            self.end_in_background(row);
         }
-        let shares = self.clone();
-        tokio::spawn(async move { shares.end(&row).await });
     }
 
     // --- suggestions ---
@@ -939,10 +947,7 @@ impl WorkspaceShares {
                 Ok(Ended::Stopped) => {
                     // The service says the share is gone: nothing to reconnect to.
                     self.links.lock().unwrap().remove(&workspace_id);
-                    let _ = self.d().store.workspace_share_put(&WorkspaceShareRow {
-                        stopped_at: Some(crate::store::now()),
-                        ..row.clone()
-                    });
+                    let _ = self.d().store.share_stopped(&row.share_id);
                     self.publish(&workspace_id);
                     return;
                 }

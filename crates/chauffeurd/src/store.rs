@@ -2855,6 +2855,37 @@ impl Store {
         })
     }
 
+    /// The service dropped this share's copy. Named by its own id: a newer share of the same source
+    /// stays live.
+    pub fn share_stopped(&self, share_id: &str) -> Result<()> {
+        let at = now();
+        self.with(|c| {
+            for table in ["design_shares", "workspace_shares"] {
+                c.execute(
+                    &format!(
+                        "UPDATE {table} SET stopped_at = ?2 WHERE share_id = ?1 AND stopped_at IS NULL"
+                    ),
+                    params![share_id, at],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The ids of the stopped shares: of designs and files, then of workspaces.
+    pub fn stopped_shares(&self) -> Result<(Vec<String>, Vec<String>)> {
+        let of = |table: &str| {
+            self.with(|c| {
+                c.prepare(&format!(
+                    "SELECT share_id FROM {table} WHERE stopped_at IS NOT NULL"
+                ))?
+                .query_map([], |row| row.get(0))?
+                .collect()
+            })
+        };
+        Ok((of("design_shares")?, of("workspace_shares")?))
+    }
+
     /// A workspace's share (story 53), live or stopped; none before one.
     pub fn workspace_share(&self, workspace_id: &str) -> Result<Option<WorkspaceShareRow>> {
         self.with(|c| {
