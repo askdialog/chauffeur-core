@@ -223,12 +223,21 @@ pub struct ChatBrands {
     pub brands: Vec<BrandInfo>,
 }
 
-/// None for a design chat, a chat set to `none`, or a user without brands.
+/// Whether the brand's chat made something of it: before, there is nothing to build with, and an
+/// agent that offers it asks the user a question for nothing.
+fn made(brand: &BrandInfo) -> bool {
+    ["BRAND.md", "brand.css"]
+        .iter()
+        .any(|file| Path::new(&brand.path).join(file).is_file())
+}
+
+/// None for a design chat, a chat set to `none`, or a user without a brand that is made.
 pub fn of_chat(daemon: &Daemon, chat: &ChatInfo) -> Option<ChatBrands> {
     if chat.kind == ChatKind::Design || chat.brand.as_deref() == Some(NO_BRAND) {
         return None;
     }
-    let list = list(daemon);
+    let mut list = list(daemon);
+    list.brands.retain(made);
     if list.brands.is_empty() {
         return None;
     }
@@ -312,6 +321,17 @@ mod tests {
             path: format!("/home/me/.chauffeur/brands/{id}"),
             chat: None,
         }
+    }
+
+    #[test]
+    fn a_brand_is_offered_to_agents_once_its_chat_made_something_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut acme = brand("acme", "Acme");
+        acme.path = dir.path().to_string_lossy().into_owned();
+        std::fs::write(dir.path().join(META), r#"{"name":"Acme"}"#).unwrap();
+        assert!(!made(&acme));
+        std::fs::write(dir.path().join("brand.css"), ":root {}").unwrap();
+        assert!(made(&acme));
     }
 
     #[test]
