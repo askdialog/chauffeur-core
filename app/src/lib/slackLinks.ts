@@ -40,7 +40,7 @@ export async function listenForSlackLinks(
   report: (message: string, error: boolean) => void,
 ): Promise<void> {
   if (!isTauri) return;
-  const { client, openSettings } = await import("@/state/app");
+  const { client, openSettings, useApp } = await import("@/state/app");
   const { invoke } = await import("@tauri-apps/api/core");
   const { listen } = await import("@tauri-apps/api/event");
   const drain = slackLinkReceiver(
@@ -64,6 +64,9 @@ export async function listenForSlackLinks(
     prefill,
     () => invoke("focus_slack_desktop"),
     report,
+    (signedOut) => {
+      if (useApp.getState().slackSignedOut !== signedOut) useApp.setState({ slackSignedOut: signedOut });
+    },
   );
   const poll = async () => {
     await receive();
@@ -77,13 +80,15 @@ export async function listenForSlackLinks(
 export const SLACK_OUTAGE_GRACE = 60_000;
 
 /** Retries lost acknowledgements without appending the same import twice. Reports sustained
- * outages while online, and a message that fails to load once per message. */
+ * outages while online, and a message that fails to load once per message; says after each answer
+ * whether the desktop's session is over. */
 export function slackDesktopReceiver(
-  receive: (ack: string | null) => Promise<{ link: string | null }>,
+  receive: (ack: string | null) => Promise<{ link: string | null; signed_out: boolean }>,
   read: (link: string) => Promise<SlackContext>,
   prefill: (prompt: string) => void,
   focus: () => Promise<void>,
   report: (message: string, error: boolean) => void,
+  signedOut: (over: boolean) => void,
   now: () => number = Date.now,
   isOnline: () => boolean = () => navigator.onLine !== false,
 ): () => Promise<void> {
@@ -94,7 +99,11 @@ export function slackDesktopReceiver(
   return async () => {
     let link: string | null = null;
     try {
-      if (isOnline()) ({ link } = await receive(ack));
+      if (isOnline()) {
+        const delivery = await receive(ack);
+        link = delivery.link;
+        signedOut(delivery.signed_out);
+      }
     } catch (error) {
       // The network may have gone offline while the request was in flight.
       if (isOnline()) {

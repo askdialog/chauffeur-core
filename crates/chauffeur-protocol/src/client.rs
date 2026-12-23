@@ -5380,6 +5380,10 @@ pub struct SlackReceiveParams {
 #[ts(export)]
 pub struct SlackDelivery {
     pub link: Option<String>,
+    /// The desktop's Slack session expired or was revoked: nothing sent from Slack reaches it until
+    /// the user signs in again. False for a desktop never signed in.
+    #[serde(default)]
+    pub signed_out: bool,
 }
 
 /// An active outgoing link, including designs whose source is archived.

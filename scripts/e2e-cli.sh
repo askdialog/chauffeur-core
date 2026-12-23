@@ -85,7 +85,7 @@ if [[ -f distribution/e2e-extensions.sh ]]; then
   source distribution/e2e-extensions.sh
 fi
 echo "== slack. a fresh daemon has no connected account and cannot import before sign-in"
-bun scripts/app-call.ts slack.receive '{"focused":true,"ack":null}' | python3 -c 'import sys,json; r=json.load(sys.stdin); assert r == {"link":None}, r'
+bun scripts/app-call.ts slack.receive '{"focused":true,"ack":null}' | python3 -c 'import sys,json; r=json.load(sys.stdin); assert r == {"link":None,"signed_out":False}, r'
 bun scripts/app-call.ts slack.status '{}' | python3 -c 'import sys,json; r=json.load(sys.stdin); assert r == {"identity":None,"pending":False}, r'
 if bun scripts/app-call.ts slack.context '{"link":"chauffeur://slack/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?scope=message"}' >"$T/slack-error" 2>&1; then
   echo "a signed-out daemon imported Slack context"; exit 1
