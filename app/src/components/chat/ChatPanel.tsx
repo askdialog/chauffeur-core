@@ -73,7 +73,7 @@ import {
 } from "@/state/app";
 import { CatalogContext, useCatalog, useRemoteCatalog, useWorkspaceCatalog } from "@/state/catalog";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
-import { AGENTS, AGENT_NAMES, designChoice, effectiveLoadout, newChatChoice, type ModelChoice } from "@/lib/models";
+import { AGENTS, AGENT_NAMES, designChoice, effectiveLoadout, isLocalModel, newChatChoice, type ModelChoice } from "@/lib/models";
 import { ExploreModePicker } from "../ExploreModePicker";
 import { ModelPicker } from "../ModelPicker";
 import { PermissionPicker } from "../PermissionPicker";
@@ -834,7 +834,7 @@ function NoChat({
           working={false}
           placeholder={explore ? "How does… work? Where is… handled?" : "Ask the agent to do something…"}
           commandsFor={{ workspaceId, agent: choice.agent }}
-          connectorSetup={!remote && !explore && !choice.model?.startsWith("ollama/")}
+          connectorSetup={!remote && !explore && !isLocalModel(choice.model)}
           onSend={(text, images) => onSend(text, choice, images)}
           onInterrupt={() => {}}
           controls={
@@ -1474,7 +1474,7 @@ export function ChatConversation({
                   : "Message the agent…"
           }
           commandsFor={commandsFor}
-          connectorSetup={!remote && !design && !explore && !chat.model?.startsWith("ollama/")}
+          connectorSetup={!remote && !design && !explore && !isLocalModel(chat.model)}
           sessionStarted={chat.agent_session_id !== null || working}
           shell={shellOffered}
           brief={design ? chat.brief : undefined}

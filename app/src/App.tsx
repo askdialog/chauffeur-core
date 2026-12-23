@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { Plus, Telescope, X } from "lucide-react";
+import { Plus, Search, Telescope, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CreateWorkspaceDialog } from "./components/CreateWorkspaceDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -37,7 +37,7 @@ import {
   zoomApp,
 } from "./state/app";
 import { digitOf, fromTerminal, hasMod, historyKey, kbd } from "./lib/keys";
-import { type Id, pressed } from "./lib/shortcuts";
+import { type Id, labelOf, pressed } from "./lib/shortcuts";
 import { sendToastReport, type Toast, useToasts } from "./state/toasts";
 import { sidebarGroups, visibleRows } from "./lib/workspaceOrder";
 
@@ -108,6 +108,11 @@ export function App() {
                   <Button onClick={() => openCreate(true, true)} title="Ask about the code at each repo's base branch, read-only">
                     <Telescope size={13} /> Explore <Kbd>{kbd("⇧⌘N")}</Kbd>
                   </Button>
+                  {!firstRun && (
+                    <Button onClick={() => openSwitcher()} title="Messages, notes and pull requests of every workspace, archived ones included">
+                      <Search size={13} /> Search everything <Kbd>{labelOf("switcher.open")}</Kbd>
+                    </Button>
+                  )}
                 </div>
               </div>
             )}

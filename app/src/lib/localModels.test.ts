@@ -1,12 +1,18 @@
 import { expect, test } from "bun:test";
 import type { OllamaPull } from "@chauffeur/protocol";
-import { installLabel, pullLabel, pullPercent, sizeLabel } from "./localModels";
+import { installLabel, isEmbeddingModel, pullLabel, pullPercent, sizeLabel, triedNote } from "./localModels";
 
 const pull = (changes: Partial<OllamaPull>): OllamaPull => ({ model: "qwen3.8", status: "pulling manifest", completed: 0, total: 0, error: null, ...changes });
 
 test("a size reads in gigabytes, as Ollama counts them, or in megabytes below one", () => {
   expect(sizeLabel(18_158_563_016)).toBe("18.2 GB");
   expect(sizeLabel(181_324_349)).toBe("181 MB");
+});
+
+test("a model we tried says what we saw of it, and one that serves the search is no chat's", () => {
+  expect(triedNote("ollama/glm-4.7-flash")).toBe("Faster, less reliable");
+  expect(triedNote("ollama/gemma4:e2b")).toBeNull();
+  expect(["embeddinggemma", "qwen3-embedding:0.6b", "qwen3.8"].map(isEmbeddingModel)).toEqual([true, true, false]);
 });
 
 test("a download shows its percent only once Ollama gives its size", () => {

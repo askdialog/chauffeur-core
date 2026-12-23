@@ -2,6 +2,7 @@
 // agents' catalogs and the user's loadout of favorites.
 
 import type { AgentKind, AgentModel, AgentModels, LoadoutEntry } from "@chauffeur/protocol";
+import { triedRank } from "./localModels";
 
 /** What a chat runs on. A null model or effort is the agent's default. */
 export type ModelChoice = {
@@ -46,6 +47,11 @@ export function findModel(catalog: AgentModels[] | null, agent: AgentKind, model
   const models = modelsOf(catalog, agent);
   if (!model) return models.find((m) => m.is_default) ?? null;
   return models.find((m) => m.id === model) ?? models.find((m) => m.resolved === model) ?? null;
+}
+
+/** A model Ollama runs on the workspace's machine: a Codex model the daemon names `ollama/<name>`. */
+export function isLocalModel(model: string | null | undefined): boolean {
+  return model?.startsWith("ollama/") ?? false;
 }
 
 /** The name to show for a choice, even before the catalog is known. */
@@ -174,7 +180,9 @@ export function searchModels(catalog: AgentModels[] | null, query: string): Sear
       if (words.every((word) => haystack.includes(word))) hits.push({ agent, model });
     }
   }
-  return hits;
+  // The local ones are a group of their own in the picker, after every agent's.
+  const local = (hit: SearchHit) => isLocalModel(hit.model.id);
+  return [...hits.filter((hit) => !local(hit)), ...hits.filter(local).sort((a, b) => triedRank(a.model.id) - triedRank(b.model.id))];
 }
 
 export function moveEntry<T>(list: T[], from: number, to: number): T[] {

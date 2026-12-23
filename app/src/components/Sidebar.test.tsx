@@ -40,3 +40,13 @@ domTest("the palette marks picked rows together and other rows individually", im
   await click('[title="Clear color for 2 workspaces"]');
   expect(useApp.getState().workspaceColors).toEqual({ c: "Blue" });
 });
+
+domTest("the search of every workspace is a field at the top of the sidebar", import.meta.path, async ({ render, click }) => {
+  const { useApp } = await import("@/state/app");
+  const { Sidebar } = await import("./Sidebar");
+  useApp.setState({ workspacesLoaded: true, workspaces: {} });
+  await render(<Sidebar />);
+  expect(document.querySelector('[data-testid="sidebar-search"]')?.textContent).toStartWith("Search everything");
+  await click('[data-testid="sidebar-search"]');
+  expect(useApp.getState().switcherOpen).toBe(true);
+});

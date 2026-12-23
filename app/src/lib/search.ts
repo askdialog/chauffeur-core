@@ -5,10 +5,27 @@
 import type { SearchFilters, SearchStatus, WorkspaceInfo } from "@chauffeur/protocol";
 import { workspaceRepoNames } from "@/lib/format";
 
+/** Under the field before anything is typed, once nothing is missing for search by meaning. */
+export const SEARCH_HINT = "Describe it in your own words: messages, notes, pull requests, archived ones too. Nothing leaves this machine.";
+
+/**
+ * An excerpt without the marks of the markdown it is cut from: in two lines, a link's address or a
+ * table's bars hide the words. A highlight inside what goes stays balanced.
+ */
+function plainExcerpt(snippet: string): string {
+  return snippet
+    // The excerpt may end inside an address.
+    .replace(/!?\[([^\]\n]*)\]\(([^)\s]*)(?:\)|$)/g, (_, text: string, address: string) => text + address.replace(/[^\u0001\u0002…]/g, ""))
+    .replace(/^[ \t]*\|.*$/gm, (row) => row.split("|").map((cell) => cell.trim()).filter((cell) => cell && !/^:?-+:?$/.test(cell)).join(" · "))
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+    .replace(/\*\*|`/g, "")
+    .replace(/\s*\n\s*/g, " ");
+}
+
 /** Turns the daemon's excerpt markers into text and highlights; never interprets HTML. */
 export function searchExcerpt(snippet: string): { text: string; highlight: boolean }[] {
   let highlight = false;
-  return snippet.split(/([\u0001\u0002])/).flatMap((text) => {
+  return plainExcerpt(snippet).split(/([\u0001\u0002])/).flatMap((text) => {
     if (text === "\u0001" || text === "\u0002") {
       highlight = text === "\u0001";
       return [];
