@@ -122,6 +122,25 @@ impl ModelCatalog {
         (primary, ChildRoute::Unavailable(notice))
     }
 
+    /// The model a delegated chat of `tier` runs on: the newest of the tier's that `agent` offers,
+    /// as an older `codex` is not given the latest and a chat on it fails at once. None for
+    /// `default`, which follows the parent or the user's default.
+    pub(crate) async fn tier_model(
+        &self,
+        daemon: &Arc<Daemon>,
+        agent: AgentKind,
+        tier: DelegateTier,
+    ) -> Option<&'static str> {
+        let models = tier_models(agent, tier);
+        let newest = models.first().copied();
+        if models.len() < 2 {
+            return newest;
+        }
+        let catalog = self.agent(daemon, agent, false).await;
+        let offered = |id: &&str| catalog.models.iter().any(|known| known.id == *id);
+        models.iter().copied().find(offered).or(newest)
+    }
+
     /// Drops `agent`'s cached catalog: its CLI changed, and its next listing asks it again.
     pub async fn forget(&self, agent: AgentKind) {
         let _listing = self.codex_listing.lock().await;
@@ -184,18 +203,18 @@ fn resolved_model<'a>(catalog: &'a [AgentModel], id: &'a str) -> &'a str {
         .map_or(id, |m| m.resolved.as_deref().unwrap_or(&m.id))
 }
 
-/// The model a delegated chat of `tier` runs on, by its id in the agent's catalog; none for
-/// `default`, which follows the parent or the user's default. Kept by hand: the `release` skill
-/// checks it against `chauffeur models`. No tier picks Fable: it runs only when the user names it.
-pub fn tier_model(agent: AgentKind, tier: DelegateTier) -> Option<&'static str> {
+/// The models of a tier, by their id in the agent's catalog, the newest first. Kept by hand: the
+/// `release` skill checks it against `chauffeur models`. No tier picks Fable: it runs only when the
+/// user names it.
+fn tier_models(agent: AgentKind, tier: DelegateTier) -> &'static [&'static str] {
     match (agent, tier) {
-        (_, DelegateTier::Default) => None,
-        (AgentKind::Claude, DelegateTier::Fast) => Some("haiku"),
-        (AgentKind::Claude, DelegateTier::Strongest) => Some("opus"),
-        (AgentKind::Codex, DelegateTier::Fast) => Some("gpt-6-luna"),
-        (AgentKind::Codex, DelegateTier::Strongest) => Some("gpt-6.2-astra"),
-        (AgentKind::Vibe, DelegateTier::Fast) => Some("zai-glm-5-3-flash"),
-        (AgentKind::Vibe, DelegateTier::Strongest) => Some("mistral-large-4-0"),
+        (_, DelegateTier::Default) => &[],
+        (AgentKind::Claude, DelegateTier::Fast) => &["haiku"],
+        (AgentKind::Claude, DelegateTier::Strongest) => &["opus"],
+        (AgentKind::Codex, DelegateTier::Fast) => &["gpt-6-luna"],
+        (AgentKind::Codex, DelegateTier::Strongest) => &["gpt-6.3-astra", "gpt-6.2-astra"],
+        (AgentKind::Vibe, DelegateTier::Fast) => &["zai-glm-5-3-flash"],
+        (AgentKind::Vibe, DelegateTier::Strongest) => &["mistral-large-4-0"],
     }
 }
 
