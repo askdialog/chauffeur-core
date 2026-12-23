@@ -230,6 +230,8 @@ export type AppState = {
   /** The user's mentions in shares' comments, newest first, as the daemon last told them. */
   mentions: Mentioned[];
   mentionsConnection: ShareConnection;
+  /** The desktop's Slack session expired or was revoked: « Ouvrir dans Chauffeur » no longer reaches it. */
+  slackSignedOut: boolean;
   /** A thread a design chat's canvas, or a shared workspace's chat, opens once it shows (a mention clicked in the sidebar). */
   threadTarget: { chat: string; thread: string } | null;
   /** A design chat's tab shows its canvas alone, the chat column hidden (⌘\, kept for the app). */
@@ -329,6 +331,7 @@ export const useApp = create<AppState>(() => ({
   designShares: {},
   mentions: [],
   mentionsConnection: { state: "off" },
+  slackSignedOut: false,
   threadTarget: null,
   designChatHidden: localStorage.getItem(DESIGN_CHAT_HIDDEN_KEY) === "1",
   workspaceColors: storedWorkspaceColors(localStorage.getItem(WORKSPACE_COLORS_KEY)),

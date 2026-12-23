@@ -52,9 +52,9 @@ test("direct delivery retries lost acknowledgements without duplicating the draf
   const poll = slackDesktopReceiver(async (ack) => {
     acknowledgements.push(ack);
     if (++attempts === 2) throw new Error("Lost response");
-    return { link: `chauffeur://slack/${token}?scope=thread` };
+    return { link: `chauffeur://slack/${token}?scope=thread`, signed_out: false };
   }, async () => ({ prompt: "The thread", warning: null }), text => prompts.push(text),
-  async () => { focuses++; }, () => {});
+  async () => { focuses++; }, () => {}, () => {});
   await poll(); await poll(); await poll();
   expect(prompts).toEqual(["The thread"]);
   expect(focuses).toBe(1);
@@ -70,11 +70,11 @@ test("failed direct imports stay unacknowledged until their context has loaded",
   const reports: string[] = [];
   const poll = slackDesktopReceiver(async ack => {
     acknowledgements.push(ack);
-    return { link: ack ? null : `chauffeur://slack/${token}?scope=thread` };
+    return { link: ack ? null : `chauffeur://slack/${token}?scope=thread`, signed_out: false };
   }, async () => {
     if (++reads === 1) throw new Error("Offline");
     return { prompt: "Message only", warning: "Thread unavailable" };
-  }, text => prompts.push(text), async () => {}, message => reports.push(message));
+  }, text => prompts.push(text), async () => {}, message => reports.push(message), () => {});
   await poll(); await poll(); await poll();
   expect(acknowledgements).toEqual([null, null, token]);
   expect(prompts).toEqual(["Message only"]);
@@ -88,8 +88,8 @@ test("an outage of the Slack imports service is reported only once it lasts a mi
   const reports: string[] = [];
   const poll = slackDesktopReceiver(async () => {
     if (down) throw new Error("Offline");
-    return { link: null };
-  }, async () => ({ prompt: "", warning: null }), () => {}, async () => {}, message => reports.push(message), () => clock);
+    return { link: null, signed_out: false };
+  }, async () => ({ prompt: "", warning: null }), () => {}, async () => {}, message => reports.push(message), () => {}, () => clock);
   // Waking from sleep: a few failed polls, then the network is back.
   await poll(); clock = SLACK_OUTAGE_GRACE - 1; await poll();
   down = false; await poll();
@@ -112,9 +112,9 @@ test("background imports stay silent offline and restart the outage timer on rec
     attempts++;
     if (attempts === 2) online = false;
     if (attempts <= 4) throw new Error("Service unreachable");
-    return { link: `chauffeur://slack/${token}?scope=message` };
+    return { link: `chauffeur://slack/${token}?scope=message`, signed_out: false };
   }, async () => ({ prompt: "Slack message", warning: null }), prompt => prompts.push(prompt),
-  async () => {}, message => reports.push(message), () => clock, () => online);
+  async () => {}, message => reports.push(message), () => {}, () => clock, () => online);
 
   await poll();
   clock += SLACK_OUTAGE_GRACE;
@@ -138,8 +138,22 @@ test("background imports stay silent offline and restart the outage timer on rec
 test("a Slack message that keeps failing to load is reported once", async () => {
   const { slackDesktopReceiver } = await import("./slackLinks");
   const reports: string[] = [];
-  const poll = slackDesktopReceiver(async () => ({ link: `chauffeur://slack/${"c".repeat(43)}?scope=message` }),
-    async () => { throw new Error("Expired"); }, () => {}, async () => {}, message => reports.push(message));
+  const poll = slackDesktopReceiver(async () => ({ link: `chauffeur://slack/${"c".repeat(43)}?scope=message`, signed_out: false }),
+    async () => { throw new Error("Expired"); }, () => {}, async () => {}, message => reports.push(message), () => {});
   await poll(); await poll(); await poll();
   expect(reports).toEqual(["Could not open the Slack message: Expired"]);
+});
+
+test("a session that is over is said after each answer, and no longer once signed in again", async () => {
+  const { slackDesktopReceiver } = await import("./slackLinks");
+  const said: boolean[] = [];
+  const answers = [true, true, null, false];
+  const poll = slackDesktopReceiver(async () => {
+    const signed_out = answers.shift();
+    // The service out of reach says nothing of the session.
+    if (signed_out == null) throw new Error("Offline");
+    return { link: null, signed_out };
+  }, async () => ({ prompt: "", warning: null }), () => {}, async () => {}, () => {}, over => said.push(over));
+  await poll(); await poll(); await poll(); await poll();
+  expect(said).toEqual([true, true, false]);
 });

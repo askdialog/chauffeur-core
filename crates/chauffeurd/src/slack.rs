@@ -274,7 +274,10 @@ impl Slack {
             ));
         }
         let Some(token) = self.credential()? else {
-            return Ok(SlackDelivery { link: None });
+            return Ok(SlackDelivery {
+                link: None,
+                signed_out: false,
+            });
         };
         let response = match client()?
             .post(format!("{}/slack/desktop", self.service()?))
@@ -294,9 +297,12 @@ impl Slack {
             tracing::info!("imports from Slack reach this desktop again");
         }
         if status == reqwest::StatusCode::UNAUTHORIZED {
-            // An expired or revoked session is a desktop that is not connected, as without one:
-            // Settings → Slack shows it signed out and Slack's modal says how to reconnect.
-            return Ok(SlackDelivery { link: None });
+            // An expired or revoked session fails no poll: the app says it once, until the user
+            // signs in again.
+            return Ok(SlackDelivery {
+                link: None,
+                signed_out: true,
+            });
         }
         let delivery: SlackDelivery = read(response).await.map_err(|_| offline())?;
         if delivery
@@ -485,7 +491,11 @@ mod tests {
     #[tokio::test]
     async fn an_expired_session_waits_for_a_new_sign_in_instead_of_failing_every_poll() {
         let (_dir, slack) = signed_in_against(401).await;
-        assert!(slack.receive(poll()).await.unwrap().link.is_none());
+        let delivery = slack.receive(poll()).await.unwrap();
+        assert!(delivery.link.is_none() && delivery.signed_out);
+        // Signed out by the user, there is nothing to say.
+        *slack.credential.lock().unwrap() = Some(None);
+        assert!(!slack.receive(poll()).await.unwrap().signed_out);
     }
     #[tokio::test]
     async fn a_service_outage_says_chauffeur_retries_rather_than_sending_to_settings() {

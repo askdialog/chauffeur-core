@@ -108,6 +108,7 @@ import { UpdateCard } from "./UpdateCard";
 import { BannerPermissionCard } from "./BannerPermission";
 import { MemoryWarningCard } from "./MemoryWarningCard";
 import { SignInBanner } from "./SignInBanner";
+import { SlackSignedOutCard } from "./SlackSignedOutCard";
 import { UsageMeter } from "./UsageMeter";
 import { WorkerStillOnCard } from "./WorkerStillOnCard";
 import { RetitleWorkspaceDialog } from "./RetitleWorkspaceDialog";
@@ -481,6 +482,7 @@ export function Sidebar() {
       <WorkerStillOnCard />
       <UsageMeter />
       <UpdateCard />
+      <SlackSignedOutCard />
       <SignInBanner />
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-y-0.5 border-t border-line px-2 py-1.5">
         <span className="flex flex-wrap items-center gap-0.5">
