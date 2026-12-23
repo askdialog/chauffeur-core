@@ -105,8 +105,8 @@ import { AppIcon } from "./OpenButton";
 import { MentionsButton } from "./MentionsButton";
 import { PowerIndicator } from "./PowerIndicator";
 import { UpdateCard } from "./UpdateCard";
-import { MemoryWarningCard } from "./MemoryWarningCard";
 import { WorkerStillOnCard } from "./WorkerStillOnCard";
+import { MemoryWarningCard } from "./MemoryWarningCard";
 import { SignInBanner } from "./SignInBanner";
 import { UsageMeter } from "./UsageMeter";
 import { RetitleWorkspaceDialog } from "./RetitleWorkspaceDialog";
@@ -475,8 +475,8 @@ export function Sidebar() {
       <button onClick={showSharing} data-testid="sharing-button" className={cx("mx-2 mb-2 flex items-center gap-2 rounded-md px-2 py-2 text-xs hover:bg-hover", sharingShown ? "bg-hover text-accent" : "text-muted")}>
         <Users size={14} /> Sharing
       </button>
-      <WorkerStillOnCard />
       <MemoryWarningCard />
+      <WorkerStillOnCard />
       <UsageMeter />
       <UpdateCard />
       <SignInBanner />
