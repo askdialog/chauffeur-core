@@ -193,8 +193,9 @@ function Link({ href, children }: { href: string | undefined; children: React.Re
 }
 
 /**
- * A file missing from the chat's list of files may be newer than it: list them again before giving
- * up. A folder of the workspace is not in the list: Finder shows it, or says it is not there.
+ * A file missing from the chat's list of files may be newer than it, or left out of it: list them
+ * again, then ask for the path itself, before giving up. A folder of the workspace is not a
+ * file: Finder shows it, or says it is not there.
  */
 async function openUnlisted(linker: FileLinker, path: string) {
   const ref = await linker.resolveFresh(path);

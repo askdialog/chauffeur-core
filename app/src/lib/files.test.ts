@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ancestors, buildIndex, buildTree, filterFiles, imagePath, resolveFileRef, resolveWorkspacesPath } from "./files";
+import { ancestors, buildIndex, buildTree, exactFileRef, filterFiles, imagePath, resolveFileRef, resolveWorkspacesPath } from "./files";
 
 const index = buildIndex([
   {
@@ -54,6 +54,19 @@ describe("file references in chats", () => {
       path: "web/src/app.tsx",
       line: null,
     });
+  });
+
+  test("a path spelled in full under a root is exact, in the list or not", () => {
+    expect(exactFileRef(".chauffeur/artifacts/note/note.md", index, ws)).toEqual({ path: ".chauffeur/artifacts/note/note.md", line: null });
+    expect(exactFileRef("web/dist/app.js:12", index, ws)).toEqual({ path: "web/dist/app.js", line: 12 });
+    expect(exactFileRef(`file://${ws}/.chauffeur/plan.md`, index, ws)).toEqual({ path: ".chauffeur/plan.md", line: null });
+  });
+
+  test("a path only the list can place is not exact", () => {
+    // Inside a repo, a bare name, a root alone, another workspace, a way out of the root.
+    for (const text of ["src/app.tsx", "notes.md", "web", "web/", "/Users/me/chauffeur/workspaces/other/web/a.ts", "web/../api/a.py"]) {
+      expect(exactFileRef(text, index, ws)).toBeNull();
+    }
   });
 
   test("refuses what is ambiguous, missing or not a path", () => {
