@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ancestors, buildIndex, buildTree, filterFiles, resolveFileRef, resolveWorkspacesPath } from "./files";
+import { ancestors, buildIndex, buildTree, filterFiles, imagePath, resolveFileRef, resolveWorkspacesPath } from "./files";
 
 const index = buildIndex([
   {
@@ -84,4 +84,11 @@ describe("paths Finder may show", () => {
     expect(resolveWorkspacesPath("web/src", here)).toBeNull();
     expect(resolveWorkspacesPath(other, null)).toBeNull();
   });
+});
+
+test("an image a document names is read from the document's folder, an absolute path as written", () => {
+  expect(imagePath("shots/a.png", ".chauffeur/report.md")).toBe(".chauffeur/shots/a.png");
+  expect(imagePath("../a.png", "web/docs/guide.md")).toBe("web/docs/../a.png");
+  expect(imagePath("/tmp/a.png", "web/docs/guide.md")).toBe("/tmp/a.png");
+  expect(imagePath("file:///tmp/a.png", "web/docs/guide.md")).toBe("file:///tmp/a.png");
 });

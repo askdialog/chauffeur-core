@@ -105,6 +105,7 @@ import {
 } from "./ChatItems";
 import { SubagentPanel, useSubagentPanel } from "./SubagentPanel";
 import { DesignChatLayout } from "../design/DesignChatLayout";
+import { useImageSource } from "../useImageSource";
 import { useTabDrag } from "../useTabDrag";
 import { type PendingImage, toImageInputs } from "@/lib/images";
 import { drafts } from "@/lib/drafts";
@@ -1182,16 +1183,7 @@ export function ChatConversation({
   const chatHost = useAppChatHost();
   const workspacePath = useApp((s) => s.workspaces[chat.workspace_id]?.path ?? null);
   const fileLinker = useWorkspaceFileLinker(chat.workspace_id, workspacePath, { from: "chat", revision: view.turns });
-  // An image an answer names, served by the daemon; again on reconnection (the port may change).
-  const connection = useApp((s) => s.connection.status);
-  const imageSource = useMemo(
-    () => (src: string) => {
-      const base = client.httpUrl(`/images/${encodeURIComponent(chat.workspace_id)}`);
-      return base && `${base}&path=${encodeURIComponent(src)}`;
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [chat.workspace_id, connection],
-  );
+  const imageSource = useImageSource(chat.workspace_id, null);
 
   // The composer is memoised: its controls change with the chat, not with each streamed token.
   const commandsFor = useMemo(() => ({ workspaceId: chat.workspace_id, agent: chat.agent }), [chat.workspace_id, chat.agent]);

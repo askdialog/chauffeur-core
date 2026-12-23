@@ -1,4 +1,4 @@
-import { expect } from "bun:test";
+import { expect, spyOn } from "bun:test";
 import type { Board, BoardUpdateParams, WorkspaceInfo } from "@chauffeur/protocol";
 import { boardDaemon } from "@/test/boardDaemon";
 import { deferred, domTest } from "@/test/dom";
@@ -67,6 +67,24 @@ domTest("the tab waits for the board, then shows its steps in order and its note
     // No raw HTML in the note, as in a chat message.
     expect(note?.querySelector("i")).toBeNull();
   } finally {
+    daemon.restore();
+  }
+});
+
+domTest("an image of the note is loaded from the workspace's folder", file, async ({ render, until }) => {
+  const daemon = await boardDaemon(async () => ({ ...board, note: { text: "![Shot](.chauffeur/shots/a.png)", version: 3 } }));
+  const { client } = await import("@/state/app");
+  const url = spyOn(client, "httpUrl").mockImplementation((route) => `http://daemon.test${route}?token=test`);
+  try {
+    const { BoardPanel } = await import("./BoardPanel");
+    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    daemon.send({ type: "replayed" });
+    await until(() => !!document.querySelector('section[aria-label="Note"] img'));
+    expect(document.querySelector('section[aria-label="Note"] img')?.getAttribute("src")).toBe(
+      "http://daemon.test/images/ws?token=test&path=.chauffeur%2Fshots%2Fa.png",
+    );
+  } finally {
+    url.mockRestore();
     daemon.restore();
   }
 });

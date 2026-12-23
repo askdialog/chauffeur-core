@@ -12,8 +12,10 @@ import { counts } from "@/lib/comments";
 import { errorMessage } from "@/lib/rpc";
 import { chatsOf, client, sendNow, setDesignShare, toast, useApp } from "@/state/app";
 import type { HtmlPreview } from "./HtmlPassages";
+import { ImageSourceContext } from "./Markdown";
 import { type CommentActions, PassageComments } from "./PassageComments";
 import { Button, Select } from "./ui";
+import { useImageSource } from "./useImageSource";
 
 export type FileComments = {
   comments: DesignComment[];
@@ -87,6 +89,7 @@ export function CommentedFile({
   onPanel: (open: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const imageSource = useImageSource(workspaceId, path);
   const act = async (what: string, run: () => Promise<unknown>) => {
     setBusy(true);
     try {
@@ -179,17 +182,19 @@ export function CommentedFile({
   );
 
   return (
-    <PassageComments
-      {...(html ? { html } : { text: text ?? "" })}
-      comments={state.comments}
-      me={state.me}
-      error={state.error}
-      busy={busy}
-      panel={panel}
-      onPanel={onPanel}
-      actions={actions}
-      canSend
-      sendBar={sendBar}
-    />
+    <ImageSourceContext.Provider value={imageSource}>
+      <PassageComments
+        {...(html ? { html } : { text: text ?? "" })}
+        comments={state.comments}
+        me={state.me}
+        error={state.error}
+        busy={busy}
+        panel={panel}
+        onPanel={onPanel}
+        actions={actions}
+        canSend
+        sendBar={sendBar}
+      />
+    </ImageSourceContext.Provider>
   );
 }
