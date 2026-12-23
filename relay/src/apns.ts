@@ -1,7 +1,7 @@
 import { createPrivateKey, sign } from "node:crypto";
 import { connect } from "node:http2";
 import type { PushMessage } from "./fcm";
-import { notificationPayload } from "./fcm";
+import { notificationPayload, notificationThread } from "./fcm";
 
 type ApnsResponse = { status: number; reason?: string };
 type ApnsTransport = (
@@ -110,7 +110,7 @@ export function apnsSender(
       }).toString("base64url");
       cached = { value: `${data}.${signature}`, created: now };
     }
-    const notification = notificationPayload(message).message.notification;
+    const { notification, data } = notificationPayload(message).message;
     const response = await send(
       config.sandbox
         ? "https://api.sandbox.push.apple.com"
@@ -122,15 +122,14 @@ export function apnsSender(
         "apns-push-type": "alert",
         "apns-priority": "10",
         "apns-expiration": String(now + 300),
-        "apns-collapse-id": `chauffeur-${message.kind}`,
+        "apns-collapse-id": notificationThread(message),
       },
       JSON.stringify({
         aps: {
           alert: notification,
           ...(message.kind === "approval" || message.kind === "session" ? { sound: "default" } : {}),
         },
-        chauffeur: "update",
-        kind: message.kind,
+        ...data,
       }),
     );
     if (response.status === 200) return "ok";

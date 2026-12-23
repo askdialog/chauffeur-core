@@ -8,6 +8,7 @@ const MAX_BUFFER = 256 * 1024;
 const ROOM_LIFETIME = 5 * 60_000;
 const DEVICE_LEASE = 24 * 60 * 60_000;
 const MANAGED_LEASE = 20 * 60_000;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 type Role = "host" | "phone";
 type SocketData = { trace: string; openedAt: number; forwardedBytes: number; lastReceivedAt: number; roomId: string; role?: Role; timer?: ReturnType<typeof setTimeout> };
 type Socket = ServerWebSocket<SocketData>;
@@ -217,10 +218,10 @@ export function startRelay(options: { adminToken: string; mobileAccess?: (token:
         if(pushCount>=120 || now-(pushRates.get(pushMatch[1])??0)<1000)return new Response("Try later",{status:429,headers});
         try {
           const value=await request.json() as PushMessage;
-          if((value.provider !== undefined && !["fcm", "apns"].includes(value.provider)) || (value.provider === "apns" && !/^(?:[a-fA-F0-9]{2}){8,2048}$/.test(value.token)) || typeof value.token!=="string" || !/^[A-Za-z0-9_:-]{16,4096}$/.test(value.token) || !["approval","completed","error","idle","session","review"].includes(value.kind) || !["fr","en"].includes(value.language) || (value.workspace!==undefined && (typeof value.workspace!=="string" || value.workspace.length>80 || /[\u0000-\u001f\u007f]/.test(value.workspace)))) return new Response("Invalid push",{status:400,headers});
+          if((value.provider !== undefined && !["fcm", "apns"].includes(value.provider)) || (value.provider === "apns" && !/^(?:[a-fA-F0-9]{2}){8,2048}$/.test(value.token)) || typeof value.token!=="string" || !/^[A-Za-z0-9_:-]{16,4096}$/.test(value.token) || !["approval","completed","error","idle","session","review"].includes(value.kind) || !["fr","en"].includes(value.language) || (value.workspace!==undefined && (typeof value.workspace!=="string" || value.workspace.length>80 || /[\u0000-\u001f\u007f]/.test(value.workspace))) || [value.workspace_id,value.chat_id].some(id=>id!==undefined && (typeof id!=="string" || !UUID.test(id)))) return new Response("Invalid push",{status:400,headers});
           // Only allowlisted fields leave the relay. Never forward arbitrary request payloads.
           pushRates.set(pushMatch[1],now);pushCount++;
-          const result=await options.push({provider:value.provider ?? "fcm",token:value.token,kind:value.kind,language:value.language,workspace:value.workspace});
+          const result=await options.push({provider:value.provider ?? "fcm",token:value.token,kind:value.kind,language:value.language,workspace:value.workspace,workspace_id:value.workspace_id,chat_id:value.chat_id});
           options.telemetry?.({event:result==="unregistered"?"push_failed":"push_sent",trace:crypto.randomUUID(),...(result==="unregistered"?{reason:"push_unregistered" as const}:{})});
           return new Response("ok",{status:result==="unregistered"?410:200,headers});
         } catch { options.telemetry?.({event:"push_failed",trace:crypto.randomUUID(),reason:"push_delivery_failed"}); return new Response("Push unavailable",{status:503,headers}); }

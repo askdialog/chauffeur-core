@@ -800,9 +800,13 @@ relay's host-role credential and its renewable device registration; the relay
 bounds/rate-limits inputs and emits only allowlisted fields to FCM. Its VM identity
 has only cloudmessaging.messages.create; no service-account key is exported.
 FCM tokens are delivery metadata, not E2E conversation keys. The relay remains
-where its operator deploys it; FCM is Google's delivery service. Tapping opens the workspace list and
-reconnects; notifications cannot authorize or execute agent actions. Mac must be
-awake/online. iOS APNs credentials and physical-device validation remain separate.
+where its operator deploys it; FCM is Google's delivery service. Tapping
+reconnects and opens the conversation the notification is about, by the identifiers it
+carries, or else its workspace, or the workspace list; a conversation's notification
+replaces only its own previous one (decided with Justin 2026-12-23, see
+docs/adr/phone-notifications-open-their-conversation.md). Notifications cannot authorize
+or execute agent actions. Mac must be awake/online. iOS APNs credentials and
+physical-device validation remain separate.
 
 The Mac loopback pairing page follows Chauffeur's compact dark UI, with a centered
 QR, clear scan/approval steps, explicit peer identity verification, per-connection

@@ -25,12 +25,12 @@ export function pushKind(envelope: EventEnvelope): PushKind | null {
   if (event.type === "turn_ended" && event.routine_notification === undefined) return event.outcome === "success" ? "completed" : event.outcome === "error" ? "error" : null;
   return null;
 }
-function pushTarget(event: EventEnvelope["event"]): {workspaces: string[], subject: string} {
-  if (event.scope === "chat") return {workspaces: [event.workspace_id], subject: event.chat_id};
+function pushTarget(event: EventEnvelope["event"]): {workspaces: string[], subject: string, chat?: string} {
+  if (event.scope === "chat") return {workspaces: [event.workspace_id], subject: event.chat_id, chat: event.chat_id};
   if (event.scope === "registry") {
     switch (event.event.type) {
       case "routine_upserted": return {workspaces: [event.event.routine.workspace_id], subject: event.event.routine.id};
-      case "chat_upserted": return {workspaces: [event.event.chat.workspace_id], subject: event.event.chat.id};
+      case "chat_upserted": return {workspaces: [event.event.chat.workspace_id], subject: event.event.chat.id, chat: event.event.chat.id};
       case "weekly_review_ready": return {workspaces: [], subject: event.event.week};
       case "idle_reminder": return {workspaces: event.event.workspace_ids, subject: event.event.workspace_ids.join(",")};
     }
@@ -69,7 +69,9 @@ export class PushObserver {
   private async deliver(envelope: EventEnvelope) {
     const kind=pushKind(envelope);if(!kind)return;
     let workspace: string | undefined;
-    const {workspaces, subject} = pushTarget(envelope.event);
+    const {workspaces, subject, chat} = pushTarget(envelope.event);
+    // What a tap opens. The phone reads everything else from this Mac, over its own session.
+    const about={workspace_id:workspaces.length===1?workspaces[0]:undefined,chat_id:chat};
     for(const initial of this.devices()) {
       if(this.stopped)return;
       // Re-read the latest grant/preferences before delivery; never retain an old grant.
@@ -89,7 +91,7 @@ export class PushObserver {
       }
       if(this.stopped || !this.devices().some(d=>d.info.id===device.info.id && d.push?.preferences.enabled))continue;
       const url=new URL(device.info.relay);url.protocol=url.protocol==="wss:"?"https:":"http:";url.pathname=`/v1/devices/${device.info.id}/push`;
-      const response=await this.send(url,{method:"POST",headers:{Authorization:`Bearer ${device.host_token}`,"Content-Type":"application/json"},body:JSON.stringify({provider:push.provider ?? "fcm",token:push.token,kind,language:pref.language,workspace:pref.show_workspace?workspace:undefined}),signal:AbortSignal.timeout(8000)});
+      const response=await this.send(url,{method:"POST",headers:{Authorization:`Bearer ${device.host_token}`,"Content-Type":"application/json"},body:JSON.stringify({provider:push.provider ?? "fcm",token:push.token,kind,language:pref.language,workspace:pref.show_workspace?workspace:undefined,...about}),signal:AbortSignal.timeout(8000)});
       if(response.status===410) { await this.daemon.call("remote.push_set",{device_id:device.info.id,config:{token:null,preferences:{...pref,enabled:false}}}); }
       if(response.ok)this.sent.set(key,Date.now());
       if(this.sent.size>256)this.sent.delete(this.sent.keys().next().value!);

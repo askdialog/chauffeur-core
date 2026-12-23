@@ -1,9 +1,13 @@
-export type PushMessage = { provider?: "fcm" | "apns"; token: string; kind: "approval"|"completed"|"error"|"idle"|"session"|"review"; language: "fr"|"en"; workspace?: string };
+export type PushMessage = { provider?: "fcm" | "apns"; token: string; kind: "approval"|"completed"|"error"|"idle"|"session"|"review"; language: "fr"|"en"; workspace?: string; workspace_id?: string; chat_id?: string };
+/** A conversation's next notification replaces its previous one, never another conversation's. */
+export const notificationThread = (message: PushMessage) => `chauffeur-${message.chat_id??message.workspace_id??message.kind}`;
 export function notificationPayload(message: PushMessage) {
   const fr=message.language==="fr";
   // A fixed sentence per kind, never content: the review's subjects stay on the Mac.
   const body=message.kind==="review"?(fr?"Votre revue hebdomadaire est prête.":"Your weekly review is ready."):message.kind==="session"?(fr?"Une connexion est à renouveler.":"A login needs renewing."):message.kind==="approval"?(fr?"Une autorisation ou une réponse est nécessaire.":"An approval or answer is needed."):message.kind==="completed"?(fr?"Votre agent a terminé.":"Your agent has finished."):message.kind==="idle"?(fr?"Aucune activité depuis une heure sur une autre machine : voyez s'il faut ramener ou arrêter ce qui y tourne.":"No activity for an hour on another machine: see whether to bring back or stop what runs there."):(fr?"Votre agent a rencontré une erreur.":"Your agent encountered an error.");
-  return {message:{token:message.token,notification:{title:message.workspace||"Chauffeur",body},data:{chauffeur:"update",kind:message.kind},android:{priority:message.kind==="approval"||message.kind==="session"?"high":"normal",ttl:"300s",collapse_key:`chauffeur-${message.kind}`,notification:{channel_id:message.kind==="approval"||message.kind==="session"?"approvals":"activity",tag:`chauffeur-${message.kind}`,default_sound:message.kind==="approval"||message.kind==="session"}}}};
+  // The identifiers open what the notification is about; they mean nothing outside the paired Mac.
+  const data: {chauffeur:"update"} & Pick<PushMessage,"kind"|"workspace_id"|"chat_id"> = {chauffeur:"update",kind:message.kind,workspace_id:message.workspace_id,chat_id:message.chat_id};
+  return {message:{token:message.token,notification:{title:message.workspace||"Chauffeur",body},data,android:{priority:message.kind==="approval"||message.kind==="session"?"high":"normal",ttl:"300s",collapse_key:notificationThread(message),notification:{channel_id:message.kind==="approval"||message.kind==="session"?"approvals":"activity",tag:notificationThread(message),default_sound:message.kind==="approval"||message.kind==="session"}}}};
 }
 export function fcmSender(project: string, send: typeof fetch = fetch) {
   if(!/^[a-z][a-z0-9-]{4,62}$/.test(project))throw Error("Invalid Firebase project");
