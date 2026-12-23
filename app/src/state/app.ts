@@ -23,6 +23,7 @@ import type {
   SlashCommand,
   TicketRef,
   TransferInfo,
+  WorkerInfo,
   WorkspaceInfo,
   DesignShareState,
   CommentsDigest,
@@ -50,6 +51,7 @@ import { drafts } from "@/lib/drafts";
 import { basename, buildIndex, type FileIndex } from "@/lib/files";
 import { workspaceName } from "@/lib/format";
 import { standingWarning, warningNotification } from "@/lib/memoryGuard";
+import { hourly, stillOn, workerCopy } from "@/lib/workers";
 import { appendDraft, type PageScreen } from "@/lib/designHandoff";
 import { AGENT_SHORT_NAMES, AGENT_NAMES, effectiveLoadout, initialChoice, type ModelChoice } from "@/lib/models";
 import { bannerEnabled, dockLabel, useDesktopNotifications, type BannerTarget } from "@/lib/desktopNotifications";
@@ -185,6 +187,8 @@ export type AppState = {
   notificationSound: string;
   /** A chat waiting only on a declared session's login notifies too (`[notifications] sessions`). */
   notifySessions: boolean;
+  /** The cloud workers left on, and billed, though no workspace uses them (`WorkerInfo.stop_error`). */
+  workersStillOn: WorkerInfo[];
   /** The memory guard's warning, until memory comes back under its limit or the user closes it. */
   memoryWarning: MemoryWarning | null;
   /** The warning the user closed: a reconnection does not show it again. */
@@ -300,6 +304,7 @@ export const useApp = create<AppState>(() => ({
   appearance: null,
   notificationSound: "",
   notifySessions: false,
+  workersStillOn: [],
   memoryWarning: null,
   memoryWarningDismissed: null,
   keyboard: { vim_mode: false, bindings: {}, binding_errors: [] },
@@ -1158,6 +1163,25 @@ export function dismissMemoryWarning() {
   set((s) => ({ memoryWarning: null, memoryWarningDismissed: s.memoryWarning }));
 }
 
+/** Reads which cloud workers are left on; `tell` notifies of those that just were. */
+async function loadWorkersStillOn(tell = false) {
+  try {
+    const workers = stillOn((await client.call("worker.list", {})).workers);
+    const known = get().workersStillOn;
+    set({ workersStillOn: workers });
+    if (!tell || windowFocused()) return;
+    const french = navigator.language.startsWith("fr");
+    const copy = workerCopy(french);
+    for (const worker of workers) {
+      if (known.some((w) => w.name === worker.name)) continue;
+      void notify(copy.stillOnTitle, copy.stillOn(worker.name, hourly(worker.hourly_usd, french)));
+      playNotificationSound().catch(() => {});
+    }
+  } catch (error) {
+    console.warn("the cloud workers left on", errorMessage(error));
+  }
+}
+
 /** The guard's warning standing now, for an app that connects after it was given. */
 async function loadMemoryWarning() {
   try {
@@ -1750,6 +1774,8 @@ function onRegistry(envelope: EventEnvelope) {
     announceTransferEnded(event.event.transfer);
   } else if (event.event.type === "weekly_review_ready") {
     // For the phone's push: Reviews reads `reviews.info` again whenever it is shown.
+  } else if (event.event.type === "worker_stop_changed") {
+    void loadWorkersStillOn(true);
   } else if (event.event.type === "remote_trust_changed") {
     // For the mobile host: Settings › Mobile reads its devices from it.
   } else {
@@ -1868,6 +1894,7 @@ export function startApp() {
       void loadIdentity();
       void loadMentions();
       void loadMemoryWarning();
+      void loadWorkersStillOn();
       void loadExtensions().catch((error) => toast(`Could not load extensions: ${errorMessage(error)}`, "error"));
       resumeFailedTurns();
       if (get().repos == null) void loadRepos();

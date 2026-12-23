@@ -446,8 +446,10 @@ any of its workspaces, are interrupted. Nothing is updated outside a transfer (d
 Justin 2026-11-02, see [the ADR](adr/worker-updated-by-a-transfer.md)).
 
 A failed return, pending discard or interrupted handoff keeps a durable reservation. Cleanup
-resumes after a daemon restart: a stop it did not see through is tried again, and a failed stop
-leaves the worker failed with its error (it may still cost), to send to Cloud again or delete.
+resumes after a daemon restart: a stop it did not see through is tried again. A failed stop (gcloud
+signed out, say) leaves the worker ready, since it is still on: the next send to Cloud uses it, the
+stop is tried again every ten minutes, and meanwhile the app says that it is billed, and why. An
+archived workspace holds no reservation: it runs nowhere else, whatever became of its last transfer.
 Failed preparation can be retried or cancelled from the transfer; cancellation does not stop
 another workspace on the same worker. A worker never installed (its creation failed and was
 cancelled) is still deleted. Deleting a stopped worker, VM, disk, account and SSH entry, is the

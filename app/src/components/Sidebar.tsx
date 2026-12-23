@@ -108,6 +108,7 @@ import { UpdateCard } from "./UpdateCard";
 import { MemoryWarningCard } from "./MemoryWarningCard";
 import { SignInBanner } from "./SignInBanner";
 import { UsageMeter } from "./UsageMeter";
+import { WorkerStillOnCard } from "./WorkerStillOnCard";
 import { RetitleWorkspaceDialog } from "./RetitleWorkspaceDialog";
 import { PromoteDialog } from "./PromoteDialog";
 import { DevServicesDialog } from "./DevServicesDialog";
@@ -475,6 +476,7 @@ export function Sidebar() {
         <Users size={14} /> Sharing
       </button>
       <MemoryWarningCard />
+      <WorkerStillOnCard />
       <UsageMeter />
       <UpdateCard />
       <SignInBanner />

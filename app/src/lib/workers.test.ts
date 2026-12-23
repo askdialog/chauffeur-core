@@ -7,6 +7,7 @@ import {
   nextWorkerName,
   remoteEditors,
   remoteOpen,
+  stillOn,
   validWorkerName,
   watchRemote,
   workerCopy,
@@ -29,11 +30,17 @@ const worker = (change: Partial<WorkerInfo> = {}): WorkerInfo => ({
   ssh_issue: null,
   log: [],
   error: null,
+  stop_error: null,
   created_at: "2026-10-26T10:00:00Z",
   ...change,
 });
 
 describe("workers", () => {
+  test("a worker is left on when the daemon could not stop it, not when it is ready", () => {
+    const left = worker({ name: "w2", stop_error: "gcloud is signed out" });
+    expect(stillOn([worker(), left, worker({ state: "stopped" })])).toEqual([left]);
+  });
+
   test("both languages have the same keys", () => {
     expect(Object.keys(workerCopy(true)).sort()).toEqual(Object.keys(workerCopy(false)).sort());
   });

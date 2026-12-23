@@ -53,6 +53,9 @@ pub struct WorkerInfo {
     /// Why it failed; for a ready worker not `connected`, why its forward does not reach it now
     /// (gcloud signed out, the key refused…), once a try ended.
     pub error: Option<String>,
+    /// Why it is still on, and billed, though no workspace uses it any more: the daemon asks
+    /// again every ten minutes.
+    pub stop_error: Option<String>,
     pub created_at: String,
 }
 

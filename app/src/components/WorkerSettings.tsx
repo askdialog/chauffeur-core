@@ -98,6 +98,11 @@ export function WorkerSettings() {
                   )}
                 </div>
                 {worker.error && <p className="mt-1 text-[12px] text-danger selectable">{worker.error}</p>}
+                {worker.stop_error && (
+                  <p className="mt-1 text-[12px] text-danger selectable">
+                    {copy.stillOn(worker.name, hourly(worker.hourly_usd, french))} {worker.stop_error} {copy.stillOnRetry}
+                  </p>
+                )}
                 {worker.state === "ready" && worker.connected && <WorkerAgents worker={worker.name} french={french} />}
                 {details === worker.name && (
                   <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap text-[11px] text-muted selectable">

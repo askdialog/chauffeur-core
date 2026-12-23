@@ -174,6 +174,7 @@ describe("transfer", () => {
       ssh_issue: null,
       log: [],
       error: null,
+      stop_error: null,
       created_at: "2026-10-26T10:00:00Z",
     });
     const ready = worker("w1", "ready");

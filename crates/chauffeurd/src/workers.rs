@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use chauffeur_protocol::events::RegistryEvent;
 use chauffeur_protocol::model::AgentKind;
 use chauffeur_protocol::worker::{
     WorkerCreateParams, WorkerInfo, WorkerMachineType, WorkerParams, WorkerState, WorkersResult,
@@ -94,6 +95,8 @@ pub struct Workers {
     forwards: Mutex<BTreeMap<String, Arc<Forward>>>,
     /// The logins `worker.login` follows, by worker and agent: a new one replaces the last.
     pub(crate) logins: Mutex<HashMap<(String, AgentKind), tokio::task::AbortHandle>>,
+    /// When a worker could not be stopped: the cleanup waits before it asks again.
+    pub(crate) stop_failed: Mutex<HashMap<String, tokio::time::Instant>>,
 }
 
 /// One worker's forwarded socket: an `ssh -N -L` with the worker's SSH entry, or run by `gcloud
@@ -157,6 +160,7 @@ impl Default for Workers {
             lifecycle: Arc::new(tokio::sync::Mutex::new(())),
             forwards: Mutex::default(),
             logins: Mutex::default(),
+            stop_failed: Mutex::default(),
         }
     }
 }
@@ -189,6 +193,9 @@ struct Record {
     state: WorkerState,
     log: Vec<String>,
     error: Option<String>,
+    /// Why it could not be stopped last time, until it is.
+    #[serde(default)]
+    stop_error: Option<String>,
     created_at: String,
     /// The worker daemon's socket on the VM, once installed.
     remote_socket: Option<String>,
@@ -331,6 +338,10 @@ fn info(daemon: &Daemon, record: &Record) -> WorkerInfo {
         ssh_issue,
         log: record.log.clone(),
         error,
+        stop_error: record
+            .stop_error
+            .clone()
+            .filter(|_| crate::worker_lifecycle::unused(daemon, &record.name)),
         created_at: record.created_at.clone(),
     }
 }
@@ -490,6 +501,7 @@ pub async fn create(daemon: &Arc<Daemon>, params: WorkerCreateParams) -> Result<
             state: WorkerState::Creating,
             log: Vec::new(),
             error: None,
+            stop_error: None,
             created_at: chrono::Utc::now().to_rfc3339(),
             remote_socket: None,
             ssh: None,
@@ -1371,7 +1383,8 @@ pub(crate) fn installed(daemon: &Daemon, name: &str) -> Result<bool> {
 
 /// Stops a worker's VM, its disk kept: stopped, only the disk costs, and the agents' logins stay
 /// for the next transfer to Cloud, which starts it again. The caller checked that nothing runs or
-/// is reserved there; a failure leaves it failed, to stop or delete again.
+/// is reserved there. One that could not be stopped is still on: ready for the next transfer,
+/// which would otherwise create a second one, and its `stop_error` says why.
 pub(crate) async fn stop(daemon: &Daemon, name: &str) -> anyhow::Result<()> {
     let Some(mut record) = load(daemon, name).map_err(|e| anyhow::anyhow!("{e}"))? else {
         return Ok(());
@@ -1379,7 +1392,6 @@ pub(crate) async fn stop(daemon: &Daemon, name: &str) -> anyhow::Result<()> {
     if !daemon.workers.busy.lock().unwrap().insert(name.to_owned()) {
         return Ok(());
     }
-    daemon.workers.stop_forward(name);
     record.state = WorkerState::Stopping;
     record.error = None;
     record.log.push(format!(
@@ -1399,18 +1411,30 @@ pub(crate) async fn stop(daemon: &Daemon, name: &str) -> anyhow::Result<()> {
         anyhow::Ok(())
     }
     .await;
-    match &outcome {
-        Ok(()) => change(daemon, name, |r| {
-            r.state = WorkerState::Stopped;
-            r.log.push(format!(
-                "Stopped: only its {DISK_GB} GB disk costs now, about ${:.2} a month",
-                f64::from(DISK_GB) * DISK_USD_PER_GB_MONTH
-            ));
-        }),
-        Err(error) => change(daemon, name, |r| {
-            r.state = WorkerState::Failed;
-            r.error = Some(format!("Could not stop it: {error:#}"));
-        }),
+    let stop_error = outcome.as_ref().err().map(|error| format!("{error:#}"));
+    let told = record.stop_error != stop_error;
+    if outcome.is_ok() {
+        daemon.workers.stop_forward(name);
+    }
+    change(daemon, name, |r| {
+        r.stop_error = stop_error.clone();
+        match stop_error {
+            None => {
+                r.state = WorkerState::Stopped;
+                r.log.push(format!(
+                    "Stopped: only its {DISK_GB} GB disk costs now, about ${:.2} a month",
+                    f64::from(DISK_GB) * DISK_USD_PER_GB_MONTH
+                ));
+            }
+            Some(error) => {
+                r.state = WorkerState::Ready;
+                r.log
+                    .push(format!("Could not stop it, so it is still billed: {error}"));
+            }
+        }
+    });
+    if told {
+        daemon.events.registry(RegistryEvent::WorkerStopChanged);
     }
     daemon.workers.busy.lock().unwrap().remove(name);
     outcome
@@ -1957,7 +1981,19 @@ pub fn resume(daemon: &Arc<Daemon>) -> Option<tokio::task::JoinHandle<()>> {
             change(daemon, &record.name, |r| r.state = WorkerState::Failed);
             continue;
         }
-        match (record.state, &record.remote_socket) {
+        // An earlier version left a worker it could not stop failed, which no cleanup looked at.
+        let unstopped = record.state == WorkerState::Failed
+            && record
+                .error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("Could not stop it: "));
+        let state = if unstopped {
+            change(daemon, &record.name, |r| r.error = None);
+            WorkerState::Stopping
+        } else {
+            record.state
+        };
+        match (state, &record.remote_socket) {
             // A stop the daemon did not see through: ready again, the cleanup stops it again.
             (WorkerState::Ready | WorkerState::Stopping, Some(remote)) => {
                 change(daemon, &record.name, |r| r.state = WorkerState::Ready);
@@ -2280,6 +2316,9 @@ pub(crate) async fn fence_for_recovery(held: &RecoveryWorker) -> anyhow::Result<
 
 #[cfg(test)]
 mod tests {
+    use chauffeur_protocol::events::Event;
+    use chauffeur_protocol::model::WorkspaceState;
+
     use super::*;
     use crate::paths::Paths;
 
@@ -2855,6 +2894,7 @@ sleep 60 & wait
             state: WorkerState::Ready,
             log: Vec::new(),
             error: None,
+            stop_error: None,
             created_at: chrono::Utc::now().to_rfc3339(),
             remote_socket: None,
             backup_bucket: None,
@@ -2959,6 +2999,7 @@ sleep 60 & wait
             state: WorkerState::Installing,
             log: Vec::new(),
             error: None,
+            stop_error: None,
             created_at: chrono::Utc::now().to_rfc3339(),
             remote_socket: None,
             ssh: None,
@@ -2987,6 +3028,7 @@ sleep 60 & wait
                 state,
                 log: Vec::new(),
                 error: None,
+                stop_error: None,
                 created_at: chrono::Utc::now().to_rfc3339(),
                 remote_socket: None,
                 ssh: None,
@@ -3021,6 +3063,7 @@ sleep 60 & wait
             state: WorkerState::Ready,
             log: Vec::new(),
             error: None,
+            stop_error: None,
             created_at: chrono::Utc::now().to_rfc3339(),
             remote_socket: Some("/remote.sock".into()),
             ssh: None,
@@ -3070,6 +3113,7 @@ sleep 60 & wait
                 state: WorkerState::Ready,
                 log: Vec::new(),
                 error: None,
+                stop_error: None,
                 created_at: chrono::Utc::now().to_rfc3339(),
                 remote_socket: None,
                 ssh: None,
@@ -3225,6 +3269,7 @@ sleep 60 & wait
             state: WorkerState::Ready,
             log: Vec::new(),
             error: None,
+            stop_error: None,
             created_at: chrono::Utc::now().to_rfc3339(),
             remote_socket: Some("/remote.sock".into()),
             ssh: None,
@@ -3529,18 +3574,132 @@ sleep 60 & wait
         let (_temp, daemon, fake) = fixture();
         ready_worker(&daemon, &fake, "auto");
         daemon.store.kv_set("automatic-worker:auto", "1").unwrap();
-        change(&daemon, "auto", |r| r.state = WorkerState::Stopping);
-        resume(&daemon);
-        assert_eq!(
-            load(&daemon, "auto").unwrap().unwrap().state,
-            WorkerState::Ready
+        // Or a stop that failed, as an earlier version recorded it.
+        for (state, error) in [
+            (WorkerState::Stopping, None),
+            (WorkerState::Failed, Some("Could not stop it: signed out")),
+        ] {
+            change(&daemon, "auto", |r| {
+                r.state = state;
+                r.error = error.map(str::to_owned);
+            });
+            resume(&daemon);
+            let record = load(&daemon, "auto").unwrap().unwrap();
+            assert_eq!((record.state, record.error), (WorkerState::Ready, None));
+            crate::worker_lifecycle::cleanup(&daemon).await.unwrap();
+            assert_eq!(
+                load(&daemon, "auto").unwrap().unwrap().state,
+                WorkerState::Stopped
+            );
+            assert!(!daemon.workers.forwards.lock().unwrap().contains_key("auto"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_could_not_be_stopped_says_so_and_stays_usable_until_it_is() {
+        let (_temp, daemon, fake) = fixture();
+        ready_worker(&daemon, &fake, "auto");
+        daemon.store.kv_set("automatic-worker:auto", "1").unwrap();
+        let mut events = daemon.events.subscribe();
+        let mut told = || {
+            std::iter::from_fn(|| events.try_recv().ok())
+                .filter(|envelope| {
+                    matches!(
+                        envelope.event,
+                        Event::Registry {
+                            event: RegistryEvent::WorkerStopChanged
+                        }
+                    )
+                })
+                .count()
+        };
+        let listed = || list(&daemon).unwrap().workers.remove(0);
+        std::fs::write(fake.join("signed-out"), "1").unwrap();
+        crate::worker_lifecycle::cleanup(&daemon).await.unwrap();
+        // Still on: the next transfer takes it, instead of creating a second one.
+        assert_eq!(ready(&daemon), ["auto"]);
+        assert!(
+            listed()
+                .stop_error
+                .is_some_and(|why| why.contains("gcloud auth login"))
         );
+        assert_eq!(told(), 1);
+
+        // Asked again later, not at every pass, and told once.
+        let asked = calls(&fake).len();
+        crate::worker_lifecycle::cleanup(&daemon).await.unwrap();
+        assert_eq!(calls(&fake).len(), asked);
+        daemon.workers.stop_failed.lock().unwrap().clear();
+        crate::worker_lifecycle::cleanup(&daemon).await.unwrap();
+        assert!(calls(&fake).len() > asked);
+        assert_eq!(told(), 0);
+
+        // On because a workspace uses it: nothing to say.
+        daemon
+            .store
+            .kv_set("automatic-worker-use:auto:w1", "t1")
+            .unwrap();
+        assert_eq!(listed().stop_error, None);
+        daemon
+            .store
+            .kv_delete("automatic-worker-use:auto:w1")
+            .unwrap();
+
+        std::fs::remove_file(fake.join("signed-out")).unwrap();
+        daemon.workers.stop_failed.lock().unwrap().clear();
+        crate::worker_lifecycle::cleanup(&daemon).await.unwrap();
+        assert_eq!(listed().state, WorkerState::Stopped);
+        assert_eq!(listed().stop_error, None);
+        assert_eq!(told(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_worker_held_only_by_an_archived_workspace_is_stopped() {
+        let (_temp, daemon, fake) = fixture();
+        ready_worker(&daemon, &fake, "auto");
+        daemon.store.kv_set("automatic-worker:auto", "1").unwrap();
+        // Its transfer failed before anything left this Mac.
+        daemon
+            .store
+            .kv_set("automatic-worker-use:auto:w1", "t1")
+            .unwrap();
+        let state = |state| {
+            daemon.store.set_workspace_state("w1", state, None).unwrap();
+        };
+        daemon
+            .store
+            .insert_workspace(&crate::store::WorkspaceRow {
+                id: "w1".into(),
+                slug: "w1".into(),
+                path: "/tmp/w1".into(),
+                branch: "w1".into(),
+                parent_id: None,
+                state: WorkspaceState::Ready,
+                tickets: vec![],
+                created_at: crate::store::now(),
+                archived_at: None,
+                last_error: None,
+                attention_at: None,
+                seen_at: None,
+                explore: false,
+                title: None,
+                auto_title: false,
+                title_source: None,
+                pinned: false,
+                position: 0.0,
+                section_id: None,
+                house_position: None,
+            })
+            .unwrap();
+        // It may still be sent again.
+        crate::worker_lifecycle::cleanup(&daemon).await.unwrap();
+        assert_eq!(ready(&daemon), ["auto"]);
+        state(WorkspaceState::Archived);
         crate::worker_lifecycle::cleanup(&daemon).await.unwrap();
         assert_eq!(
             load(&daemon, "auto").unwrap().unwrap().state,
             WorkerState::Stopped
         );
-        assert!(!daemon.workers.forwards.lock().unwrap().contains_key("auto"));
     }
 
     #[tokio::test]

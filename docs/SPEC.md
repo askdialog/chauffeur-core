@@ -975,8 +975,11 @@ user's explicit action (Settings → Transfers, `chauffeur worker delete`). A wo
 installed (its preparation failed and was cancelled) is still deleted. Workers
 created manually stay manual. Durable reservations protect failed/interrupted transfers and
 survive daemon restarts; cancellation releases a preparation only once no handoff can remain.
-A failed stop or deletion is retried. Backup recovery's deliberately retained disks are never removed
-by this cleanup. An idle workspace still on the worker keeps it alive: there is no idle timeout.
+A failed stop or deletion is retried, a stop every ten minutes: until then the worker stays usable by
+the next transfer, and the app says that it is still on, what it costs and why (a card in the sidebar,
+a notification, Settings → Transfers). An archived workspace holds no worker, even one whose failed
+transfer was neither retried nor cancelled. Backup recovery's deliberately retained disks are never
+removed by this cleanup. An idle workspace still on the worker keeps it alive: there is no idle timeout.
 
 Signing a worker's agents in (decided with Justin 2026-10-29, [signing its agents
 in](cloud-workers.md#signing-its-agents-in)): it always happens from the Mac, never on the VM:
