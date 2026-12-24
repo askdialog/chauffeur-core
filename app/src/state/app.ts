@@ -87,7 +87,7 @@ export { dismissToast, toast } from "./toasts";
 
 export const client = new DaemonClient({
   resolve: resolveConnection,
-  clientName: "chauffeur-app 0.54.0",
+  clientName: "chauffeur-app 0.54.1",
   onCallError: rememberFailure,
 });
 installErrorReports(client);
