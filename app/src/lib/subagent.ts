@@ -158,7 +158,8 @@ export function subagentSummary(view: ChatView, target: SubagentTarget, conversa
   const log = toolUseId ? view.subagents[toolUseId] : undefined;
   const taskId = log?.taskId ?? target.agentId ?? null;
   const task = view.tasks.find((t) => (taskId && t.taskId === taskId) || (toolUseId && t.toolUseId === toolUseId));
-  const result = call?.result ? parseAgentResult(call.result.output) : null;
+  // The message that resumed a subagent is answered at once, before the subagent did anything.
+  const result = call?.result && call.name !== "SendMessage" ? parseAgentResult(call.result.output) : null;
 
   let status: SubagentStatus;
   if (task) status = "running";

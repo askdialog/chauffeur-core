@@ -6,7 +6,7 @@
 
 import type { ChatInfo, SubagentMessagesResult } from "@chauffeur/protocol";
 import { ChevronDown, ChevronRight, Square, Users, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ChatView } from "@/lib/chat";
 import { groupActivity } from "@/lib/chat";
 import { formatDuration, formatElapsed } from "@/lib/format";
@@ -27,6 +27,7 @@ import { client, toast } from "@/state/app";
 import { Markdown } from "../Markdown";
 import { Badge, Button, cx, IconButton, Spinner } from "../ui";
 import { ActivityContext, ChatRowView, type Respond, SubagentOpenContext } from "./ChatItems";
+import { useFollowEnd } from "./useFollowEnd";
 
 /** Which subagents are open in a chat: the one shown last, the ones it was opened from before it. */
 export function useSubagentPanel() {
@@ -100,6 +101,10 @@ export function SubagentPanel({
   const summary = subagentSummary(view, target, conversation, now);
   const shown = withoutReport(conversation, summary.report);
   const rows = useMemo(() => groupActivity(shown), [shown]);
+
+  const scroller = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  useFollowEnd(scroller, content, `${target.toolUseId}/${target.agentId}`);
 
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => new Set());
   const activity = useMemo(
@@ -189,48 +194,50 @@ export function SubagentPanel({
           )}
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto pb-4">
-        {summary.prompt && <Prompt text={summary.prompt} />}
-        <SubagentOpenContext.Provider value={onPush}>
-          <ActivityContext.Provider value={activity}>
-            <div className="py-1" data-testid="subagent-conversation">
-              {rows.map((row, index) => (
-                <ChatRowView
-                  key={row.key}
-                  row={row}
-                  last={index === rows.length - 1}
-                  working={running}
-                  readOnly
-                  respond={noRespond}
-                />
-              ))}
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto pb-4" data-testid="subagent-scroll">
+        <div ref={content}>
+          {summary.prompt && <Prompt text={summary.prompt} />}
+          <SubagentOpenContext.Provider value={onPush}>
+            <ActivityContext.Provider value={activity}>
+              <div className="py-1" data-testid="subagent-conversation">
+                {rows.map((row, index) => (
+                  <ChatRowView
+                    key={row.key}
+                    row={row}
+                    last={index === rows.length - 1}
+                    working={running}
+                    readOnly
+                    respond={noRespond}
+                  />
+                ))}
+              </div>
+            </ActivityContext.Provider>
+          </SubagentOpenContext.Provider>
+          {loading && shown.length === 0 && (
+            <div className="flex items-center gap-2 px-5 py-2 text-[12px] text-faint">
+              <Spinner size={11} /> Reading its conversation…
             </div>
-          </ActivityContext.Provider>
-        </SubagentOpenContext.Provider>
-        {loading && shown.length === 0 && (
-          <div className="flex items-center gap-2 px-5 py-2 text-[12px] text-faint">
-            <Spinner size={11} /> Reading its conversation…
-          </div>
-        )}
-        {running && !loading && (
-          <div className="flex items-center gap-2 px-5 py-1 text-[12px] text-faint">
-            <Spinner size={11} className="text-working" /> Working…
-          </div>
-        )}
-        {summary.report && (
-          <div className="mx-5 mt-2 rounded-lg border border-line bg-panel px-3 py-2" data-testid="subagent-report">
-            <div className="mb-1 text-[10.5px] uppercase tracking-wide text-faint">Report</div>
-            <div className={cx("text-fg", summary.failed && "text-danger")}>
-              <Markdown text={summary.report} />
+          )}
+          {running && !loading && (
+            <div className="flex items-center gap-2 px-5 py-1 text-[12px] text-faint">
+              <Spinner size={11} className="text-working" /> Working…
             </div>
-          </div>
-        )}
-        {unavailable && (
-          <div className="px-5 py-3 text-[12.5px] text-faint" data-testid="subagent-unavailable">
-            This subagent's conversation is not available.
-            {transcript.state === "failed" && <div className="mt-1 text-[11.5px]">{transcript.error}</div>}
-          </div>
-        )}
+          )}
+          {summary.report && (
+            <div className="mx-5 mt-2 rounded-lg border border-line bg-panel px-3 py-2" data-testid="subagent-report">
+              <div className="mb-1 text-[10.5px] uppercase tracking-wide text-faint">Report</div>
+              <div className={cx("text-fg", summary.failed && "text-danger")}>
+                <Markdown text={summary.report} />
+              </div>
+            </div>
+          )}
+          {unavailable && (
+            <div className="px-5 py-3 text-[12.5px] text-faint" data-testid="subagent-unavailable">
+              This subagent's conversation is not available.
+              {transcript.state === "failed" && <div className="mt-1 text-[11.5px]">{transcript.error}</div>}
+            </div>
+          )}
+        </div>
       </div>
     </aside>
   );
