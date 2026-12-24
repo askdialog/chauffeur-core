@@ -192,8 +192,12 @@ describe("an Agent call's result", () => {
       p({ type: "task_started", task_id: "a1", kind: "subagent", description: "Review", subagent_type: "fork", tool_use_id: "toolu_send", background: true, parent_task_id: null }),
     ]);
     const report = (...events: ChatEvent[]) => subagentSummary(view, { toolUseId: "toolu_send", agentId: "a1" }, transcriptItems(events), Date.now()).report;
-    expect(report(handsBack("First report."), says("Reading the last file."))).toBeNull();
-    view = reduceChat(view, p({ type: "task_ended", task_id: "a1", status: "completed", summary: null }));
+    const halfway = [handsBack("First report."), says("Reading the last file.")];
+    expect(report(...halfway)).toBeNull();
+    const working = view;
+    view = reduceChat(working, p({ type: "task_ended", task_id: "a1", status: "stopped", summary: null }));
+    expect(report(...halfway)).toBe("Reading the last file.");
+    view = reduceChat(working, p({ type: "task_ended", task_id: "a1", status: "completed", summary: null }));
     // A closing word after the report does not replace it.
     expect(report(handsBack("First report."), says("Reading the last file."), handsBack("Second report."), says("Delivered."))).toBe("Second report.");
   });
