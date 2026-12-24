@@ -2954,7 +2954,6 @@ impl WorkspaceManager {
     }
 
     fn check_archivable(&self, row: &WorkspaceRow, force: bool) -> Result<()> {
-        let d = self.d();
         if matches!(
             row.state,
             WorkspaceState::Creating | WorkspaceState::Archiving
@@ -2965,24 +2964,49 @@ impl WorkspaceManager {
                 row.state.as_str()
             )));
         }
-        let chats = d.store.chats_of(&row.id)?;
-        if !force
-            && chats
-                .iter()
-                .any(|c| matches!(c.status, ChatStatus::Working | ChatStatus::Starting))
-        {
+        if force {
+            return Ok(());
+        }
+        if let Some((who, stop)) = self.at_work(&row.id)? {
             return Err(Error::Conflict(format!(
-                "an agent is working in {}: interrupt it or archive with force",
+                "{who} is working in {}: {stop} or archive with force",
                 row.slug
             )));
         }
-        if !force && chats.iter().any(|c| d.chats.has_background_subagent(&c.id)) {
-            return Err(Error::Conflict(format!(
-                "a subagent is working in {}: stop it or archive with force",
-                row.slug
-            )));
+        for child in self.unarchived_children(&row.id)? {
+            if let Some((who, stop)) = self.at_work(&child.id)? {
+                return Err(Error::Conflict(format!(
+                    "{who} is working in {}, archived with {}: {stop} or archive with force",
+                    child.slug, row.slug
+                )));
+            }
         }
         Ok(())
+    }
+
+    /// Who works in a workspace, whom archiving it would cut, and what stops them.
+    fn at_work(&self, workspace: &str) -> Result<Option<(&'static str, &'static str)>> {
+        let d = self.d();
+        let chats = d.store.chats_of(workspace)?;
+        if chats
+            .iter()
+            .any(|c| matches!(c.status, ChatStatus::Working | ChatStatus::Starting))
+        {
+            return Ok(Some(("an agent", "interrupt it")));
+        }
+        Ok(chats
+            .iter()
+            .any(|c| d.chats.has_background_subagent(&c.id))
+            .then_some(("a subagent", "stop it")))
+    }
+
+    /// The children archived with their parent.
+    fn unarchived_children(&self, parent: &str) -> Result<Vec<WorkspaceRow>> {
+        let mut rows = self.d().store.list_workspaces()?;
+        rows.retain(|w| {
+            w.parent_id.as_deref() == Some(parent) && w.state != WorkspaceState::Archived
+        });
+        Ok(rows)
     }
 
     /// A child of `parent` as it is once the archive running on it, if any, ended: `archived`, or
@@ -3009,15 +3033,7 @@ impl WorkspaceManager {
         let d = self.d();
         d.workspace_shares.stop_for_workspace(&row.id);
         // Children first: archiving the parent archives its children.
-        let children: Vec<WorkspaceRow> = d
-            .store
-            .list_workspaces()?
-            .into_iter()
-            .filter(|w| {
-                w.parent_id.as_deref() == Some(&row.id) && w.state != WorkspaceState::Archived
-            })
-            .collect();
-        for child in children {
+        for child in self.unarchived_children(&row.id)? {
             // A child the user is archiving already: its archive ends first, then this one goes on.
             let child = self.after_its_archive(&row.id, child).await?;
             if child.state == WorkspaceState::Archived {

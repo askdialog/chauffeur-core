@@ -179,8 +179,9 @@ export function subagentSummary(view: ChatView, target: SubagentTarget, conversa
   const toolUses = (status === "running" ? (task?.toolUses ?? log?.toolUses) : (result?.toolUses ?? log?.toolUses)) ?? (counted || null);
 
   // The report a subagent handed back through its own call, else its result; a background
-  // subagent's result is its launch message: its report is then its last message.
-  let report = handedBack(conversation) ?? result?.report ?? null;
+  // subagent's result is its launch message: its report is then its last message. One resumed by a
+  // message still holds what it handed back before: that is no report until it is done anew.
+  let report = status === "running" ? null : ((status === "completed" ? handedBack(conversation) : null) ?? result?.report ?? null);
   if (!report && status !== "running") {
     const last = conversation.at(-1);
     if (last?.kind === "assistant") report = last.text;

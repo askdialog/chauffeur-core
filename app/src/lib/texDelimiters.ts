@@ -2,7 +2,7 @@
 // on its own. They give the tokens of `micromark-extension-math`, so that a formula is drawn, copied
 // and found the same way however it is written. It does not read a bare `\begin{…}`.
 import type {} from "micromark-extension-math";
-import type { Code, Construct, Extension, State, TokenizeContext } from "micromark-util-types";
+import type { Code, Construct, Extension, State } from "micromark-util-types";
 
 const BACKSLASH = 92;
 const PARENTHESIS = { open: 40, close: 41 };
@@ -49,8 +49,13 @@ const ending = (close: number): Construct => ({
   },
 });
 
-/** The texts whose end was read without a close: every later `\(` or `\[` would read it again. */
-const unclosed = new Map([PARENTHESIS, BRACKET].map(({ open }) => [open, new WeakSet<TokenizeContext>()]));
+/**
+ * Up to where no opening makes a formula: those before it meet the same close, or none. Without it
+ * each would read the text again, up to there. By what they are read in: a text, or the document.
+ */
+type Hopeless = WeakMap<object, number>;
+const inTexts = new Map([PARENTHESIS, BRACKET].map(({ open }): [number, Hopeless] => [open, new WeakMap()]));
+const inDocuments: Hopeless = new WeakMap();
 
 /** Within a paragraph, a heading or a cell. */
 const inText: Construct = {
@@ -60,19 +65,25 @@ const inText: Construct = {
     let source = "";
     let open: Code = null;
     let end = ending(PARENTHESIS.close);
+    let letters = 0;
+    let word: number | null = null;
     const take = (code: Code, then: State) => {
-      source += charOf(code);
+      const char = charOf(code);
+      source += char;
+      letters = /\p{Ll}/u.test(char) ? letters + 1 : 0;
+      if (letters >= 3) word = text.now().offset - 2;
       effects.consume(code);
       return then;
     };
 
     const between: State = (code) => {
       if (code === null) {
-        unclosed.get(open!)!.add(text);
+        inTexts.get(open!)!.set(text, Infinity);
         return nok(code);
       }
       if (isLineEnding(code)) {
         source += "\n";
+        letters = 0;
         effects.enter("lineEnding");
         effects.consume(code);
         effects.exit("lineEnding");
@@ -95,7 +106,12 @@ const inText: Construct = {
       return between(code);
     };
     const close: State = (code) => {
-      if (!reads(source, open)) return nok(code);
+      if (!reads(source, open)) {
+        // What follows a later `\[` does not read as TeX either; after `\(`, as long as it holds a word.
+        const until = open === BRACKET.open ? text.now().offset : word;
+        if (until !== null) inTexts.get(open!)!.set(text, until);
+        return nok(code);
+      }
       effects.exit("mathText");
       return ok(code);
     };
@@ -106,7 +122,7 @@ const inText: Construct = {
       effects.consume(code);
       return (next) => {
         if (next !== PARENTHESIS.open && next !== BRACKET.open) return nok(next);
-        if (unclosed.get(next)!.has(text)) return nok(next);
+        if (text.now().offset < (inTexts.get(next)!.get(text) ?? 0)) return nok(next);
         open = next;
         if (next === BRACKET.open) end = ending(BRACKET.close);
         effects.consume(next);
@@ -122,6 +138,7 @@ const inFlow: Construct = {
   name: "texFlow",
   concrete: true,
   tokenize(effects, ok, nok) {
+    const flow = this;
     const { interrupt } = this;
     const end = ending(BRACKET.close);
     let first = "";
@@ -194,7 +211,10 @@ const inFlow: Construct = {
         effects.exit("whitespace");
         return tail;
       }
-      if (code !== null && !isLineEnding(code)) return nok(code);
+      if (code !== null && !isLineEnding(code)) {
+        inDocuments.set(flow.parser, flow.now().offset);
+        return nok(code);
+      }
       return onFirstLine && !readsAsTex(first) ? nok(code) : done(code);
     };
     const done: State = (code) => {
@@ -208,7 +228,7 @@ const inFlow: Construct = {
       effects.enter("mathFlowFenceSequence");
       effects.consume(code);
       return (next) => {
-        if (next !== BRACKET.open) return nok(next);
+        if (next !== BRACKET.open || flow.now().offset < (inDocuments.get(flow.parser) ?? 0)) return nok(next);
         effects.consume(next);
         effects.exit("mathFlowFenceSequence");
         effects.exit("mathFlowFence");

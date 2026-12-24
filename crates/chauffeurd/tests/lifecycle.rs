@@ -5642,15 +5642,37 @@ async fn a_chat_works_while_its_agent_runs_a_turn_not_while_only_a_background_su
     let d = &f.daemon;
     let log = f.root.join("sidecar.log");
     d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
-    let ws = d
+    let parent = d
         .workspaces
         .create(CreateWorkspaceParams {
-            name: Some("background".into()),
+            name: Some("orchestrator".into()),
             ..Default::default()
         })
         .await
         .unwrap()
         .workspace;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("background".into()),
+            parent: Some(parent.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    // Archiving a parent archives its children: refused alike while one works.
+    let archive = |workspace: &str, who: &str| {
+        let refused = d.workspaces.archive_in_background(workspace, false);
+        assert!(
+            matches!(&refused, Err(Error::Conflict(why)) if why.contains(who) && why.contains("background")),
+            "{refused:?}"
+        );
+        assert_eq!(
+            d.workspaces.get(workspace).unwrap().state,
+            WorkspaceState::Ready
+        );
+    };
     let chat = new_chat(d, &ws.id).await;
     d.chats.send(&chat.id, "hello").await.unwrap();
     let status = || d.chats.resolve(&chat.id).unwrap().status;
@@ -5683,6 +5705,8 @@ async fn a_chat_works_while_its_agent_runs_a_turn_not_while_only_a_background_su
     // The turn starts a background subagent and ends: the chat rests, its task runs on.
     d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
     assert_eq!(status(), ChatStatus::Working);
+    archive(&ws.id, "an agent is working");
+    archive(&parent.id, "an agent is working");
     d.chats.on_event(
         &chat.id,
         ChatEvent::TaskStarted {
@@ -5701,15 +5725,8 @@ async fn a_chat_works_while_its_agent_runs_a_turn_not_while_only_a_background_su
     assert_eq!(workspace.activity, Activity::Idle);
     assert_eq!(workspace.running_tasks, 1);
     // Archiving would cut the subagent's work: refused as during a turn, unless forced.
-    let refused = d.workspaces.archive_in_background(&ws.id, false);
-    assert!(
-        matches!(&refused, Err(Error::Conflict(why)) if why.contains("a subagent is working")),
-        "{refused:?}"
-    );
-    assert_eq!(
-        d.workspaces.get(&ws.id).unwrap().state,
-        WorkspaceState::Ready
-    );
+    archive(&ws.id, "a subagent is working");
+    archive(&parent.id, "a subagent is working");
     // `wait` returns: the agent's turn ended.
     let waited = d
         .workspaces
