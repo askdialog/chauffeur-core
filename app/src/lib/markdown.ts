@@ -11,6 +11,7 @@ import { type PluggableList, type Processor, unified } from "unified";
 import { parseDeliverable } from "./deliverables";
 import { remarkFileCitations } from "./fileCitations";
 import { remarkCodeComments } from "./codeComments";
+import { readsAsTex, texDelimiters } from "./texDelimiters";
 
 function remarkMathWithCurrency(this: Processor) {
   remarkMath.call(this);
@@ -26,6 +27,8 @@ function remarkMathWithCurrency(this: Processor) {
       if (source.startsWith("$$")) return ok(code);
       const followedByDigit = code !== null && code >= 48 && code <= 57;
       if (/^\$\s|\s\$$/.test(source) || followedByDigit) return nok(code);
+      // Two amounts, one with its `$` before and the other after: `between $10 and 20$`.
+      if (/^\$\d.*\s\p{L}+\s.*\d\s*[kmb]?\$$/isu.test(source) && !readsAsTex(source)) return nok(code);
 
       // `200 k$` is attached to its amount. A spaced `$` can open math after a number,
       // unless punctuation or a Markdown closer follows it, as in `500 $.` or `**500 $**`.
@@ -38,9 +41,14 @@ function remarkMathWithCurrency(this: Processor) {
   };
 }
 
+function remarkTexDelimiters(this: Processor) {
+  const data = this.data();
+  data.micromarkExtensions = [...(data.micromarkExtensions ?? []), texDelimiters];
+}
+
 // Agents write single newlines meaning line breaks (lists of lines, poems, logs). KaTeX draws the
 // math tokens in components/Markdown.tsx.
-export const remarkPlugins: PluggableList = [remarkCodeComments, remarkGfm, remarkMathWithCurrency, remarkBreaks, remarkFileCitations];
+export const remarkPlugins: PluggableList = [remarkCodeComments, remarkGfm, remarkMathWithCurrency, remarkTexDelimiters, remarkBreaks, remarkFileCitations];
 
 // As react-markdown builds its tree: raw HTML is kept, and shown as text.
 const processor = unified().use(remarkParse).use(remarkPlugins).use(remarkRehype, { allowDangerousHtml: true });

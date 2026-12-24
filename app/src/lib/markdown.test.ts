@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -120,6 +121,12 @@ test("dollar prices retain their signs and Markdown emphasis", () => {
   expect(markdownText("De $5 à $10, puis $2 + 3$.")).toBe("De $5 à $10, puis 2 + 3.");
 });
 
+test("two amounts are not a formula, whichever side their dollar is on", () => {
+  for (const text of ["Entre $10 et 20$ par mois", "De $5 à $10, puis 200 k$ et 3 $.", "Budget $100 (soit environ 95 €) contre 80$ avant"])
+    expect(markdownText(text)).toBe(text);
+  expect(markdownText("Pour $1 \\le i \\le 9$, $0, 1$ et $2 x + 3$")).toBe("Pour 1 \\le i \\le 9, 0, 1 et 2 x + 3");
+});
+
 test("a dollar after a price cannot open a formula across prose", () => {
   for (const [price, separator] of [["+150–500 $", " "], ["+150–500 $", "\n"], ["500$", " "]]) {
     const text = `${price}.${separator}Donc oui, les 200 k$ de crédits. Étape 2 $x^2$.`;
@@ -131,6 +138,12 @@ test("a dollar after a price cannot open a formula across prose", () => {
       '<annotation encoding="application/x-tex">x^2</annotation>',
     ]);
   }
+});
+
+test("the style sheet loaded is that of the KaTeX that draws", () => {
+  const drawing = createRequire(Bun.resolveSync("rehype-katex", import.meta.dir))("katex/package.json").version;
+  // Another version names its classes otherwise: subscripts are then as large as the rest.
+  expect(createRequire(import.meta.url)("katex/package.json").version).toBe(drawing);
 });
 
 test("a formula is drawn by KaTeX and a broken one stays as written", () => {
