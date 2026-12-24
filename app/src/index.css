@@ -144,13 +144,10 @@
   content: attr(data-name);
 }
 /* Maths (KaTeX): its serif is small and tight beside the interface's sans, so it is drawn a little
-   larger with room between lines. A formula only wraps between its terms, never inside a word. */
+   larger with room between lines. */
 .md .katex {
   font-size: 1.28em;
   line-height: 1.5;
-}
-.md .katex .base {
-  white-space: nowrap;
 }
 .md .katex-display {
   margin: 1.1em 0;

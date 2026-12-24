@@ -2,7 +2,7 @@
 // on its own. They give the tokens of `micromark-extension-math`, so that a formula is drawn, copied
 // and found the same way however it is written. It does not read a bare `\begin{…}`.
 import type {} from "micromark-extension-math";
-import type { Code, Construct, Extension, State } from "micromark-util-types";
+import type { Code, Construct, Extension, State, TokenizeContext } from "micromark-util-types";
 
 const BACKSLASH = 92;
 const PARENTHESIS = { open: 40, close: 41 };
@@ -49,10 +49,14 @@ const ending = (close: number): Construct => ({
   },
 });
 
+/** The texts whose end was read without a close: every later `\(` or `\[` would read it again. */
+const unclosed = new Map([PARENTHESIS, BRACKET].map(({ open }) => [open, new WeakSet<TokenizeContext>()]));
+
 /** Within a paragraph, a heading or a cell. */
 const inText: Construct = {
   name: "texText",
   tokenize(effects, ok, nok) {
+    const text = this;
     let source = "";
     let open: Code = null;
     let end = ending(PARENTHESIS.close);
@@ -63,7 +67,10 @@ const inText: Construct = {
     };
 
     const between: State = (code) => {
-      if (code === null) return nok(code);
+      if (code === null) {
+        unclosed.get(open!)!.add(text);
+        return nok(code);
+      }
       if (isLineEnding(code)) {
         source += "\n";
         effects.enter("lineEnding");
@@ -99,6 +106,7 @@ const inText: Construct = {
       effects.consume(code);
       return (next) => {
         if (next !== PARENTHESIS.open && next !== BRACKET.open) return nok(next);
+        if (unclosed.get(next)!.has(text)) return nok(next);
         open = next;
         if (next === BRACKET.open) end = ending(BRACKET.close);
         effects.consume(next);

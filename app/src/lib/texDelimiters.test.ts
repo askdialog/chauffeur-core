@@ -77,3 +77,13 @@ describe("what is not a formula stays as written", () => {
 test("a formula gives its source to find in a chat, however it is written", () => {
   expect(markdownText("Soit \\(c^* = \\max_j x_j\\) ici")).toBe("Soit c^* = \\max_j x_j ici");
 });
+
+test("delimiters that never close are read once, not once each", () => {
+  for (const text of ["\\(", "\\(a ", "x \\[ "]) {
+    const start = performance.now();
+    expect(formulas(text.repeat(8000))).toEqual([]);
+    expect(performance.now() - start).toBeLessThan(2000);
+  }
+  // One kind left open says nothing of the other, nor of the next paragraph.
+  expect(formulas("Un \\(x puis \\[y^2\\], \\(z\n\n\\(t\\)")).toEqual(["inline y^2", "inline t"]);
+});
