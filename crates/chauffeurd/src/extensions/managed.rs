@@ -1900,6 +1900,14 @@ for line in sys.stdin:
         .is_ok()
     }
 
+    /// Waits for the answers to what the engine asked as it started: one that finds the queue full
+    /// stops the engine, which could be waiting on it.
+    async fn settled(runtime: &Managed) {
+        version(runtime).await.unwrap();
+        let engine = runtime.0.process.lock().unwrap().clone().unwrap();
+        engine.drain_callbacks().await;
+    }
+
     /// Floods the engine with notifications until one is refused; how many it built.
     fn flood(runtime: &Managed) -> u32 {
         let padding = "x".repeat(4096);
@@ -1918,6 +1926,7 @@ for line in sys.stdin:
         let (_dir, daemon) = fixture();
         let runtime = installed(&daemon, "1.0.0");
         runtime.0.apply().await.unwrap();
+        settled(runtime).await;
         let (logs, _guard) = super::super::process::tests::capture_logs();
         runtime.0.notify("test.stall", || json!(1.5));
         let built = flood(runtime);
