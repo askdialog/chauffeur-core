@@ -52,7 +52,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [0010. Plan usage, lost logins and broken MCP servers](0010-plan-usage-logins-and-mcp-servers.md) | 2026-10-15 | accepted |
 | [0011. Sidebar order, sections, child folding and notification sounds](0011-sidebar.md) | 2026-10-16 | accepted |
 | [0012. Composer: steering, permission mode, drafts and prompt suggestions](0012-composer.md) | 2026-10-16 | accepted |
-| [0013. Background tasks and subagents in a chat](0013-background-tasks-and-subagents.md) | 2026-10-16 | accepted |
+| [0013. Background tasks and subagents in a chat](0013-background-tasks-and-subagents.md) | 2026-10-16 | accepted; the sidebar showing a workspace idle while a background subagent works superseded by [running-tasks-show-the-workspace-working](running-tasks-show-the-workspace-working.md) |
 | [0014. Linear tickets attached after creation](0014-linear-tickets-after-creation.md) | 2026-10-16 | accepted |
 | [0015. Attachments and the images agents look at](0015-attachments-and-images.md) | 2026-10-16 | accepted |
 | [0016. Keeping the machine awake while agents work](0016-keep-awake.md) | 2026-10-17 | accepted |
@@ -229,3 +229,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A Mac banner says the last message, and Chauffeur says when macOS blocks it](banners-say-the-last-message.md) | 2026-12-23 | accepted |
 | [A phone notification opens the conversation it is about](phone-notifications-open-their-conversation.md) | 2026-12-23 | accepted |
 | [Ultracode is a switch of each Claude chat, off by default](ultracode-per-chat.md) | 2026-12-23 | accepted |
+| [A workspace whose agent left a task running shows working](running-tasks-show-the-workspace-working.md) | 2026-12-24 | accepted |

@@ -1683,7 +1683,7 @@ async function notifyAttention(chat: ChatInfo, title: string, attention: Attenti
   const said = await client.call("workspace.wait", { workspace: chat.id, timeout_secs: 0 }).catch(() => null);
   // A chat that only waits on a declared session's login notifies when the user turned it on.
   if (attention === "needs_input" && !get().notifySessions && said && onlySessionRequests(said.open_requests, chat.id)) return;
-  const what = attentionText(attention, AGENT_SHORT_NAMES[chat.agent]);
+  const what = attentionText(attention, AGENT_SHORT_NAMES[chat.agent], chat.running_tasks);
   const text = (said && bannerText(attention, chat.id, said)) ?? chat.title;
   void notify(title, text ?? what, { workspace: chat.workspace_id, chat: chat.id }, attention, text ? what : undefined);
   playNotificationSound().catch(() => {});

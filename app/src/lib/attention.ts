@@ -31,14 +31,15 @@ export function notificationAttention(attention: Attention | null, routine?: Rou
   return routine === "silent" ? null : routine ?? attention;
 }
 
-export function attentionText(attention: Attention, agent: string): string {
+/** `runningTasks`: the subagents and commands the agent left running when its turn ended. */
+export function attentionText(attention: Attention, agent: string, runningTasks = 0): string {
   switch (attention) {
     case "needs_input":
       return `${agent} needs your input`;
     case "failed":
       return `${agent} stopped with an error`;
     case "finished":
-      return `${agent} finished`;
+      return runningTasks > 0 ? `${agent} is still working in the background` : `${agent} finished`;
   }
 }
 

@@ -283,6 +283,14 @@ impl ChatManager {
             .map_or(0, |tasks| tasks.len() as u32)
     }
 
+    /// Whether a subagent the chat's agent left in the background still works.
+    pub fn has_background_subagent(&self, chat_id: &str) -> bool {
+        self.background_subagents
+            .lock()
+            .unwrap()
+            .contains_key(chat_id)
+    }
+
     /// A chat as clients see it: with its running tasks and the permission mode its agent runs
     /// in, which only the daemon's memory holds, and its last activity, from the event log.
     fn as_seen(&self, mut chat: ChatInfo) -> ChatInfo {
@@ -4725,12 +4733,7 @@ impl ChatManager {
         if chat.status != ChatStatus::Idle || !self.is_live(&chat.id) {
             return Ok(true);
         }
-        if self
-            .background_subagents
-            .lock()
-            .unwrap()
-            .contains_key(&chat.id)
-        {
+        if self.has_background_subagent(&chat.id) {
             return Ok(false);
         }
         let turn_ended = self.last_seq(&chat.id, "turn_ended")?;

@@ -3,6 +3,7 @@
 // one leaves the sidebar.
 
 import type { SectionInfo, WorkspaceInfo } from "@chauffeur/protocol";
+import { shownActivity } from "./workspaceActivity";
 
 export type SidebarRow = { workspace: WorkspaceInfo; depth: number };
 
@@ -113,7 +114,7 @@ export function visibleRows(groups: SidebarGroup[], collapsed: ReadonlySet<strin
 export function foldedIndicator(rows: SidebarRow[]): { working: boolean; needsInput: boolean } {
   const ready = rows.map((r) => r.workspace).filter((w) => w.state === "ready");
   return {
-    working: ready.some((w) => w.activity === "working"),
+    working: ready.some((w) => shownActivity(w) === "working"),
     needsInput: ready.some((w) => w.activity === "needs_input"),
   };
 }

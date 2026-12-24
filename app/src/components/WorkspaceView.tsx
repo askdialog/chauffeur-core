@@ -123,7 +123,7 @@ function Header({ workspace, session }: { workspace: WorkspaceInfo; session: Wor
             {status.label}
           </Badge>
         )}
-        {workspace.state === "ready" && workspace.activity !== "idle" && (
+        {workspace.state === "ready" && status.tone !== "idle" && (
           <Badge tone={status.tone === "attention" ? "attention" : status.tone === "danger" ? "danger" : "working"}>
             {status.label}
           </Badge>

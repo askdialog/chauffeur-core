@@ -1,7 +1,7 @@
 # 0013. Background tasks and subagents in a chat
 
 - **Date:** 2026-10-16 (also 2026-10-17, 2026-10-18)
-- **Status:** accepted
+- **Status:** accepted; the sidebar showing a workspace idle while a background subagent works superseded by [running-tasks-show-the-workspace-working](running-tasks-show-the-workspace-working.md)
 
 ## Context
 

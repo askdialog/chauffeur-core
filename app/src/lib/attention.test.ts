@@ -36,6 +36,10 @@ describe("chatAttention", () => {
   test("texts", () => {
     expect(attentionText("needs_input", "Claude")).toBe("Claude needs your input");
     expect(attentionText("finished", "Codex")).toBe("Codex finished");
+    // Its turn ended, a subagent or a command goes on.
+    expect(attentionText("finished", "Claude", 1)).toBe("Claude is still working in the background");
+    expect(attentionText("needs_input", "Claude", 1)).toBe("Claude needs your input");
+    expect(attentionText("failed", "Claude", 1)).toBe("Claude stopped with an error");
   });
 });
 

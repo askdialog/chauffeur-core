@@ -98,6 +98,7 @@ import {
   upsertWorkspace,
   useApp,
 } from "@/state/app";
+import { shownActivity } from "@/lib/workspaceActivity";
 import { colorChoices, palette } from "@/lib/workspaceColors";
 import { ArchiveDialog, archiveWorkspace } from "./ArchiveDialog";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
@@ -1655,9 +1656,10 @@ function RowBadge({ workspace }: { workspace: WorkspaceInfo }) {
     );
   if (workspace.state === "cleanup_failed") return <Badge tone="danger">cleanup failed</Badge>;
   if (workspace.state !== "ready") return null;
-  if (workspace.activity === "needs_input") return <Badge tone="attention">needs input</Badge>;
-  if (workspace.activity === "error") return <Badge tone="danger">error</Badge>;
-  if (workspace.activity === "working")
+  const activity = shownActivity(workspace);
+  if (activity === "needs_input") return <Badge tone="attention">needs input</Badge>;
+  if (activity === "error") return <Badge tone="danger">error</Badge>;
+  if (activity === "working")
     return (
       <span title="Working" className="text-working">
         <Spinner size={11} />

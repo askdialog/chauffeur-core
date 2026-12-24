@@ -8,6 +8,7 @@ import type { WorkspaceInfo } from "@chauffeur/protocol";
 import { XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { workspaceName } from "@/lib/format";
+import { shownActivity } from "@/lib/workspaceActivity";
 import { archiveWorkspace, useApp } from "@/state/app";
 import { Button, Modal } from "./ui";
 
@@ -93,7 +94,7 @@ export function ArchiveDialog({
               {children.map(workspaceName).join(", ")}.
             </p>
           )}
-          {workspace.activity === "working" && (
+          {shownActivity(workspace) === "working" && (
             <p className="text-attention">An agent is working in this workspace.</p>
           )}
           <p className="text-faint">It goes on in the background; the workspace's log shows each step.</p>
