@@ -15,9 +15,10 @@ const charOf = (code: Code) => (code === null || code === -1 ? "" : code === -2 
 
 /** Markdown also escapes a bracket to show it (`\[to do\]`): only what reads as TeX is a formula. */
 const TEX = /\\[a-z]|[\^=+<>]|_(?:\{|\w\b)/i;
+export const readsAsTex = (source: string) => TEX.test(source);
 /** Nobody needs to escape a parenthesis to show it, but a pattern does: `\(foo\)`. */
 const reads = (source: string, open: Code) =>
-  TEX.test(source) || (open === PARENTHESIS.open && source.trim() !== "" && !/\p{Ll}{3}/u.test(source));
+  readsAsTex(source) || (open === PARENTHESIS.open && source.trim() !== "" && !/\p{Ll}{3}/u.test(source));
 
 const nextLineOfTheSameBlock: Construct = {
   partial: true,
@@ -152,7 +153,7 @@ const inFlow: Construct = {
     };
 
     const lineEnd: State = (code) => {
-      if (onFirstLine && first.trim() !== "" && !TEX.test(first)) return nok(code);
+      if (onFirstLine && first.trim() !== "" && !readsAsTex(first)) return nok(code);
       if (interrupt) return ok(code);
       onFirstLine = false;
       return code === null ? done(code) : effects.attempt(nextLineOfTheSameBlock, line, done)(code);
@@ -186,7 +187,7 @@ const inFlow: Construct = {
         return tail;
       }
       if (code !== null && !isLineEnding(code)) return nok(code);
-      return onFirstLine && !TEX.test(first) ? nok(code) : done(code);
+      return onFirstLine && !readsAsTex(first) ? nok(code) : done(code);
     };
     const done: State = (code) => {
       effects.exit("mathFlow");
