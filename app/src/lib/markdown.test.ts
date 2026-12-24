@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -131,6 +132,12 @@ test("a dollar after a price cannot open a formula across prose", () => {
       '<annotation encoding="application/x-tex">x^2</annotation>',
     ]);
   }
+});
+
+test("the style sheet loaded is that of the KaTeX that draws", () => {
+  const drawing = createRequire(Bun.resolveSync("rehype-katex", import.meta.dir))("katex/package.json").version;
+  // Another version names its classes otherwise: subscripts are then as large as the rest.
+  expect(createRequire(import.meta.url)("katex/package.json").version).toBe(drawing);
 });
 
 test("a formula is drawn by KaTeX and a broken one stays as written", () => {
