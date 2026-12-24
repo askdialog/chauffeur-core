@@ -155,6 +155,8 @@ describe("sections", () => {
     expect(
       foldedIndicator(rows(ws("a", "08:00", { activity: "working" }), ws("b", "09:00", { activity: "needs_input" }))),
     ).toEqual({ working: true, needsInput: true });
+    // A background subagent counts once its agent's turn ended.
+    expect(foldedIndicator(rows(ws("a", "08:00", { activity: "idle", running_tasks: 1 })))).toEqual({ working: true, needsInput: false });
     // Only a ready workspace's agents count.
     expect(foldedIndicator(rows(ws("a", "08:00", { activity: "working", state: "creating" })))).toEqual({
       working: false,

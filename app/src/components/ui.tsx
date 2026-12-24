@@ -3,6 +3,7 @@ import { Check, ChevronDown, Loader2, Lock, PenTool, X } from "lucide-react";
 import { type ComponentPropsWithRef, type ReactNode, useEffect, useLayoutEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { dialogControls } from "@/lib/dialogFocus";
+import { shownActivity } from "@/lib/workspaceActivity";
 
 export function cx(...classes: Array<string | false | null | undefined>): string {
   return classes.filter(Boolean).join(" ");
@@ -149,7 +150,7 @@ export function workspaceStatus(workspace: WorkspaceInfo): {
     case "cleanup_failed":
       return { tone: "danger", pulse: false, label: "Cleanup failed" };
     case "ready":
-      return activityStatus(workspace.activity);
+      return activityStatus(shownActivity(workspace));
   }
 }
 

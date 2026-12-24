@@ -2976,6 +2976,12 @@ impl WorkspaceManager {
                 row.slug
             )));
         }
+        if !force && chats.iter().any(|c| d.chats.has_background_subagent(&c.id)) {
+            return Err(Error::Conflict(format!(
+                "a subagent is working in {}: stop it or archive with force",
+                row.slug
+            )));
+        }
         Ok(())
     }
 

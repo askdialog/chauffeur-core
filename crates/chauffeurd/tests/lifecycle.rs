@@ -5637,6 +5637,7 @@ async fn agent_tasks_are_counted_stopped_and_ended_with_their_session() {
 async fn a_chat_works_while_its_agent_runs_a_turn_not_while_only_a_background_subagent_does() {
     use chauffeur_protocol::events::{ChatEvent, TaskKind};
     use chauffeur_protocol::model::{Activity, ChatStatus, RequestResponse, TurnOutcome};
+    use chauffeurd::Error;
     let f = fixture(47620);
     let d = &f.daemon;
     let log = f.root.join("sidecar.log");
@@ -5699,6 +5700,16 @@ async fn a_chat_works_while_its_agent_runs_a_turn_not_while_only_a_background_su
     let workspace = d.workspaces.get(&ws.id).unwrap();
     assert_eq!(workspace.activity, Activity::Idle);
     assert_eq!(workspace.running_tasks, 1);
+    // Archiving would cut the subagent's work: refused as during a turn, unless forced.
+    let refused = d.workspaces.archive_in_background(&ws.id, false);
+    assert!(
+        matches!(&refused, Err(Error::Conflict(why)) if why.contains("a subagent is working")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        d.workspaces.get(&ws.id).unwrap().state,
+        WorkspaceState::Ready
+    );
     // `wait` returns: the agent's turn ended.
     let waited = d
         .workspaces
