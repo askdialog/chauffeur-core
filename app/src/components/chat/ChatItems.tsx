@@ -23,7 +23,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { createContext, memo, type ReactNode, useContext, useState } from "react";
+import { createContext, memo, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
 import { ElicitationCard } from "./ElicitationCard";
 import { SessionRequestCard } from "./SessionRequestCard";
 import { ShareCommentCards } from "./ShareComments";
@@ -1163,6 +1163,34 @@ function Notice({ item }: { item: NoticeItem }) {
   );
 }
 
+function TurnError({ message }: { message: string }) {
+  const text = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflow, setOverflow] = useState(false);
+  useLayoutEffect(() => {
+    const node = text.current;
+    if (!node || expanded) return;
+    const measure = () => setOverflow(node.scrollHeight > node.clientHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [message, expanded]);
+
+  return (
+    <div className="mt-1 text-[12px]">
+      <div ref={text} className={cx("whitespace-pre-wrap selectable [overflow-wrap:anywhere]", !expanded && "line-clamp-3", expanded ? "text-muted" : "text-danger", !overflow && "text-center")}>
+        {message}
+      </div>
+      {overflow && (
+        <button type="button" aria-expanded={expanded} className="text-muted hover:text-fg" onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Hide error details" : "Show error details"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function TurnSummary({ item }: { item: TurnItem }) {
   const forkTurn = useContext(ForkTurnContext);
   const parts = [
@@ -1195,7 +1223,7 @@ function TurnSummary({ item }: { item: TurnItem }) {
           </button>
         )}
       </div>
-      {item.error && <div className="mt-1 text-center text-[12px] text-danger selectable">{item.error}</div>}
+      {item.error && <TurnError message={item.error} />}
       {item.remedy === "update_codex" && <UpdateCodexRemedy />}
     </div>
   );

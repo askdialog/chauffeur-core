@@ -43,6 +43,18 @@ function e(event: ChatEvent): EventEnvelope {
 }
 
 describe("reduceChat", () => {
+  test("a failed turn does not repeat its final reply as an error", () => {
+    const reply = p({ type: "assistant_text", message_id: "m", text: "A **reply**", parent_tool_use_id: null });
+    const failed = (error: string) => p({ type: "turn_ended", outcome: "error", duration_ms: 1, cost_usd: null, context_tokens: null, error });
+    const view = buildChatView([reply, failed("A **reply**\n")]);
+    expect(view.items).toMatchObject([
+      { kind: "assistant", text: "A **reply**" },
+      { kind: "turn", outcome: "error", error: null },
+    ]);
+    expect(buildChatView([reply, failed("Connection lost")]).items.at(-1)).toMatchObject({ error: "Connection lost" });
+    expect(buildChatView([reply, failed("Connection lost"), failed("A **reply**")]).items.at(-1)).toMatchObject({ error: "A **reply**" });
+  });
+
   test("switching provider keeps the conversation and cost, clears context and disables old session forks", () => {
     const view = buildChatView([
       p({ type: "user_message", text: "keep this", queued: false }),

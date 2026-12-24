@@ -664,7 +664,7 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
             costEstimated: estimated,
             tokens: turnTokens,
             contextTokens: event.context_tokens,
-            error: event.error,
+            error: turnError(items, event.error),
             remedy: event.remedy ?? null,
             forkable: event.outcome === "success" && event.fork_point != null,
           },
@@ -872,6 +872,20 @@ function replace(view: ChatView, index: number, item: ChatItem): ChatView {
   const items = view.items.slice();
   items[index] = item;
   return { ...view, items };
+}
+
+// An agent can report its final reply as the failure reason. Keep the failed
+// status, but show that reply only once, including when replaying old chats.
+function turnError(items: ChatItem[], error: string | null): string | null {
+  if (!error) return error;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === "turn" || item.kind === "user") break;
+    if (item.kind === "assistant" && item.depth === 0) {
+      return item.text.trim() === error.trim() ? null : error;
+    }
+  }
+  return error;
 }
 
 function findLast(items: ChatItem[], predicate: (item: ChatItem) => boolean): number {
