@@ -74,6 +74,12 @@ describe("what is not a formula stays as written", () => {
   });
 });
 
+test("a close refused to one opening is still offered to the next", () => {
+  expect(formulas("Le motif \\(foo \\(x\\)")).toEqual(["inline x"]);
+  expect(formulas("\\[\nx^2\n\\] suite, puis \\[y^2\\]")).toEqual(["inline x^2", "inline y^2"]);
+  expect(formulas("\\[\nx^2\n\\] suite\n\n\\[\ny^2\n\\]")).toEqual(["inline x^2", "display y^2"]);
+});
+
 test("a formula gives its source to find in a chat, however it is written", () => {
   expect(markdownText("Soit \\(c^* = \\max_j x_j\\) ici")).toBe("Soit c^* = \\max_j x_j ici");
 });
@@ -82,6 +88,12 @@ test("delimiters that never close are read once, not once each", () => {
   for (const text of ["\\(", "\\(a ", "x \\[ "]) {
     const start = performance.now();
     expect(formulas(text.repeat(8000))).toEqual([]);
+    expect(performance.now() - start).toBeLessThan(2000);
+  }
+  // Closed, but by what makes no formula.
+  for (const [text, end] of [["\\[\n", "\\] suite"], ["\\[ mot ", "\\]"], ["\\(mot ", "\\)"], ["> \\[\n", "> \\] suite"]] as const) {
+    const start = performance.now();
+    expect(formulas(text.repeat(8000) + end)).toEqual([]);
     expect(performance.now() - start).toBeLessThan(2000);
   }
   // One kind left open says nothing of the other, nor of the next paragraph.

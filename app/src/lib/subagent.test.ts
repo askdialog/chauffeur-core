@@ -182,6 +182,21 @@ describe("an Agent call's result", () => {
     const summary = subagentSummary(view, { toolUseId: "toolu_h", agentId: null }, liveItems(view, "toolu_h"), Date.now());
     expect(summary).toMatchObject({ status: "completed", report: "All three paragraphs written." });
   });
+
+  test("resumed, it shows no report until it hands back anew", () => {
+    // As the transcript's reader gives it: without the messages the subagent received.
+    const handsBack = (message: string): ChatEvent => ({ type: "tool_call", tool_use_id: message, name: "SubagentHandback", input: { message }, parent_tool_use_id: null });
+    const says = (text: string): ChatEvent => ({ type: "assistant_text", message_id: text, text, parent_tool_use_id: null });
+    let view = buildChatView([
+      p({ type: "tool_call", tool_use_id: "toolu_send", name: "SendMessage", input: { to: "a1", message: "Check the last file too" }, parent_tool_use_id: null }),
+      p({ type: "task_started", task_id: "a1", kind: "subagent", description: "Review", subagent_type: "fork", tool_use_id: "toolu_send", background: true, parent_task_id: null }),
+    ]);
+    const report = (...events: ChatEvent[]) => subagentSummary(view, { toolUseId: "toolu_send", agentId: "a1" }, transcriptItems(events), Date.now()).report;
+    expect(report(handsBack("First report."), says("Reading the last file."))).toBeNull();
+    view = reduceChat(view, p({ type: "task_ended", task_id: "a1", status: "completed", summary: null }));
+    // A closing word after the report does not replace it.
+    expect(report(handsBack("First report."), says("Reading the last file."), handsBack("Second report."), says("Delivered."))).toBe("Second report.");
+  });
 });
 
 describe("the panel", () => {
