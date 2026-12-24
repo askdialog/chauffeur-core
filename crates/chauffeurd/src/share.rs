@@ -653,29 +653,33 @@ impl Shares {
 
     /// Starts the links of the shares alive in the store: at the daemon's start.
     pub fn resume(self: &Arc<Self>) {
+        // Read before any share ends below: its own end already asks the service for that stop.
+        let past = self.unconfirmed_stops();
         let rows = self.d().store.design_shares_live().unwrap_or_default();
         for row in rows {
             self.spawn(row);
         }
-        let shares = self.clone();
-        tokio::spawn(async move { shares.confirm_past_stops().await });
+        if let Some(past) = past {
+            let shares = self.clone();
+            tokio::spawn(async move { shares.confirm_stops(past).await });
+        }
     }
 
-    /// An earlier version recorded a stop whatever the service answered, so a link told stopped
-    /// may still open: asks for each again, until all are confirmed once.
-    async fn confirm_past_stops(&self) {
+    /// The stops an earlier version recorded whatever the service answered, so that a link told
+    /// stopped may still open. None once they are all confirmed.
+    fn unconfirmed_stops(&self) -> Option<Vec<String>> {
         let store = &self.d().store;
         if !matches!(store.kv_get(STOPS_CONFIRMED_KEY), Ok(None)) {
-            return;
+            return None;
         }
-        let Ok((designs, workspaces)) = store.stopped_shares() else {
-            return;
-        };
-        let mut left: Vec<String> = designs
-            .iter()
-            .map(|id| format!("shares/{id}"))
-            .chain(workspaces.iter().map(|id| format!("workspace-shares/{id}")))
-            .collect();
+        let (designs, workspaces) = store.stopped_shares().ok()?;
+        let designs = designs.iter().map(|id| format!("shares/{id}"));
+        let workspaces = workspaces.iter().map(|id| format!("workspace-shares/{id}"));
+        Some(designs.chain(workspaces).collect())
+    }
+
+    /// Asks for each stop again until the service took them all, once.
+    async fn confirm_stops(&self, mut left: Vec<String>) {
         let mut wait = FIRST_STOP_WAIT;
         loop {
             let mut refused = Vec::new();
@@ -691,7 +695,7 @@ impl Shares {
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(MAX_STOP_WAIT);
         }
-        if let Err(error) = store.kv_set(STOPS_CONFIRMED_KEY, "1") {
+        if let Err(error) = self.d().store.kv_set(STOPS_CONFIRMED_KEY, "1") {
             tracing::warn!(%error, "could not record that the past stops are confirmed");
         }
     }
