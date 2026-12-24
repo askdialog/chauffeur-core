@@ -115,6 +115,19 @@ describe("a subagent's view", () => {
     expect(parseAgentResult("Async agent launched successfully.\nagentId: abg (x)")).toEqual({ report: null, agentId: "abg", toolUses: null, durationMs: null });
   });
 
+  test("resumed by a message: what answers the message is no report, its last message is", () => {
+    let view = buildChatView([
+      p({ type: "tool_call", tool_use_id: "toolu_send", name: "SendMessage", input: { to: "a1", message: "Go on" }, parent_tool_use_id: null }),
+      p({ type: "task_started", task_id: "a1", kind: "subagent", description: "Follow-up questions", subagent_type: "fork", tool_use_id: "toolu_send", background: true, parent_task_id: null }),
+      p({ type: "tool_result", tool_use_id: "toolu_send", output: '{"success":true,"message":"Resuming agent a1","resumedAgentId":"a1"}', is_error: false }),
+    ]);
+    const target = { toolUseId: "toolu_send", agentId: "a1" };
+    expect(subagentSummary(view, target, [], Date.now())).toMatchObject({ status: "running", description: "Follow-up questions", report: null });
+    view = reduceChat(view, p({ type: "task_ended", task_id: "a1", status: "completed", summary: null }));
+    const transcript = transcriptItems([{ type: "assistant_text", message_id: "x:0", text: "18 of 18.", parent_tool_use_id: null }]);
+    expect(subagentSummary(view, target, transcript, Date.now())).toMatchObject({ status: "completed", report: "18 of 18." });
+  });
+
   test("an older chat without task events: done or failed by its result", () => {
     const view = buildChatView([
       p({ type: "tool_call", tool_use_id: "toolu_old", name: "Task", input: { description: "Old", prompt: "Go" }, parent_tool_use_id: null }),
