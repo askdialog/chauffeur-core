@@ -44,14 +44,21 @@ pub struct Sessions {
     requests: Mutex<HashMap<Key, Arc<Request>>>,
     /// Woken at each check, for the requests waiting on one.
     checked_again: tokio::sync::Notify,
+    /// The sessions each chat's requests asked for and nobody logged in to in time, until the
+    /// chat's turn ends (a routine's run tries again later).
+    unanswered: Mutex<HashMap<String, Vec<String>>>,
 }
 
 /// A request asking the user to log in to a session: open until the session holds, the user
 /// declines, or nobody answers within `REQUEST_TIMEOUT`.
 struct Request {
     id: String,
+    /// The chat it is asked in.
+    chat: String,
     auto_started: std::sync::atomic::AtomicBool,
     declined: tokio::sync::Notify,
+    /// The turn that needed it ended (a routine's run): nobody waits for it any more.
+    withdrawn: tokio::sync::Notify,
     outcome: tokio::sync::watch::Sender<Option<Outcome>>,
 }
 
@@ -60,6 +67,7 @@ enum Outcome {
     Holds,
     Declined,
     Unanswered,
+    Withdrawn,
 }
 
 #[derive(Clone)]
@@ -243,6 +251,9 @@ impl Sessions {
             Outcome::Unanswered => Err(Error::Conflict(format!(
                 "nobody logged in to {label} within 15 minutes: stop what needed it, and say so"
             ))),
+            Outcome::Withdrawn => Err(Error::Conflict(format!(
+                "the request to log in to {label} was withdrawn when the turn that asked for it ended"
+            ))),
         }
     }
 
@@ -263,8 +274,10 @@ impl Sessions {
         let (outcome, receiver) = tokio::sync::watch::channel(None);
         let request = Arc::new(Request {
             id: format!("session-{}", uuid::Uuid::new_v4()),
+            chat: chat.id.clone(),
             auto_started: Default::default(),
             declined: tokio::sync::Notify::new(),
+            withdrawn: tokio::sync::Notify::new(),
             outcome,
         });
         requests.insert(key.clone(), request.clone());
@@ -283,10 +296,17 @@ impl Sessions {
         tokio::spawn(async move {
             let outcome = sessions.wait_for(&d, &row, &session, &request).await;
             sessions.requests.lock().unwrap().remove(&key);
+            if outcome == Outcome::Unanswered {
+                let mut unanswered = sessions.unanswered.lock().unwrap();
+                let names = unanswered.entry(chat.id.clone()).or_default();
+                if !names.contains(&session.name) {
+                    names.push(session.name.clone());
+                }
+            }
             let resolved = match outcome {
                 Outcome::Holds => "answered",
                 Outcome::Declined => "denied",
-                Outcome::Unanswered => "cancelled",
+                Outcome::Unanswered | Outcome::Withdrawn => "cancelled",
             };
             d.chats.on_event(
                 &chat.id,
@@ -319,6 +339,7 @@ impl Sessions {
             tokio::select! {
                 _ = checked => {}
                 _ = request.declined.notified() => return Outcome::Declined,
+                _ = request.withdrawn.notified() => return Outcome::Withdrawn,
                 _ = tokio::time::sleep(CHECK_FRESH) => self.run_check(d, row, session).await,
                 _ = tokio::time::sleep_until(deadline) => return Outcome::Unanswered,
             }
@@ -342,6 +363,38 @@ impl Sessions {
         };
         request.declined.notify_one();
         true
+    }
+
+    /// Withdraws the requests still open in a chat whose turn ended, and says which sessions its
+    /// requests asked for without anybody logging in: those withdrawn, and those left unanswered
+    /// since its last call. Declined ones are not listed: the user chose.
+    pub fn end_of_turn(&self, chat: &str) -> Vec<String> {
+        let mut names = self
+            .unanswered
+            .lock()
+            .unwrap()
+            .remove(chat)
+            .unwrap_or_default();
+        for ((_, name), request) in self.requests.lock().unwrap().iter() {
+            if request.chat == chat {
+                request.withdrawn.notify_one();
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        }
+        names
+    }
+
+    /// Forgets what a chat's requests left unanswered: a chat that is no routine's run.
+    pub fn forget_unanswered(&self, chat: &str) {
+        self.unanswered.lock().unwrap().remove(chat);
+    }
+
+    /// The names of the sessions a workspace declares, without checking them.
+    pub fn names(&self, d: &Arc<Daemon>, workspace: &str) -> Result<Vec<String>> {
+        let (_, declared) = declared(d, workspace)?;
+        Ok(declared.into_iter().map(|session| session.name).collect())
     }
 
     fn checked(&self, workspace_id: &str, name: &str) -> Option<Checked> {

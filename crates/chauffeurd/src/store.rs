@@ -751,6 +751,13 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
         conn.execute_batch("ALTER TABLE workspace_transfers ADD COLUMN discard TEXT")?;
     }
     if !conn
+        .prepare("SELECT 1 FROM pragma_table_info('routines') WHERE name='retry_at'")?
+        .exists([])?
+    {
+        // When a routine runs again a scheduled run that missed a login (routines.rs).
+        conn.execute_batch("ALTER TABLE routines ADD COLUMN retry_at TEXT")?;
+    }
+    if !conn
         .prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name='execution_fence'")?
         .exists([])?
     {
