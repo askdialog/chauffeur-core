@@ -235,7 +235,18 @@ pub struct RoutineEditParams {
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
 #[ts(export)]
 #[ts(optional_fields)]
+pub struct RoutineModel {
+    pub agent: AgentKind,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[ts(optional_fields)]
 pub struct RoutineUpdateSettingsParams {
+    // Omit to keep the current choice. Missing model or effort inside resets it to the agent default.
+    pub run_model: Option<RoutineModel>,
     pub routine: String,
     pub expected_version: u32,
     pub notifications: RoutineNotifications,

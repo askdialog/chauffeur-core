@@ -569,6 +569,7 @@ export type { RoutineFindParams } from "./RoutineFindParams";
 export type { RoutineFindRun } from "./RoutineFindRun";
 export type { RoutineHistory } from "./RoutineHistory";
 export type { RoutineInfo } from "./RoutineInfo";
+export type { RoutineModel } from "./RoutineModel";
 export type { RoutineNotification } from "./RoutineNotification";
 export type { RoutineNotifications } from "./RoutineNotifications";
 export type { RoutineParams } from "./RoutineParams";

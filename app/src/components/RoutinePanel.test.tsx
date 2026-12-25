@@ -232,3 +232,41 @@ domTest(
     }
   },
 );
+
+domTest(
+  "changing the model previews the next runs' agent and effort and saves only on confirmation",
+  import.meta.path,
+  async ({ render, click, until }) => {
+    const { RoutinePanel } = await import("./RoutinePanel");
+    const { client, useApp } = await import("@/state/app");
+    const choice = { agent: "codex" as const, model: "gpt", effort: "high" };
+    useApp.setState({ models: [], loadout: [{ ...choice, fast: true }] });
+    const candidate = { ...routine, file: "new model", spec: { ...routine.spec, ...choice } };
+    const requests: boolean[] = [];
+    const rpc = spyOn(client, "call").mockImplementation(async (method, params) => {
+      if (method === "routine.history") return history;
+      if (method === "models.list") return { agents: [] };
+      if (method === "routine.update_settings" && "notify_on_failure" in params) {
+        expect(params.expected_version).toBe(3);
+        expect(params.run_model).toEqual(choice);
+        requests.push(!!params.preview);
+        return params.preview ? candidate : { ...candidate, version: 4 };
+      }
+      throw new Error(`Unexpected RPC ${method}`);
+    });
+    try {
+      await render(<RoutinePanel workspace={workspace} routine={routine} />);
+      await click('[aria-label="Edit model"]');
+      await click('[data-testid="model-picker"]');
+      expect(document.querySelector("[data-popover]")?.textContent).not.toContain("Fast");
+      await click('[data-popover] [role="option"]');
+      await until(() => file() === candidate.file);
+      expect(requests).toEqual([true]);
+      await click('[data-testid="routine-save"]');
+      await until(() => requests.length === 2);
+      expect(requests).toEqual([true, false]);
+    } finally {
+      rpc.mockRestore();
+    }
+  },
+);

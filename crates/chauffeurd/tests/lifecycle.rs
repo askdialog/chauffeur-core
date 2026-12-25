@@ -23382,6 +23382,7 @@ async fn saving_a_routine_schedule_resets_its_due_cursor_only_when_the_active_sc
         expected_version: 1,
         notifications: RoutineNotifications::ChatOpen,
         notify_on_failure: true,
+        run_model: None,
         schedule: None,
         preview: None,
     };

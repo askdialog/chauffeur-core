@@ -1069,7 +1069,13 @@ fn patch_settings(
         }
     }
 
-    if current.notifications == params.notifications
+    let run_model = params.run_model.as_ref().filter(|choice| {
+        choice.agent != current.agent
+            || choice.model != current.model
+            || choice.effort != current.effort
+    });
+    if run_model.is_none()
+        && current.notifications == params.notifications
         && current.notify_on_failure == params.notify_on_failure
         && params
             .schedule
@@ -1079,6 +1085,23 @@ fn patch_settings(
         return Ok(file.to_owned());
     }
     let mut doc: DocumentMut = file.parse().map_err(anyhow::Error::from)?;
+    if let Some(choice) = run_model {
+        if choice.agent != current.agent {
+            replace(doc.as_table_mut(), "agent", choice.agent.as_str().into());
+        }
+        for (key, old, new) in [
+            ("model", &current.model, &choice.model),
+            ("effort", &current.effort, &choice.effort),
+        ] {
+            if old != new {
+                if let Some(value) = new {
+                    replace(doc.as_table_mut(), key, value.as_str().into());
+                } else {
+                    doc.remove(key);
+                }
+            }
+        }
+    }
     if current.notifications != params.notifications {
         replace(
             doc.as_table_mut(),
@@ -1758,6 +1781,8 @@ notifications = 'every_run'
 schedule.times = []
 """
 repos = ['repo']
+model = 'previous' # selected
+effort = 'high'
 'schedule'.times = ["08:00"] # local
 schedule.days = ['mon'] # unchanged
 "#;
@@ -1769,6 +1794,11 @@ schedule.days = ['mon'] # unchanged
         let params = RoutineUpdateSettingsParams {
             routine: "r".into(),
             expected_version: 1,
+            run_model: Some(chauffeur_protocol::routines::RoutineModel {
+                agent: AgentKind::Codex,
+                model: Some("gpt".into()),
+                effort: None,
+            }),
             schedule: Some(schedule.clone()),
             notifications: RoutineNotifications::ChatOpen,
             notify_on_failure: true,
@@ -1776,6 +1806,10 @@ schedule.days = ['mon'] # unchanged
         };
         let patched = patch_settings(file, &old, &params).unwrap();
         let spec = parse(&patched).unwrap();
+        assert_eq!(spec.agent, AgentKind::Codex);
+        assert_eq!(spec.model.as_deref(), Some("gpt"));
+        assert!(spec.effort.is_none());
+        assert!(patched.contains("# selected"));
         assert_eq!(spec.schedule, schedule);
         assert_eq!(spec.notifications, RoutineNotifications::ChatOpen);
         assert!(spec.notify_on_failure);
