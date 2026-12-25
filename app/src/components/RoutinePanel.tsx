@@ -68,8 +68,7 @@ export function RoutinePanel({ workspace, routine }: { workspace: WorkspaceInfo;
               </Badge>
             </div>
             <p className="mt-1 text-[12px] text-muted">
-              {routine.spec.agent}
-              {routine.spec.model ? ` ${routine.spec.model}` : ""} · {routine.spec.permission_mode.replace("_", " ")}
+              Permissions · {routine.spec.permission_mode.replace("_", " ")}
             </p>
             {routine.error && (
               <p className="mt-1 text-[12px] text-danger">The last scheduled run could not start: {routine.error}</p>

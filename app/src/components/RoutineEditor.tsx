@@ -1,15 +1,22 @@
 import type { RoutineInfo, RoutineRun, RoutineUpdateSettingsParams } from "@chauffeur/protocol";
-import { Bell, Check, Clock, Pencil } from "lucide-react";
+import { Bell, Check, Clock, Cpu, Pencil } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { AGENT_SHORT_NAMES } from "@/lib/models";
 import { errorMessage } from "@/lib/rpc";
 import { sameSchedule, scheduleText, whenText } from "@/lib/routines";
 import { client, upsertRoutine } from "@/state/app";
+import { ModelPicker } from "./ModelPicker";
 import { RoutineHistoryPanel } from "./RoutineHistoryPanel";
 import { policyText, RoutineNotifications } from "./RoutineNotifications";
 import { RoutineScheduleFields } from "./RoutineScheduleFields";
 import { Button, Spinner } from "./ui";
 
-type Section = "schedule" | "notifications";
+const sections = [
+  { key: "model", label: "Model", Icon: Cpu },
+  { key: "schedule", label: "Schedule", Icon: Clock },
+  { key: "notifications", label: "Notifications", Icon: Bell },
+] as const;
+type Section = (typeof sections)[number]["key"];
 type Candidate = { params: RoutineUpdateSettingsParams; result?: RoutineInfo; error?: string };
 
 export function RoutineEditor({
@@ -36,9 +43,14 @@ export function RoutineEditor({
   const textarea = useRef<HTMLTextAreaElement>(null);
   const policy = routine.spec.notifications ?? "every_run";
   const failures = routine.spec.notify_on_failure ?? false;
+  const { agent, model, effort } = routine.spec;
+  const choice = params?.run_model ?? routine.spec;
   const changed =
     params &&
-    (params.notifications !== policy ||
+    (choice.agent !== agent ||
+      choice.model !== model ||
+      choice.effort !== effort ||
+      params.notifications !== policy ||
       params.notify_on_failure !== failures ||
       (params.schedule && !sameSchedule(params.schedule, routine.spec.schedule)));
   const stale = params != null && params.expected_version !== routine.version;
@@ -136,7 +148,22 @@ export function RoutineEditor({
         }
       }}
     >
-      {section === "schedule" ? (
+      {section === "model" ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="w-full max-w-[280px]">
+            <ModelPicker
+              field
+              offersFast={false}
+              disabled={locked}
+              value={{ agent: choice.agent, model: choice.model ?? null, effort: choice.effort ?? null, fast: false }}
+              onChange={({ agent, model, effort }) =>
+                change({ ...params, run_model: { agent, model: model ?? undefined, effort: effort ?? undefined } })
+              }
+            />
+          </div>
+          <span className="text-muted">Applies to future runs.</span>
+        </div>
+      ) : section === "schedule" ? (
         <>
           <RoutineScheduleFields
             schedule={params.schedule ?? routine.spec.schedule}
@@ -203,10 +230,8 @@ export function RoutineEditor({
         aria-label="Routine settings"
         className="divide-y divide-line overflow-hidden rounded-md border border-line bg-panel text-[12px] text-fg"
       >
-        {(["schedule", "notifications"] as const).map((which) => {
+        {sections.map(({ key: which, label, Icon }) => {
           const isTime = which === "schedule";
-          const Icon = isTime ? Clock : Bell;
-          const label = isTime ? "Schedule" : "Notifications";
           return (
             <div key={which}>
               <div className="flex min-h-[42px] flex-wrap items-center gap-2 px-3 py-1.5">
@@ -223,9 +248,9 @@ export function RoutineEditor({
                   title={raw ? "Save or discard your file changes to edit settings" : `Edit ${which}`}
                   onClick={(e) => edit(which, e.currentTarget)}
                 >
-                  {isTime
-                    ? scheduleText(routine.spec.schedule)
-                    : policyText[policy] + (failures ? " · also on failure" : "")}{" "}
+                  {which === "model" && [AGENT_SHORT_NAMES[agent], model ?? "Default", effort].filter(Boolean).join(" · ")}
+                  {isTime && scheduleText(routine.spec.schedule)}
+                  {which === "notifications" && policyText[policy] + (failures ? " · also on failure" : "")}{" "}
                   <Pencil size={11} />
                 </Button>
                 {isTime && (

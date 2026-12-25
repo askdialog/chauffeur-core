@@ -43,6 +43,7 @@ export function ModelPicker({
   disabled = false,
   field = false,
   offersUltracode = false,
+  offersFast = true,
 }: {
   value: ModelChoice;
   onChange: (choice: ModelChoice) => void;
@@ -50,6 +51,7 @@ export function ModelPicker({
   field?: boolean;
   /** Shows the Ultracode switch: the choice is one chat's, not a routine's or a setting. */
   offersUltracode?: boolean;
+  offersFast?: boolean;
   /** Only this agent's models can be picked (a busy chat). */
   lockedAgent?: AgentKind | null;
   /** Why the other agents' models cannot be picked; by default, a new chat would take them. */
@@ -77,7 +79,7 @@ export function ModelPicker({
     if (allowed(entry.agent)) onChange(withEntry(catalog, value, entry));
   };
   const toggleFast = () => {
-    if (model?.supports_fast) onChange({ ...value, fast: !value.fast });
+    if (offersFast && model?.supports_fast) onChange({ ...value, fast: !value.fast });
   };
 
   // Keyboard shortcuts, as long as no other dialog covers this picker.
@@ -118,7 +120,7 @@ export function ModelPicker({
           setOpen((o) => !o);
           if (!open) loader.load(false);
         }}
-        title="Model, effort and speed"
+        title={offersFast ? "Model, effort and speed" : "Model and effort"}
         data-testid="model-picker"
         className={cx(
           "inline-flex items-center gap-1.5 rounded-md transition-colors disabled:opacity-50",
@@ -153,7 +155,7 @@ export function ModelPicker({
             setOpen(false);
           }}
           onChange={onChange}
-          onToggleFast={toggleFast}
+          onToggleFast={offersFast ? toggleFast : undefined}
           onClose={() => setOpen(false)}
         />
       )}
@@ -192,7 +194,7 @@ function PickerPopover({
   onPickEntry: (entry: LoadoutEntry) => void;
   onPickModel: (agent: AgentKind, model: AgentModel) => void;
   onChange: (choice: ModelChoice) => void;
-  onToggleFast: () => void;
+  onToggleFast?: () => void;
   onClose: () => void;
 }) {
   const catalog = useCatalog();
@@ -529,18 +531,20 @@ function PickerPopover({
                 }}
               />
             )}
-            <MenuRow
-              onHover={() => setEffortOpen(false)}
-              disabled={!model?.supports_fast}
-              onClick={onToggleFast}
-              title={model?.supports_fast ? "Faster responses, more usage" : `${model?.name ?? "This model"} has no fast mode`}
-            >
-              <span className="text-fg">Fast</span>
-              <span className="ml-auto">
-                <Shortcut keys={kbd("⌘⇧E")} />
-              </span>
-              <Toggle on={value.fast && !!model?.supports_fast} />
-            </MenuRow>
+            {onToggleFast && (
+              <MenuRow
+                onHover={() => setEffortOpen(false)}
+                disabled={!model?.supports_fast}
+                onClick={onToggleFast}
+                title={model?.supports_fast ? "Faster responses, more usage" : `${model?.name ?? "This model"} has no fast mode`}
+              >
+                <span className="text-fg">Fast</span>
+                <span className="ml-auto">
+                  <Shortcut keys={kbd("⌘⇧E")} />
+                </span>
+                <Toggle on={value.fast && !!model?.supports_fast} />
+              </MenuRow>
+            )}
             {offersUltracode && value.agent === "claude" && (
               <MenuRow
                 onHover={() => setEffortOpen(false)}
