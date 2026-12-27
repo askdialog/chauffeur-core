@@ -12,9 +12,9 @@ use chauffeur_protocol::client::{
     SubagentMessagesResult, WithdrawMessageResult,
 };
 use chauffeur_protocol::events::{
-    ChatEvent, CompactionBy, ContextCategoryKind, ContextCompaction, ContextUsage, DelegatedAnswer,
-    Event, EventEnvelope, ForkPoint, MergedPr, NoticeLevel, RegistryEvent, RoutineNotification,
-    TaskKind, TaskStatus, TurnRemedy,
+    ChatEvent, CompactionBy, ConflictingPr, ContextCategoryKind, ContextCompaction, ContextUsage,
+    DelegatedAnswer, Event, EventEnvelope, ForkPoint, MergedPr, NoticeLevel, RegistryEvent,
+    RoutineNotification, TaskKind, TaskStatus, TurnRemedy,
 };
 use chauffeur_protocol::model::{
     AgentKind, AgentModels, Attachment, BriefState, ChatInfo, ChatKind, ChatProgress, ChatStatus,
@@ -208,6 +208,8 @@ pub enum Sender {
     DelegatedChat(DelegatedAnswer),
     /// Chauffeur, telling that a pull request of the workspace or of a child of it was merged.
     MergedPr(MergedPr),
+    /// Chauffeur, telling that pull requests of the workspace started conflicting with their base.
+    ConflictingPrs(Vec<ConflictingPr>),
 }
 
 /// A delegated chat's parent (story 49): the chat whose agent started it, and its tool call.
@@ -829,8 +831,12 @@ impl ChatManager {
                         Sender::DelegatedChat(answer) => Some(answer.clone()),
                         _ => None,
                     },
-                    merged_pr: match from {
-                        Sender::MergedPr(pr) => Some(pr),
+                    merged_pr: match &from {
+                        Sender::MergedPr(pr) => Some(pr.clone()),
+                        _ => None,
+                    },
+                    conflicting_prs: match from {
+                        Sender::ConflictingPrs(prs) => Some(prs),
                         _ => None,
                     },
                 },
@@ -3189,6 +3195,7 @@ impl ChatManager {
                     suggested_by: None,
                     delegated_answer: None,
                     merged_pr: None,
+                    conflicting_prs: None,
                 },
             )
             .seq
@@ -4578,7 +4585,7 @@ impl ChatManager {
         {
             Some(id) => {
                 let child = self.child_of(&parent.id, id)?;
-                if !self.delegate_answered(&child)? || child.status == ChatStatus::NeedsInput {
+                if !self.at_rest(&child)? || child.status == ChatStatus::NeedsInput {
                     return Err(Error::Conflict(format!(
                         "the delegated chat {id} is still working (the user may be talking with it): wait for it, or start another"
                     )));
@@ -4807,11 +4814,11 @@ impl ChatManager {
         }))
     }
 
-    /// Whether a delegated chat has answered: settled through its questions, with no subagent
-    /// running in the background and no task just ended whose wake-up turn has not started yet.
-    /// An agent that ends its turn on "I'll report once my reviewers are done" has not answered;
-    /// for the sidebar and `wait`, it rests all the same (ADR 0013).
-    fn delegate_answered(&self, chat: &ChatInfo) -> Result<bool> {
+    /// Whether a chat's agent has nothing left under way: settled through its questions, with no
+    /// subagent running in the background and no task just ended whose wake-up turn has not started
+    /// yet. A delegated chat has answered then, not when its agent ends its turn on "I'll report
+    /// once my reviewers are done"; `wait` returns all the same (ADR 0013).
+    pub fn at_rest(&self, chat: &ChatInfo) -> Result<bool> {
         if !self.chat_settled(chat, true)? {
             return Ok(false);
         }
@@ -4858,9 +4865,9 @@ impl ChatManager {
         self.wait_until(chat_id, done, timeout).await
     }
 
-    /// Waits until a delegated chat has answered (`delegate_answered`).
+    /// Waits until a delegated chat has answered (`at_rest`).
     async fn wait_answered(&self, chat_id: &str) -> Result<ChatInfo> {
-        let done = |chat: &ChatInfo| self.delegate_answered(chat);
+        let done = |chat: &ChatInfo| self.at_rest(chat);
         Ok(self.wait_until(chat_id, done, None).await?.0)
     }
 

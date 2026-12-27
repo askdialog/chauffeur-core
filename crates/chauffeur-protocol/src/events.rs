@@ -406,6 +406,21 @@ pub struct MergedPr {
     pub url: Option<String>,
 }
 
+/// An open pull request Chauffeur saw start conflicting with its base, told to the chat that opened
+/// it as a message (`user_message`).
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ConflictingPr {
+    pub repo: String,
+    #[ts(type = "number")]
+    pub number: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
+    /// The branch it merges into.
+    pub base: String,
+}
+
 /// What the user can do about a failed turn (`turn_ended`'s `remedy`) or a chat whose agent
 /// could not start (`notice`'s).
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
@@ -452,6 +467,11 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         merged_pr: Option<MergedPr>,
+        /// The pull requests this message asks to bring up to date, sent by Chauffeur once it saw
+        /// them conflict with their base: shown to people; the agent reads it in the text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        conflicting_prs: Option<Vec<ConflictingPr>>,
     },
     /// The agent took in a message sent while it was working.
     UserMessageDelivered {

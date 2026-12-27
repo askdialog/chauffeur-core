@@ -2171,6 +2171,7 @@ impl Store {
                         suggested_by: None,
                         delegated_answer: None,
                         merged_pr: None,
+                        conflicting_prs: None,
                     },
                     ChatEvent::AssistantText {
                         text, message_id, ..
@@ -2614,6 +2615,20 @@ impl Store {
                 .collect()
         })?;
         envelopes(rows)
+    }
+
+    /// The chats of a workspace whose events hold `text`, the first that did first.
+    pub fn chats_naming(&self, workspace_id: &str, text: &str) -> Result<Vec<String>> {
+        self.read(|c| {
+            c.prepare(
+                "SELECT chat_id FROM events \
+                 WHERE workspace_id = ?1 AND chat_id IS NOT NULL AND registry = 0 \
+                 AND instr(payload, ?2) > 0 \
+                 GROUP BY chat_id ORDER BY MIN(seq)",
+            )?
+            .query_map(params![workspace_id, text], |row| row.get(0))?
+            .collect()
+        })
     }
 
     /// How a chat's turn numbered `turn` (counted from 1 in the order of its `turn_ended` events)
@@ -3634,6 +3649,7 @@ mod tests {
                 suggested_by: None,
                 delegated_answer: None,
                 merged_pr: None,
+                conflicting_prs: None,
             },
         )];
         let inserted = store
