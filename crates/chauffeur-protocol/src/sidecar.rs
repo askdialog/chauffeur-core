@@ -26,8 +26,10 @@ methods! {
         /// is answered: the daemon relies on that order to know a turn is running.
         #[serde(rename = "session.send")]
         SessionSend(SessionSendParams) -> Empty,
+        /// Ends the session's turn; with `send_now`, only where the messages it has not read yet
+        /// cannot reach it otherwise.
         #[serde(rename = "session.interrupt")]
-        SessionInterrupt(SessionParams) -> Empty,
+        SessionInterrupt(SessionInterruptParams) -> Empty,
         /// Takes back a message sent with an id that the agent has not read yet: the session
         /// emits `user_message_withdrawn` and answers `withdrawn: true`; false once it was read.
         #[serde(rename = "session.withdraw")]
@@ -201,7 +203,7 @@ methods! {
         /// Interrupts a delegated chat: its parent gave up the call (an interrupt).
         #[serde(rename = "tool.delegate_stop")]
         ToolDelegateStop(ToolDelegateChildParams) -> Empty,
-        /// The parent's turn ended before the delegated chat answered, without an interrupt: the
+        /// The parent's call ended before the delegated chat answered, without an interrupt: the
         /// delegated chat works on, and once it is done the daemon sends its answer to the parent
         /// as a new message.
         #[serde(rename = "tool.delegate_detach")]
@@ -1013,6 +1015,17 @@ pub struct MemoryGiven {
 #[ts(optional_fields)]
 pub struct SessionParams {
     pub chat_id: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct SessionInterruptParams {
+    pub chat_id: String,
+    /// As `InterruptParams::send_now`; Codex and Vibe sessions interrupt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub send_now: bool,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

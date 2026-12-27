@@ -49,7 +49,7 @@ message_id?: string,
  */
 suggested_by?: CommentAuthor, 
 /**
- * The delegated chat whose answer this is, sent by Chauffeur once the parent's turn had
+ * The delegated chat whose answer this is, sent by Chauffeur once the parent's call had
  * ended before it (story 49): shown to people; the agent reads it in the text.
  */
 delegated_answer?: DelegatedAnswer, 
@@ -149,7 +149,12 @@ fork_point?: ForkPoint,
  * What the user can do about a failed turn, offered beside its error: Codex lacks the
  * chat's model in its catalog, which a newer Codex may offer. Absent from most turns.
  */
-remedy?: TurnRemedy, } | { "type": "status_changed", status: ChatStatus, } | { "type": "notice", level: NoticeLevel, message: string, 
+remedy?: TurnRemedy, 
+/**
+ * The messages sent while the agent worked that it had not read when its turn ended, by
+ * id: they wait for the next one. Absent when none waits, and from older events.
+ */
+waiting?: Array<string>, } | { "type": "status_changed", status: ChatStatus, } | { "type": "notice", level: NoticeLevel, message: string, 
 /**
  * A short label shown beside the message: the category of a call auto mode blocked
  * (`Credential materialization`). Absent from most notices, and from older events.

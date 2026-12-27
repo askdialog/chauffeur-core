@@ -98,7 +98,9 @@ import {
   HighlightContext,
   DelegatedAnswersContext,
   PermissionChecksContext,
+  type SendNow,
   SendNowContext,
+  sendNowTitle,
   WithdrawContext,
   SubagentOpenContext,
   WorkspaceIdContext,
@@ -1087,7 +1089,7 @@ export function ChatConversation({
     }
   }, [chat.id]);
   // Esc and Stop: the message the turn answered comes back to an empty composer, to edit and send
-  // again, as in Claude Code ("Send now" interrupts without it: its message runs next).
+  // again, as in Claude Code.
   const latestItems = useRef(view.items);
   latestItems.current = view.items;
   const stop = useCallback(async () => {
@@ -1095,7 +1097,19 @@ export function ChatConversation({
     if (!(await interrupt()) || !message) return;
     if (!drafts.text(chat.id).trim()) drafts.setText(chat.id, message);
   }, [chat.id, interrupt]);
-  const sendNow = useMemo(() => (readOnly || settingUp ? null : () => void interrupt()), [readOnly, settingUp, interrupt]);
+  const sendNow = useMemo<SendNow | null>(() => {
+    if (readOnly || settingUp) return null;
+    const run = async () => {
+      try {
+        await client.call("chat.interrupt", { chat: chat.id, send_now: true });
+        return true;
+      } catch (error) {
+        toast(`Could not send it now: ${errorMessage(error)}`, "error");
+        return false;
+      }
+    };
+    return { run, title: sendNowTitle(chat.agent) };
+  }, [readOnly, settingUp, chat.id, chat.agent]);
   const withdraw = useCallback(
     async (item: UserItem) => {
       if (!item.messageId) return;
@@ -1440,7 +1454,7 @@ export function ChatConversation({
         readOnly={readOnly}
         onOpen={openSubagent ? (task) => openSubagent({ toolUseId: task.toolUseId, agentId: task.taskId }) : undefined}
       />
-      {!readOnly && view.queue.length > 0 && <QueuePanel chatId={chat.id} queue={view.queue} working={working} />}
+      {!readOnly && view.queue.length > 0 && <QueuePanel chatId={chat.id} agent={chat.agent} queue={view.queue} working={working} />}
       {selected && commentOn && (
         <CommentSelectionButton
           passage={selected}

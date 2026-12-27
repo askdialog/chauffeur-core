@@ -256,8 +256,10 @@ export class SessionManager {
     this.get(chatId).send(text, attachments, messageId);
   }
 
-  interrupt(chatId: string): Promise<void> {
-    return this.get(chatId).interrupt();
+  /** `sendNow`: for the messages the agent has not read yet (`AgentSession.sendNow`). */
+  interrupt(chatId: string, sendNow = false): Promise<void> {
+    const session = this.get(chatId);
+    return sendNow && session.sendNow ? session.sendNow() : session.interrupt();
   }
 
   withdraw(chatId: string, messageId: string): Promise<boolean> {

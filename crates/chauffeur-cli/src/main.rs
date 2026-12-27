@@ -1491,7 +1491,10 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
         }
         Command::Interrupt { target } => {
             let result: ChatInfo = client
-                .call(ClientCall::ChatInterrupt(ChatParams { chat: target }))
+                .call(ClientCall::ChatInterrupt(InterruptParams {
+                    chat: target,
+                    send_now: false,
+                }))
                 .await?;
             print_or(json, &result, || render::chat_line(&result));
         }

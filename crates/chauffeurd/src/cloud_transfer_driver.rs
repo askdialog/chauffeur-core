@@ -18,8 +18,8 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use chauffeur_protocol::MIN_PROTOCOL_VERSION;
 use chauffeur_protocol::client::{
-    ChatListParams, ChatParams, ChatsResult, ClientCall, EmptyParams, HelloParams, HelloResult,
-    ProcessesResult, WorkspaceParams,
+    ChatListParams, ChatsResult, ClientCall, EmptyParams, HelloParams, HelloResult,
+    InterruptParams, ProcessesResult, WorkspaceParams,
 };
 use chauffeur_protocol::cloud_archive::{
     CloudArchiveBinding, CloudArchiveBlock, CloudArchiveHandle, CloudArchiveReadParams,
@@ -1678,8 +1678,9 @@ impl Agents for Endpoint {
     }
 
     async fn interrupt(&mut self, chat: &str) -> anyhow::Result<()> {
-        self.call_value(ClientCall::ChatInterrupt(ChatParams {
+        self.call_value(ClientCall::ChatInterrupt(InterruptParams {
             chat: chat.to_owned(),
+            send_now: false,
         }))
         .await
         .map(drop)

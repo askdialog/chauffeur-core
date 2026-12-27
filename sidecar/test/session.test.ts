@@ -396,7 +396,7 @@ describe("turns", () => {
     await query.waitForSent(1);
     query.push(sdk.text("m1", "working"));
     session.send("second");
-    await query.waitForSent(2);
+    await flush();
     expect(host.types()).toEqual(["turn_started", "assistant_text"]);
     query.push(sdk.result({ queued_turn_count: 1 }));
     await flush();
@@ -414,7 +414,8 @@ describe("turns", () => {
     await flush();
     expect(host.events.at(-1)).toEqual({ type: "prompt_suggestion", text: "Now run the tests" });
     session.send("second");
-    await query.waitForSent(2);
+    session.send("third");
+    await query.waitForSent(3);
     query.push(sdk.result({ queued_turn_count: 1 }), sdk.suggestion("stale"));
     await flush();
     expect(host.types().slice(-2)).toEqual(["turn_ended", "turn_started"]);

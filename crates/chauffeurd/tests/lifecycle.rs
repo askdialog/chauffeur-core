@@ -3762,6 +3762,162 @@ async fn a_message_steering_the_turn_is_taken_back_from_the_agent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn send_now_reaches_the_agent_as_an_interrupt_that_says_so() {
+    let f = fixture(47383);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            repos: vec!["repo-a".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_chat(d, &ws.id).await;
+    d.chats.send(&chat.id, "go").await.unwrap();
+    // The first as every client before `send_now` writes it.
+    for params in [
+        serde_json::json!({"chat": chat.id}),
+        serde_json::json!({"chat": chat.id, "send_now": true}),
+    ] {
+        let call = serde_json::json!({"method": "chat.interrupt", "params": params});
+        chauffeurd::rpc::handle(d, serde_json::from_value(call).unwrap())
+            .await
+            .unwrap();
+    }
+    let asked: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|call| call["method"] == "session.interrupt")
+        .map(|call| call["params"].clone())
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            serde_json::json!({"chat_id": chat.id}),
+            serde_json::json!({"chat_id": chat.id, "send_now": true}),
+        ]
+    );
+}
+
+/// The calls the fake sidecar got for a chat, each with its `send_now`.
+fn session_calls(log: &Path, chat: &str) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|call| call["params"]["chat_id"] == chat)
+        .map(|call| serde_json::json!([call["method"], call["params"]["send_now"]]))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_message_sent_now_behind_a_shell_command_is_read_at_once_when_the_agent_gets_it() {
+    use chauffeur_protocol::model::SendMode;
+    // Ports of a block no other test of this file takes.
+    let f = fixture(63960);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            repos: vec!["repo-a".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_chat(d, &ws.id).await;
+    d.chats.send(&chat.id, "go").await.unwrap();
+    d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+    // The user's own command, whose output the message waits for.
+    let over = f.root.join("over");
+    let command = format!("until [ -e '{}' ]; do sleep 0.05; done", over.display());
+    d.chats.shell(&chat.id, &command).await.unwrap();
+    d.chats
+        .send_with(&chat.id, "and this", &[], SendMode::Queue)
+        .await
+        .unwrap();
+    let queued = d.store.queue_of(&chat.id).unwrap();
+    let before = session_calls(&log, &chat.id).len();
+    d.chats.queue_send(&chat.id, &queued[0].id).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let calls = || session_calls(&log, &chat.id)[before..].to_vec();
+    assert_eq!(calls(), Vec::<serde_json::Value>::new());
+    std::fs::write(&over, "").unwrap();
+    eventually("the agent got the message", || calls().len() >= 2).await;
+    let expected = serde_json::json!([["session.send", null], ["session.interrupt", true]]);
+    assert_eq!(serde_json::json!(calls()), expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_message_sent_now_is_read_at_once_by_an_agent_at_work() {
+    use chauffeur_protocol::model::{QueuedMessage, SendMode};
+    // Ports of a block no other test of this file takes.
+    let f = fixture(63940);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            repos: vec!["repo-a".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let new_chat = |agent| {
+        d.chats.create(CreateChatParams {
+            workspace: ws.id.clone(),
+            agent: Some(agent),
+            ..Default::default()
+        })
+    };
+    let calls = |chat: &str| session_calls(&log, chat);
+    let sent = serde_json::json!(["session.send", null]);
+    let read_now = serde_json::json!(["session.interrupt", true]);
+    for (agent, expected) in [
+        (AgentKind::Claude, vec![sent.clone(), read_now.clone()]),
+        (AgentKind::Vibe, vec![sent.clone(), read_now]),
+        // Codex takes a steer in at once: nothing waits.
+        (AgentKind::Codex, vec![sent]),
+    ] {
+        let chat = new_chat(agent).await.unwrap();
+        d.chats.send(&chat.id, "go").await.unwrap();
+        d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+        d.chats
+            .send_with(&chat.id, "and this", &[], SendMode::Queue)
+            .await
+            .unwrap();
+        let queued = d.store.queue_of(&chat.id).unwrap();
+        let before = calls(&chat.id).len();
+        d.chats.queue_send(&chat.id, &queued[0].id).await.unwrap();
+        assert_eq!(calls(&chat.id)[before..], expected, "{agent:?}");
+    }
+    // To an idle agent it starts a turn, nothing to interrupt.
+    let idle = new_chat(AgentKind::Claude).await.unwrap();
+    let message = QueuedMessage {
+        id: "q1".into(),
+        text: "and this".into(),
+        attachments: vec![],
+        created_at: "2026-12-27T00:00:00Z".into(),
+    };
+    assert!(d.store.queue_push(&message, &idle.id).unwrap());
+    d.chats.queue_send(&idle.id, "q1").await.unwrap();
+    let methods: Vec<_> = calls(&idle.id).iter().map(|c| c[0].clone()).collect();
+    assert!(
+        !methods.contains(&"session.interrupt".into()),
+        "{methods:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn both_agents_receive_chauffeur_reply_and_design_instructions() {
     let f = fixture(47370);
     let d = &f.daemon;
@@ -3907,6 +4063,7 @@ fn end_turn(d: &Daemon, chat: &str) {
             error: None,
             fork_point: None,
             remedy: None,
+            waiting: None,
         },
     );
 }
@@ -4477,6 +4634,7 @@ async fn a_reactivated_exploration_s_chats_are_told_once_what_moved_since_the_ar
                 error: error.map(str::to_string),
                 fork_point: None,
                 remedy: None,
+                waiting: None,
             },
         );
     };
@@ -4723,6 +4881,7 @@ async fn a_chat_opened_while_a_workspace_or_an_exploration_is_restored_starts_on
                 error: None,
                 fork_point: None,
                 remedy: None,
+                waiting: None,
             },
         );
         eventually("the message sent meanwhile to reach the agent", || {
@@ -4968,6 +5127,7 @@ async fn a_chat_says_why_its_last_turn_failed_until_another_starts() {
                 error: error.map(Into::into),
                 fork_point: None,
                 remedy: None,
+                waiting: None,
             },
         );
         let chat = d.store.chat(&chat.id).unwrap().unwrap();
@@ -5085,6 +5245,7 @@ async fn each_request_a_chat_waits_on_is_told_as_it_comes_and_goes() {
             error: None,
             fork_point: None,
             remedy: None,
+            waiting: None,
         },
     );
     let said = d
@@ -6203,6 +6364,7 @@ async fn a_chat_works_while_its_agent_runs_a_turn_not_while_only_a_background_su
         error: None,
         fork_point: None,
         remedy: None,
+        waiting: None,
     };
     let request = |id: &str| ChatEvent::PermissionRequest {
         request_id: id.into(),
@@ -6421,6 +6583,7 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
         error: None,
         fork_point: None,
         remedy: None,
+        waiting: None,
     };
     d.chats.on_event(&chat.id, ended());
     d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
@@ -6580,6 +6743,7 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
                 error: Some(error.into()),
                 fork_point: None,
                 remedy: None,
+                waiting: None,
             },
         );
     };
@@ -6830,6 +6994,7 @@ done
             error: None,
             fork_point: None,
             remedy: None,
+            waiting: None,
         },
     );
 
@@ -7249,6 +7414,7 @@ async fn keep_awake_follows_the_agents_and_lid_closed_installs_its_rule_once() {
         error: None,
         fork_point: None,
         remedy: None,
+        waiting: None,
     };
     d.chats.on_event(&chat.id, turn_ended);
     assert!(!gather(d).busy());
@@ -9296,6 +9462,7 @@ async fn chats_are_renamed_closed_reopened_and_deleted() {
             error: None,
             fork_point: None,
             remedy: None,
+            waiting: None,
         },
     );
     assert_eq!(
@@ -9870,6 +10037,7 @@ async fn a_variable_exported_since_the_daemon_started_reaches_the_agents_on_relo
             error: None,
             fork_point: None,
             remedy: None,
+            waiting: None,
         },
     );
     d.chats.send(&working.id, "again").await.unwrap();
@@ -10823,6 +10991,7 @@ async fn a_chat_is_forked_into_a_new_tab_with_its_conversation() {
         error: None,
         fork_point: None,
         remedy: None,
+        waiting: None,
     };
 
     let source = d
@@ -11064,6 +11233,7 @@ async fn a_chat_is_forked_from_one_of_its_turns() {
                 up_to: up_to.into(),
             }),
             remedy: None,
+            waiting: None,
         };
     let said = |text: &str| ChatEvent::AssistantText {
         message_id: format!("m-{text}"),
@@ -11265,6 +11435,7 @@ async fn a_confirmed_provider_switch_keeps_the_chat_and_hands_over_context_in_bo
                     up_to: "u1".into(),
                 }),
                 remedy: None,
+                waiting: None,
             },
         );
     };
@@ -11445,6 +11616,7 @@ async fn a_chat_forked_into_the_other_agent_hands_it_the_conversation_as_text() 
                 up_to: "u1".into(),
             }),
             remedy: None,
+            waiting: None,
         },
     );
 
@@ -11532,6 +11704,7 @@ async fn a_chat_forked_into_the_other_agent_hands_it_the_conversation_as_text() 
             error: None,
             fork_point: None,
             remedy: None,
+            waiting: None,
         },
     );
     d.chats.send(&fork.id, "And the reset page").await.unwrap();
@@ -11596,6 +11769,7 @@ async fn an_agent_delegates_a_task_to_a_subagent_chat_and_gets_its_answer() {
         error: None,
         fork_point: None,
         remedy: None,
+        waiting: None,
     };
 
     // A delegated chat of the agent asked, in the parent's mode, linked to the parent's tool call.
@@ -11834,6 +12008,7 @@ async fn a_delegated_chat_answers_once_its_background_subagents_are_done() {
         error: None,
         fork_point: None,
         remedy: None,
+        waiting: None,
     };
     let waiting = {
         let d = d.clone();
@@ -11901,6 +12076,139 @@ async fn a_delegated_chat_answers_once_its_background_subagents_are_done() {
     assert_eq!(answer.outcome, Some(TurnOutcome::Success));
     assert_eq!(answer.text.as_deref(), Some("Done: 7 fixes in 5 files."));
     assert_eq!(d.chats.running_tasks(&child), 1, "the dev server runs on");
+}
+
+/// A message sent while a delegated chat works may still be unread as its turn ends: the agent takes
+/// it up a moment later, and the answer of that turn is the one the parent gets.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delegated_chat_has_not_answered_while_a_message_its_turn_left_unread_waits() {
+    use chauffeur_protocol::model::TurnOutcome;
+    use chauffeur_protocol::sidecar::{
+        ToolDelegateChildParams, ToolDelegateParams, ToolDelegateResult,
+    };
+    // Ports of a block no other test of this file takes.
+    let f = fixture(63680);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("unread".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let parent = new_chat(d, &ws.id).await;
+    // Delegates a task and waits for its answer; the user writes to it, and its turn ends before
+    // the agent read that. Returns the chat, the message and the wait.
+    let left_unread = async || {
+        let child = d
+            .chats
+            .tool_delegate(ToolDelegateParams {
+                chat_id: parent.id.clone(),
+                prompt: "Check the README".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .chat;
+        let answer = {
+            let (d, chat_id, child) = (d.clone(), parent.id.clone(), child.clone());
+            let params = ToolDelegateChildParams { chat_id, child };
+            tokio::spawn(async move { d.chats.tool_delegate_wait(params).await.unwrap() })
+        };
+        d.chats.on_event(&child, ChatEvent::TurnStarted);
+        d.chats.took_part(&child).unwrap();
+        d.chats.send(&child, "And the changelog?").await.unwrap();
+        let message = last_message(d, &child);
+        ends(d, &child, "The README is fine.", &[&message]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        (child, message, answer)
+    };
+    fn last_message(d: &Daemon, chat: &str) -> String {
+        let sent = d.store.last_events_of_type(chat, "user_message", 1);
+        match &sent.unwrap()[0].event {
+            Event::Chat {
+                event: ChatEvent::UserMessage { message_id, .. },
+                ..
+            } => message_id.clone().unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }
+    fn ends(d: &Daemon, chat: &str, text: &str, waiting: &[&str]) {
+        let said = ChatEvent::AssistantText {
+            message_id: text.into(),
+            text: text.into(),
+            parent_tool_use_id: None,
+        };
+        let ended = ChatEvent::TurnEnded {
+            routine_notification: None,
+            outcome: TurnOutcome::Success,
+            duration_ms: None,
+            cost_usd: None,
+            estimated_cost_usd: None,
+            session_tokens: None,
+            tokens: None,
+            context_tokens: None,
+            error: None,
+            fork_point: None,
+            remedy: None,
+            waiting: (!waiting.is_empty())
+                .then(|| waiting.iter().map(|id| id.to_string()).collect()),
+        };
+        d.chats.on_event(chat, said);
+        d.chats.on_event(chat, ended);
+    }
+    let given = async |answer: tokio::task::JoinHandle<ToolDelegateResult>| {
+        tokio::time::timeout(Duration::from_secs(10), answer)
+            .await
+            .expect("the parent gets its answer")
+            .unwrap()
+            .text
+            .unwrap()
+    };
+
+    let (child, _, answer) = left_unread().await;
+    assert!(!answer.is_finished(), "the message starts a turn");
+    d.chats.on_event(&child, ChatEvent::TurnStarted);
+    ends(d, &child, "So is the changelog.", &[]);
+    assert_eq!(given(answer).await, "So is the changelog.");
+
+    // Taken back, it starts none.
+    let (child, message_id, answer) = left_unread().await;
+    assert!(!answer.is_finished());
+    d.chats
+        .on_event(&child, ChatEvent::UserMessageWithdrawn { message_id });
+    assert_eq!(given(answer).await, "The README is fine.");
+    // Nor does one sent since the answer, which stays the chat's.
+    d.chats.send(&child, "And the license?").await.unwrap();
+    let message_id = last_message(d, &child);
+    d.chats
+        .on_event(&child, ChatEvent::UserMessageWithdrawn { message_id });
+    let params = ToolDelegateChildParams {
+        chat_id: parent.id.clone(),
+        child,
+    };
+    let again = d.chats.tool_delegate_wait(params).await.unwrap();
+    assert_eq!(again.text.as_deref(), Some("The README is fine."));
+
+    // A Claude Code that announces nothing may have read it all the same: no turn comes, and the
+    // parent does not wait for ever.
+    let (child, _, answer) = left_unread().await;
+    assert!(!answer.is_finished());
+    let long_ago = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+    d.store
+        .with(|c| {
+            c.execute(
+                "UPDATE events SET payload = json_set(payload, '$.ts', ?2)
+                 WHERE chat_id = ?1 AND json_extract(payload, '$.event.event.type') = 'turn_ended'",
+                rusqlite::params![child, long_ago],
+            )
+        })
+        .unwrap();
+    assert_eq!(given(answer).await, "The README is fine.");
 }
 
 /// A fake sidecar that lists each agent's models and reads Claude's 5h window `claude_5h` % used;
@@ -12324,14 +12632,22 @@ async fn a_delegated_chat_left_by_its_parents_turn_works_on_and_its_answer_comes
         .await
         .unwrap();
     let child = started.chat.clone();
-    // The parent's turn ends without waiting for it (Codex ends turns while its tools run).
-    d.chats
-        .tool_delegate_detach(ToolDelegateChildParams {
-            chat_id: parent.id.clone(),
-            child: child.clone(),
-        })
-        .await
-        .unwrap();
+    let of_parent = || ToolDelegateChildParams {
+        chat_id: parent.id.clone(),
+        child: child.clone(),
+    };
+    let wait = d.chats.tool_delegate_wait(of_parent());
+    tokio::pin!(wait);
+    tokio::select! {
+        biased;
+        _ = &mut wait => panic!("answered already"),
+        _ = std::future::ready(()) => {}
+    }
+    // The parent's turn ends without waiting for it (Codex ends turns while its tools run): its
+    // call's wait ends too, the one that brings the answer taking its place.
+    d.chats.tool_delegate_detach(of_parent()).await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(2), wait).await;
+    assert!(ended.expect("two waits for one delegated chat").is_err());
     d.chats.on_event(
         &parent.id,
         ChatEvent::TurnEnded {
@@ -12346,6 +12662,7 @@ async fn a_delegated_chat_left_by_its_parents_turn_works_on_and_its_answer_comes
             error: None,
             fork_point: None,
             remedy: None,
+            waiting: None,
         },
     );
     let parent_messages = || -> Vec<(String, Option<DelegatedAnswer>)> {
@@ -12393,6 +12710,7 @@ async fn a_delegated_chat_left_by_its_parents_turn_works_on_and_its_answer_comes
             error: None,
             fork_point: None,
             remedy: None,
+            waiting: None,
         },
     );
     eventually("the answer came to the parent", || {
@@ -12405,7 +12723,7 @@ async fn a_delegated_chat_left_by_its_parents_turn_works_on_and_its_answer_comes
     assert_eq!(from.chat, child);
     assert_eq!(from.agent, AgentKind::Codex);
     assert!(
-        text.contains("your turn ended before this delegated chat answered"),
+        text.contains("your delegate call ended before this delegated chat answered"),
         "{text}"
     );
     assert!(
@@ -12436,6 +12754,184 @@ async fn a_delegated_chat_left_by_its_parents_turn_works_on_and_its_answer_comes
         d.chats.resolve(&child).unwrap().closed
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delegated_chat_left_before_its_call_waits_is_waited_for_once_and_can_get_more_work() {
+    use chauffeur_protocol::model::TurnOutcome;
+    use chauffeur_protocol::sidecar::{ToolDelegateChildParams, ToolDelegateParams};
+    // Ports of a block no other test of this file takes.
+    let f = fixture(63980);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("left-early".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let parent = new_chat(d, &ws.id).await;
+    d.chats.send(&parent.id, "review this").await.unwrap();
+    d.chats.on_event(&parent.id, ChatEvent::TurnStarted);
+    let delegate = |prompt: &str, chat: Option<String>| {
+        d.chats.tool_delegate(ToolDelegateParams {
+            chat_id: parent.id.clone(),
+            prompt: prompt.into(),
+            chat,
+            ..Default::default()
+        })
+    };
+    let child = delegate("Review repo-a", None).await.unwrap().chat;
+    let of_parent = || ToolDelegateChildParams {
+        chat_id: parent.id.clone(),
+        child: child.clone(),
+    };
+    let answers = |text: &str| {
+        d.chats.on_event(
+            &child,
+            ChatEvent::AssistantText {
+                message_id: text.into(),
+                text: text.into(),
+                parent_tool_use_id: None,
+            },
+        );
+        d.chats.on_event(
+            &child,
+            ChatEvent::TurnEnded {
+                routine_notification: None,
+                outcome: TurnOutcome::Success,
+                duration_ms: None,
+                cost_usd: None,
+                estimated_cost_usd: None,
+                session_tokens: None,
+                tokens: None,
+                context_tokens: None,
+                error: None,
+                fork_point: None,
+                remedy: None,
+                waiting: None,
+            },
+        );
+    };
+    d.chats.on_event(&child, ChatEvent::TurnStarted);
+    // The daemon runs the sidecar's requests side by side: the last one sent may come first.
+    d.chats.tool_delegate_detach(of_parent()).await.unwrap();
+    let late = tokio::time::timeout(
+        Duration::from_secs(2),
+        d.chats.tool_delegate_wait(of_parent()),
+    );
+    let late = late.await.expect("two waits for one delegated chat");
+    assert!(late.is_err());
+    answers("One typo.");
+    let told = || {
+        let messages = d.store.last_events_of_type(&parent.id, "user_message", 10);
+        serde_json::to_string(&messages.unwrap())
+            .unwrap()
+            .matches("One typo.")
+            .count()
+    };
+    eventually("the answer came to the parent", || told() == 1).await;
+    eventually("the delegated chat was closed", || {
+        d.chats.resolve(&child).unwrap().closed
+    })
+    .await;
+    // Given more work, its next answer is the new call's to wait for.
+    delegate("And repo-b", Some(child.clone())).await.unwrap();
+    d.chats.on_event(&child, ChatEvent::TurnStarted);
+    let wait = d.chats.tool_delegate_wait(of_parent());
+    tokio::pin!(wait);
+    tokio::select! {
+        biased;
+        ended = &mut wait => panic!("ended before the answer: {:?}", ended.map(|r| r.text)),
+        _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+    }
+    answers("Nothing there.");
+    let answered = tokio::time::timeout(Duration::from_secs(5), wait).await;
+    assert_eq!(
+        answered.unwrap().unwrap().text.as_deref(),
+        Some("Nothing there.")
+    );
+    assert_eq!(told(), 1);
+}
+
+/// What is logged on the current thread from `level` up, until the guard drops: for a test whose
+/// runtime has this thread only.
+fn capture_logs(
+    level: tracing::Level,
+) -> (
+    Arc<std::sync::Mutex<Vec<u8>>>,
+    tracing::subscriber::DefaultGuard,
+) {
+    #[derive(Clone)]
+    struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let logs = Logs(Default::default());
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    (logs.0, tracing::subscriber::set_default(subscriber))
+}
+
+#[tokio::test]
+async fn an_archive_leaves_no_error_for_the_answer_a_delegated_chat_still_owed() {
+    use chauffeur_protocol::sidecar::{ToolDelegateChildParams, ToolDelegateParams};
+    // Ports of a block no other test of this file takes.
+    let f = fixture(63920);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("archived-meanwhile".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let parent = new_chat(d, &ws.id).await;
+    d.chats.send(&parent.id, "review this").await.unwrap();
+    d.chats.on_event(&parent.id, ChatEvent::TurnStarted);
+    let child = d
+        .chats
+        .tool_delegate(ToolDelegateParams {
+            chat_id: parent.id.clone(),
+            prompt: "Review the diff of repo-a".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .chat;
+    d.chats.on_event(&child, ChatEvent::TurnStarted);
+    d.chats
+        .tool_delegate_detach(ToolDelegateChildParams {
+            chat_id: parent.id.clone(),
+            child: child.clone(),
+        })
+        .await
+        .unwrap();
+    let (logs, _guard) = capture_logs(tracing::Level::WARN);
+    d.workspaces.archive(&ws.id, true).await.unwrap();
+    assert_eq!(d.chats.resolve(&child).unwrap().status, ChatStatus::Closed);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let logged = String::from_utf8_lossy(&logs.lock().unwrap()).into_owned();
+    assert!(!logged.contains(&child), "{logged}");
+    assert!(notices(d, &parent.id).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -12470,6 +12966,7 @@ async fn a_delegated_chat_closes_once_answered_unless_the_user_took_part_in_it()
         error: None,
         fork_point: None,
         remedy: None,
+        waiting: None,
     };
     // Delegates a task, lets `meanwhile` happen while it works, ends its turn with `outcome`, and
     // says whether the delegated chat is closed once the parent has its answer.
@@ -12689,6 +13186,7 @@ async fn a_workspace_is_named_again_from_its_conversation_at_its_third_message_t
                     error: None,
                     fork_point: None,
                     remedy: None,
+                    waiting: None,
                 },
             );
         }
@@ -23475,6 +23973,7 @@ async fn weekly_reviews_wait_for_daily_reports_retry_once_and_carry_history() {
             error: None,
             fork_point: None,
             remedy: None,
+            waiting: None,
         },
     );
     d.events.chat(
@@ -23635,6 +24134,7 @@ async fn catch_up_runs_sundays_synthesis_before_monday_and_does_not_wait_for_una
                 error: None,
                 fork_point: None,
                 remedy: None,
+                waiting: None,
             },
         );
     };
@@ -25339,6 +25839,7 @@ async fn routine_completion_events_carry_the_run_versions_notification_decision(
                     error: None,
                     fork_point: None,
                     remedy: None,
+                    waiting: None,
                 },
             );
             let mut chat_decisions = Vec::new();
@@ -28012,6 +28513,7 @@ async fn a_codex_update_renews_idle_chats_and_lets_a_working_chat_finish() {
             error: None,
             fork_point: None,
             remedy: None,
+            waiting: None,
         },
     );
     for id in [&idle, &working] {

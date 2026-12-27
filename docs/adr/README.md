@@ -237,5 +237,6 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Daily reviews are archived once the weekly review has read them](daily-reviews-archived-once-read.md) | 2026-12-27 | accepted |
 | [The Inbox: what waits for the user, in one place](inbox.md) | 2026-12-27 | accepted |
 | [The phone answers what waits, and merges a pull request that is ready](mobile-inbox-and-merging.md) | 2026-12-27 | accepted |
+| ["Send now" moves the agent's work to the background instead of interrupting it](send-now-moves-the-work-to-the-background.md) | 2026-12-27 | accepted |
 | [The sidebar folds to a rail, which keeps what needs the user](sidebar-rail.md) | 2026-12-27 | accepted |
 | [A Tasks view that fills itself replaces the Board tab](tasks-replace-the-board-tab.md) | 2026-12-27 | accepted |

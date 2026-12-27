@@ -713,10 +713,12 @@ methods! {
         #[access(Any, phone)]
         #[relay(Act)]
         ChatSendConfirmed(SendParams) -> ChatInfo,
+        /// Ends the agent's turn; with `send_now`, only where the messages it has not read yet
+        /// cannot reach it otherwise.
         #[serde(rename = "chat.interrupt")]
         #[access(Any, phone)]
         #[relay(Act)]
-        ChatInterrupt(ChatParams) -> ChatInfo,
+        ChatInterrupt(InterruptParams) -> ChatInfo,
         /// Takes back a message sent while the agent works, before the agent read it: logged as
         /// `user_message_withdrawn`, it never reaches the agent. `withdrawn` is false once the
         /// agent has read it (or the agent cannot take it back: Codex reads a steer at once).
@@ -765,7 +767,8 @@ methods! {
         #[access(Any)]
         #[relay(Act)]
         ChatQueueSet(QueueSetParams) -> QueueResult,
-        /// Sends one queued message now (it steers the running turn).
+        /// Sends one queued message now. An agent at work reads it at once, as with
+        /// `chat.interrupt` and `send_now`; Codex, steered, takes it in by itself.
         #[serde(rename = "chat.queue_send")]
         #[access(Any)]
         #[relay(Act)]
@@ -3284,6 +3287,20 @@ pub struct ChatsResult {
 #[ts(optional_fields)]
 pub struct ChatParams {
     pub chat: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct InterruptParams {
+    pub chat: String,
+    /// "Send now", for the messages steering the turn that the agent has not read yet. A Claude
+    /// turn that waits on a command, a subagent or a delegated chat goes on and reads them, what
+    /// it waits on moving to the background; any other turn ends, and they run as the next one.
+    /// Nothing when none waits. A host older than this field interrupts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub send_now: bool,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

@@ -60,6 +60,10 @@ export class PendingRequests {
     return this.pending.size > 0;
   }
 
+  /** The agent itself waits for the user: a request is open that is not a subagent's. */
+  turnWaits(): boolean {
+    return [...this.pending.values()].some((pending) => !pending.outlivesTurn);
+  }
 
   /** Emits the event built for a fresh request id and resolves with the answer. */
   async ask(kind: RequestKind, event: (requestId: string) => ChatEvent, options: AskOptions = {}): Promise<Outcome> {

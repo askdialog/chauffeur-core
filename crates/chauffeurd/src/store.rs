@@ -2772,16 +2772,7 @@ impl Store {
             let mut stmt = c.prepare(
                 "SELECT id, text, attachments, created_at FROM chat_queue WHERE chat_id = ?1 ORDER BY position",
             )?;
-            stmt.query_map(params![chat_id], |row| {
-                let attachments: String = row.get(2)?;
-                Ok(QueuedMessage {
-                    id: row.get(0)?,
-                    text: row.get(1)?,
-                    attachments: serde_json::from_str(&attachments).unwrap_or_default(),
-                    created_at: row.get(3)?,
-                })
-            })?
-            .collect()
+            stmt.query_map(params![chat_id], queued_message)?.collect()
         })
     }
 
@@ -2852,16 +2843,22 @@ impl Store {
         Ok(())
     }
 
-    /// Removes and returns one queued message.
+    /// Removes and returns one queued message; None once it is gone, so that only one of two calls
+    /// at the same time gets it.
     pub fn queue_take(&self, chat_id: &str, id: &str) -> Result<Option<QueuedMessage>> {
-        let message = self.queue_of(chat_id)?.into_iter().find(|m| m.id == id);
-        if message.is_some() {
-            self.with(|c| c.execute("DELETE FROM chat_queue WHERE id = ?1", params![id]))?;
-        }
-        Ok(message)
+        self.with(|c| {
+            c.query_row(
+                "DELETE FROM chat_queue WHERE id = ?1 AND chat_id = ?2
+                 RETURNING id, text, attachments, created_at",
+                params![id, chat_id],
+                queued_message,
+            )
+            .optional()
+        })
     }
 
-    /// Removes and returns the first queued message.
+    /// Removes and returns the first queued message; None when another call takes it meanwhile:
+    /// that one runs, and the next message waits for it to end.
     pub fn queue_pop(&self, chat_id: &str) -> Result<Option<QueuedMessage>> {
         match self.queue_of(chat_id)?.into_iter().next() {
             Some(first) => self.queue_take(chat_id, &first.id),
@@ -3548,6 +3545,17 @@ fn suggestion_state_str(state: SuggestionState) -> &'static str {
     }
 }
 
+/// A row of `chat_queue`: id, text, attachments, created_at.
+fn queued_message(row: &Row) -> rusqlite::Result<QueuedMessage> {
+    let attachments: String = row.get(2)?;
+    Ok(QueuedMessage {
+        id: row.get(0)?,
+        text: row.get(1)?,
+        attachments: serde_json::from_str(&attachments).unwrap_or_default(),
+        created_at: row.get(3)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3578,6 +3586,55 @@ mod tests {
         assert!(store.insert_section("a", "Été", false, &[]).unwrap());
         assert!(!store.insert_section("b", "été", false, &[]).unwrap());
         assert_eq!(store.list_sections().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_queued_message_is_taken_once_by_calls_made_at_the_same_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let store = Store::open_in_memory().unwrap();
+        store
+            .with(|c| {
+                c.execute_batch(
+                    "INSERT INTO workspaces(id,slug,path,branch,state,created_at) VALUES ('w','w','/tmp/w','','ready','old');
+                     INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES ('c','w','claude','auto','idle','old');",
+                )
+            })
+            .unwrap();
+        for round in 0..300 {
+            let message = QueuedMessage {
+                id: format!("q{round}"),
+                text: "and this".into(),
+                attachments: vec![],
+                created_at: "now".into(),
+            };
+            assert!(store.queue_push(&message, "c").unwrap());
+            // Both spin until the other is there: woken by a barrier, they would start apart.
+            let here = AtomicUsize::new(0);
+            let start = || {
+                here.fetch_add(1, Ordering::SeqCst);
+                while here.load(Ordering::SeqCst) < 2 {
+                    std::hint::spin_loop();
+                }
+            };
+            // Two clicks, or a click as the daemon sends the first one by itself.
+            let other = || {
+                start();
+                match round % 2 {
+                    0 => store.queue_take("c", &message.id).unwrap(),
+                    _ => store.queue_pop("c").unwrap(),
+                }
+            };
+            let taken = std::thread::scope(|scope| {
+                let other = scope.spawn(other);
+                start();
+                let mine = store.queue_take("c", &message.id).unwrap();
+                [mine, other.join().unwrap()]
+            });
+            let taken: Vec<_> = taken.into_iter().flatten().collect();
+            assert_eq!(taken.len(), 1, "round {round}");
+            assert_eq!(taken[0].text, "and this");
+            assert!(store.queue_of("c").unwrap().is_empty());
+        }
     }
 
     #[test]

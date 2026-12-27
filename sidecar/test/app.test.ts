@@ -24,6 +24,10 @@ class FakeSession implements AgentSession {
   async interrupt(): Promise<void> {
     this.calls.push("interrupt");
   }
+  /** Codex sessions have none. */
+  sendNow?: () => Promise<void> = async () => {
+    this.calls.push("sendNow");
+  };
   async withdraw(messageId: string): Promise<boolean> {
     this.calls.push(`withdraw:${messageId}`);
     return messageId === "unread";
@@ -301,6 +305,17 @@ describe("the sidecar over JSON-RPC", () => {
     expect(agent.briefs).toEqual([{ conversation: "user: hi", title: "Cart", model: "opus" }]);
     expect((await call("agent.brief", { title: "Cart" }))?.error).toMatchObject({ code: -32602 });
     expect((await call("agent.brief", { conversation: "x", model: 3 }))?.error).toMatchObject({ code: -32602 });
+  });
+
+  test("an interrupt for the messages waiting is the session's to carry out; without a way of its own it interrupts", async () => {
+    const { call, agent } = sidecar();
+    await call("session.start", START);
+    expect((await call("session.interrupt", { chat_id: "c1", send_now: true }))?.result).toEqual({});
+    await call("session.interrupt", { chat_id: "c1", send_now: false });
+    expect((await call("session.interrupt", { chat_id: "c1", send_now: "yes" }))?.error).toMatchObject({ code: -32602 });
+    agent.sessions[0]!.sendNow = undefined;
+    await call("session.interrupt", { chat_id: "c1", send_now: true });
+    expect(agent.sessions[0]?.calls).toEqual(["sendNow", "interrupt", "interrupt"]);
   });
 
   test("routes session calls to the chat's session", async () => {

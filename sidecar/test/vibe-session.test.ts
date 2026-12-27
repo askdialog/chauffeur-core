@@ -239,6 +239,28 @@ test("interrupt cancels the prompt, and the turn ends interrupted", async () => 
   await session.stop();
 });
 
+test("Send now interrupts the turn a message waits for, never the one that runs it", async () => {
+  const { session, acp, host } = await started();
+  session.send("Work", [], "m1");
+  await flush();
+  await session.sendNow();
+  expect(acp.notifications).toEqual([]);
+  session.send("And this", [], "m2");
+  await session.sendNow();
+  // A second click, or Esc, adds nothing: the turn is being cancelled.
+  await session.sendNow();
+  await session.interrupt();
+  expect(acp.notifications).toEqual([{ method: "session/cancel", params: { sessionId: SESSION_ID } }]);
+  acp.endPrompt({ stopReason: "cancelled" });
+  await flush();
+  expect(host.events.at(-1)).toMatchObject({ type: "user_message_delivered", message_id: "m2" });
+  // The turn that runs it can be interrupted in its turn.
+  await session.interrupt();
+  expect(acp.notifications).toHaveLength(2);
+  acp.endPrompt();
+  await session.stop();
+});
+
 test("a shell command is put to the user, and Always allow covers the same command afterwards", async () => {
   const { session, acp, host } = await started();
   session.send("Run the tests");

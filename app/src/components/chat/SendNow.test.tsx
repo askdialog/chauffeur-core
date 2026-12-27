@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { UserItem } from "@/lib/chat";
-import { ChatRowView, SendNowContext, WithdrawContext } from "./ChatItems";
+import { ChatRowView, type SendNow, SendNowContext, sendNowTitle, WithdrawContext } from "./ChatItems";
 
 const message = (queued: boolean): UserItem => ({
   kind: "user",
@@ -14,17 +14,23 @@ const message = (queued: boolean): UserItem => ({
   messageId: "m1",
 });
 
-const render = (item: UserItem, sendNow: (() => void) | null) =>
+const render = (item: UserItem, sendNow: SendNow | null) =>
   renderToStaticMarkup(
     <SendNowContext.Provider value={sendNow}>
       <ChatRowView row={item} last working readOnly={false} respond={async () => {}} />
     </SendNowContext.Provider>,
   );
+const sendNow: SendNow = { run: async () => true, title: sendNowTitle("claude") };
 
 test("a message steering the turn offers to send it now where the chat can be interrupted", () => {
-  expect(render(message(true), () => {})).toContain('data-testid="send-now"');
+  expect(render(message(true), sendNow)).toContain('data-testid="send-now"');
   expect(render(message(true), null)).not.toContain('data-testid="send-now"');
-  expect(render(message(false), () => {})).not.toContain('data-testid="send-now"');
+  expect(render(message(false), sendNow)).not.toContain('data-testid="send-now"');
+});
+
+test("Send now says what becomes of the agent's work: Claude's goes on, the others' is interrupted", () => {
+  expect(render(message(true), sendNow)).toContain("goes on in the background");
+  for (const agent of ["codex", "vibe"] as const) expect(sendNowTitle(agent)).toBe("Interrupt the agent so that it reads this now (as Esc does)");
 });
 
 test("a message steering the turn can be taken back where the chat can be written in", () => {

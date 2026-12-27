@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
+import type { InterruptParams } from "@chauffeur/protocol";
 import { generateIdentity, peerIdFromPrivateKey, randomToken, joinRelay, securePairing, JsonChannel, HISTORY_PAGE_TOO_LARGE } from "@chauffeur/remote";
 import { startRelay } from "../src/server";
 import { allowedRequest, createBridge, phoneCanvas, REPLY_TOO_LARGE, REVIEW_TOO_LARGE } from "../src/bridge";
@@ -18,11 +19,11 @@ async function fixture(adaptiveHistory = false, largeReview = false) {
   // The daemon's `/preview` route: refused for a preview not declared, else its bytes echoed.
   const sockets = new WebSocketServer({ server, verifyClient: (info, done) => info.req.url === "/preview/denied/0" ? done(false, 404, "no such preview declared there") : done(true) });
   cleanup.push(() => { for (const client of sockets.clients) client.terminate(); sockets.close(); server.close(); });
-  const calls: string[] = [];
+  const calls: string[] = []; const received: { method: string; params: unknown }[] = [];
   sockets.on("connection", (ws, upgrade) => upgrade.url?.startsWith("/preview/") ? ws.on("message", (data: Buffer) => {
     if (data.length) ws.send(Buffer.concat([Buffer.from(`echo ${upgrade.url}:`), data])); else ws.close();
   }) : ws.on("message", (data) => {
-    const request = JSON.parse(data.toString()); calls.push(request.method);
+    const request = JSON.parse(data.toString()); calls.push(request.method); received.push({ method: request.method, params: request.params });
     const results: Record<string, unknown> = { hello: { protocol_version: 1 }, "workspace.list": { workspaces: [{ id: "w", title: "Private workspace" }] }, "events.history": { events: [{ seq: 1, text: "🛠️".repeat(adaptiveHistory && request.params.limit > 25 ? 90_000 : 30_000) }] }, "events.subscribe": { subscription: "s", last_seq: 1 }, "chat.send": { id: "c" },
       "repos.cached": { repos: [{ name: "web", key: "web", full_name: "acme/web", clone_path: "/Users/me/src/web", is_default: true }, { name: "api", key: "api", full_name: "acme/api", clone_path: null, is_default: false }] },
       "workspace.create": { workspace: { id: "n", state: "creating" }, chat: null },
@@ -68,7 +69,7 @@ async function fixture(adaptiveHistory = false, largeReview = false) {
   }
   let id = 0;
   async function request(method: string, params: unknown) { const current = ++id; phoneChannel.send({ type: "rpc", id: current, method, params }); return waitFor((message) => message.type === "result" && message.id === current); }
-  return { calls, bridge, request, waitFor, phoneChannel, messages };
+  return { calls, received, bridge, request, waitFor, phoneChannel, messages };
 }
 test("requires approval then reads history and streams over Noise through the Unix endpoint", async () => {
   const f = await fixture();
@@ -92,6 +93,13 @@ test("refuses privileged methods and broad history or subscriptions after approv
   expect(f.calls).toEqual(["hello"]);
 });
 
+
+test("the phone's Send now reaches the daemon as one, not as a plain interruption", async () => {
+  const f = await fixture(); await f.bridge.approve();
+  const params: InterruptParams = { chat: "c", send_now: true };
+  expect((await f.request("chat.interrupt", params)).error).toBeUndefined();
+  expect(f.received.at(-1)).toEqual({ method: "chat.interrupt", params });
+});
 
 test("oversized history pages return a retryable error without closing the encrypted session", async () => {
   const f = await fixture(true); await f.bridge.approve();
