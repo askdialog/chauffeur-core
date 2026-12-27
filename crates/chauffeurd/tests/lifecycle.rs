@@ -1838,38 +1838,52 @@ async fn a_documents_link_shows_no_file_of_another_workspace_nor_of_another_fold
     let root = Path::new(&mine.path);
     std::fs::create_dir_all(root.join("repo-a/docs")).unwrap();
     let notes = Path::new(&other.path).join(".chauffeur");
-    std::fs::write(notes.join("notes.md"), "theirs").unwrap();
+    let theirs = notes.join("notes.md").to_string_lossy().into_owned();
+    std::fs::write(&theirs, "theirs").unwrap();
     std::os::unix::fs::symlink(notes, root.join("repo-a/docs/neighbour")).unwrap();
     // The workspace's own is gone; repo-a has one of that name.
     std::fs::remove_file(root.join("CLAUDE.md")).unwrap();
     assert!(root.join("repo-a/CLAUDE.md").exists());
+    let links = [
+        "neighbour/notes.md".to_string(),
+        "../../CLAUDE.md".to_string(),
+        // An empty part once every folder is gone up from; then up to the root of the disk.
+        format!("../../{theirs}"),
+        format!("..//..//.//{theirs}"),
+        format!("{}{theirs}", "../".repeat(40)),
+    ];
     let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/src/lib/files.ts");
-    for link in ["neighbour/notes.md", "../../CLAUDE.md"] {
-        let script = format!(
-            r#"import {{ revealTargets }} from {module:?};
-            console.log(JSON.stringify(revealTargets({link:?}, "repo-a/docs/report.md")));"#
+    let script = format!(
+        r#"import {{ revealTargets }} from {module:?};
+        const targets = {links:?}.flatMap((link) => revealTargets(link, "repo-a/docs/report.md"));
+        console.log(JSON.stringify(targets));"#
+    );
+    let run = std::process::Command::new("bun")
+        .args(["-e", &script])
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let mut targets: Vec<serde_json::Value> = serde_json::from_slice(&run.stdout).unwrap();
+    // Beside the document, then as written; the last leads above the workspace's folder.
+    assert_eq!(targets.len(), 2 * links.len() - 1, "{targets:?}");
+    // Whatever a client makes of a link: an exact path is never an absolute one.
+    let own = root.join("repo-a/CLAUDE.md");
+    for path in [&*theirs, own.to_str().unwrap()] {
+        targets.push(serde_json::json!({ "path": path, "exact": true }));
+    }
+    for mut target in targets {
+        target["workspace"] = mine.id.clone().into();
+        let call = chauffeur_protocol::client::ClientCall::FilesReveal(
+            serde_json::from_value(target.clone()).unwrap(),
         );
-        let run = std::process::Command::new("bun")
-            .args(["-e", &script])
-            .output()
-            .unwrap();
-        assert!(run.status.success(), "{run:?}");
-        let targets: Vec<serde_json::Value> = serde_json::from_slice(&run.stdout).unwrap();
-        assert_eq!(targets.len(), 2, "beside the document, then as written");
-        for mut target in targets {
-            target["workspace"] = mine.id.clone().into();
-            let call = chauffeur_protocol::client::ClientCall::FilesReveal(
-                serde_json::from_value(target.clone()).unwrap(),
-            );
-            let shown = chauffeurd::rpc::handle(d, call).await;
-            assert!(
-                matches!(
-                    shown,
-                    Err(chauffeurd::Error::BadRequest(_) | chauffeurd::Error::NotFound(_))
-                ),
-                "{target}: {shown:?}"
-            );
-        }
+        let shown = chauffeurd::rpc::handle(d, call).await;
+        assert!(
+            matches!(
+                shown,
+                Err(chauffeurd::Error::BadRequest(_) | chauffeurd::Error::NotFound(_))
+            ),
+            "{target}: {shown:?}"
+        );
     }
 }
 

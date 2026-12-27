@@ -90,9 +90,15 @@ describe("file references in chats", () => {
 
   test("a path in a document is read from the document's folder, inside the workspace", () => {
     expect(besideDocument("shots/a b.png", ".chauffeur/qa/report.md")).toBe(".chauffeur/qa/shots/a b.png");
-    expect(besideDocument("./shots/", "web/guide.md")).toBe("web/shots/");
+    expect(besideDocument("./shots/", "web/guide.md")).toBe("web/shots");
     expect(besideDocument("../../api/a.ts", "web/docs/guide.md")).toBe("api/a.ts");
-    for (const path of ["../../../api/a.ts", "/tmp/a.png", "file:///tmp/a.png"]) expect(besideDocument(path, "web/docs/guide.md")).toBeNull();
+    // An empty part is no folder: neither one to go up from, nor the root of the disk.
+    expect(besideDocument("..//../api//a.ts", "web/docs/guide.md")).toBe("api/a.ts");
+    expect(besideDocument("../..//Users/me/a.md", "web/docs/guide.md")).toBe("Users/me/a.md");
+    for (const path of ["/tmp/a.png", "file:///tmp/a.png"]) expect(besideDocument(path, "web/docs/guide.md")).toBeNull();
+    for (const above of ["../../../api/a.ts", "../../..//Users/me/a.md", "..//..//..//a.ts", "a/../../../../a.ts"]) {
+      expect(besideDocument(above, "web/docs/guide.md")).toBeNull();
+    }
     expect(besideDocument("shots/a.png", null)).toBeNull();
     expect(besideFileRef("`../b.md#L3`", "web/docs/guide.md")).toEqual({ path: "web/b.md", line: 3 });
     expect(besideFileRef("npm run build", "web/docs/guide.md")).toBeNull();

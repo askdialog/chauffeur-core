@@ -792,16 +792,13 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             to_value(EmptyParams {})
         }
         ClientCall::FilesReveal(params) => {
-            let (row, mut roots) = file_roots(daemon, &params.workspace)?;
-            // An exact path is looked for in the workspace's folder only.
-            if params.exact {
-                roots.clear();
-            }
+            let (row, roots) = file_roots(daemon, &params.workspace)?;
             let file = files::resolve_to_reveal(
                 std::path::Path::new(&row.path),
                 &roots,
                 &daemon.paths.workspaces_dir,
                 &params.path,
+                params.exact,
             )?;
             open::reveal(daemon, &file).await?;
             to_value(EmptyParams {})

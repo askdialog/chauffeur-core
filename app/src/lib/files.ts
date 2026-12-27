@@ -145,10 +145,12 @@ export function splitLine(ref: string): FileRef {
  */
 export function besideDocument(path: string, document: string | null): string | null {
   if (!document || /^(\/|file:\/\/)/.test(path)) return null;
-  const beside = dirname(document).split("/");
-  for (const part of path.split("/")) {
-    if (part !== "." && part !== "..") beside.push(part);
-    else if (part === ".." && beside.pop() === undefined) return null;
+  const beside: string[] = [];
+  for (const part of `${dirname(document)}/${path}`.split("/")) {
+    // An empty part (`a//b`) names no folder: kept first, it would make the path absolute.
+    if (part === "" || part === ".") continue;
+    if (part !== "..") beside.push(part);
+    else if (beside.pop() === undefined) return null;
   }
   return beside.join("/");
 }

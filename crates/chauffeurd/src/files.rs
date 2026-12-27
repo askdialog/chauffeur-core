@@ -187,19 +187,26 @@ fn real_path(path: &Path) -> Result<Option<PathBuf>> {
 
 /// What Finder may be shown for `path`: a file or folder of `workspace`, as its agent names it from
 /// where it works (that folder, which holds the repos, else one of its `roots`), or the absolute
-/// path of one inside any Chauffeur workspace (a link to another workspace's notes). `Conflict`
-/// when it may be two files. Symlinks are resolved first so that none leads out of either.
+/// path of one inside any Chauffeur workspace (a link to another workspace's notes). `exact` keeps
+/// to the first: a path from the workspace's folder, there or nowhere. `Conflict` when it may be two
+/// files. Symlinks are resolved first so that none leads out of either.
 pub fn resolve_to_reveal(
     workspace: &Path,
     roots: &[Root],
     workspaces_dir: &Path,
     path: &str,
+    exact: bool,
 ) -> Result<PathBuf> {
     let absolute = Path::new(path).is_absolute();
+    if exact && absolute {
+        return Err(Error::BadRequest(format!(
+            "{path}: not a path from the workspace's folder"
+        )));
+    }
     // Joined to a folder, an absolute path stays as it is.
     let real = match real_path(&workspace.join(path))? {
         Some(real) => real,
-        None if absolute => return Err(Error::not_found(path)),
+        None if exact || absolute => return Err(Error::not_found(path)),
         None => inside_a_root(roots, path)?,
     };
     let (base, inside) = if absolute {
@@ -532,11 +539,11 @@ mod tests {
 
         // A folder of the workspace, relative; another workspace's folder, absolute.
         assert_eq!(
-            resolve_to_reveal(&mine, &roots, &workspaces, "repo/src").unwrap(),
+            resolve_to_reveal(&mine, &roots, &workspaces, "repo/src", false).unwrap(),
             real(&mine.join("repo/src"))
         );
         assert_eq!(
-            resolve_to_reveal(&mine, &roots, &workspaces, other.to_str().unwrap()).unwrap(),
+            resolve_to_reveal(&mine, &roots, &workspaces, other.to_str().unwrap(), false).unwrap(),
             real(&other)
         );
         // Another workspace is reached by its absolute path only: neither by a way out of this
@@ -553,7 +560,7 @@ mod tests {
             // Named from inside the repo.
             "beside/notes.md",
         ] {
-            let out = resolve_to_reveal(&mine, &roots, &workspaces, path);
+            let out = resolve_to_reveal(&mine, &roots, &workspaces, path, false);
             assert!(matches!(out, Err(Error::BadRequest(_))), "{path}: {out:?}");
         }
         // Not the folder of the workspaces, nor anything beside it, nor a symlink leading out.
@@ -566,12 +573,44 @@ mod tests {
             "/nowhere/at/all",
         ] {
             assert!(
-                resolve_to_reveal(&mine, &roots, &workspaces, path).is_err(),
+                resolve_to_reveal(&mine, &roots, &workspaces, path, false).is_err(),
                 "{path}"
             );
         }
         // `files.read` still takes files only.
         assert!(resolve(&roots, "repo/src").is_err());
+    }
+
+    #[test]
+    fn an_exact_path_is_from_the_folder_of_its_workspace_there_or_nowhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspaces = dir.path().join("workspaces");
+        let (mine, other) = (workspaces.join("mine"), workspaces.join("other"));
+        for folder in [&mine.join("web"), &other] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("notes.md"), "x").unwrap();
+        }
+        std::os::unix::fs::symlink(&other, mine.join("web/neighbour")).unwrap();
+        let roots = [root(&mine.join("web"), "web")];
+        let shown = |path: &str| resolve_to_reveal(&mine, &roots, &workspaces, path, true);
+        let own = mine.join("web/notes.md");
+        assert_eq!(shown("web/notes.md").unwrap(), own.canonicalize().unwrap());
+        let inside_web = shown("notes.md");
+        assert!(
+            matches!(inside_web, Err(Error::NotFound(_))),
+            "{inside_web:?}"
+        );
+        // Never an absolute one, of its workspace either, nor one that leads out of it.
+        let theirs = other.join("notes.md");
+        for path in [
+            theirs.to_str().unwrap(),
+            own.to_str().unwrap(),
+            "../other/notes.md",
+            "web/neighbour/notes.md",
+        ] {
+            let out = shown(path);
+            assert!(matches!(out, Err(Error::BadRequest(_))), "{path}: {out:?}");
+        }
     }
 
     #[test]
@@ -591,7 +630,7 @@ mod tests {
             std::fs::write(file, "x").unwrap();
         }
         let roots = ["api", "web", ".chauffeur"].map(|name| root(&mine.join(name), name));
-        let shown = |path: &str| resolve_to_reveal(&mine, &roots, &workspaces, path);
+        let shown = |path: &str| resolve_to_reveal(&mine, &roots, &workspaces, path, false);
         for (named, file) in [
             // Beside the repos, in the workspace's folder, where an agent starts.
             ("shots/home.png", "shots/home.png"),
@@ -660,7 +699,7 @@ mod tests {
         let roots = [root(&mine.join("web"), "web")];
         let absolute = mine.join("loop").to_string_lossy().into_owned();
         for path in ["loop", "web/loop", &absolute] {
-            let shown = resolve_to_reveal(&mine, &roots, &workspaces, path);
+            let shown = resolve_to_reveal(&mine, &roots, &workspaces, path, false);
             assert!(matches!(shown, Err(Error::Internal(_))), "{shown:?}");
         }
         let read = resolve(&roots, "web/loop");
@@ -668,7 +707,7 @@ mod tests {
         // Through a file taken for a folder, or by a name no file can have, there is nothing.
         let too_long = format!("web/{}", "a".repeat(300));
         for path in ["web/file/x", &too_long] {
-            let shown = resolve_to_reveal(&mine, &roots, &workspaces, path);
+            let shown = resolve_to_reveal(&mine, &roots, &workspaces, path, false);
             assert!(matches!(shown, Err(Error::NotFound(_))), "{shown:?}");
             let read = resolve(&roots, path);
             assert!(matches!(read, Err(Error::NotFound(_))), "{read:?}");

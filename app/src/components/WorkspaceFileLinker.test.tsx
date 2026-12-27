@@ -179,9 +179,24 @@ domTest("what a document names beside it is never looked for elsewhere when it i
   } finally { call.mockRestore(); }
 });
 
+domTest("a document's relative link is never asked for as an absolute path, however it is written", file, async (dom) => {
+  const theirs = "/Users/me/chauffeur/workspaces/w2/notes.md";
+  const call = await daemonWith({ web: ["docs/report.md"] });
+  try {
+    // As typed, then as markdown and the link's decoding read it.
+    for (const up of ["../..", "%2E%2E/%2e.", "..\\/..", "..&#47;.."]) {
+      call.mockClear();
+      await linkerOf(dom, `[it](${up}/${theirs})`, "web/docs/report.md");
+      await dom.click("a");
+      await dom.until(() => askedToShow(call).length === 2);
+      expect(askedToShow(call)).toEqual([{ path: theirs.slice(1), exact: true }, { path: `../../${theirs}`, exact: false }]);
+    }
+  } finally { call.mockRestore(); }
+});
+
 domTest("a click on a link shows in Finder what the app cannot open", file, async (dom) => {
   const log = `${W1}/out/a.log`;
-  const call = await daemonWith({ web: ["src/b.ts"] }, { shown: ["shots/home.png", log, ".chauffeur/qa/shots/", "web/src", "CLAUDE.md"] });
+  const call = await daemonWith({ web: ["src/b.ts"] }, { shown: ["shots/home.png", log, ".chauffeur/qa/shots", "web/src", "CLAUDE.md"] });
   const { useToasts } = await import("@/state/toasts");
   const asks = async (link: string, targets: RevealTarget[], document?: string) => {
     call.mockClear();
@@ -195,7 +210,7 @@ domTest("a click on a link shows in Finder what the app cannot open", file, asyn
     // The line it ends with is not of its path.
     await asks(`${log}:12`, [{ path: log, exact: false }]);
     // In a document, beside it first and there only: elsewhere, a repo may have one so named.
-    await asks("shots/", [{ path: ".chauffeur/qa/shots/", exact: true }], ".chauffeur/qa/report.md");
+    await asks("shots/", [{ path: ".chauffeur/qa/shots", exact: true }], ".chauffeur/qa/report.md");
     await asks("../../CLAUDE.md", [{ path: "CLAUDE.md", exact: true }], ".chauffeur/qa/report.md");
     await asks("web/src", [{ path: ".chauffeur/qa/web/src", exact: true }, { path: "web/src", exact: false }], ".chauffeur/qa/report.md");
     expect(useToasts.getState().toasts).toEqual([]);
