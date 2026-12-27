@@ -156,11 +156,11 @@ describe("the transcript", () => {
 
   test("merges with what came live: no duplicates, live results and later steps added", () => {
     const view = buildChatView(chat());
-    const merged = mergeConversation(transcriptItems(events), liveItems(view, "toolu_a"));
+    const merged = mergeConversation(transcriptItems(events), liveItems(view, "toolu_a"), 0);
     const labels = merged.map((i: ChatItem) => (i.kind === "tool" ? `tool:${i.toolUseId}:${i.result ? "done" : "pending"}` : `${i.kind}:${(i as { messageId: string }).messageId}`));
     expect(labels).toEqual(["thinking:m:9", "assistant:m:0", "tool:toolu_b:done", "tool:toolu_n:pending", "assistant:m:1"]);
     // Without a transcript (not found), the live view alone.
-    expect(mergeConversation(null, liveItems(view, "toolu_a"))).toHaveLength(4);
+    expect(mergeConversation(null, liveItems(view, "toolu_a"), 0)).toHaveLength(4);
   });
 
   test("a compacted subagent's older steps stay above: its transcript starts at the compaction", () => {
@@ -180,11 +180,24 @@ describe("the transcript", () => {
     const { parent_tool_use_id: _, ...kept } = step("kept") as Extract<ChatEvent, { type: "tool_call" }>;
     const read = transcriptItems([{ ...kept, parent_tool_use_id: null }, says("kept text", null)]);
     const name = (item: ChatItem) => (item.kind === "tool" ? item.toolUseId : (item as { messageId: string }).messageId);
-    const merged = mergeConversation(read, liveItems(view, "toolu_long"));
+    const merged = mergeConversation(read, liveItems(view, "toolu_long"), 0);
     expect(merged.map(name)).toEqual(["old-1", "old text", "old-2", "kept", "kept text", "since read"]);
     // What it said last is its report, not something it said an hour earlier.
-    const done = mergeConversation(read, liveItems(view, "toolu_long").slice(0, -1));
+    const done = mergeConversation(read, liveItems(view, "toolu_long").slice(0, -1), 0);
     expect(subagentSummary(view, { toolUseId: "toolu_long", agentId: null }, done, Date.now()).report).toBe("kept text");
+  });
+
+  test("with no step in common, as after a reload, dates tell what came before the transcript was read", () => {
+    const step = (id: string, ts: string) => p({ type: "tool_call", tool_use_id: id, name: "Bash", input: { command: id }, parent_tool_use_id: "toolu_long" }, ts);
+    const view = buildChatView([
+      p({ type: "tool_call", tool_use_id: "toolu_long", name: "Agent", input: { description: "Long", prompt: "Go" }, parent_tool_use_id: null }),
+      step("old-1", "2026-10-18T10:00:00Z"),
+      step("old-2", "2026-10-18T10:05:00Z"),
+      step("since read", "2026-10-18T11:00:00Z"),
+    ]);
+    const read = transcriptItems([{ type: "assistant_text", message_id: "answer", text: "Done.", parent_tool_use_id: null }]);
+    const merged = mergeConversation(read, liveItems(view, "toolu_long"), Date.parse("2026-10-18T10:30:00Z"));
+    expect(merged.map((item) => (item.kind === "tool" ? item.toolUseId : (item as { messageId: string }).messageId))).toEqual(["old-1", "old-2", "answer", "since read"]);
   });
 });
 

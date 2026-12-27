@@ -46,8 +46,8 @@ const STATUS_TONE: Record<SubagentStatus, "working" | "success" | "danger" | "ne
   stopped: "neutral",
 };
 
-/** The transcript as read: none yet, loading, or the answer. */
-type Transcript = { state: "loading" } | { state: "read"; result: SubagentMessagesResult } | { state: "failed"; error: string };
+/** The transcript as read: none yet, loading, or the answer and when it was asked for. */
+type Transcript = { state: "loading" } | { state: "read"; result: SubagentMessagesResult; at: number } | { state: "failed"; error: string };
 
 const noRespond: Respond = async () => {};
 
@@ -79,6 +79,7 @@ export function SubagentPanel({
   // Read on opening, and again once it ends: the transcript then holds all of it.
   useEffect(() => {
     let cancelled = false;
+    const at = Date.now();
     setTranscript((current) => (current.state === "read" ? current : { state: "loading" }));
     client
       .call("chat.subagent_messages", {
@@ -86,7 +87,7 @@ export function SubagentPanel({
         tool_use_id: toolUseId ?? undefined,
         agent_id: target.agentId ?? undefined,
       })
-      .then((result) => !cancelled && setTranscript({ state: "read", result }))
+      .then((result) => !cancelled && setTranscript({ state: "read", result, at }))
       .catch((error) => !cancelled && setTranscript({ state: "failed", error: errorMessage(error) }));
     return () => {
       cancelled = true;
@@ -97,7 +98,8 @@ export function SubagentPanel({
     () => (transcript.state === "read" && transcript.result.found ? transcriptItems(transcript.result.events) : null),
     [transcript],
   );
-  const conversation = useMemo(() => mergeConversation(read, live), [read, live]);
+  const readAt = transcript.state === "read" ? transcript.at : 0;
+  const conversation = useMemo(() => mergeConversation(read, live, readAt), [read, live, readAt]);
   const summary = subagentSummary(view, target, conversation, now);
   const shown = withoutReport(conversation, summary.report);
   const rows = useMemo(() => groupActivity(shown), [shown]);
