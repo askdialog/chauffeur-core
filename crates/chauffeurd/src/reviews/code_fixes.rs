@@ -1251,17 +1251,16 @@ async fn state_of(
             forge_args(forge, &["view", "--output", "json"], pr.number, &pr.url),
         ),
     };
-    let _turn = crate::github::cli_turn().await;
-    let output = tokio::process::Command::new(cli)
-        .args(&args)
-        .current_dir(clone)
-        .env_clear()
-        .envs(d.shell_env.vars())
-        .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .ok()
-        .filter(|output| output.status.success())?;
+    let output = crate::github::cli_output(
+        tokio::process::Command::new(cli)
+            .args(&args)
+            .current_dir(clone)
+            .env_clear()
+            .envs(d.shell_env.vars()),
+    )
+    .await
+    .ok()
+    .filter(|output| output.status.success())?;
     let read: Value = serde_json::from_slice(&output.stdout).ok()?;
     Some(match read["state"].as_str()? {
         "opened" | "OPEN" => "OPEN".into(),

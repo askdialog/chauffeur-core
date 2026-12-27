@@ -210,13 +210,9 @@ async fn search_page(daemon: &Daemon, search: &str, after: Option<&str>) -> Resu
     if let Some(after) = after {
         args.extend(["-f".into(), format!("after={after}")]);
     }
-    let _turn = crate::github::cli_turn().await;
-    let output = tokio::process::Command::new("gh")
-        .args(&args)
-        .env_clear()
-        .envs(daemon.shell_env.vars())
-        .stdin(std::process::Stdio::null())
-        .output()
+    let mut gh = tokio::process::Command::new("gh");
+    let gh = gh.args(&args).env_clear().envs(daemon.shell_env.vars());
+    let output = crate::github::cli_output(gh)
         .await
         .map_err(|e| Error::Unavailable(format!("could not run gh: {e}")))?;
     if !output.status.success() {

@@ -17,17 +17,16 @@ pub const NOT_CONNECTED: &str = "GitLab is not connected: connect it in Settings
 /// `glab api <path>` in the clone, `:id` standing for its project; `None` when glab fails or does
 /// not answer JSON.
 async fn api(env: &ShellEnv, clone: &Path, path: &str) -> Option<Value> {
-    let _turn = crate::github::cli_turn().await;
-    let output = tokio::process::Command::new("glab")
-        .args(["api", path])
-        .current_dir(clone)
-        .env_clear()
-        .envs(env.vars())
-        .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .ok()
-        .filter(|output| output.status.success())?;
+    let output = crate::github::cli_output(
+        tokio::process::Command::new("glab")
+            .args(["api", path])
+            .current_dir(clone)
+            .env_clear()
+            .envs(env.vars()),
+    )
+    .await
+    .ok()
+    .filter(|output| output.status.success())?;
     serde_json::from_slice(&output.stdout).ok()
 }
 

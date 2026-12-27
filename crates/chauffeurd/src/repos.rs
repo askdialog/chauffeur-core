@@ -1045,13 +1045,11 @@ async fn fetch_repos(
 }
 
 async fn gh_output(args: &[&str], env: &ShellEnv) -> anyhow::Result<Vec<u8>> {
-    let _turn = crate::github::cli_turn().await;
-    let output = Command::new("gh")
-        .args(args)
-        .env_clear()
-        .envs(env.vars())
-        .kill_on_drop(true)
-        .output()
+    // It lists by pages, and an account may reach thousands of repos.
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+    let mut gh = Command::new("gh");
+    let gh = gh.args(args).env_clear().envs(env.vars());
+    let output = crate::github::cli_output_within(gh, LIMIT)
         .await
         .with_context(|| format!("running gh {}", args[..2].join(" ")))?;
     anyhow::ensure!(

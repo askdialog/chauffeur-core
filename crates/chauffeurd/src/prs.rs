@@ -649,17 +649,16 @@ async fn gh_pr_list(
 
 /// A `gh` call in `clone` whose answer is a JSON array; none when it fails.
 async fn gh_json(env: &ShellEnv, clone: &Path, args: &[&str]) -> Option<Vec<Value>> {
-    let _turn = crate::github::cli_turn().await;
-    let output = tokio::process::Command::new("gh")
-        .args(args)
-        .current_dir(clone)
-        .env_clear()
-        .envs(env.vars())
-        .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .ok()
-        .filter(|output| output.status.success())?;
+    let output = crate::github::cli_output(
+        tokio::process::Command::new("gh")
+            .args(args)
+            .current_dir(clone)
+            .env_clear()
+            .envs(env.vars()),
+    )
+    .await
+    .ok()
+    .filter(|output| output.status.success())?;
     match serde_json::from_slice(&output.stdout) {
         Ok(Value::Array(prs)) => Some(prs),
         _ => None,
@@ -792,19 +791,19 @@ async fn merge_rights(forge: Forge, env: &ShellEnv, clone: &Path) -> MergeRights
             .insert(clone.to_path_buf(), (Instant::now(), rights.clone()));
         return rights;
     }
-    let _turn = crate::github::cli_turn().await;
-    let output = tokio::process::Command::new("gh")
-        .args([
-            "repo",
-            "view",
-            "--json",
-            "squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed,viewerPermission",
-        ])
-        .current_dir(clone)
-        .env_clear()
-        .envs(env.vars())
-        .output()
-        .await;
+    let output = crate::github::cli_output(
+        tokio::process::Command::new("gh")
+            .args([
+                "repo",
+                "view",
+                "--json",
+                "squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed,viewerPermission",
+            ])
+            .current_dir(clone)
+            .env_clear()
+            .envs(env.vars()),
+    )
+    .await;
     let Some(output) = output.ok().filter(|o| o.status.success()) else {
         return MergeRights::default();
     };
@@ -984,19 +983,18 @@ pub(crate) async fn forge_cli(
         Forge::Github => ("gh", crate::github::NOT_CONNECTED),
         Forge::Gitlab => ("glab", crate::mrs::NOT_CONNECTED),
     };
-    let _turn = crate::github::cli_turn().await;
-    let output = tokio::process::Command::new(cli)
-        .args(args)
-        .current_dir(clone)
-        .env_clear()
-        .envs(daemon.shell_env.vars())
-        .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => not_connected.to_string(),
-            _ => format!("could not run {cli}: {error}"),
-        })?;
+    let output = crate::github::cli_output(
+        tokio::process::Command::new(cli)
+            .args(args)
+            .current_dir(clone)
+            .env_clear()
+            .envs(daemon.shell_env.vars()),
+    )
+    .await
+    .map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => not_connected.to_string(),
+        _ => format!("could not run {cli}: {error}"),
+    })?;
     if output.status.success() {
         return Ok(());
     }

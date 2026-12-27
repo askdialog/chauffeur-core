@@ -1922,12 +1922,11 @@ impl WorkspaceManager {
         if let Ok(Some(login)) = d.store.kv_get("gh_login") {
             return Some(login);
         }
-        let _turn = crate::github::cli_turn().await;
-        let login = tokio::process::Command::new("gh")
-            .args(["api", "user", "--jq", ".login"])
+        let mut gh = tokio::process::Command::new("gh");
+        gh.args(["api", "user", "--jq", ".login"])
             .env_clear()
-            .envs(d.shell_env.vars())
-            .output()
+            .envs(d.shell_env.vars());
+        let login = crate::github::cli_output(&mut gh)
             .await
             .ok()
             .filter(|o| o.status.success())

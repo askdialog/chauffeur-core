@@ -19,7 +19,7 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(600);
 /// A fetch moves little data: past this it is stalled, and the caller goes on with the local state.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Once git has exited, what is left in its pipes is read within this.
+/// Once a command has exited, what is left in its pipes is read within this.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
@@ -48,8 +48,6 @@ impl Git {
             .envs(self.env.vars())
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .kill_on_drop(true);
         command
     }
@@ -621,14 +619,17 @@ async fn output_within(
     }
 }
 
-/// `Command::output`, over once git exits rather than once its pipes close. On macOS std creates a
-/// pipe, then marks it close-on-exec: a process another thread spawns in between (the transfer
-/// controller, a setup script) inherits its write end and keeps it open as long as it lives, so
-/// reading to the end would wait for that process long after git is gone.
-async fn output(command: &mut Command) -> std::io::Result<std::process::Output> {
-    let mut child = command.spawn()?;
-    let mut stdout = child.stdout.take().expect("git's stdout is piped");
-    let mut stderr = child.stderr.take().expect("git's stderr is piped");
+/// `Command::output`, over once the command exits rather than once its pipes close. On macOS std
+/// creates a pipe, then marks it close-on-exec: a process another thread spawns in between (the
+/// transfer controller, a setup script) inherits its write end and keeps it open as long as it
+/// lives, so reading to the end would wait for that process long after the command is gone.
+pub(crate) async fn output(command: &mut Command) -> std::io::Result<std::process::Output> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdout = child.stdout.take().expect("its stdout is piped");
+    let mut stderr = child.stderr.take().expect("its stderr is piped");
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let exited = {
         let read =
@@ -642,7 +643,7 @@ async fn output(command: &mut Command) -> std::io::Result<std::process::Output> 
             status = child.wait() => Some(status?),
         };
         if exited.is_some() {
-            // What git wrote is in the pipes already; past this, someone else holds them open.
+            // What it wrote is in the pipes already; past this, someone else holds them open.
             let _ = tokio::time::timeout(DRAIN_TIMEOUT, &mut read).await;
         }
         exited
