@@ -3,6 +3,7 @@ import type { AgentKind } from "./AgentKind";
 import type { Attachment } from "./Attachment";
 import type { ChatStatus } from "./ChatStatus";
 import type { CommentAuthor } from "./CommentAuthor";
+import type { ConflictingPr } from "./ConflictingPr";
 import type { ContextUsage } from "./ContextUsage";
 import type { DelegatedAnswer } from "./DelegatedAnswer";
 import type { DesignParticipant } from "./DesignParticipant";
@@ -56,7 +57,12 @@ delegated_answer?: DelegatedAnswer,
  * The pull request whose merge this message tells, sent by Chauffeur once it saw it
  * merged: shown to people; the agent reads it in the text.
  */
-merged_pr?: MergedPr, } | { "type": "user_message_delivered", message_id: string, } | { "type": "user_message_withdrawn", message_id: string, } | { "type": "queue_changed", messages: Array<QueuedMessage>, } | { "type": "session_started", agent_session_id: string, model: string | null, } | { "type": "agent_changed", from: AgentKind, to: AgentKind, } | { "type": "turn_started" } | { "type": "text_delta", message_id: string, text: string, 
+merged_pr?: MergedPr, 
+/**
+ * The pull requests this message asks to bring up to date, sent by Chauffeur once it saw
+ * them conflict with their base: shown to people; the agent reads it in the text.
+ */
+conflicting_prs?: Array<ConflictingPr>, } | { "type": "user_message_delivered", message_id: string, } | { "type": "user_message_withdrawn", message_id: string, } | { "type": "queue_changed", messages: Array<QueuedMessage>, } | { "type": "session_started", agent_session_id: string, model: string | null, } | { "type": "agent_changed", from: AgentKind, to: AgentKind, } | { "type": "turn_started" } | { "type": "text_delta", message_id: string, text: string, 
 /**
  * Set when a subagent writes it: see `assistant_text`.
  */

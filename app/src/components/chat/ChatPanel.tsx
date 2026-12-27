@@ -29,7 +29,7 @@ import { type CSSProperties, memo, type ReactNode, type RefObject, useCallback, 
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { useShallow } from "zustand/react/shallow";
 import { remountLocation, firstItemKey, type ListLocation } from "@/lib/chatList";
-import { type ChatRow, type ChatView, delegatedAnswers, emptyChatView, groupActivity, interruptedMessage, openRequests, type QuestionItem, type UserItem, withOpenRequests } from "@/lib/chat";
+import { type ChatRow, type ChatView, delegatedAnswers, emptyChatView, groupActivity, interruptedMessage, isWrittenByUser, openRequests, type QuestionItem, type UserItem, withOpenRequests } from "@/lib/chat";
 import { formatCost, formatElapsed, relativeTime } from "@/lib/format";
 import {
   agentBusy,
@@ -940,7 +940,7 @@ export function ChatConversation({
   // An AskUserQuestion call answered through its question is shown there only.
   const items = useMemo(() => view.items.filter((item) => !(item.kind === "tool" && item.asked)), [view.items]);
   const pastMessages = useMemo(
-    () => view.items.flatMap((item) => (item.kind === "user" && item.depth === 0 && !item.suggestedBy && !item.delegatedAnswer && !item.mergedPr ? [item.text] : [])),
+    () => view.items.flatMap((item) => (isWrittenByUser(item) ? [item.text] : [])),
     [view.items],
   );
   // Tool calls and thinking between two messages fold into one line, opened on demand.

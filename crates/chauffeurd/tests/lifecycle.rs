@@ -8272,6 +8272,165 @@ esac"#,
     assert_eq!(told(&parent_chat.id).len(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_that_starts_conflicting_is_told_once_to_the_chat_that_opened_it() {
+    use chauffeur_protocol::events::{ChatEvent, ConflictingPr, TaskKind, TaskStatus};
+    let f = fixture(49880);
+    let d = &f.daemon;
+    d.chats
+        .sidecar
+        .use_binary(fake_sidecar(&f.root, &f.root.join("sidecar.log")));
+    // A fake `gh`: the workspace has PR 7 in repo-a and PR 8 in repo-b, and the file `mergeable`
+    // says whether they conflict.
+    let bin = f.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let mergeable = f.root.join("mergeable");
+    let forge_says = |says: &str| std::fs::write(&mergeable, says).unwrap();
+    forge_says("MERGEABLE");
+    fake_tool(
+        &bin,
+        "gh",
+        &format!(
+            r#"case "$(basename "$PWD")" in repo-a) n=7 ;; repo-b) n=8 ;; *) exit 1 ;; esac
+pr='"number":'$n',"baseRefName":"main","url":"https://example.com/pull/'$n'","mergeable":"'$(cat '{mergeable}')'"'
+case "$1 $2 $3 $4" in
+  "pr list --state open") echo "[{{$pr}}]" ;;
+  "pr list --head "*conflicts*) echo "[{{$pr,\"state\":\"OPEN\",\"title\":\"Count discounts\",\"isDraft\":false,\"statusCheckRollup\":[],\"reviewDecision\":\"\",\"headRefName\":\"$4\",\"isCrossRepository\":false}}]" ;;
+  "pr list"*) echo '[]' ;;
+  *) exit 1 ;;
+esac"#,
+            mergeable = mergeable.display()
+        ),
+    );
+    let mut vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    vars.insert("PATH".into(), format!("{}:{}", bin.display(), vars["PATH"]));
+    d.shell_env.set_vars(vars);
+    let create = CreateWorkspaceParams {
+        name: Some("conflicts".into()),
+        ..Default::default()
+    };
+    let ws = d.workspaces.create(create).await.unwrap().workspace;
+    let seven = new_chat(d, &ws.id).await.id;
+    let eight = new_chat(d, &ws.id).await.id;
+    let turn = |chat: &str| {
+        d.chats.on_event(chat, ChatEvent::TurnStarted);
+        end_turn(d, chat);
+    };
+    for (chat, said) in [
+        (&seven, "Opened https://example.com/pull/7"),
+        (&eight, "Opened https://example.com/pull/8"),
+        (&eight, "Looked at https://example.com/pull/7"),
+    ] {
+        d.chats.send(chat, "hello").await.unwrap();
+        let text = ChatEvent::AssistantText {
+            message_id: uuid::Uuid::now_v7().to_string(),
+            text: said.into(),
+            parent_tool_use_id: None,
+        };
+        d.chats.on_event(chat, text);
+        turn(chat);
+    }
+    let told = |chat: &str| -> Vec<Vec<ConflictingPr>> {
+        d.store
+            .last_events_of_type(chat, "user_message", 10)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e.event {
+                Event::Chat {
+                    event:
+                        ChatEvent::UserMessage {
+                            conflicting_prs, ..
+                        },
+                    ..
+                } => conflicting_prs,
+                _ => None,
+            })
+            .collect()
+    };
+    let counts = || (told(&seven).len(), told(&eight).len());
+    let read = async || chauffeurd::prs::status(d, &ws.id).await.unwrap();
+    let listed = async || chauffeurd::merged_prs::check_open(d).await.unwrap();
+    let settle = async || tokio::time::sleep(Duration::from_millis(400)).await;
+
+    read().await;
+    // A merge on their base: the forge computes, then finds the conflicts while an agent works in
+    // the workspace, then only its subagent.
+    forge_says("UNKNOWN");
+    read().await;
+    forge_says("CONFLICTING");
+    d.chats.on_event(&eight, ChatEvent::TurnStarted);
+    let subagent = ChatEvent::TaskStarted {
+        task_id: "a1".into(),
+        kind: TaskKind::Subagent,
+        description: "rebase".into(),
+        subagent_type: Some("general-purpose".into()),
+        tool_use_id: Some("toolu_agent".into()),
+        background: true,
+        parent_task_id: None,
+    };
+    d.chats.on_event(&eight, subagent);
+    read().await;
+    end_turn(d, &eight);
+    listed().await;
+    settle().await;
+    assert_eq!(counts(), (0, 0));
+
+    // Everyone rests: the chat that opened the first is told, alone while its agent works on it.
+    let ended = ChatEvent::TaskEnded {
+        task_id: "a1".into(),
+        status: TaskStatus::Completed,
+        summary: None,
+    };
+    d.chats.on_event(&eight, ended);
+    turn(&eight);
+    read().await;
+    eventually("the first conflict told", || counts() == (1, 0)).await;
+    let first = ConflictingPr {
+        repo: "repo-a".into(),
+        number: 7,
+        url: Some("https://example.com/pull/7".into()),
+        base: "main".into(),
+    };
+    assert_eq!(told(&seven), [[first]]);
+    listed().await;
+    settle().await;
+    assert_eq!(counts(), (1, 0));
+
+    // It could not solve it: told already. The other's turn comes, found by the list alone.
+    turn(&seven);
+    listed().await;
+    eventually("the second conflict told", || counts() == (1, 1)).await;
+    assert_eq!(told(&eight)[0][0].number, 8);
+    turn(&eight);
+    read().await;
+    listed().await;
+    settle().await;
+    assert_eq!(counts(), (1, 1), "each is told once");
+
+    // Brought up to date, then a merge conflicts with them again.
+    forge_says("MERGEABLE");
+    listed().await;
+    forge_says("CONFLICTING");
+    read().await;
+    eventually("a new conflict told", || counts() == (2, 1)).await;
+    turn(&seven);
+    read().await;
+    eventually("the other's too", || counts() == (2, 2)).await;
+    turn(&eight);
+
+    // Agents that cannot start: each message is in its chat, with the reason, and is not repeated.
+    forge_says("MERGEABLE");
+    read().await;
+    std::fs::write(f.root.join("start-fails"), "").unwrap();
+    d.chats.on_sidecar_exit();
+    forge_says("CONFLICTING");
+    for _ in 0..4 {
+        read().await;
+        settle().await;
+    }
+    assert_eq!(counts(), (3, 3));
+}
+
 /// The number of the PR the header shows for the workspace's own worktree of `repo`.
 async fn pr_number(d: &Arc<Daemon>, workspace: &str, repo: &str) -> Option<u64> {
     chauffeurd::prs::status(d, workspace)
@@ -17520,6 +17679,7 @@ async fn a_published_package_restores_into_linked_worktrees_with_its_chats_quara
             suggested_by: None,
             delegated_answer: None,
             merged_pr: None,
+            conflicting_prs: None,
         },
     );
     use chauffeurd::workspace_development_profile::{self as profiles, Profile};
@@ -23060,6 +23220,7 @@ async fn daily_reviews_catch_up_once_with_evidence_and_the_chosen_model() {
             suggested_by: None,
             delegated_answer: None,
             merged_pr: None,
+            conflicting_prs: None,
         },
     );
     d.chats.close(&chat.id, true).await.unwrap();
@@ -23188,6 +23349,7 @@ async fn weekly_reviews_wait_for_daily_reports_retry_once_and_carry_history() {
             suggested_by: None,
             delegated_answer: None,
             merged_pr: None,
+            conflicting_prs: None,
         },
     );
     let today = Local::now().date_naive();
@@ -23252,6 +23414,7 @@ async fn weekly_reviews_wait_for_daily_reports_retry_once_and_carry_history() {
             suggested_by: None,
             delegated_answer: None,
             merged_pr: None,
+            conflicting_prs: None,
         },
     );
     // The historical workspace files can disappear; its stored conversation remains readable.
@@ -23543,6 +23706,7 @@ async fn daily_reviews_retry_failed_and_interrupted_starts_in_the_same_chat() {
                 suggested_by: None,
                 delegated_answer: None,
                 merged_pr: None,
+                conflicting_prs: None,
             },
         );
         let today = Local::now().date_naive();
@@ -23675,6 +23839,7 @@ async fn worked_in(d: &Daemon, name: &str, repos: &[&str]) {
             suggested_by: None,
             delegated_answer: None,
             merged_pr: None,
+            conflicting_prs: None,
         },
     );
 }

@@ -11,6 +11,7 @@ import type {
   CommentAuthor,
   DelegatedAnswer,
   ContextUsage,
+  ConflictingPr,
   MergedPr,
   EventEnvelope,
   JsonValue,
@@ -48,6 +49,8 @@ export type UserItem = Base & {
   delegatedAnswer?: DelegatedAnswer;
   /** The pull request Chauffeur saw merged, told to the chat of its workspace and of its parent. */
   mergedPr?: MergedPr;
+  /** The pull requests Chauffeur saw start conflicting, told to the chat that opened them. */
+  conflictingPrs?: ConflictingPr[];
 };
 export type AssistantItem = Base & {
   kind: "assistant";
@@ -330,6 +333,7 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
         ...(event.suggested_by ? { suggestedBy: event.suggested_by } : {}),
         ...(event.delegated_answer ? { delegatedAnswer: event.delegated_answer } : {}),
         ...(event.merged_pr ? { mergedPr: event.merged_pr } : {}),
+        ...(event.conflicting_prs ? { conflictingPrs: event.conflicting_prs } : {}),
       });
 
     case "user_message_delivered": {
@@ -1049,6 +1053,10 @@ export function delegatedAgent(item: Pick<ToolItem, "input">, chat: ChatInfo | n
   return input?.agent === "codex" || input?.agent === "vibe" ? input.agent : "claude";
 }
 
+/** A message of the user's own: not a guest's suggestion, nor one Chauffeur sent the agent. */
+export const isWrittenByUser = (item: ChatItem): item is UserItem =>
+  item.kind === "user" && item.depth === 0 && !item.suggestedBy && !item.delegatedAnswer && !item.mergedPr && !item.conflictingPrs;
+
 /**
  * The message of the user that the turn under way answers, put back in an empty composer when the
  * user interrupts it, as Claude Code does: the latest the agent read since the last turn ended. Not
@@ -1059,7 +1067,7 @@ export function interruptedMessage(items: readonly ChatItem[]): string | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
     if (item.kind === "turn") return null;
-    if (item.kind !== "user" || item.depth !== 0 || item.queued || item.withdrawn || item.suggestedBy || item.delegatedAnswer || item.mergedPr) continue;
+    if (!isWrittenByUser(item) || item.queued || item.withdrawn) continue;
     return item.text.trim() || null;
   }
   return null;

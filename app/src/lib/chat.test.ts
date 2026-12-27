@@ -13,6 +13,7 @@ import {
   DELEGATE_TOOL,
   groupActivity,
   interruptedMessage,
+  isWrittenByUser,
   emptyChatView,
   openRequests,
   type PermissionItem,
@@ -1060,5 +1061,19 @@ test("a merge Chauffeur told the agent is marked as its own and never put back i
   ]);
   const users = view.items.filter((item): item is UserItem => item.kind === "user");
   expect(users.map((u) => u.mergedPr ?? null)).toEqual([null, merged]);
+  expect(interruptedMessage(view.items)).toBeNull();
+});
+
+test("a conflict Chauffeur told the agent is none of the user's messages", () => {
+  const conflicting = [{ repo: "api", number: 42, url: "https://example.com/pull/42", base: "main" }];
+  const view = buildChatView([
+    p({ type: "user_message", text: "mine", queued: false }),
+    p({ type: "turn_ended", outcome: "success", duration_ms: 1, cost_usd: null, context_tokens: null, error: null }),
+    p({ type: "user_message", text: "Chauffeur: pull request api #42 now conflicts…", queued: false, conflicting_prs: conflicting }),
+    p({ type: "turn_started" }),
+  ]);
+  const users = view.items.filter((item): item is UserItem => item.kind === "user");
+  expect(users.map((u) => u.conflictingPrs ?? null)).toEqual([null, conflicting]);
+  expect(view.items.filter(isWrittenByUser).map((item) => item.text)).toEqual(["mine"]);
   expect(interruptedMessage(view.items)).toBeNull();
 });

@@ -150,6 +150,7 @@ export type { ConductorOutcome } from "./ConductorOutcome";
 export type { ConductorRepoPlan } from "./ConductorRepoPlan";
 export type { ConductorWorkspacePlan } from "./ConductorWorkspacePlan";
 export type { ConfigureChatParams } from "./ConfigureChatParams";
+export type { ConflictingPr } from "./ConflictingPr";
 export type { ContextCaptureParams } from "./ContextCaptureParams";
 export type { ContextCaptureResult } from "./ContextCaptureResult";
 export type { ContextCategory } from "./ContextCategory";

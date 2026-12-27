@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use chauffeur_protocol::client::PrInfo;
 use chauffeur_protocol::events::MergedPr;
@@ -23,7 +24,8 @@ const KEY: &str = "merged_prs.states.";
 type States = BTreeMap<String, String>;
 
 /// Check only clones with a known open PR. Absence from the listing can also mean
-/// closure or pagination, so only a whole workspace read can announce a merge.
+/// closure or pagination, so only a whole workspace read can announce a merge. A conflict is in the
+/// listing (`pr_conflicts`).
 pub async fn check_open(d: &Arc<Daemon>) -> Result<()> {
     let candidates = d.store.with(|conn| {
         let mut query = conn.prepare(
@@ -36,7 +38,7 @@ pub async fn check_open(d: &Arc<Daemon>) -> Result<()> {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()
     })?;
-    let mut watched = HashMap::<String, Vec<(String, u64)>>::new();
+    let mut watched = HashMap::<String, Vec<(String, String, u64)>>::new();
     for (id, value) in candidates {
         let Ok(states) = serde_json::from_str::<States>(&value) else {
             continue;
@@ -53,26 +55,36 @@ pub async fn check_open(d: &Arc<Daemon>) -> Result<()> {
                 && let Ok(number) = number.parse()
                 && let Some(tree) = trees.iter().find(|w| !w.removed && w.repo == repo)
             {
-                watched
-                    .entry(tree.clone_path.clone())
-                    .or_default()
-                    .push((id.clone(), number));
+                watched.entry(tree.clone_path.clone()).or_default().push((
+                    id.clone(),
+                    repo.to_string(),
+                    number,
+                ));
             }
         }
     }
 
     let forge = d.settings.get().forge;
+    let fields = format!("number,{}", crate::pr_conflicts::LISTED);
     let mut due = HashSet::new();
     for (clone, prs) in watched {
+        let began = Instant::now();
         let Some(open) =
-            crate::prs::open_prs(forge, &d.shell_env, Path::new(&clone), "number").await
+            crate::prs::open_prs(forge, &d.shell_env, Path::new(&clone), &fields).await
         else {
             continue;
         };
-        for (id, number) in prs {
-            if !open.iter().any(|pr| pr["number"].as_u64() == Some(number)) {
-                due.insert(id);
+        let mut listed = HashMap::<String, Vec<_>>::new();
+        for (id, repo, number) in prs {
+            match open.iter().find(|pr| pr["number"].as_u64() == Some(number)) {
+                Some(pr) => listed.entry(id).or_default().push((repo, pr)),
+                None => {
+                    due.insert(id);
+                }
             }
+        }
+        for (id, prs) in listed {
+            crate::pr_conflicts::on_list(d, &id, prs, began);
         }
     }
     futures_util::stream::iter(due)
@@ -180,7 +192,9 @@ async fn send(d: &Arc<Daemon>, workspace: &WorkspaceRow, text: String, notice: &
             return;
         }
     };
-    let Some(chat) = owner(chats) else { return };
+    let Some(chat) = listeners(chats).into_iter().next() else {
+        return;
+    };
     let from = Sender::MergedPr(notice.clone());
     if let Err(error) = d
         .chats
@@ -191,27 +205,30 @@ async fn send(d: &Arc<Daemon>, workspace: &WorkspaceRow, text: String, notice: &
     }
 }
 
-/// The chat told of a workspace's merges: its coding chat last active, open in its tabs; none
-/// when it has none (design chats and delegated chats are never told).
-fn owner(chats: Vec<ChatInfo>) -> Option<ChatInfo> {
+/// The chats told what happens to their workspace's pull requests: its coding chats open in its
+/// tabs, never a design chat nor a delegated one, the last active first. A merge is told to it.
+pub fn listeners(mut chats: Vec<ChatInfo>) -> Vec<ChatInfo> {
+    chats.retain(|chat| {
+        chat.kind == ChatKind::Chat
+            && chat.parent_chat.is_none()
+            && !chat.closed
+            && chat.status != ChatStatus::Closed
+    });
+    chats.sort_by(|a, b| b.last_activity_at.cmp(&a.last_activity_at));
     chats
-        .into_iter()
-        .filter(|chat| chat.kind == ChatKind::Chat && chat.parent_chat.is_none())
-        .filter(|chat| !chat.closed && chat.status != ChatStatus::Closed)
-        .max_by(|a, b| a.last_activity_at.cmp(&b.last_activity_at))
 }
 
-fn named(pr: &MergedPr) -> String {
-    match &pr.url {
-        Some(url) => format!("{} #{} ({url})", pr.repo, pr.number),
-        None => format!("{} #{}", pr.repo, pr.number),
+pub fn named(repo: &str, number: u64, url: Option<&str>) -> String {
+    match url {
+        Some(url) => format!("{repo} #{number} ({url})"),
+        None => format!("{repo} #{number}"),
     }
 }
 
 fn own_text(pr: &MergedPr) -> String {
     format!(
         "Chauffeur: pull request {} was merged. Go on with what was waiting for this merge, if anything.",
-        named(pr)
+        named(&pr.repo, pr.number, pr.url.as_deref())
     )
 }
 
@@ -219,7 +236,7 @@ fn child_text(child: &WorkspaceRow, pr: &MergedPr) -> String {
     let name = child.title.as_deref().unwrap_or(&child.slug);
     format!(
         "Chauffeur: pull request {} of the child workspace {name} ({}) was merged. Go on with what was waiting for this merge, if anything.",
-        named(pr),
+        named(&pr.repo, pr.number, pr.url.as_deref()),
         child.id
     )
 }
@@ -275,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn the_chat_told_is_the_coding_chat_last_active_and_open() {
+    fn the_chats_told_are_the_open_coding_chats_the_last_active_first() {
         let chat = |id: &str, at: &str| -> ChatInfo {
             serde_json::from_value(serde_json::json!({
                 "id": id,
@@ -305,7 +322,7 @@ mod tests {
             delegated,
             closed,
         ];
-        assert_eq!(owner(chats).map(|c| c.id).as_deref(), Some("main"));
-        assert!(owner(Vec::new()).is_none());
+        let told: Vec<String> = listeners(chats).into_iter().map(|chat| chat.id).collect();
+        assert_eq!(told, ["main", "old"]);
     }
 }

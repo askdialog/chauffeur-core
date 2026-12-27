@@ -268,6 +268,7 @@ fn open_signature(
 }
 
 pub async fn status(daemon: &Arc<Daemon>, workspace: &str) -> Result<Vec<PrInfo>> {
+    let began = Instant::now();
     let row = daemon.workspaces.row(workspace)?;
     // The branch each worktree is on, and the worktrees made with plain git, before they are read.
     if let Err(error) = crate::worktree_sync::sync(daemon, &row.id).await {
@@ -308,6 +309,7 @@ pub async fn status(daemon: &Arc<Daemon>, workspace: &str) -> Result<Vec<PrInfo>
         });
         daemon.search.record_pull_requests(&row.id, &prs);
         crate::merged_prs::on_read(daemon, &row.id, &prs);
+        crate::pr_conflicts::on_read(daemon, &row.id, &prs, began);
     }
     Ok(prs)
 }

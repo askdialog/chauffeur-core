@@ -219,6 +219,7 @@ mod tests {
             suggested_by: None,
             delegated_answer: None,
             merged_pr: None,
+            conflicting_prs: None,
         }
     }
 
@@ -264,6 +265,7 @@ mod tests {
             suggested_by: None,
             delegated_answer: None,
             merged_pr: None,
+            conflicting_prs: None,
         };
         let events = vec![
             user("Add a reconnect button"),

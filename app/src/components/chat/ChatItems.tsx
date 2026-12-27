@@ -382,6 +382,15 @@ function UserMessage({ item }: { item: UserItem }) {
             Sent by Chauffeur: {item.mergedPr.repo} #{item.mergedPr.number} merged
           </div>
         )}
+        {item.conflictingPrs && (
+          <div
+            className="mt-1 text-right text-[11px] text-muted"
+            title="A change of its base put this pull request in conflict: Chauffeur asked the agent to bring it up to date"
+            data-testid="conflicting-prs"
+          >
+            Sent by Chauffeur: {item.conflictingPrs.map((pr) => `${pr.repo} #${pr.number}`).join(", ")} in conflict
+          </div>
+        )}
       </div>
     </div>
   );
