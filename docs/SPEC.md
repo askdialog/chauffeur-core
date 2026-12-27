@@ -739,6 +739,17 @@ clone paths and `linear.search` for issues; it never creates a share, a parent, 
 exploration or a design, and clones nothing. See
 [mobile workspace creation](adr/mobile-workspace-creation.md).
 
+An approved phone answers what waits and merges what is ready (mockups validated by
+Justin, 2026-12-27): its Inbox follows the Mac's rules (`app/src/lib/inbox.ts`), and it
+reads the automations, a workspace's board and its pull requests. `pr.describe` gives
+one's description, size, checks, target and last commit, what stands in its way, and
+where a merge of it stands: none under way, this daemon's, or in the forge's hands.
+`pr.merge_ready`, the phone's only merge, takes exactly one pull request as it was read:
+the daemon refuses one that changed since, a draft, one without a check that passed or
+with one that did not, one that needs a review or was asked for changes, one stacked on
+another, a release and one in conflict. It opens no pull request and runs, pauses or
+edits no automation. See [the decision](adr/mobile-inbox-and-merging.md).
+
 Durable pairing and reconnect (approved by Justin, 2026-10-18): chauffeurd keeps a
 stable Ed25519 identity seed and up to 16 approved devices in its private SQLite
 state. Device-trust RPCs are available only over the private Unix socket, including

@@ -90,6 +90,7 @@ case "$1 $2" in
     esac ;;
   "repo view") echo '{"squashMergeAllowed":true,"mergeCommitAllowed":true,"rebaseMergeAllowed":false,"viewerPermission":"WRITE"}' ;;
   "pr edit"|"pr merge") echo "$repo $*" >> /tmp/<feature>/gh.log ;;   # what Chauffeur asked
+  "pr view") echo '{"number":7,"state":"MERGED"}' ;;   # asked once a merge command is over
   *) exit 1 ;;
 esac
 EOF

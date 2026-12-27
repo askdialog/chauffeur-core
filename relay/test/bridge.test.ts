@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
 import { generateIdentity, peerIdFromPrivateKey, randomToken, joinRelay, securePairing, JsonChannel, HISTORY_PAGE_TOO_LARGE } from "@chauffeur/remote";
 import { startRelay } from "../src/server";
-import { allowedRequest, createBridge, phoneCanvas, REVIEW_TOO_LARGE } from "../src/bridge";
+import { allowedRequest, createBridge, phoneCanvas, REPLY_TOO_LARGE, REVIEW_TOO_LARGE } from "../src/bridge";
 import { connectDaemon, openPreview } from "../src/daemon";
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -26,6 +26,7 @@ async function fixture(adaptiveHistory = false, largeReview = false) {
     const results: Record<string, unknown> = { hello: { protocol_version: 1 }, "workspace.list": { workspaces: [{ id: "w", title: "Private workspace" }] }, "events.history": { events: [{ seq: 1, text: "🛠️".repeat(adaptiveHistory && request.params.limit > 25 ? 90_000 : 30_000) }] }, "events.subscribe": { subscription: "s", last_seq: 1 }, "chat.send": { id: "c" },
       "repos.cached": { repos: [{ name: "web", key: "web", full_name: "acme/web", clone_path: "/Users/me/src/web", is_default: true }, { name: "api", key: "api", full_name: "acme/api", clone_path: null, is_default: false }] },
       "workspace.create": { workspace: { id: "n", state: "creating" }, chat: null },
+      "board.get": { note: { text: "z".repeat(1_100_000), version: 1 }, steps: [] },
       "reviews.info": { subjects: [{ id: "s", title: largeReview ? "x".repeat(1_000_000) : "Subject" }], moved: [], projection: null, reports: [], followups: [] } };
     const event = (subscription: string, event: unknown) => ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { subscription, envelope: { seq: null, event } } }));
     if (request.method === "events.subscribe" && request.params.workspaces.length) {
@@ -264,6 +265,48 @@ test("the phone reaches the weekly review's four calls with their own params onl
   expect(allowedRequest("reviews.prepare_fix", { subject_id: "s" })).toBe(true);
   expect(allowedRequest("reviews.prepare_fix", {})).toBe(false);
   for (const method of ["reviews.refresh", "reviews.follow_up"]) expect(allowedRequest(method, {})).toBe(false);
+});
+
+test("the phone reads what waits, answers it, and merges one ready pull request at the commit it showed", () => {
+  const allowed = (method: string, params: object) => allowedRequest(method, params);
+  const pr = { repo: "web", branch: "jc/price" };
+  const merge = { workspace: "w", pr, method: "squash", number: 7, base: "main", head: "a".repeat(40) };
+  for (const [method, params] of [
+    ["workspace.wait", { workspace: "c", timeout_secs: 0 }],
+    ["routine.list", {}],
+    ["routine.decide", { routine: "r", proposal: "p", accept: false, note: "known" }],
+    ["inbox.later", {}],
+    ["inbox.set_later", { key: "request:c", at: "2026-12-27T09:00:00Z", until: "2026-12-28T08:00:00Z" }],
+    ["inbox.set_later", { key: "request:c" }],
+    ["pr.status", { workspace: "w" }],
+    ["board.get", { workspace: "w" }],
+    ["pr.describe", { workspace: "w", pr }],
+    ["pr.merge_ready", merge],
+  ] as const) expect([method, allowed(method, params)]).toEqual([method, true]);
+  // A wait would hold one of the session's calls.
+  for (const params of [{ workspace: "c" }, { workspace: "c", timeout_secs: 60 }]) expect(allowed("workspace.wait", params)).toBe(false);
+  expect(allowed("routine.decide", { routine: "r", proposal: "p", accept: "yes" })).toBe(false);
+  expect(allowed("pr.describe", { workspace: "w", pr: { ...pr, path: "/" } })).toBe(false);
+  const others = [{ pr: "web" }, { pr: [pr] }, { head: undefined }, { head: "main" }, { base: undefined }, { number: undefined }, { number: "7" }, { method: "admin" }, { force: true }];
+  for (const other of others) expect([other, allowed("pr.merge_ready", { ...merge, ...other })]).toEqual([other, false]);
+  // The Mac's own merge, which leaves everything to the forge.
+  expect(allowed("pr.merge", { workspace: "w", method: "squash", prs: [pr] })).toBe(false);
+  for (const method of ["pr.create", "pr.overview", "routine.run", "routine.set_active", "routine.edit", "board.update"]) expect(allowed(method, { workspace: "w", routine: "r" })).toBe(false);
+});
+
+test("an answer too large for the session is refused in words, without closing it", async () => {
+  const f = await fixture();
+  await f.bridge.approve();
+  expect((await f.request("board.get", { workspace: "w" })).error).toBe(REPLY_TOO_LARGE);
+  expect((await f.request("workspace.list", {})).error).toBeUndefined();
+});
+
+test("the phone subscribes to a conversation or a workspace, never to the registry nor the Office", () => {
+  const chat = { all: false, registry: false, workspaces: [], chats: ["c"], ephemeral: true, after_seq: 4 };
+  expect(allowedRequest("events.subscribe", chat)).toBe(true);
+  for (const more of [{ registry: true }, { office: true }, { design_participants: true }, { replay: { chats: 1 } }, { all: true }]) {
+    expect([more, allowedRequest("events.subscribe", { ...chat, ...more })]).toEqual([more, false]);
+  }
 });
 
 test("a review answer too large for the session is refused without closing it", async () => {

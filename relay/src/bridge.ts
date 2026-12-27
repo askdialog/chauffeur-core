@@ -9,7 +9,8 @@ const METHODS = new Set<string>(PHONE_METHODS);
 const HOST_METHODS = new Set<string>(MOBILE_HOST_METHODS);
 
 // Deliberately scoped: no terminals, filesystem, settings, archive, shutdown or
-// arbitrary RPC forwarding. A workspace is created only as `phoneWorkspace` allows. The daemon still validates every method's params.
+// arbitrary RPC forwarding. A workspace is created only as `phoneWorkspace` allows, and a pull request
+// merged only once ready (docs/adr/mobile-inbox-and-merging.md). The daemon still validates every method's params.
 // Beside them, tunnels (`tunnel_*` messages) carry connections to a moved workspace's declared
 // previews only: the daemon's `/preview` route refuses any other port.
 export function allowedRequest(method: string, params: unknown): boolean {
@@ -28,7 +29,10 @@ export function allowedRequest(method: string, params: unknown): boolean {
   if (method === "models.list") return Object.keys(p).every(key => ["refresh", "workspace"].includes(key)) &&
     typeof p.refresh === "boolean" && (p.workspace === undefined || typeof p.workspace === "string");
   if (method === "events.history") return typeof p.chat === "string" && Number.isInteger(p.limit) && Number(p.limit) >= 1 && Number(p.limit) <= HISTORY_PAGE_EVENTS;
-  if (method === "events.subscribe") return p.all === false && Array.isArray(p.chats) && Array.isArray(p.workspaces) && (
+  // One conversation, or one workspace to follow: never the registry nor the Office, whose events
+  // carry what the phone's answers leave out.
+  if (method === "events.subscribe") return only(p, "all", "registry", "chats", "workspaces", "ephemeral", "after_seq") && !p.registry &&
+    p.all === false && Array.isArray(p.chats) && Array.isArray(p.workspaces) && (
     (p.chats.length <= 1 && p.workspaces.length === 0) || (transferSubscription(p) && p.after_seq === undefined));
   if (method === "cloud.transfer.start" || method === "cloud.transfer.cancel") return transferBetweenHereAndMachine(p);
   if (method === "workspace.create") return phoneWorkspace(p);
@@ -51,12 +55,31 @@ export function allowedRequest(method: string, params: unknown): boolean {
     (p.note === undefined || p.note === null || (typeof p.note === "string" && p.note.length <= 2000)) && text(p.idempotency_key, 100);
   if (method === "reviews.undo") return Object.keys(p).length === 1 && text(p.decision_id, 200);
   if (method === "reviews.prepare_fix") return Object.keys(p).length === 1 && text(p.subject_id, 200);
+  // What a conversation says and asks, read at once: a wait would hold one of the session's calls.
+  if (method === "workspace.wait") return only(p, "workspace", "timeout_secs") && text(p.workspace, 200) && p.timeout_secs === 0;
+  if (method === "routine.list") return Object.keys(p).length === 0;
+  if (method === "routine.decide") return only(p, "routine", "proposal", "accept", "note") && text(p.routine, 200) && text(p.proposal, 200) &&
+    typeof p.accept === "boolean" && (p.note === undefined || (typeof p.note === "string" && p.note.length <= 2000));
+  if (method === "inbox.later") return Object.keys(p).length === 0;
+  if (method === "inbox.set_later") return only(p, "key", "at", "until") && text(p.key, 400) && [p.at, p.until].every(value => value === undefined || text(value, 40));
+  if (method === "pr.status" || method === "board.get") return only(p, "workspace") && text(p.workspace, 200);
+  if (method === "pr.describe") return only(p, "workspace", "pr") && text(p.workspace, 200) && pullRequest(p.pr);
+  // One pull request, as the phone showed it: the daemon merges it only when it is ready and still that one.
+  if (method === "pr.merge_ready") return only(p, "workspace", "pr", "method", "number", "base", "head") && text(p.workspace, 200) &&
+    pullRequest(p.pr) && ["squash", "merge", "rebase"].includes(p.method as string) && Number.isSafeInteger(p.number) && Number(p.number) > 0 &&
+    text(p.base, 300) && typeof p.head === "string" && /^[0-9a-f]{40,64}$/.test(p.head);
   if (method === "chat.send" || method === "chat.send_confirmed") return typeof p.text === "string" && p.text.trim().length > 0 && p.text.length <= 16_000 && !p.images;
   return true;
 }
 
 const text = (value: unknown, max: number) => typeof value === "string" && value.trim().length > 0 && value.length <= max;
 const names = (value: unknown, max: number) => Array.isArray(value) && value.length <= max && value.every(item => text(item, 200));
+const only = (params: object, ...keys: string[]) => Object.keys(params).every(key => keys.includes(key));
+function pullRequest(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { repo, branch } = value as Record<string, unknown>;
+  return only(value, "repo", "branch") && text(repo, 200) && text(branch, 300);
+}
 
 // A workspace from the phone (docs/adr/mobile-workspace-creation.md): repos the Mac has cloned,
 // tickets, a first prompt and its model, created in the background. Never a share, a parent,
@@ -82,11 +105,10 @@ async function clonedRepos(connection: DaemonConnection, params: unknown) {
   if (missing.length) throw new Error(`Not cloned on this Mac: ${missing.join(", ")}`);
 }
 
-/**
- * Under the session's 1 MiB message limit, with room for the reply's envelope. The daemon already
- * leaves out of a phone's Reviews answers what the phone does not show.
- */
-export const REVIEW_REPLY_BYTES = 900 * 1024;
+/** Under the session's 1 MiB message limit, with room for the reply's envelope. */
+export const REPLY_BYTES = 900 * 1024;
+export const REPLY_TOO_LARGE = "This is too large to show on the phone: open it on your Mac.";
+/** The daemon already leaves out of a phone's answers what the phone does not show. */
 export const REVIEW_TOO_LARGE = "The weekly review is too large to show on the phone: open Reviews on your Mac. A decision sent was recorded there.";
 
 /** A phone needs screen availability, never the Mac server's filesystem capability URLs. */
@@ -205,13 +227,13 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
         const { subscription } = message.params as { subscription: string };
         subscriptions.delete(subscription); transferSubscriptions.delete(subscription);
       }
-      if (message.method === "events.history" && Buffer.byteLength(JSON.stringify({ type: "result", id, result }), "utf8") > HISTORY_PAGE_BYTES) {
-        reply(null, HISTORY_PAGE_TOO_LARGE);
-      } else if (message.method!.startsWith("reviews.") && Buffer.byteLength(JSON.stringify({ type: "result", id, result }), "utf8") > REVIEW_REPLY_BYTES) {
-        // Closing the session would lose the answer the same way, and every read after it.
-        reply(null, REVIEW_TOO_LARGE);
-      } else reply(message.method === "design.canvas" ? phoneCanvas(result as CanvasResult)
-        : message.method === "repos.cached" ? phoneRepos(result as ReposListResult) : result);
+      const shown = message.method === "design.canvas" ? phoneCanvas(result as CanvasResult)
+        : message.method === "repos.cached" ? phoneRepos(result as ReposListResult) : result;
+      const bytes = Buffer.byteLength(JSON.stringify({ type: "result", id, result: shown }), "utf8");
+      if (message.method === "events.history" && bytes > HISTORY_PAGE_BYTES) reply(null, HISTORY_PAGE_TOO_LARGE);
+      // Closing the session would lose the answer the same way, and every read after it.
+      else if (bytes > REPLY_BYTES) reply(null, message.method!.startsWith("reviews.") ? REVIEW_TOO_LARGE : REPLY_TOO_LARGE);
+      else reply(shown);
     }, (error: Error) => reply(null, error.message)).finally(() => pending.delete(id));
   };
   return {

@@ -228,8 +228,10 @@ import type { MemoryFoldersResult } from "./MemoryFoldersResult";
 import type { MemoryGuardStateResult } from "./MemoryGuardStateResult";
 import type { MentionSeenParams } from "./MentionSeenParams";
 import type { MentionsResult } from "./MentionsResult";
+import type { MergeOutcome } from "./MergeOutcome";
 import type { MergePrsParams } from "./MergePrsParams";
 import type { MergePrsResult } from "./MergePrsResult";
+import type { MergeReadyParams } from "./MergeReadyParams";
 import type { MobileConfigureParams } from "./MobileConfigureParams";
 import type { MobileHostStatus } from "./MobileHostStatus";
 import type { ModelsListParams } from "./ModelsListParams";
@@ -273,6 +275,8 @@ import type { PinWorkspaceParams } from "./PinWorkspaceParams";
 import type { PingParams } from "./PingParams";
 import type { PingResult } from "./PingResult";
 import type { PowerState } from "./PowerState";
+import type { PrDescribeParams } from "./PrDescribeParams";
+import type { PrDescription } from "./PrDescription";
 import type { PrOverviewResult } from "./PrOverviewResult";
 import type { PrStatusResult } from "./PrStatusResult";
 import type { Previews } from "./Previews";
@@ -691,10 +695,12 @@ export type ClientMethods = {
   "terminal.rename": [RenameTerminalParams, TerminalInfo];
   "terminal.cwd": [TerminalParams, TerminalCwdResult];
   "pr.status": [WorkspaceParams, PrStatusResult];
+  "pr.describe": [PrDescribeParams, PrDescription];
   "pr.overview": [EmptyParams, PrOverviewResult];
   "pr.check_merges": [EmptyParams, EmptyParams];
   "pr.create": [CreatePrParams, ChatInfo];
   "pr.merge": [MergePrsParams, MergePrsResult];
+  "pr.merge_ready": [MergeReadyParams, MergeOutcome];
   "pr.shipped": [ShippedParams, ShippedResult];
   "linear.search": [LinearSearchParams, LinearSearchResult];
   "linear.issue": [LinearIssueParams, LinearIssue];
@@ -1147,10 +1153,12 @@ export const METHOD_NAMES = [
   "terminal.rename",
   "terminal.cwd",
   "pr.status",
+  "pr.describe",
   "pr.overview",
   "pr.check_merges",
   "pr.create",
   "pr.merge",
+  "pr.merge_ready",
   "pr.shipped",
   "linear.search",
   "linear.issue",
@@ -1259,11 +1267,13 @@ export const PHONE_METHODS = [
   "workspace.create",
   "workspace.list",
   "workspace.get",
+  "routine.list",
   "routine.decide",
   "reviews.info",
   "reviews.decide",
   "reviews.undo",
   "reviews.prepare_fix",
+  "workspace.wait",
   "session.login",
   "chat.list",
   "chat.send",
@@ -1280,6 +1290,10 @@ export const PHONE_METHODS = [
   "events.subscribe",
   "events.unsubscribe",
   "events.history",
+  "board.get",
+  "pr.status",
+  "pr.describe",
+  "pr.merge_ready",
   "linear.search",
   "models.list",
   "workspace.seen",

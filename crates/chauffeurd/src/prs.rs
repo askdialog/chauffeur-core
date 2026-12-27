@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chauffeur_protocol::client::{
-    Forge, MergeMethod, MergeOutcome, MergePrsParams, PrInfo, PrRef, WorkspacePrs,
+    Forge, MergeMethod, MergeOutcome, MergePending, MergePrsParams, MergeReadyParams, PrCheck,
+    PrDescribeParams, PrDescription, PrHoldup, PrInfo, PrMerging, PrNotReady, PrRef, WorkspacePrs,
 };
 use chauffeur_protocol::model::{WorkspaceState, WorktreeOrigin};
 use futures_util::StreamExt;
@@ -23,6 +24,41 @@ use crate::{Daemon, Error, Result};
 
 /// A workspace's `status` read lately, or being read.
 type StatusCell = Arc<tokio::sync::OnceCell<Vec<PrInfo>>>;
+
+/// A pull request being merged by this daemon, by the clone and branch of its worktree, until
+/// dropped.
+struct UnderWay((String, String));
+
+impl UnderWay {
+    fn all() -> &'static Mutex<HashSet<(String, String)>> {
+        static ALL: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
+        ALL.get_or_init(Default::default)
+    }
+
+    fn of(worktree: &WorktreeRow) -> (String, String) {
+        (worktree.clone_path.clone(), worktree.branch.clone())
+    }
+
+    /// Refused while another merge of it is under way.
+    fn start(worktree: &WorktreeRow) -> std::result::Result<UnderWay, String> {
+        let pr = UnderWay::of(worktree);
+        match UnderWay::all().lock().unwrap().insert(pr.clone()) {
+            true => Ok(UnderWay(pr)),
+            false => Err("it is already being merged".into()),
+        }
+    }
+
+    fn holds(worktree: &WorktreeRow) -> bool {
+        let pr = UnderWay::of(worktree);
+        UnderWay::all().lock().unwrap().contains(&pr)
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        UnderWay::all().lock().unwrap().remove(&self.0);
+    }
+}
 
 fn status_cache() -> &'static Mutex<HashMap<String, (Instant, StatusCell)>> {
     static CACHE: OnceLock<Mutex<HashMap<String, (Instant, StatusCell)>>> = OnceLock::new();
@@ -380,6 +416,9 @@ pub(crate) const SHARED_BRANCHES: &[&str] = &[
     "release",
     "gh-pages",
 ];
+
+/// Those of [`SHARED_BRANCHES`] a merge puts online: a release, never merged from the phone.
+const SHIPPING_BRANCHES: &[&str] = &["production", "prod", "release", "gh-pages"];
 
 /// How a worktree's PR was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -836,6 +875,335 @@ fn parse_merge_rights(repo: &Value) -> MergeRights {
     MergeRights { methods, can_merge }
 }
 
+/// The worktree a PR of the workspace comes from.
+fn worktree_of(daemon: &Daemon, workspace: &str, pr: &PrRef) -> Result<WorktreeRow> {
+    let mut worktrees = daemon.store.worktrees_of(workspace)?.into_iter();
+    worktrees
+        .find(|w| w.repo == pr.repo && w.branch == pr.branch && !w.removed)
+        .ok_or_else(|| no_open_pr(&pr.repo, &pr.branch))
+}
+
+fn no_open_pr(repo: &str, branch: &str) -> Error {
+    Error::not_found(format!("open pull request of {repo} on {branch}"))
+}
+
+/// A worktree's open PR as the forge has it now.
+async fn read_whole(daemon: &Daemon, worktree: &WorktreeRow) -> Result<PrDescription> {
+    let missing = || no_open_pr(&worktree.repo, &worktree.branch);
+    let silent = || Error::Conflict("the forge did not answer: try again".into());
+    let (env, forge) = (&daemon.shell_env, daemon.settings.get().forge);
+    let git = Git::new(env.clone());
+    let store = &daemon.store;
+    let found = find_pr_checked(forge, store, &git, env, worktree, "open", "number").await;
+    let (pr, _) = found.map_err(|_| silent())?.ok_or_else(missing)?;
+    let number = pr["number"].as_u64().ok_or_else(silent)?;
+    let clone = Path::new(&worktree.clone_path);
+    let (pr, queued) = read_now(forge, env, clone, number).await;
+    let pr = pr.ok_or_else(silent)?;
+    // Merged or closed since it was found among the open ones.
+    if pr["state"] != "OPEN" {
+        return Err(missing());
+    }
+    let text = |field: &str| pr[field].as_str().unwrap_or_default().to_string();
+    let rights = merge_rights(forge, env, clone).await;
+    let checks = pr["statusCheckRollup"].as_array().into_iter().flatten();
+    let checks: Vec<PrCheck> = checks.map(named_check).collect();
+    let not_ready = not_ready(&pr, &checks, &worktree.base_branch, rights.can_merge);
+    let files = pr["changedFiles"].as_u64().unwrap_or_default();
+    Ok(PrDescription {
+        number,
+        title: text("title"),
+        body: text("body"),
+        changed_files: u32::try_from(files).unwrap_or(u32::MAX),
+        checks,
+        base: text("baseRefName"),
+        head: text("headRefOid"),
+        merge_methods: rights.methods,
+        not_ready,
+        merging: queued.map(|queued| match queued {
+            true => PrMerging::Queued,
+            false => PrMerging::Idle,
+        }),
+    })
+}
+
+/// A PR alone, with every check it has (a list stops at a hundred of each), and whether the forge
+/// holds it to merge it once it may; none for what the forge did not say.
+async fn read_now(
+    forge: Forge,
+    env: &ShellEnv,
+    clone: &Path,
+    number: u64,
+) -> (Option<Value>, Option<bool>) {
+    match forge {
+        Forge::Github => tokio::join!(gh_view(env, clone, number), gh_queued(env, clone, number)),
+        Forge::Gitlab => {
+            let mr = crate::mrs::whole(env, clone, number).await;
+            let queued = mr.as_ref().and_then(|mr| mr["autoMerge"].as_bool());
+            (mr, queued)
+        }
+    }
+}
+
+/// Whether the PR is in GitHub's merge queue, which `gh pr view` does not tell, or left to its
+/// auto-merge. None when gh fails, or on a GitHub Enterprise without them.
+async fn gh_queued(env: &ShellEnv, clone: &Path, number: u64) -> Option<bool> {
+    const QUERY: &str = "query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { isInMergeQueue autoMergeRequest { enabledAt } } } }";
+    // gh fills the two placeholders with the repo of the clone.
+    let number = format!("number={number}");
+    let args = ["owner={owner}", "name={repo}", &number].map(|field| ["-F", field]);
+    let output = crate::github::cli_output(
+        tokio::process::Command::new("gh")
+            .args(["api", "graphql"])
+            .args(args.concat())
+            .args(["-f", QUERY])
+            .current_dir(clone)
+            .env_clear()
+            .envs(env.vars()),
+    )
+    .await
+    .ok()
+    .filter(|output| output.status.success())?;
+    let answer: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let pr = &answer["data"]["repository"]["pullRequest"];
+    Some(pr["isInMergeQueue"].as_bool()? || pr["autoMergeRequest"].is_object())
+}
+
+/// `gh pr view`, with what decides whether the PR is ready; none when gh fails.
+async fn gh_view(env: &ShellEnv, clone: &Path, number: u64) -> Option<Value> {
+    const FIELDS: &str = "number,state,title,body,changedFiles,statusCheckRollup,baseRefName,headRefOid,isDraft,reviewDecision,mergeable";
+    let output = crate::github::cli_output(
+        tokio::process::Command::new("gh")
+            .args(["pr", "view", &number.to_string(), "--json", FIELDS])
+            .current_dir(clone)
+            .env_clear()
+            .envs(env.vars()),
+    )
+    .await
+    .ok()
+    .filter(|output| output.status.success())?;
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+/// A check run or a commit status, by the name the forge shows.
+fn named_check(check: &Value) -> PrCheck {
+    let name = check["name"].as_str().or(check["context"].as_str());
+    let ended = check["conclusion"].as_str().unwrap_or_default();
+    let ran = !["SKIPPED", "NEUTRAL"].contains(&ended.to_uppercase().as_str());
+    PrCheck {
+        name: name.unwrap_or("Check").to_string(),
+        state: if ran { check_state(check) } else { "SKIPPED" }.to_string(),
+    }
+}
+
+/// What stands in the way of an open PR, for one who decides away from the code: stricter than the
+/// app's own rule (`app/src/lib/prs.ts`). At least one check passed, none failed or runs, and it
+/// merges into the branch its workspace started from, or one everybody shares (a parent's branch,
+/// once merged, leaves its children's PRs to `main`), and never into one that ships.
+fn not_ready(
+    pr: &Value,
+    checks: &[PrCheck],
+    own_base: &str,
+    can_merge: Option<bool>,
+) -> Option<PrNotReady> {
+    let said = |field: &str| pr[field].as_str().unwrap_or_default();
+    let any = |state: &str| checks.iter().any(|check| check.state == state);
+    let base = said("baseRefName");
+    let because = |reason: PrHoldup, text: String| Some(PrNotReady { reason, text });
+    if pr["isDraft"].as_bool() == Some(true) {
+        because(PrHoldup::Draft, "it is a draft".into())
+    } else if SHIPPING_BRANCHES.contains(&base) {
+        because(PrHoldup::OtherBase, format!("it ships from {base}"))
+    } else if base != own_base && !SHARED_BRANCHES.contains(&base) {
+        let text = format!("it merges into {base}, not into {own_base}");
+        because(PrHoldup::OtherBase, text)
+    } else if can_merge == Some(false) {
+        because(PrHoldup::Rights, "you cannot merge into this repo".into())
+    } else if any("FAILURE") {
+        because(PrHoldup::ChecksFailed, "its checks failed".into())
+    } else if any("PENDING") {
+        because(PrHoldup::ChecksRunning, "its checks are running".into())
+    } else if !any("SUCCESS") {
+        because(PrHoldup::NoChecks, "no check passed on it".into())
+    } else if said("reviewDecision") == "CHANGES_REQUESTED" {
+        because(PrHoldup::ChangesRequested, "changes were requested".into())
+    } else if said("reviewDecision") == "REVIEW_REQUIRED" {
+        because(PrHoldup::ReviewRequired, "it needs a review".into())
+    } else if said("mergeable") == "CONFLICTING" {
+        because(PrHoldup::Conflict, format!("it conflicts with {base}"))
+    } else if let Some(blocker) = pr["mergeBlocker"].as_str() {
+        because(PrHoldup::Forge, blocker.into())
+    } else if said("mergeable") != "MERGEABLE" {
+        let text = "the forge has not said yet whether it conflicts";
+        because(PrHoldup::Unknown, text.into())
+    } else {
+        None
+    }
+}
+
+/// What an open PR of the workspace changes, and what stands in its way.
+pub async fn describe(daemon: &Daemon, params: &PrDescribeParams) -> Result<PrDescription> {
+    let row = daemon.workspaces.row(&params.workspace)?;
+    let worktree = worktree_of(daemon, &row.id, &params.pr)?;
+    // Asked before the forge, a merge that ends meanwhile being in what the forge then says, and
+    // after it, for one that began meanwhile.
+    let asked = UnderWay::holds(&worktree);
+    let mut described = read_whole(daemon, &worktree).await?;
+    if asked || UnderWay::holds(&worktree) {
+        described.merging = Some(PrMerging::Asked);
+    }
+    Ok(described)
+}
+
+/// Merges one open PR as the user read it, and only when nothing stands in its way: what the phone
+/// merges with (docs/adr/mobile-inbox-and-merging.md).
+pub async fn merge_ready(daemon: &Daemon, params: &MergeReadyParams) -> Result<MergeOutcome> {
+    let row = daemon.workspaces.row(&params.workspace)?;
+    crate::workspaces::read_only(&row, "it has no pull request")?;
+    let worktree = worktree_of(daemon, &row.id, &params.pr)?;
+    // Before anything is read: whoever asks meanwhile is told of this merge.
+    let _under_way = UnderWay::start(&worktree).map_err(Error::Conflict)?;
+    let pr = read_whole(daemon, &worktree).await?;
+    if (pr.number, &pr.base, &pr.head) != (params.number, &params.base, &params.head) {
+        return Err(Error::Conflict(
+            "this pull request changed since you read it: read it again".into(),
+        ));
+    }
+    if let Some(PrNotReady { text, .. }) = &pr.not_ready {
+        return Err(Error::Conflict(format!("not ready to be merged: {text}")));
+    }
+    let forge = daemon.settings.get().forge;
+    if pr.merging == Some(PrMerging::Queued) {
+        // Asked for already: another command would change nothing.
+        let PrRef { repo, branch } = params.pr.clone();
+        return Ok(MergeOutcome {
+            repo,
+            branch,
+            merged: false,
+            error: Some(in_queue(forge)),
+            pending: Some(MergePending::Queued),
+        });
+    }
+    let number = pr.number.to_string();
+    let (mut args, at) = merge_command(forge, &number, params.method);
+    args.extend([at.to_string(), pr.head.clone()]);
+    let clone = Path::new(&worktree.clone_path);
+    let refused = forge_cli(daemon, forge, clone, &args).await.err();
+    let (error, pending) = settled(forge, &daemon.shell_env, clone, pr.number, refused).await;
+    let PrRef { repo, branch } = params.pr.clone();
+    let outcome = MergeOutcome {
+        repo,
+        branch,
+        merged: error.is_none(),
+        error,
+        pending,
+    };
+    told_merged(daemon, &row.id, &number, &pr.base, params.method, &outcome);
+    forget_status(&row.id);
+    Ok(outcome)
+}
+
+/// How a merge really ended, from what the forge says once its command is over: `refused` is that
+/// command's error. A command the forge took may only have put the PR in a merge queue, and one that
+/// failed, on a lost connection say, may have merged it. None and none once it is merged.
+async fn settled(
+    forge: Forge,
+    env: &ShellEnv,
+    clone: &Path,
+    number: u64,
+    refused: Option<String>,
+) -> (Option<String>, Option<MergePending>) {
+    let mut now = (None, None);
+    for wait in [0, 1, 2] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        now = read_now(forge, env, clone, number).await;
+        match &now {
+            (Some(pr), _) if pr["state"] == "MERGED" => return (None, None),
+            (_, Some(true)) => break,
+            // Even refused: the connection may have dropped before the forge was done.
+            _ => {}
+        }
+    }
+    match (now, refused) {
+        ((_, Some(true)), _) => (Some(in_queue(forge)), Some(MergePending::Queued)),
+        ((Some(_), _), Some(refused)) if is_refusal(&refused) => (Some(refused), None),
+        (_, Some(unsure)) => (Some(unsure), Some(MergePending::Unconfirmed)),
+        (_, None) => {
+            let forge = forge_name(forge);
+            let text =
+                format!("{forge} took it but did not confirm it: look at it before you try again");
+            (Some(text), Some(MergePending::Unconfirmed))
+        }
+    }
+}
+
+/// Whether the error of a merge command is the forge's own answer: it did not merge. A lost
+/// connection, a call stopped or a forge that failed says nothing of what became of the PR.
+fn is_refusal(error: &str) -> bool {
+    // `gh`'s own check, GitHub's merge itself (the call it names), and an HTTP status as `gh`, then
+    // `glab`, write it.
+    const ANSWERS: [&str; 4] = ["not mergeable", "(mergepullrequest)", "http 4", "/merge: 4"];
+    // What GitHub answers when it does not know either.
+    const UNSURE: [&str; 5] = [
+        "went wrong",
+        "in progress",
+        "timeout",
+        "timed out",
+        "deadline",
+    ];
+    let error = error.to_lowercase();
+    let says = |some: &[&str]| some.iter().any(|said| error.contains(said));
+    says(&ANSWERS) && !says(&UNSURE)
+}
+
+fn in_queue(forge: Forge) -> String {
+    let forge = forge_name(forge);
+    format!("{forge} took it but has not merged it yet: its merge queue decides")
+}
+
+fn forge_name(forge: Forge) -> &'static str {
+    match forge {
+        Forge::Github => "GitHub",
+        Forge::Gitlab => "GitLab",
+    }
+}
+
+/// The command that merges a PR, and the option that holds it to a commit.
+fn merge_command(forge: Forge, number: &str, method: MergeMethod) -> (Vec<String>, &'static str) {
+    match forge {
+        Forge::Github => (
+            ["pr", "merge", number, method.flag()]
+                .map(String::from)
+                .into(),
+            "--match-head-commit",
+        ),
+        Forge::Gitlab => (crate::mrs::merge_args(number, method), "--sha"),
+    }
+}
+
+/// Tells the workspace how a merge ended.
+fn told_merged(
+    daemon: &Daemon,
+    workspace: &str,
+    number: &str,
+    base: &str,
+    method: MergeMethod,
+    outcome: &MergeOutcome,
+) {
+    let method = method_name(method);
+    let pr = format!("{} #{number}", outcome.repo);
+    let Some(error) = &outcome.error else {
+        let merged = format!("{pr} merged into {base} ({method})");
+        return daemon.workspaces.progress(workspace, merged);
+    };
+    let ended = match outcome.pending {
+        None => format!("{pr} not merged: {error}"),
+        Some(MergePending::Queued) => format!("{pr}: {error}"),
+        Some(MergePending::Unconfirmed) => format!("{pr} may be merged or not: {error}"),
+    };
+    daemon.workspaces.warn(workspace, ended);
+}
+
 /// Merges the open PRs of `params.prs`, in order, with `gh pr merge`; the first failure stops
 /// the rest. GitHub decides what may be merged (checks, reviews, branch protection). A PR stacked
 /// on one merged before is first pointed at where that one landed: GitHub retargets it only once
@@ -873,106 +1241,106 @@ pub async fn merge(daemon: &Arc<Daemon>, params: &MergePrsParams) -> Result<Vec<
                 branch: branch.clone(),
                 merged: false,
                 error: Some("not merged: an earlier pull request failed".into()),
+                pending: None,
             });
             continue;
         }
         let pr = statuses
             .iter()
             .find(|pr| pr_ref(pr) == *target && pr.state.as_deref() == Some("OPEN"));
-        let clone = worktrees
+        let worktree = worktrees
             .iter()
-            .find(|w| w.repo == repo && w.branch == branch && !w.removed)
-            .map(|w| PathBuf::from(&w.clone_path));
-        let (Some(pr), Some(clone)) = (pr, clone) else {
+            .find(|w| w.repo == repo && w.branch == branch && !w.removed);
+        let (Some(pr), Some(worktree)) = (pr, worktree) else {
             failed = true;
             outcomes.push(MergeOutcome {
                 error: Some(format!("{repo} has no open pull request on {branch}")),
                 repo,
                 branch,
                 merged: false,
+                pending: None,
             });
             continue;
         };
+        let clone = Path::new(&worktree.clone_path);
         let number = pr.number.unwrap_or_default().to_string();
         let mut base = pr
             .pr_base_branch
             .clone()
             .unwrap_or_else(|| pr.base_branch.clone());
-        let mut error = None;
+        // Before it is pointed anywhere: the phone may be merging it as it is.
+        let under_way = UnderWay::start(worktree);
+        let mut error = under_way.as_ref().err().cloned();
         let mut retargeted = false;
         let below = PrRef {
             repo: repo.clone(),
             branch: base.clone(),
         };
-        if let Some(onto) = landed.get(&below).cloned() {
+        if error.is_none()
+            && let Some(onto) = landed.get(&below).cloned()
+        {
             let retarget = match forge {
                 Forge::Github => ["pr", "edit", &number, "--base", &onto]
                     .map(String::from)
                     .into(),
                 Forge::Gitlab => crate::mrs::retarget_args(&number, &onto),
             };
-            match forge_cli(daemon, forge, &clone, &retarget).await {
+            match forge_cli(daemon, forge, clone, &retarget).await {
                 Ok(()) => {
                     base = onto;
                     retargeted = true;
                 }
                 Err(e) => error = Some(format!("could not point it at {onto}: {e}")),
             }
-        } else if let Some(below) = statuses
-            .iter()
-            .find(|other| pr_ref(other) == below && other.state.as_deref() == Some("OPEN"))
+        } else if error.is_none()
+            && let Some(below) = statuses
+                .iter()
+                .find(|other| pr_ref(other) == below && other.state.as_deref() == Some("OPEN"))
         {
             error = Some(format!(
                 "stacked on #{}, which is not merged",
                 below.number.unwrap_or_default()
             ));
         }
+        let mut pending = None;
         if error.is_none() {
             // GitHub takes a moment to recompute a retargeted PR; until then it refuses it.
             let attempts = if retargeted { 4 } else { 1 };
             for attempt in 1..=attempts {
-                let merge = match forge {
-                    Forge::Github => ["pr", "merge", &number, params.method.flag()]
-                        .map(String::from)
-                        .into(),
-                    Forge::Gitlab => crate::mrs::merge_args(&number, params.method),
-                };
-                error = forge_cli(daemon, forge, &clone, &merge).await.err();
-                if error.is_none() || attempt == attempts {
+                let (merge, _) = merge_command(forge, &number, params.method);
+                error = forge_cli(daemon, forge, clone, &merge).await.err();
+                if !error.as_deref().is_some_and(is_refusal) || attempt == attempts {
                     break;
                 }
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
-        }
-        match &error {
-            None => {
-                landed.insert(target.clone(), base.clone());
-                daemon.workspaces.progress(
-                    &row.id,
-                    format!(
-                        "{repo} #{number} merged into {base} ({})",
-                        method_name(params.method)
-                    ),
-                )
+            // Taken, it may only wait in a merge queue; its answer lost, it may be merged.
+            if !error.as_deref().is_some_and(is_refusal) {
+                let env = &daemon.shell_env;
+                let number = pr.number.unwrap_or_default();
+                (error, pending) = settled(forge, env, clone, number, error).await;
             }
-            Some(error) => daemon
-                .workspaces
-                .warn(&row.id, format!("{repo} #{number} not merged: {error}")),
+        }
+        if error.is_none() {
+            landed.insert(target.clone(), base.clone());
         }
         failed = error.is_some();
-        outcomes.push(MergeOutcome {
+        let outcome = MergeOutcome {
             repo,
             branch: branch.clone(),
             merged: error.is_none(),
             error,
-        });
+            pending,
+        };
+        told_merged(daemon, &row.id, &number, &base, params.method, &outcome);
+        outcomes.push(outcome);
     }
     forget_status(&row.id);
     Ok(outcomes)
 }
 
-/// Runs the forge's CLI (`gh` or `glab`) in a clone; its error is the last line it printed,
-/// without its "X " or "! " mark.
+/// Runs the forge's CLI (`gh` or `glab`) in a clone; its error is the line it marked with an "X"
+/// (`gh` adds advice on its flags below), else the last it printed, without its mark.
 pub(crate) async fn forge_cli(
     daemon: &Daemon,
     forge: Forge,
@@ -999,7 +1367,9 @@ pub(crate) async fn forge_cli(
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let line = stderr.trim().lines().last().unwrap_or(match forge {
+    let said = || stderr.trim().lines();
+    let failure = said().find(|line| line.starts_with("X "));
+    let line = failure.or(said().last()).unwrap_or(match forge {
         Forge::Github => "gh failed",
         Forge::Gitlab => "glab failed",
     });
@@ -1060,25 +1430,29 @@ fn combined_checks(rollup: &Value) -> Option<String> {
     if checks.is_empty() {
         return None;
     }
-    let mut pending = false;
-    for check in checks {
-        let state = check["conclusion"]
-            .as_str()
-            .filter(|c| !c.is_empty())
-            .or(check["state"].as_str())
-            .or(check["status"].as_str())
-            .unwrap_or("")
-            .to_uppercase();
-        match state.as_str() {
-            "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED"
-            | "STARTUP_FAILURE" => {
-                return Some("FAILURE".into());
-            }
-            "SUCCESS" | "NEUTRAL" | "SKIPPED" => {}
-            _ => pending = true,
+    let states: Vec<&str> = checks.iter().map(check_state).collect();
+    ["FAILURE", "PENDING", "SUCCESS"]
+        .into_iter()
+        .find(|state| states.contains(state))
+        .map(String::from)
+}
+
+/// One check run or status, in the three states a PR's own checks are told in.
+fn check_state(check: &Value) -> &'static str {
+    let state = check["conclusion"]
+        .as_str()
+        .filter(|c| !c.is_empty())
+        .or(check["state"].as_str())
+        .or(check["status"].as_str())
+        .unwrap_or("")
+        .to_uppercase();
+    match state.as_str() {
+        "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => {
+            "FAILURE"
         }
+        "SUCCESS" | "NEUTRAL" | "SKIPPED" => "SUCCESS",
+        _ => "PENDING",
     }
-    Some(if pending { "PENDING" } else { "SUCCESS" }.into())
 }
 
 /// The request sent to the workspace's agent to open its PRs: with `open-pr` and `shepherd-pr`
@@ -1202,6 +1576,31 @@ mod tests {
     }
 
     #[test]
+    fn only_the_forge_s_own_answer_says_that_a_pull_request_was_not_merged() {
+        for refused in [
+            "Pull request o/api#7 is not mergeable: the base branch policy prohibits the merge.",
+            "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)",
+            "HTTP 403: Resource not accessible by personal access token (https://api.github.com/graphql)",
+            "PUT https://gitlab.example.com/api/v4/projects/g/api/merge_requests/42/merge: 405 {message: 405 Method Not Allowed}",
+        ] {
+            assert!(is_refusal(refused), "{refused}");
+        }
+        for unsure in [
+            "read tcp 10.0.0.2:52011->140.82.121.6:443: read: connection reset by peer",
+            "check your internet connection or https://githubstatus.com",
+            "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
+            "GraphQL: Something went wrong while executing your query. This may be the result of a timeout, or it could be a GitHub bug.",
+            "GraphQL: Merge already in progress (mergePullRequest)",
+            "GraphQL: Request timed out",
+            "GraphQL: context deadline exceeded (mergePullRequest)",
+            "HTTP 408: Request Timeout (https://api.github.com/graphql)",
+            "could not run gh: no answer within 120 seconds: it was stopped",
+        ] {
+            assert!(!is_refusal(unsure), "{unsure}");
+        }
+    }
+
+    #[test]
     fn a_workspace_is_read_again_only_when_its_open_prs_change() {
         let worktrees = [worktree("web", "jc/facets")];
         let listing =
@@ -1320,6 +1719,53 @@ mod tests {
             assert_eq!(rights(permission).can_merge, Some(false), "{permission}");
         }
         assert_eq!(rights("").can_merge, None);
+    }
+
+    /// Why a PR into `base` holds up, of a workspace started from `staging`.
+    fn held(base: &str, more: Value, checks: Value) -> Option<PrHoldup> {
+        let mut pr = json!({ "baseRefName": base, "isDraft": false, "mergeable": "MERGEABLE" });
+        for (field, value) in more.as_object().unwrap() {
+            pr[field] = value.clone();
+        }
+        let checks: Vec<PrCheck> = checks.as_array().unwrap().iter().map(named_check).collect();
+        not_ready(&pr, &checks, "staging", Some(true)).map(|holdup| holdup.reason)
+    }
+
+    #[test]
+    fn a_pr_is_ready_only_with_a_check_that_passed_and_none_that_did_not() {
+        let check = |conclusion: &str| json!({ "name": conclusion, "conclusion": conclusion });
+        let (passed, skipped) = (check("SUCCESS"), check("SKIPPED"));
+        let with = |checks: Value| held("staging", json!({}), checks);
+        assert_eq!(with(json!([passed, skipped, check("NEUTRAL")])), None);
+        assert_eq!(with(json!([])), Some(PrHoldup::NoChecks));
+        assert_eq!(with(json!([skipped])), Some(PrHoldup::NoChecks));
+        assert_eq!(
+            with(json!([passed, check("FAILURE")])),
+            Some(PrHoldup::ChecksFailed)
+        );
+        assert_eq!(
+            with(json!([passed, { "name": "e2e", "status": "QUEUED" }])),
+            Some(PrHoldup::ChecksRunning)
+        );
+    }
+
+    #[test]
+    fn a_pr_is_ready_only_into_its_workspace_s_base_or_a_branch_nothing_ships_from() {
+        let into = |base: &str| {
+            let passed = json!([{ "name": "tests", "conclusion": "SUCCESS" }]);
+            held(base, json!({}), passed)
+        };
+        assert_eq!((into("staging"), into("main")), (None, None));
+        for base in ["production", "release", "jc/below", ""] {
+            assert_eq!(into(base), Some(PrHoldup::OtherBase), "{base}");
+        }
+        // A workspace started from the branch that ships is no exception.
+        let checks = [named_check(
+            &json!({ "name": "tests", "conclusion": "SUCCESS" }),
+        )];
+        let release = json!({ "baseRefName": "production", "mergeable": "MERGEABLE" });
+        let held = not_ready(&release, &checks, "production", Some(true)).unwrap();
+        assert_eq!(held.reason, PrHoldup::OtherBase);
     }
 
     #[test]
