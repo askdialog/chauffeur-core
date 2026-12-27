@@ -31,11 +31,12 @@ async function withDom(run: (dom: DomTest) => Promise<void>) {
   const globals = {
     window: browser, document: browser.document, localStorage: browser.localStorage,
     navigator: browser.navigator, HTMLElement: browser.HTMLElement, Node: browser.Node, Event: browser.Event,
+    MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser), IS_REACT_ACT_ENVIRONMENT: true,
   };
   const previous = new Map(Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
-  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   const { createRoot } = await import("react-dom/client");
   const container = document.createElement("div");
   document.body.append(container);

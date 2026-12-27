@@ -27,6 +27,8 @@ const scenarios = [
   { name: "partial-end", query: "count=200&partial", count: 200 },
   { name: "partial-tall", query: "count=100&partial&tall=last&paragraphs=2000", count: 100 },
   { name: "partial", query: "count=200&partial", count: 200 },
+  { name: "foot", query: "count=40&foot", count: 40 },
+  { name: "subagent", query: "count=60&subagent", count: 60 },
 ];
 if (process.env.STRESS) scenarios.push({ name: "hundred-thousand", query: "count=50000", count: 50000 });
 const selector = "[data-virtuoso-scroller]";
@@ -51,6 +53,54 @@ async function anchor(page: Page) {
     return { text: row.textContent?.slice(0, 100), index: row.dataset.index, top: row.getBoundingClientRect().top - top };
   });
 }
+/** What changes the height of the thread, in an order where each has what it needs. */
+const button = (id: string) => (page: Page) => page.getByTestId(id).click();
+const fold = (page: Page) => page.getByTestId("tasks").locator("[aria-expanded]").click();
+const keys = (...keys: string[]) => async (page: Page) => { for (const key of keys) await page.keyboard.press(key); };
+const around: [string, (page: Page) => Promise<unknown>][] = [
+  ["a child's question takes the composer's place", button("audit-child-market")],
+  ["a second child asks", button("audit-child-currency")],
+  ["a question as high takes the place of the first", button("audit-child-market")],
+  ["the composer is back", button("audit-child-currency")],
+  ["a child's permission shows above the composer", button("audit-child-seed")],
+  ["it is given", button("audit-child-seed")],
+  ["the chat asks two questions", button("audit-own")],
+  ["the first is answered", async (page) => { await page.getByTestId("question-prompt").focus(); await page.keyboard.press("1"); }],
+  ["both are", button("audit-own")],
+  ["the tasks bar comes", button("audit-tasks")],
+  ["it folds or unfolds", fold],
+  ["it is as before", fold],
+  ["it leaves", button("audit-tasks")],
+  ["the composer grows by four lines", async (page) => { await page.getByTestId("composer").click(); await keys("a", ...Array(4).fill("Shift+Enter"))(page); }],
+  ["it is emptied", keys("Meta+a", "Backspace")],
+  ["the window gets lower", (page) => page.setViewportSize({ width: 1440, height: 700 })],
+  ["the window gets higher", (page) => page.setViewportSize({ width: 1440, height: 900 })],
+  ["the window gets narrower", (page) => page.setViewportSize({ width: 760, height: 900 })],
+  ["the window gets wider", (page) => page.setViewportSize({ width: 1440, height: 900 })],
+];
+/** The furthest from the end a painted frame showed while `action` ran and settled. */
+async function furthest(page: Page, action: () => Promise<unknown>): Promise<number> {
+  await page.evaluate((selector) => {
+    const el = document.querySelector(selector)!;
+    const seen = Object.assign(window, { seen: [] as number[] }).seen;
+    // A message is handled once the frame it was sent from is painted.
+    const frame = () => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => seen.push(el.scrollHeight - el.scrollTop - el.clientHeight);
+      port2.postMessage(null);
+      if ((window as unknown as { seen: number[] }).seen === seen) requestAnimationFrame(frame);
+    };
+    frame();
+  }, selector);
+  await action();
+  await page.waitForTimeout(400);
+  return page.evaluate(() => {
+    const { seen } = window as unknown as { seen: number[] };
+    Object.assign(window, { seen: null });
+    return Math.max(...seen);
+  });
+}
+
 try {
   for (const scenario of scenarios.filter(s => !process.env.SCENARIOS || process.env.SCENARIOS.split(",").includes(s.name))) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -131,7 +181,39 @@ try {
       await page.waitForTimeout(500);
       await bottom(page);
     });
-    if (scenario.name === "short") { await page.close(); continue; }
+    if (scenario.name === "foot") {
+      for (const [name, change] of around) await check(`the end stays in view as ${name}`, async () => {
+        const gap = await furthest(page, () => change(page));
+        assert(gap <= 2, `${Math.round(gap)}px from the end`);
+      });
+      await check("what comes next is still followed", async () => { await page.getByTestId("audit-append").click(); await bottom(page); });
+      await check("the chat is come back to at its end", async () => { await page.getByTestId("audit-remount").click(); await page.waitForTimeout(300); await bottom(page); });
+      await page.locator(selector).hover(); await page.mouse.wheel(0, -500); await page.waitForTimeout(400);
+      for (const [name, change] of around) await check(`a reader further up does not move as ${name}`, async () => {
+        const before = await anchor(page);
+        await change(page);
+        await page.waitForTimeout(400);
+        const after = await anchor(page);
+        assert.equal(after.index, before.index);
+        assert(Math.abs(after.top - before.top) <= 2, `The visible message moved ${after.top - before.top}px`);
+      });
+    }
+    if (scenario.name === "subagent") await check("a running subagent opens on its end, and is followed", async () => {
+      const left = () => page.getByTestId("subagent-scroll").evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+      if (!(await page.getByTestId("tasks").getByTestId("open-subagent").count())) await fold(page);
+      await page.getByTestId("tasks").getByTestId("open-subagent").click();
+      await page.getByTestId("subagent-scroll").getByText("Part 0 read.").waitFor();
+      await page.waitForTimeout(300);
+      assert((await left()) <= 2, `${await left()}px from the end`);
+      await page.getByTestId("audit-subagent-more").click();
+      await page.waitForTimeout(300);
+      assert((await left()) <= 2, `The next message is ${await left()}px further`);
+    });
+    if (["short", "foot", "subagent"].includes(scenario.name)) {
+      console.log(`${engine}: ${scenario.name}: ${results.filter(r => r.scenario === scenario.name && !r.error).length} passed; ${results.filter(r => r.scenario === scenario.name && r.error).length} failed`);
+      await page.close();
+      continue;
+    }
     await check("native scrolling and keyboard navigation cross virtual boundaries", async () => {
       const s = page.locator(selector);
       await s.hover(); await page.mouse.wheel(0, -600);

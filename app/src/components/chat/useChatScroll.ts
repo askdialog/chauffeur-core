@@ -3,6 +3,7 @@ import type { VirtuosoHandle } from "react-virtuoso";
 import type { ListLocation } from "@/lib/chatList";
 import { scrollToChatRow } from "@/lib/chatRowScroll";
 import { afterChatScroll, atChatEnd, type ChatScrollIntent, type ChatScrollPosition } from "@/lib/chatScroll";
+import { onPageChange } from "./useFollowEnd";
 
 /** How long an upward input keeps the end released after its last scroll event. */
 const USER_SCROLL_SETTLE_MS = 150;
@@ -26,6 +27,11 @@ export function useChatScroll(
   const measureFrame = useRef(0);
   const measuring = useRef(false);
   const before = useRef<ChatScrollPosition | null>(null);
+  /** A reader who was at the end is there again, at once. */
+  const keepEnd = useCallback(() => {
+    if (!scroller || jumping.current || !intent.current.following) return;
+    if (!atChatEnd(position(scroller))) scroller.scrollTo({ top: scroller.scrollHeight });
+  }, [scroller, jumping, intent]);
   const refresh = useCallback(() => {
     if (frame.current || !scroller) return;
     const step = () => {
@@ -38,12 +44,10 @@ export function useChatScroll(
       }
       if (intent.current.awaitingUserScroll) return;
       if (atChatEnd(position(scroller))) intent.current.following = true;
-      if (intent.current.following && !atChatEnd(position(scroller))) {
-        scroller.scrollTo({ top: scroller.scrollHeight });
-      }
+      keepEnd();
     };
     frame.current = requestAnimationFrame(step);
-  }, [list, scroller, jumping, intent]);
+  }, [scroller, jumping, intent, keepEnd]);
 
   const measured = useCallback(() => {
     // Virtuoso compensates for row sizes after the measurement callback. Those scroll events
@@ -168,8 +172,15 @@ export function useChatScroll(
     scroller.addEventListener("touchstart", touch, { passive: true });
     scroller.addEventListener("scroll", scroll, { passive: true });
     scroller.addEventListener("keydown", key);
-    const resize = new ResizeObserver(measured);
+    const resize = new ResizeObserver(() => {
+      keepEnd();
+      measured();
+    });
     resize.observe(scroller);
+    // What shows under the thread takes from its height: a request, the tasks, the composer. Its own rows are
+    // followed as Virtuoso measures them.
+    const thread = scroller.parentElement!;
+    const unwatch = onPageChange(thread.parentElement!, keepEnd, thread);
     return () => {
       scroller.removeEventListener("wheel", wheel);
       scroller.removeEventListener("pointerdown", pointer);
@@ -179,10 +190,11 @@ export function useChatScroll(
       clearTimeout(settleTimer.current);
       cancelAnimationFrame(measureFrame.current);
       resize.disconnect();
+      unwatch();
       cancelAnimationFrame(frame.current);
       frame.current = 0;
     };
-  }, [scroller, cancelNavigation, jumping, refresh, measured, userScroll, settleUserScroll, intent]);
+  }, [scroller, cancelNavigation, jumping, keepEnd, refresh, measured, userScroll, settleUserScroll, intent]);
 
   const toBottom = useCallback(() => {
     cancelNavigation();
