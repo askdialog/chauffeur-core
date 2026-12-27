@@ -225,6 +225,22 @@ CREATE TABLE IF NOT EXISTS routine_runs (
     trigger TEXT NOT NULL,
     started_at TEXT NOT NULL
 );
+-- What the runs propose to change (docs/adr/automations-propose.md), one at a time: it waits for
+-- the user, then, answered with no `decided_at` yet, for their answer to reach the run.
+CREATE TABLE IF NOT EXISTS routine_proposals (
+    id TEXT PRIMARY KEY,
+    routine_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    what TEXT NOT NULL,
+    -- Whether the user themselves wrote in its chat since.
+    user_wrote INTEGER NOT NULL DEFAULT 0,
+    accepted INTEGER,
+    note TEXT,
+    decided_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS routine_proposals_undecided
+    ON routine_proposals (routine_id) WHERE decided_at IS NULL;
 CREATE TABLE IF NOT EXISTS routine_suggestions (
     id TEXT PRIMARY KEY,
     state TEXT NOT NULL,

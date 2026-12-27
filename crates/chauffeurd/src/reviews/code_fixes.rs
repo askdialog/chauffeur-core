@@ -101,6 +101,14 @@ pub(crate) fn unattended(d: &Daemon, workspace: &str) -> Option<UnattendedGuard>
             Some(String::new())
         });
     fix?;
+    Some(UnattendedGuard {
+        protected_branches: protected_branches(d, workspace),
+    })
+}
+
+/// The branches an agent without the user never pushes to: those everyone shares, and the bases of
+/// the workspace's worktrees.
+pub(crate) fn protected_branches(d: &Daemon, workspace: &str) -> Vec<String> {
     let mut protected: Vec<String> = crate::prs::SHARED_BRANCHES
         .iter()
         .map(|b| b.to_string())
@@ -110,9 +118,7 @@ pub(crate) fn unattended(d: &Daemon, workspace: &str) -> Option<UnattendedGuard>
             protected.push(tree.base_branch);
         }
     }
-    Some(UnattendedGuard {
-        protected_branches: protected,
-    })
+    protected
 }
 
 /// The agent and model of a fix: the reviews' own, as the review insights use.

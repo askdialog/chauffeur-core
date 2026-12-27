@@ -23,6 +23,17 @@ import {
   updateBoard,
 } from "../board-tools.ts";
 import { SESSION_ENSURE, SESSION_ENSURE_DESCRIPTION, SESSION_ENSURE_NAME, sessionEnsure, type SessionToolHost } from "../session-tool.ts";
+import {
+  PROPOSE_CHANGE,
+  PROPOSE_CHANGE_DESCRIPTION,
+  PROPOSE_CHANGE_INPUT,
+  proposeChange,
+  type ProposeToolsHost,
+  RECORD_ANSWER,
+  RECORD_ANSWER_DESCRIPTION,
+  RECORD_ANSWER_INPUT,
+  recordAnswer,
+} from "../propose-tool.ts";
 import { PLAN_STATUSES, recordPlan, UPDATE_PLAN, UPDATE_PLAN_DESCRIPTION, UPDATE_PLAN_STEPS } from "../plan-tool.ts";
 import {
   ADD_REPO,
@@ -44,9 +55,9 @@ import {
 export const REPO_TOOLS_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function claudeRepoTools(
-  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost & { browser?: BrowserCall },
+  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost & ProposeToolsHost & { browser?: BrowserCall },
   requests: PendingRequests,
-  options: { delegate?: boolean; sessionEnsure?: boolean } = {},
+  options: { delegate?: boolean; sessionEnsure?: boolean; propose?: boolean } = {},
 ): McpSdkServerConfigWithInstance {
   const delegateTool = tool(
     DELEGATE,
@@ -70,6 +81,11 @@ export function claudeRepoTools(
     async (args, extra) => callResult(await sessionEnsure(host, args, { signal: signalOf(extra) })),
     { annotations: { readOnlyHint: true, openWorldHint: false } },
   );
+  const writes = { annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } };
+  const proposeTools = [
+    tool(PROPOSE_CHANGE, PROPOSE_CHANGE_DESCRIPTION, PROPOSE_CHANGE_INPUT.shape, async (args) => callResult(await proposeChange(host, args)), writes),
+    tool(RECORD_ANSWER, RECORD_ANSWER_DESCRIPTION, RECORD_ANSWER_INPUT.shape, async (args) => callResult(await recordAnswer(host, args)), writes),
+  ];
   return createSdkMcpServer({
     name: CHAUFFEUR_TOOLS,
     version: SIDECAR_VERSION,
@@ -92,6 +108,7 @@ export function claudeRepoTools(
       ),
       ...(options.delegate ? [delegateTool] : []),
       ...(options.sessionEnsure ? [sessionTool] : []),
+      ...(options.propose ? proposeTools : []),
       ...(host.browser ? browserTools(host.browser) : []),
       tool(READ_BOARD, READ_BOARD_DESCRIPTION, {}, async () => callResult(await readBoard(host)), {
         annotations: { readOnlyHint: true, openWorldHint: false },

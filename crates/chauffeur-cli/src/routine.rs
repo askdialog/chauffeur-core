@@ -62,6 +62,18 @@ pub enum Action {
         #[arg(env = "CHAUFFEUR_WORKSPACE_ID")]
         routine: String,
     },
+    /// Answer the change a routine's last run proposes: with `yes` its agent makes it and opens the
+    /// pull request, with `no` it is not proposed again.
+    Decide {
+        /// The proposal, by the id `chauffeur routine show` gives it: never another one the run put
+        /// in its place since you read it.
+        proposal: String,
+        #[arg(value_enum)]
+        answer: Answer,
+        /// A word that goes with your answer.
+        #[arg(long)]
+        note: Option<String>,
+    },
     /// Delete a routine; its workspace and its runs' chats stay.
     Rm { routine: String },
     /// A routine's versions and runs, newest first, with each run's last message.
@@ -93,6 +105,12 @@ pub enum Action {
         #[arg(value_enum)]
         action: SuggestionAction,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+pub enum Answer {
+    Yes,
+    No,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -158,7 +176,35 @@ fn details(routine: &RoutineInfo) -> String {
     if let Some(error) = &routine.error {
         out.push_str(&format!("\n  last scheduled run failed: {error}"));
     }
+    if let Some(proposal) = &routine.proposal {
+        out.push_str(&proposal_text(proposal));
+    }
     out.push_str(&format!("\n\n{}", routine.file.trim_end()));
+    out
+}
+
+fn proposal_text(proposal: &RoutineProposal) -> String {
+    let what = &proposal.what;
+    let mut out = format!(
+        "\n\n  Proposed {}: {}",
+        local(&proposal.created_at),
+        what.title
+    );
+    let parts = [
+        ("How it knows", Some(&what.evidence)),
+        ("Why it matters", Some(&what.impact)),
+        ("What it would change", Some(&what.change)),
+        ("Not checked", what.unverified.as_ref()),
+    ];
+    for (name, text) in parts {
+        if let Some(text) = text {
+            out.push_str(&format!("\n  {name}: {text}"));
+        }
+    }
+    out.push_str(&format!(
+        "\n  {} Answer with `chauffeur routine decide {} yes|no`.",
+        what.question, proposal.id
+    ));
     out
 }
 
@@ -364,6 +410,28 @@ pub async fn run(client: &mut Client, action: Action, json: bool) -> anyhow::Res
             model,
             effort,
         }),
+        Action::Decide {
+            proposal,
+            answer,
+            note,
+        } => {
+            let all: RoutinesResult = client.call(ClientCall::RoutineList(EmptyParams {})).await?;
+            let proposes = |routine: &RoutineInfo| {
+                let open = routine.proposal.as_ref();
+                open.is_some_and(|open| open.id == proposal)
+            };
+            let Some(routine) = all.routines.into_iter().find(proposes) else {
+                anyhow::bail!(
+                    "that proposal no longer waits for you: `chauffeur routine show <routine>` tells what does"
+                );
+            };
+            ClientCall::RoutineDecide(RoutineDecideParams {
+                routine: routine.id,
+                proposal,
+                accept: answer == Answer::Yes,
+                note,
+            })
+        }
         Action::Edit { routine, file } => ClientCall::RoutineEdit(RoutineEditParams {
             routine,
             file: read_file(&file)?,

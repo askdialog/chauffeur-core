@@ -339,8 +339,13 @@ function positionalsOf(args: string[], withValue: string[] = []): string[] {
   return positional;
 }
 
+/** The words of a `gh` or `glab` command: its group, then its verb or the path of its API call. */
+export function forgeWords(program: string, args: string[]): string[] {
+  return positionalsOf(args, [...(program === "gh" ? GH_OPTIONS_WITH_VALUE : GLAB_OPTIONS_WITH_VALUE)]).filter((a) => a !== "-");
+}
+
 function ghWrites(args: string[], command: string): boolean {
-  const [group, verb, sub] = positionalsOf(args, [...GH_OPTIONS_WITH_VALUE]).filter((a) => a !== "-");
+  const [group, verb, sub] = forgeWords("gh", args);
   if (group === undefined) return false;
   if (group.includes("$") || verb?.includes("$")) return true;
   if (group === "api") return ghApiWrites(args, verb, command);
@@ -352,7 +357,7 @@ function ghWrites(args: string[], command: string): boolean {
 }
 
 function glabWrites(args: string[], command: string): boolean {
-  const [group, verb] = positionalsOf(args, [...GLAB_OPTIONS_WITH_VALUE]).filter((a) => a !== "-");
+  const [group, verb] = forgeWords("glab", args);
   if (group === undefined) return false;
   if (group.includes("$") || verb?.includes("$")) return true;
   // The same REST and GraphQL rules as `gh api`.

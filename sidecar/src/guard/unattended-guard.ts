@@ -62,7 +62,7 @@ function allowedForgeWrite(program: string, args: string[]): boolean {
  * or asks GitLab to make or merge a merge request (`-o merge_request.…`). A push without a refspec
  * pushes the checked-out branch, the workspace's own.
  */
-function pushesToProtected(all: string[], protectedBranches: string[]): boolean {
+export function pushesToProtected(all: string[], protectedBranches: string[]): boolean {
   const { name, args } = gitSubcommand(all);
   if (name !== "push") return false;
   const withValue = new Set(["--receive-pack", "--exec"]);

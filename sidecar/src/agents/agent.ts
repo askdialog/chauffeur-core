@@ -22,6 +22,7 @@ import type {
   ContextUsage,
   McpConnectResult,
   PermissionMode,
+  ProposedChange,
   RequestResponse,
   SessionStartParams,
   SessionStartResult,
@@ -56,6 +57,10 @@ export interface SessionHost {
   addRepo(repo: string): Promise<ToolAddRepoResult>;
   /** An exploration's `session_ensure` tool: waits until a declared login holds (`tool.session_ensure`). */
   sessionEnsure(name: string): Promise<LoginSessionInfo>;
+  /** A routine's run puts a change to the user (`tool.propose`). */
+  propose(what: ProposedChange): Promise<void>;
+  /** The answer the user gave to it in the chat (`tool.proposal_answer`). */
+  recordAnswer(accepted: boolean, note?: string): Promise<void>;
   /** The board of the chat's workspace (`tool.read_board`). */
   readBoard(): Promise<Board>;
   /** Changes the board of the chat's workspace, all the operations or none (`tool.update_board`). */

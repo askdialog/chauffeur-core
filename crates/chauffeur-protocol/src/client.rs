@@ -451,6 +451,12 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         RoutineSetActive(crate::routines::RoutineSetActiveParams) -> crate::routines::RoutineInfo,
+        /// The user's answer to the change a run proposes, while it waits: with a yes its agent
+        /// makes it and opens the pull request, with a no it is not proposed again.
+        #[serde(rename = "routine.decide")]
+        #[access(User, phone)]
+        #[relay(Local)]
+        RoutineDecide(crate::routines::RoutineDecideParams) -> crate::routines::RoutineInfo,
         /// The routine's versions and runs, newest first.
         #[serde(rename = "routine.history")]
         #[access(Any)]

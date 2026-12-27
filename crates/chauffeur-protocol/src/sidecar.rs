@@ -172,6 +172,15 @@ methods! {
         /// workspace, its request asked in the chat. Refused in a design chat.
         #[serde(rename = "tool.session_ensure")]
         ToolSessionEnsure(ToolSessionEnsureParams) -> LoginSessionInfo,
+        /// A routine run's `propose_change` tool (docs/adr/automations-propose.md): the change waits
+        /// for the user, in place of the one this run proposed that they did not answer yet.
+        /// Refused in any other chat.
+        #[serde(rename = "tool.propose")]
+        ToolPropose(ToolProposeParams) -> Empty,
+        /// A routine run's `record_answer` tool: what the user answered to its proposal in the chat
+        /// itself. Refused when they wrote nothing there since it was made.
+        #[serde(rename = "tool.proposal_answer")]
+        ToolProposalAnswer(ToolProposalAnswerParams) -> Empty,
         /// The agent's `read_board` tool: the board of the chat's workspace
         /// (docs/adr/workspace-board.md). Refused in a design chat.
         #[serde(rename = "tool.read_board")]
@@ -916,6 +925,11 @@ pub struct SessionStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unattended: Option<UnattendedGuard>,
+    /// A routine's run, or a chat an agent started for it: a change to the code is proposed
+    /// (`propose_change`, the run's own) before any goes out (docs/adr/automations-propose.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub automation: Option<AutomationGuard>,
     // Daemon-owned dispatch intent, absent for legacy callers; never a transfer permit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -941,6 +955,28 @@ pub struct UnattendedGuard {
     /// The base branches of the workspace's worktrees and the branches shared by everyone
     /// (`main`, `master`…).
     pub protected_branches: Vec<String>,
+}
+
+/// What the guard of a routine's run needs: until the user said yes, or wrote in the chat, it sends
+/// out only documentation, texts and new tests, and merges nothing.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct AutomationGuard {
+    /// As `UnattendedGuard::protected_branches`.
+    pub protected_branches: Vec<String>,
+    /// The worktrees whose commits a push may send.
+    pub trees: Vec<GuardedTree>,
+    /// The files any of which lifts the guard, written by the daemon: the chat's own, and that of
+    /// the run it works for.
+    pub lifted_by: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct GuardedTree {
+    pub path: String,
+    /// The ref it started from, as `git` names it: `origin/main`.
+    pub base: String,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
@@ -1147,6 +1183,24 @@ pub struct ToolSessionEnsureParams {
     pub chat_id: String,
     /// The session's name, as the workspace's repos or the user declare it.
     pub name: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct ToolProposeParams {
+    pub chat_id: String,
+    pub what: crate::routines::ProposedChange,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct ToolProposalAnswerParams {
+    pub chat_id: String,
+    pub accepted: bool,
+    /// What the user added, in their words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]

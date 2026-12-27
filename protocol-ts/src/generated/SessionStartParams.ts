@@ -2,6 +2,7 @@
 import type { AgentBrowser } from "./AgentBrowser";
 import type { AgentKind } from "./AgentKind";
 import type { Attachment } from "./Attachment";
+import type { AutomationGuard } from "./AutomationGuard";
 import type { PermissionMode } from "./PermissionMode";
 import type { SourceClone } from "./SourceClone";
 import type { UnattendedGuard } from "./UnattendedGuard";
@@ -134,4 +135,9 @@ gitlab_host?: string,
  * commands never merge, mark a pull request ready, close one, push to a base branch, nor
  * write to GitHub or GitLab beyond opening a draft; its MCP tools are Chauffeur's only.
  */
-unattended?: UnattendedGuard, launch_id?: string, };
+unattended?: UnattendedGuard, 
+/**
+ * A routine's run, or a chat an agent started for it: a change to the code is proposed
+ * (`propose_change`, the run's own) before any goes out (docs/adr/automations-propose.md).
+ */
+automation?: AutomationGuard, launch_id?: string, };

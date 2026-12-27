@@ -5,17 +5,19 @@ import { ArrowUpRight, ClipboardCheck } from "lucide-react";
 import { type ReactNode, useLayoutEffect } from "react";
 import { emptyChatView, openRequests, withOpenRequests } from "@/lib/chat";
 import { relativeTime, workspaceRepos } from "@/lib/format";
-import { type ChatInboxItem, type InboxItem, minutesText } from "@/lib/inbox";
+import type { WorkspaceInfo } from "@chauffeur/protocol";
+import { type ChatInboxItem, type InboxItem, minutesText, type ProposalItem } from "@/lib/inbox";
 import { AGENT_NAMES } from "@/lib/models";
 import { isOpen } from "@/lib/reviewSubjects";
 import { useApp } from "@/state/app";
 import { CatalogContext, useWorkspaceCatalog } from "@/state/catalog";
-import { itemName, openItem } from "@/state/inbox";
+import { itemName, openItem, putOff } from "@/state/inbox";
 import { useWorkspaceSelector, useWorkspaceSession } from "@/state/session";
 import { AgentIcon } from "../AgentIcon";
 import { AutoFocusContext } from "../chat/autoFocus";
 import { ChatConversation } from "../chat/ChatPanel";
-import { Button, EmptyState } from "../ui";
+import { Proposal } from "../Proposal";
+import { Button, cx, EmptyState } from "../ui";
 
 type Shown = {
   /** False while the selection only passes by: nothing of the conversation is loaded. */
@@ -35,16 +37,18 @@ export function InboxDetail({ item, ready, autoFocus, onAsked }: { item: InboxIt
           <ArrowUpRight size={12} /> {OPENS[item.kind]}
         </Button>
       </div>
-      {!("workspace" in item) ? (
+      {!("workspace" in item || item.kind === "proposal") ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
           <Brief item={item} />
         </div>
       ) : (
-        ready && (
-          <AutoFocusContext.Provider value={autoFocus}>
-            <Conversation item={item} onAsked={onAsked} />
-          </AutoFocusContext.Provider>
-        )
+        <AutoFocusContext.Provider value={autoFocus}>
+          {item.kind === "proposal" ? (
+            <Proposed key={item.key} item={item} ready={ready} onAsked={onAsked} />
+          ) : (
+            ready && <Conversation known={item.workspace} chatId={item.chat} onAsked={onAsked} />
+          )}
+        </AutoFocusContext.Provider>
       )}
     </>
   );
@@ -55,16 +59,33 @@ const OPENS: Record<InboxItem["kind"], string> = {
   failed: "Open workspace",
   finished: "Open workspace",
   routine: "Open automation",
+  proposal: "Open automation",
   review: "Open the review",
   mention: "Open the thread",
 };
 
-function Conversation({ item, onAsked }: { item: ChatInboxItem; onAsked: Shown["onAsked"] }) {
-  const workspace = useApp((s) => s.workspaces[item.workspace.id]) ?? item.workspace;
+/** What a run proposes, and its conversation under it, to ask it why. */
+function Proposed({ item, ready, onAsked }: { item: ProposalItem; ready: boolean; onAsked: Shown["onAsked"] }) {
+  const workspace = useApp((s) => s.workspaces[item.routine.workspace_id]);
+  // The user may have closed its tab: the proposal is still theirs to answer.
+  const talks = useApp((s) => s.chats[item.proposal.chat_id]?.closed === false);
+  return (
+    <>
+      <div className={cx("overflow-y-auto p-4", ready && workspace && talks ? "max-h-[62%] shrink-0 border-b border-line" : "min-h-0 flex-1")}>
+        <Proposal routine={item.routine} proposal={item.proposal} onLater={() => void putOff(item)} />
+      </div>
+      {ready && workspace && talks && <Conversation known={workspace} chatId={item.proposal.chat_id} onAsked={onAsked} />}
+    </>
+  );
+}
+
+/** `known` is the workspace as the item was made with; `chatId` null until its chats are read. */
+function Conversation({ known, chatId, onAsked }: { known: WorkspaceInfo; chatId: string | null; onAsked: Shown["onAsked"] }) {
+  const workspace = useApp((s) => s.workspaces[known.id]) ?? known;
   const session = useWorkspaceSession(workspace.id);
   const catalog = useWorkspaceCatalog(workspace);
-  const chat = useApp((s) => (item.chat ? s.chats[item.chat] : undefined));
-  const view = useWorkspaceSelector(session, (s) => (item.chat ? s.chats[item.chat] : undefined)) ?? emptyChatView;
+  const chat = useApp((s) => (chatId ? s.chats[chatId] : undefined));
+  const view = useWorkspaceSelector(session, (s) => (chatId ? s.chats[chatId] : undefined)) ?? emptyChatView;
   const replayed = useWorkspaceSelector(session, (s) => s.live);
   const partial = useWorkspaceSelector(session, (s) => s.partial);
   const relay = useWorkspaceSelector(session, (s) => s.relay);
@@ -93,7 +114,7 @@ function Conversation({ item, onAsked }: { item: ChatInboxItem; onAsked: Shown["
 }
 
 /** An item that is no conversation: enough to know whether to open it now. */
-function Brief({ item }: { item: Exclude<InboxItem, ChatInboxItem> }): ReactNode {
+function Brief({ item }: { item: Exclude<InboxItem, ChatInboxItem | ProposalItem> }): ReactNode {
   const subjects = useApp((s) => s.reviews?.subjects);
   if (item.kind === "mention") {
     return (

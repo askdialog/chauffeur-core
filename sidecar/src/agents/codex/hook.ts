@@ -8,15 +8,17 @@
 // Codex sends the Claude-compatible hook payload on stdin (`tool_input.command`: the shell command,
 // or the patch's text for `apply_patch`) and honours a `permissionDecision: "deny"` answer in every
 // approval mode. A review fix's chat (`--unattended <base64 JSON of its protected branches>`) gets
-// the unattended guard on its shell commands; its MCP tool calls are not seen here.
+// the unattended guard on its shell commands, and a routine's run (`--automation <base64 JSON>`) the
+// automations' one; their MCP tool calls are not seen here.
 
 import { DESIGN_READ_ONLY_DENIAL, READ_ONLY_DENIAL, writesOutsideTheCheckout } from "../../guard/read-only-guard.ts";
 import { ADD_REPO_DENIAL, runsChauffeurAddRepo, runsGitWorktreeAdd, WORKTREE_ADD_DENIAL } from "../../guard/worktree-guard.ts";
 import { boardPatchRefusal } from "../../guard/board-guard.ts";
 import { cloneCommandRefusal, withRealPaths } from "../../guard/clone-guard.ts";
+import { automationGuard, automationRefusal } from "../../guard/automation-guard.ts";
 import { unattendedRefusal } from "../../guard/unattended-guard.ts";
 import { dirname, isAbsolute, resolve } from "node:path";
-import type { SourceClone } from "../../protocol.ts";
+import type { AutomationGuard, SourceClone } from "../../protocol.ts";
 import { shellScript } from "./events.ts";
 
 export const HOOK_COMMAND = "codex-hook";
@@ -33,6 +35,8 @@ export interface HookSetup {
   board?: string;
   /** A review fix's chat: the branches its pushes never reach. */
   unattended?: string[];
+  /** A routine's run: what keeps its change in the workspace until the user's yes. */
+  automation?: AutomationGuard;
 }
 
 /** The tools the hook is registered on (Codex's `matcher`, a regex on the tool's name). */
@@ -44,7 +48,7 @@ const APPLY_PATCH = "apply_patch";
 const READ_ONLY_DENIALS: Record<HookGuard, string> = { "read-only": READ_ONLY_DENIAL, design: DESIGN_READ_ONLY_DENIAL };
 
 /** The hook's answer to a PreToolUse payload: a deny decision, or nothing to let the call run. */
-export function preToolUseAnswer(payload: string, { guard, clones, board, unattended }: HookSetup = { clones: [] }): string | undefined {
+export function preToolUseAnswer(payload: string, { guard, clones, board, unattended, automation }: HookSetup = { clones: [] }): string | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(payload);
@@ -71,6 +75,7 @@ export function preToolUseAnswer(payload: string, { guard, clones, board, unatte
         ? READ_ONLY_DENIALS[guard]
         : (intoClone(command, input.cwd, clones) ??
           (unattended && unattendedRefusal(command, unattended)) ??
+          (automation && automationRefusal(command, automation)) ??
           shellPatchRefusal(command, cwd, board));
   return denial(reason);
 }
@@ -146,7 +151,7 @@ export async function runCodexHook(subcommand: string | undefined, args: string[
   }
 }
 
-/** The hook's arguments, as `hookCommandLine` writes them: `[read-only|design] [--clones <base64 JSON>] [--board <path>] [--unattended <base64 JSON>]`; else why not. */
+/** The hook's arguments, as `hookCommandLine` writes them: `[read-only|design] [--clones <base64 JSON>] [--board <path>] [--unattended <base64 JSON>] [--automation <base64 JSON>]`; else why not. */
 export function hookSetup(args: string[]): HookSetup | string {
   const rest = [...args];
   const setup: HookSetup = { clones: [] };
@@ -173,6 +178,11 @@ export function hookSetup(args: string[]): HookSetup | string {
     setup.unattended = branches;
     rest.splice(0, 2);
   }
+  if (rest[0] === "--automation") {
+    setup.automation = automationGuard(decodeJson(rest[1]));
+    if (!setup.automation) return "unreadable --automation";
+    rest.splice(0, 2);
+  }
   return rest.length === 0 ? setup : `unknown hook argument: ${rest[0]}`;
 }
 
@@ -196,10 +206,11 @@ function decodeClones(text: string | undefined): SourceClone[] | undefined {
 }
 
 /** The shell command that runs this sidecar's hook, compiled or under `bun run`. */
-export function hookCommandLine({ guard, clones, board, unattended }: HookSetup = { clones: [] }): string {
+export function hookCommandLine({ guard, clones, board, unattended, automation }: HookSetup = { clones: [] }): string {
   const program = Bun.isStandaloneExecutable ? [process.execPath] : [process.execPath, Bun.main];
   const given = clones.length > 0 ? ["--clones", Buffer.from(JSON.stringify(clones)).toString("base64")] : [];
   const guarded = unattended ? ["--unattended", Buffer.from(JSON.stringify(unattended)).toString("base64")] : [];
+  if (automation) guarded.push("--automation", Buffer.from(JSON.stringify(automation)).toString("base64"));
   return [...program, HOOK_COMMAND, PRE_TOOL_USE, ...(guard ? [guard] : []), ...given, ...(board ? ["--board", board] : []), ...guarded]
     .map(quote)
     .join(" ");

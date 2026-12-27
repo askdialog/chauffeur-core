@@ -265,6 +265,7 @@ mod tests {
                     | ClientMethod::ReviewsDecide
                     | ClientMethod::ReviewsUndo
                     | ClientMethod::ReviewsPrepareFix
+                    | ClientMethod::RoutineDecide
                     | ClientMethod::InboxLater
                     | ClientMethod::InboxSetLater
             ) {

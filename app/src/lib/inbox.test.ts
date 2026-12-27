@@ -201,6 +201,33 @@ test("dealing with an item leads to the one that took its place", () => {
   expect(shownItem([a, other], done, 0, false)).toBe(other);
 });
 
+describe("a change an automation proposes", () => {
+  const what = { title: "An order opens without being logged in.", evidence: "A test.", impact: "The address.", change: "10 lines.", question: "Is it a real flaw?" };
+  const hunt = routine("r", "a", { proposal: { id: "p", chat_id: "run", created_at: "2026-12-27T09:04:00Z", what } });
+  const run = [chat("run", "a", { last_activity_at: "2026-12-27T09:05:00Z" })];
+
+  test("is to decide, and its run is not to look at beside it", () => {
+    const list = items({ workspaces: [ws("a", { unread: true })], chats: run, routines: [hunt] });
+    expect(list).toMatchObject([{ kind: "proposal", key: "proposal:p", at: "2026-12-27T09:04:00Z" }]);
+    expect(list.map(groupOf)).toEqual(["decide"]);
+    expect(filtersOf([...list, ...items({ workspaces: [ws("b", { unread: true })] })])).toEqual(["agents", "automations"]);
+    // A question its run asks waits as any other.
+    const asks = [chat("run", "a", { status: "needs_input" })];
+    expect(keys(items({ workspaces: [ws("a", { activity: "needs_input" })], chats: asks, routines: [hunt] }))).toEqual(["request:run", "proposal:p"]);
+    // Archived, its workspace runs nothing, and nothing could be made of an answer.
+    expect(items({ workspaces: [ws("a", { state: "archived" })], chats: run, routines: [hunt] })).toEqual([]);
+    // Answered, the run's result is to look at again.
+    expect(keys(items({ workspaces: [ws("a", { unread: true })], chats: run, routines: [routine("r", "a")] }))).toEqual(["finished:a"]);
+  });
+
+  test("counts in the Dock: an agent waits for it, once whatever else it asks", () => {
+    const shown = { badge: true, count: true };
+    expect(dockLabel(items({ workspaces: [ws("a")], chats: run, routines: [hunt] }), shown)).toBe("1");
+    const asks = [chat("run", "a", { status: "needs_input" })];
+    expect(dockLabel(items({ workspaces: [ws("a", { activity: "needs_input" })], chats: asks, routines: [hunt] }), shown)).toBe("1");
+  });
+});
+
 describe("the Dock", () => {
   const on = { badge: true, count: true };
   const asks = ws("a", { activity: "needs_input" });

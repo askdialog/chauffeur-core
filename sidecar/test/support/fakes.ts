@@ -23,6 +23,7 @@ import type {
   LoginSessionInfo,
   Board,
   BoardOp,
+  ProposedChange,
 } from "../../src/protocol.ts";
 import { AsyncQueue } from "../../src/util/async-queue.ts";
 
@@ -83,6 +84,21 @@ export class FakeHost implements SessionHost {
   /** The sessions asked for, and what the daemon answers (a declined login: an error). */
   readonly ensured: string[] = [];
   ensureError: Error | undefined;
+
+  /** What the agent put to the user, and the answers it recorded; `refusal` is the daemon's. */
+  readonly proposed: ProposedChange[] = [];
+  readonly recorded: Array<{ accepted: boolean; note?: string }> = [];
+  refusal: Error | undefined;
+
+  async propose(what: ProposedChange): Promise<void> {
+    if (this.refusal) throw this.refusal;
+    this.proposed.push(what);
+  }
+
+  async recordAnswer(accepted: boolean, note?: string): Promise<void> {
+    if (this.refusal) throw this.refusal;
+    this.recorded.push({ accepted, note });
+  }
 
   async sessionEnsure(name: string): Promise<LoginSessionInfo> {
     this.ensured.push(name);

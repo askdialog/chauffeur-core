@@ -153,6 +153,60 @@ pub struct RoutineRun {
     pub last_text: Option<String>,
 }
 
+/// What a run says of the change it proposes: each part short, in the user's language.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct ProposedChange {
+    /// What was found, in one sentence.
+    pub title: String,
+    /// How the agent knows: what shows it.
+    pub evidence: String,
+    /// Why it matters: what it costs or exposes.
+    pub impact: String,
+    /// What it would change, and how much.
+    pub change: String,
+    /// What it did not check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified: Option<String>,
+    /// What the user is asked: "Is it a real flaw?".
+    pub question: String,
+    /// The two answers, as the user reads them ("Yes, fix it", "No, false alarm"); the app's own
+    /// words without them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no: Option<String>,
+}
+
+/// A change a run proposes, which waits for the user before any pull request
+/// (docs/adr/automations-propose.md).
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct RoutineProposal {
+    pub id: String,
+    /// The run that proposes it: the user's answer goes to this chat.
+    pub chat_id: String,
+    /// RFC 3339.
+    pub created_at: String,
+    pub what: ProposedChange,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct RoutineDecideParams {
+    pub routine: String,
+    /// The proposal answered, by its id: one replaced or answered meanwhile is refused.
+    pub proposal: String,
+    /// Yes: its agent makes the change and opens the pull request. No: it is not proposed again.
+    pub accept: bool,
+    /// What the user adds to their answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 #[ts(export)]
 pub struct RoutineInfo {
@@ -174,6 +228,10 @@ pub struct RoutineInfo {
     /// An occurrence is due and waits for the previous run to end.
     pub pending: bool,
     pub last_run: Option<RoutineRun>,
+    /// The change its last run proposes, while it waits for the user; the next run waits too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub proposal: Option<RoutineProposal>,
     /// Why the last scheduled run could not start.
     pub error: Option<String>,
     pub created_at: String,

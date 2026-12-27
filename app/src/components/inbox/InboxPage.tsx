@@ -17,7 +17,7 @@ import {
 } from "@/lib/inbox";
 import { labelOf, pressed } from "@/lib/shortcuts";
 import { loadReviews, markMentionSeen, setUnread, useApp } from "@/state/app";
-import { answerPermission, openItem, putOff, useInbox, useReadItems } from "@/state/inbox";
+import { answerPermission, decideProposal, openItem, putOff, useInbox, useReadItems } from "@/state/inbox";
 import { ShowSidebarButton } from "../ShowSidebarButton";
 import { cx, EmptyState, Kbd } from "../ui";
 import { InboxDetail } from "./InboxDetail";
@@ -107,6 +107,11 @@ export function InboxPage() {
       if (!permission || sent.current === permission) return;
       sent.current = permission;
       if (!(await answerPermission(item, permission, yes))) sent.current = null;
+    } else if (item?.kind === "proposal") {
+      // Read beside the list, never from its line alone.
+      if (!beside || sent.current === item.key) return;
+      sent.current = item.key;
+      if (!(await decideProposal(item, yes))) sent.current = null;
     } else if (yes && (item?.kind === "finished" || item?.kind === "failed")) void setUnread(item.workspace.id, false);
     else if (yes && item?.kind === "mention") void markMentionSeen(item.mention.id);
   };
@@ -125,7 +130,7 @@ export function InboxPage() {
       openItem(item);
       return true;
     }
-    if (pressedKey === "r" && "workspace" in item) {
+    if (pressedKey === "r" && answersIn(item)) {
       reply(item);
       return true;
     }
@@ -211,7 +216,7 @@ export function InboxPage() {
                 );
               })}
             </div>
-            <KeyHints item={item} permission={permission !== null} inside={inside} />
+            <KeyHints item={item} permission={permission !== null} proposal={beside && item.kind === "proposal"} inside={inside} />
           </div>
           {beside && (
             <div
@@ -259,7 +264,11 @@ function useRested<T>(value: T, ms: number): T {
   return rested;
 }
 
-function KeyHints({ item, permission, inside }: { item: InboxItem; permission: boolean; inside: boolean }) {
+/** Whether the item has a conversation to write in. */
+const answersIn = (item: InboxItem): boolean => "workspace" in item || item.kind === "proposal";
+
+/** `permission` and `proposal`: whether a key may answer the one shown. */
+function KeyHints({ item, permission, proposal, inside }: { item: InboxItem; permission: boolean; proposal: boolean; inside: boolean }) {
   const hints: Array<[string[], string] | false> = inside
     ? [[[labelOf("inbox.show")], "Back to the list"]]
     : [
@@ -267,7 +276,9 @@ function KeyHints({ item, permission, inside }: { item: InboxItem; permission: b
         [["↵"], "Open"],
         permission && [["A"], "Allow once"],
         permission && [["D"], "Deny"],
-        "workspace" in item && [["R"], "Reply"],
+        proposal && [["A"], "Accept"],
+        proposal && [["D"], "Decline"],
+        answersIn(item) && [["R"], "Reply"],
         ["finished", "failed", "mention"].includes(item.kind) && [["A"], "Mark as seen"],
         canPutOff(item) && [["L"], "Later"],
       ];
