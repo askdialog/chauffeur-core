@@ -9,7 +9,6 @@ import { isMac } from "@/lib/keys";
 import { suggestionsText } from "@/lib/routines";
 import { openAutomation, showFindRoutines, showNewRoutine, useApp } from "@/state/app";
 import { useAutomations, useReadLastRuns } from "@/state/automations";
-import { ShowSidebarButton } from "../ShowSidebarButton";
 import { Badge, Button, EmptyState, Spinner } from "../ui";
 import { AutomationDetail } from "./AutomationDetail";
 import { AutomationRow, AutomationsHead, WeeklyReviewRow } from "./AutomationRow";
@@ -28,7 +27,6 @@ function AutomationList() {
   return (
     <section className="flex min-h-0 flex-1 flex-col" data-testid="automations-page">
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-4" data-tauri-drag-region>
-        <ShowSidebarButton className="-ml-1.5" />
         <Repeat size={14} className="shrink-0 text-muted" />
         <h1 className="text-[13px] font-medium" data-tauri-drag-region>
           Automations

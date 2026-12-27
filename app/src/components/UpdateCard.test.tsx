@@ -1,5 +1,6 @@
 import { expect, mock } from "bun:test";
 import type { PowerState, UpdateStatus } from "@chauffeur/protocol";
+import type { ReactNode } from "react";
 import { domTest } from "@/test/dom";
 
 // Each domTest runs in a process of its own; the mocks are declared there only, lest they reach the
@@ -46,12 +47,21 @@ if (inChild) {
   }));
 }
 
-const { UpdateCard } = inChild ? await import("./UpdateCard") : { UpdateCard: () => null };
+/** The card, and what follows the update for as long as the sidebar is there. */
+async function show(render: (children: ReactNode) => Promise<void>) {
+  const { useFollowUpdate } = await import("@/state/update");
+  const { UpdateCard } = await import("./UpdateCard");
+  function Sidebar() {
+    useFollowUpdate();
+    return <UpdateCard />;
+  }
+  await render(<Sidebar />);
+}
 const text = (id: string) => document.querySelector(`[data-testid="${id}"]`)?.textContent?.trim() ?? null;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 domTest("update now installs, then restarts at once when no agent works", import.meta.path, async ({ render, click, until }) => {
-  await render(<UpdateCard />);
+  await show(render);
   await until(() => text("update-restart") === "Update now");
   await click('[data-testid="update-restart"]');
   await until(() => text("update-step") === "Downloading… Restarts once installed.");
@@ -63,7 +73,7 @@ domTest("update now installs, then restarts at once when no agent works", import
 
 domTest("update now while agents work warns before installing", import.meta.path, async ({ render, click, until }) => {
   working = 2;
-  await render(<UpdateCard />);
+  await show(render);
   await until(() => text("update-restart") !== null);
   await click('[data-testid="update-restart"]');
   await until(() => text("update-warning")?.startsWith("2 agents working") ?? false);
@@ -76,7 +86,7 @@ domTest("update now while agents work warns before installing", import.meta.path
 
 domTest("restart when idle installs, then waits for the agents before restarting", import.meta.path, async ({ render, click, until }) => {
   working = 2;
-  await render(<UpdateCard />);
+  await show(render);
   await until(() => text("update-when-idle") === "When idle");
   await click('[data-testid="update-when-idle"]');
   await until(() => text("update-step") === "Downloading… Restarts once installed and no agent works.");
@@ -89,7 +99,7 @@ domTest("restart when idle installs, then waits for the agents before restarting
 });
 
 domTest("a cancelled plan installs without restarting, and leaves Restart to the user", import.meta.path, async ({ render, click, until }) => {
-  await render(<UpdateCard />);
+  await show(render);
   await until(() => text("update-when-idle") !== null);
   await click('[data-testid="update-when-idle"]');
   await until(() => text("update-cancel") === "Cancel");
@@ -101,7 +111,7 @@ domTest("a cancelled plan installs without restarting, and leaves Restart to the
 });
 
 domTest("a failed installation drops the planned restart", import.meta.path, async ({ render, click, until }) => {
-  await render(<UpdateCard />);
+  await show(render);
   await until(() => text("update-restart") !== null);
   await click('[data-testid="update-restart"]');
   await until(() => installs === 1);
@@ -112,14 +122,4 @@ domTest("a failed installation drops the planned restart", import.meta.path, asy
   window.dispatchEvent(new window.Event("focus"));
   await until(() => text("update-restart") === "Restart");
   expect(relaunched).toBe(0);
-});
-
-domTest("the menu's Check for Updates… shows a hidden version again", import.meta.path, async ({ render, until }) => {
-  localStorage.setItem("chauffeur.update.dismissed", "0.10.0");
-  await render(<UpdateCard />);
-  await wait(100);
-  expect(document.querySelector('[data-testid="update-card"]')).toBeNull();
-  localStorage.removeItem("chauffeur.update.dismissed");
-  window.dispatchEvent(new window.Event("chauffeur:update-reveal"));
-  await until(() => text("update-restart") === "Update now");
 });

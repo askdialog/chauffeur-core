@@ -172,7 +172,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Create a GitHub repository from the repo picker](create-a-repo-from-the-repo-picker.md) | 2026-11-17 | accepted |
 | [A delegated chat closes once it has answered, unless the user took part in it](delegated-chats-close-once-answered.md) | 2026-11-17 | accepted |
 | [Update and restart in one step, at once or once no agent works](restart-when-idle.md) | 2026-11-17 | accepted |
-| [Check for Updates… in the app menu brings the update card back](update-from-the-menu.md) | 2026-11-17 | accepted |
+| [Check for Updates… in the app menu brings the update card back](update-from-the-menu.md) | 2026-11-17 | accepted; showing the hidden sidebar superseded by [sidebar-rail](sidebar-rail.md) |
 | [Agents recap the user's work from their Chauffeur activity](activity-for-recaps.md) | 2026-11-18 | accepted |
 | [Database connections belong to Chauffeur, not to a workspace](database-connections-for-every-workspace.md) | 2026-11-18 | accepted |
 | [A repo declares the logins its work needs; Chauffeur checks them and renews one on approval](declared-sessions.md) | 2026-11-18 | accepted |
@@ -223,7 +223,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Reinstall a Codex that no longer runs, beside the chat that could not start](reinstall-a-broken-codex.md) | 2026-12-13 | accepted |
 | [Settings navigation and task-specific model defaults](settings-navigation-and-model-defaults.md) | 2026-12-13 | accepted |
 | [Personal workspace colors in the sidebar](workspace-colors.md) | 2026-12-13 | accepted |
-| [Linear Map: an official extension that shows Linear projects and their agents as trees](linear-map-extension.md) | 2026-12-16 | proposed (asked by Benjamin 2026-12-16; awaiting Justin) |
+| [Linear Map: an official extension that shows Linear projects and their agents as trees](linear-map-extension.md) | 2026-12-16 | proposed (asked by Benjamin 2026-12-16; awaiting Justin); how the sidebar comes back superseded by [sidebar-rail](sidebar-rail.md) |
 | [Core reads Linear's people, cycles and loose issues for the Linear Map's Bubbles mode](linear-map-people-and-cycles.md) | 2026-12-17 | proposed (asked by Benjamin 2026-12-17; awaiting Justin) |
 | [A ticket remembers when Linear last changed it as its agents know it](linear-ticket-changes.md) | 2026-12-17 | proposed (asked by Benjamin 2026-12-17; awaiting Justin) |
 | [A Mac banner says the last message, and Chauffeur says when macOS blocks it](banners-say-the-last-message.md) | 2026-12-23 | accepted |
@@ -235,3 +235,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [An automation proposes a change; the pull request exists only after a yes](automations-propose.md) | 2026-12-27 | accepted |
 | [Daily reviews are archived once the weekly review has read them](daily-reviews-archived-once-read.md) | 2026-12-27 | accepted |
 | [The Inbox: what waits for the user, in one place](inbox.md) | 2026-12-27 | accepted |
+| [The sidebar folds to a rail, which keeps what needs the user](sidebar-rail.md) | 2026-12-27 | accepted |

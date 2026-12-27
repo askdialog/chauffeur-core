@@ -48,7 +48,6 @@ import { client, openSettings, startReviewFix, toast, useApp } from "@/state/app
 import { weekLabel } from "@/lib/reviewSubjects";
 import { BackToAutomations } from "./automations/common";
 import { type ReviewsTab, ThisWeek } from "./ReviewSubjects";
-import { ShowSidebarButton } from "./ShowSidebarButton";
 import { Badge, Button, EmptyState, IconButton, Select, type SelectOption, Spinner, cx, inputClass } from "./ui";
 
 type OpenSource = (workspaceId: string, chatId: string, sourceSeq?: number) => Promise<void>;
@@ -170,7 +169,6 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
   return (
     <section className="flex min-h-0 flex-1 flex-col" data-testid="reviews-page">
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-4" data-tauri-drag-region>
-        <ShowSidebarButton className="-ml-1.5" />
         <BackToAutomations />
         <h1 className="min-w-0 truncate text-[13px] font-medium" data-tauri-drag-region>
           Reviews{pattern && <span className="text-muted"> / Pattern</span>}

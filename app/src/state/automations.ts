@@ -5,13 +5,30 @@
 import type { ChatInfo, RoutineInfo } from "@chauffeur/protocol";
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { lastResult, listed, type Result } from "@/lib/automations";
+import { couldNotRun, lastResult, listed, type Result } from "@/lib/automations";
 import { answerable } from "@/lib/inbox";
 import { errorMessage } from "@/lib/rpc";
+import { shownWorkspace } from "@/lib/workspaceInFront";
+import { inAutomations } from "@/lib/workspaceOrder";
 import { client, reopenChat, selectChat, selectWorkspace, sendNow, setTab, toast, upsertRoutine, useApp } from "./app";
 import { type Listed, useReadListed, useSaid } from "./said";
 
 export const useAutomations = (): RoutineInfo[] => useApp(useShallow((s) => listed(s.routines, s.workspaces)));
+
+/**
+ * What the sidebar's Automations entry shows, open or folded: selected too while the main area shows
+ * what is reached from there and is no row, the reviews or an automation's workspace; and whether an
+ * automation could not start.
+ */
+export function useAutomationsEntry(): { selected: boolean; failing: boolean } {
+  const selected = useApp((s) => {
+    if (s.page) return s.page === "automations" || s.page === "reviews";
+    const workspace = s.workspaces[shownWorkspace(s) ?? ""];
+    return !!workspace && inAutomations(workspace, s.routines, s.sections);
+  });
+  const failing = useApp((s) => couldNotRun(listed(s.routines, s.workspaces)).length > 0);
+  return { selected, failing };
+}
 
 // --- what the last runs say ---
 

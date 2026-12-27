@@ -1,8 +1,10 @@
-import { expect, spyOn } from "bun:test";
+import { expect, mock, spyOn } from "bun:test";
 import type { ChatInfo, ChatStatus, EventEnvelope, WaitResult, WorkspaceInfo } from "@chauffeur/protocol";
+import { DEFAULT_LAYOUT } from "@/lib/splitLayout";
 import { domTest } from "@/test/dom";
 
-domTest("a banner says what the agent last wrote or asks, under the workspace's name", import.meta.path, async () => {
+/** The installed Mac app: gives the banners it sends. */
+function mac() {
   const banners: Record<string, unknown>[] = [];
   Object.defineProperty(navigator, "platform", { value: "MacIntel" });
   window.__TAURI_INTERNALS__ = {
@@ -13,6 +15,11 @@ domTest("a banner says what the agent last wrote or asks, under the workspace's 
       if (command === "take_slack_links") return [];
     },
   };
+  return banners;
+}
+
+domTest("a banner says what the agent last wrote or asks, under the workspace's name", import.meta.path, async () => {
+  const banners = mac();
   Object.defineProperty(document, "hasFocus", { value: () => false });
   const { client, startApp } = await import("./app");
   const start = spyOn(client, "start").mockImplementation(() => {});
@@ -60,4 +67,73 @@ domTest("a banner says what the agent last wrote or asks, under the workspace's 
     subscribe.mockRestore();
     start.mockRestore();
   }
+});
+
+/** The Mac app with its window in front, on workspace `a`, whose agent works in chat `c`. */
+async function inFront() {
+  const banners = mac();
+  document.hasFocus = () => true;
+  const { client, startApp, useApp } = await import("./app");
+  // Loaded by the first banner otherwise, which would come later than the others.
+  await import("@tauri-apps/api/core");
+  spyOn(client, "start").mockImplementation(() => {});
+  const subscribe = spyOn(client, "subscribe");
+  spyOn(client, "call").mockImplementation((async (method: string) => (method === "workspace.wait" ? { last_text: "Done.", open_requests: [] } : {})) as never);
+  startApp();
+  const ws = (id: string) => ({ id, slug: id, title: id, state: "ready", activity: "idle" }) as WorkspaceInfo;
+  useApp.setState({ workspaces: { a: ws("a"), b: ws("b") }, selectedId: "a" });
+  /** The daemon tells what that chat is at. */
+  const tell = (status: ChatStatus) => {
+    const chat = { id: "c", workspace_id: "a", agent: "claude", title: "Fix it", status, mcp_servers: [], created_at: "2026-12-27T08:00:00Z" } as unknown as ChatInfo;
+    subscribe.mock.calls[0][1]({ seq: null, ts: "2026-12-27T10:00:00Z", event: { scope: "registry", event: { type: "chat_upserted", chat } } } as EventEnvelope);
+  };
+  return {
+    useApp,
+    tell,
+    /** How many banners the end of its turn sends. */
+    async ends() {
+      const before = banners.length;
+      tell("working");
+      tell("idle");
+      await Bun.sleep(20);
+      return banners.length - before;
+    },
+  };
+}
+
+domTest("with the app in front, a banner tells what ends out of the user's sight, and only that", import.meta.path, async () => {
+  const { ends, useApp } = await inFront();
+  const { coverWindow } = await import("@/lib/windowCover");
+  expect(await ends()).toBe(0);
+  // Behind a dialog, or a picture full screen.
+  const uncover = coverWindow();
+  expect(await ends()).toBe(1);
+  uncover();
+  useApp.setState({ selectedId: "b" });
+  expect(await ends()).toBe(1);
+  // Open beside the Office's scene, though the other is still selected, and its workspace left on its files.
+  useApp.setState({ officeShown: true, officeChat: { workspace: "a" }, tab: { a: "files" } });
+  expect(await ends()).toBe(0);
+});
+
+domTest("a chat in the side pane is in sight as one in the middle; behind other views, it is not", import.meta.path, async () => {
+  const { ends, useApp } = await inFront();
+  useApp.setState({ tab: { a: "terminal" }, split: { a: { ...DEFAULT_LAYOUT, side: "chat" } } });
+  expect(await ends()).toBe(0);
+  // The side pane waits for room.
+  useApp.setState({ splitNarrow: { a: true } });
+  expect(await ends()).toBe(1);
+  useApp.setState({ splitNarrow: {}, split: {} });
+  expect(await ends()).toBe(1);
+});
+
+domTest("an agent at work is told of at each step: what is on screen is looked up only once there is something to tell", import.meta.path, async () => {
+  const { shownChat, ...tabs } = await import("@/lib/chatTabs");
+  const lookup = mock(shownChat);
+  void mock.module("@/lib/chatTabs", () => ({ ...tabs, shownChat: lookup }));
+  const { tell } = await inFront();
+  for (let step = 0; step < 20; step++) tell("working");
+  expect(lookup).toHaveBeenCalledTimes(0);
+  tell("idle");
+  expect(lookup).toHaveBeenCalledTimes(1);
 });

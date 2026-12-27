@@ -92,5 +92,5 @@ bunx tauri build                       # Chauffeur.app (unsigned)
 
 ## Shortcuts
 
-⌘N new workspace · ⌘K switch workspace · ⌘1…⌘9 workspaces of the sidebar · Enter or ⌘Enter
-send (Shift+Enter for a new line) · Esc interrupt the agent · ⌘Enter create in the dialog.
+⌘N new workspace · ⌘K switch workspace · ⌘B fold the sidebar · ⌘1…⌘9 workspaces of the sidebar ·
+Enter or ⌘Enter send (Shift+Enter for a new line) · Esc interrupt the agent · ⌘Enter create in the dialog.

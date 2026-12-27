@@ -47,8 +47,9 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { moveFocus } from "@/lib/arrowKeys";
 import { boardCount } from "@/lib/board";
 import { clockTime, workspaceName, workspaceRepoNames, workspaceRepos } from "@/lib/format";
 import { forgeWords } from "@/lib/forge";
@@ -61,15 +62,12 @@ import {
   dropPlace,
   foldedIndicator,
   headingDropPlace,
-  inAutomations,
   sectionDropBefore,
   sectionsFor,
   shownRows,
   type SidebarGroup,
   type SidebarRow,
-  sidebarGroups,
   topLevel,
-  visibleRows,
 } from "@/lib/workspaceOrder";
 import {
   client,
@@ -94,14 +92,15 @@ import {
   showLinearMap,
   showOffice,
   toast,
-  type AppState,
   type Page,
   upsertWorkspace,
   useApp,
 } from "@/state/app";
-import { couldNotRun, listed } from "@/lib/automations";
+import { useAutomationsEntry } from "@/state/automations";
+import { useSidebarList } from "@/state/sidebar";
 import { shownActivity } from "@/lib/workspaceActivity";
 import { colorChoices, palette } from "@/lib/workspaceColors";
+import { shownWorkspace } from "@/lib/workspaceInFront";
 import { ArchiveDialog, archiveWorkspace } from "./ArchiveDialog";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { AppIcon } from "./OpenButton";
@@ -174,12 +173,9 @@ export function Sidebar() {
   const officeEnabled = useApp((s) => s.officeEnabled);
   const linearMapEnabled = useApp((s) => viewAvailable(s.extensions, "linear_map"));
   const sidebarWidth = useApp((s) => s.sidebarWidth);
-  const routines = useApp((s) => s.routines);
-  const groups = useMemo(() => sidebarGroups(workspaces, sections, routines), [workspaces, sections, routines]);
+  const over = useApp((s) => s.sidebarOver !== null);
+  const { groups, collapsed, visible, shortcuts } = useSidebarList();
   const activeCount = groups.reduce((n, g) => n + g.rows.length, 0);
-  // ⌘1–9 follow the rows shown: folded sections and folded children are skipped.
-  const collapsedList = useApp((s) => s.collapsedParents);
-  const collapsed = useMemo(() => new Set(collapsedList), [collapsedList]);
   // The child workspaces of each parent shown, for its fold button.
   const childrenOf = useMemo(() => {
     const map = new Map<string, SidebarRow[]>();
@@ -188,8 +184,6 @@ export function Sidebar() {
         if (row.depth > 0 && row.workspace.parent_id) map.set(row.workspace.parent_id, [...(map.get(row.workspace.parent_id) ?? []), row]);
     return map;
   }, [groups]);
-  const shown = useMemo(() => visibleRows(groups, collapsed).map((r) => r.workspace.id), [groups, collapsed]);
-  const shortcuts = useMemo(() => new Map(shown.slice(0, 9).map((id, i) => [id, i + 1])), [shown]);
   // Several workspaces picked (⌘-click, ⇧-click, or Select in a row's menu) act together.
   const picked = useTransfers((s) => s.picked);
   const pickedWorkspaces = useMemo(() => picked.map((id) => workspaces[id]).filter((w): w is WorkspaceInfo => !!w), [picked, workspaces]);
@@ -209,40 +203,11 @@ export function Sidebar() {
   }, [picked.length]);
   // Archived workspaces stay out of the list: the footer's button finds them.
   const archivedCount = useMemo(() => Object.values(workspaces).filter((w) => w.state === "archived" || w.state === "archiving").length, [workspaces]);
-  // Archived at once; the dialog only opens with the daemon's refusal.
-  const [archiving, setArchiving] = useState<{ workspace: WorkspaceInfo; refusal: string } | null>(null);
-  const [promoting, setPromoting] = useState<WorkspaceInfo | null>(null);
-  const [transferring, setTransferring] = useState<WorkspaceInfo[] | null>(null);
-  const [servicesOf, setServicesOf] = useState<WorkspaceInfo | null>(null);
-  const [sharing, setSharing] = useState<WorkspaceInfo | null>(null);
+  const { actions, transfer, dialogs } = useWorkspaceActions((workspace, range) => pick(workspace.id, range, visible));
   // The name of a new section, typed in place; for a workspace to file in it, when asked from its menu.
   const [newSection, setNewSection] = useState<{ workspace?: string } | null>(null);
+  const fileInNewSection = useCallback((workspace: WorkspaceInfo) => setNewSection({ workspace: workspace.id }), []);
   const [sectionRepos, setSectionRepos] = useState<SectionReposAction | null>(null);
-  // The rows are memoised: their actions take the workspace and stay the same objects, reading the
-  // selection as it is when they run.
-  const selection = useRef({ picked, pickedWorkspaces, shown });
-  selection.current = { picked, pickedWorkspaces, shown };
-  const actions = useMemo<RowActions>(
-    () => ({
-      archive: (workspace) =>
-        void archiveWorkspace(workspace).then((refusal) => {
-          if (refusal) setArchiving({ workspace, refusal });
-        }),
-      promote: setPromoting,
-      pick: (workspace, range) => pick(workspace.id, range, selection.current.shown),
-      transfer: (workspace) => {
-        const { picked, pickedWorkspaces } = selection.current;
-        setTransferring(picked.length > 1 && picked.includes(workspace.id) ? pickedWorkspaces : [workspace]);
-      },
-      services: setServicesOf,
-      share: setSharing,
-      newSection: (workspace) => setNewSection({ workspace: workspace.id }),
-    }),
-    [],
-  );
-  useEffect(() => {
-    if (connection.status === "open" && !openApps) loadOpenApps();
-  }, [connection.status]);
   // Drag a top-level workspace above or below another to reorder the sidebar; across groups, it is
   // pinned, unpinned or filed in another section; onto a heading, it goes on top of that group.
   // Drag a section's heading to reorder the sections.
@@ -373,8 +338,9 @@ export function Sidebar() {
           children={childrenOf.get(workspace.id) ?? null}
           childrenFolded={collapsed.has(workspace.id)}
           picked={picked.includes(workspace.id)}
-          pickedCount={picked.length}
+          picking={picked.length > 0}
           actions={actions}
+          onNewSection={fileInNewSection}
         />
       </div>
     </div>
@@ -442,7 +408,12 @@ export function Sidebar() {
           <ConnectionDot status={connection.status} />
         </div>
         <div className="flex items-center gap-0.5">
-          <IconButton title={`Hide the sidebar (${kbd("⌘B")})`} onClick={() => toggleSidebar(true)}>
+          <IconButton
+            title={over ? "Close the sidebar (Esc)" : `Fold the sidebar (${labelOf("sidebar.toggle")})`}
+            onClick={() => toggleSidebar(true)}
+            data-folds-sidebar
+            data-testid="fold-sidebar"
+          >
             <PanelLeftClose size={14} />
           </IconButton>
           <IconButton title={`New exploration, read-only (${kbd("⇧⌘N")})`} onClick={() => openCreate(true, true)}>
@@ -467,7 +438,13 @@ export function Sidebar() {
 
       <InboxEntry selected={page === "inbox"} />
       <AutomationsEntry />
-      <nav ref={workspaceList} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 [&::-webkit-scrollbar]:w-2" aria-label="Workspaces">
+      <nav
+        ref={workspaceList}
+        className="min-h-24 flex-1 overflow-y-auto px-2 pb-3 [&::-webkit-scrollbar]:w-2"
+        aria-label="Workspaces"
+        onKeyDown={(event) => moveFocus(event, "button[data-workspace]")}
+        data-arrow-keys
+      >
         {!loaded && connection.status !== "open" ? (
           <>
             <SectionTitle>Workspaces</SectionTitle>
@@ -478,18 +455,15 @@ export function Sidebar() {
         )}
       </nav>
       {pickedWorkspaces.length > 0 && (
-        <SelectionBar count={pickedWorkspaces.length} onTransfer={() => setTransferring(pickedWorkspaces)} />
+        <SelectionBar count={pickedWorkspaces.length} onTransfer={() => transfer(pickedWorkspaces)} />
       )}
       <button onClick={() => showPage("sharing")} data-testid="sharing-button" className={cx("mx-2 mb-2 flex items-center gap-2 rounded-md px-2 py-2 text-xs hover:bg-hover", page === "sharing" ? "bg-hover text-accent" : "text-muted")}>
         <Users size={14} /> Sharing
       </button>
-      <BannerPermissionCard />
-      <MemoryWarningCard />
-      <WorkerStillOnCard />
-      <UsageMeter />
-      <UpdateCard />
-      <SlackSignedOutCard />
-      <SignInBanner />
+      {/* Many in a small window, they scroll: the list above keeps a few rows, and the buttons below their place. */}
+      <div className="min-h-0 overflow-y-auto [&::-webkit-scrollbar]:w-2" data-testid="sidebar-notices">
+        <SidebarNotices />
+      </div>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-y-0.5 border-t border-line px-2 py-1.5">
         <span className="flex flex-wrap items-center gap-0.5">
           <IconButton title={`Settings (${kbd("⌘,")})`} onClick={() => openSettings()}>
@@ -515,16 +489,25 @@ export function Sidebar() {
           </button>
         )}
       </div>
-      {archiving && (
-        <ArchiveDialog open onClose={() => setArchiving(null)} workspace={archiving.workspace} refusal={archiving.refusal} />
-      )}
-      {promoting && <PromoteDialog open onClose={() => setPromoting(null)} workspace={promoting} />}
-      {transferring && <TransferDialog workspaces={transferring} onClose={() => setTransferring(null)} />}
-      {servicesOf && <DevServicesDialog workspace={servicesOf} onClose={() => setServicesOf(null)} />}
-      {sharing && <WorkspaceShareDialog workspace={sharing} onClose={() => setSharing(null)} />}
+      {dialogs}
       {sectionRepos && <SectionReposDialog action={sectionRepos} onClose={() => setSectionRepos(null)} />}
       <SidebarEdge />
     </aside>
+  );
+}
+
+/** What the foot of the sidebar tells the user, above its last buttons; on its rail, as icons (`FootCard`). */
+export function SidebarNotices() {
+  return (
+    <>
+      <BannerPermissionCard />
+      <MemoryWarningCard />
+      <WorkerStillOnCard />
+      <UsageMeter />
+      <UpdateCard />
+      <SlackSignedOutCard />
+      <SignInBanner />
+    </>
   );
 }
 
@@ -620,7 +603,7 @@ function BatchPill() {
   );
 }
 
-/** Opens the Linear Map, which folds the sidebar; its own "Workspaces" button (⌘B) comes back. */
+/** Opens the Linear Map, which takes the whole window; its own "Workspaces" button (⌘B) comes back. */
 function LinearMapButton() {
   return (
     <IconButton title={`Linear Map: your projects and their agents (${kbd("⇧⌘L")})`} onClick={() => showLinearMap(true)} data-testid="linear-map-button">
@@ -867,7 +850,7 @@ function SectionHeading({
 }
 
 /** A new section's name, typed in place above "Workspaces": Enter or leaving creates it, Escape cancels. */
-function NewSectionField({ workspace, onDone }: { workspace?: string; onDone: () => void }) {
+export function NewSectionField({ workspace, onDone }: { workspace?: string; onDone: () => void }) {
   return (
     <div className="mt-1 flex h-7 items-center gap-1.5 pl-1 pr-2 text-faint">
       <FolderPlus size={12} className="shrink-0" />
@@ -942,25 +925,75 @@ function NameField({
       }}
       maxLength={60}
       className="min-w-0 flex-1 rounded border border-line-strong bg-bg px-1 text-[12px] normal-case tracking-normal text-fg outline-none"
+      data-autofocus
       data-testid={testId}
     />
   );
 }
 
-/** What a row's clicks and menu do, given its workspace. */
-type RowActions = {
+/** What a workspace's menu does, from its row or from its tile on the rail. */
+export type WorkspaceActions = {
   archive: (workspace: WorkspaceInfo) => void;
   promote: (workspace: WorkspaceInfo) => void;
+  retitle: (workspace: WorkspaceInfo) => void;
   /** ⌘-click picks it or not; ⇧-click (`range`) picks the rows up to it. */
   pick: (workspace: WorkspaceInfo, range: boolean) => void;
   transfer: (workspace: WorkspaceInfo) => void;
   services: (workspace: WorkspaceInfo) => void;
   share: (workspace: WorkspaceInfo) => void;
-  newSection: (workspace: WorkspaceInfo) => void;
 };
 
-/** The workspace the main area shows; in the Office, the one whose chat is open beside the scene. */
-const shownWorkspace = (s: AppState): string | null => (s.page ? null : s.officeShown ? (s.officeChat?.workspace ?? null) : s.selectedId);
+/**
+ * The actions of the workspaces' menus and the dialogs they open. The rows and the tiles are
+ * memoised: the actions take the workspace and stay the same objects.
+ */
+export function useWorkspaceActions(pick: WorkspaceActions["pick"]) {
+  // Archived at once; the dialog only opens with the daemon's refusal.
+  const [archiving, setArchiving] = useState<{ workspace: WorkspaceInfo; refusal: string } | null>(null);
+  const [promoting, setPromoting] = useState<WorkspaceInfo | null>(null);
+  const [retitling, setRetitling] = useState<WorkspaceInfo | null>(null);
+  const [transferring, setTransferring] = useState<WorkspaceInfo[] | null>(null);
+  const [servicesOf, setServicesOf] = useState<WorkspaceInfo | null>(null);
+  const [sharing, setSharing] = useState<WorkspaceInfo | null>(null);
+  const connected = useApp((s) => s.connection.status === "open");
+  useEffect(() => {
+    if (connected && !openApps) loadOpenApps();
+  }, [connected]);
+  const latestPick = useRef(pick);
+  latestPick.current = pick;
+  const actions = useMemo<WorkspaceActions>(
+    () => ({
+      archive: (workspace) =>
+        void archiveWorkspace(workspace).then((refusal) => {
+          if (refusal) setArchiving({ workspace, refusal });
+        }),
+      promote: setPromoting,
+      retitle: setRetitling,
+      pick: (workspace, range) => latestPick.current(workspace, range),
+      transfer: (workspace) => {
+        const { picked } = useTransfers.getState();
+        const { workspaces } = useApp.getState();
+        setTransferring(picked.length > 1 && picked.includes(workspace.id) ? picked.flatMap((id) => workspaces[id] ?? []) : [workspace]);
+      },
+      services: setServicesOf,
+      share: setSharing,
+    }),
+    [],
+  );
+  const dialogs = (
+    <>
+      {archiving && (
+        <ArchiveDialog open onClose={() => setArchiving(null)} workspace={archiving.workspace} refusal={archiving.refusal} />
+      )}
+      {promoting && <PromoteDialog open onClose={() => setPromoting(null)} workspace={promoting} />}
+      {retitling && <RetitleWorkspaceDialog workspace={retitling} onClose={() => setRetitling(null)} />}
+      {transferring && <TransferDialog workspaces={transferring} onClose={() => setTransferring(null)} />}
+      {servicesOf && <DevServicesDialog workspace={servicesOf} onClose={() => setServicesOf(null)} />}
+      {sharing && <WorkspaceShareDialog workspace={sharing} onClose={() => setSharing(null)} />}
+    </>
+  );
+  return { actions, transfer: setTransferring, dialogs };
+}
 
 const WorkspaceRow = memo(function WorkspaceRow({
   workspace,
@@ -969,34 +1002,33 @@ const WorkspaceRow = memo(function WorkspaceRow({
   children,
   childrenFolded,
   picked,
-  pickedCount,
+  picking,
   actions,
+  onNewSection,
 }: {
   workspace: WorkspaceInfo;
   /** Picked among several, to act on them together. */
   picked: boolean;
-  pickedCount: number;
+  /** Some workspaces are picked. */
+  picking: boolean;
   depth: number;
   shortcut: number | null;
   /** Its child workspaces, when it has some: a button folds them. */
   children: SidebarRow[] | null;
   childrenFolded: boolean;
-  actions: RowActions;
+  actions: WorkspaceActions;
+  /** Names a new section, to file it in. */
+  onNewSection: (workspace: WorkspaceInfo) => void;
 }) {
   const color = useApp((s) => s.workspaceColors[workspace.id]);
-  const onPick = (range: boolean) => actions.pick(workspace, range);
-  const onArchive = () => actions.archive(workspace);
   const selected = useApp((s) => shownWorkspace(s) === workspace.id);
   const routine = useApp((s) => routineOfWorkspace(s.routines, workspace.id));
   // Marked unread from its menu, the workspace shown says so too.
   const unread = !!workspace.unread;
   const [menu, setMenu] = useState<{ x: number; y: number; anchor?: HTMLButtonElement } | null>(null);
   const [renaming, setRenaming] = useState(false);
-  const [autoRenaming, setAutoRenaming] = useState(false);
   const repos = workspace.state === "archived" ? workspaceRepoNames(workspace) : workspaceRepos(workspace);
   const ticket = workspace.tickets[0]?.identifier;
-  // A moved workspace comes back before it is archived: the daemon brings it back, then archives it.
-  const archivable = workspace.state === "ready" || workspace.state === "cleanup_failed";
   const indicator = children && childrenFolded ? foldedIndicator(children) : null;
   return (
     <div className={cx("group/row relative", children && "grid grid-cols-[minmax(0,1fr)_auto_2rem]")}>
@@ -1009,7 +1041,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
         }}
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey) {
-            onPick(event.shiftKey);
+            actions.pick(workspace, event.shiftKey);
             return;
           }
           clearPicked();
@@ -1021,7 +1053,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
         }}
         data-workspace={workspace.slug}
         aria-current={selected ? "page" : undefined}
-        aria-pressed={pickedCount > 0 ? picked : undefined}
+        aria-pressed={picking ? picked : undefined}
         data-picked={picked ? "" : undefined}
         className={cx(
           "relative w-full rounded-md py-1 text-left",
@@ -1101,31 +1133,16 @@ const WorkspaceRow = memo(function WorkspaceRow({
         </div>
       </RowTag>
       {menu && (
-        <ContextMenu
-          x={menu.x}
-          y={menu.y}
-          anchor={menu.anchor}
-          label={`Actions for ${workspaceName(workspace)}`}
-          items={rowMenu(workspace, {
-            picked,
-            pickedCount,
-            onPick: () => onPick(false),
-            archivable,
-            onArchive,
-            onPromote: () => actions.promote(workspace),
-            onTransfer: () => actions.transfer(workspace),
-            onServices: () => actions.services(workspace),
-            onShare: () => actions.share(workspace),
-            onRename: () => setRenaming(true),
-            onAutoRename: () => setAutoRenaming(true),
-            // A child shown under its parent follows it.
-            sections: depth === 0 ? sectionsFor(workspace, useApp.getState()) : null,
-            onNewSection: () => actions.newSection(workspace),
-          })}
+        <WorkspaceMenu
+          workspace={workspace}
+          depth={depth}
+          at={menu}
+          actions={actions}
+          onRename={() => setRenaming(true)}
+          onNewSection={() => onNewSection(workspace)}
           onClose={() => setMenu(null)}
         />
       )}
-      {autoRenaming && <RetitleWorkspaceDialog workspace={workspace} onClose={() => setAutoRenaming(false)} />}
       {children && (
         <button
           type="button"
@@ -1229,7 +1246,58 @@ function WorkspacePalette({ id, close }: { id: string; close: () => void }) {
   );
 }
 
-/** The right-click menu of a sidebar row. */
+/** A workspace's menu, by a right click on its row or on its tile, or by its row's "…" button. */
+export function WorkspaceMenu({
+  workspace,
+  depth,
+  at,
+  actions,
+  onRename,
+  onNewSection,
+  onClose,
+}: {
+  workspace: WorkspaceInfo;
+  depth: number;
+  at: { x: number; y: number; anchor?: HTMLElement };
+  actions: WorkspaceActions;
+  onRename: () => void;
+  onNewSection: () => void;
+  onClose: () => void;
+}) {
+  const picked = useTransfers((s) => s.picked);
+  // Under a search or a dialog opened from the keyboard, it would take the keys typed there.
+  const covered = useApp((s) => s.switcherOpen || s.createOpen || s.settingsOpen);
+  useEffect(() => {
+    if (covered) onClose();
+  }, [covered]);
+  return (
+    <ContextMenu
+      x={at.x}
+      y={at.y}
+      anchor={at.anchor}
+      label={`Actions for ${workspaceName(workspace)}`}
+      items={rowMenu(workspace, {
+        picked: picked.includes(workspace.id),
+        pickedCount: picked.length,
+        onPick: () => actions.pick(workspace, false),
+        // A moved workspace comes back before it is archived: the daemon brings it back, then archives it.
+        archivable: workspace.state === "ready" || workspace.state === "cleanup_failed",
+        onArchive: () => actions.archive(workspace),
+        onPromote: () => actions.promote(workspace),
+        onTransfer: () => actions.transfer(workspace),
+        onServices: () => actions.services(workspace),
+        onShare: () => actions.share(workspace),
+        onRename,
+        onAutoRename: () => actions.retitle(workspace),
+        // A child shown under its parent follows it.
+        sections: depth === 0 ? sectionsFor(workspace, useApp.getState()) : null,
+        onNewSection,
+      })}
+      onClose={onClose}
+    />
+  );
+}
+
 function rowMenu(
   workspace: WorkspaceInfo,
   actions: {
@@ -1384,7 +1452,7 @@ async function copy(text: string, what: string) {
 }
 
 /** The name, edited in place: Enter saves, Escape or leaving cancels. */
-function RenameField({ workspace, onDone }: { workspace: WorkspaceInfo; onDone: () => void }) {
+export function RenameField({ workspace, onDone }: { workspace: WorkspaceInfo; onDone: () => void }) {
   const [value, setValue] = useState(workspaceName(workspace));
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -1413,6 +1481,7 @@ function RenameField({ workspace, onDone }: { workspace: WorkspaceInfo; onDone: 
       }}
       onBlur={onDone}
       className="min-w-0 flex-1 rounded border border-line-strong bg-bg px-1 text-[13px] text-fg outline-none"
+      data-autofocus
       data-testid="rename-field"
     />
   );
@@ -1642,17 +1711,9 @@ function InboxEntry({ selected }: { selected: boolean }) {
   );
 }
 
-/**
- * What Chauffeur does by itself (docs/adr/automations-page.md): selected too while the main area
- * shows what is reached from there and is no row, the reviews or an automation's workspace.
- */
+/** What Chauffeur does by itself (docs/adr/automations-page.md). */
 function AutomationsEntry() {
-  const selected = useApp((s) => {
-    if (s.page) return s.page === "automations" || s.page === "reviews";
-    const workspace = s.workspaces[shownWorkspace(s) ?? ""];
-    return !!workspace && inAutomations(workspace, s.routines, s.sections);
-  });
-  const failing = useApp((s) => couldNotRun(listed(s.routines, s.workspaces)).length > 0);
+  const { selected, failing } = useAutomationsEntry();
   return (
     <PageEntry page="automations" icon={Repeat} label="Automations" title="What Chauffeur does by itself: your automations, and the weekly review" selected={selected}>
       {failing && <span role="img" aria-label="An automation could not start" title="An automation could not start" className="mr-1 h-2 w-2 rounded-full bg-danger" />}

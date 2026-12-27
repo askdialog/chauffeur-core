@@ -49,8 +49,7 @@ export function openItem(item: InboxItem) {
     return;
   }
   selectWorkspace(item.workspace.id);
-  if (!item.chat) return;
-  selectChat(item.workspace.id, item.chat);
+  if (item.chat) selectChat(item.workspace.id, item.chat);
   setTab(item.workspace.id, "chat");
 }
 

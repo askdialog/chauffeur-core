@@ -1,9 +1,10 @@
 import type { SearchHit, SearchResult, SearchStatus } from "@chauffeur/protocol";
 import { FileText, Folder, GitPullRequest, MapPin, MessageSquare, Search } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { filterOptions, NO_CHOICES, SEARCH_HINT, type SearchChoices, searchExcerpt, searchFilters, semanticLine, workspaceKept } from "@/lib/search";
 import { errorMessage } from "@/lib/rpc";
 import { relativeTime, workspaceName, workspaceRepoNames } from "@/lib/format";
+import { coverWindow } from "@/lib/windowCover";
 import { useExtensionMembers } from "@/extensions";
 import { client, goToMember, goToWorkspace, openFile, openSearchMatch, openSettings, openSwitcher, orderedWorkspaces, toast, useApp } from "@/state/app";
 import { Button, cx, StatusDot } from "./ui";
@@ -22,6 +23,7 @@ export function QuickSwitcher() {
 }
 
 function SwitcherPanel() {
+  useLayoutEffect(coverWindow, []);
   const workspaces = useApp((s) => s.workspaces);
   const sections = useApp((s) => s.sections);
   const archivedOnly = useApp((s) => s.switcherArchived);

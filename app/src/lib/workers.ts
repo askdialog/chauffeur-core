@@ -40,7 +40,7 @@ export function workerCopy(french: boolean) {
         created: (name: string) => `Création du worker ${name}`,
         nameHint: "lettres minuscules, chiffres et tirets",
         worker: "worker GCP",
-        stillOnTitle: "La machine cloud est encore allumée",
+        stillOnTitle: (name: string) => `La machine cloud ${name} est encore allumée`,
         stillOn: (name: string, cost: string) =>
           `Aucun workspace n'utilise ${name}, mais Chauffeur n'a pas pu l'arrêter : elle coûte environ ${cost}.`,
         stillOnRetry: "Chauffeur réessaie toutes les 10 minutes.",
@@ -82,7 +82,7 @@ export function workerCopy(french: boolean) {
         created: (name: string) => `Creating the worker ${name}`,
         nameHint: "lowercase letters, digits and dashes",
         worker: "GCP worker",
-        stillOnTitle: "The cloud machine is still on",
+        stillOnTitle: (name: string) => `The cloud machine ${name} is still on`,
         stillOn: (name: string, cost: string) =>
           `No workspace uses ${name}, but Chauffeur could not stop it: it costs about ${cost}.`,
         stillOnRetry: "Chauffeur tries again every 10 minutes.",

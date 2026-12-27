@@ -16,10 +16,11 @@
 //   draw its edges anew each time.
 
 import { ChevronLeft, ChevronRight, Download, Minus, Plus } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { between, FITTED, fitSize, followImage, type GalleryImage, galleryStep, pan, placement, type Size, wheelFactor, type Zoom, zoomAt } from "@/lib/zoom";
 import { canDownload } from "@/lib/downloads";
+import { coverWindow } from "@/lib/windowCover";
 import { saveFiles } from "./saveFiles";
 import { cx } from "./ui";
 
@@ -46,6 +47,7 @@ export type LightboxImage = GalleryImage & { downloadable?: boolean };
  * is open (a composer's thumbnails): the image shown is followed, and an empty set closes it.
  */
 export function Lightbox({ images, start = 0, onClose }: { images: LightboxImage[]; start?: number; onClose: () => void }) {
+  useLayoutEffect(coverWindow, []);
   const [at, setAt] = useState(() => ({ index: start, image: images[start] ?? { src: null, name: "" } }));
   const followed = followImage(images, at.image, at.index);
   const index = followed ?? 0;

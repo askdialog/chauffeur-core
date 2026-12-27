@@ -74,11 +74,13 @@ import { endedNotification, stillIdle, transferCopy } from "@/lib/transfer";
 import { digestText, excerpt as mentionExcerpt } from "@/lib/mentions";
 import { canStep, EMPTY_NAV, step, visit, type NavHistory } from "@/lib/navHistory";
 import { filedAsRoutine, routineOfWorkspace } from "@/lib/routines";
+import { followWindowCover } from "@/lib/windowCover";
+import { workspaceInFront } from "@/lib/workspaceInFront";
 import { isReviewConversation, neighbourOf, orderedWorkspaces } from "@/lib/workspaceOrder";
 import type { DesignOption } from "@/lib/designs";
 import type { LinkedTicket } from "@/lib/newWorkspace";
 import { mergeRepos } from "@/lib/repoPicker";
-import { DEFAULT_LAYOUT, defaultMain, LAYOUTS_KEY, parseLayouts, showView, type SplitLayout, type ViewId } from "@/lib/splitLayout";
+import { DEFAULT_LAYOUT, defaultMain, LAYOUTS_KEY, panes, parseLayouts, showView, type SplitLayout, type ViewId } from "@/lib/splitLayout";
 
 export { neighbourOf, orderedWorkspaces };
 import { type ConnectionState, DaemonClient, errorMessage, hasCode } from "@/lib/rpc";
@@ -127,6 +129,8 @@ export type AppState = {
   newRoutinePrefill: string;
   chats: Record<string, ChatInfo>;
   selectedId: string | null;
+  /** The workspace selected, marked unread by the user: it stays so until it is chosen again. */
+  keptUnread: string | null;
   /** The workspaces shown before and after the selected one, for the back and forward arrows. */
   nav: NavHistory;
   /** Selected chat per workspace. */
@@ -161,8 +165,10 @@ export type AppState = {
   settingsOpen: boolean;
   /** The section the settings window opens at, when asked for one. */
   settingsSection: string | null;
-  /** The sidebar is folded away (⌘B), to leave the room to the workspace. */
-  sidebarHidden: boolean;
+  /** The sidebar is folded to its rail (⌘B), to leave the room to the page (docs/adr/sidebar-rail.md). */
+  sidebarFolded: boolean;
+  /** The whole sidebar shows over the page, from its rail, and what it was opened for; null while it does not. */
+  sidebarOver: SidebarOver | null;
   /** The sidebar's width in pixels, dragged from its right edge. */
   sidebarWidth: number;
   /** The page that fills the main area instead of the selected workspace. */
@@ -173,8 +179,10 @@ export type AppState = {
   brandEditor: { brand: string; name: string; chat: string; workspace: string } | null;
   /** The 3D Office (docs/office.md) fills the main area instead of the selected workspace. */
   officeShown: boolean;
-  /** The Linear Map extension's view fills the main area, the sidebar folded (docs/adr/linear-map-extension.md). */
+  /** The Linear Map extension's view takes the whole window, the sidebar put away (docs/adr/linear-map-extension.md). */
   linearMapShown: boolean;
+  /** A dialog, the search, a view full screen, or what stands in the place of one is over the workspace (`windowCover.ts`). */
+  covered: boolean;
   /** The daemon's Office is on (`office.state` says it is configured); off, nothing shows it. */
   officeEnabled: boolean;
   /** The extensions this user is offered (`visibleExtensions`); null until read from the daemon. */
@@ -259,9 +267,13 @@ export type AppState = {
 /** Pages of the main area that are no workspace's. */
 export type Page = "inbox" | "automations" | "reviews" | "sharing";
 
+/** What the sidebar is opened over the page for: its workspaces, or a card at its foot (`FootCard`), by its id. */
+export type SidebarOver = "list" | { card: string };
+
 export type TerminalRequest = { command: string; nonce: number };
 
 const SELECTED_KEY = "chauffeur.selected";
+/** Named when ⌘B hid the sidebar: whoever had it hidden finds its rail. */
 const SIDEBAR_KEY = "chauffeur.sidebarHidden";
 const DESIGN_CHAT_HIDDEN_KEY = "chauffeur.designChatHidden";
 const WORKSPACE_COLORS_KEY = "chauffeur.workspaceColors";
@@ -288,6 +300,7 @@ export const useApp = create<AppState>(() => ({
   newRoutinePrefill: "",
   chats: {},
   selectedId: localStorage.getItem(SELECTED_KEY),
+  keptUnread: null,
   nav: EMPTY_NAV,
   selectedChat: {},
   tab: {},
@@ -308,13 +321,15 @@ export const useApp = create<AppState>(() => ({
   searchTarget: null,
   settingsOpen: false,
   settingsSection: null,
-  sidebarHidden: localStorage.getItem(SIDEBAR_KEY) === "1",
+  sidebarFolded: localStorage.getItem(SIDEBAR_KEY) === "1",
+  sidebarOver: null,
   sidebarWidth: storedSidebarWidth(localStorage.getItem(SIDEBAR_WIDTH_KEY)),
   page: null,
   automation: null,
   brandEditor: null,
   officeShown: false,
   linearMapShown: false,
+  covered: false,
   officeEnabled: false,
   extensions: null,
   identity: null,
@@ -371,32 +386,28 @@ const get = useApp.getState;
  * panel's ↗ (`leaveOfficeFor`) take them out of the Office.
  */
 export function selectWorkspace(id: string | null) {
-  if (id && get().officeShown) {
-    visitHouse({ workspace: id });
-    return;
-  }
+  // The one selected is gone: nothing takes its place, and what is over it stays.
+  if (!id) return set(selection(null));
+  if (get().officeShown) return visitHouse({ workspace: id });
   select(id);
 }
 
 /** Leaves the Office for a workspace's full view: the chat panel's ↗. */
 export function leaveOfficeFor(id: string) {
-  select(id);
-  set({ officeShown: false, linearMapShown: false });
+  select(id, { officeShown: false });
 }
 
-function select(id: string | null) {
-  set({ page: null, brandEditor: null, switcherOpen: false });
-  keepSelected(id);
-  if (id) markSeen(id);
+/** Shows a workspace in the main area, whatever was over it, in one change: nothing shows in between. */
+function select(id: string | null, more: Partial<AppState> = {}) {
+  set({ page: null, brandEditor: null, switcherOpen: false, sidebarOver: null, linearMapShown: false, ...selection(id), ...more });
 }
 
-/** The workspace selected, without showing it: a page may stay over it. */
-function keepSelected(id: string | null) {
+/** What changes with the workspace selected, kept for the next launch. It does not show it: something may stay over it. */
+function selection(id: string | null): Pick<AppState, "selectedId" | "nav" | "keptUnread"> {
   if (id) localStorage.setItem(SELECTED_KEY, id);
   else localStorage.removeItem(SELECTED_KEY);
   const { selectedId, nav } = get();
-  set({ selectedId: id, nav: id ? visit(nav, selectedId, id) : nav });
-  keptUnread = null;
+  return { selectedId: id, nav: id ? visit(nav, selectedId, id) : nav, keptUnread: null };
 }
 
 /** Whether the user can go back (-1) or forward (1) to a workspace they were on. */
@@ -410,8 +421,7 @@ export function goInHistory(direction: 1 | -1) {
   if (officeShown) return;
   const target = step(nav, selectedId, direction, (id) => reachable(workspaces, id));
   if (!target) return;
-  select(target.id);
-  set({ nav: target.history });
+  select(target.id, { nav: target.history });
 }
 
 /** A workspace the arrows can show: one that is not archived or being archived. */
@@ -423,23 +433,22 @@ function reachable(workspaces: Record<string, WorkspaceInfo>, id: string): boole
 /** Shows the 3D Office in the main area, or the selected workspace again. */
 export function showOffice(shown = !get().officeShown) {
   if (shown && !get().officeEnabled) return;
-  set({ page: null, brandEditor: null, officeShown: shown, ...(shown ? { linearMapShown: false } : {}) });
+  set({ page: null, brandEditor: null, officeShown: shown, sidebarOver: null, ...(shown ? { linearMapShown: false } : {}) });
 }
 
 /**
- * Shows the Linear Map in the main area, the sidebar folded, or the selected workspace and the
- * sidebar again; does nothing while the extension is off.
+ * Shows the Linear Map in the whole window, the sidebar put away, or the selected workspace and the
+ * sidebar again, as it was; does nothing while the extension is off.
  */
 export function showLinearMap(shown = !get().linearMapShown) {
   if (shown && !viewAvailable(get().extensions, "linear_map")) return;
-  set({ page: null, brandEditor: null, linearMapShown: shown, ...(shown ? { officeShown: false } : {}) });
+  set({ page: null, brandEditor: null, linearMapShown: shown, sidebarOver: null, ...(shown ? { officeShown: false } : {}) });
 }
 
 /** Leaves the Linear Map for a workspace's full view, the sidebar back. */
 export function leaveLinearMapFor(id: string, chat?: string) {
-  select(id);
   if (chat) selectChat(id, chat);
-  set({ linearMapShown: false });
+  select(id);
 }
 
 /** Said in the Office in the browser of what only the app does. */
@@ -452,7 +461,7 @@ export type OfficeChat = { workspace: string; chat?: string };
 export function openOfficeChat(target: OfficeChat | null) {
   if (target && inBrowserOffice) return toast(IN_THE_APP);
   if (target?.chat) selectChat(target.workspace, target.chat);
-  set({ officeChat: target, switcherOpen: false });
+  set((s) => ({ officeChat: target, switcherOpen: false, keptUnread: target?.workspace === s.keptUnread ? null : s.keptUnread }));
 }
 
 /** Takes the user's character to a workspace's house in the Office, its chat open over the scene. */
@@ -476,23 +485,14 @@ export function goToWorkspace(id: string) {
   selectWorkspace(id);
 }
 
-/** A workspace marked unread while shown: it stays unread until selected again. */
-let keptUnread: string | null = null;
-
-/** The user looks at a workspace: the daemon clears its unread marker. */
-function markSeen(id: string) {
-  if (!get().workspaces[id]?.unread || id === keptUnread) return;
-  client.call("workspace.seen", { workspace: id }).catch(() => {});
-}
-
 /** Shows a workspace as unread again, or as read. */
 export async function setUnread(id: string, unread: boolean) {
   try {
     if (unread) {
-      if (id === get().selectedId) keptUnread = id;
+      if (id === get().selectedId) set({ keptUnread: id });
       upsertWorkspace(await client.call("workspace.mark_unread", { workspace: id }));
     } else {
-      if (id === keptUnread) keptUnread = null;
+      if (id === get().keptUnread) set({ keptUnread: null });
       await client.call("workspace.seen", { workspace: id });
     }
   } catch (error) {
@@ -601,9 +601,18 @@ export async function setWorkspaceSection(workspace: string, section: string | n
   }
 }
 
-/** Whether the user is looking at this workspace right now. */
+/** Whether the user is looking at this workspace right now, whichever of its views shows. */
 function viewing(id: string): boolean {
-  return windowFocused() && !get().page && get().selectedId === id;
+  return windowFocused() && workspaceInFront(get()) === id;
+}
+
+/**
+ * The workspace whose conversation is before the user, or none: what comes there is read
+ * (`state/reading.ts`), and needs no banner. The Office shows a chat alone, whatever its workspace's panes have.
+ */
+export function conversationInFront(s: AppState): string | null {
+  const id = workspaceInFront(s);
+  return id && (s.officeShown || chatViewShown(s, id)) ? id : null;
 }
 
 /** Opens an archived conversation at the message found, without changing its closed state. */
@@ -636,6 +645,12 @@ export function splitOf(s: AppState, workspaceId: string): SplitLayout {
 export function mainView(s: AppState, workspaceId: string): Tab {
   const tab = s.tab[workspaceId];
   return tab && viewAvailable(s.extensions, tab) ? tab : defaultMain(splitOf(s, workspaceId));
+}
+
+/** Whether a workspace's Chat view is on screen, in either pane: the side one waits while there is no room for it. */
+function chatViewShown(s: AppState, workspaceId: string): boolean {
+  const { main, side } = panes(splitOf(s, workspaceId), mainView(s, workspaceId), s.splitNarrow[workspaceId] ?? false);
+  return main === "chat" || side === "chat";
 }
 
 /** Shows a view: in the main pane, or focused in the side pane when that one shows it. */
@@ -1097,9 +1112,32 @@ export function toggleChildren(parent: string, collapsed = !get().collapsedParen
   set({ collapsedParents });
 }
 
-export function toggleSidebar(hidden = !get().sidebarHidden) {
-  localStorage.setItem(SIDEBAR_KEY, hidden ? "1" : "0");
-  set({ sidebarHidden: hidden });
+/**
+ * Folds the sidebar to its rail, or unfolds it (⌘B); kept across launches. What takes its place
+ * gives it back as it was: from the Linear Map, ⌘B leaves the map; the Office keeps the window.
+ */
+export function toggleSidebar(folded = !get().sidebarFolded) {
+  if (get().linearMapShown) return showLinearMap(false);
+  if (get().officeShown) return;
+  localStorage.setItem(SIDEBAR_KEY, folded ? "1" : "0");
+  set({ sidebarFolded: folded, sidebarOver: null });
+}
+
+/** Opens the whole sidebar over the page, from its rail, until the user picks something there or closes it. */
+export function openSidebarOver(over: SidebarOver) {
+  if (get().sidebarFolded) set({ sidebarOver: over });
+}
+
+export function closeSidebarOver() {
+  if (get().sidebarOver) set({ sidebarOver: null });
+}
+
+/**
+ * Brings the sidebar back on one of its cards: a view that takes the window gives way to it, and
+ * folded, it opens over the page. In one change: the workspace behind does not show on the way.
+ */
+export function showSidebarCard(card: string) {
+  set((s) => ({ officeShown: false, linearMapShown: false, sidebarOver: s.sidebarFolded ? { card } : null }));
 }
 
 /** The sidebar's width while its edge is dragged; kept once `done` (the edge let go). */
@@ -1246,7 +1284,7 @@ async function loadWorkersStillOn(tell = false) {
     const copy = workerCopy(french);
     for (const worker of workers) {
       if (known.some((w) => w.name === worker.name)) continue;
-      void notify(copy.stillOnTitle, copy.stillOn(worker.name, hourly(worker.hourly_usd, french)));
+      void notify(copy.stillOnTitle(worker.name), copy.stillOn(worker.name, hourly(worker.hourly_usd, french)));
       playNotificationSound().catch(() => {});
     }
   } catch (error) {
@@ -1400,10 +1438,8 @@ function leaveWhenArchiving(before: Record<string, WorkspaceInfo>, workspace: Wo
   if (workspace.state !== "archiving" || get().selectedId !== workspace.id) return;
   const next = neighbourOf(before, workspace.id, get().sections, get().routines);
   if (next === undefined) return;
-  // Archiving goes on in the background: it does not take the user out of a page, behind which the
-  // neighbour is not looked at.
-  if (get().page) keepSelected(next);
-  else select(next);
+  // Archiving goes on in the background: whatever is over the workspace stays there.
+  set(selection(next));
 }
 
 export function upsertChats(chats: ChatInfo[]) {
@@ -1621,8 +1657,6 @@ export async function refreshWorkspaces() {
     for (const w of result.workspaces) {
       if (w.state === "ready" && (w.activity === "needs_input" || (w.unread && !w.daily_review_date))) loadChats(w.id);
     }
-    const selected = get().selectedId;
-    if (selected && viewing(selected)) markSeen(selected);
   } catch (error) {
     toast(`Could not list workspaces: ${errorMessage(error)}`, "error");
   }
@@ -1749,9 +1783,8 @@ export async function setSuggestion(suggestion: RoutineSuggestion, state: "later
 
 function lookingAtChat(id: string) {
   const s = get();
-  const workspace = s.selectedId;
-  return !!workspace && viewing(workspace) && !s.settingsOpen &&
-    mainView(s, workspace) === "chat" && shownChatOf(s, workspace)?.id === id;
+  const workspace = conversationInFront(s);
+  return windowFocused() && !!workspace && shownChatOf(s, workspace)?.id === id;
 }
 
 function onChatUpserted(chat: ChatInfo) {
@@ -1771,9 +1804,11 @@ function onChatUpserted(chat: ChatInfo) {
     void notify(workspace ? workspaceName(workspace) : "Chauffeur", chat.title ? `${what}: ${chat.title} needs it` : what, { workspace: chat.workspace_id, chat: chat.id }, "failed");
     playNotificationSound().catch(() => {});
   }
-  if (windowFocused() && (!macDesktop || lookingAtChat(chat.id))) return;
+  // First: most of what an agent at work sends has nothing to tell, and looking on screen goes over every chat.
   const alert = notificationAttention(attention, chat.routine_notification);
-  if (alert && bannerEnabled(alert)) void notifyAttention(chat, workspace ? workspaceName(workspace) : "Chauffeur", alert);
+  if (!alert || !bannerEnabled(alert)) return;
+  if (windowFocused() && (!macDesktop || lookingAtChat(chat.id))) return;
+  void notifyAttention(chat, workspace ? workspaceName(workspace) : "Chauffeur", alert);
 }
 
 async function notifyAttention(chat: ChatInfo, title: string, attention: Attention) {
@@ -1817,8 +1852,6 @@ function onRegistry(envelope: EventEnvelope) {
     // Its automation is told of only once its agent has started, seconds later. Read as soon as the daemon has it, so that
     // the workspace is no row meanwhile: that is after its first news as ready, and before the next.
     if (workspace.state === "ready" && filedAsRoutine(workspace, get().sections) && !routineOfWorkspace(get().routines, workspace.id)) lookForItsRoutine(workspace.id);
-    // News in the workspace the user is looking at is read at once.
-    if (workspace.unread && viewing(workspace.id)) markSeen(workspace.id);
   } else if (event.event.type === "chat_upserted") {
     onChatUpserted(event.event.chat);
   } else if (event.event.type === "extensions_changed") {
@@ -1949,7 +1982,6 @@ async function openBanner(target: BannerTarget) {
         });
       });
     }
-    openSettings(false);
     if ("mention" in target) {
       if (!get().mentions.some((m) => m.id === target.mention)) await loadMentions();
       const mention = get().mentions.find((m) => m.id === target.mention);
@@ -1965,6 +1997,8 @@ async function openBanner(target: BannerTarget) {
   } catch (error) {
     toast(`Could not open the notification: ${errorMessage(error)}`, "error");
   }
+  // Last: closed first, it would show the workspace behind while the daemon answers.
+  openSettings(false);
 }
 
 /** Connects to the daemon and follows the registry. Idempotent. */
@@ -2047,10 +2081,7 @@ export function startApp() {
     needing = count;
     void setTrayAttention(count);
   });
-  window.addEventListener("focus", () => {
-    const id = get().selectedId;
-    if (id && viewing(id)) markSeen(id);
-  });
+  followWindowCover((covered) => set({ covered }));
 }
 
 // --- derived ---
@@ -2076,7 +2107,7 @@ export function chatsOf(chats: Record<string, ChatInfo>, workspaceId: string): C
 
 /** Shows a page in the main area; the workspace selected stays selected behind it. */
 export function showPage(page: Page, automation: string | null = null) {
-  set({ page, automation, brandEditor: null, officeShown: false, linearMapShown: false, switcherOpen: false });
+  set({ page, automation, brandEditor: null, officeShown: false, linearMapShown: false, switcherOpen: false, sidebarOver: null });
 }
 
 /** Shows an automation, by its routine's id. */
@@ -2097,6 +2128,7 @@ export function openBrandEditor(brand: { id: string; name: string }, chat: ChatI
     settingsOpen: false,
     settingsSection: null,
     page: null,
+    sidebarOver: null,
     officeShown: false, linearMapShown: false,
   });
 }
@@ -2114,10 +2146,9 @@ export async function openReviewConversation(workspaceId: string, chatId: string
   if (!result.chats.some(c => c.id === chatId)) throw new Error("This source conversation is no longer available");
   upsertWorkspace(workspace);
   upsertChats(result.chats);
-  set({officeShown: false, linearMapShown: false});
+  leaveOfficeFor(workspaceId);
   if (sourceSeq !== undefined) openSearchMatch(workspaceId, chatId, sourceSeq, "");
   else {
-    selectWorkspace(workspaceId);
     selectChat(workspaceId, chatId);
     setTab(workspaceId, "chat");
     clearSearchMatch();

@@ -2,12 +2,13 @@
 // the foot of the sidebar and a row in Settings › Notifications tell when it does not, and how to
 // change it (docs/adr/banners-say-the-last-message.md).
 
-import { BellOff, Check, X } from "lucide-react";
+import { BellOff, Check } from "lucide-react";
 import { useDesktopNotifications } from "@/lib/desktopNotifications";
 import type { BannerPermission } from "@/lib/native";
 import { useApp } from "@/state/app";
 import { allowBanners, useBannerPermission } from "@/state/bannerPermission";
-import { Button, IconButton } from "./ui";
+import { FootCard } from "./FootCard";
+import { Button } from "./ui";
 
 const BLOCKED: Record<Exclude<BannerPermission, "allowed">, { title: string; detail: string; action: string }> = {
   unasked: {
@@ -35,21 +36,12 @@ export function BannerPermissionCard() {
   if (!started || !banners || !permission || permission === "allowed" || permission === closedPermission) return null;
   const { title, detail, action } = BLOCKED[permission];
   return (
-    <div className="mx-2 mb-2 shrink-0 rounded-lg border border-line bg-raised p-2.5 text-[12px] shadow-sm" data-testid="banner-permission">
-      <div className="flex items-start gap-2">
-        <BellOff size={14} className="mt-px shrink-0 text-attention" />
-        <div className="min-w-0 flex-1">
-          <div className="font-medium text-fg">{title}</div>
-          <div className="mt-0.5 text-muted">{detail}</div>
-          <Button size="sm" className="mt-2" onClick={() => void allowBanners(permission)} data-testid="banner-permission-allow">
-            {action}
-          </Button>
-        </div>
-        <IconButton title="Close" onClick={() => useDesktopNotifications.setState({ closedPermission: permission })} data-testid="banner-permission-close">
-          <X size={12} />
-        </IconButton>
-      </div>
-    </div>
+    <FootCard id="banner-permission" icon={BellOff} tone="attention" title={title} onClose={() => useDesktopNotifications.setState({ closedPermission: permission })}>
+      <div className="mt-0.5 text-muted">{detail}</div>
+      <Button size="sm" className="mt-2" onClick={() => void allowBanners(permission)} data-testid="banner-permission-allow">
+        {action}
+      </Button>
+    </FootCard>
   );
 }
 
