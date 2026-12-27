@@ -78,7 +78,8 @@ import { followWindowCover } from "@/lib/windowCover";
 import { workspaceInFront } from "@/lib/workspaceInFront";
 import { isReviewConversation, neighbourOf, orderedWorkspaces } from "@/lib/workspaceOrder";
 import type { DesignOption } from "@/lib/designs";
-import type { LinkedTicket } from "@/lib/newWorkspace";
+import type { LinkedTicket, RepoChoice } from "@/lib/newWorkspace";
+import type { SectionChoice } from "@/lib/newWorkspaceSection";
 import { mergeRepos } from "@/lib/repoPicker";
 import { DEFAULT_LAYOUT, defaultMain, LAYOUTS_KEY, panes, parseLayouts, showView, type SplitLayout, type ViewId } from "@/lib/splitLayout";
 
@@ -949,6 +950,8 @@ export type CreateDraft = {
   designChat?: boolean;
   workspaceShare?: string;
   explore: boolean;
+  /** Where it goes in the sidebar; null while nothing is chosen. */
+  section?: SectionChoice | null;
   repos: string[];
   tickets: TicketRef[];
   name: string;
@@ -964,8 +967,8 @@ export type CreateDraft = {
   design: DesignOption | null;
   /** What the linked tickets brought: Linear's branch, their state and repos. */
   linked?: Record<string, LinkedTicket>;
-  /** Which ticket added each repo it added. */
-  repoSources?: Record<string, string>;
+  /** Why each of the repos is there, to go on changing them as before. */
+  repoOrigins?: Omit<RepoChoice, "selection">;
   /** The milestone's name, shown in its chip (`milestone` is its id). */
   milestoneName?: string;
   /** A shared design to start from, for a design (`<service>/s/<id>`). */

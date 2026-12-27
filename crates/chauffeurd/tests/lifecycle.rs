@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use chauffeur_protocol::client::{
     AddWorktreeParams, ConfigureChatParams, CreateChatParams, CreateWorkspaceParams, Forge,
-    LoginSessionEnsureParams, LoginSessionState, SearchFilters, SearchResult,
+    LoginSessionEnsureParams, LoginSessionState, SearchFilters, SearchResult, SectionChoice,
 };
 use chauffeur_protocol::events::{ChatEvent, Event, WorkspaceEvent};
 use chauffeur_protocol::model::{
@@ -3297,6 +3297,274 @@ async fn sections_file_workspaces_in_the_sidebar() {
         Event::Registry { event: RegistryEvent::WorkspaceUpserted { workspace } }
             if workspace.slug == "three" && workspace.section.as_deref() == Some("API")
     )));
+}
+
+/// An exploration of `repo-a` alone, filed as the user chose.
+fn filed(name: &str, section_choice: Option<SectionChoice>) -> CreateWorkspaceParams {
+    CreateWorkspaceParams {
+        name: Some(name.into()),
+        repos: vec!["repo-a".into()],
+        explore: true,
+        section_choice: section_choice.map(Box::new),
+        ..Default::default()
+    }
+}
+
+fn new_section(name: &str, repos: &[&str]) -> Option<SectionChoice> {
+    Some(SectionChoice::New {
+        name: name.into(),
+        repos: repos.iter().map(|repo| repo.to_string()).collect(),
+    })
+}
+
+fn section_names(d: &Daemon) -> Vec<String> {
+    let sections = chauffeurd::sections::list(d).unwrap();
+    sections.into_iter().map(|s| s.name).collect()
+}
+
+/// What the sidebar was told, in order: its sections, then each workspace with the one it is in.
+fn sidebar_events(d: &Daemon) -> Vec<String> {
+    use chauffeur_protocol::events::RegistryEvent;
+    let filter = EventFilter {
+        registry: true,
+        ..Default::default()
+    };
+    let mut told: Vec<String> = d
+        .store
+        .events_after(0, &filter)
+        .unwrap()
+        .into_iter()
+        .filter_map(|envelope| match envelope.event {
+            Event::Registry { event } => Some(event),
+            _ => None,
+        })
+        .filter_map(|event| match event {
+            RegistryEvent::SectionsChanged { sections } => {
+                let names: Vec<String> = sections.into_iter().map(|s| s.name).collect();
+                Some(format!("sections [{}]", names.join(", ")))
+            }
+            RegistryEvent::WorkspaceUpserted { workspace } => Some(format!(
+                "{} in {}",
+                workspace.slug,
+                workspace.section.as_deref().unwrap_or("Workspaces")
+            )),
+            RegistryEvent::WorkspaceRemoved { slug, .. } => Some(format!("{slug} gone")),
+            _ => None,
+        })
+        .collect();
+    told.dedup();
+    told
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_workspace_is_in_the_section_chosen_from_its_first_event() {
+    use chauffeurd::sections;
+
+    let f = fixture(47710);
+    let d = &f.daemon;
+    let later = sections::create(d, "Later", None, &[]).unwrap();
+    sections::create(d, "repo-a", None, &["repo-a".into()]).unwrap();
+    let both = sections::create(d, "Both", None, &["repo-a".into(), "repo-b".into()]).unwrap();
+    let chosen = |id: &str| Some(SectionChoice::Section { id: id.into() });
+    let create = async |name: &str, choice| d.workspaces.create(filed(name, choice)).await;
+    let first_shown = |slug: &str| {
+        let shown = format!("{slug} in ");
+        let mut told = sidebar_events(d).into_iter();
+        told.find_map(|event| event.strip_prefix(&shown).map(String::from))
+            .unwrap()
+    };
+
+    // Without a choice, as before: the section with exactly its repos.
+    create("unsaid", None).await.unwrap();
+    assert_eq!(first_shown("unsaid"), "repo-a");
+    // A section, or none at all, whatever matches its repos.
+    create("said", chosen(&later.id)).await.unwrap();
+    assert_eq!(first_shown("said"), "Later");
+    create("apart", Some(SectionChoice::None)).await.unwrap();
+    assert_eq!(first_shown("apart"), "Workspaces");
+    // One that takes other repos refuses it, and nothing is made.
+    let refused = create("odd", chosen(&both.id)).await.unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("Both requires exactly these repos"),
+        "{refused}"
+    );
+    assert!(d.workspaces.get("odd").is_err());
+
+    // A child follows its parent, and takes no choice of its own.
+    let parent = CreateWorkspaceParams {
+        explore: false,
+        ..filed("parent", chosen(&later.id))
+    };
+    d.workspaces.create(parent).await.unwrap();
+    let child = |name: &str, choice| CreateWorkspaceParams {
+        explore: false,
+        parent: Some("parent".into()),
+        ..filed(name, choice)
+    };
+    d.workspaces.create(child("child", None)).await.unwrap();
+    assert_eq!(first_shown("child"), "Later");
+    let refused = d
+        .workspaces
+        .create(child("stray", Some(SectionChoice::None)))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "a child workspace uses its parent's section"
+    );
+
+    // Deleted since it was chosen: as if nothing had been.
+    sections::delete(d, "Later").unwrap();
+    create("late", chosen(&later.id)).await.unwrap();
+    assert_eq!(first_shown("late"), "repo-a");
+    sections::delete(d, "repo-a").unwrap();
+    create("later", chosen(&later.id)).await.unwrap();
+    assert_eq!(first_shown("later"), "Workspaces");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_section_is_made_with_its_workspace_or_shared_when_one_has_its_name() {
+    use chauffeurd::{Error, sections};
+
+    let f = fixture(47730);
+    let d = &f.daemon;
+    let create = async |name: &str, choice| d.workspaces.create(filed(name, choice)).await;
+    let pay = create("pay", new_section("  Back   end ", &[])).await;
+    let pay = pay.unwrap().workspace;
+    assert_eq!(pay.section.as_deref(), Some("Back end"));
+    // The section is known before the workspace shows in it.
+    assert_eq!(
+        sidebar_events(d)[..2],
+        ["sections [Back end]", "pay in Back end"]
+    );
+    // Its name again, in any case: the workspace joins it.
+    let refund = create("refund", new_section("BACK end", &[])).await;
+    assert_eq!(refund.unwrap().workspace.section_id, pay.section_id);
+    assert_eq!(section_names(d), ["Back end"]);
+
+    // Refused with nothing made: a heading of the sidebar, no name, another choice beside it...
+    for name in ["Workspaces", "  "] {
+        let refused = create("no", new_section(name, &[])).await;
+        assert!(matches!(refused, Err(Error::BadRequest(_))), "{name}");
+    }
+    let twice = CreateWorkspaceParams {
+        section: Some("Back end".into()),
+        ..filed("no", Some(SectionChoice::None))
+    };
+    assert!(matches!(
+        d.workspaces.create(twice).await,
+        Err(Error::BadRequest(_))
+    ));
+    // ...and repos that are not the workspace's, whether it is new or has the name already.
+    sections::create(d, "Front", None, &["repo-b".into()]).unwrap();
+    for choice in [new_section("Shop", &["repo-b"]), new_section("front", &[])] {
+        let refused = create("no", choice).await.unwrap_err().to_string();
+        assert!(
+            refused.contains("requires exactly these repos: repo-b"),
+            "{refused}"
+        );
+    }
+    assert!(d.workspaces.get("no").is_err());
+    assert_eq!(section_names(d), ["Back end", "Front"]);
+
+    let shop = create("shop", new_section("Shop", &["repo-a"])).await;
+    assert_eq!(shop.unwrap().workspace.section.as_deref(), Some("Shop"));
+    let shop = sections::list(d).unwrap().pop().unwrap();
+    assert_eq!(shop.repos, Some(vec!["repo-a".to_string()]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn creations_at_once_that_ask_for_the_same_new_section_share_it() {
+    let f = fixture(47770);
+    let d = &f.daemon;
+    let asked: Vec<_> = ["one", "two", "three", "four"]
+        .into_iter()
+        .map(|name| {
+            let d = d.clone();
+            let params = filed(name, new_section("Payments", &[]));
+            tokio::spawn(async move { d.workspaces.create(params).await.unwrap().workspace })
+        })
+        .collect();
+    for made in asked {
+        assert_eq!(made.await.unwrap().section.as_deref(), Some("Payments"));
+    }
+    assert_eq!(section_names(d), ["Payments"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_creation_that_fails_takes_the_section_it_made_and_no_other() {
+    use chauffeurd::sections;
+
+    let f = fixture(47790);
+    let d = &f.daemon;
+    let doomed = |background: bool, name: &str| CreateWorkspaceParams {
+        repos: vec!["nope".into()],
+        background,
+        ..filed("doomed", new_section(name, &[]))
+    };
+    // In the background or waited on. The section goes first: the form that comes back with the
+    // error finds its name free.
+    for background in [true, false] {
+        let before = sidebar_events(d).len();
+        let _ = d.workspaces.create(doomed(background, "Payments")).await;
+        eventually("the failure", || {
+            sidebar_events(d).last().is_some_and(|e| e == "doomed gone")
+                && sidebar_events(d).len() > before
+        })
+        .await;
+        assert_eq!(
+            sidebar_events(d)[before..],
+            [
+                "sections [Payments]",
+                "doomed in Payments",
+                "sections []",
+                "doomed gone"
+            ]
+        );
+    }
+    // Joined, not made: it stays, even empty.
+    sections::create(d, "Mine", None, &[]).unwrap();
+    assert!(d.workspaces.create(doomed(false, "mine")).await.is_err());
+    assert_eq!(section_names(d), ["Mine"]);
+
+    // Made by it, the section stays once something happened to it. A creation the last daemon
+    // left unfinished is given up as one that fails.
+    d.workspaces.create(filed("other", None)).await.unwrap();
+    for (name, stays) in [
+        ("Untouched", false),
+        ("Folded", false),
+        ("Occupied", true),
+        ("Renamed", true),
+        ("Given repos", true),
+        ("With an archived one", true),
+    ] {
+        let params = filed("stranded", new_section(name, &[]));
+        let made = d.workspaces.create(params).await.unwrap().workspace;
+        match name {
+            "Folded" => drop(sections::fold(d, name, true).unwrap()),
+            "Occupied" => drop(d.workspaces.set_section("other", Some(name)).unwrap()),
+            "Renamed" => drop(sections::rename(d, name, "Renamed since").unwrap()),
+            "Given repos" => drop(sections::set_repos(d, name, &["repo-a".into()]).unwrap()),
+            "With an archived one" => {
+                d.workspaces.set_section("other", Some(name)).unwrap();
+                d.workspaces.archive("other", true).await.unwrap();
+            }
+            _ => {}
+        }
+        d.store
+            .set_workspace_state(&made.id, WorkspaceState::Creating, None)
+            .unwrap();
+        d.workspaces.recover_after_restart();
+        eventually("the creation to be given up", || {
+            d.workspaces.get(&made.id).is_err()
+        })
+        .await;
+        let left = sections::list(d).unwrap();
+        let left = left.iter().any(|s| Some(&s.id) == made.section_id.as_ref());
+        assert_eq!(left, stays, "{name}");
+    }
 }
 
 /// A stand-in for the agent sidecar: answers every request and writes each to `log`, so that no

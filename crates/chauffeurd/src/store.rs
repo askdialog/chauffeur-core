@@ -359,7 +359,10 @@ CREATE TABLE IF NOT EXISTS sections (
     position INTEGER NOT NULL,
     folded INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
-    repos TEXT
+    repos TEXT,
+    -- The workspace it was made with, until it is renamed or its repos change: a creation that
+    -- fails takes its section away.
+    made_with TEXT
 );
 "#;
 
@@ -496,6 +499,14 @@ pub(crate) enum Claim<'a> {
     Review(&'a str, crate::daily_review::ReviewKind),
     /// The fix of a code subject, whose `review_fixes` row exists without a workspace.
     Fix(&'a str),
+}
+
+/// Where a workspace goes in the sidebar as it is inserted.
+pub(crate) enum Place {
+    /// In a section, by its id, or in none.
+    In(Option<String>),
+    /// In a new one, made with it.
+    New(SectionInfo),
 }
 
 #[derive(Clone, Debug)]
@@ -864,6 +875,12 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
     if !has_section_repos {
         conn.execute_batch("ALTER TABLE sections ADD COLUMN repos TEXT")?;
     }
+    let has_section_maker = conn
+        .prepare("SELECT 1 FROM pragma_table_info('sections') WHERE name = 'made_with'")?
+        .exists([])?;
+    if !has_section_maker {
+        conn.execute_batch("ALTER TABLE sections ADD COLUMN made_with TEXT")?;
+    }
     let has_title = conn
         .prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name = 'title'")?
         .exists([])?;
@@ -1059,6 +1076,49 @@ pub(crate) fn insert_chat_row(c: &Connection, chat: &ChatInfo) -> rusqlite::Resu
     )
 }
 
+/// The sidebar's sections, in order.
+fn sections(c: &Connection) -> rusqlite::Result<Vec<SectionInfo>> {
+    c.prepare(
+        "SELECT id, name, folded, repos, id = (SELECT value FROM kv WHERE key = 'daily_review.section')
+         FROM sections ORDER BY position ASC, created_at ASC",
+    )?
+    .query_map([], |row| {
+        Ok(SectionInfo {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            folded: row.get(2)?,
+            repos: row.get::<_, Option<String>>(3)?
+                .map(|json| serde_json::from_str(&json).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(error))
+                }))
+                .transpose()?,
+            reviews: row.get::<_, Option<bool>>(4)?.filter(|reviews| *reviews),
+        })
+    })?
+    .collect()
+}
+
+/// Adds a section, last of them; `made_with` is the workspace it is made with, if any.
+fn add_section(
+    c: &Connection,
+    id: &str,
+    name: &str,
+    folded: bool,
+    repos: &[String],
+    made_with: Option<&str>,
+) -> rusqlite::Result<()> {
+    let repos = (!repos.is_empty())
+        .then(|| serde_json::to_string(repos))
+        .transpose()
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    c.execute(
+        "INSERT INTO sections (id, name, position, folded, created_at, repos, made_with)
+         VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM sections), ?3, ?4, ?5, ?6)",
+        params![id, name, folded, now(), repos, made_with],
+    )?;
+    Ok(())
+}
+
 fn brief_json(brief: Option<&DesignBrief>) -> Option<String> {
     brief.and_then(|brief| serde_json::to_string(brief).ok())
 }
@@ -1213,48 +1273,68 @@ impl Store {
         row: &WorkspaceRow,
         claim: Option<Claim<'_>>,
     ) -> Result<()> {
-        let tickets = serde_json::to_string(&row.tickets)?;
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            match claim {
-                Some(Claim::Review(day, kind)) => {
-                    tx.execute(&format!("INSERT INTO {} (day, workspace_id) VALUES (?1, ?2)", kind.table()), params![day, row.id])?;
-                }
-                // Another workspace claimed it first: this one is not made.
-                Some(Claim::Fix(subject))
-                    if tx.execute("UPDATE review_fixes SET workspace_id = ?2 WHERE subject_id = ?1 AND workspace_id IS NULL", params![subject, row.id])? != 1 =>
-                {
-                    return Err(rusqlite::Error::QueryReturnedNoRows);
-                }
-                Some(Claim::Fix(_)) => {}
-                None => {}
-            }
-            tx.execute(
-                "INSERT INTO workspaces (id, slug, path, branch, parent_id, state, tickets, created_at, archived_at, last_error, explore, title, auto_title, title_source, section_id, position)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                         (SELECT id FROM sections WHERE id = ?15),
-                         (SELECT COALESCE(MAX(position), 0) + 1 FROM workspaces))",
-                params![
-                    row.id,
-                    row.slug,
-                    row.path,
-                    row.branch,
-                    row.parent_id,
-                    row.state.as_str(),
-                    tickets,
-                    row.created_at,
-                    row.archived_at,
-                    row.last_error,
-                    row.explore,
-                    row.title,
-                    row.auto_title,
-                    row.title_source.map(TitleSource::as_str),
-                    row.section_id
-                ],
-            )?;
-            tx.commit()
-        })?;
+        self.insert_placed_workspace(row, claim, |_| Ok(Place::In(row.section_id.clone())))?;
         Ok(())
+    }
+
+    /// Inserts a workspace where `place` puts it, given the sections as they are then. In one
+    /// transaction: the section chosen is still there, and a new one has no twin. `place` must not
+    /// use the store. Returns whether a section was made.
+    pub(crate) fn insert_placed_workspace(
+        &self,
+        row: &WorkspaceRow,
+        claim: Option<Claim<'_>>,
+        place: impl FnOnce(&[SectionInfo]) -> Result<Place>,
+    ) -> Result<bool> {
+        let tickets = serde_json::to_string(&row.tickets)?;
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let tx = conn.unchecked_transaction()?;
+        let (section_id, made) = match place(&sections(&tx)?)? {
+            Place::In(section_id) => (section_id, false),
+            Place::New(s) => {
+                let repos = s.repos.unwrap_or_default();
+                add_section(&tx, &s.id, &s.name, s.folded, &repos, Some(&row.id))?;
+                (Some(s.id), true)
+            }
+        };
+        match claim {
+            Some(Claim::Review(day, kind)) => {
+                tx.execute(&format!("INSERT INTO {} (day, workspace_id) VALUES (?1, ?2)", kind.table()), params![day, row.id])?;
+            }
+            // Another workspace claimed it first: this one is not made.
+            Some(Claim::Fix(subject))
+                if tx.execute("UPDATE review_fixes SET workspace_id = ?2 WHERE subject_id = ?1 AND workspace_id IS NULL", params![subject, row.id])? != 1 =>
+            {
+                return Err(rusqlite::Error::QueryReturnedNoRows.into());
+            }
+            Some(Claim::Fix(_)) => {}
+            None => {}
+        }
+        tx.execute(
+            "INSERT INTO workspaces (id, slug, path, branch, parent_id, state, tickets, created_at, archived_at, last_error, explore, title, auto_title, title_source, section_id, position)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                     (SELECT id FROM sections WHERE id = ?15),
+                     (SELECT COALESCE(MAX(position), 0) + 1 FROM workspaces))",
+            params![
+                row.id,
+                row.slug,
+                row.path,
+                row.branch,
+                row.parent_id,
+                row.state.as_str(),
+                tickets,
+                row.created_at,
+                row.archived_at,
+                row.last_error,
+                row.explore,
+                row.title,
+                row.auto_title,
+                row.title_source.map(TitleSource::as_str),
+                section_id
+            ],
+        )?;
+        tx.commit()?;
+        Ok(made)
     }
 
     pub fn set_workspace_state(
@@ -1369,48 +1449,26 @@ impl Store {
 
     /// The sidebar's sections, in order.
     pub fn list_sections(&self) -> Result<Vec<SectionInfo>> {
-        let review_section = self.kv_get("daily_review.section")?;
-        self.with(|c| {
-            c.prepare(
-                "SELECT id, name, folded, repos FROM sections ORDER BY position ASC, created_at ASC",
-            )?
-            .query_map([], |row| {
-                Ok(SectionInfo {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    folded: row.get(2)?,
-                    repos: row.get::<_, Option<String>>(3)?
-                        .map(|json| serde_json::from_str(&json).map_err(|error| {
-                            rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(error))
-                        }))
-                        .transpose()?,
-                    reviews: (review_section.as_deref() == Some(row.get::<_, String>(0)?.as_str()))
-                        .then_some(true),
-                })
-            })?
-            .collect()
-        })
+        self.with(sections)
     }
 
-    /// A new section, last of them.
+    /// A new section, last of them; false, and none added, when one has its name by now.
     pub fn insert_section(
         &self,
         id: &str,
         name: &str,
         folded: bool,
         repos: &[String],
-    ) -> Result<()> {
-        let repos = (!repos.is_empty())
-            .then(|| serde_json::to_string(repos))
-            .transpose()?;
+    ) -> Result<bool> {
         self.with(|c| {
-            c.execute(
-                "INSERT INTO sections (id, name, position, folded, created_at, repos)
-                 VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM sections), ?3, ?4, ?5)",
-                params![id, name, folded, now(), repos],
-            )
-        })?;
-        Ok(())
+            let free = !sections(c)?
+                .iter()
+                .any(|section| crate::sections::is_named(section, name));
+            if free {
+                add_section(c, id, name, folded, repos, None)?;
+            }
+            Ok(free)
+        })
     }
 
     pub fn set_section_repos(&self, id: &str, repos: &[String]) -> Result<()> {
@@ -1419,7 +1477,7 @@ impl Store {
             .transpose()?;
         self.with(|c| {
             c.execute(
-                "UPDATE sections SET repos = ?2 WHERE id = ?1",
+                "UPDATE sections SET repos = ?2, made_with = NULL WHERE id = ?1",
                 params![id, repos],
             )
         })?;
@@ -1429,7 +1487,7 @@ impl Store {
     pub fn rename_section(&self, id: &str, name: &str) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "UPDATE sections SET name = ?2 WHERE id = ?1",
+                "UPDATE sections SET name = ?2, made_with = NULL WHERE id = ?1",
                 params![id, name],
             )
         })?;
@@ -1643,8 +1701,11 @@ impl Store {
         Ok(())
     }
 
-    pub fn delete_workspace(&self, id: &str) -> Result<()> {
-        self.with(|c| {
+    /// Deletes a workspace and what is only its own: the section made with it too, unless another
+    /// workspace is in it, archived ones included. Returns whether that section went.
+    pub fn delete_workspace(&self, id: &str) -> Result<bool> {
+        self.with(|conn| {
+            let c = conn.unchecked_transaction()?;
             c.execute(
                 "DELETE FROM chat_queue WHERE chat_id IN (SELECT id FROM chats WHERE workspace_id = ?1)",
                 params![id],
@@ -1663,9 +1724,15 @@ impl Store {
                 "DELETE FROM port_blocks WHERE workspace_id = ?1",
                 params![id],
             )?;
-            c.execute("DELETE FROM workspaces WHERE id = ?1", params![id])
-        })?;
-        Ok(())
+            c.execute("DELETE FROM workspaces WHERE id = ?1", params![id])?;
+            let made = c.execute(
+                "DELETE FROM sections WHERE made_with = ?1
+                 AND NOT EXISTS (SELECT 1 FROM workspaces WHERE section_id = sections.id)",
+                params![id],
+            )?;
+            c.commit()?;
+            Ok(made > 0)
+        })
     }
 
     fn workspace_from_row(row: &Row) -> rusqlite::Result<WorkspaceRow> {
@@ -3488,6 +3555,14 @@ mod tests {
             state: SuggestionState::Pending,
             decided_at: None,
         }
+    }
+
+    #[test]
+    fn a_section_is_not_added_under_a_name_taken_since_it_was_checked() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(store.insert_section("a", "Été", false, &[]).unwrap());
+        assert!(!store.insert_section("b", "été", false, &[]).unwrap());
+        assert_eq!(store.list_sections().unwrap().len(), 1);
     }
 
     #[test]

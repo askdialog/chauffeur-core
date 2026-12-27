@@ -1,13 +1,17 @@
 import type { ChildModelSettings, LoadoutEntry, LinearIssue, LinearMilestone, PermissionMode, TicketRef, WorkspaceSharePreview } from "@chauffeur/protocol";
 import {
   AlertTriangle,
+  ChevronDown,
   Diamond,
   Download,
   Folder,
+  FolderGit2,
+  FolderPlus,
   GitBranch,
   Info,
   Layers,
   Link2,
+  List,
   Loader2,
   PenTool,
   Plus,
@@ -18,13 +22,14 @@ import {
   User,
   X,
 } from "lucide-react";
-import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
+import { type ComponentPropsWithRef, lazy, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { errorMessage } from "@/lib/rpc";
 import { relativeTime, workspaceName, workspaceRepoNames } from "@/lib/format";
 import type { DesignOption } from "@/lib/designs";
 import {
   type CreateDraft,
   client,
+  foldSection,
   leaveOfficeFor,
   loadModels,
   openCreate,
@@ -57,6 +62,7 @@ import {
   type LinkedTicket,
   startsTicket,
 } from "@/lib/newWorkspace";
+import { offeredSections } from "@/lib/newWorkspaceSection";
 import { AttachButton, DropOverlay, ImageStrip, useImageAttachments } from "./chat/ImageAttachments";
 import { useSlashMenu } from "./chat/useSlashMenu";
 import { ModelPicker } from "./ModelPicker";
@@ -68,8 +74,10 @@ import { forgeWords } from "@/lib/forge";
 import { useForge } from "@/state/gitlab";
 import { ClaudeArtifactImport } from "./ClaudeArtifactImport";
 import { RepoPopover } from "./RepoPicker";
+import { SectionIcon } from "./SectionIcon";
+import { useSectionChoice } from "./useSectionChoice";
 import { useWorkspaceRepoSelection } from "./useWorkspaceRepoSelection";
-import { Button, cx, DesignOnlyMode, Kbd, Modal, Popover, ReadOnlyMode, searchFieldProps } from "./ui";
+import { Button, cx, DesignOnlyMode, Kbd, Modal, Popover, ReadOnlyMode, searchFieldProps, SelectMenu, type SelectOption } from "./ui";
 import { signIn, useIdentity } from "@/state/identity";
 import { kbd } from "../lib/keys";
 import { suggestSpotlightExclusion } from "@/state/spotlight";
@@ -164,10 +172,12 @@ function CreateForm({ onClose }: { onClose: () => void }) {
     return repos;
   });
   const repoChoice = useWorkspaceRepoSelection({
+    ...retry?.draft.repoOrigins,
     selection: retry?.draft.repos ?? chosen ?? (inherited.length > 0 ? inherited : null),
-    sources: retry?.draft.repoSources ?? {},
   });
-  const { repos, selection, sources: repoSources, pending: reposPending, empty: noRepo, toggle: toggleRepo } = repoChoice;
+  const { repos, selection, pending: reposPending, empty: noRepo, toggle: toggleRepo } = repoChoice;
+  // A child workspace follows its parent: it has no section of its own to choose.
+  const sectionField = useSectionChoice(retry?.draft.section ?? null, repoChoice);
   const [tickets, setTickets] = useState<TicketRef[]>(retry?.draft.tickets ?? []);
   const [linked, setLinked] = useState<Record<string, LinkedTicket>>(retry?.draft.linked ?? {});
   const [workspaceShare, setWorkspaceShare] = useState(retry?.draft.workspaceShare ?? useApp.getState().createWorkspaceShare);
@@ -265,7 +275,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
       setError({ message: "The images are still loading.", created: false, branch: null });
       return;
     }
-    if (reposPending || (noRepo && !designChat)) return;
+    if (reposPending || (noRepo && !designChat) || sectionField.problem) return;
     if (claudeImport && claudeReadyLink !== designLink) return;
     if (designLink && !isDesignShareLink(designLink) && !claudeImport) {
       setError({ message: "Paste a Chauffeur design or public Claude artifact link, or close the import.", created: false, branch: null });
@@ -277,6 +287,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
       designChat,
       workspaceShare: shareLink,
       explore,
+      section: sectionField.choice,
       repos: selection,
       tickets,
       name,
@@ -289,7 +300,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
       parent: parentId,
       design,
       linked,
-      repoSources,
+      repoOrigins: { sources: repoChoice.sources, defaults: repoChoice.defaults, required: repoChoice.required, removed: repoChoice.removed },
       milestoneName: milestone?.name,
       designShare: designLink,
     };
@@ -314,6 +325,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
         explore: explore || designChat,
         parent: parentId ?? undefined,
         parent_chat_id: initiator?.id,
+        section_choice: sectionField.choice ?? undefined,
         design: designChat ? (designLink ? { kind: claudeImport ? "claude" : "share", url: designLink } : undefined) : design?.design,
       });
       const id = result.workspace.id;
@@ -324,6 +336,8 @@ function CreateForm({ onClose }: { onClose: () => void }) {
       }
       // A creation that fails later reopens this form, filled in, with the error.
       rememberCreation(id, draft);
+      // As from the section's own plus: the new workspace shows in the sidebar.
+      if (sectionField.section?.folded) void foldSection(sectionField.section.id, false);
       void suggestSpotlightExclusion();
       void recordReviewFix(workspaceName(result.workspace), AGENT_SHORT_NAMES[choice.agent]);
       if (useApp.getState().officeShown && !designChat) {
@@ -438,8 +452,8 @@ function CreateForm({ onClose }: { onClose: () => void }) {
             variant="primary"
             onClick={submit}
             busy={creating}
-            disabled={rulePending || reposPending || (noRepo && !designChat) || (claudeImport && claudeReadyLink !== designLink)}
-            title={reposPending ? "Listing the repos…" : noRepo && !designChat ? "Pick at least one repo" : undefined}
+            disabled={rulePending || reposPending || (noRepo && !designChat) || !!sectionField.problem || (claudeImport && claudeReadyLink !== designLink)}
+            title={reposPending ? "Listing the repos…" : noRepo && !designChat ? "Pick at least one repo" : sectionField.problem?.reason}
             data-testid="create-workspace"
           >
             {label} <Kbd>{kbd("⌘↵")}</Kbd>
@@ -590,7 +604,16 @@ function CreateForm({ onClose }: { onClose: () => void }) {
           )}
 
           <div className="grid grid-cols-[84px_minmax(0,1fr)] items-start gap-y-1">
-            <PropLabel icon={<Folder size={13} />}>
+            {!parentId && (
+              <>
+                <PropLabel icon={<Folder size={13} />}>Section</PropLabel>
+                <PropValue>
+                  <SectionField field={sectionField} />
+                </PropValue>
+              </>
+            )}
+
+            <PropLabel icon={<FolderGit2 size={13} />}>
               {designChat ? "Read from" : "Repos"}
             </PropLabel>
             <PropValue>
@@ -600,7 +623,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
                 </span>
               ) : (
                 selection.map((key) => (
-                  <RepoChip key={key} name={key} from={repoSources[key]} onRemove={() => toggleRepo(key)} />
+                  <RepoChip key={key} name={key} from={repoChoice.ticketOf(key)} onRemove={() => toggleRepo(key)} />
                 ))
               )}
               <AddButton
@@ -623,6 +646,8 @@ function CreateForm({ onClose }: { onClose: () => void }) {
                     ? "Without a repo, the agent has no code to read your design system from."
                     : "Pick at least one repo to continue."}
                 </span>
+              ) : sectionField.reposNote ? (
+                <Hint testId="section-repos">{sectionField.reposNote}</Hint>
               ) : (
                 designChat && <Hint>the agent reuses their tokens and components</Hint>
               )}
@@ -835,8 +860,8 @@ function PropValue({ children }: { children: ReactNode }) {
   return <div className="relative flex min-h-[26px] min-w-0 flex-wrap items-center gap-1 text-[12.5px]">{children}</div>;
 }
 
-function Hint({ children }: { children: ReactNode }) {
-  return <span className="ml-1 text-[11.5px] text-faint">{children}</span>;
+function Hint({ testId, children }: { testId?: string; children: ReactNode }) {
+  return <span className="ml-1 text-[11.5px] text-faint" data-testid={testId}>{children}</span>;
 }
 
 function RemoveButton({ label, onClick }: { label: string; onClick: () => void }) {
@@ -874,29 +899,202 @@ function TicketChip({ ticket, state, onRemove }: { ticket: TicketRef; state: str
   );
 }
 
+type SectionChoiceField = ReturnType<typeof useSectionChoice>;
+
+/**
+ * Where the workspace goes in the sidebar: the button that opens the sections, the one chosen, or
+ * the name of a new one, typed in place. Says where it goes otherwise, and why a choice cannot hold.
+ */
+function SectionField({ field }: { field: SectionChoiceField }) {
+  const { choice, section, naming, note, problem } = field;
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  // The focus comes back from the menu and the name to the row's button, whichever shows by then.
+  const refocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!refocus.current) return;
+    refocus.current = false;
+    button.current?.focus();
+  });
+  const back = (act: () => void) => {
+    refocus.current = true;
+    act();
+  };
+  const menuButton: ComponentPropsWithRef<"button"> = {
+    ref: button,
+    "aria-haspopup": "listbox",
+    onClick: () => setOpen(!open),
+    onKeyDown: (event) => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      setOpen(true);
+    },
+  };
+  const chosen = section?.name ?? (choice?.kind === "new" ? choice.name : null);
+  return (
+    <>
+      {naming ? (
+        <SectionNameField naming={naming} refused={!!problem} onAdd={() => back(naming.add)} onCancel={() => back(naming.cancel)} />
+      ) : chosen ? (
+        <span className="inline-flex h-[22px] min-w-0 max-w-[300px] items-center rounded-[5px] border border-line-strong bg-raised pr-[3px] text-[12px] text-fg">
+          <button
+            {...menuButton}
+            type="button"
+            aria-label={`Section: ${chosen}`}
+            aria-expanded={open}
+            title={chosen}
+            className="flex h-full min-w-0 items-center gap-[5px] rounded-l-[4px] pl-[7px] pr-1 hover:bg-hover"
+            data-testid="section-button"
+          >
+            {section ? <SectionIcon section={section} size={11} className="shrink-0 text-faint" /> : <FolderPlus size={11} className="shrink-0 text-faint" />}
+            <span className="truncate">{chosen}</span>
+            <ChevronDown size={11} className="shrink-0 text-faint" />
+          </button>
+          <RemoveButton label="Clear the section" onClick={() => back(() => field.choose(null))} />
+        </span>
+      ) : (
+        <AddButton {...menuButton} open={open} testId="section-button">
+          Choose a section
+        </AddButton>
+      )}
+      {note && <Hint testId="section-note">{note}</Hint>}
+      {problem && (
+        <span id="section-problem" role="status" className="flex basis-full items-start gap-1.5 text-[11.5px] text-muted" data-testid="section-problem">
+          <AlertTriangle size={13} className="mt-0.5 shrink-0 text-attention" />
+          {problem.fix ? (
+            <span>
+              {problem.reason}:{" "}
+              <button type="button" className="text-accent hover:underline" onClick={() => back(field.fit)} data-testid="section-fix">
+                {problem.fix}
+              </button>
+              , or choose another section.
+            </span>
+          ) : (
+            problem.reason
+          )}
+        </span>
+      )}
+      {open && (
+        <SectionMenu
+          anchor={button}
+          value={field.place}
+          onClose={(focusBack = true) => {
+            refocus.current = focusBack;
+            setOpen(false);
+          }}
+          onPick={(value) => {
+            setOpen(false);
+            if (value === "new") return field.startNaming();
+            back(() => (value === "none" ? field.choose({ kind: "none" }) : field.pick(value)));
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+/** A new section's name: Enter or Add keeps it for the creation, which makes the section; Escape or Cancel gives it up. */
+function SectionNameField({
+  naming,
+  refused,
+  onAdd,
+  onCancel,
+}: {
+  naming: NonNullable<SectionChoiceField["naming"]>;
+  /** The daemon would refuse the name; the row says why, in `section-problem`. */
+  refused: boolean;
+  onAdd: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div
+      className="flex min-w-0 items-center gap-1"
+      data-keeps-escape
+      onKeyDown={(event) => {
+        // The keys of an input method composing the name are its own (WebKit gives them keyCode 229).
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          onCancel();
+        } else if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && naming.ready && event.target instanceof window.HTMLInputElement) {
+          // Else the same key would click the button that takes the focus back.
+          event.preventDefault();
+          onAdd();
+        }
+      }}
+    >
+      <input
+        autoFocus
+        aria-label="New section's name"
+        aria-invalid={refused}
+        aria-describedby={refused ? "section-problem" : undefined}
+        className={cx(
+          "h-[26px] w-[210px] min-w-0 rounded-md border bg-bg px-2 text-[12.5px] text-fg placeholder:text-faint focus:outline-none",
+          refused ? "border-danger/60" : "border-line focus:border-accent/60",
+        )}
+        placeholder="Section name"
+        maxLength={60}
+        value={naming.name}
+        onChange={(event) => naming.type(event.target.value)}
+        data-testid="section-name"
+      />
+      <Button size="sm" disabled={!naming.ready} onClick={onAdd} data-testid="section-add">
+        Add
+      </Button>
+      <Button size="sm" variant="ghost" onClick={onCancel} data-testid="section-cancel">
+        Cancel
+      </Button>
+    </div>
+  );
+}
+
+/** The sections to choose from. It reads the workspaces for their number, only while it is open. */
+function SectionMenu({
+  anchor,
+  value,
+  onPick,
+  onClose,
+}: {
+  anchor: React.RefObject<HTMLButtonElement | null>;
+  value: string;
+  onPick: (value: string) => void;
+  onClose: (refocus?: boolean) => void;
+}) {
+  const sections = useApp((s) => s.sections);
+  const workspaces = useApp((s) => s.workspaces);
+  const routines = useApp((s) => s.routines);
+  const options: Array<SelectOption<string>> = [
+    { value: "none", label: "None", detail: "in Workspaces", icon: <List size={13} /> },
+    ...offeredSections(workspaces, sections, routines).map(({ section, workspaces: count }) => ({
+      value: section.id,
+      label: section.name,
+      detail: `${count} ${count === 1 ? "workspace" : "workspaces"}`,
+      icon: <SectionIcon section={section} size={13} />,
+    })),
+    { value: "new", label: "New section…", icon: <FolderPlus size={13} />, separated: true },
+  ];
+  return <SelectMenu anchor={anchor} label="Section" options={options} value={value} width={330} onPick={onPick} onClose={onClose} />;
+}
+
 /** A dashed "+" that opens a picker; solid while its picker is open. */
 function AddButton({
-  ref,
   open,
   danger,
-  onClick,
   testId,
   children,
-}: {
-  ref: React.Ref<HTMLButtonElement>;
+  ...rest
+}: ComponentPropsWithRef<"button"> & {
   open: boolean;
   danger?: boolean;
-  onClick: () => void;
   testId: string;
-  children: ReactNode;
 }) {
   return (
     <button
-      ref={ref}
+      {...rest}
       type="button"
       aria-expanded={open}
       aria-label={children ? undefined : "Add"}
-      onClick={onClick}
       className={cx(
         "inline-flex h-[22px] items-center gap-1 rounded-[5px] border px-[7px] text-[12px]",
         open ? "border-line-strong bg-hover text-fg" : "border-dashed text-faint hover:text-fg",

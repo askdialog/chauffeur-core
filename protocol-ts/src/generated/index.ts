@@ -609,6 +609,7 @@ export type { SearchSource } from "./SearchSource";
 export type { SearchState } from "./SearchState";
 export type { SearchStatus } from "./SearchStatus";
 export type { SearchUpdate } from "./SearchUpdate";
+export type { SectionChoice } from "./SectionChoice";
 export type { SectionInfo } from "./SectionInfo";
 export type { SectionParams } from "./SectionParams";
 export type { SectionsResult } from "./SectionsResult";

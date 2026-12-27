@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RepoInfo } from "@chauffeur/protocol";
-import { cachedPickerRepos, githubRepoRef, mainOwner, mergeRepos, ownerAvatar, ownerFilters, repoPickerSearch, repoPickerView, repoSections, shortAge, showsOwner } from "./repoPicker";
+import { cachedPickerRepos, githubRepoRef, mainOwner, mergeRepos, ownerAvatar, ownerFilters, repoIdentity, repoKey, repoPickerSearch, repoPickerView, repoSections, shortAge, showsOwner } from "./repoPicker";
 
 const repo = (fullName: string, extra: Partial<RepoInfo> = {}): RepoInfo => {
   const [owner, name] = fullName.split("/");
@@ -63,6 +63,16 @@ describe("repoSections", () => {
     const searched = repoSections(all, { query: "ap", selected: ["api"] });
     expect(searched.map((s) => [s.title, s.repos.map((r) => r.key)])).toEqual([["Selected", ["api"]]]);
   });
+});
+
+test("a repo is one in any case and with the main organization or without; under another owner or a subgroup it is another", () => {
+  const identity = repoIdentity(all);
+  expect(["web", "Web", "ACME/web"].map(identity)).toEqual(["web", "web", "web"]);
+  expect(["octocat/Web", "acme/mobile/web"].map(identity)).toEqual(["octocat/web", "acme/mobile/web"]);
+  // Without a main organization, every owner tells its repos apart.
+  expect(repoIdentity([blog, notes])("acme/web")).toBe("acme/web");
+  expect(repoKey("Acme/WEB", all)).toBe("web");
+  expect(repoKey("acme/Unknown", all)).toBe("acme/Unknown");
 });
 
 test("the owner shows outside the main organization or when two owners share a name", () => {

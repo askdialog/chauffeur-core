@@ -233,6 +233,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Each agent compacts its chats its own way](agents-compact-their-own-way.md) | 2026-12-27 | accepted |
 | [Automations: what Chauffeur does by itself, on a page of its own](automations-page.md) | 2026-12-27 | accepted |
 | [An automation proposes a change; the pull request exists only after a yes](automations-propose.md) | 2026-12-27 | accepted |
+| [Choose the sidebar section of a new workspace when creating it](choose-a-section-for-a-new-workspace.md) | 2026-12-27 | accepted |
 | [Daily reviews are archived once the weekly review has read them](daily-reviews-archived-once-read.md) | 2026-12-27 | accepted |
 | [The Inbox: what waits for the user, in one place](inbox.md) | 2026-12-27 | accepted |
 | [The sidebar folds to a rail, which keeps what needs the user](sidebar-rail.md) | 2026-12-27 | accepted |

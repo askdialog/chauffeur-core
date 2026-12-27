@@ -13,7 +13,6 @@ import {
   CornerDownRight,
   Ellipsis,
   ExternalLink,
-  Folder,
   FolderInput,
   FolderOpen,
   FolderPlus,
@@ -117,6 +116,7 @@ import { RetitleWorkspaceDialog } from "./RetitleWorkspaceDialog";
 import { PromoteDialog } from "./PromoteDialog";
 import { DevServicesDialog } from "./DevServicesDialog";
 import { WorkspaceShareDialog } from "./WorkspaceShareDialog";
+import { SectionIcon } from "./SectionIcon";
 import { SectionReposDialog, type SectionReposAction } from "./SectionReposDialog";
 import { useInbox } from "@/state/inbox";
 import { chatIdsOf, pendingCount, shareIndicator } from "@/lib/workspaceShare";
@@ -1393,12 +1393,10 @@ function rowMenu(
 function sectionSubmenu(workspace: WorkspaceInfo, sections: SectionInfo[], onNewSection: () => void): MenuItem[] {
   const current = sections.some((s) => s.id === workspace.section_id) ? workspace.section_id : null;
   const items: MenuItem[] = sections.map((section) => {
-    const count = section.repos?.length ?? 0;
-    const Icon = count > 1 ? Layers : count === 1 ? GitBranch : Folder;
     const matches = canEnterSection(workspace, section);
     return {
       label: section.name,
-      icon: <Icon size={13} />,
+      icon: <SectionIcon section={section} size={13} />,
       current: section.id === current,
       disabled: section.id === current || !matches,
       hint: section.id === current ? "It is in this section" : matches ? undefined

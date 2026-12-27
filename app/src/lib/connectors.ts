@@ -2,6 +2,7 @@
 // composer and the notifications say when one is lost (decided with Justin 2026-10-18).
 
 import type { AgentKind, AgentUsage, ChatInfo, EnvReloadResult, McpServer } from "@chauffeur/protocol";
+import { names } from "./format";
 
 export function isBroken(server: McpServer): boolean {
   return server.status === "needs_auth" || server.status === "failed";
@@ -109,11 +110,6 @@ export function mcpSetupCommand(agent: AgentKind, rawName: string, rawUrl: strin
 
 function shellQuote(value: string): string {
   return /^[A-Za-z0-9_.-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-/** `A`, `A and B`, `A, B and C`. */
-function names(items: string[]): string {
-  return items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
 /** The line that sets a variable in the login shell's profile; the user types the value. */

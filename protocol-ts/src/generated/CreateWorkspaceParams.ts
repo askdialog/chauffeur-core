@@ -3,6 +3,7 @@ import type { AgentKind } from "./AgentKind";
 import type { ChatKind } from "./ChatKind";
 import type { ImageInput } from "./ImageInput";
 import type { PermissionMode } from "./PermissionMode";
+import type { SectionChoice } from "./SectionChoice";
 import type { WorkspaceDesign } from "./WorkspaceDesign";
 
 export type CreateWorkspaceParams = { 
@@ -46,6 +47,11 @@ parent_chat_id?: string,
  * Start in this sidebar section, using its repos if none are specified.
  */
 section?: string, 
+/**
+ * Where the user files it in the sidebar. Without it, nor `section`: the first section with
+ * exactly its repos, else "Workspaces".
+ */
+section_choice?: SectionChoice, 
 /**
  * Starts a first chat with this prompt.
  */

@@ -29,6 +29,26 @@ export function mainOwner(repos: RepoInfo[]): string | null {
   return repos.find((r) => !r.local && r.owner && r.key === r.name)?.owner ?? null;
 }
 
+/**
+ * What tells repos apart, as the daemon does (`section_repo_key`): one repo in any case, and with
+ * the main organization or without; another owner's always with it.
+ */
+export function repoIdentity(repos: RepoInfo[]): (reference: string) => string {
+  const main = mainOwner(repos)?.toLowerCase();
+  return (reference) => {
+    const id = reference.toLowerCase();
+    const slash = id.lastIndexOf("/");
+    return slash > 0 && id.slice(0, slash) === main ? id.slice(slash + 1) : id;
+  };
+}
+
+/** A repo as the catalog names it, which is how the defaults and the picker do; as given when it is not there. */
+export function repoKey(reference: string, repos: RepoInfo[]): string {
+  const identity = repoIdentity(repos);
+  const id = identity(reference);
+  return repos.find(({ key }) => identity(key) === id)?.key ?? reference;
+}
+
 /** The owners to filter on, with their repo counts: the main organization, the account, then
  *  the others by number of repos. */
 export function ownerFilters(repos: RepoInfo[], account: string | null): { owner: string; count: number }[] {

@@ -35,9 +35,13 @@ pub fn resolve(d: &Daemon, key: &str) -> Result<SectionInfo> {
         .ok_or_else(|| Error::not_found(format!("section {key}")))
 }
 
-/// The name, its spaces collapsed; refused when empty, taken by another section (any case) or
-/// one of the sidebar's own headings.
-fn clean_name(d: &Daemon, name: &str, except: Option<&str>) -> Result<String> {
+/// Whether the section has this name, in any case.
+pub(crate) fn is_named(section: &SectionInfo, name: &str) -> bool {
+    section.name.to_lowercase() == name.to_lowercase()
+}
+
+/// The name, its spaces collapsed; refused when empty or one of the sidebar's own headings.
+pub(crate) fn clean_name(name: &str) -> Result<String> {
     let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let name: String = name
         .chars()
@@ -53,15 +57,23 @@ fn clean_name(d: &Daemon, name: &str, except: Option<&str>) -> Result<String> {
             "\"{name}\" is a heading of the sidebar already; pick another name"
         )));
     }
+    Ok(name)
+}
+
+/// A clean name that no other section has.
+fn free_name(d: &Daemon, name: &str, except: Option<&str>) -> Result<String> {
+    let name = clean_name(name)?;
     if list(d)?
         .iter()
-        .any(|s| Some(s.id.as_str()) != except && s.name.to_lowercase() == lower)
+        .any(|s| Some(s.id.as_str()) != except && is_named(s, &name))
     {
-        return Err(Error::Conflict(format!(
-            "a section is already named {name}"
-        )));
+        return Err(taken(&name));
     }
     Ok(name)
+}
+
+fn taken(name: &str) -> Error {
+    Error::Conflict(format!("a section is already named {name}"))
 }
 
 /// Tells every client the sections as they are now.
@@ -113,7 +125,7 @@ fn insert(
     folded: bool,
     repos: &[String],
 ) -> Result<SectionInfo> {
-    let name = clean_name(d, name, None)?;
+    let name = free_name(d, name, None)?;
     crate::workspaces::check_repo_refs(d.settings.get().forge, repos)?;
     // Checked first: a section is not left behind by a workspace that does not exist.
     let workspace = workspace.map(|w| d.workspaces.row(w)).transpose()?;
@@ -130,7 +142,10 @@ fn insert(
             },
         )?;
     }
-    d.store.insert_section(&id, &name, folded, repos)?;
+    // Again, as it is added: a workspace created meanwhile may have come with a section of that name.
+    if !d.store.insert_section(&id, &name, folded, repos)? {
+        return Err(taken(&name));
+    }
     publish(d)?;
     if let Some(workspace) = workspace {
         d.workspaces.set_section(&workspace.id, Some(&id))?;
@@ -148,7 +163,7 @@ pub fn set_repos(d: &Daemon, key: &str, repos: &[String]) -> Result<SectionInfo>
 
 pub fn rename(d: &Daemon, key: &str, name: &str) -> Result<SectionInfo> {
     let section = resolve(d, key)?;
-    let name = clean_name(d, name, Some(&section.id))?;
+    let name = free_name(d, name, Some(&section.id))?;
     d.store.rename_section(&section.id, &name)?;
     publish(d)?;
     // Each of its workspaces carries the name.

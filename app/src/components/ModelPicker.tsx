@@ -281,14 +281,16 @@ function PickerPopover({
 
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      if (rows.length === 0) return;
       const step = event.key === "ArrowDown" ? 1 : -1;
-      setHighlight((h) => (h + step + rows.length) % rows.length);
+      if (rows.length > 0) setHighlight((h) => (h + step + rows.length) % rows.length);
     } else if (event.key === "Enter") {
-      event.preventDefault();
       activate(rows[highlight]);
+    } else {
+      return;
     }
+    // Taken here, as in `SelectMenu`: a form around the picker would act on it too, before the pick (⌘↵).
+    event.preventDefault();
+    event.stopPropagation();
   };
 
   // Escape steps back (query, then all models, then closed) wherever the focus is; the Modal

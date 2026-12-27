@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use chauffeur_protocol::client::{
     AddWorktreeParams, AddWorktreeResult, CreateChatParams, CreateWorkspaceParams,
     CreateWorkspaceResult, Forge, OpenRequest, ProcessInfo, ProcessesResult, PromoteLeftovers,
-    RemoveWorktreeResult, RepoLeftovers, SetTicketsResult, WaitResult, WorkspaceDesign,
+    RemoveWorktreeResult, RepoLeftovers, SectionChoice, SetTicketsResult, WaitResult,
+    WorkspaceDesign,
 };
 use chauffeur_protocol::events::{ProcessKind, RegistryEvent, WorkspaceEvent};
 use chauffeur_protocol::model::{
@@ -26,7 +27,7 @@ use crate::procs::{self, ScriptSpec};
 use crate::repos::{ResolvedRepo, parse_repo_ref, repo_folder};
 use crate::settings::RepoSettings;
 use crate::slug;
-use crate::store::{TitleSource, WorkspaceRow, WorktreeRow, now, ticket_title};
+use crate::store::{Place, TitleSource, WorkspaceRow, WorktreeRow, now, ticket_title};
 use crate::{Daemon, Error, Result, genconfig};
 
 pub struct WorkspaceManager {
@@ -737,13 +738,19 @@ impl WorkspaceManager {
     // --- creation ---
 
     pub async fn create(&self, mut params: CreateWorkspaceParams) -> Result<CreateWorkspaceResult> {
-        let section = if let Some(key) = &params.section {
-            if params.parent.is_some() {
+        if params.parent.is_some() && (params.section.is_some() || params.section_choice.is_some())
+        {
+            return Err(Error::BadRequest(
+                "a child workspace uses its parent's section".into(),
+            ));
+        }
+        if let Some(key) = params.section.take() {
+            if params.section_choice.is_some() {
                 return Err(Error::BadRequest(
-                    "a child workspace uses its parent's section".into(),
+                    "choose section or section_choice, not both".into(),
                 ));
             }
-            let section = crate::sections::resolve(&self.d(), key)?;
+            let section = crate::sections::resolve(&self.d(), &key)?;
             if params.repos.is_empty() && !params.no_repos {
                 params.repos = section.repos.ok_or_else(|| {
                     Error::BadRequest(format!(
@@ -752,11 +759,13 @@ impl WorkspaceManager {
                     ))
                 })?;
             }
-            Some(section.id)
-        } else {
-            None
-        };
-        self.create_for_review(params, None, section).await
+            params.section_choice = Some(Box::new(SectionChoice::Section { id: section.id }));
+        }
+        if let Some(SectionChoice::New { name, repos }) = params.section_choice.as_deref_mut() {
+            *name = crate::sections::clean_name(name)?;
+            check_repo_refs(self.d().settings.get().forge, repos)?;
+        }
+        self.create_for_review(params, None, None).await
     }
 
     /// The workspace the daemon keeps for `purpose` in `path`, made the first time: an exploration
@@ -976,41 +985,6 @@ impl WorkspaceManager {
             })?;
             self.check_branch_free(&branch, &repo_names).await?;
         }
-        let section = if parent.is_some() || (section.is_some() && params.section.is_none()) {
-            section
-        } else {
-            let repo_set = |repos: &[String]| -> HashSet<String> {
-                repos
-                    .iter()
-                    .map(|repo| d.repos.section_repo_key(repo).to_ascii_lowercase())
-                    .collect()
-            };
-            let chosen = repo_set(&repo_names);
-            let matches = |s: &SectionInfo| {
-                s.repos.as_ref().is_some_and(|repos| {
-                    !repos.is_empty()
-                        && repos.len() == repo_names.len()
-                        && repo_set(repos) == chosen
-                })
-            };
-            if let Some(id) = section {
-                let section = crate::sections::resolve(&d, &id)?;
-                if section
-                    .repos
-                    .as_ref()
-                    .is_some_and(|repos| !repos.is_empty())
-                    && !matches(&section)
-                {
-                    return Err(crate::sections::repo_mismatch(&section));
-                }
-                Some(id)
-            } else {
-                crate::sections::list(&d)?
-                    .into_iter()
-                    .find(matches)
-                    .map(|section| section.id)
-            }
-        };
         let row = WorkspaceRow {
             id: uuid::Uuid::now_v7().to_string(),
             slug: slug.clone(),
@@ -1030,14 +1004,24 @@ impl WorkspaceManager {
             position: 0.0,
             title,
             title_source,
-            // Children follow their parent; top-level workspaces use the chosen or matching section.
-            section_id: parent
-                .as_ref()
-                .and_then(|p| p.section_id.clone())
-                .or(section),
+            // Given as it is inserted, below.
+            section_id: None,
             house_position: None,
         };
-        d.store.insert_review_workspace(&row, claim)?;
+        let made_section =
+            d.store
+                .insert_placed_workspace(&row, claim, |sections| match (&parent, section) {
+                    // Children follow their parent; the daemon files its own workspaces.
+                    (Some(parent), _) => Ok(Place::In(parent.section_id.clone())),
+                    (None, Some(section)) => Ok(Place::In(Some(section))),
+                    (None, None) => {
+                        self.place(sections, params.section_choice.as_deref(), &repo_names)
+                    }
+                })?;
+        // The sidebar knows the section before the workspace in it.
+        if made_section {
+            let _ = crate::sections::publish(&d);
+        }
         self.publish(&row.id);
         for warning in ticket_warnings {
             self.warn(&row.id, warning);
@@ -1181,6 +1165,63 @@ impl WorkspaceManager {
         })
     }
 
+    /// Where a new top-level workspace of `repo_names` goes in the sidebar: as the user chose;
+    /// without a choice, or once the section chosen is deleted, in the first one with exactly
+    /// these repos.
+    fn place(
+        &self,
+        sections: &[SectionInfo],
+        choice: Option<&SectionChoice>,
+        repo_names: &[String],
+    ) -> Result<Place> {
+        let d = self.d();
+        let repo_set = |repos: &[String]| -> HashSet<String> {
+            repos
+                .iter()
+                .map(|repo| d.repos.section_repo_key(repo).to_ascii_lowercase())
+                .collect()
+        };
+        let wanted = repo_set(repo_names);
+        let matches = |s: &SectionInfo| {
+            s.repos.as_ref().is_some_and(|repos| {
+                !repos.is_empty() && repos.len() == repo_names.len() && repo_set(repos) == wanted
+            })
+        };
+        let takes = |s: &SectionInfo| {
+            let any = s.repos.as_ref().is_none_or(|repos| repos.is_empty());
+            if any || matches(s) {
+                Ok(())
+            } else {
+                Err(crate::sections::repo_mismatch(s))
+            }
+        };
+        let there = match choice {
+            Some(SectionChoice::None) => return Ok(Place::In(None)),
+            Some(SectionChoice::Section { id }) => sections.iter().find(|s| s.id == *id),
+            Some(SectionChoice::New { name, .. }) => {
+                sections.iter().find(|s| crate::sections::is_named(s, name))
+            }
+            None => None,
+        };
+        if let Some(section) = there {
+            takes(section)?;
+            return Ok(Place::In(Some(section.id.clone())));
+        }
+        if let Some(SectionChoice::New { name, repos }) = choice {
+            let section = SectionInfo {
+                id: uuid::Uuid::now_v7().to_string(),
+                name: name.clone(),
+                folded: false,
+                repos: Some(repos.clone()),
+                reviews: None,
+            };
+            takes(&section)?;
+            return Ok(Place::New(section));
+        }
+        let matching = sections.iter().find(|s| matches(s));
+        Ok(Place::In(matching.map(|s| s.id.clone())))
+    }
+
     /// Worktrees, config, setup, Linear and the first chat of a workspace just inserted.
     async fn finish_create(&self, job: Creation) -> Result<Option<ChatInfo>> {
         let d = self.d();
@@ -1220,11 +1261,7 @@ impl WorkspaceManager {
                     error: Some(message.clone()),
                 },
             );
-            if let Err(error) = d.store.delete_workspace(&row.id) {
-                tracing::error!(%error, workspace = row.id, "could not forget a failed creation");
-            }
-            // Once its chats are gone: a chat opened later cannot hold a first message any more.
-            d.chats.forget_creation(&row.id);
+            self.forget(&row);
             d.events.registry(RegistryEvent::WorkspaceRemoved {
                 workspace_id: row.id.clone(),
                 slug: row.slug.clone(),
@@ -1302,14 +1339,31 @@ impl WorkspaceManager {
     pub(crate) async fn abandon(&self, row: &WorkspaceRow, error: Error) -> Error {
         let d = self.d();
         self.rollback(row).await;
-        let _ = d.store.delete_workspace(&row.id);
-        d.chats.forget_creation(&row.id);
+        self.forget(row);
         d.events.registry(RegistryEvent::WorkspaceRemoved {
             workspace_id: row.id.clone(),
             slug: row.slug.clone(),
             error: Some(error.to_string()),
         });
         error
+    }
+
+    /// Nothing is kept of a creation that failed, the section made with it included. The sidebar
+    /// learns of that one before the workspace goes: the form that comes back with the error
+    /// finds its name free.
+    fn forget(&self, row: &WorkspaceRow) {
+        let d = self.d();
+        match d.store.delete_workspace(&row.id) {
+            Ok(true) => {
+                let _ = crate::sections::publish(&d);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(%error, workspace = row.id, "could not forget a failed creation");
+            }
+        }
+        // Once its chats are gone: a chat opened later cannot hold a first message any more.
+        d.chats.forget_creation(&row.id);
     }
 
     /// At daemon start: a creation or a restore the previous daemon did not finish stays
