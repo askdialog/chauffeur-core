@@ -5,13 +5,13 @@ description: See a change of Chauffeur working in the app, on a throwaway daemon
 
 # Verify a change in the app
 
-Tests prove the logic; a UI change is done once it was seen. Never point the dev app or a script at the user's `~/.chauffeur`: it holds their real workspaces and chats, and some actions write (marking a workspace read, renaming, archiving).
+Tests prove the logic; a UI change is done once it was seen. Never point the dev app or a script at the user's `~/.chauffeur`: it holds their real workspaces and chats, and some actions write (marking a workspace read, renaming, archiving). Nor at their `~/.claude` and `~/.codex`: Apply, on a proposal of a review, and Settings › Global instructions write there, whatever the daemon.
 
 ## 1. A throwaway daemon
 
 ```bash
 cargo build -q -p chauffeurd -p chauffeur-cli
-T=/tmp/<feature> && rm -rf $T && mkdir -p $T/home
+T=/tmp/<feature> && rm -rf $T && mkdir -p $T/home $T/claude-config $T/codex-home
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 for name in shop-web shop-api; do       # one or more repos, each with an "origin"
   mkdir -p $T/seed/$name && git -C $T/seed/$name init -q -b main
@@ -23,7 +23,8 @@ done
 for v in $(env | grep -oE '^CHAUFFEUR_[A-Z0-9_]+'); do unset $v; done   # this workspace's own (see below)
 printf 'github_org = ""\ndefault_repos = ["shop-web", "shop-api"]\nbranch_prefix = "jc"\nclone_roots = ["%s/clones"]\nport_range_start = 47950\ncodex_auto_update = false\nlinear_enabled = false\n[office]\nurl = ""\n' $T > $T/home/settings.toml
 export CHAUFFEUR_HOME=$T/home CHAUFFEUR_WORKSPACES_DIR=$T/workspaces CHAUFFEUR_REPOS_DIR=$T/repos \
-  CHAUFFEUR_PORT_OVERRIDE=0 CHAUFFEURD=$PWD/target/debug/chauffeurd CHAUFFEUR_VITE_PORT=5299
+  CHAUFFEUR_PORT_OVERRIDE=0 CHAUFFEURD=$PWD/target/debug/chauffeurd CHAUFFEUR_VITE_PORT=5299 \
+  CLAUDE_CONFIG_DIR=$T/claude-config CODEX_HOME=$T/codex-home   # the agents' own folders: empty, signed out
 C=target/debug/chauffeur
 $C daemon start
 $C new --name price-filter                 # workspaces, explorations (--explore), worktrees…
@@ -67,7 +68,7 @@ Look at every screenshot you take, and test the interaction, not only the first 
 
 ## 3. Agents cost money
 
-A chat on the throwaway daemon runs a real agent with the user's Claude Code or Codex login.
+A chat on the throwaway daemon runs a real agent with the user's Claude Code or Codex login, which is in the folders step 1 leaves out: `unset CLAUDE_CONFIG_DIR CODEX_HOME`, then restart the daemon. From then on, apply no proposal of a review and change no global instruction: a script that clicked every button once wrote a made-up rule in the user's own `CLAUDE.md` and `AGENTS.md`.
 
 - Use `--model haiku` (Haiku 5.5) for chats you start on purpose: cheap, and it has auto mode, the mode new chats start in. Haiku 4.5 (`claude-haiku-4-5-20251001`) has none: its chats ask before acting.
 - Typing in the app can send a chat message by accident (a field inside a button, a focus that moves). If an agent starts that you did not mean to start, stop it at once: `$C interrupt <slug>`.
