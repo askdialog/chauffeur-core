@@ -39,7 +39,7 @@ domTest("an archive failure offers to retry the same workspace without forcing i
 });
 
 domTest("a review archived by the weekly one says nothing, and one being read stays shown", import.meta.path, async () => {
-  const { client, selectWorkspace, startApp, useApp } = await import("./app");
+  const { archiveWorkspace, client, selectWorkspace, startApp, useApp } = await import("./app");
   const { useToasts } = await import("./toasts");
   const start = spyOn(client, "start").mockImplementation(() => {});
   const subscribe = spyOn(client, "subscribe");
@@ -61,6 +61,15 @@ domTest("a review archived by the weekly one says nothing, and one being read st
     announce({ ...review, state: "archived", archived_at: "2026-12-20T18:31:00Z" });
     expect(useToasts.getState().toasts).toEqual([]);
     expect(useApp.getState().selectedId).toBe(review.id);
+
+    // Archived by the user, it says so as any workspace does.
+    announce(review);
+    rpc.mockImplementation(async () => ({ ...review, state: "archiving" }) as never);
+    expect(await archiveWorkspace(review)).toBeNull();
+    announce({ ...review, state: "archived", archived_at: "2026-12-20T18:31:30Z" });
+    expect(useToasts.getState().toasts.map((toast) => toast.message)).toEqual(["daily-review-2026-12-14 archived"]);
+    expect(useApp.getState().selectedId).not.toBe(review.id);
+    useToasts.setState({ toasts: [] });
 
     // An ordinary workspace still says it, and gives way to its neighbour.
     selectWorkspace(other.id);

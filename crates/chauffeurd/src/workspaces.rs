@@ -2108,6 +2108,13 @@ impl WorkspaceManager {
         Ok(worktree)
     }
 
+    /// Whether an exploration's checkouts hold nothing beyond their commits.
+    pub(crate) async fn untouched(&self, id: &str) -> Result<bool> {
+        let mut worktrees = self.d().store.worktrees_of(id)?;
+        worktrees.retain(|w| !w.removed);
+        Ok(self.leftovers(&worktrees).await?.is_empty())
+    }
+
     /// What each checkout holds beyond its commit, for the repos that hold anything.
     async fn leftovers(&self, worktrees: &[WorktreeRow]) -> Result<Vec<RepoLeftovers>> {
         let git = self.git();

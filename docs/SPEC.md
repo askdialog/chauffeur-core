@@ -123,9 +123,10 @@ of reports and proposes one to three experiments with observable success measure
 daily review's enablement and model, waits for ongoing daily reports, catches up after sleep,
 and lives in the same Daily reviews section. Archived or deleted reviews are not recreated.
 Once a weekly review has given its report, the daemon archives the daily reviews up to its Sunday,
-without force: Report history keeps them. One at work, waiting for the user, pinned or with a child
-workspace stays, and goes with a later week's; a weekly review that failed archives nothing
-(decided with Justin 2026-12-27, see
+without force: Report history keeps them. One the user still has a use for (at work, waiting for
+them, pinned, continued, shared, with a terminal, a child workspace or a file of its own) stays, and
+goes with a later week's; a weekly review that failed archives nothing (decided with Justin
+2026-12-27, see
 [daily-reviews-archived-once-read](adr/daily-reviews-archived-once-read.md)).
 
 Recommendations keep their original date, evidence, next check and status (proposed, decided,
