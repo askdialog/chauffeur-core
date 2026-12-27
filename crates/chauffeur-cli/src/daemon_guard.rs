@@ -86,6 +86,21 @@ pub fn check(
     )
 }
 
+/// Refuses `daemon install` and `daemon uninstall` on another state folder than the account's own,
+/// the last of `defaults`. launchd and systemd know one Chauffeur, by its name, whatever
+/// `CHAUFFEUR_HOME` and `HOME` say: from a second one, these commands would stop the first.
+pub fn check_login(home: &Path, defaults: &[PathBuf]) -> anyhow::Result<()> {
+    let Some(own) = defaults.last().filter(|own| !same_folder(home, own)) else {
+        return Ok(());
+    };
+    anyhow::bail!(
+        "the Chauffeur of {} cannot start at login, only the one of {} can: to act on that one, run \
+         its own CLI without CHAUFFEUR_HOME",
+        home.display(),
+        own.display(),
+    )
+}
+
 /// The message of `daemon start` refused inside a workspace: the daemon did not answer, and this
 /// workspace's chats run on it, so none is started in its place.
 pub fn start_refusal(home: &Path) -> String {
@@ -273,6 +288,25 @@ mod tests {
             .is_err()
         );
         std::fs::remove_dir_all(&user).unwrap();
+    }
+
+    #[test]
+    fn only_the_chauffeur_of_the_account_starts_at_login() {
+        let defaults = [
+            "/nonexistent/other-home/.chauffeur",
+            "/nonexistent/u/.chauffeur",
+        ];
+        let defaults = defaults.map(PathBuf::from);
+        check_login(&defaults[1], &defaults).unwrap();
+        // `HOME` unset elsewhere, or an account the system does not know.
+        check_login(&defaults[0], &defaults[..1]).unwrap();
+        for second in [
+            &defaults[0],
+            &PathBuf::from("/nonexistent/u/.chauffeur-staging"),
+        ] {
+            let error = check_login(second, &defaults).unwrap_err().to_string();
+            assert!(error.contains("cannot start at login"), "{error}");
+        }
     }
 
     #[test]

@@ -84,7 +84,7 @@ The architecture of cloud workspaces and the same table with more detail: [cloud
 
 ## Build and packaging
 
-- [Packaging for macOS](packaging-macos.md): building, signing and notarizing a disk image.
+- [Packaging for macOS](packaging-macos.md): building, signing and notarizing a disk image; Chauffeur Staging, a second app beside the installed one.
 
 ## Research
 

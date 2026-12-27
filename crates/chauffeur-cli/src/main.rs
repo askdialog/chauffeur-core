@@ -3340,13 +3340,14 @@ async fn daemon(action: DaemonAction) -> anyhow::Result<i32> {
         DaemonAction::Uninstall { real_daemon: false } => Some(daemon_guard::Stopping::Uninstall),
         _ => None,
     };
+    let defaults = daemon_guard::default_homes();
+    if let DaemonAction::Install { .. } | DaemonAction::Uninstall { .. } = action {
+        daemon_guard::check_login(&home.home, &defaults)?;
+    }
     if let Some(stopping) = stopping {
-        daemon_guard::check(
-            stopping,
-            &home.home,
-            &daemon_guard::default_homes(),
-            |name| std::env::var_os(name),
-        )?;
+        daemon_guard::check(stopping, &home.home, &defaults, |name| {
+            std::env::var_os(name)
+        })?;
     }
     match action {
         DaemonAction::Start => match Client::connect(false).await {

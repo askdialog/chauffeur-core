@@ -14,6 +14,8 @@ cargo build -p chauffeurd -p chauffeur-cli
 ```
 
 Work on the UI in a browser against a throwaway daemon: see [app/README.md](app/README.md#development).
+To try a branch as an app, beside the Chauffeur you have installed (macOS): `scripts/staging-app.sh --open`
+([what it keeps apart](docs/packaging-macos.md#chauffeur-staging-a-second-app-beside-yours)).
 
 ## Never touch your real state
 

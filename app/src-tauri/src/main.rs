@@ -14,6 +14,7 @@ mod drops;
 mod menu;
 #[cfg(target_os = "macos")]
 mod notifications;
+mod own_env;
 mod screen_snapshot;
 mod slack;
 #[cfg(target_os = "linux")]
@@ -205,6 +206,7 @@ fn take_workspace_share_link(state: tauri::State<'_, SharedWorkspaceLink>) -> Op
 }
 
 fn main() {
+    own_env::apply();
     #[cfg(target_os = "linux")]
     work_around_webkitgtk();
     let app = tauri::Builder::default()
