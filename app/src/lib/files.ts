@@ -128,25 +128,34 @@ export function withoutPrivate(path: string): string {
   return path.replace(/^\/private(?=\/(?:tmp|var)\/)/, "");
 }
 
+/** The path a reference spells and the line it ends with (`:42`, `:42:7`, `#L42`). */
+export function splitLine(ref: string): FileRef {
+  const end = /#L(\d+)(?:-L?\d+)?$/.exec(ref) ?? /:(\d+)(?::\d+)?(?:-\d+)?$/.exec(ref);
+  return end ? { path: ref.slice(0, end.index), line: Number(end[1]) } : { path: ref, line: null };
+}
+
+/**
+ * How a name may read from the workspace folder: beside the `document` that writes it, as its
+ * images do, else as written. Text of no document (a chat's) reads as written only.
+ */
+export function readings(text: string, document: string | null): string[] {
+  if (!document || /^(\/|file:\/\/)/.test(text)) return [text];
+  const beside = dirname(document).split("/");
+  for (const part of text.split("/")) {
+    if (part === "..") beside.pop();
+    else if (part !== ".") beside.push(part);
+  }
+  return [beside.join("/"), text];
+}
+
 /**
  * The path a piece of chat text spells, relative to the workspace folder when it is absolute, with
- * its line (`:42`, `:42:7`, `#L42`). Null for a URL, a text with a space or a path outside the
- * workspace.
+ * its line. Null for a URL, a text with a space or a path outside the workspace.
  */
 function parseFileRef(text: string, workspacePath: string | null): FileRef | null {
-  let ref = text.trim().replace(/^file:\/\//, "").replace(/^["'`(<]+|[)"'`>.,;:]+$/g, "");
-  let line: number | null = null;
-  const anchor = /#L(\d+)(?:-L?\d+)?$/.exec(ref);
-  if (anchor) {
-    line = Number(anchor[1]);
-    ref = ref.slice(0, anchor.index);
-  } else {
-    const suffix = /:(\d+)(?::\d+)?(?:-\d+)?$/.exec(ref);
-    if (suffix) {
-      line = Number(suffix[1]);
-      ref = ref.slice(0, suffix.index);
-    }
-  }
+  const spelled = splitLine(text.trim().replace(/^file:\/\//, "").replace(/^["'`(<]+|[)"'`>.,;:]+$/g, ""));
+  const { line } = spelled;
+  let ref = spelled.path;
   if (!ref || ref.includes(" ") || /^[a-z]+:\/\//i.test(ref)) return null;
   if (ref.startsWith("/")) {
     const base = workspacePath && withoutPrivate(workspacePath.replace(/\/$/, ""));
@@ -188,6 +197,26 @@ export function exactFileRef(text: string, index: FileIndex, workspacePath: stri
   const [root, ...rest] = parsed.path.split("/");
   const isUnderRoot = rest.length > 0 && index.roots.some((r) => r.name === root);
   return isUnderRoot && rest.every((part) => part !== "" && part !== "..") ? parsed : null;
+}
+
+/**
+ * Where a path the list lacks may be: as spelled when that is in full (`exactFileRef`), else inside
+ * each root, as an agent names a file from the repo it works in. None for a bare name.
+ */
+export function unlistedFileRefs(text: string, index: FileIndex, workspacePath: string | null): FileRef[] {
+  const exact = exactFileRef(text, index, workspacePath);
+  if (exact) return [exact];
+  const parsed = parseFileRef(text, workspacePath);
+  if (!parsed?.path.includes("/") || parsed.path.split("/").includes("..")) return [];
+  return index.roots.map((root) => ({ path: `${root.name}/${parsed.path}`, line: parsed.line }));
+}
+
+/** The listed files whose path ends with the one `text` spells, as an agent names a file from a folder inside a repo. */
+export function filesEndingWith(text: string, index: FileIndex, workspacePath: string | null): FileRef[] {
+  const parsed = parseFileRef(text, workspacePath);
+  if (!parsed) return [];
+  const named = index.byName.get(basename(parsed.path)) ?? [];
+  return named.filter((path) => `/${path}`.endsWith(`/${parsed.path}`)).map((path) => ({ path, line: parsed.line }));
 }
 
 /**

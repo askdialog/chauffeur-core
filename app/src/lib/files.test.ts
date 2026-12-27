@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ancestors, buildIndex, buildTree, exactFileRef, filterFiles, imagePath, resolveFileRef, resolveWorkspacesPath } from "./files";
+import { ancestors, buildIndex, buildTree, exactFileRef, filesEndingWith, filterFiles, imagePath, readings, resolveFileRef, resolveWorkspacesPath, unlistedFileRefs } from "./files";
 
 const index = buildIndex([
   {
@@ -67,6 +67,33 @@ describe("file references in chats", () => {
     for (const text of ["src/app.tsx", "notes.md", "web", "web/", "/Users/me/chauffeur/workspaces/other/web/a.ts", "web/../api/a.py"]) {
       expect(exactFileRef(text, index, ws)).toBeNull();
     }
+  });
+
+  test("a path the list lacks may be inside any root, a bare name or a way out in none", () => {
+    expect(unlistedFileRefs("web/dist/app.js:12", index, ws)).toEqual([{ path: "web/dist/app.js", line: 12 }]);
+    expect(unlistedFileRefs("dist/app.js:12", index, ws)).toEqual([
+      { path: "web/dist/app.js", line: 12 },
+      { path: "api/dist/app.js", line: 12 },
+      { path: ".chauffeur/dist/app.js", line: 12 },
+    ]);
+    for (const text of ["app.js", "../dist/app.js", "/etc/hosts", "https://example.com/a.js"]) {
+      expect(unlistedFileRefs(text, index, ws)).toEqual([]);
+    }
+  });
+
+  test("a path from a folder inside a repo names the files that end with it, by whole names", () => {
+    expect(filesEndingWith("search/facets.ts:4", index, ws)).toEqual([{ path: "web/src/search/facets.ts", line: 4 }]);
+    expect(filesEndingWith("README.md", index, ws).map((ref) => ref.path)).toEqual(["web/README.md", "api/README.md"]);
+    expect(filesEndingWith("arch/facets.ts", index, ws)).toEqual([]);
+    expect(filesEndingWith("search", index, ws)).toEqual([]);
+  });
+
+  test("a name in a document reads beside it first, then as written", () => {
+    expect(readings("shots/a.png", ".chauffeur/qa/report.md")).toEqual([".chauffeur/qa/shots/a.png", "shots/a.png"]);
+    expect(readings("../b.md#L3", "web/docs/guide.md")).toEqual(["web/b.md#L3", "../b.md#L3"]);
+    expect(readings("./b.md", "web/guide.md")).toEqual(["web/b.md", "./b.md"]);
+    for (const absolute of ["/tmp/a.png", "file:///tmp/a.png"]) expect(readings(absolute, "web/guide.md")).toEqual([absolute]);
+    expect(readings("shots/a.png", null)).toEqual(["shots/a.png"]);
   });
 
   test("refuses what is ambiguous, missing or not a path", () => {

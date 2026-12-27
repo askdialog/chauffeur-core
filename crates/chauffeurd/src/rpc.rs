@@ -792,9 +792,13 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             to_value(EmptyParams {})
         }
         ClientCall::FilesReveal(params) => {
-            let (_, roots) = file_roots(daemon, &params.workspace)?;
-            let file =
-                files::resolve_to_reveal(&roots, &daemon.paths.workspaces_dir, &params.path)?;
+            let (row, roots) = file_roots(daemon, &params.workspace)?;
+            let file = files::resolve_to_reveal(
+                std::path::Path::new(&row.path),
+                &roots,
+                &daemon.paths.workspaces_dir,
+                &params.path,
+            )?;
             open::reveal(daemon, &file).await?;
             to_value(EmptyParams {})
         }

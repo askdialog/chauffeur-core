@@ -23,7 +23,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState
 import { ancestors, basename, buildTree, filterFiles, type TreeDir } from "@/lib/files";
 import { errorMessage, RpcCallError } from "@/lib/rpc";
 import { kbd } from "@/lib/keys";
-import { client, loadFileIndex, revealFile, toast, useApp } from "@/state/app";
+import { client, fileFailed, loadFileIndex, revealFile, toast, useApp } from "@/state/app";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import type { GotoLine } from "./CodeEditor";
 import { FileLinkContext, REVEAL_LABEL, useFileLinker, useFileMenu } from "./FileLinks";
@@ -220,7 +220,7 @@ export function FilesPanel({
   );
 
   // Files named in a rendered markdown file open here too.
-  const linker = useWorkspaceFileLinker(id, workspace.path);
+  const linker = useWorkspaceFileLinker(id, workspace.path, { document: selected });
 
   const dirty = useMemo(
     () => new Set(Object.entries(buffers).filter(([, b]) => b.draft != null).map(([path]) => path)),
@@ -984,6 +984,6 @@ async function openInDefaultApp(workspaceId: string, path: string) {
   try {
     await client.call("files.open", { workspace: workspaceId, path });
   } catch (error) {
-    toast(`Could not open ${basename(path)}: ${errorMessage(error)}`, "error");
+    fileFailed("open", path, error);
   }
 }

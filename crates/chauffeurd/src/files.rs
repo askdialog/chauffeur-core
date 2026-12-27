@@ -137,15 +137,6 @@ fn list_dir(dir: &Path) -> (Vec<String>, bool) {
 
 /// The file at `path` (under the workspace folder), checked to stay inside its root.
 pub fn resolve(roots: &[Root], path: &str) -> Result<PathBuf> {
-    let real = resolve_entry(roots, path)?;
-    if !real.is_file() {
-        return Err(Error::BadRequest(format!("{path} is not a file")));
-    }
-    Ok(real)
-}
-
-/// The file or folder at `path` (under the workspace folder), checked to stay inside its root.
-fn resolve_entry(roots: &[Root], path: &str) -> Result<PathBuf> {
     let bad = || {
         Error::BadRequest(format!(
             "{path}: not a path under the workspace's repos or notes"
@@ -176,19 +167,42 @@ fn resolve_entry(roots: &[Root], path: &str) -> Result<PathBuf> {
     if !real.starts_with(&real_root) {
         return Err(bad());
     }
+    if !real.is_file() {
+        return Err(Error::BadRequest(format!("{path} is not a file")));
+    }
     Ok(real)
 }
 
-/// What Finder may be shown for `path`: a file or folder of the workspace (`<repo>/<path>`), or
-/// the absolute path of one inside any Chauffeur workspace (a link to another workspace's notes),
-/// symlinks resolved first so that none leads out.
-pub fn resolve_to_reveal(roots: &[Root], workspaces_dir: &Path, path: &str) -> Result<PathBuf> {
-    if !Path::new(path).is_absolute() {
-        return resolve_entry(roots, path);
-    }
-    let real = Path::new(path)
-        .canonicalize()
-        .map_err(|_| Error::not_found(path.to_string()))?;
+/// What Finder may be shown for `path`: a file or folder inside any Chauffeur workspace, by its
+/// absolute path (a link to another workspace's notes), or as an agent of `workspace` names it from
+/// where it works: that folder, which holds the repos, else one of its `roots`. Symlinks are
+/// resolved first so that none leads out.
+pub fn resolve_to_reveal(
+    workspace: &Path,
+    roots: &[Root],
+    workspaces_dir: &Path,
+    path: &str,
+) -> Result<PathBuf> {
+    // Joined to a folder, an absolute path stays as it is.
+    let real = match workspace.join(path).canonicalize() {
+        Ok(real) => real,
+        Err(_) if Path::new(path).is_absolute() => return Err(Error::not_found(path)),
+        Err(_) => {
+            let inside: Vec<(&str, PathBuf)> = roots
+                .iter()
+                .filter_map(|root| Some((&*root.name, root.dir.join(path).canonicalize().ok()?)))
+                .collect();
+            match inside.as_slice() {
+                [] => return Err(Error::not_found(path)),
+                [(_, real)] => real.clone(),
+                [(one, _), (other, _), ..] => {
+                    return Err(Error::BadRequest(format!(
+                        "{path} is in {one} and in {other}: open the one you want from Files"
+                    )));
+                }
+            }
+        }
+    };
     let base = workspaces_dir.canonicalize()?;
     // Inside a workspace's folder: the folder holding the workspaces is no workspace.
     if real == base || !real.starts_with(&base) {
@@ -492,11 +506,11 @@ mod tests {
 
         // A folder of the workspace, relative; another workspace's folder, absolute.
         assert_eq!(
-            resolve_to_reveal(&roots, &workspaces, "repo/src").unwrap(),
+            resolve_to_reveal(&mine, &roots, &workspaces, "repo/src").unwrap(),
             real(&mine.join("repo/src"))
         );
         assert_eq!(
-            resolve_to_reveal(&roots, &workspaces, other.to_str().unwrap()).unwrap(),
+            resolve_to_reveal(&mine, &roots, &workspaces, other.to_str().unwrap()).unwrap(),
             real(&other)
         );
         // Not the folder of the workspaces, nor anything beside it, nor a symlink leading out.
@@ -509,12 +523,77 @@ mod tests {
             "/nowhere/at/all",
         ] {
             assert!(
-                resolve_to_reveal(&roots, &workspaces, path).is_err(),
+                resolve_to_reveal(&mine, &roots, &workspaces, path).is_err(),
                 "{path}"
             );
         }
         // `files.read` still takes files only.
         assert!(resolve(&roots, "repo/src").is_err());
+    }
+
+    #[test]
+    fn finder_is_shown_a_path_as_an_agent_names_it_from_the_folder_it_works_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspaces = dir.path().join("workspaces");
+        let mine = workspaces.join("mine");
+        for file in [
+            "shots/home.png",
+            "web/dist/index.html",
+            "web/README.md",
+            "api/README.md",
+            ".chauffeur/qa/report.md",
+        ] {
+            let file = mine.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+        }
+        let roots = ["api", "web", ".chauffeur"].map(|name| root(&mine.join(name), name));
+        let shown = |path: &str| resolve_to_reveal(&mine, &roots, &workspaces, path);
+        for (named, file) in [
+            // Beside the repos, in the workspace's folder, where an agent starts.
+            ("shots/home.png", "shots/home.png"),
+            ("shots", "shots"),
+            ("web", "web"),
+            // Inside one repo, or the notes.
+            ("dist/index.html", "web/dist/index.html"),
+            ("dist/", "web/dist"),
+            ("qa/report.md", ".chauffeur/qa/report.md"),
+        ] {
+            assert_eq!(
+                shown(named).unwrap(),
+                mine.join(file).canonicalize().unwrap(),
+                "{named}"
+            );
+        }
+        // Inside two: which one is not to be guessed.
+        let several = shown("README.md");
+        assert!(matches!(several, Err(Error::BadRequest(_))), "{several:?}");
+        // Nowhere: a file deleted since, or that never was there.
+        for gone in [
+            "shots/gone.png",
+            "gone/home.png",
+            "gone.png",
+            "web/gone.png",
+        ] {
+            let gone = shown(gone);
+            assert!(matches!(gone, Err(Error::NotFound(_))), "{gone:?}");
+        }
+        // A link leading out of the workspaces is refused, wherever it is named from.
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(outside.join("private")).unwrap();
+        for link in ["escape", "web/leak"] {
+            std::os::unix::fs::symlink(&outside, mine.join(link)).unwrap();
+        }
+        for out in [
+            "escape",
+            "escape/private",
+            "web/leak",
+            "leak",
+            "leak/private",
+        ] {
+            let out = shown(out);
+            assert!(matches!(out, Err(Error::BadRequest(_))), "{out:?}");
+        }
     }
 
     #[test]

@@ -12,8 +12,9 @@ export type FileLinker = {
   resolve: (text: string) => FileRef | null;
   /**
    * Resolves against the files listed again: a file the agent made after the list was taken. A
-   * path spelled in full that the new list still lacks is asked to the daemon: it is a file of
-   * the workspace all the same when the list was cut short or git ignores it.
+   * path the new list still lacks is asked to the daemon, as spelled or inside each repo: it is a
+   * file of the workspace all the same when the list was cut short or git ignores it. Last, the
+   * only listed file whose path ends so, named from a folder inside a repo.
    */
   resolveFresh: (text: string) => Promise<FileRef | null>;
   /** A path inside the folder of the workspaces (a folder, another workspace's file) that Finder can show. */
