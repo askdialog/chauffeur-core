@@ -73,6 +73,11 @@ export class RpcCallError extends Error {
   }
 }
 
+/** The daemon answered with this error code. */
+export function hasCode(error: unknown, code: number): boolean {
+  return error instanceof RpcCallError && error.code === code;
+}
+
 /** True for the errors the daemon returns for methods that other people are still building. */
 export function isNotImplemented(error: unknown): boolean {
   return error instanceof RpcCallError && /not implemented/i.test(error.message);

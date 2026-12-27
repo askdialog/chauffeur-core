@@ -31,6 +31,7 @@ import type {
   MemoryWarning,
   ShareConnection,
 } from "@chauffeur/protocol";
+import { ErrorCode } from "@chauffeur/protocol";
 import { create } from "zustand";
 import { availableLayout, viewAvailable } from "@/lib/extensions";
 import { SIGN_IN_BANNER_KEY, visibleExtensions } from "@/lib/members";
@@ -48,7 +49,7 @@ import {
 } from "@/lib/connectors";
 import { openChats, shownChat, withoutChat } from "@/lib/chatTabs";
 import { drafts } from "@/lib/drafts";
-import { basename, buildIndex, type FileIndex } from "@/lib/files";
+import { basename, buildIndex, type FileIndex, filesEndingWith, type RevealTarget } from "@/lib/files";
 import { workspaceName } from "@/lib/format";
 import { standingWarning, warningNotification } from "@/lib/memoryGuard";
 import { hourly, stillOn, workerCopy } from "@/lib/workers";
@@ -75,7 +76,7 @@ import { mergeRepos } from "@/lib/repoPicker";
 import { DEFAULT_LAYOUT, defaultMain, LAYOUTS_KEY, parseLayouts, showView, type SplitLayout, type ViewId } from "@/lib/splitLayout";
 
 export { neighbourOf, orderedWorkspaces };
-import { type ConnectionState, DaemonClient, errorMessage } from "@/lib/rpc";
+import { type ConnectionState, DaemonClient, errorMessage, hasCode } from "@/lib/rpc";
 import { installErrorReports, rememberFailure, setErrorReports } from "./errorReports";
 import { toast } from "./toasts";
 
@@ -829,13 +830,34 @@ export function openFile(workspaceId: string, path: string, line: number | null 
   requestFiles(workspaceId, { kind: "open", path, line });
 }
 
-/** Shows a file of the workspace selected in Finder (its folder on Linux). */
-export async function revealFile(workspaceId: string, path: string) {
+/**
+ * Shows a file or folder of the workspace selected in Finder (its folder on Linux): the first of
+ * `targets` where something is.
+ */
+export async function revealFile(workspaceId: string, ...targets: RevealTarget[]) {
+  const [{ path, exact }, ...others] = targets;
   try {
-    await client.call("files.reveal", { workspace: workspaceId, path });
+    await client.call("files.reveal", { workspace: workspaceId, path, exact });
   } catch (error) {
-    toast(`Could not show ${basename(path)}: ${errorMessage(error)}`, "error");
+    const gone = hasCode(error, ErrorCode.NOT_FOUND);
+    if (gone && others.length > 0) return revealFile(workspaceId, ...others);
+    // Two files answer to the path: the daemon found them, or the list has them deeper.
+    if (hasCode(error, ErrorCode.CONFLICT)) return toast(errorMessage(error));
+    const index = get().fileIndex[workspaceId]?.index;
+    if (gone && index && filesEndingWith(path, index, null).length > 1) return toast(`Several files of this workspace are named ${path}: open the one you want from Files`);
+    fileFailed("show", path, error);
   }
+}
+
+/**
+ * Says why a file could not be shown or opened. One deleted since, or that never was where an agent
+ * said, is no failure of Chauffeur: it is said as such, not as an error, which would be reported.
+ */
+export function fileFailed(verb: "show" | "open", path: string, error: unknown) {
+  const name = basename(path.replace(/\/+$/, ""));
+  // The path as written, not its name alone: a file so named may be elsewhere in the workspace.
+  if (hasCode(error, ErrorCode.NOT_FOUND)) toast(path.startsWith("/") ? `${name} is no longer in its workspace` : `${path} is no longer in this workspace`);
+  else toast(`Could not ${verb} ${name}: ${errorMessage(error)}`, "error");
 }
 
 /** Opens the create dialog, for an exploration, or for a child workspace of `parent`. */

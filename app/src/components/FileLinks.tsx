@@ -12,8 +12,10 @@ export type FileLinker = {
   resolve: (text: string) => FileRef | null;
   /**
    * Resolves against the files listed again: a file the agent made after the list was taken. A
-   * path spelled in full that the new list still lacks is asked to the daemon: it is a file of
-   * the workspace all the same when the list was cut short or git ignores it.
+   * path the new list still lacks is asked to the daemon, beside the document that names it, as
+   * spelled, then inside each repo: it is a file of the workspace all the same when the list was
+   * cut short or git ignores it. Last, the only listed file whose path ends so, named from a
+   * folder inside a repo.
    */
   resolveFresh: (text: string) => Promise<FileRef | null>;
   /** A path inside the folder of the workspaces (a folder, another workspace's file) that Finder can show. */
@@ -33,6 +35,11 @@ export function useFileLinker(): FileLinker | null {
 }
 
 export const REVEAL_LABEL = isMac ? "Show in Finder" : "Show in folder";
+
+/** The tooltip of a `text` that opens `ref`: the file's path, or the text while two may be meant. */
+export function openLabel(ref: FileRef, text: string): string {
+  return `Open ${ref.orElse ? text : `${ref.path}${ref.line ? `:${ref.line}` : ""}`}`;
+}
 
 /**
  * A right-click menu for a file of the workspace: open it in the Files tab, or show it in

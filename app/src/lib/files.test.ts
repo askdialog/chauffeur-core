@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ancestors, buildIndex, buildTree, exactFileRef, filterFiles, imagePath, resolveFileRef, resolveWorkspacesPath } from "./files";
+import { ancestors, besideDocument, besideFileRef, buildIndex, buildTree, exactFileRef, filesEndingWith, filterFiles, imagePath, resolveDocumentRef, resolveFileRef, resolveWorkspacesPath, unlistedFileRefs } from "./files";
 
 const index = buildIndex([
   {
@@ -67,6 +67,51 @@ describe("file references in chats", () => {
     for (const text of ["src/app.tsx", "notes.md", "web", "web/", "/Users/me/chauffeur/workspaces/other/web/a.ts", "web/../api/a.py"]) {
       expect(exactFileRef(text, index, ws)).toBeNull();
     }
+  });
+
+  test("a path the list lacks may be inside any root, a bare name or a way out in none", () => {
+    expect(unlistedFileRefs("web/dist/app.js:12", index, ws)).toEqual([{ path: "web/dist/app.js", line: 12 }]);
+    expect(unlistedFileRefs("dist/app.js:12", index, ws)).toEqual([
+      { path: "web/dist/app.js", line: 12 },
+      { path: "api/dist/app.js", line: 12 },
+      { path: ".chauffeur/dist/app.js", line: 12 },
+    ]);
+    for (const text of ["app.js", "../dist/app.js", "/etc/hosts", "https://example.com/a.js"]) {
+      expect(unlistedFileRefs(text, index, ws)).toEqual([]);
+    }
+  });
+
+  test("a path from a folder inside a repo names the files that end with it, by whole names", () => {
+    expect(filesEndingWith("search/facets.ts:4", index, ws)).toEqual([{ path: "web/src/search/facets.ts", line: 4 }]);
+    expect(filesEndingWith("README.md", index, ws).map((ref) => ref.path)).toEqual(["web/README.md", "api/README.md"]);
+    expect(filesEndingWith("arch/facets.ts", index, ws)).toEqual([]);
+    expect(filesEndingWith("search", index, ws)).toEqual([]);
+  });
+
+  test("a path in a document is read from the document's folder, inside the workspace", () => {
+    expect(besideDocument("shots/a b.png", ".chauffeur/qa/report.md")).toBe(".chauffeur/qa/shots/a b.png");
+    expect(besideDocument("./shots/", "web/guide.md")).toBe("web/shots");
+    expect(besideDocument("../../api/a.ts", "web/docs/guide.md")).toBe("api/a.ts");
+    // An empty part is no folder: neither one to go up from, nor the root of the disk.
+    expect(besideDocument("..//../api//a.ts", "web/docs/guide.md")).toBe("api/a.ts");
+    expect(besideDocument("../..//Users/me/a.md", "web/docs/guide.md")).toBe("Users/me/a.md");
+    for (const path of ["/tmp/a.png", "file:///tmp/a.png"]) expect(besideDocument(path, "web/docs/guide.md")).toBeNull();
+    for (const above of ["../../../api/a.ts", "../../..//Users/me/a.md", "..//..//..//a.ts", "a/../../../../a.ts"]) {
+      expect(besideDocument(above, "web/docs/guide.md")).toBeNull();
+    }
+    expect(besideDocument("shots/a.png", null)).toBeNull();
+    expect(besideFileRef("`../b.md#L3`", "web/docs/guide.md")).toEqual({ path: "web/b.md", line: 3 });
+    expect(besideFileRef("npm run build", "web/docs/guide.md")).toBeNull();
+  });
+
+  test("a document's text names the file beside it, else one elsewhere once nothing is there", () => {
+    const named = (text: string, document: string | null) => resolveDocumentRef(text, document, index, ws);
+    expect(named("facets.ts:4", "web/src/search/notes.md")).toEqual({ path: "web/src/search/facets.ts", line: 4 });
+    expect(named("facets.ts:4", "web/docs/notes.md")).toEqual({ path: "web/docs/facets.ts", line: 4, orElse: { path: "web/src/search/facets.ts", line: 4 } });
+    expect(named("facets.ts:4", null)).toEqual({ path: "web/src/search/facets.ts", line: 4 });
+    expect(named("gone.ts", "web/docs/notes.md")).toBeNull();
+    // Beside the repos: not the only repo's root file of that name.
+    expect(named("../../package.json", "web/docs/notes.md")).toBeNull();
   });
 
   test("refuses what is ambiguous, missing or not a path", () => {

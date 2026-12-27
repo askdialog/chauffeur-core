@@ -873,7 +873,9 @@ impl WorkspaceManager {
                 "choose repos or no_repos, not both".into(),
             ));
         }
-        if params.no_repos && params.chat_kind != Some(ChatKind::Design) {
+        // A review whose day has no repo left still has conversations to read.
+        let review = matches!(claim, Some(crate::store::Claim::Review(..)));
+        if params.no_repos && params.chat_kind != Some(ChatKind::Design) && !review {
             return Err(Error::BadRequest(
                 "only a design can be created without repos: pick at least one repo".into(),
             ));

@@ -797,7 +797,14 @@ fn workspace_repos(d: &Daemon, workspace_id: &str) -> Result<Vec<String>> {
 pub async fn create(d: &Arc<Daemon>, params: RoutineCreateParams) -> Result<RoutineInfo> {
     let source = d.chats.resolve(&params.chat)?;
     let source_ws = d.workspaces.row(&source.workspace_id)?;
-    let repos = workspace_repos(d, &source_ws.id)?;
+    // By what finds each repo again: a folder's name alone may be another owner's repo.
+    let repos = d
+        .store
+        .worktrees_of(&source_ws.id)?
+        .iter()
+        .filter(|t| !t.removed && t.origin == WorktreeOrigin::Workspace)
+        .map(|t| d.repos.reference_of(&t.repo, Path::new(&t.clone_path)))
+        .collect::<Result<Vec<_>>>()?;
     if repos.is_empty() {
         return Err(Error::BadRequest(
             "the chat's workspace has no repo, and a routine runs in one: start from a chat with repos".into(),

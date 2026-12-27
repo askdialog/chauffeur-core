@@ -12,7 +12,7 @@ def scope(paths):
         # These inputs cross the Rust/TypeScript boundary, including a Rust include_str!.
         if path.startswith("protocol-ts/") or path in {
             "sidecar/src/version.ts", "sidecar/src/package-crypto.ts",
-            "sidecar/src/agents/context-files.ts",
+            "sidecar/src/agents/context-files.ts", "app/src/lib/files.ts",
         }:
             rust = javascript = True
         elif path.startswith("app/src-tauri/"):

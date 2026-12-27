@@ -1218,7 +1218,7 @@ methods! {
         #[serde(rename = "files.reveal")]
         #[access(Any)]
         #[relay(Here)]
-        FilesReveal(FileReadParams) -> EmptyParams,
+        FilesReveal(FileRevealParams) -> EmptyParams,
         #[serde(rename = "terminal.open")]
         #[access(User)]
         #[relay(Act)]
@@ -3642,6 +3642,18 @@ pub struct RenameWorkspaceParams {
 pub struct FileReadParams {
     pub workspace: String,
     pub path: String,
+}
+
+/// A file or folder to show: by its path under the workspace folder, as an agent names it from
+/// inside a repo or the notes, or by the absolute path of one of any workspace.
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct FileRevealParams {
+    pub workspace: String,
+    pub path: String,
+    /// `path` is under the workspace folder: when nothing is there, no repo is looked into.
+    #[serde(default)]
+    pub exact: bool,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]

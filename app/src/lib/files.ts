@@ -2,7 +2,7 @@
 // the file references agents write in chats (`web/src/a.ts:42`, absolute paths…).
 // Paths are under the workspace folder: `<root>/<path>`, a root being a repo or `.chauffeur`.
 
-import type { FileRoot } from "@chauffeur/protocol";
+import type { FileRevealParams, FileRoot } from "@chauffeur/protocol";
 
 export type FileIndex = {
   roots: FileRoot[];
@@ -121,32 +121,70 @@ function matchScore(path: string, query: string): number | null {
   return score - path.length / 50;
 }
 
-export type FileRef = { path: string; line: number | null };
+export type FileRef = {
+  path: string;
+  line: number | null;
+  /** The file meant when none is at `path`, which no list holds: only asking the daemon tells. */
+  orElse?: FileRef;
+};
 
 /** macOS resolves /tmp and /var to /private/tmp and /private/var: agents may report either. */
 export function withoutPrivate(path: string): string {
   return path.replace(/^\/private(?=\/(?:tmp|var)\/)/, "");
 }
 
+/** The path a reference spells and the line it ends with (`:42`, `:42:7`, `#L42`). */
+export function splitLine(ref: string): FileRef {
+  const end = /#L(\d+)(?:-L?\d+)?$/.exec(ref) ?? /:(\d+)(?::\d+)?(?:-\d+)?$/.exec(ref);
+  return end ? { path: ref.slice(0, end.index), line: Number(end[1]) } : { path: ref, line: null };
+}
+
+/**
+ * The path `path` names from the folder of the `document` that writes it, as its images do. Null
+ * for an absolute path, one that leads out of the workspace, or a text of no document (a chat's).
+ */
+export function besideDocument(path: string, document: string | null): string | null {
+  if (!document || /^(\/|file:\/\/)/.test(path)) return null;
+  const beside: string[] = [];
+  for (const part of `${dirname(document)}/${path}`.split("/")) {
+    // An empty part (`a//b`) names no folder: kept first, it would make the path absolute.
+    if (part === "" || part === ".") continue;
+    if (part !== "..") beside.push(part);
+    else if (beside.pop() === undefined) return null;
+  }
+  return beside.join("/");
+}
+
+/** A path Finder is asked to show: under the workspace folder and nowhere else when `exact`. */
+export type RevealTarget = Omit<FileRevealParams, "workspace">;
+
+/**
+ * What to ask Finder for, in order, to show the path a piece of a document's text spells: the one
+ * beside the document, then as written, which may be inside a repo. A relative path stays so: an
+ * absolute one may be in another workspace.
+ */
+export function revealTargets(text: string, document: string | null): RevealTarget[] {
+  const { path } = splitLine(text);
+  const beside = besideDocument(path, document);
+  const written = { path, exact: false };
+  return beside ? [{ path: beside, exact: true }, written] : [written];
+}
+
+/** `besideDocument` for a piece of the document's text, which may end with a line. */
+export function besideFileRef(text: string, document: string | null): FileRef | null {
+  const parsed = parseFileRef(text, null);
+  const path = parsed && besideDocument(parsed.path, document);
+  return path ? { path, line: parsed.line } : null;
+}
+
 /**
  * The path a piece of chat text spells, relative to the workspace folder when it is absolute, with
- * its line (`:42`, `:42:7`, `#L42`). Null for a URL, a text with a space or a path outside the
- * workspace.
+ * its line. Null for a URL, a text with a space or a path outside the workspace.
  */
 function parseFileRef(text: string, workspacePath: string | null): FileRef | null {
-  let ref = text.trim().replace(/^file:\/\//, "").replace(/^["'`(<]+|[)"'`>.,;:]+$/g, "");
-  let line: number | null = null;
-  const anchor = /#L(\d+)(?:-L?\d+)?$/.exec(ref);
-  if (anchor) {
-    line = Number(anchor[1]);
-    ref = ref.slice(0, anchor.index);
-  } else {
-    const suffix = /:(\d+)(?::\d+)?(?:-\d+)?$/.exec(ref);
-    if (suffix) {
-      line = Number(suffix[1]);
-      ref = ref.slice(0, suffix.index);
-    }
-  }
+  const spelled = splitLine(text.trim().replace(/^file:\/\//, "").replace(/^["'`(<]+|[)"'`>.,;:]+$/g, ""));
+  const { line } = spelled;
+  let ref = spelled.path;
   if (!ref || ref.includes(" ") || /^[a-z]+:\/\//i.test(ref)) return null;
   if (ref.startsWith("/")) {
     const base = workspacePath && withoutPrivate(workspacePath.replace(/\/$/, ""));
@@ -177,6 +215,19 @@ export function resolveFileRef(text: string, index: FileIndex, workspacePath: st
 }
 
 /**
+ * The file a piece of a `document`'s text names: the one beside the document, else as in a chat
+ * (`resolveFileRef`). One that no list has beside it may be there all the same: the other is then
+ * its `orElse`.
+ */
+export function resolveDocumentRef(text: string, document: string | null, index: FileIndex, workspacePath: string | null): FileRef | null {
+  const elsewhere = resolveFileRef(text, index, workspacePath);
+  const beside = besideFileRef(text, document);
+  if (!beside) return elsewhere;
+  if (index.set.has(beside.path)) return beside;
+  return elsewhere && { ...beside, orElse: elsewhere };
+}
+
+/**
  * The path a piece of chat text spells in full, under one of the workspace's roots
  * (`web/src/a.ts`, `.chauffeur/notes.md`, an absolute path inside the workspace), whether or not
  * the list of files holds it: the list stops at a number of files per root and leaves out what
@@ -188,6 +239,26 @@ export function exactFileRef(text: string, index: FileIndex, workspacePath: stri
   const [root, ...rest] = parsed.path.split("/");
   const isUnderRoot = rest.length > 0 && index.roots.some((r) => r.name === root);
   return isUnderRoot && rest.every((part) => part !== "" && part !== "..") ? parsed : null;
+}
+
+/**
+ * Where a path the list lacks may be: as spelled when that is in full (`exactFileRef`), else inside
+ * each root, as an agent names a file from the repo it works in. None for a bare name.
+ */
+export function unlistedFileRefs(text: string, index: FileIndex, workspacePath: string | null): FileRef[] {
+  const exact = exactFileRef(text, index, workspacePath);
+  if (exact) return [exact];
+  const parsed = parseFileRef(text, workspacePath);
+  if (!parsed?.path.includes("/") || parsed.path.split("/").includes("..")) return [];
+  return index.roots.map((root) => ({ path: `${root.name}/${parsed.path}`, line: parsed.line }));
+}
+
+/** The listed files whose path ends with the one `text` spells, as an agent names a file from a folder inside a repo. */
+export function filesEndingWith(text: string, index: FileIndex, workspacePath: string | null): FileRef[] {
+  const parsed = parseFileRef(text, workspacePath);
+  if (!parsed) return [];
+  const named = index.byName.get(basename(parsed.path)) ?? [];
+  return named.filter((path) => `/${path}`.endsWith(`/${parsed.path}`)).map((path) => ({ path, line: parsed.line }));
 }
 
 /**

@@ -2635,6 +2635,16 @@ impl Store {
         envelopes(rows)
     }
 
+    /// The warnings a workspace was given, oldest first.
+    pub fn workspace_warnings(&self, workspace_id: &str) -> Result<Vec<String>> {
+        self.read(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT json_extract(payload, '$.event.event.message') FROM events WHERE workspace_id = ?1 AND chat_id IS NULL AND {EVENT_TYPE} = 'warning' ORDER BY seq"
+            ))?;
+            stmt.query_map(params![workspace_id], |row| row.get(0))?.collect()
+        })
+    }
+
     // --- chat queues ---
 
     pub fn queue_of(&self, chat_id: &str) -> Result<Vec<QueuedMessage>> {

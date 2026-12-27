@@ -115,13 +115,14 @@ pub(super) fn group_projects(group: &str) -> String {
 pub(super) const ACCOUNT_PROJECTS: &str = "projects?membership=true";
 
 /// The projects to pick from: the main group's (its subgroups' included) and, with `sources`,
-/// every project the account is a member of. Fails only when nothing could be listed.
+/// every project the account is a member of. Fails only when nothing could be listed; with one list
+/// missing, says why.
 pub(super) async fn fetch_repos(
     host: &str,
     main: &str,
     sources: bool,
     env: &ShellEnv,
-) -> anyhow::Result<Vec<CachedRepo>> {
+) -> anyhow::Result<(Vec<CachedRepo>, Option<String>)> {
     anyhow::ensure!(!host.is_empty(), "no GitLab host is set");
     let (main_listed, account_listed) = tokio::join!(
         async {
@@ -151,13 +152,15 @@ pub(super) async fn fetch_repos(
             Err(error) => errors.push(error),
         }
     }
+    let mut missed = None;
     if let Some(error) = errors.into_iter().next() {
         if by_name.is_empty() {
             return Err(error);
         }
         tracing::warn!(%error, "some GitLab projects could not be listed");
+        missed = Some(format!("{error:#}"));
     }
-    Ok(by_name.into_values().collect())
+    Ok((by_name.into_values().collect(), missed))
 }
 
 /// Clones `team/sub/project` from the GitLab over HTTPS: `glab auth login` made `glab` git's
@@ -187,10 +190,11 @@ pub(super) async fn clone_repo(
         .await
         .map_err(|error| anyhow::Error::from(error).context("running git clone"))?;
     if !output.status.success() {
-        return Err(Error::Unavailable(format!(
-            "could not clone {full_name}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+        return Err(super::clone_failed(
+            full_name,
+            &output.stderr,
+            "The project you were looking for could not be found",
+        ));
     }
     Ok(())
 }
