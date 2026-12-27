@@ -117,9 +117,7 @@ pub(crate) fn phone_reviews(mut value: Value) -> Result<Value> {
         info.insert("followups".into(), Value::Array(Vec::new()));
     }
     if too_large_for_a_phone(&value) {
-        return Err(Error::Unavailable(
-            "The weekly review is too large to show on the phone: open Reviews on your Mac. A decision sent was recorded there.".into(),
-        ));
+        return Err(Error::Unavailable("The weekly review is too large to show on the phone: open Reviews on your Mac. A decision sent was recorded there.".into()));
     }
     Ok(value)
 }
@@ -173,6 +171,34 @@ fn refuse_internal(daemon: &Daemon, call: &ClientCall) -> Result<()> {
     }
 }
 
+/// Builds what a call awaits out of the handler's frame, on the heap. In a debug build that frame
+/// holds the future of every call awaited there, whichever one runs, and transfers enter it twice:
+/// 900 KiB of a worker's 2 MiB, before each had its own, which a deep enough call overflowed.
+#[inline(never)]
+fn apart<'a, T, F>(
+    build: impl FnOnce() -> F,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>
+where
+    F: std::future::Future<Output = T> + Send + 'a,
+{
+    Box::pin(build())
+}
+
+/// The answer of a call that awaits one thing, built in the same way.
+#[inline(never)]
+fn answer<'a, T, E, F>(
+    build: impl FnOnce() -> F,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + 'a>>
+where
+    T: serde::Serialize,
+    Error: From<E>,
+    F: std::future::Future<Output = std::result::Result<T, E>> + Send + 'a,
+{
+    let answer = build();
+    Box::pin(async move { to_value(answer.await?) })
+}
+
+/// Each call that awaits does it in `answer` or `apart`, or in the handler of its family, boxed too.
 async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
     match call {
         ClientCall::DatabaseList(..)
@@ -211,13 +237,15 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::ExtensionsSet(p) => to_value(daemon.extensions.set(daemon, p)?),
         ClientCall::ExtensionsConfigure(p) => to_value(daemon.extensions.configure(daemon, p)?),
         ClientCall::ExtensionsManage(p) => to_value(daemon.extensions.manage(daemon, p)?),
-        ClientCall::ExtensionsCall(p) => daemon.extensions.call(p).await,
+        ClientCall::ExtensionsCall(p) => {
+            apart(move || async move { daemon.extensions.call(p).await }).await
+        }
         ClientCall::ExtensionsWatch(_) => Err(Error::BadRequest(
             "Extension views require a persistent connection; subscribe through the WebSocket"
                 .into(),
         )),
         ClientCall::IdentityState(_) => to_value(crate::identity::state(daemon)?),
-        ClientCall::IdentitySignIn(_) => to_value(crate::identity::sign_in(daemon).await?),
+        ClientCall::IdentitySignIn(_) => answer(|| crate::identity::sign_in(daemon)).await,
         ClientCall::IdentitySignOut(_) => to_value(crate::identity::sign_out(daemon)?),
         ClientCall::BoardGet(p) => to_value(crate::board::get(daemon, &p.workspace)?),
         ClientCall::BoardUpdate(p) => to_value(crate::board::update(
@@ -247,33 +275,42 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             to_value(crate::cloud_transfer_driver::machines(daemon))
         }
         ClientCall::CloudBackupRecoveryPlan(p) => {
-            to_value(crate::cloud_backup_recovery::plan(daemon, &p.workspace).await?)
+            answer(|| crate::cloud_backup_recovery::plan(daemon, &p.workspace)).await
         }
         ClientCall::CloudBackupRecover(p) => {
-            to_value(crate::cloud_backup_recovery::recover(daemon, p).await?)
+            answer(|| crate::cloud_backup_recovery::recover(daemon, p)).await
         }
         ClientCall::CloudBackupRun(p) => {
-            to_value(crate::cloud_workspace_backup::run(daemon, &p.workspace).await?)
+            answer(|| crate::cloud_workspace_backup::run(daemon, &p.workspace)).await
         }
         ClientCall::WorkerList(_) => to_value(crate::workers::list(daemon)?),
-        ClientCall::WorkerCreate(p) => to_value(crate::workers::create(daemon, p).await?),
+        ClientCall::WorkerCreate(p) => answer(|| crate::workers::create(daemon, p)).await,
         ClientCall::WorkerDelete(p) => to_value(crate::workers::delete(daemon, p)?),
-        ClientCall::WorkerLogin(p) => to_value(crate::worker_login::start(daemon, p).await?),
+        ClientCall::WorkerLogin(p) => answer(|| crate::worker_login::start(daemon, p)).await,
         ClientCall::WorkerLoginCode(p) => {
-            crate::worker_login::code(daemon, p).await?;
-            Ok(Value::Null)
+            apart(move || async move {
+                crate::worker_login::code(daemon, p).await?;
+                Ok(Value::Null)
+            })
+            .await
         }
         ClientCall::WorkerLoginCancel(p) => {
-            crate::worker_login::cancel(daemon, p).await?;
-            Ok(Value::Null)
+            apart(move || async move {
+                crate::worker_login::cancel(daemon, p).await?;
+                Ok(Value::Null)
+            })
+            .await
         }
-        ClientCall::WorkerUsage(p) => to_value(crate::worker_login::usage(daemon, &p.name).await?),
+        ClientCall::WorkerUsage(p) => answer(|| crate::worker_login::usage(daemon, &p.name)).await,
         ClientCall::MobileStatus(_) => to_value(daemon.mobile.status(&daemon.store)?),
         ClientCall::MobileConfigure(params) => {
-            if params.enabled && daemon.mobile.managed(&params.relay) {
-                daemon.mobile.verify_access(daemon, &params.relay).await?;
-            }
-            to_value(daemon.mobile.configure(&daemon.store, params)?)
+            apart(move || async move {
+                if params.enabled && daemon.mobile.managed(&params.relay) {
+                    daemon.mobile.verify_access(daemon, &params.relay).await?;
+                }
+                to_value(daemon.mobile.configure(&daemon.store, params)?)
+            })
+            .await
         }
         call @ (ClientCall::RemotePushGet(_)
         | ClientCall::RemotePushSet(_)
@@ -303,16 +340,19 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             })
         }
         ClientCall::ReposList(params) => {
-            let listing = daemon
-                .repos
-                .listing(params.refresh, &daemon.shell_env)
-                .await?;
-            to_value(ReposListResult {
-                repos: listing.repos,
-                github_sources: Some(daemon.settings.get().github_sources),
-                refreshed_at: listing.refreshed_at,
-                github_error: listing.github_error,
+            apart(move || async move {
+                let listing = daemon
+                    .repos
+                    .listing(params.refresh, &daemon.shell_env)
+                    .await?;
+                to_value(ReposListResult {
+                    repos: listing.repos,
+                    github_sources: Some(daemon.settings.get().github_sources),
+                    refreshed_at: listing.refreshed_at,
+                    github_error: listing.github_error,
+                })
             })
+            .await
         }
         ClientCall::ReposCached(params) => {
             if params.refresh {
@@ -327,18 +367,21 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             })
         }
         ClientCall::ReposPage(params) => {
-            to_value(daemon.repos.page(params, &daemon.shell_env).await?)
+            answer(|| daemon.repos.page(params, &daemon.shell_env)).await
         }
         ClientCall::ReposCreate(params) => {
-            let account = daemon.github.status().await.account;
-            to_value(
-                daemon
-                    .repos
-                    .create(params, account.as_deref(), &daemon.shell_env)
-                    .await?,
-            )
+            apart(move || async move {
+                let account = daemon.github.status().await.account;
+                to_value(
+                    daemon
+                        .repos
+                        .create(params, account.as_deref(), &daemon.shell_env)
+                        .await?,
+                )
+            })
+            .await
         }
-        ClientCall::WorkspaceCreate(params) => to_value(daemon.workspaces.create(params).await?),
+        ClientCall::WorkspaceCreate(params) => answer(|| daemon.workspaces.create(params)).await,
         ClientCall::WorkspaceList(params) => to_value(WorkspacesResult {
             workspaces: daemon
                 .workspaces
@@ -346,33 +389,32 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             sections: sections::list(daemon)?,
         }),
         ClientCall::WorkspaceSearchArchived(params) => {
-            to_value(daemon.search.search_archived(params.query).await?)
+            answer(|| daemon.search.search_archived(params.query)).await
         }
-        ClientCall::SearchQuery(params) => to_value(daemon.search.query(params).await?),
-        ClientCall::SearchStatus(_) => to_value(daemon.search.status().await?),
+        ClientCall::SearchQuery(params) => answer(|| daemon.search.query(params)).await,
+        ClientCall::SearchStatus(_) => answer(|| daemon.search.status()).await,
         ClientCall::WorkspaceGet(params) => to_value(daemon.workspaces.get(&params.workspace)?),
         ClientCall::ServicesGet(p) => {
             to_value(crate::workspace_dev_services::get(daemon, &p.workspace)?)
         }
         ClientCall::ServicesDetect(p) => {
-            to_value(crate::workspace_dev_services::detect(daemon, &p.workspace).await?)
+            answer(|| crate::workspace_dev_services::detect(daemon, &p.workspace)).await
         }
         ClientCall::ServicesSave(p) => {
-            to_value(crate::workspace_dev_services::save(daemon, p).await?)
+            answer(|| crate::workspace_dev_services::save(daemon, p)).await
         }
         ClientCall::PreviewsList(p) => {
-            to_value(crate::workspace_previews::list(daemon, &p.workspace).await?)
+            answer(|| crate::workspace_previews::list(daemon, &p.workspace)).await
         }
-        ClientCall::WorkspaceAddRepo(params) => to_value(
-            daemon
-                .workspaces
-                .add_repo(&params.workspace, &params.repo)
-                .await?,
-        ),
+        ClientCall::WorkspaceAddRepo(params) => {
+            answer(|| daemon.workspaces.add_repo(&params.workspace, &params.repo)).await
+        }
         // Moved to another machine, it comes back first, then is archived here.
         ClientCall::WorkspaceArchive(params)
-            if let Some(info) =
-                crate::cloud_transfer_driver::archive_moved(daemon, &params.workspace).await? =>
+            if let Some(info) = apart(|| {
+                crate::cloud_transfer_driver::archive_moved(daemon, &params.workspace)
+            })
+            .await? =>
         {
             to_value(info)
         }
@@ -381,17 +423,12 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
                 .workspaces
                 .archive_in_background(&params.workspace, params.force)?,
         ),
-        ClientCall::WorkspaceArchive(params) => to_value(
-            daemon
-                .workspaces
-                .archive(&params.workspace, params.force)
-                .await?,
-        ),
-        ClientCall::WorkspaceRestore(params) => {
-            to_value(daemon.workspaces.restore(&params.workspace).await?)
+        ClientCall::WorkspaceArchive(params) => {
+            answer(|| daemon.workspaces.archive(&params.workspace, params.force)).await
         }
-        // Built in a function of its own, on the heap: in a debug build each inline `.await`
-        // keeps its future's slot in this handler's frame, which transfers enter twice.
+        ClientCall::WorkspaceRestore(params) => {
+            answer(|| daemon.workspaces.restore(&params.workspace)).await
+        }
         call @ (ClientCall::RoutineList(_)
         | ClientCall::RoutineGet(_)
         | ClientCall::RoutineCreate(_)
@@ -413,82 +450,97 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::ReviewsFollowUp(_)
         | ClientCall::ReviewsDecide(_)
         | ClientCall::ReviewsUndo(_)
-        | ClientCall::ReviewsPrepareFix(_)) => Box::pin(handle_reviews(daemon, call)).await,
+        | ClientCall::ReviewsPrepareFix(_)) => apart(|| handle_reviews(daemon, call)).await,
         ClientCall::ConductorImport(params) => {
-            to_value(crate::conductor::import(daemon, params).await?)
+            answer(|| crate::conductor::import(daemon, params)).await
         }
-        // Boxed: in a debug build `handle`'s frame holds every branch's locals, and a transfer
-        // calls `handle` from inside itself (runtime.rs); the import's, inlined, overflowed a
-        // 2 MiB test thread.
         ClientCall::ClaudeCodeImport(params) => {
-            to_value(Box::pin(crate::claudecode::import(daemon, params)).await?)
+            answer(|| crate::claudecode::import(daemon, params)).await
         }
-        ClientCall::WorkspaceWait(params) => to_value(
-            daemon
-                .workspaces
-                .wait(
+        ClientCall::WorkspaceWait(params) => {
+            answer(|| {
+                daemon.workspaces.wait(
                     &params.workspace,
                     params.timeout_secs.map(Duration::from_secs),
                 )
-                .await?,
-        ),
-        ClientCall::WorktreeAdd(params) => {
-            to_value(daemon.workspaces.add_agent_worktrees(params).await?)
+            })
+            .await
         }
-        ClientCall::WorktreeRemove(params) => to_value(
-            daemon
-                .workspaces
-                .remove_agent_worktrees(&params.workspace, &params.target)
-                .await?,
-        ),
+        ClientCall::WorktreeAdd(params) => {
+            answer(|| daemon.workspaces.add_agent_worktrees(params)).await
+        }
+        ClientCall::WorktreeRemove(params) => {
+            answer(|| {
+                daemon
+                    .workspaces
+                    .remove_agent_worktrees(&params.workspace, &params.target)
+            })
+            .await
+        }
         call @ (ClientCall::SecurityAuditList(_)
         | ClientCall::SecurityAuditReport(_)
         | ClientCall::SecurityAuditCancel(_)) => handle_security_audits(daemon, call).await,
         ClientCall::ProcessList(params) => {
             to_value(daemon.workspaces.processes(&params.workspace)?)
         }
-        ClientCall::ProcessRun(params) => to_value(
-            daemon
-                .workspaces
-                .run_script(&params.workspace, &params.repo, params.name.as_deref())
-                .await?,
-        ),
-        ClientCall::SessionList(params) => to_value(LoginSessionsResult {
-            sessions: daemon.sessions.list(daemon, &params.workspace).await?,
-        }),
-        ClientCall::SessionCheck(params) => to_value(
-            daemon
-                .sessions
-                .check(daemon, &params.workspace, &params.name)
-                .await?,
-        ),
-        ClientCall::SessionEnsure(params) => {
-            to_value(daemon.sessions.ensure(daemon, params).await?)
+        ClientCall::ProcessRun(params) => {
+            answer(|| {
+                daemon.workspaces.run_script(
+                    &params.workspace,
+                    &params.repo,
+                    params.name.as_deref(),
+                )
+            })
+            .await
         }
-        ClientCall::SessionLogin(params) => to_value(
-            daemon
-                .sessions
-                .login(
+        ClientCall::SessionList(params) => {
+            apart(move || async move {
+                to_value(LoginSessionsResult {
+                    sessions: daemon.sessions.list(daemon, &params.workspace).await?,
+                })
+            })
+            .await
+        }
+        ClientCall::SessionCheck(params) => {
+            answer(|| {
+                daemon
+                    .sessions
+                    .check(daemon, &params.workspace, &params.name)
+            })
+            .await
+        }
+        ClientCall::SessionEnsure(params) => {
+            answer(|| daemon.sessions.ensure(daemon, params)).await
+        }
+        ClientCall::SessionLogin(params) => {
+            answer(|| {
+                daemon.sessions.login(
                     daemon,
                     &params.workspace,
                     &params.name,
                     params.remote,
                     params.automatic_request.as_deref(),
                 )
-                .await?,
-        ),
+            })
+            .await
+        }
         ClientCall::ProcessSetup(params) => to_value(
             daemon
                 .workspaces
                 .retry_setup(&params.workspace, &params.process)?,
         ),
-        ClientCall::ProcessStop(params) => to_value(
-            daemon
-                .procs
-                .stop(&params.process)
-                .await
-                .ok_or_else(|| Error::not_found(format!("process {}", params.process)))?,
-        ),
+        ClientCall::ProcessStop(params) => {
+            apart(move || async move {
+                to_value(
+                    daemon
+                        .procs
+                        .stop(&params.process)
+                        .await
+                        .ok_or_else(|| Error::not_found(format!("process {}", params.process)))?,
+                )
+            })
+            .await
+        }
         ClientCall::ChatList(params) => to_value(ChatsResult {
             chats: daemon.chats.list(&params.workspace, params.all)?,
         }),
@@ -522,38 +574,45 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             daemon.chats.resume_failed_turns()?;
             to_value(EmptyParams {})
         }
-        ClientCall::DesignClaudePreview(params) => to_value(
-            crate::claude_artifact::read(daemon, &params.url)
-                .await?
-                .preview,
-        ),
+        ClientCall::DesignClaudePreview(params) => {
+            apart(move || async move {
+                to_value(
+                    crate::claude_artifact::read(daemon, &params.url)
+                        .await?
+                        .preview,
+                )
+            })
+            .await
+        }
         ClientCall::DesignCanvas(params) => to_value(crate::canvas::canvas(daemon, &params.chat)?),
         ClientCall::DesignResource(params) => {
-            to_value(crate::canvas::resource(daemon, params).await?)
+            answer(|| crate::canvas::resource(daemon, params)).await
         }
         ClientCall::DesignExport(params) => {
-            to_value(crate::design_export::export(daemon, &params).await?)
+            answer(|| crate::design_export::export(daemon, &params)).await
         }
         ClientCall::DesignComments(params) => {
-            to_value(crate::comments::list(daemon, &params.chat).await?)
+            answer(|| crate::comments::list(daemon, &params.chat)).await
         }
         ClientCall::DesignCommentAdd(params) => {
-            to_value(crate::comments::add(daemon, &params).await?)
+            answer(|| crate::comments::add(daemon, &params)).await
         }
         ClientCall::DesignCommentEdit(params) => {
-            to_value(crate::comments::edit(daemon, &params).await?)
+            answer(|| crate::comments::edit(daemon, &params)).await
         }
         ClientCall::DesignCommentDelete(params) => {
-            crate::comments::delete(daemon, &params).await?;
-            to_value(EmptyParams {})
+            apart(move || async move {
+                crate::comments::delete(daemon, &params).await?;
+                to_value(EmptyParams {})
+            })
+            .await
         }
         ClientCall::DesignCommentResolve(params) => {
-            to_value(crate::comments::resolve(daemon, &params).await?)
+            answer(|| crate::comments::resolve(daemon, &params)).await
         }
         ClientCall::DesignCommentsSend(params) => {
-            to_value(crate::comments::send(daemon, &params).await?)
+            answer(|| crate::comments::send(daemon, &params)).await
         }
-        // As with routines, sharing futures must not enlarge the reentrant transfer handler.
         call @ (ClientCall::DesignShareStart(_)
         | ClientCall::DesignShareUpdate(_)
         | ClientCall::DesignQuestions(_)
@@ -571,7 +630,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             to_value(daemon.shares.participants(&params.chat))
         }
         ClientCall::DesignShareState(params) => to_value(daemon.shares.state(&params.chat)?),
-        ClientCall::DesignImport(params) => to_value(daemon.shares.import(&params).await?),
+        ClientCall::DesignImport(params) => answer(|| daemon.shares.import(&params)).await,
         ClientCall::MentionsList(_) => to_value(daemon.mentions.list()),
         ClientCall::MentionsSeen(params) => to_value(daemon.mentions.seen(&params.id)?),
         ClientCall::InboxLater(_) => to_value(inbox::later(daemon, chrono::Utc::now())?),
@@ -586,16 +645,16 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             to_value(daemon.workspace_shares.state(&params.workspace)?)
         }
         ClientCall::WorkspaceShareStart(params) => {
-            to_value(daemon.workspace_shares.start(&params).await?)
+            answer(|| daemon.workspace_shares.start(&params)).await
         }
         ClientCall::WorkspaceShareUpdate(params) => {
-            to_value(daemon.workspace_shares.update(&params).await?)
+            answer(|| daemon.workspace_shares.update(&params)).await
         }
         ClientCall::WorkspaceShareStop(params) => {
-            to_value(daemon.workspace_shares.stop(&params.workspace).await?)
+            answer(|| daemon.workspace_shares.stop(&params.workspace)).await
         }
         ClientCall::WorkspaceSharePreview(params) => {
-            to_value(daemon.workspace_shares.preview(&params.url).await?)
+            answer(|| daemon.workspace_shares.preview(&params.url)).await
         }
         ClientCall::ChatSuggestions(params) => {
             to_value(daemon.workspace_shares.suggestions(&params.chat)?)
@@ -607,10 +666,10 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             to_value(daemon.workspace_shares.comments(&params.chat)?)
         }
         ClientCall::ChatShareCommentAdd(params) => {
-            to_value(daemon.workspace_shares.add_comment(&params).await?)
+            answer(|| daemon.workspace_shares.add_comment(&params)).await
         }
         ClientCall::ChatShareCommentDelete(params) => {
-            to_value(daemon.workspace_shares.delete_comment(&params).await?)
+            answer(|| daemon.workspace_shares.delete_comment(&params)).await
         }
         ClientCall::ChatQueueSet(params) => to_value(QueueResult {
             messages: daemon.chats.queue_set(&params.chat, &params.items)?,
@@ -649,20 +708,23 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             })
         }
         ClientCall::DiffGet(params) => {
-            let row = daemon.workspaces.row(&params.workspace)?;
-            let git = Git::new(daemon.shell_env.clone());
-            let worktrees: Vec<_> = daemon
-                .store
-                .worktrees_of(&row.id)?
-                .into_iter()
-                .filter(|w| !w.removed)
-                .filter(|w| params.repo.as_ref().is_none_or(|r| &w.repo == r))
-                .collect();
-            let mut repos = Vec::new();
-            for worktree in &worktrees {
-                repos.push(diff::repo_diff(&git, worktree, params.stat_only).await?);
-            }
-            to_value(DiffResult { repos })
+            apart(move || async move {
+                let row = daemon.workspaces.row(&params.workspace)?;
+                let git = Git::new(daemon.shell_env.clone());
+                let worktrees: Vec<_> = daemon
+                    .store
+                    .worktrees_of(&row.id)?
+                    .into_iter()
+                    .filter(|w| !w.removed)
+                    .filter(|w| params.repo.as_ref().is_none_or(|r| &w.repo == r))
+                    .collect();
+                let mut repos = Vec::new();
+                for worktree in &worktrees {
+                    repos.push(diff::repo_diff(&git, worktree, params.stat_only).await?);
+                }
+                to_value(DiffResult { repos })
+            })
+            .await
         }
         ClientCall::WorkspacePin(params) => {
             to_value(daemon.workspaces.pin(&params.workspace, params.pinned)?)
@@ -706,33 +768,37 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::WorkspaceMarkUnread(params) => {
             to_value(daemon.workspaces.mark_unread(&params.workspace)?)
         }
-        ClientCall::WorkspacePromote(params) => to_value(
-            daemon
-                .workspaces
-                .promote(&params.workspace, params.discard)
-                .await?,
-        ),
-        ClientCall::WorkspaceSetTickets(params) => to_value(
-            daemon
-                .workspaces
-                .set_tickets(&params.workspace, &params.tickets)
-                .await?,
-        ),
+        ClientCall::WorkspacePromote(params) => {
+            answer(|| daemon.workspaces.promote(&params.workspace, params.discard)).await
+        }
+        ClientCall::WorkspaceSetTickets(params) => {
+            answer(|| {
+                daemon
+                    .workspaces
+                    .set_tickets(&params.workspace, &params.tickets)
+            })
+            .await
+        }
         ClientCall::WorkspaceRename(params) => {
             to_value(daemon.workspaces.rename(&params.workspace, &params.title)?)
         }
-        ClientCall::WorkspaceRetitle(params) => to_value(
-            daemon
-                .chats
-                .regenerate_title(&params.workspace, params.last_messages)
-                .await?,
-        ),
-        ClientCall::FilesList(params) => {
-            let (_, roots) = file_roots(daemon, &params.workspace)?;
-            let git = Git::new(daemon.shell_env.clone());
-            to_value(FilesListResult {
-                roots: files::list(&git, &roots).await?,
+        ClientCall::WorkspaceRetitle(params) => {
+            answer(|| {
+                daemon
+                    .chats
+                    .regenerate_title(&params.workspace, params.last_messages)
             })
+            .await
+        }
+        ClientCall::FilesList(params) => {
+            apart(move || async move {
+                let (_, roots) = file_roots(daemon, &params.workspace)?;
+                let git = Git::new(daemon.shell_env.clone());
+                to_value(FilesListResult {
+                    roots: files::list(&git, &roots).await?,
+                })
+            })
+            .await
         }
         ClientCall::FilesDownload(params) => {
             if !crate::server::downloadable_path(&params.path) {
@@ -749,7 +815,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             to_value(with_preview(daemon, &row.id, content))
         }
         ClientCall::FilesComments(params) => {
-            to_value(crate::file_comments::list(daemon, &params.workspace, &params.path).await?)
+            answer(|| crate::file_comments::list(daemon, &params.workspace, &params.path)).await
         }
         call @ (ClientCall::DeckRead(_)
         | ClientCall::DeckChange(_)
@@ -766,17 +832,20 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::BrandsSetDefault(_)
         | ClientCall::ChatSetBrand(_)) => handle_deliverables(daemon, call).await,
         ClientCall::FilesCommentAdd(params) => {
-            to_value(crate::file_comments::add(daemon, &params).await?)
+            answer(|| crate::file_comments::add(daemon, &params)).await
         }
         ClientCall::FilesCommentEdit(params) => {
-            to_value(crate::file_comments::edit(daemon, &params).await?)
+            answer(|| crate::file_comments::edit(daemon, &params)).await
         }
         ClientCall::FilesCommentDelete(params) => {
-            crate::file_comments::delete(daemon, &params).await?;
-            to_value(EmptyParams {})
+            apart(move || async move {
+                crate::file_comments::delete(daemon, &params).await?;
+                to_value(EmptyParams {})
+            })
+            .await
         }
         ClientCall::FilesCommentResolve(params) => {
-            to_value(crate::file_comments::resolve(daemon, &params).await?)
+            answer(|| crate::file_comments::resolve(daemon, &params)).await
         }
         ClientCall::FilesCommentsSend(params) => to_value(crate::file_comments::send(
             daemon,
@@ -786,12 +855,9 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::FilesShareState(params) => {
             to_value(daemon.shares.file_state(&params.workspace, &params.path)?)
         }
-        ClientCall::FilesLinked(params) => to_value(
-            daemon
-                .shares
-                .linked(&params.workspace, &params.path)
-                .await?,
-        ),
+        ClientCall::FilesLinked(params) => {
+            answer(|| daemon.shares.linked(&params.workspace, &params.path)).await
+        }
         ClientCall::FilesWrite(params) => {
             let (row, roots) = file_roots(daemon, &params.workspace)?;
             let content = files::write(
@@ -804,33 +870,42 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             to_value(with_preview(daemon, &row.id, content))
         }
         ClientCall::FilesOpen(params) => {
-            let (_, roots) = file_roots(daemon, &params.workspace)?;
-            let file = files::resolve(&roots, &params.path)?;
-            if files::media_type(&file, &params.path).is_none() {
-                return Err(Error::BadRequest(format!(
-                    "{}: only a video, an audio file or a PDF opens in its default app",
-                    params.path
-                )));
-            }
-            open::open_default(daemon, &file).await?;
-            to_value(EmptyParams {})
+            apart(move || async move {
+                let (_, roots) = file_roots(daemon, &params.workspace)?;
+                let file = files::resolve(&roots, &params.path)?;
+                if files::media_type(&file, &params.path).is_none() {
+                    return Err(Error::BadRequest(format!(
+                        "{}: only a video, an audio file or a PDF opens in its default app",
+                        params.path
+                    )));
+                }
+                open::open_default(daemon, &file).await?;
+                to_value(EmptyParams {})
+            })
+            .await
         }
         ClientCall::FilesReveal(params) => {
-            let (row, roots) = file_roots(daemon, &params.workspace)?;
-            let file = files::resolve_to_reveal(
-                std::path::Path::new(&row.path),
-                &roots,
-                &daemon.paths.workspaces_dir,
-                &params.path,
-                params.exact,
-            )?;
-            open::reveal(daemon, &file).await?;
-            to_value(EmptyParams {})
+            apart(move || async move {
+                let (row, roots) = file_roots(daemon, &params.workspace)?;
+                let file = files::resolve_to_reveal(
+                    std::path::Path::new(&row.path),
+                    &roots,
+                    &daemon.paths.workspaces_dir,
+                    &params.path,
+                    params.exact,
+                )?;
+                open::reveal(daemon, &file).await?;
+                to_value(EmptyParams {})
+            })
+            .await
         }
         ClientCall::FilesSearch(params) => {
-            let (_, roots) = file_roots(daemon, &params.workspace)?;
-            let git = Git::new(daemon.shell_env.clone());
-            to_value(files::search(&git, &roots, &params).await?)
+            apart(move || async move {
+                let (_, roots) = file_roots(daemon, &params.workspace)?;
+                let git = Git::new(daemon.shell_env.clone());
+                to_value(files::search(&git, &roots, &params).await?)
+            })
+            .await
         }
         ClientCall::TerminalOpen(params) => {
             let row = daemon.workspaces.row(&params.workspace)?;
@@ -905,19 +980,19 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::PrMergeReady(_)
         | ClientCall::PrShipped(_)
         | ClientCall::PrCreate(_)) => handle_prs(daemon, call).await,
-        ClientCall::NewsState(_) => to_value(crate::news::state(daemon).await?),
+        ClientCall::NewsState(_) => answer(|| crate::news::state(daemon)).await,
         ClientCall::NewsMarkRead(params) => {
             daemon.store.mark_news_read(&params.ids)?;
             to_value(EmptyParams {})
         }
         ClientCall::NewsAddFeed(params) => {
-            to_value(crate::news::add_feed(daemon, &params.url).await?)
+            answer(|| crate::news::add_feed(daemon, &params.url)).await
         }
         ClientCall::NewsRemoveFeed(params) => {
-            to_value(crate::news::remove_feed(daemon, &params.url).await?)
+            answer(|| crate::news::remove_feed(daemon, &params.url)).await
         }
         ClientCall::NewsShowHackerNews(params) => {
-            to_value(crate::news::show_hacker_news(daemon, params.shown).await?)
+            answer(|| crate::news::show_hacker_news(daemon, params.shown)).await
         }
         ClientCall::LinearSearch(_)
         | ClientCall::LinearIssue(_)
@@ -935,128 +1010,171 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             ))
         }
         ClientCall::LinearSearch(params) => {
-            let query = params.query.as_deref();
-            let (issues, milestones) = tokio::join!(
-                daemon
-                    .linear
-                    .search(query, params.mine, params.limit.unwrap_or(20)),
-                async {
-                    if !params.milestones.unwrap_or(false) {
-                        return Vec::new();
-                    }
-                    // The tickets matter more: milestones Linear cannot list are left out.
+            apart(move || async move {
+                let query = params.query.as_deref();
+                let (issues, milestones) = tokio::join!(
                     daemon
                         .linear
-                        .milestones(query)
-                        .await
-                        .inspect_err(
-                            |error| tracing::warn!(%error, "could not list Linear milestones"),
-                        )
-                        .unwrap_or_default()
-                },
-            );
-            let mut issues = issues?;
-            for issue in &mut issues {
-                keep_known_repos(daemon, &mut issue.repos).await?;
-            }
-            to_value(LinearSearchResult { issues, milestones })
+                        .search(query, params.mine, params.limit.unwrap_or(20)),
+                    async {
+                        if !params.milestones.unwrap_or(false) {
+                            return Vec::new();
+                        }
+                        // The tickets matter more: milestones Linear cannot list are left out.
+                        daemon
+                            .linear
+                            .milestones(query)
+                            .await
+                            .inspect_err(
+                                |error| tracing::warn!(%error, "could not list Linear milestones"),
+                            )
+                            .unwrap_or_default()
+                    },
+                );
+                let mut issues = issues?;
+                for issue in &mut issues {
+                    keep_known_repos(daemon, &mut issue.repos).await?;
+                }
+                to_value(LinearSearchResult { issues, milestones })
+            })
+            .await
         }
         ClientCall::LinearIssue(params) => {
-            let mut issue = daemon.linear.issue(&params.identifier).await?.issue;
-            keep_known_repos(daemon, &mut issue.repos).await?;
-            to_value(issue)
+            apart(move || async move {
+                let mut issue = daemon.linear.issue(&params.identifier).await?.issue;
+                keep_known_repos(daemon, &mut issue.repos).await?;
+                to_value(issue)
+            })
+            .await
         }
         ClientCall::LinearStates(params) => {
-            let identifier = crate::linear::ticket_identifier(&params.identifier)?;
-            to_value(LinearStatesResult {
-                states: daemon.linear.states(&identifier).await?,
+            apart(move || async move {
+                let identifier = crate::linear::ticket_identifier(&params.identifier)?;
+                to_value(LinearStatesResult {
+                    states: daemon.linear.states(&identifier).await?,
+                })
             })
+            .await
         }
         ClientCall::LinearSetState(params) => {
-            let identifier = crate::linear::ticket_identifier(&params.identifier)?;
-            let mut issue = daemon.linear.set_state(&identifier, &params.state).await?;
-            keep_known_repos(daemon, &mut issue.repos).await?;
-            to_value(issue)
-        }
-        ClientCall::LinearProjects(params) => to_value(LinearProjectsResult {
-            projects: daemon
-                .linear
-                .projects(params.query.as_deref(), params.mine.unwrap_or(false))
-                .await?,
-        }),
-        ClientCall::LinearProject(params) => {
-            to_value(daemon.linear.project(&params.project).await?)
-        }
-        ClientCall::LinearViewer(_) => to_value(daemon.linear.viewer().await?),
-        ClientCall::LinearLoneIssues(params) => {
-            if let Some(since) = &params.completed_since {
-                chrono::DateTime::parse_from_rfc3339(since)
-                    .map_err(|_| Error::BadRequest(format!("{since:?} is not an RFC 3339 date")))?;
-            }
-            to_value(LinearIssuesResult {
-                issues: daemon
-                    .linear
-                    .lone_issues(params.completed_since.as_deref())
-                    .await?,
+            apart(move || async move {
+                let identifier = crate::linear::ticket_identifier(&params.identifier)?;
+                let mut issue = daemon.linear.set_state(&identifier, &params.state).await?;
+                keep_known_repos(daemon, &mut issue.repos).await?;
+                to_value(issue)
             })
+            .await
+        }
+        ClientCall::LinearProjects(params) => {
+            apart(move || async move {
+                to_value(LinearProjectsResult {
+                    projects: daemon
+                        .linear
+                        .projects(params.query.as_deref(), params.mine.unwrap_or(false))
+                        .await?,
+                })
+            })
+            .await
+        }
+        ClientCall::LinearProject(params) => {
+            answer(|| daemon.linear.project(&params.project)).await
+        }
+        ClientCall::LinearViewer(_) => answer(|| daemon.linear.viewer()).await,
+        ClientCall::LinearLoneIssues(params) => {
+            apart(move || async move {
+                if let Some(since) = &params.completed_since {
+                    chrono::DateTime::parse_from_rfc3339(since).map_err(|_| {
+                        Error::BadRequest(format!("{since:?} is not an RFC 3339 date"))
+                    })?;
+                }
+                to_value(LinearIssuesResult {
+                    issues: daemon
+                        .linear
+                        .lone_issues(params.completed_since.as_deref())
+                        .await?,
+                })
+            })
+            .await
         }
         ClientCall::LinearIssues(params) => {
-            if params.identifiers.len() > 50 {
-                return Err(Error::BadRequest("fifty issues at most".into()));
-            }
-            let identifiers = params
-                .identifiers
-                .iter()
-                .map(|identifier| crate::linear::ticket_identifier(identifier))
-                .collect::<Result<Vec<_>>>()?;
-            to_value(LinearIssuesResult {
-                issues: daemon.linear.graph_issues(&identifiers).await?,
+            apart(move || async move {
+                if params.identifiers.len() > 50 {
+                    return Err(Error::BadRequest("fifty issues at most".into()));
+                }
+                let identifiers = params
+                    .identifiers
+                    .iter()
+                    .map(|identifier| crate::linear::ticket_identifier(identifier))
+                    .collect::<Result<Vec<_>>>()?;
+                to_value(LinearIssuesResult {
+                    issues: daemon.linear.graph_issues(&identifiers).await?,
+                })
             })
+            .await
         }
-        ClientCall::UsageGet(params) => to_value(chauffeur_protocol::client::UsageResult {
-            agents: daemon.usage.get(daemon, params.refresh).await,
-            memory_take_up: crate::memory_pass::take_up::progress(daemon)?,
-        }),
-        ClientCall::AgentLogin(params) => to_value(
-            daemon
-                .usage
-                .login(daemon, params.agent, params.headless)
-                .await?,
-        ),
+        ClientCall::UsageGet(params) => {
+            apart(move || async move {
+                to_value(chauffeur_protocol::client::UsageResult {
+                    agents: daemon.usage.get(daemon, params.refresh).await,
+                    memory_take_up: crate::memory_pass::take_up::progress(daemon)?,
+                })
+            })
+            .await
+        }
+        ClientCall::AgentLogin(params) => {
+            answer(|| daemon.usage.login(daemon, params.agent, params.headless)).await
+        }
         ClientCall::AgentLoginCode(params) => {
-            daemon.usage.login_code(daemon, params).await?;
-            Ok(Value::Null)
+            apart(move || async move {
+                daemon.usage.login_code(daemon, params).await?;
+                Ok(Value::Null)
+            })
+            .await
         }
         ClientCall::AgentLoginCancel(params) => {
-            daemon.usage.login_cancel(daemon, params.agent).await?;
-            Ok(Value::Null)
+            apart(move || async move {
+                daemon.usage.login_cancel(daemon, params.agent).await?;
+                Ok(Value::Null)
+            })
+            .await
         }
         ClientCall::ModelsList(params) => {
-            // A workspace moved where this machine does not reach (not one of `[transfer]`): its
-            // agents' models are not this machine's.
-            if let Some(workspace) = &params.workspace
-                && let Some(machine) = crate::cloud_transfer_driver::moved_to(daemon, workspace)
-            {
-                return Err(Error::Conflict(format!(
-                    "This workspace runs on {machine}, which this machine does not reach: its models are listed there"
-                )));
-            }
-            to_value(ModelsListResult {
-                agents: daemon.models.list(daemon, params.refresh).await,
+            apart(move || async move {
+                // A workspace moved where this machine does not reach (not one of `[transfer]`): its
+                // agents' models are not this machine's.
+                if let Some(workspace) = &params.workspace
+                    && let Some(machine) = crate::cloud_transfer_driver::moved_to(daemon, workspace)
+                {
+                    return Err(Error::Conflict(format!("This workspace runs on {machine}, which this machine does not reach: its models are listed there")));
+                }
+                to_value(ModelsListResult {
+                    agents: daemon.models.list(daemon, params.refresh).await,
+                })
             })
+            .await
         }
-        ClientCall::CommandsList(params) => to_value(CommandsListResult {
-            commands: daemon
-                .chats
-                .commands(&params.workspace, params.agent)
-                .await?,
-        }),
-        ClientCall::CommandsForRepos(params) => to_value(CommandsListResult {
-            commands: daemon
-                .chats
-                .commands_for_repos(&params.repos, params.agent)
-                .await?,
-        }),
+        ClientCall::CommandsList(params) => {
+            apart(move || async move {
+                to_value(CommandsListResult {
+                    commands: daemon
+                        .chats
+                        .commands(&params.workspace, params.agent)
+                        .await?,
+                })
+            })
+            .await
+        }
+        ClientCall::CommandsForRepos(params) => {
+            apart(move || async move {
+                to_value(CommandsListResult {
+                    commands: daemon
+                        .chats
+                        .commands_for_repos(&params.repos, params.agent)
+                        .await?,
+                })
+            })
+            .await
+        }
         ClientCall::LoadoutGet(_) => to_value(LoadoutParams {
             entries: models::loadout(daemon)?,
         }),
@@ -1070,36 +1188,44 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             });
             to_value(params)
         }
-        ClientCall::SlackStatus(_) => to_value(daemon.slack.status().await?),
-        ClientCall::SlackLogin(_) => to_value(daemon.slack.login().await?),
-        ClientCall::SlackPoll(_) => to_value(daemon.slack.poll().await?),
-        ClientCall::SlackCancel(_) => to_value(daemon.slack.cancel().await?),
-        ClientCall::SlackLogout(_) => to_value(daemon.slack.logout().await?),
-        ClientCall::SlackReceive(params) => to_value(daemon.slack.receive(params).await?),
-        ClientCall::SlackContext(params) => to_value(daemon.slack.context(&params.link).await?),
-        ClientCall::SettingsGet(_) => to_value(crate::preferences::get(daemon).await?),
+        ClientCall::SlackStatus(_) => answer(|| daemon.slack.status()).await,
+        ClientCall::SlackLogin(_) => answer(|| daemon.slack.login()).await,
+        ClientCall::SlackPoll(_) => answer(|| daemon.slack.poll()).await,
+        ClientCall::SlackCancel(_) => answer(|| daemon.slack.cancel()).await,
+        ClientCall::SlackLogout(_) => answer(|| daemon.slack.logout()).await,
+        ClientCall::SlackReceive(params) => answer(|| daemon.slack.receive(params)).await,
+        ClientCall::SlackContext(params) => answer(|| daemon.slack.context(&params.link)).await,
+        ClientCall::SettingsGet(_) => answer(|| crate::preferences::get(daemon)).await,
         ClientCall::SettingsSet(params) => {
-            to_value(crate::preferences::set(daemon, *params).await?)
+            answer(|| crate::preferences::set(daemon, *params)).await
         }
         ClientCall::SettingsOpen(_) => {
-            crate::preferences::write_template(daemon)?;
-            open::open_file(daemon, daemon.settings.path()).await?;
-            to_value(EmptyParams {})
+            apart(move || async move {
+                crate::preferences::write_template(daemon)?;
+                open::open_file(daemon, daemon.settings.path()).await?;
+                to_value(EmptyParams {})
+            })
+            .await
         }
         call @ (ClientCall::SpotlightStatus(_)
         | ClientCall::SpotlightExclude(_)
         | ClientCall::SpotlightDismiss(_)) => handle_spotlight(daemon, call).await,
         ClientCall::PowerGet(_) => to_value(daemon.power.state()),
         ClientCall::ErrorsReport(params) => {
-            let mode = daemon.settings.get().error_reports;
-            to_value(daemon.error_reports.report(mode, params).await?)
+            apart(move || async move {
+                let mode = daemon.settings.get().error_reports;
+                to_value(daemon.error_reports.report(mode, params).await?)
+            })
+            .await
         }
         ClientCall::LogsExport(params) => {
-            to_value(crate::logs_export::export(daemon, params).await?)
+            answer(|| crate::logs_export::export(daemon, params)).await
         }
         ClientCall::MemoryGuardState(_) => to_value(daemon.memory_guard.state()),
         ClientCall::UpdateStatus(_) => to_value(daemon.updates.status()),
-        ClientCall::UpdateCheck(_) => to_value(daemon.updates.check_now(daemon).await),
+        ClientCall::UpdateCheck(_) => {
+            apart(move || async move { to_value(daemon.updates.check_now(daemon).await) }).await
+        }
         ClientCall::UpdateInstall(_) => to_value(daemon.updates.install(daemon)?),
         call @ (ClientCall::OllamaStatus(_)
         | ClientCall::OllamaInstall(_)
@@ -1108,7 +1234,9 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::CodexStatus(_)
         | ClientCall::CodexUpdate(_)
         | ClientCall::CodexReinstall(_)) => handle_local_tools(daemon, call).await,
-        ClientCall::GithubStatus(_) => to_value(daemon.github.status().await),
+        ClientCall::GithubStatus(_) => {
+            apart(move || async move { to_value(daemon.github.status().await) }).await
+        }
         ClientCall::GithubConnect(_) => {
             daemon.github.connect()?;
             to_value(EmptyParams {})
@@ -1118,23 +1246,31 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             to_value(EmptyParams {})
         }
         ClientCall::GithubDisconnect(_) => {
-            daemon.github.disconnect().await?;
-            to_value(EmptyParams {})
+            apart(move || async move {
+                daemon.github.disconnect().await?;
+                to_value(EmptyParams {})
+            })
+            .await
         }
-        ClientCall::GitlabStatus(_) => to_value(daemon.gitlab.status().await),
+        ClientCall::GitlabStatus(_) => {
+            apart(move || async move { to_value(daemon.gitlab.status().await) }).await
+        }
         ClientCall::GitlabConnect(params) => {
             daemon.gitlab.connect(params.token)?;
             to_value(EmptyParams {})
         }
         ClientCall::GitlabDisconnect(_) => {
-            daemon.gitlab.disconnect().await?;
-            to_value(EmptyParams {})
+            apart(move || async move {
+                daemon.gitlab.disconnect().await?;
+                to_value(EmptyParams {})
+            })
+            .await
         }
         ClientCall::GitInstall(_) => {
             crate::github::install_git()?;
             to_value(EmptyParams {})
         }
-        ClientCall::EnvReload(_) => to_value(crate::envreload::reload(daemon).await?),
+        ClientCall::EnvReload(_) => answer(|| crate::envreload::reload(daemon)).await,
         ClientCall::WorkspaceRemindLater(params) => {
             let mut rows = Vec::new();
             for key in &params.workspaces {
@@ -1163,7 +1299,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::OpenApps(_) => to_value(OpenAppsResult {
             apps: open::apps(daemon)?,
         }),
-        ClientCall::WorkspaceOpen(params) => to_value(open::open(daemon, &params).await?),
+        ClientCall::WorkspaceOpen(params) => answer(|| open::open(daemon, &params)).await,
         ClientCall::DaemonShutdown(_) => {
             daemon.shutdown.cancel();
             to_value(EmptyParams {})
@@ -1235,8 +1371,7 @@ fn handle_deliverables(
     })
 }
 
-/// The global instruction files: out of `handle_other`, whose poll frame is at the edge of a
-/// worker's stack in a debug build; their locals stay in this frame, gone once it returns.
+/// The global instruction files. Their locals stay in this frame, gone once it returns.
 #[inline(never)]
 fn handle_instructions(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
     match call {
@@ -1248,8 +1383,7 @@ fn handle_instructions(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> 
     }
 }
 
-/// The mobile host's device trust: out of `handle_other`, whose poll frame is at the edge of a
-/// worker's stack in a debug build; their locals stay in this frame, gone once it returns.
+/// The mobile host's device trust. Its locals stay in this frame, gone once it returns.
 #[inline(never)]
 fn handle_remote(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
     match call {
@@ -1276,7 +1410,7 @@ fn handle_remote(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
     }
 }
 
-/// Keep the PR futures off the dispatch stack when a transfer reenters it in debug builds.
+/// The pull requests of a workspace.
 #[inline(never)]
 fn handle_prs(
     daemon: &Arc<Daemon>,
@@ -1331,9 +1465,7 @@ fn handle_prs(
     })
 }
 
-/// Reviews: out of `handle_other`, whose poll frame is at the edge of a worker's stack when a
-/// transfer reenters it (each arm left there grows it in a debug build); boxed there for the same
-/// reason.
+/// Reviews.
 async fn handle_reviews(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
     match call {
         ClientCall::ReviewsInfo(_) => to_value(crate::reviews::info(daemon)?),
@@ -1356,8 +1488,7 @@ async fn handle_reviews(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value>
     }
 }
 
-/// Ollama and the Codex CLI: out of `handle_other`, whose poll frame is at the edge of a worker's
-/// stack when a transfer reenters it (each arm left there grows it in a debug build).
+/// Ollama and the Codex CLI.
 #[inline(never)]
 fn handle_local_tools(
     daemon: &Arc<Daemon>,
@@ -1386,8 +1517,7 @@ fn handle_local_tools(
     })
 }
 
-/// Spotlight's exclusion of the workspaces folder, out of `handle_other` for the same reason as
-/// `handle_local_tools`.
+/// Spotlight's exclusion of the workspaces folder.
 #[inline(never)]
 fn handle_spotlight(
     daemon: &Arc<Daemon>,
@@ -1409,8 +1539,7 @@ fn handle_spotlight(
     })
 }
 
-// Cancellation sends through a Codex chat. Construct that future outside the general dispatch
-// frame, which must still fit on a worker's stack when a cloud transfer reenters it.
+/// Security audits. A cancellation sends through their Codex chat.
 #[inline(never)]
 fn handle_security_audits(
     daemon: &Arc<Daemon>,
@@ -1433,8 +1562,7 @@ fn handle_security_audits(
     })
 }
 
-/// What is awaited of a chat: out of `handle_other`, whose poll frame is at the edge of a worker's
-/// stack, when a transfer reenters it for one.
+/// What is awaited of a chat.
 #[inline(never)]
 fn handle_chat_actions(
     daemon: &Arc<Daemon>,
@@ -1443,7 +1571,7 @@ fn handle_chat_actions(
     Box::pin(async move {
         match call {
             ClientCall::ChatClose(params) => {
-                to_value(daemon.chats.close(&params.chat, params.force).await?)
+                answer(|| daemon.chats.close(&params.chat, params.force)).await
             }
             ClientCall::ChatReopen(params) => to_value(daemon.chats.reopen(&params.chat)?),
             ClientCall::ChatSeen(params) => {
@@ -1451,81 +1579,85 @@ fn handle_chat_actions(
                 to_value(EmptyParams {})
             }
             ClientCall::ChatDelete(params) => {
-                to_value(daemon.chats.delete(&params.chat, params.force).await?)
+                answer(|| daemon.chats.delete(&params.chat, params.force)).await
             }
-            ClientCall::ChatFork(params) => to_value(
-                daemon
-                    .chats
-                    .fork(&params.chat, params.turn, params.agent)
-                    .await?,
-            ),
+            ClientCall::ChatFork(params) => {
+                answer(|| daemon.chats.fork(&params.chat, params.turn, params.agent)).await
+            }
             ClientCall::ChatSendConfirmed(params) => {
-                if params.client_id.is_none() || params.suggestion.is_some() {
-                    return Err(Error::BadRequest(
+                apart(move || async move {
+                    if params.client_id.is_none() || params.suggestion.is_some() {
+                        return Err(Error::BadRequest(
                         "A confirmed send requires a client identifier and cannot send a suggestion"
                             .into(),
                     ));
-                }
-                to_value(crate::chat_sends::send(daemon, &params).await?)
+                    }
+                    to_value(crate::chat_sends::send(daemon, &params).await?)
+                })
+                .await
             }
-            ClientCall::ChatSend(params) => match &params.suggestion {
-                Some(suggestion) => {
-                    to_value(daemon.workspace_shares.send(&params, suggestion).await?)
-                }
-                None => to_value(crate::chat_sends::send(daemon, &params).await?),
-            },
+            ClientCall::ChatSend(params) => {
+                apart(move || async move {
+                    match &params.suggestion {
+                        Some(suggestion) => {
+                            to_value(daemon.workspace_shares.send(&params, suggestion).await?)
+                        }
+                        None => to_value(crate::chat_sends::send(daemon, &params).await?),
+                    }
+                })
+                .await
+            }
             ClientCall::ChatShell(params) => {
-                to_value(daemon.chats.shell(&params.chat, &params.command).await?)
+                answer(|| daemon.chats.shell(&params.chat, &params.command)).await
             }
-            ClientCall::ChatCreate(params) => to_value(daemon.chats.create(params).await?),
+            ClientCall::ChatCreate(params) => answer(|| daemon.chats.create(params)).await,
             ClientCall::ChatQueueSend(params) => {
-                to_value(daemon.chats.queue_send(&params.chat, &params.id).await?)
+                answer(|| daemon.chats.queue_send(&params.chat, &params.id)).await
             }
-            ClientCall::ChatInterrupt(params) => to_value(match params.send_now {
-                true => daemon.chats.send_now(&params.chat).await?,
-                false => daemon.chats.interrupt(&params.chat).await?,
-            }),
-            ClientCall::ChatWithdrawMessage(params) => to_value(
-                daemon
-                    .chats
-                    .withdraw_message(&params.chat, &params.message_id)
-                    .await?,
-            ),
-            ClientCall::ChatStopTask(params) => to_value(
-                daemon
-                    .chats
-                    .stop_task(&params.chat, &params.task_id)
-                    .await?,
-            ),
-            ClientCall::ChatMcpConnect(params) => to_value(
-                daemon
-                    .chats
-                    .mcp_connect(&params.chat, &params.server)
-                    .await?,
-            ),
-            ClientCall::ChatContextUsage(params) => to_value(
-                daemon
-                    .chats
-                    .context_usage(&params.chat, params.detail)
-                    .await?,
-            ),
+            ClientCall::ChatInterrupt(params) => {
+                apart(move || async move {
+                    to_value(match params.send_now {
+                        true => daemon.chats.send_now(&params.chat).await?,
+                        false => daemon.chats.interrupt(&params.chat).await?,
+                    })
+                })
+                .await
+            }
+            ClientCall::ChatWithdrawMessage(params) => {
+                answer(|| {
+                    daemon
+                        .chats
+                        .withdraw_message(&params.chat, &params.message_id)
+                })
+                .await
+            }
+            ClientCall::ChatStopTask(params) => {
+                answer(|| daemon.chats.stop_task(&params.chat, &params.task_id)).await
+            }
+            ClientCall::ChatMcpConnect(params) => {
+                answer(|| daemon.chats.mcp_connect(&params.chat, &params.server)).await
+            }
+            ClientCall::ChatContextUsage(params) => {
+                answer(|| daemon.chats.context_usage(&params.chat, params.detail)).await
+            }
             ClientCall::ChatSubagentMessages(params) => {
-                to_value(daemon.chats.subagent_messages(params).await?)
+                answer(|| daemon.chats.subagent_messages(params)).await
             }
-            ClientCall::ChatRespond(params) => to_value(
-                daemon
-                    .chats
-                    .respond(&params.chat, &params.request_id, params.response)
-                    .await?,
-            ),
-            ClientCall::ChatConfigure(params) => to_value(daemon.chats.configure(params).await?),
+            ClientCall::ChatRespond(params) => {
+                answer(|| {
+                    daemon
+                        .chats
+                        .respond(&params.chat, &params.request_id, params.response)
+                })
+                .await
+            }
+            ClientCall::ChatConfigure(params) => answer(|| daemon.chats.configure(params)).await,
             _ => unreachable!("only chat actions reach this handler"),
         }
     })
 }
 
-// Construct the future in a separate frame: debug builds otherwise reserve all these
-// upload/authentication futures inside each general RPC dispatch, even for transfer calls.
+/// Shares of a design or a file, and their questions.
 #[inline(never)]
 fn handle_sharing(
     daemon: &Arc<Daemon>,
@@ -1565,8 +1697,7 @@ fn handle_sharing(
     })
 }
 
-/// A ticket's `## Repo` section is free text ("web-app (one sub-issue each)"): keep the words
-/// that name a repo Chauffeur knows.
+/// Automations.
 #[inline(never)]
 fn handle_routine(
     daemon: &Arc<Daemon>,
@@ -1581,40 +1712,43 @@ fn handle_routine(
                 to_value(crate::routines::get(daemon, &params.routine)?)
             }
             ClientCall::RoutineCreate(params) => {
-                to_value(crate::routines::create(daemon, params).await?)
+                answer(|| crate::routines::create(daemon, params)).await
             }
             ClientCall::RoutineCreateByHand(params) => {
-                to_value(crate::routines::create_by_hand(daemon, params).await?)
+                answer(|| crate::routines::create_by_hand(daemon, params)).await
             }
             ClientCall::RoutineUpdateSettings(params) => {
-                to_value(crate::routines::update_settings(daemon, params).await?)
+                answer(|| crate::routines::update_settings(daemon, params)).await
             }
             ClientCall::RoutineEdit(params) => {
-                to_value(crate::routines::edit(daemon, params).await?)
+                answer(|| crate::routines::edit(daemon, params)).await
             }
             ClientCall::RoutineRun(params) => {
-                to_value(crate::routines::run_now(daemon, &params.routine).await?)
+                answer(|| crate::routines::run_now(daemon, &params.routine)).await
             }
             ClientCall::RoutineDecide(params) => {
-                to_value(crate::proposals::decide(daemon, params).await?)
+                answer(|| crate::proposals::decide(daemon, params)).await
             }
             ClientCall::RoutineSetActive(params) => {
-                to_value(crate::routines::set_active(daemon, &params.routine, params.active).await?)
+                answer(|| crate::routines::set_active(daemon, &params.routine, params.active)).await
             }
             ClientCall::RoutineHistory(params) => {
                 to_value(crate::routines::history(daemon, &params.routine)?)
             }
             ClientCall::RoutineDelete(params) => {
-                to_value(chauffeur_protocol::routines::RoutinesResult {
-                    routines: crate::routines::delete(daemon, &params.routine).await?,
+                apart(move || async move {
+                    to_value(chauffeur_protocol::routines::RoutinesResult {
+                        routines: crate::routines::delete(daemon, &params.routine).await?,
+                    })
                 })
+                .await
             }
             ClientCall::RoutineSuggestions(_) => to_value(crate::find_routines::info(daemon)?),
             ClientCall::RoutineFind(params) => {
-                to_value(crate::find_routines::start(daemon, params).await?)
+                answer(|| crate::find_routines::start(daemon, params)).await
             }
             ClientCall::RoutineSuggestionCreate(params) => {
-                to_value(crate::find_routines::create(daemon, &params.suggestion).await?)
+                answer(|| crate::find_routines::create(daemon, &params.suggestion)).await
             }
             ClientCall::RoutineSuggestionSet(params) => to_value(crate::find_routines::set(
                 daemon,
@@ -1626,6 +1760,8 @@ fn handle_routine(
     })
 }
 
+/// A ticket's `## Repo` section is free text ("web-app (one sub-issue each)"): keep the words
+/// that name a repo Chauffeur knows.
 async fn keep_known_repos(daemon: &Arc<Daemon>, repos: &mut Vec<String>) -> Result<()> {
     if repos.is_empty() {
         return Ok(());
