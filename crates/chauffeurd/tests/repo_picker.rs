@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use chauffeur_protocol::client::{ClientCall, ReposListResult, ReposPageResult};
+use chauffeur_protocol::client::{ClientCall, EmptyParams, ReposListResult, ReposPageResult};
 use chauffeur_protocol::model::{WorkspaceInfo, WorkspaceState};
 use chauffeurd::{Daemon, paths::Paths, rpc};
 use serde::de::DeserializeOwned;
@@ -334,4 +334,24 @@ async fn a_page_cursor_cannot_be_reused_for_a_different_search_or_source() {
         Err(chauffeurd::Error::BadRequest(_))
     ));
     assert_eq!(f.requests().len(), 1, "invalid pages never reach GitHub");
+}
+
+/// The handler's frame is taken whole, whatever the call. One awaited there, out of `answer` and
+/// `apart` (rpc.rs), adds its future to it, until a deeper call overflows a worker, on Linux first.
+#[tokio::test]
+async fn the_handler_leaves_most_of_a_stack_to_its_calls() {
+    let fixture = Fixture::new(false);
+    let daemon = fixture.daemon.clone();
+    let small = std::thread::Builder::new()
+        .name("rpc.rs awaits a call out of `answer` and `apart`:".into())
+        .stack_size(512 * 1024);
+    let called = small.spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let call = ClientCall::PromptsList(EmptyParams {});
+        runtime.block_on(rpc::handle(&daemon, call)).map(drop)
+    });
+    called.unwrap().join().unwrap().unwrap();
 }
