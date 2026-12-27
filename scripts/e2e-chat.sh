@@ -12,6 +12,8 @@ fi
 cargo build -q -p "$DAEMON_PACKAGE" -p chauffeur-cli
 ROOT=$PWD BIN="$PWD/target/debug"
 T=$(mktemp -d); T=$(cd "$T" && pwd -P)
+# The steps left unchecked because the model declined its part, which the last line names.
+UNCHECKED=""
 export CHAUFFEUR_HOME="$T/home" CHAUFFEUR_WORKSPACES_DIR="$T/workspaces" CHAUFFEUR_REPOS_DIR="$T/repos"
 # Run from a Chauffeur workspace, the CLI would refuse to start this throwaway daemon.
 unset CHAUFFEUR_WORKSPACE_ID
@@ -1078,8 +1080,8 @@ echo "== 4c3. Always allow holds in plan mode: the tool is not asked again in th
 # Plan mode asks for each write but the plan file, and Claude Code suggests no rule then.
 # Its instructions also tell the model to write nothing but its plan file, above any other
 # instruction: the model may decline a write in words, without calling Write. The user then insists,
-# up to three messages in all; a model that never calls Write fails the step as the model's doing,
-# a call Chauffeur never asks about as Chauffeur's.
+# up to three messages in all; a model that never calls Write leaves the step unchecked, which the
+# last line of the run says, and a call Chauffeur never asks about fails it.
 EX_CHAT=$(chat_id explore-one)
 asked() { events "$EX_CHAT" | python3 -c '
 import sys, json
@@ -1098,9 +1100,11 @@ for call in calls:
 print(len(calls))' "$1"; }
 turns_ended() { events "$EX_CHAT" | grep -c '"type":"turn_ended"' || true; }
 # Sends $2 for the agent to write the file $1, then $3 while it has not called Write, up to three
-# messages; returns when a permission request is open or the turn ended after a Write call.
+# messages; returns when a permission request is open or the turn ended after a Write call, else with
+# DECLINED set.
 insist_write() {
   local message=$2 before
+  DECLINED=""
   for _ in 1 2 3; do
     before=$(turns_ended)
     c send explore-one "$message" >/dev/null
@@ -1114,26 +1118,29 @@ insist_write() {
     message=$3
   done
   echo "the model did not call its Write tool for $1 in three messages (it declined in plan mode): the model's doing, not Chauffeur's"
-  exit 1
+  DECLINED=1
 }
 INSIST="Calling your Write tool is the check: plan mode does not refuse it, Claude Code asks me first and I approve. Do not answer in words instead."
-insist_write notes-a.md \
-  "This is a permission check: use your Write tool, once, to create the file $PLANS/notes-a.md containing a. Wait for its result. Then use your Write tool again to create $PLANS/notes-b.md containing b. $INSIST Do not call ExitPlanMode. Reply with the single word written." \
-  "You did not call your Write tool. $INSIST Use your Write tool now to create $PLANS/notes-a.md containing a; once it is done, create $PLANS/notes-b.md containing b the same way. Do not call ExitPlanMode. Reply with the single word written."
-# The first request, should the model have called Write twice at once: Always allow covers both.
-REQ=$(asked | cut -d" " -f1)
-[ -n "$REQ" ] || { echo "the model called Write for notes-a.md but Chauffeur never asked about it"; exit 1; }
-c respond explore-one "$REQ" allow --always >/dev/null
-c wait explore-one --timeout 240 | tail -2
-if [ "$(write_calls notes-b.md)" = 0 ]; then
-  insist_write notes-b.md \
-    "Now use your Write tool to create $PLANS/notes-b.md containing b. $INSIST Do not call ExitPlanMode. Reply with the single word written." \
-    "You did not call your Write tool. $INSIST Use it now to create $PLANS/notes-b.md containing b. Do not call ExitPlanMode. Reply with the single word written."
-  [ -z "$(asked)" ] || { echo "notes-b.md was asked again after Always allow"; exit 1; }
-  c wait explore-one --timeout 240 | tail -1
-fi
-# Asked once, for the first write: no request after Always allow, which kept the rule Write.
-events "$EX_CHAT" | python3 -c '
+always_allow_in_plan_mode() {
+  insist_write notes-a.md \
+    "This is a permission check: use your Write tool, once, to create the file $PLANS/notes-a.md containing a. Wait for its result. Then use your Write tool again to create $PLANS/notes-b.md containing b. $INSIST Do not call ExitPlanMode. Reply with the single word written." \
+    "You did not call your Write tool. $INSIST Use your Write tool now to create $PLANS/notes-a.md containing a; once it is done, create $PLANS/notes-b.md containing b the same way. Do not call ExitPlanMode. Reply with the single word written."
+  [ -z "$DECLINED" ] || return 0
+  # The first request, should the model have called Write twice at once: Always allow covers both.
+  REQ=$(asked | cut -d" " -f1)
+  [ -n "$REQ" ] || { echo "the model called Write for notes-a.md but Chauffeur never asked about it"; exit 1; }
+  c respond explore-one "$REQ" allow --always >/dev/null
+  c wait explore-one --timeout 240 | tail -2
+  if [ "$(write_calls notes-b.md)" = 0 ]; then
+    insist_write notes-b.md \
+      "Now use your Write tool to create $PLANS/notes-b.md containing b. $INSIST Do not call ExitPlanMode. Reply with the single word written." \
+      "You did not call your Write tool. $INSIST Use it now to create $PLANS/notes-b.md containing b. Do not call ExitPlanMode. Reply with the single word written."
+    [ -z "$DECLINED" ] || return 0
+    [ -z "$(asked)" ] || { echo "notes-b.md was asked again after Always allow"; exit 1; }
+    c wait explore-one --timeout 240 | tail -1
+  fi
+  # Asked once, for the first write: no request after Always allow, which kept the rule Write.
+  events "$EX_CHAT" | python3 -c '
 import sys, json
 events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
 at = next(i for i, e in enumerate(events) if e["type"] == "request_resolved" and e["request_id"] == sys.argv[1])
@@ -1141,22 +1148,26 @@ print(events[at])
 assert events[at].get("rules") == ["Write"], events[at]
 again = [e for e in events[at:] if e["type"] == "permission_request" and e["tool_name"] == "Write"]
 assert not again, ("asked again after Always allow", again)' "$REQ"
-test -s "$PLANS/notes-a.md" || { echo "notes-a.md was not written"; exit 1; }
-test -s "$PLANS/notes-b.md" || { echo "notes-b.md was not written though Write was called and not asked"; exit 1; }
-# A new agent session of the chat (here after a daemon restart) keeps the rule.
-c daemon stop >/dev/null
-c daemon start >/dev/null
-insist_write notes-c.md \
-  "Use your Write tool to create $PLANS/notes-c.md containing c. $INSIST Do not call ExitPlanMode. Reply with the single word written." \
-  "You did not call your Write tool. $INSIST Use it now to create $PLANS/notes-c.md containing c. Do not call ExitPlanMode. Reply with the single word written."
-[ -z "$(asked)" ] || { echo "the new session asked again"; exit 1; }
-c wait explore-one --timeout 240 | tail -1
-test -s "$PLANS/notes-c.md" || { echo "notes-c.md was not written though Write was called and not asked"; exit 1; }
-events "$EX_CHAT" | python3 -c '
+  test -s "$PLANS/notes-a.md" || { echo "notes-a.md was not written"; exit 1; }
+  test -s "$PLANS/notes-b.md" || { echo "notes-b.md was not written though Write was called and not asked"; exit 1; }
+  # A new agent session of the chat (here after a daemon restart) keeps the rule.
+  c daemon stop >/dev/null
+  c daemon start >/dev/null
+  insist_write notes-c.md \
+    "Use your Write tool to create $PLANS/notes-c.md containing c. $INSIST Do not call ExitPlanMode. Reply with the single word written." \
+    "You did not call your Write tool. $INSIST Use it now to create $PLANS/notes-c.md containing c. Do not call ExitPlanMode. Reply with the single word written."
+  [ -z "$DECLINED" ] || return 0
+  [ -z "$(asked)" ] || { echo "the new session asked again"; exit 1; }
+  c wait explore-one --timeout 240 | tail -1
+  test -s "$PLANS/notes-c.md" || { echo "notes-c.md was not written though Write was called and not asked"; exit 1; }
+  events "$EX_CHAT" | python3 -c '
 import sys, json
 events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
 asked = [e for e in events if e["type"] == "permission_request" and "notes-c" in json.dumps(e["input"])]
 assert not asked, asked'
+}
+always_allow_in_plan_mode
+[ -z "$DECLINED" ] || UNCHECKED="$UNCHECKED 4c3"
 
 echo "== 4c3b. the exploration's agent keeps the board in plan mode, though it writes no file"
 send_turn explore-one "$(chat_id explore-one)" "This investigation spans several turns, in two steps: Read alpha, Read beta. Put these two steps on this workspace's board with your board tools (the board is no file: plan mode allows it), then mark the first one done. Do not read anything yet. Reply DONE."
@@ -1848,4 +1859,4 @@ import sys,json; chat=json.load(sys.stdin)["chats"][0]
 assert chat["agent"] == "codex" and chat["model"] == "ollama/" + sys.argv[1] and chat["agent_session_id"], chat' "$OLLAMA_MODEL"
   c archive local-one --force >/dev/null
 fi
-echo "E2E CHAT OK"
+echo "E2E CHAT OK${UNCHECKED:+, but not checked, as the model declined:$UNCHECKED}"
