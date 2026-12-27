@@ -68,6 +68,7 @@ pub mod google;
 pub mod identity;
 pub mod idle;
 pub mod idle_reminders;
+pub mod inbox;
 pub mod linear;
 pub mod linked_files;
 pub mod login;

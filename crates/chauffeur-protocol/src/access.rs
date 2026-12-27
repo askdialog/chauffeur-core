@@ -265,6 +265,8 @@ mod tests {
                     | ClientMethod::ReviewsDecide
                     | ClientMethod::ReviewsUndo
                     | ClientMethod::ReviewsPrepareFix
+                    | ClientMethod::InboxLater
+                    | ClientMethod::InboxSetLater
             ) {
                 assert!(method.phone());
                 assert!(!method.office());

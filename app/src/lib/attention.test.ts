@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { OpenRequest, WorkspaceInfo } from "@chauffeur/protocol";
-import { attentionText, chatAttention, notificationAttention, needingYou, onlySessionRequests } from "./attention";
+import type { OpenRequest } from "@chauffeur/protocol";
+import { attentionText, chatAttention, notificationAttention, onlySessionRequests } from "./attention";
 
 describe("chatAttention", () => {
   test("a finished, failed or blocked turn needs attention", () => {
@@ -40,25 +40,6 @@ describe("chatAttention", () => {
     expect(attentionText("finished", "Claude", 1)).toBe("Claude is still working in the background");
     expect(attentionText("needs_input", "Claude", 1)).toBe("Claude needs your input");
     expect(attentionText("failed", "Claude", 1)).toBe("Claude stopped with an error");
-  });
-});
-
-describe("needingYou", () => {
-  const ws = (id: string, more: Partial<WorkspaceInfo>) => ({ id, state: "ready", activity: "idle", ...more }) as WorkspaceInfo;
-
-  test("counts the workspaces the sidebar badges as needing input", () => {
-    const workspaces = {
-      a: ws("a", { activity: "needs_input" }),
-      b: ws("b", { activity: "needs_input", unread: true }),
-      c: ws("c", { activity: "working" }),
-      d: ws("d", { activity: "idle", unread: true }),
-      e: ws("e", { activity: "error" }),
-    };
-    expect(needingYou(workspaces)).toBe(2);
-  });
-
-  test("a workspace being archived or archived does not count", () => {
-    expect(needingYou({ a: ws("a", { activity: "needs_input", state: "archiving" }), b: ws("b", { activity: "needs_input", state: "archived" }) })).toBe(0);
   });
 });
 

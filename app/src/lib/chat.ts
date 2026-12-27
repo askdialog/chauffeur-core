@@ -1049,7 +1049,6 @@ export function delegatedAgent(item: Pick<ToolItem, "input">, chat: ChatInfo | n
   return input?.agent === "codex" || input?.agent === "vibe" ? input.agent : "claude";
 }
 
-/** Open permission requests, questions and session requests, oldest first. */
 /**
  * The message of the user that the turn under way answers, put back in an empty composer when the
  * user interrupts it, as Claude Code does: the latest the agent read since the last turn ended. Not
@@ -1066,12 +1065,24 @@ export function interruptedMessage(items: readonly ChatItem[]): string | null {
   return null;
 }
 
-export function openRequests(view: ChatView): Array<PermissionItem | QuestionItem | ElicitationItem | SessionRequestItem> {
-  return view.items.filter(
-    (item): item is PermissionItem | QuestionItem | ElicitationItem | SessionRequestItem =>
-      (item.kind === "permission" || item.kind === "question" || item.kind === "elicitation" || item.kind === "session") &&
-      item.state === "open",
-  );
+type RequestItem = PermissionItem | QuestionItem | ElicitationItem | SessionRequestItem;
+const isRequest = (item: ChatItem): item is RequestItem =>
+  item.kind === "permission" || item.kind === "question" || item.kind === "elicitation" || item.kind === "session";
+
+/** Open permission requests, questions and session requests, oldest first. */
+export function openRequests(view: ChatView): RequestItem[] {
+  return view.items.filter((item): item is RequestItem => isRequest(item) && item.state === "open");
+}
+
+/**
+ * The conversation with every request the agent still waits on open to an answer. A turn that ends
+ * closes the requests it left, but a background subagent's outlives it: the daemon knows which
+ * (`waiting`, `ChatInfo.open_requests`).
+ */
+export function withOpenRequests(view: ChatView, waiting: readonly string[] | undefined): ChatView {
+  const closedEarly = (item: ChatItem) => isRequest(item) && item.state === "expired" && !!waiting?.includes(item.requestId);
+  if (!waiting?.length || !view.items.some(closedEarly)) return view;
+  return { ...view, items: view.items.map((item) => (closedEarly(item) ? ({ ...item, state: "open" } as ChatItem) : item)) };
 }
 
 function str(value: JsonValue | undefined): string | null {

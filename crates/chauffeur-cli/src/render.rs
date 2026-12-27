@@ -871,10 +871,12 @@ fn raw_event(envelope: &EventEnvelope, chat_hint: &str) -> Option<String> {
             | RegistryEvent::AccountChanged { .. }
             | RegistryEvent::IdentityChanged { .. }
             | RegistryEvent::MentionsChanged { .. }
+            | RegistryEvent::InboxLaterChanged { .. }
             | RegistryEvent::CommentsDigest { .. }
             | RegistryEvent::LoginEnded { .. }
             | RegistryEvent::IdleReminder { .. }
             | RegistryEvent::WeeklyReviewReady { .. }
+            | RegistryEvent::ReviewsChanged
             | RegistryEvent::RemoteTrustChanged
             | RegistryEvent::WorkerStopChanged
             | RegistryEvent::MemoryPressure { .. }
@@ -1666,6 +1668,8 @@ mod tests {
             parent_tool_use: None,
             forked_from_agent: None,
             brand: None,
+            last_turn_error: None,
+            open_requests: Vec::new(),
         };
         assert!(!chat_line(&chat).contains('\x1b'));
         assert!(chat_line(&chat).ends_with("fix [31mred[0m"));

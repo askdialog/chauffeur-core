@@ -58,6 +58,7 @@ pub struct Relay {
 pub struct RemoteState {
     pub activity: Activity,
     pub unread: bool,
+    pub seen_at: Option<String>,
     pub running_tasks: u32,
     pub board_progress: Option<ChatProgress>,
 }

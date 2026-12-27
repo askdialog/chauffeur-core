@@ -373,6 +373,7 @@ fn mirror_workspace(daemon: &Daemon, machine: &Machine, info: &WorkspaceInfo) {
     let state = RemoteState {
         activity: info.activity,
         unread: info.unread,
+        seen_at: info.seen_at.clone(),
         running_tasks: info.running_tasks,
         board_progress: info.board_progress,
     };

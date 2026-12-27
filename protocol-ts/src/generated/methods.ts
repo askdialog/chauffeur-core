@@ -190,6 +190,8 @@ import type { HelloResult } from "./HelloResult";
 import type { HistoryParams } from "./HistoryParams";
 import type { HistoryResult } from "./HistoryResult";
 import type { IdentityState } from "./IdentityState";
+import type { InboxLaterResult } from "./InboxLaterResult";
+import type { InboxSetLaterParams } from "./InboxSetLaterParams";
 import type { InstructionChangeParams } from "./InstructionChangeParams";
 import type { JsonValue } from "./serde_json/JsonValue";
 import type { JukeboxCommand } from "./JukeboxCommand";
@@ -620,6 +622,8 @@ export type ClientMethods = {
   "design.shared": [EmptyParams, SharedDesignsResult];
   "mentions.list": [EmptyParams, MentionsResult];
   "mentions.seen": [MentionSeenParams, MentionsResult];
+  "inbox.later": [EmptyParams, InboxLaterResult];
+  "inbox.set_later": [InboxSetLaterParams, InboxLaterResult];
   "workspace.share_state": [WorkspaceParams, WorkspaceShareState];
   "workspace.share_start": [WorkspaceShareStartParams, WorkspaceShareState];
   "workspace.share_update": [WorkspaceShareStartParams, WorkspaceShareState];
@@ -1071,6 +1075,8 @@ export const METHOD_NAMES = [
   "design.shared",
   "mentions.list",
   "mentions.seen",
+  "inbox.later",
+  "inbox.set_later",
   "workspace.share_state",
   "workspace.share_start",
   "workspace.share_update",
@@ -1261,6 +1267,8 @@ export const PHONE_METHODS = [
   "chat.seen",
   "design.canvas",
   "design.resource",
+  "inbox.later",
+  "inbox.set_later",
   "events.subscribe",
   "events.unsubscribe",
   "events.history",

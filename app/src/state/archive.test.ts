@@ -38,6 +38,35 @@ domTest("an archive failure offers to retry the same workspace without forcing i
   }
 });
 
+domTest("a workspace archived behind a page gives way without its neighbour being looked at", import.meta.path, async () => {
+  const { client, startApp, useApp } = await import("./app");
+  const ws = (id: string, more: Partial<WorkspaceInfo> = {}) =>
+    ({ id, slug: id, state: "ready", activity: "idle", unread: false, position: 0, created_at: "2026-12-27T08:00:00Z", ...more }) as WorkspaceInfo;
+  const start = spyOn(client, "start").mockImplementation(() => {});
+  const subscribe = spyOn(client, "subscribe");
+  const rpc = spyOn(client, "call").mockImplementation((async () => ({})) as never);
+  try {
+    startApp();
+    const announce = (workspace: WorkspaceInfo) =>
+      subscribe.mock.calls[0][1]({ seq: null, ts: "2026-12-27T12:00:00Z", event: { scope: "registry", event: { type: "workspace_upserted", workspace } } });
+    const seen = () => rpc.mock.calls.filter(([method]) => method === "workspace.seen");
+    const workspaces = { left: ws("left", { position: 2 }), next: ws("next", { position: 1, unread: true }) };
+    useApp.setState({ page: "inbox", selectedId: "left", workspaces });
+    announce({ ...workspaces.left, state: "archiving" });
+    expect(useApp.getState()).toMatchObject({ page: "inbox", selectedId: "next" });
+    expect(seen()).toEqual([]);
+    // Without a page over it, the neighbour shows.
+    useApp.setState({ page: null, selectedId: "left", workspaces });
+    announce({ ...workspaces.left, state: "archiving" });
+    expect(useApp.getState()).toMatchObject({ page: null, selectedId: "next" });
+    expect(seen()).toEqual([["workspace.seen", { workspace: "next" }]]);
+  } finally {
+    rpc.mockRestore();
+    subscribe.mockRestore();
+    start.mockRestore();
+  }
+});
+
 domTest("a review archived by the weekly one says nothing, and one being read stays shown", import.meta.path, async () => {
   const { archiveWorkspace, client, selectWorkspace, startApp, useApp } = await import("./app");
   const { useToasts } = await import("./toasts");

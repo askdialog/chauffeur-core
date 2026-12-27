@@ -25,11 +25,11 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { type CSSProperties, memo, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, memo, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { useShallow } from "zustand/react/shallow";
 import { remountLocation, firstItemKey, type ListLocation } from "@/lib/chatList";
-import { type ChatRow, type ChatView, delegatedAnswers, emptyChatView, groupActivity, interruptedMessage, openRequests, type QuestionItem, type UserItem } from "@/lib/chat";
+import { type ChatRow, type ChatView, delegatedAnswers, emptyChatView, groupActivity, interruptedMessage, openRequests, type QuestionItem, type UserItem, withOpenRequests } from "@/lib/chat";
 import { formatCost, formatElapsed, relativeTime } from "@/lib/format";
 import {
   agentBusy,
@@ -115,6 +115,7 @@ import { AttachButton, DropOverlay, ImageStrip, useImageAttachments } from "./Im
 import { ComposerAddMenu } from "./ComposerAddMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ContextMeter } from "./ContextMeter";
+import { AutoFocusContext } from "./autoFocus";
 import { McpServers } from "./McpServers";
 import { ChildRequestsPanel, respondTo, useChildRequests } from "./ChildRequests";
 import { QuestionPrompt } from "./QuestionPrompt";
@@ -852,7 +853,7 @@ function NoChat({
 
 export function ChatConversation({
   chat,
-  view,
+  view: received,
   readOnly,
   archived,
   explore = false,
@@ -876,6 +877,7 @@ export function ChatConversation({
   /** Only the end of the conversation is here yet: what counts or looks through all of it waits. */
   partial?: boolean;
 }) {
+  const view = useMemo(() => withOpenRequests(received, chat.open_requests), [received, chat.open_requests]);
   const remote = useRemoteCatalog();
   const list = useRef<VirtuosoHandle>(null);
   const listHeight = useRef(0);
@@ -1794,8 +1796,10 @@ export const ComposerBox = memo(function ComposerBox({
     setDismissed(key);
     dismissedSuggestions.set(draftKey, key);
   };
+  const autoFocus = useContext(AutoFocusContext);
   useEffect(() => {
-    area.current?.focus();
+    if (autoFocus) area.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // The brief goes into an empty draft once written, and replaces the draft after a Regenerate;

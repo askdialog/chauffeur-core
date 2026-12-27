@@ -69,10 +69,12 @@ impl Event {
                 | RegistryEvent::AccountChanged { .. }
                 | RegistryEvent::IdentityChanged { .. }
                 | RegistryEvent::MentionsChanged { .. }
+                | RegistryEvent::InboxLaterChanged { .. }
                 | RegistryEvent::CommentsDigest { .. }
                 | RegistryEvent::LoginEnded { .. }
                 | RegistryEvent::IdleReminder { .. }
                 | RegistryEvent::WeeklyReviewReady { .. }
+                | RegistryEvent::ReviewsChanged
                 | RegistryEvent::RemoteTrustChanged
                 | RegistryEvent::WorkerStopChanged
                 | RegistryEvent::MemoryPressure { .. }
@@ -198,6 +200,9 @@ pub enum RegistryEvent {
     WeeklyReviewReady {
         week: String,
     },
+    /// The user decided on a subject of the weekly review, here or on their phone: clients read
+    /// `reviews.info` again. Ephemeral.
+    ReviewsChanged,
     /// A phone was approved or revoked, or its notification grant changed: the mobile host reads
     /// `remote.state` again. Carries nothing, since grants hold secrets and every client hears
     /// registry events. Ephemeral.
@@ -232,6 +237,11 @@ pub enum RegistryEvent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[ts(as = "Option<Vec<String>>", optional)]
         new: Vec<String>,
+    },
+    /// The user put an Inbox item off, or brought one back, here or on their phone.
+    /// Ephemeral: `inbox.later` gives them.
+    InboxLaterChanged {
+        later: Vec<crate::inbox::InboxLater>,
     },
     /// Comments on the user's shares that do not mention them have waited for a quiet moment:
     /// clients tell the user once. Ephemeral.

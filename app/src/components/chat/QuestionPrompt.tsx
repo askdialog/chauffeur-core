@@ -4,7 +4,7 @@
 
 import type { RequestResponse } from "@chauffeur/protocol";
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { QuestionItem } from "@/lib/chat";
 import {
   answerOf,
@@ -23,6 +23,7 @@ import {
   typeOther,
 } from "@/lib/questions";
 import { guessLanguage } from "@/lib/highlight";
+import { AutoFocusContext } from "./autoFocus";
 import { Markdown } from "../Markdown";
 import { cx, Spinner } from "../ui";
 
@@ -53,12 +54,15 @@ export function QuestionPrompt({
   const review = needsReview(questions);
   const onReview = state.tab >= questions.length;
 
+  const autoFocus = useContext(AutoFocusContext);
+  // Where it waits for the user, it keeps the keyboard once they are in it.
+  const taken = useRef(autoFocus);
   useEffect(() => {
-    root.current?.focus();
+    if (taken.current) root.current?.focus();
   }, [item.requestId]);
   useEffect(() => {
     if (state.editing) other.current?.focus();
-    else if (!busy) root.current?.focus();
+    else if (!busy && taken.current) root.current?.focus();
   }, [state.editing, busy]);
 
   const apply = async ({ state: next, send, decline }: Choice) => {
@@ -120,6 +124,9 @@ export function QuestionPrompt({
       <div
         ref={root}
         tabIndex={0}
+        onFocus={() => {
+          taken.current = true;
+        }}
         onKeyDown={onKeyDown}
         className="max-h-[55vh] overflow-y-auto rounded-lg border border-accent/50 bg-raised px-4 py-3 shadow-lg outline-none focus-visible:border-accent"
         data-testid="question-prompt"
