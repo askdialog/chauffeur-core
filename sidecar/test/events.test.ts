@@ -200,7 +200,7 @@ describe("mapping fabricated messages", () => {
     const mapper = new ClaudeEventMapper();
     const events = mapAll(
       [
-        { type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 2000, error_status: 529, error: "overloaded" },
+        { type: "system", subtype: "api_retry", attempt: 3, max_retries: 10, retry_delay_ms: 2000, error_status: 529, error: "overloaded" },
         { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", pre_tokens: 150000 } },
         { type: "auth_status", isAuthenticating: false, output: [], error: "token expired" },
         { type: "rate_limit_event", rate_limit_info: { status: "allowed" } },
@@ -212,8 +212,8 @@ describe("mapping fabricated messages", () => {
       mapper,
     );
     expect(events).toEqual([
-      { type: "notice", level: "warning", message: "Claude API error 529 (overloaded), retry 1/10 in 2s" },
-      { type: "notice", level: "info", message: "Conversation compacted (auto, 150000 tokens before)" },
+      { type: "notice", level: "warning", message: "Claude is overloaded, trying again (up to 10 times)." },
+      { type: "notice", level: "info", message: "Conversation compacted (150k tokens before)" },
       { type: "notice", level: "error", message: "Claude authentication failed: token expired" },
       { type: "notice", level: "error", message: "Claude usage limit reached (five_hour)" },
       { type: "notice", level: "warning", message: "Stop hook said no" },

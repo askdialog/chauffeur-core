@@ -10,6 +10,7 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ChatEvent, ImageInput, JsonValue, NoticeLevel, TurnOutcome } from "../../protocol.ts";
+import { ApiRetries } from "./api-retries.ts";
 import { ClaudeTasks } from "./tasks.ts";
 
 /** Tool outputs are cut to this many characters. */
@@ -97,6 +98,7 @@ export class ClaudeEventMapper {
   private readonly readFiles = new Map<string, string>();
   /** The agent's tasks: background commands, subagents. */
   readonly tasks = new ClaudeTasks();
+  private readonly retries = new ApiRetries();
   /** Tool use ids whose automatic permission check (auto mode) is reported running. */
   private readonly checking = new Set<string>();
 
@@ -155,22 +157,15 @@ export class ClaudeEventMapper {
         return [{ type: "session_started", agent_session_id: message.session_id, model }];
       }
       case "api_retry": {
-        const status = message.error_status ? ` ${message.error_status}` : "";
-        const delay = Math.round(message.retry_delay_ms / 1000);
-        return [
-          notice(
-            "warning",
-            `Claude API error${status} (${message.error}), retry ${message.attempt}/${message.max_retries} in ${delay}s`,
-          ),
-        ];
+        const text = this.retries.notice(message);
+        return text ? [notice("warning", text)] : [];
       }
-      case "compact_boundary":
-        return [
-          notice(
-            "info",
-            `Conversation compacted (${message.compact_metadata.trigger}, ${message.compact_metadata.pre_tokens} tokens before)`,
-          ),
-        ];
+      case "compact_boundary": {
+        this.retries.compacted();
+        const { pre_tokens, post_tokens } = message.compact_metadata;
+        const size = post_tokens === undefined ? ` (${thousands(pre_tokens)} tokens before)` : `: ${thousands(pre_tokens)} tokens down to ${thousands(post_tokens)}`;
+        return [notice("info", `Conversation compacted${size}`)];
+      }
       case "informational":
         if (message.level === "info") return [];
         return [notice(message.level === "warning" ? "warning" : "info", message.content)];
@@ -423,6 +418,11 @@ function withSessionTokens(result: SDKResultMessage): { session_tokens?: number 
 
 export function notice(level: NoticeLevel, message: string, badge?: string): ChatEvent {
   return badge ? { type: "notice", level, message, badge } : { type: "notice", level, message };
+}
+
+/** `785k`. */
+function thousands(tokens: number): string {
+  return tokens < 1000 ? String(tokens) : `${Math.round(tokens / 1000)}k`;
 }
 
 function resultError(result: SDKResultMessage): string {
