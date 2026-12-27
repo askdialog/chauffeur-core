@@ -46,6 +46,7 @@ import type { HookSetup } from "./hook.ts";
 import { readSessionMeta } from "./history.ts";
 import { mergeRepoLayers, readRepoLayers, type RepoLayer, threadOverrides, withRepoLayers } from "./repo-config.ts";
 import { DELEGATE } from "../delegate-tool.ts";
+import { endLeaving, type TurnEnded } from "../turn-end.ts";
 import { codexChauffeurTools, codexDesignBrowserTools, codexToolCall, type FinishedToolCall, hasBoardTools, hasBrowserTools, heldBackDelegate } from "./repo-tools.ts";
 import { playwrightServers } from "../../browser/user-playwright.ts";
 import { FILE_UPLOAD, UPLOAD_REFUSED, uploadTitle } from "../../browser/tools.ts";
@@ -105,8 +106,6 @@ type State = "new" | "starting" | "running" | "stopping" | "ended";
 /** A user message waiting for a turn; the id is the daemon's, for `user_message_delivered`. */
 type Message = { text: string; attachments: Attachment[]; id?: string | undefined };
 
-type TurnEnded = Extract<ChatEvent, { type: "turn_ended" }>;
-
 const MODEL_CATALOG_WAIT_MS = 2_000;
 
 function isCompactCommand(message: Message): boolean {
@@ -147,6 +146,8 @@ export class CodexSession implements AgentSession {
   private busy = false;
   /** Messages waiting for a turn id or for the next turn. */
   private readonly queue: Message[] = [];
+  /** Steers Codex has not answered: one that loses the race with the turn's end waits for the next. */
+  private readonly steering = new Set<Message>();
   private interruptPending = false;
   private mode: PermissionMode;
   private effort: string | undefined;
@@ -871,16 +872,19 @@ export class CodexSession implements AgentSession {
   private async steer(message: Message, turnId: string): Promise<void> {
     const server = this.server;
     if (!server) return;
+    this.steering.add(message);
     try {
       await server.request("turn/steer", {
         threadId: this.threadId,
         input: this.inputsOf(message),
         expectedTurnId: turnId,
       });
+      this.steering.delete(message);
       this.delivered([message]);
     } catch (error) {
       // Usually the turn ended meanwhile: run the message as the next turn.
       this.host.log.debug(`steer failed, queuing: ${errorMessage(error)}`);
+      this.steering.delete(message);
       this.queue.push(message);
       this.flushQueue();
     }
@@ -1146,7 +1150,8 @@ export class CodexSession implements AgentSession {
 
   private emit(event: ChatEvent): void {
     if (this.state === "ended" || this.state === "new") return;
-    this.host.emit(event);
+    // One that stops runs no other turn: nothing waits for it.
+    this.host.emit(event.type === "turn_ended" && this.state === "running" ? endLeaving(event, [...this.steering, ...this.queue]) : event);
     this.mcp.observe(event);
   }
 }

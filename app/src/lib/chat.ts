@@ -1008,42 +1008,74 @@ export function isDelegateCall(item: ChatItem): boolean {
   return item.kind === "tool" && item.name === DELEGATE_TOOL && item.depth === 0;
 }
 
+/** The delegated chat a `delegate` call names, to give it more work; null for one that starts its own. */
+function namedChat(item: Pick<ToolItem, "input">): string | null {
+  const input = item.input != null && typeof item.input === "object" && !Array.isArray(item.input) ? item.input : null;
+  return input ? str(input.chat) : null;
+}
+
 /**
  * The delegated chat a `delegate` call gave its task to: the one its input names (more work for a
  * delegated chat), else the one the call started; null until the daemon has it.
  */
 export function delegatedChat(item: Pick<ToolItem, "toolUseId" | "input">, parentId: string, chats: ChatInfo[]): ChatInfo | null {
-  const input = item.input != null && typeof item.input === "object" && !Array.isArray(item.input) ? item.input : null;
-  const named = input ? str(input.chat) : null;
+  const named = namedChat(item);
   const ofParent = (chat: ChatInfo) => chat.parent_chat === parentId;
   if (named) return chats.find((chat) => chat.id === named && ofParent(chat)) ?? null;
   return chats.find((chat) => ofParent(chat) && chat.parent_tool_use === item.toolUseId) ?? null;
 }
 
+/** What answered a `delegate` call after it had returned: the message that brought it. */
+export type LateAnswer = { output: string; isError: boolean };
+
+/**
+ * The answers of delegated chats that came to this chat as messages, by the call each answers: the
+ * last one before it that gave that chat more work, by its id, else the one that started the chat,
+ * by the chat's. A call that was refused gave none.
+ */
+export function lateAnswers(items: readonly ChatItem[]): ReadonlyMap<string, LateAnswer> {
+  const answers = new Map<string, LateAnswer>();
+  const asked = new Map<string, string>();
+  for (const item of items) {
+    if (item.kind === "tool" && isDelegateCall(item)) {
+      const named = namedChat(item);
+      if (named && !item.result?.isError) asked.set(named, item.toolUseId);
+    } else if (item.kind === "user" && item.delegatedAnswer) {
+      const { chat, failed } = item.delegatedAnswer;
+      answers.set(asked.get(chat) ?? chat, { output: item.text, isError: failed === true });
+    }
+  }
+  return answers;
+}
+
+/** The late answer of a call to the delegated chat `chat`, if it has one. */
+export function lateAnswer(item: Pick<ToolItem, "toolUseId" | "input">, chat: string | undefined, answers: ReadonlyMap<string, LateAnswer>): LateAnswer | undefined {
+  return answers.get(namedChat(item) ? item.toolUseId : (chat ?? ""));
+}
+
+/** Whether a call's result only says that its delegated chat works on, its answer to come as a message (the sidecar's words). */
+export function answersLater(result: { output: string; isError: boolean }): boolean {
+  return !result.isError && result.output.includes("works on: its answer will come");
+}
+
 export type DelegateState = "working" | "waiting for you" | "answered" | "stopped";
 
 /**
- * Where a `delegate` call stands. A delegated chat at work shows so whatever the call's result:
- * the parent's call may have ended first, its result then only saying that the chat works on and
- * that its answer will come as a message. Once that answer came (`answered`, see
- * `delegatedAnswers`) the call is answered, whatever its result said (Chauffeur used to give it
- * Codex's cancellation of the call, an error). Otherwise the result says how it ended.
+ * Where a `delegate` call stands: answered once the message that brings its answer is there
+ * (`late`), whatever its result said (Chauffeur used to give it Codex's cancellation of the call, an
+ * error) and its chat does since. Until then a chat at work shows so whatever the result, which may
+ * only say that the answer is to come. Otherwise the result says how it ended.
  */
 export function delegateState(
   item: Pick<ToolItem, "result">,
   chat: Pick<ChatInfo, "status"> | null,
-  answered: boolean,
+  late: LateAnswer | undefined,
 ): DelegateState {
+  if (late) return late.isError ? "stopped" : "answered";
   if (chat?.status === "needs_input") return "waiting for you";
-  if (chat?.status === "working") return "working";
-  if (answered) return "answered";
+  if (chat?.status === "working" || chat?.status === "starting") return "working";
   if (!item.result) return "working";
   return item.result.isError ? "stopped" : "answered";
-}
-
-/** The delegated chats whose answer came to this chat as a message, its call having ended first. */
-export function delegatedAnswers(items: readonly ChatItem[]): ReadonlySet<string> {
-  return new Set(items.flatMap((item) => (item.kind === "user" && item.delegatedAnswer ? [item.delegatedAnswer.chat] : [])));
 }
 
 /** The agent a `delegate` call asked for: its delegated chat's, else its input's. */

@@ -9,8 +9,9 @@ import {
   type ChatView,
   delegatedAgent,
   delegatedChat,
-  delegatedAnswers,
   delegateState,
+  lateAnswer,
+  lateAnswers,
   DELEGATE_TOOL,
   groupActivity,
   interruptedMessage,
@@ -988,21 +989,47 @@ describe("delegated chats", () => {
     // The parent's turn ended first: an interim result, then (before the fix) Codex's cancelled call.
     const detached = card([interim]);
     const cancelled = card([interim, { type: "tool_result", tool_use_id: "exec-1", output: "", is_error: true }]);
-    expect(delegateState(pending, null, false)).toBe("working");
-    expect(delegateState(pending, { status: "needs_input" }, false)).toBe("waiting for you");
-    expect(delegateState(detached, { status: "working" }, false)).toBe("working");
-    expect(delegateState(detached, { status: "needs_input" }, false)).toBe("waiting for you");
-    expect(delegateState(cancelled, { status: "working" }, false)).toBe("working");
-    // Its answer came as a message: answered, the old cancelled cards too.
+    expect(delegateState(pending, null, undefined)).toBe("working");
+    expect(delegateState(pending, { status: "needs_input" }, undefined)).toBe("waiting for you");
+    expect(delegateState(detached, { status: "starting" }, undefined)).toBe("working");
+    expect(delegateState(detached, { status: "working" }, undefined)).toBe("working");
+    expect(delegateState(detached, { status: "needs_input" }, undefined)).toBe("waiting for you");
+    expect(delegateState(cancelled, { status: "working" }, undefined)).toBe("working");
+    // Its answer came as a message: answered, the old cancelled cards too, whatever the chat does since.
     const late: ChatEvent = { type: "user_message", text: "Claude answered", queued: false, delegated_answer: { chat: "sub-a", agent: "claude" } };
-    const answers = delegatedAnswers(view([interim, { type: "tool_result", tool_use_id: "exec-1", output: "", is_error: true }, late]).items);
-    expect([...answers]).toEqual(["sub-a"]);
-    expect(delegateState(cancelled, { status: "idle" }, answers.has("sub-a"))).toBe("answered");
-    expect(delegateState(detached, { status: "closed" }, true)).toBe("answered");
+    const answers = lateAnswers(view([interim, { type: "tool_result", tool_use_id: "exec-1", output: "", is_error: true }, late]).items);
+    const answer = lateAnswer(cancelled, "sub-a", answers);
+    expect(answer).toEqual({ output: "Claude answered", isError: false });
+    expect(delegateState(cancelled, { status: "idle" }, answer)).toBe("answered");
+    expect(delegateState(detached, { status: "closed" }, answer)).toBe("answered");
+    expect(delegateState(detached, { status: "working" }, answer)).toBe("answered");
     // Otherwise the result says how the call ended.
-    expect(delegateState(detached, { status: "idle" }, false)).toBe("answered");
-    expect(delegateState(cancelled, { status: "idle" }, false)).toBe("stopped");
-    expect(delegateState(cancelled, null, false)).toBe("stopped");
+    expect(delegateState(detached, { status: "idle" }, undefined)).toBe("answered");
+    expect(delegateState(cancelled, { status: "idle" }, undefined)).toBe("stopped");
+    expect(delegateState(cancelled, null, undefined)).toBe("stopped");
+  });
+
+  test("an answer that comes as a message is the one of the last call that gave its chat work", () => {
+    const answered = (chat: string, text: string, failed?: boolean): EventEnvelope =>
+      p({ type: "user_message", text, queued: false, delegated_answer: { chat, agent: "codex", ...(failed ? { failed } : {}) } });
+    const { items } = buildChatView([
+      delegateCall("starts-a", { prompt: "Review" }),
+      delegateCall("starts-b", { prompt: "Lint" }),
+      delegateCall("refused-a", { prompt: "Hurry up", chat: "a" }),
+      p({ type: "tool_result", tool_use_id: "refused-a", output: "the delegated chat a is still working", is_error: true }),
+      answered("a", "Two bugs."),
+      delegateCall("more-a", { prompt: "And the tests?", chat: "a" }),
+      answered("b", "It was interrupted.", true),
+      answered("a", "All pass."),
+    ]);
+    const answers = lateAnswers(items);
+    const of = (call: string, chat: string) => lateAnswer(items.find((item) => item.kind === "tool" && item.toolUseId === call) as ToolItem, chat, answers);
+    expect(of("starts-a", "a")).toEqual({ output: "Two bugs.", isError: false });
+    expect(of("refused-a", "a")).toBeUndefined();
+    expect(of("more-a", "a")).toEqual({ output: "All pass.", isError: false });
+    expect(of("starts-b", "b")).toEqual({ output: "It was interrupted.", isError: true });
+    expect(of("starts-b", "c")).toBeUndefined();
+    expect(delegateState({ result: null }, { status: "idle" }, of("starts-b", "b"))).toBe("stopped");
   });
 });
 

@@ -390,6 +390,11 @@ pub struct DelegatedAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub title: Option<String>,
+    /// Its turn ended without an answer: an error, an interrupt, or an agent that did not start.
+    /// The message says which. Absent from older events.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub failed: bool,
 }
 
 /// A pull request Chauffeur saw merged, told to a chat as a message (`user_message`): to the

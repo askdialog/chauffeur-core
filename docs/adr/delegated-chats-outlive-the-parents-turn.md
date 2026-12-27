@@ -1,7 +1,7 @@
 # A delegated chat outlives its parent's turn, and its answer comes as a message
 
 - **Date:** 2026-11-09
-- **Status:** accepted
+- **Status:** accepted; an answer lost with the daemon superseded by [delegated-chats-close-once-answered](delegated-chats-close-once-answered.md)
 
 ## Context
 

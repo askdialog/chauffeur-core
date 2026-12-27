@@ -4,4 +4,9 @@ import type { AgentKind } from "./AgentKind";
 /**
  * A delegated chat whose answer came to its parent as a message (`user_message`).
  */
-export type DelegatedAnswer = { chat: string, agent: AgentKind, title?: string, };
+export type DelegatedAnswer = { chat: string, agent: AgentKind, title?: string, 
+/**
+ * Its turn ended without an answer: an error, an interrupt, or an agent that did not start.
+ * The message says which. Absent from older events.
+ */
+failed?: boolean, };

@@ -141,7 +141,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A markdown file is commented on, shared alone, and its comments are sent to the chat that wrote it](comment-and-share-markdown-files.md) | 2026-11-09 | accepted |
 | [Only Chauffeur Core is released under MIT](core-mit-license.md) | 2026-11-09 | accepted |
 | [A delegated chat runs on its parent's agent, a review on the other](delegate-agent-and-model.md) | 2026-11-09 | accepted |
-| [A delegated chat outlives its parent's turn, and its answer comes as a message](delegated-chats-outlive-the-parents-turn.md) | 2026-11-09 | accepted |
+| [A delegated chat outlives its parent's turn, and its answer comes as a message](delegated-chats-outlive-the-parents-turn.md) | 2026-11-09 | accepted; an answer lost with the daemon superseded by [delegated-chats-close-once-answered](delegated-chats-close-once-answered.md) |
 | [Find routines: proposing routines from the user's own recent requests](find-routines.md) | 2026-11-09 | accepted; the button and the suggestions in the sidebar superseded by [automations-page](automations-page.md) |
 | [One design comment thread is sent to the agent alone](send-one-comment-thread.md) | 2026-11-09 | accepted |
 | [HTML and PDF deliverables stay in their conversation](chat-document-deliverables.md) | 2026-11-10 | version history superseded by [deliverable-versions](deliverable-versions.md) |
@@ -170,7 +170,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Import from Claude Code in one command](claude-code-import.md) | 2026-11-17 | accepted |
 | [Workspaces read the clone's local Claude settings](clone-local-claude-settings.md) | 2026-11-17 | accepted |
 | [Create a GitHub repository from the repo picker](create-a-repo-from-the-repo-picker.md) | 2026-11-17 | accepted |
-| [A delegated chat closes once it has answered, unless the user took part in it](delegated-chats-close-once-answered.md) | 2026-11-17 | accepted |
+| [A delegated chat closes once it has answered, unless the user took part in it](delegated-chats-close-once-answered.md) | 2026-11-17 | accepted; what keeps one open changed on 2026-12-27, below |
 | [Update and restart in one step, at once or once no agent works](restart-when-idle.md) | 2026-11-17 | accepted |
 | [Check for Updates… in the app menu brings the update card back](update-from-the-menu.md) | 2026-11-17 | accepted; showing the hidden sidebar superseded by [sidebar-rail](sidebar-rail.md) |
 | [Agents recap the user's work from their Chauffeur activity](activity-for-recaps.md) | 2026-11-18 | accepted |

@@ -501,6 +501,14 @@ pub(crate) enum Claim<'a> {
     Fix(&'a str),
 }
 
+/// What is kept of a delegated chat (`chats/delegated.rs`); None on one from before it was.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct DelegatedChat {
+    pub user_took_part: Option<bool>,
+    /// Its parent waits for the answer of the task it gave with the `delegate` tool.
+    pub answer_owed: Option<bool>,
+}
+
 /// Where a workspace goes in the sidebar as it is inserted.
 pub(crate) enum Place {
     /// In a section, by its id, or in none.
@@ -965,6 +973,16 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
         conn.execute_batch(
             "ALTER TABLE chats ADD COLUMN parent_chat TEXT;
              ALTER TABLE chats ADD COLUMN parent_tool_use TEXT;",
+        )?;
+    }
+    let keeps_delegated = conn
+        .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'user_took_part'")?
+        .exists([])?;
+    if !keeps_delegated {
+        // `DelegatedChat`: NULL on the chats from before, which their log tells.
+        conn.execute_batch(
+            "ALTER TABLE chats ADD COLUMN user_took_part INTEGER;
+             ALTER TABLE chats ADD COLUMN answer_owed INTEGER;",
         )?;
     }
     let has_tab_position = conn
@@ -2369,6 +2387,55 @@ impl Store {
             )
         })?;
         Ok(())
+    }
+
+    /// What is kept of a delegated chat; nothing of one that does not exist.
+    pub fn delegated_chat(&self, id: &str) -> Result<DelegatedChat> {
+        let kept = self.read(|c| {
+            c.query_row(
+                "SELECT user_took_part, answer_owed FROM chats WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok(DelegatedChat {
+                        user_took_part: row.get(0)?,
+                        answer_owed: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+        })?;
+        Ok(kept.unwrap_or_default())
+    }
+
+    pub fn set_user_took_part(&self, id: &str, took_part: bool) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE chats SET user_took_part = ?2 WHERE id = ?1",
+                params![id, took_part],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Whether its parent is owed an answer; None once the chat is told more, by its parent's agent
+    /// from a shell: nobody waits for that answer yet, and it is not the one given.
+    pub fn set_answer_owed(&self, id: &str, owed: Option<bool>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE chats SET answer_owed = ?2 WHERE id = ?1",
+                params![id, owed],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The delegated chats whose parent is owed an answer, oldest first.
+    pub fn chats_owing_an_answer(&self) -> Result<Vec<ChatInfo>> {
+        self.read(|c| {
+            c.prepare("SELECT * FROM chats WHERE answer_owed = 1 ORDER BY created_at")?
+                .query_map([], Self::chat_from_row)?
+                .collect()
+        })
     }
 
     /// When a chat last had an event stored.

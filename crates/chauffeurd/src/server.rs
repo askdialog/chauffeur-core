@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
+use crate::rpc::Caller;
 use crate::store::EventFilter;
 use crate::{Daemon, attachments};
 pub use chauffeur_protocol::access::Access;
@@ -782,6 +783,8 @@ impl
 #[derive(serde::Deserialize)]
 struct UnixClient {
     client: Option<String>,
+    /// The chat an agent's command runs in (`rpc::Caller`).
+    chat: Option<String>,
 }
 
 /// The Unix socket: the user's CLI, the phone through the mobile host (`Access::Phone`), and the
@@ -799,7 +802,11 @@ async fn ws_unix_handler(
         .and_then(|pid| u32::try_from(pid).ok())
         .is_some_and(|pid| daemon.mobile.is_host(pid));
     let access = unix_access(agent, host, declared.client.as_deref() == Some("phone"));
-    with_limits(upgrade).on_upgrade(move |socket| connection(daemon, socket, access))
+    let caller = Caller {
+        access,
+        chat: declared.chat,
+    };
+    with_limits(upgrade).on_upgrade(move |socket| connection(daemon, socket, caller))
 }
 
 /// Who a Unix socket connection is. A phone session's connection says so (`?client=phone`), which
@@ -862,7 +869,9 @@ pub(crate) fn origin_allowed(origin: &str) -> bool {
         || origin == format!("http://127.0.0.1:{dev_port}")
 }
 
-pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, access: Access) {
+pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, caller: impl Into<Caller>) {
+    let caller = caller.into();
+    let access = caller.access;
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
@@ -1039,6 +1048,7 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, access: Access) 
             }
             call => {
                 let daemon = daemon.clone();
+                let caller = caller.clone();
                 let tx = tx.clone();
                 let method = incoming.method.clone().unwrap_or_default();
                 // Names the failure the app may report, with the lines logged meanwhile.
@@ -1056,7 +1066,7 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, access: Access) 
                                 }
                                 daemon.relay.forward(&daemon, &target.machine, call).await
                             }
-                            Ok(None) => crate::rpc::handle_from(&daemon, access, call).await,
+                            Ok(None) => crate::rpc::handle_from(&daemon, caller, call).await,
                             Err(error) => Err(error),
                         };
                         // What debug mode records of a call: never its params nor its result.

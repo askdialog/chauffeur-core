@@ -4049,11 +4049,15 @@ async fn workspace_with_a_note(
 }
 
 fn end_turn(d: &Daemon, chat: &str) {
+    end_turn_as(d, chat, chauffeur_protocol::model::TurnOutcome::Success);
+}
+
+fn end_turn_as(d: &Daemon, chat: &str, outcome: chauffeur_protocol::model::TurnOutcome) {
     d.chats.on_event(
         chat,
         ChatEvent::TurnEnded {
             routine_notification: None,
-            outcome: chauffeur_protocol::model::TurnOutcome::Success,
+            outcome,
             duration_ms: None,
             cost_usd: None,
             estimated_cost_usd: None,
@@ -12194,6 +12198,13 @@ async fn a_delegated_chat_has_not_answered_while_a_message_its_turn_left_unread_
     let again = d.chats.tool_delegate_wait(params).await.unwrap();
     assert_eq!(again.text.as_deref(), Some("The README is fine."));
 
+    // Codex had read it: it only said so as its turn ended.
+    let (child, message_id, answer) = left_unread().await;
+    assert!(!answer.is_finished());
+    d.chats
+        .on_event(&child, ChatEvent::UserMessageDelivered { message_id });
+    assert_eq!(given(answer).await, "The README is fine.");
+
     // A Claude Code that announces nothing may have read it all the same: no turn comes, and the
     // parent does not wait for ever.
     let (child, _, answer) = left_unread().await;
@@ -12756,6 +12767,99 @@ async fn a_delegated_chat_left_by_its_parents_turn_works_on_and_its_answer_comes
     .await;
 }
 
+/// A task given in the background (`delegate` with `background`) is one whose call waits no longer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_says_whether_it_is_one_and_opens_no_parent_the_user_closed() {
+    use chauffeur_protocol::events::DelegatedAnswer;
+    use chauffeur_protocol::model::TurnOutcome;
+    use chauffeur_protocol::sidecar::{ToolDelegateChildParams, ToolDelegateParams};
+    // Ports of a block no other test of this file takes.
+    let f = fixture(63640);
+    let d = &f.daemon;
+    d.chats
+        .sidecar
+        .use_binary(fake_sidecar(&f.root, &f.root.join("sidecar.log")));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("background".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let parent = new_chat(d, &ws.id).await;
+    // The user's own chat keeps the workspace going once the parent is closed.
+    new_chat(d, &ws.id).await;
+    let delegate = async || {
+        let child = d
+            .chats
+            .tool_delegate(ToolDelegateParams {
+                chat_id: parent.id.clone(),
+                prompt: "Review the diff".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .chat;
+        d.chats
+            .tool_delegate_detach(ToolDelegateChildParams {
+                chat_id: parent.id.clone(),
+                child: child.clone(),
+            })
+            .await
+            .unwrap();
+        d.chats.on_event(&child, ChatEvent::TurnStarted);
+        child
+    };
+    let answers = || -> Vec<DelegatedAnswer> {
+        let told = d
+            .store
+            .last_events_of_type(&parent.id, "user_message", 10)
+            .unwrap();
+        told.into_iter()
+            .filter_map(|told| match told.event {
+                Event::Chat {
+                    event:
+                        ChatEvent::UserMessage {
+                            delegated_answer, ..
+                        },
+                    ..
+                } => delegated_answer,
+                _ => None,
+            })
+            .collect()
+    };
+
+    let failing = delegate().await;
+    end_turn_as(d, &failing, TurnOutcome::Error);
+    eventually("the parent is told", || answers().len() == 1).await;
+    assert!(answers()[0].failed);
+    assert!(!d.chats.resolve(&failing).unwrap().closed, "one reads why");
+
+    let answering = delegate().await;
+    end_turn(d, &answering);
+    eventually("the parent has the answer", || answers().len() == 2).await;
+    assert!(!answers()[0].failed);
+
+    let left = delegate().await;
+    d.chats.close(&parent.id, true).await.unwrap();
+    end_turn(d, &left);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(d.chats.resolve(&parent.id).unwrap().closed);
+    assert_eq!(answers().len(), 2);
+    assert!(
+        !d.chats.resolve(&left).unwrap().closed,
+        "its answer is read there"
+    );
+    d.chats.recover_after_restart();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !d.chats.resolve(&left).unwrap().closed,
+        "nobody has read it since"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_delegated_chat_left_before_its_call_waits_is_waited_for_once_and_can_get_more_work() {
     use chauffeur_protocol::model::TurnOutcome;
@@ -13000,6 +13104,9 @@ async fn a_delegated_chat_closes_once_answered_unless_the_user_took_part_in_it()
             })
             .await
             .unwrap();
+        // Noted at once: what the parent's agent asks of it next is another answer.
+        let kept = d.store.delegated_chat(&child).unwrap();
+        assert_eq!(kept.answer_owed, Some(false));
         // The close runs in the background: give it the time to.
         tokio::time::sleep(Duration::from_millis(500)).await;
         (child.clone(), d.chats.resolve(&child).unwrap().closed)
@@ -13007,14 +13114,7 @@ async fn a_delegated_chat_closes_once_answered_unless_the_user_took_part_in_it()
     let nothing = |_: &str| {};
 
     let (answered, closed) = delegate(None, &nothing, TurnOutcome::Success).await;
-    assert!(closed, "an answered task nobody looked at leaves the tabs");
-    let (_, closed) = delegate(
-        None,
-        &|child| d.chats.seen(child).unwrap(),
-        TurnOutcome::Success,
-    )
-    .await;
-    assert!(!closed, "the user looked at it while it worked");
+    assert!(closed, "an answered task leaves the tabs");
     let (_, closed) = delegate(
         None,
         &|child| {
@@ -13048,8 +13148,6 @@ async fn a_delegated_chat_closes_once_answered_unless_the_user_took_part_in_it()
     let (_, closed) = delegate(None, &nothing, TurnOutcome::Error).await;
     assert!(!closed, "it did not answer: its chat says why");
 
-    // Looking at it once it has answered keeps nothing: it was closed already.
-    d.chats.seen(&answered).unwrap();
     // More work for a closed one puts it back among the tabs, and it closes again once answered.
     let (again, closed) = delegate(
         Some(&answered),
@@ -13059,6 +13157,397 @@ async fn a_delegated_chat_closes_once_answered_unless_the_user_took_part_in_it()
     .await;
     assert_eq!(again, answered);
     assert!(closed);
+    // Opened again by the user, it is theirs to close.
+    d.chats.reopen(&answered).unwrap();
+    let (_, closed) = delegate(Some(&answered), &nothing, TurnOutcome::Success).await;
+    assert!(!closed, "the user opened it again");
+}
+
+/// A restart forgets neither an answer an agent waits for, nor which delegated chats leave the
+/// tabs, those of versions that kept nothing of it included.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_brings_the_answers_owed_and_closes_the_delegated_chats_left_open() {
+    use chauffeur_protocol::sidecar::{ToolDelegateChildParams, ToolDelegateParams};
+    // Ports of a block no other test of this file takes.
+    let Fixture { _dir, root, daemon } = fixture(63560);
+    let log = root.join("sidecar.log");
+    daemon.chats.sidecar.use_binary(fake_sidecar(&root, &log));
+    let ws = daemon
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("restarted".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let parent = new_chat(&daemon, &ws.id).await.id;
+    let session = |d: &Daemon, chat: &str| {
+        let started = ChatEvent::SessionStarted {
+            agent_session_id: format!("s-{chat}"),
+            model: None,
+        };
+        d.chats.on_event(chat, started);
+        d.chats.on_event(chat, ChatEvent::TurnStarted);
+    };
+    session(&daemon, &parent);
+    // The parent's agent calls the tool, and the task is given.
+    let delegate = async |d: &Arc<Daemon>, prompt: &str| {
+        let call = ChatEvent::ToolCall {
+            tool_use_id: format!("call {prompt}"),
+            name: "mcp__chauffeur__delegate".into(),
+            input: serde_json::json!({ "prompt": format!(" {prompt} ") }),
+            parent_tool_use_id: None,
+        };
+        d.chats.on_event(&parent, call);
+        let task = ToolDelegateParams {
+            chat_id: parent.clone(),
+            prompt: prompt.into(),
+            tool_use_id: Some(format!("call {prompt}")),
+            ..Default::default()
+        };
+        let child = d.chats.tool_delegate(task).await.unwrap().chat;
+        session(d, &child);
+        child
+    };
+    let of_parent = |child: &str| ToolDelegateChildParams {
+        chat_id: parent.clone(),
+        child: child.into(),
+    };
+    let answers = |d: &Daemon, chat: &str| {
+        d.chats.on_event(
+            chat,
+            ChatEvent::AssistantText {
+                message_id: format!("m-{chat}"),
+                text: "All good.".into(),
+                parent_tool_use_id: None,
+            },
+        );
+        end_turn(d, chat);
+    };
+    // Its turn ended, the call returns the answer.
+    let returned = async |prompt: &str, child: &str| {
+        answers(&daemon, child);
+        let wait = daemon.chats.tool_delegate_wait(of_parent(child));
+        wait.await.unwrap();
+        let result = ChatEvent::ToolResult {
+            tool_use_id: format!("call {prompt}"),
+            output: format!("Claude (delegated chat {child}) answered:\n\nAll good."),
+            is_error: false,
+            images: None,
+            attachments: None,
+        };
+        daemon.chats.on_event(&parent, result);
+    };
+
+    // Left open by a daemon that stopped before it closed it; then one the user wrote in.
+    let given = delegate(&daemon, "README").await;
+    returned("README", &given).await;
+    let kept = delegate(&daemon, "License").await;
+    daemon.chats.took_part(&kept).unwrap();
+    returned("License", &kept).await;
+    // From before Chauffeur kept anything: answered, written in, lost with its daemon.
+    let old = delegate(&daemon, "Changelog").await;
+    returned("Changelog", &old).await;
+    let old_written = delegate(&daemon, "Docs").await;
+    daemon
+        .chats
+        .send(&old_written, "The API too")
+        .await
+        .unwrap();
+    returned("Docs", &old_written).await;
+    let old_lost = delegate(&daemon, "Licenses").await;
+    answers(&daemon, &old_lost);
+    // One the parent waits for as the daemon stops, and one it left in the background.
+    let waited = delegate(&daemon, "Tests").await;
+    let background = delegate(&daemon, "Lints").await;
+    let detach = daemon.chats.tool_delegate_detach(of_parent(&background));
+    detach.await.unwrap();
+    let to_come = |prompt: &str, child: &str| ChatEvent::ToolResult {
+        tool_use_id: format!("call {prompt}"),
+        output: format!(
+            "The delegated chat {child} works on: its answer will come to you as a new message."
+        ),
+        is_error: false,
+        images: None,
+        attachments: None,
+    };
+    daemon
+        .chats
+        .on_event(&parent, to_come("Lints", &background));
+    // One so quick that its call said so once it had answered.
+    let quick = delegate(&daemon, "Links").await;
+    answers(&daemon, &quick);
+    daemon.chats.on_event(&parent, to_come("Links", &quick));
+    // One whose answer had come as a message, the daemon stopping before it noted so.
+    let told_already = delegate(&daemon, "Imports").await;
+    let detach = daemon.chats.tool_delegate_detach(of_parent(&told_already));
+    detach.await.unwrap();
+    answers(&daemon, &told_already);
+    eventually("the chat to close", || {
+        daemon.chats.resolve(&told_already).unwrap().closed
+    })
+    .await;
+    daemon
+        .store
+        .set_answer_owed(&told_already, Some(true))
+        .unwrap();
+    daemon.chats.on_event(&parent, ChatEvent::TurnStarted);
+    // Those due are closed in the background: give it the time to, then open them again as they
+    // would have been left.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for chat in [&given, &old, &old_written, &told_already] {
+        daemon.store.set_chat_closed(chat, false).unwrap();
+    }
+    let forget = "UPDATE chats SET user_took_part = NULL, answer_owed = NULL
+                  WHERE id IN (?1, ?2, ?3)";
+    daemon
+        .store
+        .with(|c| c.execute(forget, [&old, &old_written, &old_lost]))
+        .unwrap();
+
+    let paths = daemon.paths.clone();
+    daemon.shutdown.cancel();
+    drop(daemon);
+    let next = Daemon::open(paths).unwrap();
+    next.chats.sidecar.use_binary(fake_sidecar(&root, &log));
+    let resumed = |chat: &str| {
+        let log = std::fs::read_to_string(&log).unwrap();
+        let mut starts = log.lines().filter(|line| {
+            line.contains("Chauffeur restarted while you were working")
+                && line.contains(&format!("\"chat_id\":\"{chat}\""))
+        });
+        starts.next().map(str::to_string)
+    };
+    let open = |chat: &str| !next.chats.resolve(chat).unwrap().closed;
+    let told = || -> Vec<String> {
+        let told = next.store.last_events_of_type(&parent, "user_message", 20);
+        told.unwrap()
+            .into_iter()
+            .filter_map(|told| match told.event {
+                Event::Chat {
+                    event:
+                        ChatEvent::UserMessage {
+                            delegated_answer: Some(answer),
+                            ..
+                        },
+                    ..
+                } => Some(answer.chat),
+                _ => None,
+            })
+            .collect()
+    };
+    next.chats.recover_after_restart();
+    eventually("the answered chats to close", || {
+        [&given, &old, &told_already].iter().all(|chat| !open(chat))
+    })
+    .await;
+    eventually("the cut turns to resume", || {
+        [&parent, &waited, &background]
+            .iter()
+            .all(|chat| resumed(chat).is_some())
+    })
+    .await;
+    // Its agent does not give those tasks again.
+    let prompt = resumed(&parent).unwrap();
+    assert!(
+        prompt.contains(&waited) && prompt.contains(&background),
+        "{prompt}"
+    );
+    assert!(!prompt.contains(&given), "{prompt}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for (chat, why) in [
+        (&kept, "the user took part in it"),
+        (&old_written, "the user wrote in it"),
+        (&old_lost, "its parent never had the answer"),
+    ] {
+        assert!(open(chat), "{why}");
+    }
+    let mut both = [quick, told_already];
+    both.sort();
+    let mut read = told();
+    read.sort();
+    assert_eq!(read, both, "each told once");
+
+    // The calls went with the daemon: both answers come as messages, once.
+    for chat in [&waited, &background] {
+        next.chats.on_event(chat, ChatEvent::TurnStarted);
+        answers(&next, chat);
+        eventually("the parent to have the answer", || told().contains(chat)).await;
+        eventually("the chat to close", || !open(chat)).await;
+    }
+    assert_eq!(told().len(), 4);
+
+    // The same when only the agents' process went.
+    let cut = delegate(&next, "Types").await;
+    let wait = {
+        let (next, of_parent) = (next.clone(), of_parent(&cut));
+        tokio::spawn(async move { next.chats.tool_delegate_wait(of_parent).await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    next.chats.on_sidecar_exit();
+    assert!(wait.await.unwrap().is_err(), "nobody hears that call");
+    next.chats.on_event(&cut, ChatEvent::TurnStarted);
+    answers(&next, &cut);
+    eventually("the parent to have the answer", || told().contains(&cut)).await;
+    assert_eq!(told().len(), 5);
+}
+
+/// What an agent does from its shell with the chats it delegates counts as its own doing, not as
+/// the user's (docs/adr/delegated-chats-close-once-answered.md).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_commands_on_the_chats_it_delegates_count_as_its_own() {
+    use chauffeur_protocol::access::Access;
+    use chauffeur_protocol::model::{ChatInfo, TurnOutcome};
+    use chauffeurd::rpc::Caller;
+    // Ports of a block no other test of this file takes.
+    let f = fixture(63520);
+    let d = &f.daemon;
+    d.chats
+        .sidecar
+        .use_binary(fake_sidecar(&f.root, &f.root.join("sidecar.log")));
+    let workspace = async |name: &str| {
+        let params = CreateWorkspaceParams {
+            name: Some(name.into()),
+            ..Default::default()
+        };
+        d.workspaces.create(params).await.unwrap().workspace
+    };
+    let ws = workspace("commands").await;
+    let parent = new_chat(d, &ws.id).await;
+    let beside = new_chat(d, &ws.id).await;
+    let elsewhere = new_chat(d, &workspace("elsewhere").await.id).await;
+    let agent = |chat: &str| Caller {
+        access: Access::Agent,
+        chat: Some(chat.into()),
+    };
+    let called = async |caller: Caller, method: &str, params: serde_json::Value| {
+        let call = serde_json::json!({ "method": method, "params": params });
+        let call = serde_json::from_value(call).unwrap();
+        let answer = Box::pin(chauffeurd::rpc::handle_from(d, caller, call)).await;
+        answer.unwrap()
+    };
+    let started = async |caller: Caller, kind: &str| -> ChatInfo {
+        let params = serde_json::json!({
+            "workspace": ws.slug, "agent": "claude", "kind": kind, "prompt": "Review the diff"
+        });
+        serde_json::from_value(called(caller, "chat.create", params).await).unwrap()
+    };
+    let turn = |chat: &str, outcome: TurnOutcome| {
+        d.chats.on_event(chat, ChatEvent::TurnStarted);
+        d.chats.on_event(
+            chat,
+            ChatEvent::AssistantText {
+                message_id: uuid::Uuid::now_v7().to_string(),
+                text: "One typo.".into(),
+                parent_tool_use_id: None,
+            },
+        );
+        end_turn_as(d, chat, outcome);
+    };
+    let waited = async |caller: Caller, chat: &str| {
+        let params = serde_json::json!({ "workspace": chat, "timeout_secs": 0 });
+        called(caller, "workspace.wait", params).await["last_text"].clone()
+    };
+    let says = async |caller: Caller, chat: &str| {
+        let params = serde_json::json!({ "chat": chat, "text": "And the tests?" });
+        called(caller, "chat.send", params).await;
+    };
+    // The close runs in the background: give it the time to.
+    let closed = async |chat: &str| {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        d.chats.resolve(chat).unwrap().closed
+    };
+
+    // A chat it starts in its own workspace is delegated by it, and leaves the tabs once it has
+    // read the answer.
+    let child = started(agent(&parent.id), "chat").await;
+    assert_eq!(child.parent_chat.as_deref(), Some(parent.id.as_str()));
+    turn(&child.id, TurnOutcome::Success);
+    assert_eq!(waited(agent(&beside.id), &child.id).await, "One typo.");
+    waited(Access::Private.into(), &child.id).await;
+    assert!(!closed(&child.id).await, "its parent has not read it");
+    assert_eq!(waited(agent(&parent.id), &child.id).await, "One typo.");
+    assert!(closed(&child.id).await);
+    // What it writes there is not the user's word.
+    says(agent(&parent.id), &child.id).await;
+    assert!(!d.chats.resolve(&child.id).unwrap().closed);
+    waited(agent(&parent.id), &child.id).await;
+    assert!(!closed(&child.id).await, "it has not answered yet");
+    turn(&child.id, TurnOutcome::Success);
+    d.chats.recover_after_restart();
+    assert!(!closed(&child.id).await, "its parent has not read that one");
+    waited(agent(&parent.id), &child.id).await;
+    assert!(closed(&child.id).await);
+
+    // `wait` returns while a subagent of its own still works: that is no answer.
+    let compiling = started(agent(&parent.id), "chat").await.id;
+    d.chats.on_event(&compiling, ChatEvent::TurnStarted);
+    let reviewer = ChatEvent::TaskStarted {
+        task_id: "reviewer".into(),
+        kind: chauffeur_protocol::events::TaskKind::Subagent,
+        description: "Review the tests".into(),
+        subagent_type: None,
+        tool_use_id: None,
+        background: true,
+        parent_task_id: None,
+    };
+    d.chats.on_event(&compiling, reviewer);
+    end_turn(d, &compiling);
+    waited(agent(&parent.id), &compiling).await;
+    assert!(!closed(&compiling).await);
+    let reviewed = ChatEvent::TaskEnded {
+        task_id: "reviewer".into(),
+        status: chauffeur_protocol::events::TaskStatus::Completed,
+        summary: None,
+    };
+    d.chats.on_event(&compiling, reviewed);
+    turn(&compiling, TurnOutcome::Success);
+    waited(agent(&parent.id), &compiling).await;
+    assert!(closed(&compiling).await);
+
+    // Started empty, it is named after the task it is then told, as one started with it.
+    let params = serde_json::json!({ "workspace": ws.id, "agent": "claude" });
+    let empty = called(agent(&parent.id), "chat.create", params).await;
+    let empty = empty["id"].as_str().unwrap();
+    assert_eq!(d.chats.resolve(empty).unwrap().title, None);
+    says(agent(&parent.id), empty).await;
+    says(agent(&parent.id), empty).await;
+    let title = d.chats.resolve(empty).unwrap().title;
+    assert_eq!(title.as_deref(), Some("And the tests?"));
+    turn(empty, TurnOutcome::Success);
+    waited(agent(&parent.id), empty).await;
+
+    // The exceptions are the `delegate` tool's: a turn that failed, the user taking part, be it
+    // from their terminal, or another agent whose chat it is not.
+    let failing = started(agent(&parent.id), "chat").await;
+    turn(&failing.id, TurnOutcome::Error);
+    waited(agent(&parent.id), &failing.id).await;
+    assert!(!closed(&failing.id).await);
+    for writer in [Access::Private.into(), agent(&beside.id)] {
+        let kept = started(agent(&parent.id), "chat").await;
+        says(writer, &kept.id).await;
+        turn(&kept.id, TurnOutcome::Success);
+        waited(agent(&parent.id), &kept.id).await;
+        assert!(!closed(&kept.id).await);
+    }
+
+    // Nothing changes for the user's terminal, an agent of another workspace, a design chat, or a
+    // delegated chat's own agent: one level only.
+    let terminal = Caller {
+        access: Access::Private,
+        chat: Some(parent.id.clone()),
+    };
+    for (caller, kind) in [
+        (terminal, "chat"),
+        (Access::Agent.into(), "chat"),
+        (agent(&elsewhere.id), "chat"),
+        (agent(&parent.id), "design"),
+        (agent(&child.id), "chat"),
+    ] {
+        let what = format!("{caller:?} {kind}");
+        assert_eq!(started(caller, kind).await.parent_chat, None, "{what}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

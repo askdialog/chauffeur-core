@@ -218,7 +218,7 @@ test("a turn streams text, ends with Vibe's answer, and messages sent meanwhile 
   const text = host.events.find((event) => event.type === "assistant_text");
   expect(text).toMatchObject({ text: "Hello" });
   const ended = host.events.find((event) => event.type === "turn_ended");
-  expect(ended).toMatchObject({ outcome: "success", tokens: 7000, context_tokens: 5000, error: null });
+  expect(ended).toMatchObject({ outcome: "success", tokens: 7000, context_tokens: 5000, error: null, waiting: ["m2", "m3"] });
   expect(acp.running).toBe(1);
   const second = (acp.sent("session/prompt") as { prompt: { text: string }[] }[])[1];
   expect(second?.prompt.map((block) => block.text)).toEqual(["Second", "Third"]);
@@ -236,6 +236,7 @@ test("interrupt cancels the prompt, and the turn ends interrupted", async () => 
   acp.endPrompt({ stopReason: "cancelled" });
   await flush();
   expect(host.events.at(-1)).toMatchObject({ type: "turn_ended", outcome: "interrupted" });
+  expect(host.events.at(-1)).not.toHaveProperty("waiting");
   await session.stop();
 });
 

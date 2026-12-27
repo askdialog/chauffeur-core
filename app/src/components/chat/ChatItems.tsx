@@ -46,12 +46,15 @@ import type {
 } from "@/lib/chat";
 import {
   activitySummary,
+  answersLater,
   ASK_USER_QUESTION,
   delegatedAgent,
   delegatedChat,
   type DelegateState,
   delegateState,
   isDelegateCall,
+  lateAnswer,
+  type LateAnswer,
   parseAnswers,
   permissionTitle,
   type RepoProposal,
@@ -138,8 +141,8 @@ export const WithdrawContext = createContext<((item: UserItem) => void) | null>(
 
 /** Tool calls auto mode is checking before they run (`ChatView.checking`), by tool use id. */
 export const PermissionChecksContext = createContext<ReadonlySet<string>>(new Set());
-/** The delegated chats whose answer came to the chat as a message (`delegatedAnswers`). */
-export const DelegatedAnswersContext = createContext<ReadonlySet<string>>(new Set());
+/** The answers of delegated chats that came to the chat as messages, by call (`lateAnswers`). */
+export const LateAnswersContext = createContext<ReadonlyMap<string, LateAnswer>>(new Map());
 
 export const ChatRowView = memo(function ChatRowView({
   row,
@@ -741,9 +744,10 @@ function DelegateCall({ item }: { item: ToolItem }) {
   const prompt = typeof input?.prompt === "string" ? input.prompt.trim() : "";
   // The chat's title once it differs from the task it was named after (renamed, or titled by a model).
   const title = child?.title && !prompt.startsWith(child.title.replace(/…$/, "").trim()) ? child.title : null;
-  const answers = useContext(DelegatedAnswersContext);
-  const label = delegateState(item, child, !!child && answers.has(child.id));
+  const late = lateAnswer(item, child?.id, useContext(LateAnswersContext));
+  const label = delegateState(item, child, late);
   const status = { label, tone: DELEGATE_TONES[label] };
+  const answer = late ?? (item.result && !answersLater(item.result) ? item.result : null);
   const show = () => {
     if (child) host.openChat(child);
   };
@@ -772,7 +776,7 @@ function DelegateCall({ item }: { item: ToolItem }) {
           {prompt}
         </div>
       )}
-      {item.result && (
+      {answer && (
         <div className="mt-1.5">
           <button
             className="flex items-center gap-1 text-[11.5px] text-faint hover:text-fg"
@@ -780,11 +784,11 @@ function DelegateCall({ item }: { item: ToolItem }) {
             data-testid="delegate-answer"
           >
             {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-            {item.result.isError ? "What happened" : "Its answer"}
+            {answer.isError ? "What happened" : "Its answer"}
           </button>
           {open && (
             <div className="mt-1">
-              <ToolOutput output={item.result.output} isError={item.result.isError} />
+              <ToolOutput output={answer.output} isError={answer.isError} />
             </div>
           )}
         </div>

@@ -671,6 +671,6 @@ mod tests {
             json!({ "type": "answer", "answers": { "Fix it?": "Yes" } })
         ));
         assert!(!answers(json!({ "type": "allow", "always": false })));
-        assert!(!written("chat.seen", json!({ "chat": "c" })));
+        assert!(!written("chat.reopen", json!({ "chat": "c" })));
     }
 }

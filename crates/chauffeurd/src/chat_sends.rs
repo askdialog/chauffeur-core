@@ -17,8 +17,14 @@ pub struct Receipt {
     pub accepted: bool,
 }
 
+/// A message of the user's.
 pub async fn send(daemon: &Daemon, params: &SendParams) -> Result<ChatInfo> {
     daemon.chats.took_part(&params.chat)?;
+    accept(daemon, params).await
+}
+
+/// A message, be it the user's or not.
+pub(crate) async fn accept(daemon: &Daemon, params: &SendParams) -> Result<ChatInfo> {
     let Some(id) = params.client_id.as_deref() else {
         return daemon
             .chats
