@@ -173,6 +173,7 @@ import type { FileCommentsParams } from "./FileCommentsParams";
 import type { FileCommentsResult } from "./FileCommentsResult";
 import type { FileContent } from "./FileContent";
 import type { FileReadParams } from "./FileReadParams";
+import type { FileRevealParams } from "./FileRevealParams";
 import type { FileShareStartParams } from "./FileShareStartParams";
 import type { FileWriteParams } from "./FileWriteParams";
 import type { FilesLinkedResult } from "./FilesLinkedResult";
@@ -671,7 +672,7 @@ export type ClientMethods = {
   "files.share_stop": [FileCommentsParams, DesignShareState];
   "files.search": [FilesSearchParams, FilesSearchResult];
   "files.open": [FileReadParams, EmptyParams];
-  "files.reveal": [FileReadParams, EmptyParams];
+  "files.reveal": [FileRevealParams, EmptyParams];
   "terminal.open": [OpenTerminalParams, TerminalInfo];
   "terminal.input": [TerminalInputParams, EmptyParams];
   "terminal.resize": [ResizeTerminalParams, TerminalInfo];

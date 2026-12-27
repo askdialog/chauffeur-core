@@ -49,7 +49,7 @@ import {
 } from "@/lib/connectors";
 import { openChats, shownChat, withoutChat } from "@/lib/chatTabs";
 import { drafts } from "@/lib/drafts";
-import { basename, buildIndex, type FileIndex, filesEndingWith } from "@/lib/files";
+import { basename, buildIndex, type FileIndex, filesEndingWith, type RevealTarget } from "@/lib/files";
 import { workspaceName } from "@/lib/format";
 import { standingWarning, warningNotification } from "@/lib/memoryGuard";
 import { hourly, stillOn, workerCopy } from "@/lib/workers";
@@ -831,15 +831,16 @@ export function openFile(workspaceId: string, path: string, line: number | null 
 }
 
 /**
- * Shows a file or folder of the workspace selected in Finder (its folder on Linux): the one at
- * `path`, else at `orElse` when nothing is there.
+ * Shows a file or folder of the workspace selected in Finder (its folder on Linux): the first of
+ * `targets` where something is.
  */
-export async function revealFile(workspaceId: string, path: string, orElse?: string) {
+export async function revealFile(workspaceId: string, ...targets: RevealTarget[]) {
+  const [{ path, exact }, ...others] = targets;
   try {
-    await client.call("files.reveal", { workspace: workspaceId, path });
+    await client.call("files.reveal", { workspace: workspaceId, path, exact });
   } catch (error) {
     const gone = hasCode(error, ErrorCode.NOT_FOUND);
-    if (gone && orElse) return revealFile(workspaceId, orElse);
+    if (gone && others.length > 0) return revealFile(workspaceId, ...others);
     // Two files answer to the path: the daemon found them, or the list has them deeper.
     if (hasCode(error, ErrorCode.CONFLICT)) return toast(errorMessage(error));
     const index = get().fileIndex[workspaceId]?.index;

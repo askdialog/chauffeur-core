@@ -456,9 +456,10 @@ impl RepoRegistry {
 
     /// What `resolve` takes for the repo a worktree was made from, by what was recorded with it:
     /// its folder in the workspace and its clone. That is the folder's name when it finds the clone,
-    /// else `owner/name`, as the clone's `origin` says or, once it is gone, its place among
-    /// Chauffeur's own (`~/chauffeur/repos/<owner>/<name>`). `NotFound` when nothing says whose repo
-    /// it was, or when that name finds another: a namesake is never taken for it.
+    /// else `owner/name`, as the clone's `origin` says or its place among Chauffeur's own
+    /// (`~/chauffeur/repos/<owner>/<name>`), once it is gone or when that finds it again (an
+    /// `origin` under an SSH alias). `NotFound` when nothing says whose repo it was, or when that
+    /// name finds another: a namesake is never taken for it.
     pub(crate) fn reference_of(&self, folder: &str, clone: &Path) -> Result<String> {
         if self
             .existing_clone(folder)
@@ -468,13 +469,19 @@ impl RepoRegistry {
         }
         let settings = self.settings.get();
         let here = is_repository(clone);
+        let by_place = self.name_by_place(settings.forge, clone);
         let recorded = if here {
-            origin_url(clone).and_then(|url| forge_repo(&settings, &url))
+            origin_url(clone)
+                .and_then(|url| forge_repo(&settings, &url))
+                .map(|(owner, name)| format!("{owner}/{name}"))
+                .or(by_place.filter(|full_name| {
+                    self.existing_clone(full_name)
+                        .is_some_and(|found| same_repo(&found, clone))
+                }))
         } else {
-            self.owner_by_place(&settings, clone)
+            by_place
         };
         recorded
-            .map(|(owner, name)| format!("{owner}/{name}"))
             .filter(|full_name| {
                 self.existing_clone(full_name).is_none_or(|found| {
                     same_repo(&found, clone)
@@ -491,12 +498,12 @@ impl RepoRegistry {
             })
     }
 
-    /// Whose repo Chauffeur cloned at `clone`, by the folder it chose for it.
-    fn owner_by_place(&self, settings: &UserSettings, clone: &Path) -> Option<(String, String)> {
+    /// The `owner/name` of the repo Chauffeur cloned at `clone`, by the folder it chose for it. None
+    /// for one of the main organization: its folder names no owner, and the settings may name
+    /// another organization since.
+    fn name_by_place(&self, forge: Forge, clone: &Path) -> Option<String> {
         let place = clone.strip_prefix(&self.paths.repos_dir).ok()?.to_str()?;
-        let (owner, name) = parse_repo_ref(settings.forge, place).ok()?;
-        let owner = owner.unwrap_or(main_owner(settings));
-        (!owner.is_empty()).then(|| (owner.to_string(), name.to_string()))
+        matches!(parse_repo_ref(forge, place), Ok((Some(_), _))).then(|| place.to_string())
     }
 
     pub(crate) fn clone_matches(&self, clone: &Path, reference: &str) -> bool {
@@ -1912,6 +1919,7 @@ esac"#
         let theirs = clone("repos/someone/api", "https://github.com/someone/api.git");
         let local = clone("code/scratch", "");
         let renamed = clone("code/my-tool", "git@github.com:someone/tool.git");
+        let aliased = |path| clone(path, "git@github-work:someone/tool.git");
         for (folder, clone, reference) in [
             ("api", &main, "api"),
             // Another owner's, whose folder alone is the main organization's repo.
@@ -1919,9 +1927,10 @@ esac"#
             ("scratch", &local, "scratch"),
             // Found by its folder, not by its repo's name.
             ("my-tool", &renamed, "my-tool"),
+            // Its origin under an SSH alias says nothing, its place does.
+            ("tool", &aliased("repos/someone/tool"), "someone/tool"),
             // Gone, its place among Chauffeur's own clones says whose it was.
             ("api", &at("repos/other/api"), "other/api"),
-            ("old", &at("repos/old"), "example/old"),
         ] {
             let named = registry.reference_of(folder, clone).unwrap();
             assert_eq!(named, reference, "{}", clone.display());
@@ -1938,11 +1947,11 @@ esac"#
         unknown("scratch", &shadowed, "give its path in the settings");
         std::fs::remove_dir_all(&shadowed).unwrap();
         unknown("scratch", &shadowed, "clone it there again");
-        // Without a main organization, whose `old` was is not known.
-        settings
-            .update(|doc| doc["github_org"] = toml_edit::value(""))
-            .unwrap();
+        // The main organization's, whose folder does not say which organization that was.
         unknown("old", &at("repos/old"), "clone it there again");
+        // A place whose name does not find the clone again.
+        let astray = aliased("repos/example/tool");
+        unknown("tool", &astray, "give its path in the settings");
     }
 
     #[test]

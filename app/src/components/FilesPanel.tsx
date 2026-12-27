@@ -791,7 +791,7 @@ function FileView({
             </span>
           )}
           {content && here && (
-            <Button size="sm" variant="ghost" onClick={() => void revealFile(workspaceId, path)} title="Show the file where it is on disk" data-testid="reveal-file">
+            <Button size="sm" variant="ghost" onClick={() => void revealFile(workspaceId, { path, exact: true })} title="Show the file where it is on disk" data-testid="reveal-file">
               <FolderSearch size={12} /> {REVEAL_LABEL}
             </Button>
           )}

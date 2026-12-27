@@ -2,7 +2,7 @@
 // the file references agents write in chats (`web/src/a.ts:42`, absolute paths…).
 // Paths are under the workspace folder: `<root>/<path>`, a root being a repo or `.chauffeur`.
 
-import type { FileRoot } from "@chauffeur/protocol";
+import type { FileRevealParams, FileRoot } from "@chauffeur/protocol";
 
 export type FileIndex = {
   roots: FileRoot[];
@@ -151,6 +151,21 @@ export function besideDocument(path: string, document: string | null): string | 
     else if (part === ".." && beside.pop() === undefined) return null;
   }
   return beside.join("/");
+}
+
+/** A path Finder is asked to show: under the workspace folder and nowhere else when `exact`. */
+export type RevealTarget = Omit<FileRevealParams, "workspace">;
+
+/**
+ * What to ask Finder for, in order, to show the path a piece of a document's text spells: the one
+ * beside the document, then as written, which may be inside a repo. A relative path stays so: an
+ * absolute one may be in another workspace.
+ */
+export function revealTargets(text: string, document: string | null): RevealTarget[] {
+  const { path } = splitLine(text);
+  const beside = besideDocument(path, document);
+  const written = { path, exact: false };
+  return beside ? [{ path: beside, exact: true }, written] : [written];
 }
 
 /** `besideDocument` for a piece of the document's text, which may end with a line. */

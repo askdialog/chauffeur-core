@@ -22,7 +22,7 @@ class Selection(unittest.TestCase):
     def test_shared_contracts_and_native_app_changes_run_both(self):
         for path in ["protocol-ts/src/generated/Workspace.ts", "sidecar/src/version.ts",
                      "sidecar/src/package-crypto.ts", "sidecar/src/agents/context-files.ts",
-                     "app/src-tauri/src/main.rs"]:
+                     "app/src/lib/files.ts", "app/src-tauri/src/main.rs"]:
             with self.subTest(path=path):
                 self.assertEqual(ci.scope([path]), {"rust": True, "javascript": True})
 

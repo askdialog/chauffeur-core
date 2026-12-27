@@ -277,6 +277,7 @@ export type { FileContent } from "./FileContent";
 export type { FileDiff } from "./FileDiff";
 export type { FileKind } from "./FileKind";
 export type { FileReadParams } from "./FileReadParams";
+export type { FileRevealParams } from "./FileRevealParams";
 export type { FileRoot } from "./FileRoot";
 export type { FileShareStartParams } from "./FileShareStartParams";
 export type { FileStatus } from "./FileStatus";

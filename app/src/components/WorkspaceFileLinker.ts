@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { ErrorCode } from "@chauffeur/protocol";
-import { besideDocument, besideFileRef, type FileRef, filesEndingWith, resolveDocumentRef, resolveWorkspacesPath, splitLine, unlistedFileRefs } from "@/lib/files";
+import { besideFileRef, type FileRef, filesEndingWith, type RevealTarget, resolveDocumentRef, resolveWorkspacesPath, revealTargets, unlistedFileRefs } from "@/lib/files";
 import { hasCode } from "@/lib/rpc";
 import type { ViewId } from "@/lib/splitLayout";
 import { client, loadFileIndex, openFile, revealFile, useApp } from "@/state/app";
@@ -38,11 +38,8 @@ export function useWorkspaceFileLinker(workspaceId: string, workspacePath: strin
   return useMemo(() => {
     if (!index) return null;
     const open = ({ path, line }: FileRef) => (from ? openFileBeside(workspaceId, from, path, line) : openFile(workspaceId, path, line));
-    const reveal = (path: string, beside: string | null) => {
-      if (!here) return;
-      // In full, the daemon looks for it there only: a relative path may also be inside a repo.
-      if (beside && workspacePath) void revealFile(workspaceId, `${workspacePath}/${beside}`, path);
-      else void revealFile(workspaceId, path);
+    const reveal = (targets: RevealTarget[]) => {
+      if (here) void revealFile(workspaceId, ...targets);
     };
     return {
       resolve: (text: string) => resolveDocumentRef(text, document, index, workspacePath),
@@ -59,8 +56,9 @@ export function useWorkspaceFileLinker(workspaceId: string, workspacePath: strin
         }
         const unlisted = unlistedFileRefs(text, fresh, workspacePath);
         const kinds = await Promise.all(unlisted.map((ref) => whatIsAt(workspaceId, ref)));
-        const files = unlisted.filter((_, i) => kinds[i] === "file");
-        return only(files) ?? only(filesEndingWith(text, fresh, workspacePath));
+        // Several there, or a folder: Finder's answer, not a file deeper in the workspace.
+        if (kinds.some((kind) => kind !== "nothing")) return only(unlisted.filter((_, i) => kinds[i] === "file"));
+        return only(filesEndingWith(text, fresh, workspacePath));
       },
       resolveFolder: (text: string) => (here ? resolveWorkspacesPath(text, workspacePath) : null),
       open: (ref: FileRef) => {
@@ -69,11 +67,12 @@ export function useWorkspaceFileLinker(workspaceId: string, workspacePath: strin
         else open(ref);
       },
       canReveal: here,
-      reveal: ({ path, orElse }: FileRef) => (orElse ? reveal(orElse.path, path) : reveal(path, null)),
-      revealPath: (path: string) => {
-        const written = splitLine(path).path;
-        reveal(written, besideDocument(written, document));
+      reveal: ({ path, orElse }: FileRef) => {
+        const targets = [{ path, exact: true }];
+        if (orElse) targets.push({ path: orElse.path, exact: true });
+        reveal(targets);
       },
+      revealPath: (path: string) => reveal(revealTargets(path, document)),
     };
   }, [index, workspaceId, workspacePath, here, from, document]);
 }

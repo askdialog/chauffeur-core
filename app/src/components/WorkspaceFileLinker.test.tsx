@@ -1,5 +1,6 @@
 import { expect, spyOn } from "bun:test";
-import type { FileRoot } from "@chauffeur/protocol";
+import type { FileRevealParams, FileRoot } from "@chauffeur/protocol";
+import type { RevealTarget } from "@/lib/files";
 import { domTest } from "@/test/dom";
 import type { FileLinker } from "./FileLinks";
 
@@ -67,6 +68,15 @@ async function daemonWith(
   });
 }
 
+/** What the app asked Finder for, in order. */
+function askedToShow(call: Awaited<ReturnType<typeof daemonWith>>): RevealTarget[] {
+  const asked = call.mock.calls.filter(([method]) => method === "files.reveal");
+  return asked.map(([, params]) => {
+    const { path, exact } = params as FileRevealParams;
+    return { path, exact };
+  });
+}
+
 /** The linker of workspace w1's chat, or of its Files tab showing `document`. */
 async function linkerOf({ render, until }: Pick<Parameters<Parameters<typeof domTest>[2]>[0], "render" | "until">, text: string, document?: string) {
   const { useWorkspaceFileLinker } = await import("./WorkspaceFileLinker");
@@ -84,16 +94,18 @@ async function linkerOf({ render, until }: Pick<Parameters<Parameters<typeof dom
 
 domTest("a path written from inside a repo or a deeper folder resolves when one file is so named", file, async (dom) => {
   const call = await daemonWith(
-    { api: ["src/a.ts"], web: ["src/b.ts"], ".chauffeur": ["qa/shots/home.png", "qa-1/shots/menu.png", "qa-2/shots/menu.png"] },
+    { api: ["src/a.ts"], web: ["src/b.ts"], ".chauffeur": ["qa/shots/home.png", "qa-1/shots/menu.png", "qa-2/shots/menu.png", "old/build/log.txt", "old/build/raw"] },
     // What git ignores is in no list.
-    { readable: ["web/dist/app.js", "api/build/log.txt", "web/build/log.txt"] },
+    { readable: ["web/dist/app.js", "api/build/log.txt", "web/build/log.txt"], broken: { "web/build/raw": { code: 400, message: "web/build/raw is not a file" } } },
   );
   try {
     const linker = await linkerOf(dom, "");
     expect(await linker.resolveFresh("dist/app.js:12")).toEqual({ path: "web/dist/app.js", line: 12 });
     expect(await linker.resolveFresh("shots/home.png")).toEqual({ path: ".chauffeur/qa/shots/home.png", line: null });
-    // Two files are so named: none is opened for the other.
+    // Two files are so named: none is opened for the other, nor a third one whose path ends so.
     expect(await linker.resolveFresh("build/log.txt")).toBeNull();
+    // A folder is there: Finder shows it.
+    expect(await linker.resolveFresh("build/raw")).toBeNull();
     expect(await linker.resolveFresh("shots/menu.png")).toBeNull();
   } finally { call.mockRestore(); }
 });
@@ -140,9 +152,8 @@ domTest("a document's link shows in Finder the file beside it before one so name
   try {
     const linker = await linkerOf(dom, "", "web/docs/report.md");
     linker.reveal(linker.resolve("shots/home.png")!);
-    const asked = () => call.mock.calls.filter(([method]) => method === "files.reveal").map(([, params]) => (params as { path: string }).path);
-    await dom.until(() => asked().length === 2);
-    expect(asked()).toEqual([`${W1}/web/docs/shots/home.png`, "api/shots/home.png"]);
+    await dom.until(() => askedToShow(call).length === 2);
+    expect(askedToShow(call)).toEqual([{ path: "web/docs/shots/home.png", exact: true }, { path: "api/shots/home.png", exact: true }]);
   } finally { call.mockRestore(); }
 });
 
@@ -170,24 +181,23 @@ domTest("what a document names beside it is never looked for elsewhere when it i
 
 domTest("a click on a link shows in Finder what the app cannot open", file, async (dom) => {
   const log = `${W1}/out/a.log`;
-  const call = await daemonWith({ web: ["src/b.ts"] }, { shown: ["shots/home.png", log, `${W1}/.chauffeur/qa/shots/`, "web/src", `${W1}/CLAUDE.md`] });
+  const call = await daemonWith({ web: ["src/b.ts"] }, { shown: ["shots/home.png", log, ".chauffeur/qa/shots/", "web/src", "CLAUDE.md"] });
   const { useToasts } = await import("@/state/toasts");
-  const asks = async (link: string, paths: string[], document?: string) => {
+  const asks = async (link: string, targets: RevealTarget[], document?: string) => {
     call.mockClear();
     await linkerOf(dom, `[it](${link})`, document);
     await dom.click("a");
-    const asked = () => call.mock.calls.filter(([method]) => method === "files.reveal").map(([, params]) => (params as { path: string }).path);
-    await dom.until(() => asked().length === paths.length);
-    expect(asked()).toEqual(paths);
+    await dom.until(() => askedToShow(call).length === targets.length);
+    expect(askedToShow(call)).toEqual(targets);
   };
   try {
-    await asks("shots/home.png", ["shots/home.png"]);
+    await asks("shots/home.png", [{ path: "shots/home.png", exact: false }]);
     // The line it ends with is not of its path.
-    await asks(`${log}:12`, [log]);
-    // In a document, beside it first, in full: a relative path is looked for inside each repo too.
-    await asks("shots/", [`${W1}/.chauffeur/qa/shots/`], ".chauffeur/qa/report.md");
-    await asks("../../CLAUDE.md", [`${W1}/CLAUDE.md`], ".chauffeur/qa/report.md");
-    await asks("web/src", [`${W1}/.chauffeur/qa/web/src`, "web/src"], ".chauffeur/qa/report.md");
+    await asks(`${log}:12`, [{ path: log, exact: false }]);
+    // In a document, beside it first and there only: elsewhere, a repo may have one so named.
+    await asks("shots/", [{ path: ".chauffeur/qa/shots/", exact: true }], ".chauffeur/qa/report.md");
+    await asks("../../CLAUDE.md", [{ path: "CLAUDE.md", exact: true }], ".chauffeur/qa/report.md");
+    await asks("web/src", [{ path: ".chauffeur/qa/web/src", exact: true }, { path: "web/src", exact: false }], ".chauffeur/qa/report.md");
     expect(useToasts.getState().toasts).toEqual([]);
   } finally { call.mockRestore(); }
 });

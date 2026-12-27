@@ -1821,6 +1821,58 @@ async fn the_files_of_a_workspace_are_listed_read_searched_and_edited() {
     );
 }
 
+/// What the app asks for when a document's link is to be shown (`revealTargets` of its `files.ts`,
+/// run as it is), asked of the daemon.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_documents_link_shows_no_file_of_another_workspace_nor_of_another_folder() {
+    let f = fixture(47150);
+    let d = &f.daemon;
+    let workspace = async |name: &str| {
+        let params = CreateWorkspaceParams {
+            name: Some(name.into()),
+            ..Default::default()
+        };
+        d.workspaces.create(params).await.unwrap().workspace
+    };
+    let (mine, other) = (workspace("mine").await, workspace("other").await);
+    let root = Path::new(&mine.path);
+    std::fs::create_dir_all(root.join("repo-a/docs")).unwrap();
+    let notes = Path::new(&other.path).join(".chauffeur");
+    std::fs::write(notes.join("notes.md"), "theirs").unwrap();
+    std::os::unix::fs::symlink(notes, root.join("repo-a/docs/neighbour")).unwrap();
+    // The workspace's own is gone; repo-a has one of that name.
+    std::fs::remove_file(root.join("CLAUDE.md")).unwrap();
+    assert!(root.join("repo-a/CLAUDE.md").exists());
+    let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/src/lib/files.ts");
+    for link in ["neighbour/notes.md", "../../CLAUDE.md"] {
+        let script = format!(
+            r#"import {{ revealTargets }} from {module:?};
+            console.log(JSON.stringify(revealTargets({link:?}, "repo-a/docs/report.md")));"#
+        );
+        let run = std::process::Command::new("bun")
+            .args(["-e", &script])
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let targets: Vec<serde_json::Value> = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(targets.len(), 2, "beside the document, then as written");
+        for mut target in targets {
+            target["workspace"] = mine.id.clone().into();
+            let call = chauffeur_protocol::client::ClientCall::FilesReveal(
+                serde_json::from_value(target.clone()).unwrap(),
+            );
+            let shown = chauffeurd::rpc::handle(d, call).await;
+            assert!(
+                matches!(
+                    shown,
+                    Err(chauffeurd::Error::BadRequest(_) | chauffeurd::Error::NotFound(_))
+                ),
+                "{target}: {shown:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_workspace_is_renamed_and_archived_in_the_background() {
     let f = fixture(47200);
@@ -22932,6 +22984,31 @@ async fn a_review_never_takes_another_repo_of_the_same_name_for_one_that_is_gone
     }
 }
 
+/// `repos/shop` is the main organization's, which is another one since.
+#[tokio::test]
+async fn a_review_never_takes_the_new_main_organization_s_repo_for_the_old_one_s() {
+    let f = review_fixture();
+    let d = &f.daemon;
+    let main_organization = |name: &str| {
+        d.settings
+            .update(|doc| doc["github_org"] = toml_edit::value(name))
+            .unwrap()
+    };
+    main_organization("team");
+    let shop = clone_of_shop(&f, "github.com", "team", "repos/shop");
+    worked_in(d, "sessions", &["repo-a", "shop"]).await;
+    main_organization("other");
+    std::fs::remove_dir_all(&shop).unwrap();
+    clone_of_shop(&f, "github.com", "other", "elsewhere/shop");
+    use_github(&f, Github::Serves);
+    review_today(d, "daily").await.unwrap();
+    let (_, repos, prompt) = review_made(d).unwrap();
+    assert_eq!(repos, ["repo-a"]);
+    let line = format!("- shop ({}) is reviewed", shop.display());
+    assert!(prompt.contains(&line), "{prompt}");
+    d.chats.sidecar.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_review_goes_without_a_clone_whose_folder_lost_its_repository() {
     let f = review_fixture();
@@ -23082,7 +23159,8 @@ async fn a_routine_made_from_a_chat_has_its_repos_by_their_owner() {
         };
         chauffeurd::routines::create(d, params).await
     };
-    clone_of_shop(&f, "github.com", "team", "repos/team/shop");
+    // Its origin is under an SSH alias, which names no repo of GitHub's.
+    clone_of_shop(&f, "github-work", "team", "repos/team/shop");
     let routine = make("team/shop", None).await.unwrap();
     assert_eq!(routine.spec.repos, ["shop"]);
     // Gone, whose it was is not known: no routine is made on the one now found by that name.
