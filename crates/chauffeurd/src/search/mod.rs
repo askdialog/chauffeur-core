@@ -61,6 +61,9 @@ pub struct Search {
     /// The background task's connection, and the searches' (WAL lets them run side by side).
     writer: Mutex<Option<Index>>,
     reader: Mutex<Option<Index>>,
+    /// Held while one of them opens: half made by the other, the index would pass for a corrupt one
+    /// and be removed under it.
+    opening: Mutex<()>,
     wake: tokio::sync::Notify,
     /// What the background task last found: ready, or waiting for the charger.
     state: Mutex<SemanticState>,
@@ -80,6 +83,7 @@ impl Search {
             store: paths.db.clone(),
             writer: Mutex::new(None),
             reader: Mutex::new(None),
+            opening: Mutex::new(()),
             wake: tokio::sync::Notify::new(),
             state: Mutex::new(SemanticState::Ready),
             starting: AtomicBool::new(false),
@@ -114,6 +118,7 @@ impl Search {
             .lock()
             .unwrap();
         if slot.is_none() {
+            let _opening = self.opening.lock().unwrap();
             let index = Index::open(&self.path, &self.store).or_else(|error| {
                 tracing::warn!(error = %format!("{error:#}"), "could not open the search index; building it again");
                 for suffix in ["", "-wal", "-shm"] {
@@ -770,6 +775,47 @@ fn excerpt(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_index_opened_for_reading_as_it_is_made_is_not_taken_for_a_corrupt_one() {
+        for _ in 0..100 {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = crate::paths::Paths::new(
+                dir.path().join("home"),
+                dir.path().join("workspaces"),
+                dir.path().join("repos"),
+            );
+            paths.ensure().unwrap();
+            crate::store::Store::open(&paths.db).unwrap();
+            let search = Search::new(Weak::new(), &paths);
+            let together = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                for writer in [true, false] {
+                    let (search, together) = (&search, &together);
+                    scope.spawn(move || {
+                        together.wait();
+                        search
+                            .with_index(writer, |index| Ok(index.counts()?))
+                            .unwrap();
+                    });
+                }
+            });
+            // What one writes, the other reads: they have the same file.
+            let write = |index: &mut Index| {
+                let pr = PullRequest {
+                    repo: "web".into(),
+                    number: 7,
+                    url: String::new(),
+                    title: "Orders".into(),
+                    state: "OPEN".into(),
+                };
+                Ok(index.record_pull_requests("w", &[pr], "2026-12-01")?)
+            };
+            search.with_index(true, write).unwrap();
+            let pieces = search.with_index(false, |index| Ok(index.counts()?.0));
+            assert_eq!(pieces.unwrap(), 1);
+        }
+    }
 
     #[test]
     fn alike_messages_of_different_chats_group_and_a_chat_alone_does_not() {
