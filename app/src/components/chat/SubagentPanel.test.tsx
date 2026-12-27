@@ -52,6 +52,9 @@ domTest("a subagent opens on the end of its conversation and follows it, until t
   }
 });
 
+/** One stack from a render to the next, as the app keeps it: another one opens the subagent anew, on its end. */
+const OPENED = [{ toolUseId: "agent", agentId: null }];
+
 domTest("a running subagent stays on its end as its transcript takes the place of what was seen live, and follows from there", import.meta.path, async ({ render, until }) => {
   let height = 900;
   let row: Element | null = null;
@@ -77,7 +80,7 @@ domTest("a running subagent stays on its end as its transcript takes the place o
   ];
   const seen = buildChatView(events.map((event, i) => ({ seq: i + 1, ts: "2026-12-27T10:00:00Z", event: { scope: "chat", workspace_id: "w", chat_id: "c", event } })));
   try {
-    await render(<SubagentPanel chat={{ id: "c" } as ChatInfo} view={{ ...seen, working: true }} stack={[{ toolUseId: "agent", agentId: null }]} readOnly onPush={() => {}} onBack={() => {}} onClose={() => {}} />);
+    await render(<SubagentPanel chat={{ id: "c" } as ChatInfo} view={{ ...seen, working: true }} stack={OPENED} readOnly onPush={() => {}} onBack={() => {}} onClose={() => {}} />);
     await until(() => !!view().textContent?.includes("Part 3 read."));
     expect(view().scrollTop).toBe(900);
     height = 3000;
@@ -129,7 +132,7 @@ domTest("a reader who begins to go up in a subagent is not taken back to its end
       ...Array.from({ length: messages }, (_, n): ChatEvent => ({ type: "assistant_text", message_id: `m${n}`, text: `Part ${n} read.`, parent_tool_use_id: "agent" })),
     ];
     const seen = buildChatView(events.map((event, i) => ({ seq: i + 1, ts: "2026-12-27T10:00:00Z", event: { scope: "chat", workspace_id: "w", chat_id: "c", event } })));
-    return render(<SubagentPanel chat={{ id: "c" } as ChatInfo} view={{ ...seen, working: true }} stack={[{ toolUseId: "agent", agentId: null }]} readOnly onPush={() => {}} onBack={() => {}} onClose={() => {}} />);
+    return render(<SubagentPanel chat={{ id: "c" } as ChatInfo} view={{ ...seen, working: true }} stack={OPENED} readOnly onPush={() => {}} onBack={() => {}} onClose={() => {}} />);
   };
   /** A message arrives: whether the view goes with it. */
   const follows = async () => {
