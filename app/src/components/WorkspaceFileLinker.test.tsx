@@ -4,16 +4,20 @@ import { domTest } from "@/test/dom";
 import type { FileLinker } from "./FileLinks";
 
 const file = import.meta.path;
+const W1 = "/Users/me/chauffeur/workspaces/w1";
 
 domTest("a path the list lacks resolves when the daemon reads a file there", file, async ({ render, until }) => {
   const { client } = await import("@/state/app");
+  const { RpcCallError } = await import("@/lib/rpc");
   const { useWorkspaceFileLinker } = await import("./WorkspaceFileLinker");
   // The notes folder holds more files than are listed: the new note is not among them.
   const roots: FileRoot[] = [{ name: ".chauffeur", repo: null, files: ["tickets.md"], truncated: true }];
   const call = spyOn(client, "call").mockImplementation(async (method, params) => {
     if (method === "files.list") return { roots };
-    if (method === "files.read" && (params as { path: string }).path === ".chauffeur/artifacts/note/note.md") return {};
-    throw new Error("not a file");
+    const { path } = params as { path: string };
+    if (path === ".chauffeur/artifacts/note/note.md") return {};
+    if (path === ".chauffeur/artifacts/note") throw new RpcCallError(method, { code: 400, message: `${path} is not a file` });
+    throw new RpcCallError(method, { code: 404, message: `${path} not found` });
   });
   let linker: FileLinker | null = null;
   function Probe() {
@@ -28,6 +32,7 @@ domTest("a path the list lacks resolves when the daemon reads a file there", fil
     expect(await resolve(".chauffeur/artifacts/note/note.md")).toEqual({ path: ".chauffeur/artifacts/note/note.md", line: null });
     // A folder, and a path that does not exist: the daemon reads no file there.
     expect(await resolve(".chauffeur/artifacts/note")).toBeNull();
+    expect(await resolve(".chauffeur/artifacts/gone.md")).toBeNull();
     // Only the list can place a bare name: the daemon is not asked.
     const reads = () => call.mock.calls.filter(([method]) => method === "files.read").length;
     const before = reads();
@@ -41,8 +46,14 @@ domTest("a path the list lacks resolves when the daemon reads a file there", fil
   }
 });
 
-/** A daemon with `listed` as each root's files, that reads `readable` too, and shows `shown` in Finder. */
-async function daemonWith(listed: Record<string, string[]>, { readable = [], shown = [] }: { readable?: string[]; shown?: string[] } = {}) {
+/**
+ * A daemon with `listed` as each root's files, that reads `readable` too, and shows `shown` in
+ * Finder; it fails on `broken`, by the code and message given.
+ */
+async function daemonWith(
+  listed: Record<string, string[]>,
+  { readable = [], shown = [], broken = {} }: { readable?: string[]; shown?: string[]; broken?: Record<string, { code: number; message: string }> } = {},
+) {
   const { client } = await import("@/state/app");
   const { RpcCallError } = await import("@/lib/rpc");
   const roots: FileRoot[] = Object.entries(listed).map(([name, files]) => ({ name, repo: name === ".chauffeur" ? null : name, files, truncated: false }));
@@ -50,6 +61,7 @@ async function daemonWith(listed: Record<string, string[]>, { readable = [], sho
   return spyOn(client, "call").mockImplementation(async (method, params) => {
     if (method === "files.list") return { roots };
     const { path } = params as { path: string };
+    if (broken[path]) throw new RpcCallError(method, broken[path]);
     if (there[method]?.includes(path)) return {};
     throw new RpcCallError(method, { code: 404, message: `${path.split("/")[0]} in this workspace not found` });
   });
@@ -62,7 +74,7 @@ async function linkerOf({ render, until }: Pick<Parameters<Parameters<typeof dom
   const { Markdown } = await import("./Markdown");
   let linker: FileLinker | null = null;
   function Message() {
-    linker = useWorkspaceFileLinker("w1", "/Users/me/chauffeur/workspaces/w1", { document });
+    linker = useWorkspaceFileLinker("w1", W1, { document });
     return <FileLinkContext.Provider value={linker}><Markdown text={text} /></FileLinkContext.Provider>;
   }
   await render(<Message />);
@@ -92,13 +104,73 @@ domTest("a document's links are named from its own folder first", file, async (d
     const linker = await linkerOf(dom, "", ".chauffeur/qa-2/report.md");
     expect(linker.resolve("shots/menu.png")).toEqual({ path: ".chauffeur/qa-2/shots/menu.png", line: null });
     expect(linker.resolve("../plan.md")).toEqual({ path: ".chauffeur/plan.md", line: null });
-    expect(linker.resolve("web/docs/README.md:3")).toEqual({ path: "web/docs/README.md", line: 3 });
+    // Named from the workspace's folder, as agents do, unless one is there beside it.
+    expect(linker.resolve("web/docs/README.md:3")).toEqual({ path: ".chauffeur/qa-2/web/docs/README.md", line: 3, orElse: { path: "web/docs/README.md", line: 3 } });
+  } finally { call.mockRestore(); }
+});
+
+domTest("a document's link opens the file beside it, even one no list has, before one so named elsewhere", file, async (dom) => {
+  const { useApp } = await import("@/state/app");
+  const beside = "web/docs/shots/home.png";
+  const opened = async (link: string, options: Parameters<typeof daemonWith>[1]) => {
+    const call = await daemonWith({ api: ["shots/home.png"], web: ["docs/report.md"] }, options);
+    try {
+      useApp.setState({ filesRequest: {}, fileIndex: {} });
+      await linkerOf(dom, link, "web/docs/report.md");
+      await dom.until(() => !!document.querySelector("[title]"));
+      // Which of the two it opens is known once it is asked only.
+      expect(document.querySelector<HTMLElement>("[title]")?.title).toBe("Open shots/home.png:3");
+      await dom.click("[title]");
+      await dom.until(() => !!useApp.getState().filesRequest.w1);
+      const { path, line } = useApp.getState().filesRequest.w1 as { path: string; line: number };
+      expect(line).toBe(3);
+      return path;
+    } finally { call.mockRestore(); }
+  };
+  for (const link of ["[home](shots/home.png:3)", "`shots/home.png:3`"]) {
+    expect(await opened(link, { readable: [beside] })).toBe(beside);
+    expect(await opened(link, {})).toBe("api/shots/home.png");
+    // One that cannot be read is there all the same: the Files tab says why.
+    for (const code of [-32603, 400]) expect(await opened(link, { broken: { [beside]: { code, message: "Permission denied" } } })).toBe(beside);
+  }
+});
+
+domTest("a document's link shows in Finder the file beside it before one so named elsewhere", file, async (dom) => {
+  const call = await daemonWith({ api: ["shots/home.png"], web: ["docs/report.md"] }, { shown: ["api/shots/home.png"] });
+  try {
+    const linker = await linkerOf(dom, "", "web/docs/report.md");
+    linker.reveal(linker.resolve("shots/home.png")!);
+    const asked = () => call.mock.calls.filter(([method]) => method === "files.reveal").map(([, params]) => (params as { path: string }).path);
+    await dom.until(() => asked().length === 2);
+    expect(asked()).toEqual([`${W1}/web/docs/shots/home.png`, "api/shots/home.png"]);
+  } finally { call.mockRestore(); }
+});
+
+domTest("what a document names beside it is never looked for elsewhere when it is there", file, async (dom) => {
+  const listed = { web: ["CLAUDE.md", "docs/report.md", "old/docs/shots/home.png", "old/docs/raw"], api: ["src/a.ts"] };
+  const call = await daemonWith(listed, {
+    readable: ["web/out/a.log"],
+    broken: { "web/docs/shots/home.png": { code: -32603, message: "Permission denied" }, "web/docs/docs/raw": { code: 400, message: "web/docs/docs/raw is not a file" } },
+  });
+  try {
+    const linker = await linkerOf(dom, "", "web/docs/report.md");
+    // There, though it cannot be read: not the one that ends so elsewhere.
+    expect(await linker.resolveFresh("shots/home.png")).toEqual({ path: "web/docs/shots/home.png", line: null });
+    // A folder, which Finder shows.
+    expect(await linker.resolveFresh("docs/raw")).toBeNull();
+    // Beside the repos, not at a repo's root nor in one: Finder shows those too.
+    expect(linker.resolve("../../CLAUDE.md")).toBeNull();
+    expect(await linker.resolveFresh("../../CLAUDE.md")).toBeNull();
+    expect(await linker.resolveFresh("../../out/a.log")).toBeNull();
+    // Out of the workspace.
+    expect(linker.resolve("../../../api/src/a.ts")).toBeNull();
+    expect(await linker.resolveFresh("../../../api/src/a.ts")).toBeNull();
   } finally { call.mockRestore(); }
 });
 
 domTest("a click on a link shows in Finder what the app cannot open", file, async (dom) => {
-  const log = "/Users/me/chauffeur/workspaces/w1/out/a.log";
-  const call = await daemonWith({ web: ["src/b.ts"] }, { shown: ["shots/home.png", log, ".chauffeur/qa/shots/", "web/src"] });
+  const log = `${W1}/out/a.log`;
+  const call = await daemonWith({ web: ["src/b.ts"] }, { shown: ["shots/home.png", log, `${W1}/.chauffeur/qa/shots/`, "web/src", `${W1}/CLAUDE.md`] });
   const { useToasts } = await import("@/state/toasts");
   const asks = async (link: string, paths: string[], document?: string) => {
     call.mockClear();
@@ -112,9 +184,10 @@ domTest("a click on a link shows in Finder what the app cannot open", file, asyn
     await asks("shots/home.png", ["shots/home.png"]);
     // The line it ends with is not of its path.
     await asks(`${log}:12`, [log]);
-    // In a document, beside it first, then as written.
-    await asks("shots/", [".chauffeur/qa/shots/"], ".chauffeur/qa/report.md");
-    await asks("web/src", [".chauffeur/qa/web/src", "web/src"], ".chauffeur/qa/report.md");
+    // In a document, beside it first, in full: a relative path is looked for inside each repo too.
+    await asks("shots/", [`${W1}/.chauffeur/qa/shots/`], ".chauffeur/qa/report.md");
+    await asks("../../CLAUDE.md", [`${W1}/CLAUDE.md`], ".chauffeur/qa/report.md");
+    await asks("web/src", [`${W1}/.chauffeur/qa/web/src`, "web/src"], ".chauffeur/qa/report.md");
     expect(useToasts.getState().toasts).toEqual([]);
   } finally { call.mockRestore(); }
 });
@@ -123,6 +196,12 @@ domTest("a link to a file that is gone says so in plain words, not as an error",
   const { useToasts, dismissToast } = await import("@/state/toasts");
   const { RpcCallError } = await import("@/lib/rpc");
   const call = await daemonWith({ web: ["src/b.ts"], ".chauffeur": ["qa-1/shots/menu.png", "qa-2/shots/menu.png"] });
+  const daemon = call.getMockImplementation()!;
+  let fails: { code: number; message: string } | null = null;
+  call.mockImplementation(async (method, params) => {
+    if (method === "files.reveal" && fails) throw new RpcCallError(method, fails);
+    return daemon(method, params);
+  });
   const said = async (link: string) => {
     await linkerOf(dom, `[it](${link})`);
     await dom.click("a");
@@ -137,11 +216,14 @@ domTest("a link to a file that is gone says so in plain words, not as an error",
     expect(await said("/Users/me/chauffeur/workspaces/w2/.chauffeur/notes.md")).toEqual(["info", "notes.md is no longer in its workspace"]);
     // Two are there: which one the agent means is not known, and neither is gone.
     expect(await said("shots/menu.png")).toEqual(["info", "Several files of this workspace are named shots/menu.png: open the one you want from Files"]);
-    // Anything else that fails is an error, reported as such.
-    call.mockImplementation(async (method) => {
-      if (method === "files.list") return { roots: [] };
-      throw new RpcCallError(method, { code: -32603, message: "no such program" });
-    });
-    expect(await said("shots/home.png")).toEqual(["error", "Could not show home.png: no such program"]);
+    // Two that no list has: the daemon says so.
+    fails = { code: 409, message: "dist/a.js is in api and in web: open the one you want from Files" };
+    expect(await said("dist/a.js")).toEqual(["info", fails.message]);
+    // Anything else that fails is an error, reported as such, however many files are so named.
+    for (const code of [-32603, 400]) {
+      fails = { code, message: "Finder refused" };
+      expect(await said("shots/home.png")).toEqual(["error", "Could not show home.png: Finder refused"]);
+      expect(await said("shots/menu.png")).toEqual(["error", "Could not show menu.png: Finder refused"]);
+    }
   } finally { call.mockRestore(); }
 });

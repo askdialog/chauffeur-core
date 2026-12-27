@@ -1,7 +1,9 @@
 // The file linker of a workspace's chat, board and Files tab, built on its file index from the daemon.
 
 import { useEffect, useMemo, useRef } from "react";
-import { type FileIndex, type FileRef, filesEndingWith, readings, resolveFileRef, resolveWorkspacesPath, splitLine, unlistedFileRefs } from "@/lib/files";
+import { ErrorCode } from "@chauffeur/protocol";
+import { besideDocument, besideFileRef, type FileRef, filesEndingWith, resolveDocumentRef, resolveWorkspacesPath, splitLine, unlistedFileRefs } from "@/lib/files";
+import { hasCode } from "@/lib/rpc";
 import type { ViewId } from "@/lib/splitLayout";
 import { client, loadFileIndex, openFile, revealFile, useApp } from "@/state/app";
 import { openFileBeside } from "@/state/split";
@@ -35,43 +37,61 @@ export function useWorkspaceFileLinker(workspaceId: string, workspacePath: strin
   }, [workspaceId, revision]);
   return useMemo(() => {
     if (!index) return null;
-    const listed = (text: string, files: FileIndex) =>
-      readings(text, document).map((name) => resolveFileRef(name, files, workspacePath)).find((ref) => ref !== null) ?? null;
+    const open = ({ path, line }: FileRef) => (from ? openFileBeside(workspaceId, from, path, line) : openFile(workspaceId, path, line));
+    const reveal = (path: string, beside: string | null) => {
+      if (!here) return;
+      // In full, the daemon looks for it there only: a relative path may also be inside a repo.
+      if (beside && workspacePath) void revealFile(workspaceId, `${workspacePath}/${beside}`, path);
+      else void revealFile(workspaceId, path);
+    };
     return {
-      resolve: (text: string) => listed(text, index),
+      resolve: (text: string) => resolveDocumentRef(text, document, index, workspacePath),
       resolveFresh: async (text: string) => {
         await loadFileIndex(workspaceId, 0);
         const fresh = useApp.getState().fileIndex[workspaceId]?.index;
         if (!fresh) return null;
-        const known = listed(text, fresh);
+        const known = resolveDocumentRef(text, document, fresh, workspacePath);
         if (known) return known;
-        for (const name of readings(text, document)) {
-          const unlisted = await onlyReadable(workspaceId, unlistedFileRefs(name, fresh, workspacePath));
-          if (unlisted) return unlisted;
+        const beside = besideFileRef(text, document);
+        if (beside) {
+          const found = await whatIsAt(workspaceId, beside);
+          if (found !== "nothing") return found === "file" ? beside : null;
         }
-        const ending = filesEndingWith(text, fresh, workspacePath);
-        return ending.length === 1 ? ending[0] : null;
+        const unlisted = unlistedFileRefs(text, fresh, workspacePath);
+        const kinds = await Promise.all(unlisted.map((ref) => whatIsAt(workspaceId, ref)));
+        const files = unlisted.filter((_, i) => kinds[i] === "file");
+        return only(files) ?? only(filesEndingWith(text, fresh, workspacePath));
       },
       resolveFolder: (text: string) => (here ? resolveWorkspacesPath(text, workspacePath) : null),
-      open: (ref: FileRef) =>
-        from ? openFileBeside(workspaceId, from, ref.path, ref.line) : openFile(workspaceId, ref.path, ref.line),
-      canReveal: here,
-      reveal: (ref: FileRef) => {
-        if (here) void revealFile(workspaceId, ref.path);
+      open: (ref: FileRef) => {
+        const { orElse } = ref;
+        if (orElse) void whatIsAt(workspaceId, ref).then((found) => open(found === "nothing" ? orElse : ref));
+        else open(ref);
       },
+      canReveal: here,
+      reveal: ({ path, orElse }: FileRef) => (orElse ? reveal(orElse.path, path) : reveal(path, null)),
       revealPath: (path: string) => {
-        if (here) void revealFile(workspaceId, ...readings(splitLine(path).path, document));
+        const written = splitLine(path).path;
+        reveal(written, besideDocument(written, document));
       },
     };
   }, [index, workspaceId, workspacePath, here, from, document]);
 }
 
+function only(refs: FileRef[]): FileRef | null {
+  return refs.length === 1 ? refs[0] : null;
+}
+
 /**
- * The one of `refs` the daemon reads a file at, which a list cut short or a `.gitignore` kept out
- * of the list; null when it reads none (a folder, a path that does not exist) or several.
+ * What the daemon finds at a path that a list cut short or a `.gitignore` kept out of the list: a
+ * file, even one it fails to read (opening it says why), nothing, or what only Finder may show (a folder).
  */
-async function onlyReadable(workspaceId: string, refs: FileRef[]): Promise<FileRef | null> {
-  const read = refs.map((ref) => client.call("files.read", { workspace: workspaceId, path: ref.path }).then(() => ref, () => null));
-  const found = (await Promise.all(read)).filter((ref) => ref !== null);
-  return found.length === 1 ? found[0] : null;
+async function whatIsAt(workspaceId: string, { path }: FileRef): Promise<"file" | "nothing" | "other"> {
+  try {
+    await client.call("files.read", { workspace: workspaceId, path });
+  } catch (error) {
+    if (hasCode(error, ErrorCode.NOT_FOUND)) return "nothing";
+    if (hasCode(error, ErrorCode.BAD_REQUEST)) return "other";
+  }
+  return "file";
 }

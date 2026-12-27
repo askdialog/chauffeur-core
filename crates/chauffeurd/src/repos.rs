@@ -28,6 +28,9 @@ const REFRESHED_AT: &str = "repos_refreshed_at";
 /// What the cache was listed for (the main organization, every owner or not): another setting
 /// lists again.
 const LISTED_FOR: &str = "repos_listed_for";
+/// Why the cache lacks an owner's repos, which could not be listed with the others', until a whole
+/// list comes: a repo it lacks may be there.
+const LISTED_IN_PART: &str = "repos_listed_in_part";
 
 pub struct RepoRegistry {
     paths: Paths,
@@ -132,10 +135,14 @@ impl RepoRegistry {
                 }
             };
             match fetched {
-                Ok(repos) => {
+                Ok((repos, missed)) => {
                     self.store.replace_repos_cache(&repos)?;
                     self.store.kv_set(REFRESHED_AT, &crate::store::now())?;
                     self.store.kv_set(LISTED_FOR, &listed_for)?;
+                    match missed {
+                        Some(why) => self.store.kv_set(LISTED_IN_PART, &why)?,
+                        None => self.store.kv_delete(LISTED_IN_PART)?,
+                    }
                     self.picker.clear();
                     *self.github_error.lock().unwrap() = None;
                 }
@@ -145,6 +152,7 @@ impl RepoRegistry {
                 }
             }
         } else if !listed {
+            self.store.kv_delete(LISTED_IN_PART)?;
             *self.github_error.lock().unwrap() = None;
         }
         self.cached_listing()
@@ -446,20 +454,49 @@ impl RepoRegistry {
         }
     }
 
-    /// What `resolve` takes for the repo of a workspace's checkout, known by its folder and its
-    /// clone: the folder's name when that finds the clone, else the repo its `origin` names (one
-    /// outside the main organization is `owner/name`, its folder `name`).
-    pub(crate) fn reference_of(&self, folder: &str, clone: &Path) -> String {
-        if self.clone_matches(clone, folder) {
-            return folder.to_string();
+    /// What `resolve` takes for the repo a worktree was made from, by what was recorded with it:
+    /// its folder in the workspace and its clone. That is the folder's name when it finds the clone,
+    /// else `owner/name`, as the clone's `origin` says or, once it is gone, its place among
+    /// Chauffeur's own (`~/chauffeur/repos/<owner>/<name>`). `NotFound` when nothing says whose repo
+    /// it was, or when that name finds another: a namesake is never taken for it.
+    pub(crate) fn reference_of(&self, folder: &str, clone: &Path) -> Result<String> {
+        if self
+            .existing_clone(folder)
+            .is_some_and(|found| same_repo(&found, clone))
+        {
+            return Ok(folder.to_string());
         }
         let settings = self.settings.get();
-        origin_url(clone)
-            .and_then(|url| forge_repo(&settings, &url))
-            .map_or_else(
-                || folder.to_string(),
-                |(owner, name)| repo_reference(&settings, &owner, &name),
-            )
+        let here = is_repository(clone);
+        let recorded = if here {
+            origin_url(clone).and_then(|url| forge_repo(&settings, &url))
+        } else {
+            self.owner_by_place(&settings, clone)
+        };
+        recorded
+            .map(|(owner, name)| format!("{owner}/{name}"))
+            .filter(|full_name| {
+                self.existing_clone(full_name).is_none_or(|found| {
+                    same_repo(&found, clone)
+                        || origin_is(&found, forge_host(&settings), full_name)
+                })
+            })
+            .ok_or_else(|| {
+                let path = clone.display();
+                Error::NotFound(if here {
+                    format!("the name {folder} no longer finds the clone at {path}: give its path in the settings")
+                } else {
+                    format!("the clone of {folder} is no longer at {path}, and its name alone may be another repo's: clone it there again")
+                })
+            })
+    }
+
+    /// Whose repo Chauffeur cloned at `clone`, by the folder it chose for it.
+    fn owner_by_place(&self, settings: &UserSettings, clone: &Path) -> Option<(String, String)> {
+        let place = clone.strip_prefix(&self.paths.repos_dir).ok()?.to_str()?;
+        let (owner, name) = parse_repo_ref(settings.forge, place).ok()?;
+        let owner = owner.unwrap_or(main_owner(settings));
+        (!owner.is_empty()).then(|| (owner.to_string(), name.to_string()))
     }
 
     pub(crate) fn clone_matches(&self, clone: &Path, reference: &str) -> bool {
@@ -468,10 +505,10 @@ impl RepoRegistry {
             return false;
         };
         let owner = owner.unwrap_or_else(|| main_owner(&settings));
-        self.existing_clone(reference).is_some_and(|found| {
-            crate::conductor::same_folder(&found, clone) || same_origin(&found, clone)
-        }) || (!owner.is_empty()
-            && origin_is(clone, forge_host(&settings), &format!("{owner}/{name}")))
+        self.existing_clone(reference)
+            .is_some_and(|found| same_repo(&found, clone))
+            || (!owner.is_empty()
+                && origin_is(clone, forge_host(&settings), &format!("{owner}/{name}")))
     }
 
     /// An existing local clone of `owner/name`, a repo outside the main organization: the one
@@ -498,7 +535,8 @@ impl RepoRegistry {
 
     /// Resolves a repo (`name`, or `owner/name` outside the main organization) to a local clone,
     /// cloning it if needed. `NotFound` is about this repo (no longer listed, refused by the forge,
-    /// its declared clone gone); a forge that did not answer is `Unavailable`.
+    /// its clone's folder without a repository); a forge that did not answer, or not in whole, is
+    /// `Unavailable`.
     pub async fn resolve(
         &self,
         reference: &str,
@@ -510,19 +548,24 @@ impl RepoRegistry {
         let default_in_main = !main_owner(&settings).is_empty()
             && settings.default_repos.iter().any(|repo| repo == name);
         let mut cache = self.cached(&settings)?;
-        let mut forge_error = None;
+        let mut in_part = self.store.kv_get(LISTED_IN_PART)?;
+        // Without the main organization's own list, another owner's repo of that name is no answer.
+        let answers = |repo: &CachedRepo| {
+            repo.name == name && (in_part.is_none() || is_main(&settings, repo.owner()))
+        };
         if owner.is_none()
-            && !cache.iter().any(|repo| repo.name == name)
+            && !cache.iter().any(answers)
             && !settings.repos.contains_key(name)
             && !default_in_main
             && self.find_clone(name).is_none()
         {
             // A name nothing local knows: list GitHub first when the cache is empty (a fresh
             // install, or the one an upgrade emptied) or stale, as the picker would, or when it
-            // did not answer the last time.
+            // did not answer in whole the last time.
             let failed = self.github_error.lock().unwrap().is_some();
-            forge_error = self.listing(failed, env).await?.github_error;
+            self.list(failed || in_part.is_some(), env).await?;
             cache = self.cached(&settings)?;
+            in_part = self.store.kv_get(LISTED_IN_PART)?;
         }
         let owner = match owner.filter(|owner| !is_main(&settings, owner)) {
             Some(owner) => Some(owner.to_string()),
@@ -542,30 +585,43 @@ impl RepoRegistry {
                     // knows: another owner's repo of that name, if only one has it.
                     let others: Vec<&CachedRepo> =
                         cache.iter().filter(|repo| repo.name == name).collect();
-                    match others.as_slice() {
-                        [one] => Some(one.owner().to_string()),
-                        [] => {
-                            return Err(match forge_error {
-                                Some(why) => Error::Unavailable(format!(
-                                    "could not look for repo {name}: {why}"
-                                )),
-                                None => Error::NotFound(format!(
-                                    "repo {name} is neither in {} nor in the settings",
-                                    match (main_owner(&settings), settings.forge) {
-                                        ("", Forge::Github) => "your GitHub repos",
-                                        ("", Forge::Gitlab) => "your GitLab projects",
-                                        (main, _) => main,
-                                    }
-                                )),
-                            });
+                    let named = others
+                        .iter()
+                        .map(|repo| repo.full_name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" or ");
+                    // Asked in vain, the last whole list still says who else has one of that name.
+                    let failed = self.github_error.lock().unwrap().clone();
+                    let unlisted = if others.is_empty() || in_part.is_some() {
+                        failed.or(in_part)
+                    } else {
+                        None
+                    };
+                    match (others.as_slice(), unlisted) {
+                        ([], Some(why)) => {
+                            return Err(Error::Unavailable(format!(
+                                "could not look for repo {name}: {why}"
+                            )));
                         }
-                        many => {
+                        (_, Some(why)) => {
+                            return Err(Error::Unavailable(format!(
+                                "could not look for repo {name} everywhere ({why}): name it {named} if you mean that one"
+                            )));
+                        }
+                        ([one], None) => Some(one.owner().to_string()),
+                        ([], None) => {
+                            return Err(Error::NotFound(format!(
+                                "repo {name} is neither in {} nor in the settings",
+                                match (main_owner(&settings), settings.forge) {
+                                    ("", Forge::Github) => "your GitHub repos",
+                                    ("", Forge::Gitlab) => "your GitLab projects",
+                                    (main, _) => main,
+                                }
+                            )));
+                        }
+                        (_, None) => {
                             return Err(Error::BadRequest(format!(
-                                "several owners have a repo named {name}: name it {}",
-                                many.iter()
-                                    .map(|repo| repo.full_name.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(" or ")
+                                "several owners have a repo named {name}: name it {named}"
                             )));
                         }
                     }
@@ -584,14 +640,7 @@ impl RepoRegistry {
             .map(|r| r.full_name.clone())
             .unwrap_or_else(|| format!("{}/{}", main_owner(&settings), name));
         let clone_path = match self.find_clone(name) {
-            // A path the settings declare, which `find_clone` takes at its word.
-            Some(path) if !path.is_dir() => {
-                return Err(Error::NotFound(format!(
-                    "the clone of {name} is no longer at {}: change its path in the settings",
-                    path.display()
-                )));
-            }
-            Some(path) => path,
+            Some(path) => still_a_clone(name, path)?,
             None => {
                 let target = self.paths.repos_dir.join(name);
                 self.clone_into(&full_name, &target, env).await?;
@@ -628,7 +677,7 @@ impl RepoRegistry {
         let full_name = cached.as_ref().map_or(asked, |r| r.full_name.clone());
         let (owner, name) = full_name.rsplit_once('/').unwrap_or((owner, name));
         let clone_path = match self.find_owned_clone(owner, name) {
-            Some(path) => path,
+            Some(path) => still_a_clone(&full_name, path)?,
             None => {
                 let target = self.paths.repos_dir.join(owner).join(name);
                 self.clone_into(&full_name, &target, env).await?;
@@ -649,6 +698,14 @@ impl RepoRegistry {
         let lock = self.lock_for(target);
         let _guard = lock.lock().await;
         if !target.join(".git").is_dir() {
+            // Nothing can be cloned over the files of a clone that lost its repository, and they
+            // are the user's to delete.
+            if std::fs::read_dir(target).is_ok_and(|mut files| files.next().is_some()) {
+                return Err(Error::NotFound(format!(
+                    "{} holds files but no repository: Chauffeur clones {full_name} there again once that folder is deleted",
+                    target.display()
+                )));
+            }
             let settings = self.settings.get();
             match settings.forge {
                 Forge::Github => clone_repo(full_name, target, env).await?,
@@ -763,6 +820,34 @@ pub fn is_gitlab_namespace(path: &str) -> bool {
         })
 }
 
+/// Whether a repository is in `dir`, by what git keeps in one: git itself is not asked, whose own
+/// failure would read as a repository gone.
+fn is_repository(dir: &Path) -> bool {
+    let git = dir.join(".git");
+    match std::fs::read_to_string(&git) {
+        // A linked worktree's or a submodule's is a file naming the folder it is kept in.
+        Ok(link) => link
+            .trim()
+            .strip_prefix("gitdir: ")
+            .is_some_and(|kept| dir.join(kept).join("HEAD").exists()),
+        // A bare one is its own folder.
+        Err(_) => [git.as_path(), dir]
+            .iter()
+            .any(|kept| kept.join("HEAD").exists() && kept.join("objects").is_dir()),
+    }
+}
+
+/// `clone`, where the settings declare it or a folder is named so, unless no repository is there.
+fn still_a_clone(repo: &str, clone: PathBuf) -> Result<PathBuf> {
+    if is_repository(&clone) {
+        return Ok(clone);
+    }
+    Err(Error::NotFound(format!(
+        "the clone of {repo} is no longer at {}: clone it there again, or change its path in the settings",
+        clone.display()
+    )))
+}
+
 /// The clone's `origin` remote is the repo `full_name` on `host` (`https://github.com/o/n.git`,
 /// `git@github.com:o/n`, `ssh://git@gitlab.example.com:2222/team/sub/n.git`, any case).
 fn origin_is(clone: &Path, host: &str, full_name: &str) -> bool {
@@ -793,6 +878,11 @@ fn origin_url(clone: &Path) -> Option<String> {
         return (!url.is_empty()).then(|| url.to_string());
     }
     None
+}
+
+/// Two clones of one repo: the same folder, or the same `origin`.
+fn same_repo(a: &Path, b: &Path) -> bool {
+    crate::conductor::same_folder(a, b) || same_origin(a, b)
 }
 
 /// Two clones whose `origin` is the same URL (any case, `.git` and a final `/` aside): the same
@@ -900,8 +990,12 @@ fn display(path: PathBuf) -> String {
 /// The repos to pick from: the main organization's (`gh repo list`, which also reaches an
 /// organization the account is not a member of) and, with `sources`, every repo the account
 /// reaches (`user/repos`: its own, its organizations', the ones it collaborates on). Archived ones
-/// are left out. Fails only when nothing could be listed.
-async fn fetch_repos(main: &str, sources: bool, env: &ShellEnv) -> anyhow::Result<Vec<CachedRepo>> {
+/// are left out. Fails only when nothing could be listed; with one list missing, says why.
+async fn fetch_repos(
+    main: &str,
+    sources: bool,
+    env: &ShellEnv,
+) -> anyhow::Result<(Vec<CachedRepo>, Option<String>)> {
     let (main_listed, sources_listed) = tokio::join!(
         async {
             if main.is_empty() {
@@ -932,13 +1026,15 @@ async fn fetch_repos(main: &str, sources: bool, env: &ShellEnv) -> anyhow::Resul
         }
     }
     // The main organization's failure first: it is the one that says which repos are missing.
+    let mut missed = None;
     if let Some(error) = errors.into_iter().next() {
         if by_name.is_empty() {
             return Err(error);
         }
         tracing::warn!(%error, "some GitHub repos could not be listed");
+        missed = Some(format!("{error:#}"));
     }
-    Ok(by_name.into_values().collect())
+    Ok((by_name.into_values().collect(), missed))
 }
 
 async fn gh_output(args: &[&str], env: &ShellEnv) -> anyhow::Result<Vec<u8>> {
@@ -1159,7 +1255,8 @@ mod tests {
     }
 
     fn git_repo(path: &Path, origin: &str) {
-        std::fs::create_dir_all(path.join(".git")).unwrap();
+        std::fs::create_dir_all(path.join(".git/objects")).unwrap();
+        std::fs::write(path.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         std::fs::write(
             path.join(".git/config"),
             format!("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = {origin}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"),
@@ -1393,6 +1490,10 @@ mod tests {
             registry.existing_clone("team/shop/api"),
             Some(code.join("api"))
         );
+        // Chauffeur's own clone of it, gone, is known by its place.
+        let gone = dir.path().join("repos/team/shop/api");
+        let named = registry.reference_of("api", &gone).unwrap();
+        assert_eq!(named, "team/shop/api");
         // Back on GitHub (nothing listed there, so nothing asked of `gh`), what the GitLab listed
         // is no longer offered.
         settings
@@ -1640,6 +1741,66 @@ mod tests {
         assert!(matches!(error, Error::NotFound(_)), "{error:?}");
     }
 
+    /// The main organization's list and the account's come apart: one may fail alone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_missing_from_a_list_cut_short_is_not_said_gone_nor_taken_for_another_s() {
+        for forge in ["github", "gitlab"] {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = Paths::new(
+                dir.path().join("home"),
+                dir.path().join("workspaces"),
+                dir.path().join("repos"),
+            );
+            let settings = Arc::new(LiveSettings::load(&paths).unwrap());
+            settings
+                .update(|doc| {
+                    doc["forge"] = toml_edit::value(forge);
+                    doc["github_org"] = toml_edit::value("team");
+                    doc["gitlab_group"] = toml_edit::value("team");
+                    doc["gitlab_host"] = toml_edit::value("gitlab.example.com");
+                })
+                .unwrap();
+            let store = Store::open_in_memory().unwrap();
+            // As after a restart each time: what is known of the last list is what was kept.
+            let resolve = |reference: &'static str, env: ShellEnv| {
+                let registry = RepoRegistry::new(paths.clone(), settings.clone(), store.clone());
+                async move {
+                    let git = Git::new(env.clone());
+                    registry.resolve(reference, &git, &env).await.unwrap_err()
+                }
+            };
+            // The account reaches one repo, of the name asked; the organization's list `answers`.
+            let env = |answers: &str| {
+                let account = match forge {
+                    "github" => r#"echo '{"name":"shop","full_name":"other/shop"}'"#,
+                    _ => r#"echo '[{"path":"shop","path_with_namespace":"other/shop"}]'"#,
+                };
+                let body = format!(
+                    r#"case "$*" in
+  "repo list team"*|*groups/team/*) {answers} ;;
+  "repo clone"*) echo "GraphQL: Could not resolve to a Repository" >&2; exit 1 ;;
+  *) {account} ;;
+esac"#
+                );
+                let tool = if forge == "github" { "gh" } else { "glab" };
+                with_tool(dir.path(), tool, &body)
+            };
+            let cut_short = "echo 'denied by the organization' >&2; exit 1";
+            for (reference, named) in [("shop", true), ("tool", false)] {
+                let error = resolve(reference, env(cut_short)).await;
+                assert!(matches!(error, Error::Unavailable(_)), "{error:?}");
+                let said = error.to_string();
+                assert!(said.contains("denied by the organization"), "{said}");
+                // The account's is there for who means it.
+                assert_eq!(said.contains("name it other/shop"), named, "{said}");
+            }
+            // Listed whole, at the next ask: the organization has no `tool`.
+            let error = resolve("tool", env("echo '[]'")).await;
+            assert!(matches!(error, Error::NotFound(_)), "{error:?}");
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_repo_that_cannot_be_cloned_is_gone_only_when_the_forge_says_so() {
@@ -1699,10 +1860,34 @@ mod tests {
                 .clone_path,
             clone
         );
-        std::fs::rename(&clone, dir.path().join("code/moved")).unwrap();
-        let error = registry.resolve("notes", &git, &env).await.unwrap_err();
-        assert!(matches!(error, Error::NotFound(_)), "{error:?}");
-        assert!(error.to_string().contains("code/notes"), "{error}");
+        // Its files left behind without their repository, then its folder gone.
+        std::fs::remove_dir_all(clone.join(".git")).unwrap();
+        for _ in 0..2 {
+            let error = registry.resolve("notes", &git, &env).await.unwrap_err();
+            assert!(matches!(error, Error::NotFound(_)), "{error:?}");
+            assert!(error.to_string().contains("code/notes"), "{error}");
+            let _ = std::fs::remove_dir_all(&clone);
+        }
+    }
+
+    #[test]
+    fn a_folder_is_a_repository_by_what_git_keeps_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        git_repo(&at("clone"), "");
+        // A bare one is its own folder; a linked worktree's `.git` names where it is kept.
+        std::fs::rename(at("clone/.git"), at("bare")).unwrap();
+        git_repo(&at("clone"), "");
+        std::fs::create_dir_all(at("linked")).unwrap();
+        std::fs::write(at("linked/.git"), "gitdir: ../clone/.git\n").unwrap();
+        for there in ["clone", "bare", "linked"] {
+            assert!(is_repository(&at(there)), "{there}");
+        }
+        std::fs::create_dir_all(at("emptied/.git")).unwrap();
+        std::fs::remove_dir_all(at("clone/.git")).unwrap();
+        for gone in ["clone", "linked", "emptied", "nowhere"] {
+            assert!(!is_repository(&at(gone)), "{gone}");
+        }
     }
 
     #[test]
@@ -1718,9 +1903,10 @@ mod tests {
                     .as_ref()]));
             })
             .unwrap();
+        let at = |path: &str| dir.path().join(path);
         let clone = |path: &str, origin: &str| {
-            git_repo(&dir.path().join(path), origin);
-            dir.path().join(path)
+            git_repo(&at(path), origin);
+            at(path)
         };
         let main = clone("repos/api", "https://github.com/example/api.git");
         let theirs = clone("repos/someone/api", "https://github.com/someone/api.git");
@@ -1733,11 +1919,30 @@ mod tests {
             ("scratch", &local, "scratch"),
             // Found by its folder, not by its repo's name.
             ("my-tool", &renamed, "my-tool"),
-            // Gone: its folder is all that is known.
-            ("old", &dir.path().join("repos/someone/old"), "old"),
+            // Gone, its place among Chauffeur's own clones says whose it was.
+            ("api", &at("repos/other/api"), "other/api"),
+            ("old", &at("repos/old"), "example/old"),
         ] {
-            assert_eq!(registry.reference_of(folder, clone), reference, "{folder}");
+            let named = registry.reference_of(folder, clone).unwrap();
+            assert_eq!(named, reference, "{}", clone.display());
         }
+        let unknown = |folder: &str, clone: &Path, remedy: &str| {
+            let named = registry.reference_of(folder, clone);
+            let told = matches!(&named, Err(Error::NotFound(why)) if why.contains(remedy));
+            assert!(told, "{named:?}");
+        };
+        // Gone from the user's own folders: another of its name does not stand for it.
+        unknown("api", &at("mine/api"), "clone it there again");
+        // The main organization's, there then gone, whose name finds the user's own.
+        let shadowed = clone("repos/scratch", "https://github.com/example/scratch.git");
+        unknown("scratch", &shadowed, "give its path in the settings");
+        std::fs::remove_dir_all(&shadowed).unwrap();
+        unknown("scratch", &shadowed, "clone it there again");
+        // Without a main organization, whose `old` was is not known.
+        settings
+            .update(|doc| doc["github_org"] = toml_edit::value(""))
+            .unwrap();
+        unknown("old", &at("repos/old"), "clone it there again");
     }
 
     #[test]

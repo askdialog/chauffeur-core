@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ancestors, buildIndex, buildTree, exactFileRef, filesEndingWith, filterFiles, imagePath, readings, resolveFileRef, resolveWorkspacesPath, unlistedFileRefs } from "./files";
+import { ancestors, besideDocument, besideFileRef, buildIndex, buildTree, exactFileRef, filesEndingWith, filterFiles, imagePath, resolveDocumentRef, resolveFileRef, resolveWorkspacesPath, unlistedFileRefs } from "./files";
 
 const index = buildIndex([
   {
@@ -88,12 +88,24 @@ describe("file references in chats", () => {
     expect(filesEndingWith("search", index, ws)).toEqual([]);
   });
 
-  test("a name in a document reads beside it first, then as written", () => {
-    expect(readings("shots/a.png", ".chauffeur/qa/report.md")).toEqual([".chauffeur/qa/shots/a.png", "shots/a.png"]);
-    expect(readings("../b.md#L3", "web/docs/guide.md")).toEqual(["web/b.md#L3", "../b.md#L3"]);
-    expect(readings("./b.md", "web/guide.md")).toEqual(["web/b.md", "./b.md"]);
-    for (const absolute of ["/tmp/a.png", "file:///tmp/a.png"]) expect(readings(absolute, "web/guide.md")).toEqual([absolute]);
-    expect(readings("shots/a.png", null)).toEqual(["shots/a.png"]);
+  test("a path in a document is read from the document's folder, inside the workspace", () => {
+    expect(besideDocument("shots/a b.png", ".chauffeur/qa/report.md")).toBe(".chauffeur/qa/shots/a b.png");
+    expect(besideDocument("./shots/", "web/guide.md")).toBe("web/shots/");
+    expect(besideDocument("../../api/a.ts", "web/docs/guide.md")).toBe("api/a.ts");
+    for (const path of ["../../../api/a.ts", "/tmp/a.png", "file:///tmp/a.png"]) expect(besideDocument(path, "web/docs/guide.md")).toBeNull();
+    expect(besideDocument("shots/a.png", null)).toBeNull();
+    expect(besideFileRef("`../b.md#L3`", "web/docs/guide.md")).toEqual({ path: "web/b.md", line: 3 });
+    expect(besideFileRef("npm run build", "web/docs/guide.md")).toBeNull();
+  });
+
+  test("a document's text names the file beside it, else one elsewhere once nothing is there", () => {
+    const named = (text: string, document: string | null) => resolveDocumentRef(text, document, index, ws);
+    expect(named("facets.ts:4", "web/src/search/notes.md")).toEqual({ path: "web/src/search/facets.ts", line: 4 });
+    expect(named("facets.ts:4", "web/docs/notes.md")).toEqual({ path: "web/docs/facets.ts", line: 4, orElse: { path: "web/src/search/facets.ts", line: 4 } });
+    expect(named("facets.ts:4", null)).toEqual({ path: "web/src/search/facets.ts", line: 4 });
+    expect(named("gone.ts", "web/docs/notes.md")).toBeNull();
+    // Beside the repos: not the only repo's root file of that name.
+    expect(named("../../package.json", "web/docs/notes.md")).toBeNull();
   });
 
   test("refuses what is ambiguous, missing or not a path", () => {

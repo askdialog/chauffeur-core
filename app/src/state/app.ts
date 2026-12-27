@@ -76,7 +76,7 @@ import { mergeRepos } from "@/lib/repoPicker";
 import { DEFAULT_LAYOUT, defaultMain, LAYOUTS_KEY, parseLayouts, showView, type SplitLayout, type ViewId } from "@/lib/splitLayout";
 
 export { neighbourOf, orderedWorkspaces };
-import { type ConnectionState, DaemonClient, errorMessage, RpcCallError } from "@/lib/rpc";
+import { type ConnectionState, DaemonClient, errorMessage, hasCode } from "@/lib/rpc";
 import { installErrorReports, rememberFailure, setErrorReports } from "./errorReports";
 import { toast } from "./toasts";
 
@@ -831,18 +831,20 @@ export function openFile(workspaceId: string, path: string, line: number | null 
 }
 
 /**
- * Shows a file or folder of the workspace selected in Finder (its folder on Linux). A name that
- * reads in several ways (`readings`) gives them all: the first that is there is shown.
+ * Shows a file or folder of the workspace selected in Finder (its folder on Linux): the one at
+ * `path`, else at `orElse` when nothing is there.
  */
-export async function revealFile(workspaceId: string, ...paths: string[]) {
-  const [path, ...others] = paths;
+export async function revealFile(workspaceId: string, path: string, orElse?: string) {
   try {
     await client.call("files.reveal", { workspace: workspaceId, path });
   } catch (error) {
-    if (others.length > 0 && isGone(error)) return revealFile(workspaceId, ...others);
+    const gone = hasCode(error, ErrorCode.NOT_FOUND);
+    if (gone && orElse) return revealFile(workspaceId, orElse);
+    // Two files answer to the path: the daemon found them, or the list has them deeper.
+    if (hasCode(error, ErrorCode.CONFLICT)) return toast(errorMessage(error));
     const index = get().fileIndex[workspaceId]?.index;
-    if (index && filesEndingWith(path, index, null).length > 1) toast(`Several files of this workspace are named ${path}: open the one you want from Files`);
-    else fileFailed("show", path, error);
+    if (gone && index && filesEndingWith(path, index, null).length > 1) return toast(`Several files of this workspace are named ${path}: open the one you want from Files`);
+    fileFailed("show", path, error);
   }
 }
 
@@ -853,12 +855,8 @@ export async function revealFile(workspaceId: string, ...paths: string[]) {
 export function fileFailed(verb: "show" | "open", path: string, error: unknown) {
   const name = basename(path.replace(/\/+$/, ""));
   // The path as written, not its name alone: a file so named may be elsewhere in the workspace.
-  if (isGone(error)) toast(path.startsWith("/") ? `${name} is no longer in its workspace` : `${path} is no longer in this workspace`);
+  if (hasCode(error, ErrorCode.NOT_FOUND)) toast(path.startsWith("/") ? `${name} is no longer in its workspace` : `${path} is no longer in this workspace`);
   else toast(`Could not ${verb} ${name}: ${errorMessage(error)}`, "error");
-}
-
-function isGone(error: unknown): boolean {
-  return error instanceof RpcCallError && error.code === ErrorCode.NOT_FOUND;
 }
 
 /** Opens the create dialog, for an exploration, or for a child workspace of `parent`. */

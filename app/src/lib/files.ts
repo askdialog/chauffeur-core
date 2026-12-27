@@ -121,7 +121,12 @@ function matchScore(path: string, query: string): number | null {
   return score - path.length / 50;
 }
 
-export type FileRef = { path: string; line: number | null };
+export type FileRef = {
+  path: string;
+  line: number | null;
+  /** The file meant when none is at `path`, which no list holds: only asking the daemon tells. */
+  orElse?: FileRef;
+};
 
 /** macOS resolves /tmp and /var to /private/tmp and /private/var: agents may report either. */
 export function withoutPrivate(path: string): string {
@@ -135,17 +140,24 @@ export function splitLine(ref: string): FileRef {
 }
 
 /**
- * How a name may read from the workspace folder: beside the `document` that writes it, as its
- * images do, else as written. Text of no document (a chat's) reads as written only.
+ * The path `path` names from the folder of the `document` that writes it, as its images do. Null
+ * for an absolute path, one that leads out of the workspace, or a text of no document (a chat's).
  */
-export function readings(text: string, document: string | null): string[] {
-  if (!document || /^(\/|file:\/\/)/.test(text)) return [text];
+export function besideDocument(path: string, document: string | null): string | null {
+  if (!document || /^(\/|file:\/\/)/.test(path)) return null;
   const beside = dirname(document).split("/");
-  for (const part of text.split("/")) {
-    if (part === "..") beside.pop();
-    else if (part !== ".") beside.push(part);
+  for (const part of path.split("/")) {
+    if (part !== "." && part !== "..") beside.push(part);
+    else if (part === ".." && beside.pop() === undefined) return null;
   }
-  return [beside.join("/"), text];
+  return beside.join("/");
+}
+
+/** `besideDocument` for a piece of the document's text, which may end with a line. */
+export function besideFileRef(text: string, document: string | null): FileRef | null {
+  const parsed = parseFileRef(text, null);
+  const path = parsed && besideDocument(parsed.path, document);
+  return path ? { path, line: parsed.line } : null;
 }
 
 /**
@@ -183,6 +195,19 @@ export function resolveFileRef(text: string, index: FileIndex, workspacePath: st
     if (named?.length === 1) return { path: named[0], line };
   }
   return null;
+}
+
+/**
+ * The file a piece of a `document`'s text names: the one beside the document, else as in a chat
+ * (`resolveFileRef`). One that no list has beside it may be there all the same: the other is then
+ * its `orElse`.
+ */
+export function resolveDocumentRef(text: string, document: string | null, index: FileIndex, workspacePath: string | null): FileRef | null {
+  const elsewhere = resolveFileRef(text, index, workspacePath);
+  const beside = besideFileRef(text, document);
+  if (!beside) return elsewhere;
+  if (index.set.has(beside.path)) return beside;
+  return elsewhere && { ...beside, orElse: elsewhere };
 }
 
 /**

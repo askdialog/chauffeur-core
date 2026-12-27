@@ -14,7 +14,7 @@ import { DeliverableCard } from "./DeliverableCard";
 import { CopyCodeButton } from "./CopyCodeButton";
 import { CopyTableButton } from "./CopyTableButton";
 import { tableTsv } from "@/lib/tableTsv";
-import { type FileLinker, REVEAL_LABEL, useFileLinker, useFileMenu } from "./FileLinks";
+import { type FileLinker, openLabel, REVEAL_LABEL, useFileLinker, useFileMenu } from "./FileLinks";
 import { Lightbox, type LightboxImage } from "./Lightbox";
 import { MermaidDiagram } from "./MermaidDiagram";
 
@@ -151,7 +151,7 @@ function InlineCode({ text, children }: { text: string; children: React.ReactNod
         role="link"
         tabIndex={0}
         className="file-link"
-        title={ref ? `Open ${ref.path}${ref.line ? `:${ref.line}` : ""}` : REVEAL_LABEL}
+        title={ref ? openLabel(ref, text) : REVEAL_LABEL}
         onClick={activate}
         onContextMenu={onContextMenu(ref ?? null)}
         onKeyDown={(event) => {
@@ -175,7 +175,7 @@ function Link({ href, children }: { href: string | undefined; children: React.Re
     <>
       <a
         href={href}
-        title={ref ? `Open ${ref.path}${ref.line ? `:${ref.line}` : ""}` : folder ? REVEAL_LABEL : undefined}
+        title={ref && local ? openLabel(ref, local) : folder ? REVEAL_LABEL : undefined}
         onClick={(event) => {
           event.preventDefault();
           if (ref && linker) linker.open(ref);

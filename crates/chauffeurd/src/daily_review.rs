@@ -7,6 +7,7 @@ use chauffeur_protocol::model::{LoadoutEntry, WorkspaceState};
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Timelike, Utc};
 use rusqlite::{OptionalExtension, params};
 
+use crate::conductor::same_folder;
 use crate::repos::repo_folder;
 use crate::store::{Store, WorktreeRow};
 use crate::{Daemon, Error, Result};
@@ -364,21 +365,17 @@ async fn run(
     }
     let mut repos = BTreeSet::new();
     let mut sources = Vec::new();
-    // A worktree's `repo` is its folder: alone, it does not find a repo of another owner again.
-    let repo_of = |tree: &WorktreeRow| {
-        let clone = Path::new(&tree.clone_path);
-        d.repos.reference_of(&tree.repo, clone)
-    };
     for (workspace, chat) in &chats {
         let row = d.workspaces.row(workspace)?;
         let trees = d.store.worktrees_of(workspace)?;
-        repos.extend(trees.iter().map(repo_of));
+        repos.extend(trees.iter().map(DayRepo::of));
         sources.push(serde_json::json!({
             "workspace": workspace, "name": row.slug, "path": row.path,
             "branch": row.branch, "tickets": row.tickets, "chat": chat,
             "events": format!("{chat}.jsonl"),
             "worktrees": trees.iter().map(|tree| serde_json::json!({
-                "repo": repo_of(tree), "path": tree.path, "branch": tree.branch,
+                "repo": DayRepo::of(tree).name(d), "clone": tree.clone_path,
+                "path": tree.path, "branch": tree.branch,
                 "base_commit": tree.base_commit, "snapshot_ref": tree.snapshot_ref,
             })).collect::<Vec<_>>(),
         }));
@@ -437,11 +434,8 @@ async fn run(
                     return Err(error);
                 }
             };
-            for (repo, why) in &left_out {
-                d.workspaces.warn(
-                    &created.workspace.id,
-                    format!("{repo} is reviewed from its conversations only: {why}"),
-                );
+            for gap in &left_out {
+                d.workspaces.warn(&created.workspace.id, gap);
             }
             (d.workspaces.row(&created.workspace.id)?, Some(left_out))
         }
@@ -457,7 +451,7 @@ async fn run(
     let left_out = match left_out {
         Some(left_out) => left_out,
         // Made earlier, and its agent has not started yet.
-        None => find_repos(d, &repos).await?.1,
+        None => missing_from(d, &workspace.id, &repos)?,
     };
     let folder = Path::new(&workspace.path)
         .join(format!(".chauffeur/{}-review", kind.label().to_lowercase()));
@@ -489,11 +483,13 @@ async fn run(
     };
     let mut gaps = String::new();
     if !left_out.is_empty() {
-        gaps.push_str("\nThese repositories of the sessions are not checked out here:\n");
-        for (repo, why) in &left_out {
-            gaps.push_str(&format!("- {repo}: {why}\n"));
+        gaps.push_str("\nThese repositories of the sessions, each with its clone, are not checked out here:\n");
+        for gap in &left_out {
+            gaps.push_str(&format!("- {gap}\n"));
         }
-        gaps.push_str("Review their work from its conversations only and say so in the report: do not guess what their code holds.");
+        gaps.push_str(
+            "Say so in the report, without guessing what their code holds nor repairing anything.",
+        );
     }
     let prompt = format!(
         r#"{task}
@@ -549,39 +545,108 @@ This is an analysis only: do not edit code, create tickets, post comments, push,
     Ok(true)
 }
 
-/// The day's repos a review can check out, and each of the others with why it goes without it. A
-/// failure that is not about one repo (the network, git) is returned: the review waits for it to
-/// pass rather than miss code that is there.
-async fn find_repos(
-    d: &Daemon,
-    repos: &BTreeSet<String>,
-) -> Result<(Vec<String>, Vec<(String, String)>)> {
+/// A repo of the reviewed sessions, by what its worktrees recorded: its folder alone may be another
+/// owner's repo of that name.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct DayRepo {
+    folder: String,
+    clone: PathBuf,
+}
+
+impl DayRepo {
+    fn of(tree: &WorktreeRow) -> Self {
+        Self {
+            folder: tree.repo.clone(),
+            clone: PathBuf::from(&tree.clone_path),
+        }
+    }
+
+    fn reference(&self, d: &Daemon) -> Result<String> {
+        d.repos.reference_of(&self.folder, &self.clone)
+    }
+
+    fn name(&self, d: &Daemon) -> String {
+        self.reference(d).unwrap_or_else(|_| self.folder.clone())
+    }
+
+    /// The sentence on a review that goes without it, for its workspace's warnings and its prompt.
+    fn left_out(&self, d: &Daemon, why: &str) -> String {
+        format!("{}{}{why}", self.name(d), self.left_out_mark())
+    }
+
+    /// The part of `left_out` that no other repo's has.
+    fn left_out_mark(&self) -> String {
+        let clone = self.clone.display();
+        format!(" ({clone}) is reviewed from its conversations only: ")
+    }
+}
+
+/// The day's repos a review can check out, and the sentence on each of the others. A failure that
+/// is not about one repo (the network, git) is returned: the review waits for it to pass rather
+/// than miss code that is there.
+async fn find_repos(d: &Daemon, repos: &BTreeSet<DayRepo>) -> Result<(Vec<String>, Vec<String>)> {
     let git = crate::git::Git::new(d.shell_env.clone());
     let mut found: Vec<(String, PathBuf)> = Vec::new();
     let mut left_out = Vec::new();
     for repo in repos {
-        let clone = match d.repos.resolve(repo, &git, &d.shell_env).await {
-            Ok(resolved) => resolved.clone_path,
+        let resolved = async {
+            let name = repo.reference(d)?;
+            let resolved = d.repos.resolve(&name, &git, &d.shell_env).await?;
+            Ok((name, resolved.clone_path))
+        };
+        let (name, clone) = match resolved.await {
+            Ok(resolved) => resolved,
             Err(error @ (Error::NotFound(_) | Error::BadRequest(_))) => {
-                left_out.push((repo.clone(), error.to_string()));
+                left_out.push(repo.left_out(d, &error.to_string()));
                 continue;
             }
             Err(error) => return Err(error),
         };
         match found
             .iter()
-            .find(|(other, _)| repo_folder(other) == repo_folder(repo))
+            .find(|(other, _)| repo_folder(other).eq_ignore_ascii_case(repo_folder(&name)))
         {
-            // The same repo, named both ways (`shop`, `team/shop`).
+            // The same repo, worked in from another of its clones.
             Some((_, same)) if *same == clone => {}
-            Some((other, _)) => left_out.push((
-                repo.clone(),
-                format!("a workspace holds one repo of each name, and this one has {other}"),
-            )),
-            None => found.push((repo.clone(), clone)),
+            Some((other, _)) => {
+                let why =
+                    format!("a workspace holds one repo of each name, and this one has {other}");
+                left_out.push(repo.left_out(d, &why));
+            }
+            None => found.push((name, clone)),
         }
     }
-    Ok((found.into_iter().map(|(repo, _)| repo).collect(), left_out))
+    Ok((found.into_iter().map(|(name, _)| name).collect(), left_out))
+}
+
+/// The sentences of `find_repos` for a review made earlier, by the warnings it was given and what
+/// its workspace holds. Nothing is resolved again: a repo back since is not in it, and the forge
+/// may not answer now.
+fn missing_from(d: &Daemon, review: &str, repos: &BTreeSet<DayRepo>) -> Result<Vec<String>> {
+    let warnings = d.store.workspace_warnings(review)?;
+    let trees = d.store.worktrees_of(review)?;
+    let holds = |clone: &Path| {
+        trees
+            .iter()
+            .any(|tree| same_folder(Path::new(&tree.clone_path), clone))
+    };
+    let mut missing = Vec::new();
+    for repo in repos {
+        let mark = repo.left_out_mark();
+        if let Some(warning) = warnings.iter().find(|warning| warning.contains(&mark)) {
+            missing.push(warning.clone());
+            continue;
+        }
+        // It may be there from another of its clones.
+        let found = repo
+            .reference(d)
+            .ok()
+            .and_then(|name| d.repos.existing_clone(&name));
+        if !holds(&repo.clone) && !found.is_some_and(|clone| holds(&clone)) {
+            missing.push(repo.left_out(d, "the review's workspace was made without it"));
+        }
+    }
+    Ok(missing)
 }
 
 /// The CLI override must not leak into a review that follows the app's new-chat model.

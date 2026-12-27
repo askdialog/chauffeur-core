@@ -158,11 +158,8 @@ pub fn resolve(roots: &[Root], path: &str) -> Result<PathBuf> {
             Error::not_found(format!("{} in this workspace", first.to_string_lossy()))
         })?;
     refuse_symlinked_root(root)?;
-    let file = root.dir.join(rest);
     // Symlinks may point anywhere: the real file must still be under the root.
-    let real = file
-        .canonicalize()
-        .map_err(|_| Error::not_found(path.to_string()))?;
+    let real = real_path(&root.dir.join(rest))?.ok_or_else(|| Error::not_found(path))?;
     let real_root = root.dir.canonicalize()?;
     if !real.starts_with(&real_root) {
         return Err(bad());
@@ -173,44 +170,73 @@ pub fn resolve(roots: &[Root], path: &str) -> Result<PathBuf> {
     Ok(real)
 }
 
-/// What Finder may be shown for `path`: a file or folder inside any Chauffeur workspace, by its
-/// absolute path (a link to another workspace's notes), or as an agent of `workspace` names it from
-/// where it works: that folder, which holds the repos, else one of its `roots`. Symlinks are
-/// resolved first so that none leads out.
+/// Where `path` is once its symlinks are followed; none when nothing is there. What the system
+/// refuses (an access, links in a loop) is an error, not an absence.
+fn real_path(path: &Path) -> Result<Option<PathBuf>> {
+    use std::io::ErrorKind::{InvalidFilename, NotADirectory, NotFound};
+    match path.canonicalize() {
+        Ok(real) => Ok(Some(real)),
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory | InvalidFilename) => {
+            Ok(None)
+        }
+        Err(error) => Err(anyhow::Error::from(error)
+            .context(format!("reading {}", path.display()))
+            .into()),
+    }
+}
+
+/// What Finder may be shown for `path`: a file or folder of `workspace`, as its agent names it from
+/// where it works (that folder, which holds the repos, else one of its `roots`), or the absolute
+/// path of one inside any Chauffeur workspace (a link to another workspace's notes). `Conflict`
+/// when it may be two files. Symlinks are resolved first so that none leads out of either.
 pub fn resolve_to_reveal(
     workspace: &Path,
     roots: &[Root],
     workspaces_dir: &Path,
     path: &str,
 ) -> Result<PathBuf> {
+    let absolute = Path::new(path).is_absolute();
     // Joined to a folder, an absolute path stays as it is.
-    let real = match workspace.join(path).canonicalize() {
-        Ok(real) => real,
-        Err(_) if Path::new(path).is_absolute() => return Err(Error::not_found(path)),
-        Err(_) => {
-            let inside: Vec<(&str, PathBuf)> = roots
-                .iter()
-                .filter_map(|root| Some((&*root.name, root.dir.join(path).canonicalize().ok()?)))
-                .collect();
-            match inside.as_slice() {
-                [] => return Err(Error::not_found(path)),
-                [(_, real)] => real.clone(),
-                [(one, _), (other, _), ..] => {
-                    return Err(Error::BadRequest(format!(
-                        "{path} is in {one} and in {other}: open the one you want from Files"
-                    )));
-                }
-            }
-        }
+    let real = match real_path(&workspace.join(path))? {
+        Some(real) => real,
+        None if absolute => return Err(Error::not_found(path)),
+        None => inside_a_root(roots, path)?,
     };
-    let base = workspaces_dir.canonicalize()?;
-    // Inside a workspace's folder: the folder holding the workspaces is no workspace.
-    if real == base || !real.starts_with(&base) {
+    let (base, inside) = if absolute {
+        (workspaces_dir, "a Chauffeur workspace")
+    } else {
+        (workspace, "this workspace")
+    };
+    let base = base.canonicalize()?;
+    // The folder holding the workspaces is no workspace.
+    if !real.starts_with(&base) || (absolute && real == base) {
         return Err(Error::BadRequest(format!(
-            "{path}: not a path inside a Chauffeur workspace"
+            "{path}: not a path inside {inside}"
         )));
     }
     Ok(real)
+}
+
+/// Where `path` leads from inside the `roots` (`../web/a.ts` leads to one file from each).
+fn inside_a_root(roots: &[Root], path: &str) -> Result<PathBuf> {
+    let mut found: Option<(&Root, PathBuf)> = None;
+    for root in roots {
+        let Some(real) = real_path(&root.dir.join(path))? else {
+            continue;
+        };
+        match &found {
+            Some((other, there)) if *there != real => {
+                return Err(Error::Conflict(format!(
+                    "{path} is in {} and in {}: open the one you want from Files",
+                    other.name, root.name
+                )));
+            }
+            _ => found = Some((root, real)),
+        }
+    }
+    found
+        .map(|(_, real)| real)
+        .ok_or_else(|| Error::not_found(path))
 }
 
 pub fn read(row: &WorkspaceRow, roots: &[Root], path: &str) -> Result<FileContent> {
@@ -513,6 +539,23 @@ mod tests {
             resolve_to_reveal(&mine, &roots, &workspaces, other.to_str().unwrap()).unwrap(),
             real(&other)
         );
+        // Another workspace is reached by its absolute path only: neither by a way out of this
+        // one's folder, nor through a link in it.
+        std::os::unix::fs::symlink(&other, mine.join("neighbour")).unwrap();
+        std::os::unix::fs::symlink(&other, mine.join("repo/beside")).unwrap();
+        std::fs::write(other.join("notes.md"), "x").unwrap();
+        for path in [
+            "../other/.chauffeur/recipes/notes.md",
+            "repo/../../other/.chauffeur/recipes",
+            "..",
+            "neighbour/notes.md",
+            "repo/beside",
+            // Named from inside the repo.
+            "beside/notes.md",
+        ] {
+            let out = resolve_to_reveal(&mine, &roots, &workspaces, path);
+            assert!(matches!(out, Err(Error::BadRequest(_))), "{path}: {out:?}");
+        }
         // Not the folder of the workspaces, nor anything beside it, nor a symlink leading out.
         for path in [
             workspaces.to_str().unwrap(),
@@ -558,6 +601,8 @@ mod tests {
             ("dist/index.html", "web/dist/index.html"),
             ("dist/", "web/dist"),
             ("qa/report.md", ".chauffeur/qa/report.md"),
+            // Beside the repo it works in: the same file, from whichever.
+            ("../web/README.md", "web/README.md"),
         ] {
             assert_eq!(
                 shown(named).unwrap(),
@@ -567,7 +612,12 @@ mod tests {
         }
         // Inside two: which one is not to be guessed.
         let several = shown("README.md");
-        assert!(matches!(several, Err(Error::BadRequest(_))), "{several:?}");
+        assert!(matches!(several, Err(Error::Conflict(_))), "{several:?}");
+        // Named in full, it is there or nowhere.
+        for full in ["dist/index.html", "README.md"] {
+            let gone = shown(mine.join(full).to_str().unwrap());
+            assert!(matches!(gone, Err(Error::NotFound(_))), "{gone:?}");
+        }
         // Nowhere: a file deleted since, or that never was there.
         for gone in [
             "shots/gone.png",
@@ -593,6 +643,35 @@ mod tests {
         ] {
             let out = shown(out);
             assert!(matches!(out, Err(Error::BadRequest(_))), "{out:?}");
+        }
+    }
+
+    /// A link to itself stands for what the system refuses to follow or to read.
+    #[test]
+    fn a_path_that_cannot_be_read_is_not_said_to_be_nowhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspaces = dir.path().join("workspaces");
+        let mine = workspaces.join("mine");
+        std::fs::create_dir_all(mine.join("web")).unwrap();
+        std::fs::write(mine.join("web/file"), "x").unwrap();
+        for looped in ["loop", "web/loop"] {
+            std::os::unix::fs::symlink("loop", mine.join(looped)).unwrap();
+        }
+        let roots = [root(&mine.join("web"), "web")];
+        let absolute = mine.join("loop").to_string_lossy().into_owned();
+        for path in ["loop", "web/loop", &absolute] {
+            let shown = resolve_to_reveal(&mine, &roots, &workspaces, path);
+            assert!(matches!(shown, Err(Error::Internal(_))), "{shown:?}");
+        }
+        let read = resolve(&roots, "web/loop");
+        assert!(matches!(read, Err(Error::Internal(_))), "{read:?}");
+        // Through a file taken for a folder, or by a name no file can have, there is nothing.
+        let too_long = format!("web/{}", "a".repeat(300));
+        for path in ["web/file/x", &too_long] {
+            let shown = resolve_to_reveal(&mine, &roots, &workspaces, path);
+            assert!(matches!(shown, Err(Error::NotFound(_))), "{shown:?}");
+            let read = resolve(&roots, path);
+            assert!(matches!(read, Err(Error::NotFound(_))), "{read:?}");
         }
     }
 
