@@ -88,6 +88,38 @@ pub async fn open(env: &ShellEnv, clone: &Path) -> Option<Vec<Value>> {
     }
 }
 
+/// One merge request in `list`'s shape, with what `prs::read_whole` reads besides: its
+/// description, its size and its pipeline; `None` when glab fails. Only what GitLab says can be
+/// merged now is `MERGEABLE`: a status this does not know is not.
+pub async fn whole(env: &ShellEnv, clone: &Path, number: u64) -> Option<Value> {
+    let mr = api(env, clone, &format!("projects/:id/merge_requests/{number}")).await?;
+    let mut whole = as_pull_request(&mr);
+    let status = mr["detailed_merge_status"].as_str().unwrap_or("");
+    if whole["mergeable"] == "MERGEABLE" && status != "mergeable" && blocker(status).is_none() {
+        whole["mergeable"] = "UNKNOWN".into();
+    }
+    whole["body"] = mr["description"].clone();
+    whole["autoMerge"] = mr["merge_when_pipeline_succeeds"].clone();
+    // Told as text, "1000+" past a thousand.
+    let files = mr["changes_count"].as_str().unwrap_or("0");
+    whole["changedFiles"] = files
+        .trim_end_matches('+')
+        .parse::<u32>()
+        .unwrap_or(0)
+        .into();
+    whole["statusCheckRollup"] = match mr["head_pipeline"]["status"].as_str() {
+        None => json!([]),
+        // It ran nothing, or waits for someone to start it: it says nothing of the change.
+        Some("skipped" | "manual") => json!([{ "name": "Pipeline", "conclusion": "SKIPPED" }]),
+        status => {
+            let mut pipeline = pipeline_rollup(status);
+            pipeline[0]["name"] = "Pipeline".into();
+            pipeline
+        }
+    };
+    Some(whole)
+}
+
 /// The checks of a merge request, its head pipeline's state as GitHub's rollup reads it; none
 /// without a pipeline, or when glab fails.
 pub async fn checks(env: &ShellEnv, clone: &Path, number: u64) -> Value {

@@ -409,7 +409,7 @@ methods! {
         ClaudeCodeImport(crate::claudecode::ClaudeCodeImportParams) -> crate::claudecode::ClaudeCodeImportResult,
         /// The routines (docs/adr/routines.md), in the order they were made.
         #[serde(rename = "routine.list")]
-        #[access(Any)]
+        #[access(Any, phone)]
         #[relay(Local)]
         RoutineList(EmptyParams) -> crate::routines::RoutinesResult,
         #[serde(rename = "routine.get")]
@@ -631,7 +631,7 @@ methods! {
         #[relay(Local)]
         WorkspaceRemindLater(RemindLaterParams) -> EmptyParams,
         #[serde(rename = "workspace.wait")]
-        #[access(Any)]
+        #[access(Any, phone)]
         #[relay(Read)]
         WorkspaceWait(WaitParams) -> WaitResult,
         #[serde(rename = "worktree.add")]
@@ -1179,7 +1179,7 @@ methods! {
         /// A workspace's board (docs/adr/workspace-board.md): empty while it has none. Read where
         /// the workspace runs, its notes folder being there.
         #[serde(rename = "board.get")]
-        #[access(Any)]
+        #[access(Any, phone)]
         #[relay(Read)]
         BoardGet(WorkspaceParams) -> crate::board::Board,
         /// Changes a workspace's board, all the operations or none, and returns it. The user's:
@@ -1276,9 +1276,15 @@ methods! {
         #[relay(Read)]
         TerminalCwd(TerminalParams) -> TerminalCwdResult,
         #[serde(rename = "pr.status")]
-        #[access(Any, office)]
+        #[access(Any, phone, office)]
         #[relay(Read)]
         PrStatus(WorkspaceParams) -> PrStatusResult,
+        /// What an open pull request of the workspace changes, read at one commit, and what stands
+        /// in the way of merging it: enough to decide on it away from the code.
+        #[serde(rename = "pr.describe")]
+        #[access(Any, phone)]
+        #[relay(Read)]
+        PrDescribe(PrDescribeParams) -> PrDescription,
         /// Every ready workspace's pull requests, for the sidebar: the open PRs of each repo are
         /// listed once, and a workspace is read again only when one of its PRs changed, opened,
         /// merged or closed, or after a few minutes.
@@ -1300,6 +1306,12 @@ methods! {
         #[access(Any)]
         #[relay(Act)]
         PrMerge(MergePrsParams) -> MergePrsResult,
+        /// Merges one open pull request as the user read it (`pr.describe`), and only when nothing
+        /// stands in its way. A method of its own: a daemon too old to hold it to that refuses it.
+        #[serde(rename = "pr.merge_ready")]
+        #[access(User, phone)]
+        #[relay(Act)]
+        PrMergeReady(MergeReadyParams) -> MergeOutcome,
         /// The user's pull requests merged on GitHub since a moment, of every repository but
         /// Chauffeur's own, newest first, each with the tickets it was made for; with `team`, those
         /// of everyone in the GitHub organization of the settings, and their open ones.
@@ -3943,6 +3955,101 @@ pub struct MergePrsParams {
     pub prs: Vec<PrRef>,
 }
 
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct MergeReadyParams {
+    pub workspace: String,
+    pub pr: PrRef,
+    pub method: MergeMethod,
+    /// As `pr.describe` gave it: refused once its number, its target or its last commit changed.
+    #[ts(type = "number")]
+    pub number: u64,
+    pub base: String,
+    pub head: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct PrDescribeParams {
+    pub workspace: String,
+    pub pr: PrRef,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct PrDescription {
+    #[ts(type = "number")]
+    pub number: u64,
+    pub title: String,
+    /// Its description, as written on the forge (Markdown).
+    pub body: String,
+    pub changed_files: u32,
+    pub checks: Vec<PrCheck>,
+    /// The branch it merges into.
+    pub base: String,
+    /// The commit all this was read at.
+    pub head: String,
+    /// The methods its repo allows; every one while unknown.
+    pub merge_methods: Vec<MergeMethod>,
+    /// Why `pr.merge_ready` would refuse it now; none when it is ready.
+    pub not_ready: Option<PrNotReady>,
+    /// Where a merge of it stands; none when the forge did not say.
+    #[serde(default)]
+    pub merging: Option<PrMerging>,
+}
+
+/// Where the merge of a pull request that is still open stands, whoever asked for it.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PrMerging {
+    /// None is under way: one asked for earlier did not go through.
+    Idle,
+    /// This daemon is merging it.
+    Asked,
+    /// The forge took it and merges it once it may, in its merge queue or its auto-merge.
+    Queued,
+}
+
+/// What stands in the way of a pull request, for a client to say in its user's language.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct PrNotReady {
+    pub reason: PrHoldup,
+    /// The same in words, with what is particular to it.
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PrHoldup {
+    Draft,
+    /// It merges into another branch than its workspace's base: a pull request it is stacked on,
+    /// or a release.
+    OtherBase,
+    /// The user may not merge into the repo.
+    Rights,
+    NoChecks,
+    ChecksFailed,
+    ChecksRunning,
+    ReviewRequired,
+    ChangesRequested,
+    Conflict,
+    /// The forge has not worked out yet whether it conflicts.
+    Unknown,
+    /// Anything else the forge asks.
+    Forge,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct PrCheck {
+    pub name: String,
+    /// `SUCCESS`, `FAILURE`, `PENDING`, or `SKIPPED` when it had nothing to run on.
+    pub state: String,
+}
+
 /// A pull request of a workspace: its repo and head branch. Every repo of a workspace is on the
 /// same branch, so the branch alone does not name one.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq, Hash)]
@@ -3966,6 +4073,20 @@ pub struct MergeOutcome {
     pub merged: bool,
     /// Why it was not merged: GitHub's answer, or an earlier PR that failed.
     pub error: Option<String>,
+    /// Set by `pr.merge_ready` when it may be merged yet, or already: `error` says it in words.
+    #[serde(default)]
+    pub pending: Option<MergePending>,
+}
+
+/// A merge whose end the forge has not told.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum MergePending {
+    /// It took it and merges it once it may; it may still refuse it.
+    Queued,
+    /// It did not answer, or did not confirm.
+    Unconfirmed,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

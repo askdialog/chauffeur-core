@@ -266,6 +266,7 @@ mod tests {
                     | ClientMethod::ReviewsUndo
                     | ClientMethod::ReviewsPrepareFix
                     | ClientMethod::RoutineDecide
+                    | ClientMethod::PrMergeReady
                     | ClientMethod::InboxLater
                     | ClientMethod::InboxSetLater
             ) {
@@ -279,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn agents_read_a_board_and_only_the_user_changes_it_where_the_workspace_runs() {
+    fn agents_and_the_phone_read_a_board_and_only_the_user_changes_it_where_the_workspace_runs() {
         assert_eq!(ClientMethod::BoardGet.scope(), Scope::Any);
         assert_eq!(ClientMethod::BoardGet.relay(), Relay::Read);
         assert_eq!(ClientMethod::BoardUpdate.scope(), Scope::User);
@@ -292,9 +293,33 @@ mod tests {
         assert!(check(Access::Agent, &update).is_err());
         assert!(check(Access::Token, &update).is_ok());
         assert!(check(Access::Private, &update).is_ok());
-        for method in [ClientMethod::BoardGet, ClientMethod::BoardUpdate] {
+        assert!(ClientMethod::BoardGet.phone() && !ClientMethod::BoardUpdate.phone());
+        assert!(!ClientMethod::BoardGet.office() && !ClientMethod::BoardUpdate.office());
+    }
+
+    #[test]
+    fn the_phone_merges_a_pull_request_but_opens_none_and_runs_no_routine() {
+        for method in [
+            ClientMethod::PrStatus,
+            ClientMethod::PrDescribe,
+            ClientMethod::PrMergeReady,
+            ClientMethod::RoutineList,
+            ClientMethod::RoutineDecide,
+            ClientMethod::WorkspaceWait,
+        ] {
+            assert!(method.phone(), "{method:?}");
+        }
+        assert_eq!(ClientMethod::PrMergeReady.scope(), Scope::User);
+        for method in [
+            // The Mac's: the forge alone decides what it merges.
+            ClientMethod::PrMerge,
+            ClientMethod::PrCreate,
+            ClientMethod::PrOverview,
+            ClientMethod::RoutineRun,
+            ClientMethod::RoutineEdit,
+            ClientMethod::RoutineSetActive,
+        ] {
             assert!(!method.phone(), "{method:?}");
-            assert!(!method.office(), "{method:?}");
         }
     }
 

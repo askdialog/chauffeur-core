@@ -27,7 +27,7 @@ use crate::terminals::OpenSpec;
 use crate::{Daemon, Error, Result, diff, files, inbox, models, open, prs, sections};
 
 /// A call as the connection that made it. The phone's decisions on Reviews are checked as the
-/// phone's (`reviews::PERMISSIONS_STAY_ON_THE_MAC`), and its Reviews answers carry what it shows.
+/// phone's (`reviews::PERMISSIONS_STAY_ON_THE_MAC`), and its answers carry what it shows.
 pub async fn handle_from(daemon: &Arc<Daemon>, access: Access, call: ClientCall) -> Result<Value> {
     let wrote = match access {
         Access::Agent => None,
@@ -51,6 +51,12 @@ async fn answer_from(daemon: &Arc<Daemon>, access: Access, call: ClientCall) -> 
             | ClientCall::ReviewsUndo(_)
             | ClientCall::ReviewsPrepareFix(_)
     );
+    let automations = matches!(
+        call,
+        ClientCall::RoutineList(_) | ClientCall::RoutineDecide(_)
+    );
+    // The history comes by pages, which the host sizes with the phone.
+    let paged = matches!(call, ClientCall::EventsHistory(_));
     let mut value = match call {
         ClientCall::ReviewsDecide(params) => {
             let info = Box::pin(crate::reviews::decide(
@@ -67,23 +73,50 @@ async fn answer_from(daemon: &Arc<Daemon>, access: Access, call: ClientCall) -> 
     if reviews {
         value = phone_reviews(value)?;
     }
+    if automations {
+        phone_automations(&mut value);
+    }
+    if !paged && too_large_for_a_phone(&value) {
+        return Err(Error::Unavailable(
+            "This is too large to show on the phone: open it on your Mac.".into(),
+        ));
+    }
     Ok(value)
 }
 
 /// Under the phone session's 1 MiB message limit, with room for the host's envelope.
-const PHONE_REVIEW_BYTES: usize = 900 * 1024;
+const PHONE_ANSWER_BYTES: usize = 900 * 1024;
+
+/// One over it is refused here, small, rather than closing the phone's connection on its way.
+fn too_large_for_a_phone(value: &Value) -> bool {
+    serde_json::to_vec(value).map_or(0, |bytes| bytes.len()) > PHONE_ANSWER_BYTES
+}
+
+/// What an automation does and when, without its instructions nor its file: the phone shows
+/// neither.
+fn phone_automations(value: &mut Value) {
+    let trim = |routine: &mut Value| {
+        if routine["file"].is_string() {
+            routine["file"] = "".into();
+            routine["spec"]["prompt"] = "".into();
+        }
+    };
+    match value.get_mut("routines").and_then(Value::as_array_mut) {
+        Some(routines) => routines.iter_mut().for_each(trim),
+        None => trim(value),
+    }
+}
 
 /// A Reviews answer as the phone shows it: the subjects and what moved. Patterns, experiments,
-/// report history and follow-ups stay on the Mac's screen. One still too large for the session is
-/// refused here, small, rather than closing the phone's connection on its way (a decision sent is
-/// recorded all the same).
+/// report history and follow-ups stay on the Mac's screen. One still too large says that a
+/// decision sent is recorded all the same.
 pub(crate) fn phone_reviews(mut value: Value) -> Result<Value> {
     if let Some(info) = value.as_object_mut() {
         info.insert("projection".into(), Value::Null);
         info.insert("reports".into(), Value::Array(Vec::new()));
         info.insert("followups".into(), Value::Array(Vec::new()));
     }
-    if serde_json::to_vec(&value).map_or(0, |bytes| bytes.len()) > PHONE_REVIEW_BYTES {
+    if too_large_for_a_phone(&value) {
         return Err(Error::Unavailable(
             "The weekly review is too large to show on the phone: open Reviews on your Mac. A decision sent was recorded there.".into(),
         ));
@@ -893,9 +926,11 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
                 .into_owned(),
         }),
         call @ (ClientCall::PrStatus(_)
+        | ClientCall::PrDescribe(_)
         | ClientCall::PrOverview(_)
         | ClientCall::PrCheckMerges(_)
         | ClientCall::PrMerge(_)
+        | ClientCall::PrMergeReady(_)
         | ClientCall::PrShipped(_)
         | ClientCall::PrCreate(_)) => handle_prs(daemon, call).await,
         ClientCall::NewsState(_) => to_value(crate::news::state(daemon).await?),
@@ -1280,6 +1315,7 @@ fn handle_prs(
             ClientCall::PrStatus(params) => to_value(PrStatusResult {
                 prs: prs::cached_status(daemon, &params.workspace).await?,
             }),
+            ClientCall::PrDescribe(params) => to_value(prs::describe(daemon, &params).await?),
             ClientCall::PrOverview(_) => to_value(PrOverviewResult {
                 workspaces: prs::overview(daemon).await?,
             }),
@@ -1290,6 +1326,7 @@ fn handle_prs(
             ClientCall::PrMerge(params) => to_value(MergePrsResult {
                 outcomes: prs::merge(daemon, &params).await?,
             }),
+            ClientCall::PrMergeReady(params) => to_value(prs::merge_ready(daemon, &params).await?),
             ClientCall::PrShipped(params) => {
                 let prs = crate::shipped::shipped(daemon, &params.since, params.team).await?;
                 let (projects, unassigned) = match params.team {

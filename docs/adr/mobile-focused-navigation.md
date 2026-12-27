@@ -1,7 +1,7 @@
 # Focused mobile navigation and separate preferences
 
 - **Date:** 2026-11-08
-- **Status:** accepted
+- **Status:** accepted; neither a global inbox nor GitHub management superseded by [mobile-inbox-and-merging](mobile-inbox-and-merging.md)
 
 ## Context
 

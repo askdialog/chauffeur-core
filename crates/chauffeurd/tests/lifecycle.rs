@@ -7443,9 +7443,381 @@ async fn archiving_asks_docker_only_for_tracked_compose_files_and_never_waits_on
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_is_described_then_merged_only_once_ready_and_as_it_was_read() {
+    use chauffeur_protocol::client::{
+        MergeMethod, MergePending, MergeReadyParams, PrDescribeParams, PrHoldup, PrMerging, PrRef,
+    };
+    use chauffeurd::prs;
+    let f = fixture(49850);
+    let d = &f.daemon;
+    // A fake `gh`: repo-a has PR 7, told with the fields the file `pr` holds. It records merges;
+    // while the file `queue` is there, a merge puts the PR in the queue (`queued`) and leaves it open.
+    let bin = f.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let told = f.root.join("pr");
+    let merges = f.root.join("merges");
+    let queue = f.root.join("queue");
+    let queued_file = f.root.join("queued");
+    fake_tool(
+        &bin,
+        "gh",
+        &format!(
+            r#"case "$(basename "$PWD") $1 $2" in
+  "repo-a pr list") echo "[$(cat '{told}')]" ;;
+  "repo-a pr view") cat '{told}' ;;
+  "repo-a api graphql") queued=$([ -f '{queued}' ] && echo true || echo false)
+    echo "{{\"data\":{{\"repository\":{{\"pullRequest\":{{\"isInMergeQueue\":$queued,\"autoMergeRequest\":null}}}}}}}}" ;;
+  *" pr list") echo '[]' ;;
+  *" repo view") echo '{{"squashMergeAllowed":true,"viewerPermission":"ADMIN"}}' ;;
+  *" pr merge") echo "$*" >> '{merges}'
+    if [ -f '{queue}' ]; then touch '{queued}'
+    else sed 's/"OPEN"/"MERGED"/' '{told}' > '{told}.new' && mv '{told}.new' '{told}'; fi ;;
+  *) exit 1 ;;
+esac"#,
+            told = told.display(),
+            merges = merges.display(),
+            queue = queue.display(),
+            queued = queued_file.display()
+        ),
+    );
+    let mut vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    vars.insert("PATH".into(), format!("{}:{}", bin.display(), vars["PATH"]));
+    d.shell_env.set_vars(vars);
+    let create = CreateWorkspaceParams {
+        name: Some("price".into()),
+        ..Default::default()
+    };
+    let ws = d.workspaces.create(create).await.unwrap().workspace;
+    let branch = ws.branch.clone();
+    let tell = |more: serde_json::Value| {
+        let mut pr = serde_json::json!({
+            "number": 7, "baseRefName": "main", "url": "https://example.com/pull/7",
+            "state": "OPEN", "title": "Count discounts", "isDraft": false,
+            "statusCheckRollup": [
+                { "name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS" },
+                { "context": "deploy/preview", "state": "SUCCESS" },
+                { "name": "e2e", "status": "COMPLETED", "conclusion": "SKIPPED" },
+            ],
+            "reviewDecision": "", "mergeable": "MERGEABLE", "headRefName": branch,
+            "headRefOid": "4e1c", "isCrossRepository": false,
+            "body": "Buckets count the discount.", "changedFiles": 3,
+        });
+        for (field, value) in more.as_object().unwrap() {
+            pr[field] = value.clone();
+        }
+        std::fs::write(&told, pr.to_string()).unwrap();
+    };
+    let pr = |repo: &str| PrRef {
+        repo: repo.into(),
+        branch: branch.clone(),
+    };
+    let describe = async |repo: &str| {
+        let params = PrDescribeParams {
+            workspace: ws.id.clone(),
+            pr: pr(repo),
+        };
+        prs::describe(d, &params).await
+    };
+    let merge = async || {
+        let params = MergeReadyParams {
+            workspace: ws.id.clone(),
+            pr: pr("repo-a"),
+            method: MergeMethod::Squash,
+            number: 7,
+            base: "main".into(),
+            head: "4e1c".into(),
+        };
+        prs::merge_ready(d, &params)
+            .await
+            .map_err(|e| e.to_string())
+    };
+
+    tell(serde_json::json!({}));
+    let read = describe("repo-a").await.unwrap();
+    assert_eq!(
+        (read.number, read.title.as_str(), read.body.as_str()),
+        (7, "Count discounts", "Buckets count the discount.")
+    );
+    assert_eq!((read.base.as_str(), read.head.as_str()), ("main", "4e1c"));
+    assert_eq!((read.changed_files, read.not_ready), (3, None));
+    assert_eq!(read.merging, Some(PrMerging::Idle));
+    assert_eq!(read.merge_methods, [MergeMethod::Squash]);
+    let checks: Vec<_> = read.checks.iter().map(|c| (&*c.name, &*c.state)).collect();
+    assert_eq!(
+        checks,
+        [
+            ("tests", "SUCCESS"),
+            ("deploy/preview", "SUCCESS"),
+            ("e2e", "SKIPPED")
+        ]
+    );
+    assert!(describe("repo-b").await.is_err(), "it has none there");
+
+    // Whatever stands in its way is told before, and refuses the merge.
+    let failed = serde_json::json!([{ "name": "tests", "conclusion": "FAILURE" }]);
+    let below = serde_json::json!({ "baseRefName": "tester/below" });
+    for (more, reason) in [
+        (
+            serde_json::json!({ "statusCheckRollup": failed }),
+            PrHoldup::ChecksFailed,
+        ),
+        (
+            serde_json::json!({ "statusCheckRollup": [] }),
+            PrHoldup::NoChecks,
+        ),
+        (serde_json::json!({ "isDraft": true }), PrHoldup::Draft),
+        (
+            serde_json::json!({ "reviewDecision": "REVIEW_REQUIRED" }),
+            PrHoldup::ReviewRequired,
+        ),
+        (
+            serde_json::json!({ "reviewDecision": "CHANGES_REQUESTED" }),
+            PrHoldup::ChangesRequested,
+        ),
+        (
+            serde_json::json!({ "mergeable": "CONFLICTING" }),
+            PrHoldup::Conflict,
+        ),
+        (
+            serde_json::json!({ "mergeable": "UNKNOWN" }),
+            PrHoldup::Unknown,
+        ),
+    ] {
+        tell(more);
+        let holdup = describe("repo-a").await.unwrap().not_ready.unwrap();
+        assert_eq!(holdup.reason, reason);
+        let refused = merge().await.unwrap_err();
+        assert!(refused.contains(&holdup.text), "{refused}");
+    }
+    // Another pull request of the same branch and commit, a new target, a new commit: not what the
+    // user read.
+    for more in [
+        serde_json::json!({ "number": 8 }),
+        below,
+        serde_json::json!({ "headRefOid": "99ff" }),
+    ] {
+        tell(more);
+        let refused = merge().await.unwrap_err();
+        assert!(refused.contains("changed since you read it"), "{refused}");
+    }
+    assert!(!merges.exists(), "nothing was merged");
+
+    // A merge queue took it: it is not merged yet.
+    tell(serde_json::json!({}));
+    std::fs::write(&queue, "").unwrap();
+    let queued = merge().await.unwrap();
+    assert!(!queued.merged, "{queued:?}");
+    assert_eq!(queued.pending, Some(MergePending::Queued));
+    assert!(queued.error.unwrap().contains("merge queue"));
+    let waiting = describe("repo-a").await.unwrap().merging;
+    assert_eq!(waiting, Some(PrMerging::Queued));
+    // Asked again, it still waits there: no other command is run.
+    let again = merge().await.unwrap();
+    assert_eq!(again.pending, Some(MergePending::Queued));
+    assert_eq!(std::fs::read_to_string(&merges).unwrap().lines().count(), 1);
+
+    // Ready: merged at that commit and no other, which GitHub holds it to.
+    for file in [&queue, &queued_file, &merges] {
+        std::fs::remove_file(file).unwrap();
+    }
+    let outcome = merge().await.unwrap();
+    assert!(outcome.merged, "{outcome:?}");
+    assert_eq!(
+        std::fs::read_to_string(&merges).unwrap(),
+        "pr merge 7 --squash --match-head-commit 4e1c\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_is_told_as_it_ended_whatever_the_command_said() {
+    use chauffeur_protocol::client::{
+        MergeMethod, MergePending, MergeReadyParams, PrDescribeParams, PrMerging, PrRef,
+    };
+    use chauffeurd::prs;
+    let f = fixture(49860);
+    let d = &f.daemon;
+    // A fake `gh` for repo-a's PR 7: the file `ends` says how a merge goes. It is `lost` when the
+    // connection drops before GitHub is done merging it, `cut` when it drops and the PR stays open,
+    // `queue` when GitHub puts the PR in its merge queue, `mute` when it answers nothing more,
+    // `slow` when it waits for the file `go`, and refused otherwise. The first look at the PR once the file `hold` is there waits until `held` is gone.
+    let bin = f.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let state = f.root.join("gh");
+    std::fs::create_dir_all(&state).unwrap();
+    fake_tool(
+        &bin,
+        "gh",
+        &format!(
+            r#"cd_repo=$(basename "$PWD"); cd '{state}'
+[ -f muted ] && [ "$2" != list ] && exit 1
+case "$cd_repo $1 $2" in
+  "repo-a pr list") echo "[$(cat pr)]" ;;
+  "repo-a pr view") mv hold held 2> /dev/null && while [ -f held ]; do sleep 0.05; done; cat pr ;;
+  "repo-a api graphql") queued=false; [ "$(cat ends)" = queue ] && queued=true
+    echo '{{"data":{{"repository":{{"pullRequest":{{"isInMergeQueue":'$queued',"autoMergeRequest":null}}}}}}}}' ;;
+  *" pr list") echo '[]' ;;
+  *" repo view") echo '{{"squashMergeAllowed":true,"viewerPermission":"ADMIN"}}' ;;
+  *" pr merge")
+    case "$(cat ends)" in
+      lost) (sleep 0.6; sed 's/"OPEN"/"MERGED"/' pr > pr.new && mv pr.new pr) > /dev/null 2>&1 & echo 'connection reset by peer' >&2 ;;
+      queue) exit 0 ;;
+      cut) echo 'connection reset by peer' >&2 ;;
+      mute) touch muted; echo 'connection reset by peer' >&2 ;;
+      slow) touch merging; while [ ! -f go ]; do sleep 0.05; done; sed 's/"OPEN"/"MERGED"/' pr > pr.new && mv pr.new pr; exit 0 ;;
+      *) echo 'X Pull request #7 is not mergeable: the base branch policy prohibits the merge.' >&2
+        echo 'To use administrator privileges to immediately merge the pull request, add the `--admin` flag.' >&2 ;;
+    esac; exit 1 ;;
+  *) exit 1 ;;
+esac"#,
+            state = state.display()
+        ),
+    );
+    let mut vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    vars.insert("PATH".into(), format!("{}:{}", bin.display(), vars["PATH"]));
+    d.shell_env.set_vars(vars);
+    let create = CreateWorkspaceParams {
+        name: Some("ends".into()),
+        ..Default::default()
+    };
+    let ws = d.workspaces.create(create).await.unwrap().workspace;
+    let pr = PrRef {
+        repo: "repo-a".into(),
+        branch: ws.branch.clone(),
+    };
+    let ends = |how: &str| {
+        let told = serde_json::json!({
+            "number": 7, "baseRefName": "main", "url": "https://example.com/pull/7",
+            "state": "OPEN", "title": "Count discounts", "isDraft": false,
+            "statusCheckRollup": [{ "context": "tests", "state": "SUCCESS" }],
+            "reviewDecision": "", "mergeable": "MERGEABLE", "headRefName": ws.branch,
+            "headRefOid": "4e1c", "isCrossRepository": false, "body": "", "changedFiles": 1,
+        });
+        std::fs::write(state.join("pr"), told.to_string()).unwrap();
+        std::fs::write(state.join("ends"), how).unwrap();
+    };
+    let merge = || {
+        let (daemon, workspace, pr) = (d.clone(), ws.id.clone(), pr.clone());
+        async move {
+            let params = MergeReadyParams {
+                workspace,
+                pr,
+                method: MergeMethod::Squash,
+                number: 7,
+                base: "main".into(),
+                head: "4e1c".into(),
+            };
+            prs::merge_ready(&daemon, &params).await
+        }
+    };
+    let merging = async || {
+        let params = PrDescribeParams {
+            workspace: ws.id.clone(),
+            pr: pr.clone(),
+        };
+        prs::describe(d, &params).await.unwrap().merging
+    };
+
+    // GitHub refuses it: nothing is under way any more.
+    ends("refused");
+    let refused = merge().await.unwrap();
+    let why = "Pull request #7 is not mergeable: the base branch policy prohibits the merge.";
+    assert_eq!(
+        (refused.error.as_deref(), refused.pending),
+        (Some(why), None)
+    );
+    assert_eq!(merging().await, Some(PrMerging::Idle));
+
+    // The connection drops, and GitHub merges it a moment later.
+    ends("lost");
+    let lost = merge().await.unwrap();
+    assert_eq!((lost.merged, lost.error, lost.pending), (true, None, None));
+    // Merged, it is no open pull request any more, even while the list still says so.
+    let params = PrDescribeParams {
+        workspace: ws.id.clone(),
+        pr: pr.clone(),
+    };
+    let gone = prs::describe(d, &params).await.unwrap_err().to_string();
+    assert!(gone.contains("open pull request"), "{gone}");
+
+    // While one runs, from its own first look at the PR on, it is told, and another is refused.
+    let reached = async |file: &str| {
+        for _ in 0..200 {
+            if state.join(file).exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the merge never got to {file}");
+    };
+    ends("slow");
+    std::fs::write(state.join("hold"), "").unwrap();
+    let running = tokio::spawn(merge());
+    reached("held").await;
+    assert_eq!(merging().await, Some(PrMerging::Asked), "it only reads yet");
+    std::fs::remove_file(state.join("held")).unwrap();
+    reached("merging").await;
+    assert_eq!(merging().await, Some(PrMerging::Asked));
+    let twice = merge().await.unwrap_err().to_string();
+    assert!(twice.contains("already being merged"), "{twice}");
+    let from_the_mac = chauffeur_protocol::client::MergePrsParams {
+        workspace: ws.id.clone(),
+        method: MergeMethod::Squash,
+        prs: vec![pr.clone()],
+    };
+    let mac = async || prs::merge(d, &from_the_mac).await.unwrap().remove(0);
+    let refused = mac().await;
+    let why = refused.error.unwrap_or_default();
+    assert!(
+        !refused.merged && why.contains("already being merged"),
+        "{why}"
+    );
+    std::fs::write(state.join("go"), "").unwrap();
+    assert!(running.await.unwrap().unwrap().merged);
+
+    // The Mac's own Merge, whose answer is lost, looks at the PR too before it says anything.
+    ends("lost");
+    let lost = mac().await;
+    assert_eq!((lost.merged, lost.error, lost.pending), (true, None, None));
+    ends("queue");
+    let queued = mac().await;
+    assert_eq!(
+        (queued.merged, queued.pending),
+        (false, Some(MergePending::Queued))
+    );
+    ends("cut");
+    assert_eq!(mac().await.pending, Some(MergePending::Unconfirmed));
+    assert_eq!(
+        workspace_warnings(d, &ws.id).last().map(String::as_str),
+        Some("repo-a #7 may be merged or not: connection reset by peer")
+    );
+
+    // The connection drops and the PR stays open: the merge may still be on its way.
+    ends("cut");
+    let cut = merge().await.unwrap();
+    assert_eq!(
+        (cut.merged, cut.error.as_deref(), cut.pending),
+        (
+            false,
+            Some("connection reset by peer"),
+            Some(MergePending::Unconfirmed)
+        )
+    );
+
+    // GitHub says nothing more: it may be merged.
+    ends("mute");
+    let mute = merge().await.unwrap();
+    assert_eq!(
+        (mute.merged, mute.pending),
+        (false, Some(MergePending::Unconfirmed))
+    );
+    assert_eq!(mute.error.as_deref(), Some("connection reset by peer"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn on_a_gitlab_installation_the_header_reads_and_merges_merge_requests_through_glab() {
     use chauffeur_protocol::client::{
-        MergeMethod, MergePrsParams, SettingsUpdate, WorkspaceDefaultsUpdate,
+        MergeMethod, MergePending, MergePrsParams, MergeReadyParams, PrDescribeParams, PrHoldup,
+        PrMerging, PrRef, SettingsUpdate, WorkspaceDefaultsUpdate,
     };
     let f = fixture(47640);
     let d = &f.daemon;
@@ -7466,6 +7838,7 @@ async fn on_a_gitlab_installation_the_header_reads_and_merges_merge_requests_thr
     let bin = f.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let calls = f.root.join("glab-calls.log");
+    let whole = f.root.join("mr");
     fake_tool(
         &bin,
         "glab",
@@ -7475,15 +7848,27 @@ echo "$repo $*" >> {calls}
 case "$repo|$1 $2" in
   "repo-a|api projects/:id/merge_requests?source_branch=tester%2Fgl&"*)
     echo '[{{"iid":42,"target_branch":"main","web_url":"https://gitlab.example.com/g/sub/repo-a/-/merge_requests/42","state":"opened","title":"Fix the filter","draft":false,"source_branch":"tester/gl","sha":"0000000000000000000000000000000000000000","source_project_id":7,"target_project_id":7,"detailed_merge_status":"mergeable","has_conflicts":false}}]' ;;
-  "repo-a|api projects/:id/merge_requests/42") echo '{{"head_pipeline":{{"status":"success"}}}}' ;;
+  "repo-a|api projects/:id/merge_requests/42") cat '{whole}' ;;
   "repo-a|api projects/:id") echo '{{"squash_option":"default_off","merge_method":"merge","permissions":{{"project_access":{{"access_level":40}},"group_access":null}}}}' ;;
-  "repo-a|mr merge") exit 0 ;;
+  "repo-a|mr merge") [ -f '{whole}.stuck' ] || sed -i.old 's/"opened"/"merged"/' '{whole}' ;;
   *"|api projects/:id/merge_requests?"*) echo '[]' ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac"#,
-            calls = calls.display()
+            calls = calls.display(),
+            whole = whole.display()
         ),
     );
+    let tell = |pipeline: &str, status: &str| {
+        let mr = serde_json::json!({
+            "iid": 42, "target_branch": "main", "state": "opened", "title": "Fix the filter",
+            "draft": false, "has_conflicts": false, "detailed_merge_status": status,
+            "head_pipeline": { "status": pipeline }, "description": "Counts discounts.",
+            "changes_count": "1000+", "sha": "9bbee809",
+            "merge_when_pipeline_succeeds": pipeline == "running",
+        });
+        std::fs::write(&whole, mr.to_string()).unwrap();
+    };
+    tell("success", "mergeable");
     let mut vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let path = format!("{}:{}", bin.display(), vars["PATH"]);
     vars.insert("PATH".into(), path);
@@ -7522,6 +7907,43 @@ esac"#,
             .is_none()
     );
 
+    let pr = PrRef {
+        repo: "repo-a".into(),
+        branch: mr.branch.clone(),
+    };
+    let describe = async || {
+        let params = PrDescribeParams {
+            workspace: ws.id.clone(),
+            pr: pr.clone(),
+        };
+        chauffeurd::prs::describe(d, &params).await.unwrap()
+    };
+    let read = describe().await;
+    assert_eq!(
+        (read.body.as_str(), read.changed_files, &read.not_ready),
+        ("Counts discounts.", 1000, &None)
+    );
+    assert_eq!(
+        (read.checks[0].name.as_str(), read.checks[0].state.as_str()),
+        ("Pipeline", "SUCCESS")
+    );
+    assert_eq!(read.merging, Some(PrMerging::Idle));
+    // Left to GitLab, which merges it once its pipeline passed.
+    tell("running", "ci_still_running");
+    assert_eq!(describe().await.merging, Some(PrMerging::Queued));
+    // A pipeline that ran nothing passed nothing, and a merge status unknown here says nothing.
+    for (pipeline, status, reason) in [
+        ("skipped", "mergeable", PrHoldup::NoChecks),
+        ("manual", "mergeable", PrHoldup::NoChecks),
+        ("success", "a_status_to_come", PrHoldup::Unknown),
+        ("success", "discussions_not_resolved", PrHoldup::Forge),
+    ] {
+        tell(pipeline, status);
+        let holdup = describe().await.not_ready.unwrap();
+        assert_eq!(holdup.reason, reason, "{pipeline} {status}");
+    }
+    tell("success", "mergeable");
+
     let outcomes = chauffeurd::prs::merge(
         d,
         &MergePrsParams {
@@ -7533,11 +7955,32 @@ esac"#,
     .await
     .unwrap();
     assert!(outcomes.len() == 1 && outcomes[0].merged, "{outcomes:?}");
-    let log = std::fs::read_to_string(&calls).unwrap();
-    assert!(
-        log.contains("repo-a mr merge 42 --yes --auto-merge=false --squash"),
-        "{log}"
+    let ready = MergeReadyParams {
+        workspace: ws.id.clone(),
+        pr: pr.clone(),
+        method: MergeMethod::Squash,
+        number: read.number,
+        base: read.base,
+        head: read.head,
+    };
+    // glab says it merged it, and GitLab still has it open.
+    tell("success", "mergeable");
+    let stuck = whole.with_extension("stuck");
+    std::fs::write(&stuck, "").unwrap();
+    let outcome = chauffeurd::prs::merge_ready(d, &ready).await.unwrap();
+    assert_eq!(
+        (outcome.merged, outcome.pending),
+        (false, Some(MergePending::Unconfirmed))
     );
+    std::fs::remove_file(&stuck).unwrap();
+    let outcome = chauffeurd::prs::merge_ready(d, &ready).await.unwrap();
+    assert!(outcome.merged, "{outcome:?}");
+    let log = std::fs::read_to_string(&calls).unwrap();
+    // The Mac leaves it to GitLab, the phone holds it to the commit it showed.
+    let merges: Vec<&str> = log.lines().filter(|l| l.contains("mr merge")).collect();
+    let mac = "repo-a mr merge 42 --yes --auto-merge=false --squash";
+    let phone = format!("{mac} --sha 9bbee809");
+    assert_eq!(merges, [mac, &phone, &phone]);
     assert!(!log.contains("unexpected"), "{log}");
 }
 
@@ -24221,6 +24664,44 @@ async fn a_change_a_run_proposes_waits_for_the_user_before_it_goes_out() {
     d.chats.delete(&fifth, true).await.unwrap();
     assert_eq!(open(), None);
     run().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_automation_reaches_the_phone_without_its_instructions() {
+    use chauffeur_protocol::access::Access;
+    let f = fixture(49870);
+    let d = &f.daemon;
+    let (routine, _) = hunting(&f).await;
+    let answers = async |access: Access, method: &str, params: serde_json::Value| {
+        let call = serde_json::json!({ "method": method, "params": params });
+        let call = serde_json::from_value(call).unwrap();
+        Box::pin(chauffeurd::rpc::handle_from(d, access, call))
+            .await
+            .unwrap()
+    };
+    let told = |routine: &serde_json::Value| {
+        let text = |at: &str| routine.pointer(at).unwrap().as_str().unwrap().to_string();
+        (text("/spec/name"), text("/spec/prompt"), text("/file"))
+    };
+    let none = serde_json::json!({});
+    let mac = answers(Access::Token, "routine.list", none.clone()).await;
+    let (name, prompt, file) = told(&mac["routines"][0]);
+    assert!(!prompt.is_empty() && file.contains(&prompt), "{file}");
+    let kept = (name, String::new(), String::new());
+    let phone = answers(Access::Phone, "routine.list", none).await;
+    assert_eq!(told(&phone["routines"][0]), kept);
+
+    // Answering what it proposes gives no more.
+    let run = Box::pin(chauffeurd::routines::run_now(d, &routine))
+        .await
+        .unwrap();
+    chauffeurd::proposals::propose(d, &run.chat_id, flaw("A flaw")).unwrap();
+    let open = chauffeurd::routines::get(d, &routine).unwrap().proposal;
+    let no =
+        serde_json::json!({ "routine": routine, "proposal": open.unwrap().id, "accept": false });
+    let answered = answers(Access::Phone, "routine.decide", no).await;
+    assert_eq!(told(&answered), kept);
+    assert!(answered.get("routines").is_none(), "{answered}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

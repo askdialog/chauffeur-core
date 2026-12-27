@@ -131,7 +131,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Search every workspace on the machine, by keywords and by meaning](local-hybrid-search.md) | 2026-11-08 | accepted |
 | [Mentioning people in the comments of a shared design or workspace](mentions-in-share-comments.md) | 2026-11-08 | accepted |
 | [Mobile appearance follows the system or an explicit preference](mobile-appearance.md) | 2026-11-08 | accepted |
-| [Focused mobile navigation and separate preferences](mobile-focused-navigation.md) | 2026-11-08 | accepted |
+| [Focused mobile navigation and separate preferences](mobile-focused-navigation.md) | 2026-11-08 | accepted; neither a global inbox nor GitHub management superseded by [mobile-inbox-and-merging](mobile-inbox-and-merging.md) |
 | [Review shared designs inside the mobile companion](mobile-hosted-review.md) | 2026-11-08 | accepted |
 | [Mobile model selection and the Mac's workspace organization](mobile-models-and-workspace-hierarchy.md) | 2026-11-08 | accepted |
 | [Open private Canvas screens on the phone](mobile-private-canvas.md) | 2026-11-08 | accepted |
@@ -236,5 +236,6 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Choose the sidebar section of a new workspace when creating it](choose-a-section-for-a-new-workspace.md) | 2026-12-27 | accepted |
 | [Daily reviews are archived once the weekly review has read them](daily-reviews-archived-once-read.md) | 2026-12-27 | accepted |
 | [The Inbox: what waits for the user, in one place](inbox.md) | 2026-12-27 | accepted |
+| [The phone answers what waits, and merges a pull request that is ready](mobile-inbox-and-merging.md) | 2026-12-27 | accepted |
 | [The sidebar folds to a rail, which keeps what needs the user](sidebar-rail.md) | 2026-12-27 | accepted |
 | [A Tasks view that fills itself replaces the Board tab](tasks-replace-the-board-tab.md) | 2026-12-27 | accepted |

@@ -511,6 +511,8 @@ case "\$1 \$2" in
   "repo create") echo "\$*" >> "$T/created.log" ;;
   "pr edit") echo "edit \$3 \$4 \$5" >> "$T/merges.log" ;;
   "pr merge") echo "\$(basename "\$PWD") \$3 \$4" >> "$T/merges.log" ;;
+  # Asked once a merge command is over: whether it is merged, or only in a queue.
+  "pr view") echo "{\"number\":\$3,\"state\":\"MERGED\"}" ;;
   # A newer release, once the update step below published one in $T/release.
   "release view") [ -d "$T/release" ] || exit 1
     echo '{"tagName":"v99.0.0","assets":[{"name":"$UPDATE_DMG"},{"name":"$UPDATE_DMG.sha256"}]}' ;;
