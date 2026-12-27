@@ -104,7 +104,7 @@ function channels(hex: string): number[] {
 }
 
 /** `a` moved toward `b` by `t`, from 0 (`a`) to 1 (`b`). */
-function mix(a: string, b: string, t: number): string {
+export function mix(a: string, b: string, t: number): string {
   const to = channels(b);
   return `#${channels(a)
     .map((c, i) => Math.round(c + (to[i] - c) * t).toString(16).padStart(2, "0"))
@@ -125,18 +125,18 @@ function until(colour: string, target: string, fine: (colour: string) => boolean
  * white as the app's own greys do. Text is lightened until it reads on the lightest surface it sits
  * on (4.5:1, including muted and faint text). The accent is the theme's blue (color4): terminal themes give
  * it to prompts, links and directories, as the app gives its own blue-violet accent; red, green and
- * yellow already mean danger, success and attention. It is darkened until a button's white label
- * reads on it, then lightened until it reads on the background. */
+ * yellow already mean danger, success and attention. As a text it is lightened until it reads on a
+ * tint of itself, as a badge has it; behind a button's white label it is darkened until that reads. */
 export function interfaceVariables(palette: Palette): Record<string, string> | null {
   const bg = palette.background;
   if (isLight(bg)) return null;
   const surface = (t: number) => mix(bg, "#ffffff", t);
   const hover = surface(0.079);
-  const reads = (ratio: number, on = hover) => (colour: string) => contrast(colour, on) >= ratio;
-  const fg = until(palette.foreground, "#ffffff", reads(4.5));
-  const dimmed = (t: number) => until(mix(fg, bg, t), fg, reads(4.5));
-  const onWhite = until(palette.ansi[4] ?? fg, "#000000", reads(3, "#ffffff"));
-  const accent = until(onWhite, "#ffffff", reads(4.5, bg));
+  const reads = (colour: string, on = hover) => contrast(colour, on) >= 4.5;
+  const fg = until(palette.foreground, "#ffffff", reads);
+  const dimmed = (t: number) => until(mix(fg, bg, t), fg, reads);
+  const blue = palette.ansi[4] ?? fg;
+  const filled = until(blue, "#000000", (colour) => reads("#ffffff", colour));
   return {
     "--color-bg": bg,
     "--color-sidebar": surface(0.017),
@@ -148,8 +148,9 @@ export function interfaceVariables(palette: Palette): Record<string, string> | n
     "--color-fg": fg,
     "--color-muted": dimmed(0.32),
     "--color-faint": dimmed(0.56),
-    "--color-accent": accent,
-    "--color-accent-strong": until(mix(accent, "#000000", 0.1), "#000000", reads(4.5, "#ffffff")),
+    "--color-accent": until(blue, "#ffffff", (colour) => reads(colour, mix(hover, colour, 0.15))),
+    "--color-accent-strong": mix(filled, "#000000", 0.1),
+    "--color-accent-hover": filled,
   };
 }
 

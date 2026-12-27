@@ -86,6 +86,7 @@ export function DraftComposer({
         "@container relative rounded-lg border border-line-strong bg-bg focus-within:border-accent/55 focus-within:ring-[3px] focus-within:ring-accent/10",
         className,
       )}
+      data-keep-clear
       data-testid="draft-composer"
     >
       {attachments.dropping && <DropOverlay />}
@@ -124,7 +125,7 @@ export function DraftComposer({
           onClick={() => void submit()}
           disabled={empty || disabled}
           aria-label="Send"
-          className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-accent text-white disabled:opacity-40"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-accent-strong text-white disabled:opacity-40"
           data-testid="draft-send"
         >
           <ArrowUp size={14} />

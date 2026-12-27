@@ -1085,7 +1085,8 @@ impl<'a> Repos<'a> {
             "merged",
             "headRefOid,baseRefName",
         )
-        .await?;
+        .await
+        .ok()?;
         Some(
             prs.iter()
                 .filter_map(|pr| {

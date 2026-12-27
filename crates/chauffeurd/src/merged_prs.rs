@@ -265,6 +265,7 @@ mod tests {
             merge_methods: Vec::new(),
             can_merge: None,
             merge_blocker: None,
+            read_failure: None,
         }
     }
 

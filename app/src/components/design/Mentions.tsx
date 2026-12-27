@@ -181,7 +181,7 @@ export function MentionText({ text, mentions, me }: { text: string; mentions?: r
           <span
             key={index}
             title={part.mention.email}
-            className={cx("rounded px-0.5 font-medium", part.mention.email === me ? "bg-accent/25 text-accent" : "bg-accent/10 text-accent")}
+            className={cx("rounded px-0.5 font-medium", part.mention.email === me ? "bg-accent/25 text-fg" : "bg-accent/10 text-accent")}
             data-testid="mention"
           >
             {part.text}

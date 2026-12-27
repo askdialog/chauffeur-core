@@ -2194,36 +2194,7 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
             let result: PrStatusResult = client
                 .call(ClientCall::PrStatus(WorkspaceParams { workspace }))
                 .await?;
-            print_or(json, &result, || {
-                result
-                    .prs
-                    .iter()
-                    .map(|pr| {
-                        format!(
-                            "{:<24} {} ← {}  ahead {}{}  {}",
-                            match &pr.group {
-                                Some(group) => format!("{} ({group})", pr.repo),
-                                None => pr.repo.clone(),
-                            },
-                            pr.branch,
-                            pr.base_branch,
-                            pr.ahead,
-                            if pr.dirty { ", dirty" } else { "" },
-                            match (&pr.url, &pr.state) {
-                                (Some(url), Some(state)) => format!(
-                                    "{state}{} {url}",
-                                    pr.checks
-                                        .as_ref()
-                                        .map(|c| format!(" checks {c}"))
-                                        .unwrap_or_default()
-                                ),
-                                _ => "no PR".to_string(),
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            });
+            print_or(json, &result, || render::pull_requests(&result.prs));
         }
         Command::Merge {
             workspace,
@@ -2339,7 +2310,8 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                     .await?;
             }
             print_or(json, &status, || render::update(&status));
-            if status.phase == UpdatePhase::Failed {
+            let unknown = status.available.is_none() && status.check_error.is_some();
+            if status.phase == UpdatePhase::Failed || unknown {
                 std::process::exit(1);
             }
         }

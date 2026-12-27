@@ -18,6 +18,7 @@ import { ReviewsPage } from "./components/ReviewsPage";
 import { SharingPage } from "./components/SharingPage";
 import { Sidebar } from "./components/Sidebar";
 import { Button, cx, EmptyState, Kbd } from "./components/ui";
+import { useToastPlace } from "./components/useToastPlace";
 import { WorkspaceView } from "./components/WorkspaceView";
 import { checkForUpdates } from "./lib/checkForUpdates";
 import { onMenuAction, openMobileConnection } from "./lib/native";
@@ -45,6 +46,7 @@ import {
 } from "./state/app";
 import { digitOf, fromTerminal, hasMod, historyKey, kbd } from "./lib/keys";
 import { type Id, pressed } from "./lib/shortcuts";
+import { useSpotlight } from "./state/spotlight";
 import { sendToastReport, type Toast, useToasts } from "./state/toasts";
 import { sidebarGroups, visibleRows } from "./lib/workspaceOrder";
 
@@ -359,10 +361,13 @@ function ToastReport({ toast: t }: { toast: Toast }) {
 
 export function Toasts() {
   const toasts = useToasts((s) => s.toasts);
+  const suggested = useSpotlight((s) => s.suggestion);
+  const stack = useRef<HTMLDivElement>(null);
+  useToastPlace(stack, toasts.length > 0 || suggested);
   return createPortal(
-    <div data-global-feedback aria-live="polite" aria-relevant="additions text" className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-[380px] max-w-[calc(100vw-2rem)] flex-col gap-2">
-      <SpotlightSuggestion />
-      {toasts.map((t) => (
+    // Drawn from the bottom, the latest first: cut for want of room (`data-cut`), it is the one that shows.
+    <div ref={stack} data-global-feedback aria-live="polite" aria-relevant="additions text" className="pointer-events-none fixed right-4 bottom-4 z-[60] flex w-[380px] max-w-[calc(100vw-2rem)] flex-col-reverse gap-2 data-cut:pointer-events-auto data-cut:overflow-y-auto">
+      {[...toasts].reverse().map((t) => (
         <div
           key={t.id}
           role="status"
@@ -381,6 +386,7 @@ export function Toasts() {
           </button>
         </div>
       ))}
+      <SpotlightSuggestion />
     </div>, document.body,
   );
 }

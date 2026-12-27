@@ -1,7 +1,7 @@
 # Mac notification banners and Dock badge
 
 - **Date:** 2026-12-13
-- **Status:** accepted
+- **Status:** accepted; what the Dock counts superseded by [inbox](inbox.md)
 
 ## Context
 

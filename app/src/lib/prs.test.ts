@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PrInfo } from "@chauffeur/protocol";
-import { commonMethods, mergeBlocker, stackedAbove, stackedOn } from "./prs";
+import { clockTime } from "./format";
+import { commonMethods, lastingFailure, mergeBlocker, noPrText, readAgainIn, readFailureText, stackedAbove, stackedOn } from "./prs";
 import { forgeWords } from "./forge";
 
 const pr = (repo: string, state: string, methods: PrInfo["merge_methods"] = []): PrInfo => ({
@@ -84,5 +85,35 @@ describe("merging", () => {
     expect(mergeBlocker(sub, [beta, sub])).toBeNull();
     const alpha: PrInfo = { ...ready, branch: "jc/dec" };
     expect(stackedOn(sub, [beta, alpha, sub])).toBe(alpha);
+  });
+});
+
+describe("a PR the forge could not be asked for", () => {
+  const now = Date.parse("2026-12-27T10:10:00Z");
+  const none: PrInfo = { ...pr("web", "OPEN"), number: null, url: null, state: null };
+  const cut = (since: string, read_at?: string): PrInfo => ({ ...none, read_failure: { error: "no network", since, read_at } });
+
+  test("is told apart from none, unless there was none a moment ago", () => {
+    const words = forgeWords("github");
+    expect(noPrText(none, words)).toBe("no PR");
+    expect(noPrText(cut("2026-12-27T10:09:00Z"), words)).toBe("PR not read");
+    expect(noPrText(cut("2026-12-27T10:09:00Z", "2026-12-27T10:08:00Z"), words)).toBe("no PR");
+  });
+
+  test("says why, and as of when what is told of it is", () => {
+    expect(readFailureText(none)).toBeNull();
+    expect(readFailureText(cut("2026-12-27T10:09:00Z"))).toBe("Could not be read: no network");
+    expect(readFailureText(cut("2026-12-27T10:09:00Z", "2026-12-27T10:08:00Z"))).toBe(`As of ${clockTime("2026-12-27T10:08:00Z")}, not read since: no network`);
+  });
+
+  test("goes unsaid while the forge may just be cut for a moment", () => {
+    expect(lastingFailure([none, cut("2026-12-27T10:09:00Z")], now)).toBeUndefined();
+    expect(lastingFailure([none, cut("2026-12-27T10:07:00Z")], now)?.error).toBe("no network");
+    expect(lastingFailure([none], now)).toBeUndefined();
+  });
+
+  test("is asked for again soon while the forge may just be cut for a moment", () => {
+    expect(readAgainIn([none, cut("2026-12-27T10:09:00Z")], now)).toBe(10_000);
+    expect([[none, cut("2026-12-27T10:07:00Z")], [none]].map((prs) => readAgainIn(prs, now))).toEqual([60_000, 60_000]);
   });
 });

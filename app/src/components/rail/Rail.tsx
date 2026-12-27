@@ -9,7 +9,7 @@ import { labelOf } from "@/lib/shortcuts";
 import { shownWorkspace } from "@/lib/workspaceInFront";
 import { closeSidebarOver, openCreate, openSettings, openSidebarOver, openSwitcher, shownPage, showPage, type SidebarOver as Purpose, toggleSidebar, useApp } from "@/state/app";
 import { useAutomationsEntry } from "@/state/automations";
-import { useInbox } from "@/state/inbox";
+import { useInboxCount } from "@/state/inbox";
 import { useSidebarList } from "@/state/sidebar";
 import { clearPicked, pick } from "@/state/transfers";
 import { OnRail } from "../FootCard";
@@ -124,7 +124,7 @@ export function Rail() {
 
 function InboxIcon() {
   const selected = useApp((s) => shownPage(s) === "inbox");
-  const count = useInbox().length;
+  const count = useInboxCount();
   return (
     <RailIcon
       name="Inbox"
@@ -136,8 +136,7 @@ function InboxIcon() {
     >
       <Inbox size={17} />
       {count > 0 && (
-        // Darker than the buttons' accent, on which white this small is hard to read.
-        <span className="absolute -top-[3px] -right-[3px] min-w-4 rounded-full bg-[#5a61db] px-1 text-center text-[11px] leading-4 font-semibold text-white">
+        <span className="absolute -top-[3px] -right-[3px] min-w-4 rounded-full bg-accent-strong px-1 text-center text-[11px] leading-4 font-semibold text-white">
           {count > 99 ? "99+" : count}
         </span>
       )}

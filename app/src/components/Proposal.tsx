@@ -23,7 +23,7 @@ export function Proposal({ routine, proposal, onLater }: { routine: RoutineInfo;
         <Part icon={PencilLine} label="What it would change" text={what.change} />
         {what.unverified && <Part icon={CircleHelp} label="Not checked" text={what.unverified} />}
       </dl>
-      <section className="mt-5 rounded-lg border border-accent/50 bg-accent/5 p-4" aria-label="Your answer">
+      <section className="mt-5 rounded-lg border border-accent/50 bg-accent/5 p-4" aria-label="Your answer" data-keep-clear>
         <h4 className="text-[13.5px] font-medium text-fg">{what.question}</h4>
         <input
           value={note}

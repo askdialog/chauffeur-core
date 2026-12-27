@@ -7,8 +7,8 @@
 //! app asks before that if agents work.
 //!
 //! A daemon run from anything but an app bundle (a build from source, scripts/install.sh) never
-//! looks, nor does a build without a release repository. No `gh` or no network only leaves a line
-//! in the log.
+//! looks, nor does a build without a release repository. No `gh` or no network leaves a line in the
+//! log, and in the status why the last look failed: whoever asked is told.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
+use chauffeur_protocol::client::Forge;
 use chauffeur_protocol::model::{UpdatePhase, UpdateStatus};
 use sha2::{Digest, Sha256};
 
@@ -87,23 +88,23 @@ impl Updates {
         let (Some(_), Some(repo)) = (&self.bundle, release_repo()) else {
             return;
         };
-        let env = daemon.shell_env.vars();
-        let latest = tokio::task::spawn_blocking(move || latest_release(&env, &repo)).await;
+        let latest = latest_release(&daemon.shell_env.vars(), &repo).await;
+        self.looked(latest);
+    }
+
+    /// Takes in what a look gave; without an answer, the one before stands and the status says why.
+    fn looked(&self, latest: anyhow::Result<Option<String>>) {
         let latest = match latest {
-            Ok(Ok(latest)) => latest,
-            Ok(Err(error)) => {
-                tracing::warn!(
-                    error = format!("{error:#}"),
-                    "could not look for a newer chauffeur"
-                );
-                return;
-            }
+            Ok(latest) => latest,
             Err(error) => {
+                let error = format!("{error:#}");
                 tracing::warn!(%error, "could not look for a newer chauffeur");
+                self.set(|status| status.check_error = Some(error));
                 return;
             }
         };
         self.set(|status| {
+            status.check_error = None;
             // The installed version stays the one shown until the app restarts on it.
             if status.phase == UpdatePhase::Installed {
                 return;
@@ -135,7 +136,12 @@ impl Updates {
                 ));
             }
             let Some(version) = status.available.clone() else {
-                return Err(Error::Conflict("No newer Chauffeur is published.".into()));
+                return Err(match &status.check_error {
+                    Some(error) => {
+                        Error::Unavailable(format!("Could not check for updates: {error}"))
+                    }
+                    None => Error::Conflict("No newer Chauffeur is published.".into()),
+                });
             };
             status.phase = UpdatePhase::Downloading;
             status.error = None;
@@ -272,32 +278,27 @@ fn run(command: &mut Command, what: &str) -> anyhow::Result<Vec<u8>> {
 }
 
 /// The latest release's version when it carries the disk image and its checksum (a release whose
-/// files are still uploading has none yet); `None` otherwise.
-fn latest_release(env: &Env, repo: &str) -> anyhow::Result<Option<String>> {
+/// files are still uploading has none yet); `None` otherwise. Its error is for the user.
+async fn latest_release(env: &Env, repo: &str) -> anyhow::Result<Option<String>> {
+    use crate::github::{CLI_LIMIT, output_within};
+    let read = async |args: &[&str]| {
+        let mut gh = tokio::process::Command::from(gh(env));
+        let output = output_within(gh.args(args), CLI_LIMIT).await;
+        crate::prs::cli_answer(Forge::Github, output).map_err(anyhow::Error::msg)
+    };
     if Channel::current() == Channel::Core {
-        let stdout = run(
-            gh(env).args([
-                "api",
-                "--paginate",
-                "--slurp",
-                &format!("repos/{repo}/releases?per_page=100"),
-            ]),
-            "gh api releases",
-        )?;
-        return core_release_version(&stdout);
+        let path = format!("repos/{repo}/releases?per_page=100");
+        return core_release_version(&read(&["api", "--paginate", "--slurp", &path]).await?);
     }
-    let stdout = run(
-        gh(env).args([
-            "release",
-            "view",
-            "--repo",
-            repo,
-            "--json",
-            "tagName,assets",
-        ]),
-        "gh release view",
-    )?;
-    Ok(published_version(&stdout))
+    let args = [
+        "release",
+        "view",
+        "--repo",
+        repo,
+        "--json",
+        "tagName,assets",
+    ];
+    Ok(published_version(&read(&args).await?))
 }
 
 fn core_release_version(json: &[u8]) -> anyhow::Result<Option<String>> {
@@ -597,13 +598,20 @@ mod tests {
 
     /// A `gh` that "downloads" the files of `assets` into the folder it is given.
     fn fake_gh(root: &Path, assets: &Path) -> Env {
+        gh_that_runs(
+            root,
+            &format!(
+                "while [ $# -gt 0 ]; do [ \"$1\" = --dir ] && dir=$2; shift; done\n\
+                 cp {}/* \"$dir\"/",
+                assets.display()
+            ),
+        )
+    }
+
+    fn gh_that_runs(root: &Path, script: &str) -> Env {
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let script = format!(
-            "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --dir ] && dir=$2; shift; done\n\
-             cp {}/* \"$dir\"/\n",
-            assets.display()
-        );
+        let script = format!("#!/bin/sh\n{script}\n");
         let gh = bin.join("gh");
         std::fs::write(&gh, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -612,6 +620,41 @@ mod tests {
             "PATH".to_string(),
             format!("{}:/usr/bin:/bin", bin.display()),
         )])
+    }
+
+    #[tokio::test]
+    async fn a_look_that_fails_says_why_until_github_answers_and_the_version_found_before_stands() {
+        let updates = Updates {
+            bundle: None,
+            status: Mutex::new(UpdateStatus {
+                current: "0.9.0".into(),
+                ..Default::default()
+            }),
+        };
+        let root = tempfile::tempdir().unwrap();
+        let cut = gh_that_runs(
+            root.path(),
+            "echo 'error connecting to api.github.com' >&2\n\
+             echo 'check your internet connection or https://githubstatus.com' >&2\nexit 1",
+        );
+        updates.looked(latest_release(&cut, "acme/chauffeur").await);
+        let status = updates.status();
+        assert_eq!(
+            status.check_error.as_deref(),
+            Some(
+                "error connecting to api.github.com: \
+                 check your internet connection or https://githubstatus.com"
+            )
+        );
+        assert_eq!(status.available, None, "unknown, not up to date");
+
+        updates.looked(Ok(Some("0.10.0".into())));
+        assert_eq!(updates.status().check_error, None);
+        updates.looked(latest_release(&cut, "acme/chauffeur").await);
+        assert_eq!(updates.status().available.as_deref(), Some("0.10.0"));
+        updates.looked(Ok(Some("0.9.0".into())));
+        let status = updates.status();
+        assert_eq!((status.available, status.check_error), (None, None));
     }
 
     #[test]

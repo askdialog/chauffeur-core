@@ -687,9 +687,11 @@ if [ "$(uname)" = Darwin ]; then
   hdiutil create -quiet -format UDZO -srcfolder "$T/image" "$T/staged/$UPDATE_DMG"
   (cd "$T/staged" && shasum -a 256 "$UPDATE_DMG" > "$UPDATE_DMG.sha256")
   c daemon stop >/dev/null
-  # The daemon passes for one run from $T/Applications/Chauffeur.app. Nothing is published yet.
+  # The daemon passes for one run from $T/Applications/Chauffeur.app. GitHub does not answer yet:
+  # whether a newer version is published is unknown, which is not being up to date.
   CHAUFFEUR_RELEASE_REPO=acme/chauffeur CHAUFFEUR_APP_BUNDLE="$T/Applications/Chauffeur.app" SHELL="$T/login-shell" c daemon start >/dev/null
-  c --json update | python3 -c 'import sys,json; r=json.load(sys.stdin); assert r["available"] is None, r'
+  if c update > "$T/update.out"; then exit 1; fi
+  grep -q "could not check for updates" "$T/update.out"
   # Published after the daemon's own look: `chauffeur update` asks GitHub again and sees it at once.
   mv "$T/staged" "$T/release"
   c update | has "Chauffeur 99.0.0 is available"

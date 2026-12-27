@@ -8,7 +8,7 @@ import { AlertTriangle, CheckCircle2, CircleDashed, CircleX, GitMerge, GitPullRe
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fitCount } from "@/lib/fit";
 import { openExternal } from "@/lib/native";
-import { mergeBlocker } from "@/lib/prs";
+import { mergeBlocker, noPrText, readFailureText } from "@/lib/prs";
 import { forgeWords } from "@/lib/forge";
 import { useForge } from "@/state/gitlab";
 import { Button, cx, IconButton, Spinner } from "./ui";
@@ -49,9 +49,9 @@ export function PrRow({
   const entries = prEntries(repos, status.prs);
   const mergeOf = (pr: PrInfo | undefined) =>
     onMerge && pr && !mergeBlocker(pr, status.prs ?? [], words) ? () => onMerge(pr) : undefined;
-  // Why an open PR has no Merge button, for its chip's tooltip.
+  // Why an open PR has no Merge button, for its chip's tooltip; one not read since says so by itself.
   const blockerOf = (pr: PrInfo | undefined) =>
-    onMerge && pr?.state === "OPEN" ? mergeBlocker(pr, status.prs ?? [], words) : null;
+    onMerge && pr?.state === "OPEN" && !pr.read_failure ? mergeBlocker(pr, status.prs ?? [], words) : null;
   const [layout, setLayout] = useState<{ fit: number; titleWidth: number | null }>({ fit: entries.length, titleWidth: null });
 
   // Measure every chip off screen, then lay them out on one line; again whenever the row resizes.
@@ -213,7 +213,7 @@ function RepoChip({
     <span title={local} data-repo-chip={repo} className={CHIP}>
       <span className="shrink-0">{repo}</span>
       {marks}
-      {pr && <span className="shrink-0 text-faint">no {words.short}</span>}
+      {pr && <span className="shrink-0 text-faint">{noPrText(pr, words)}</span>}
     </span>
   );
 }
@@ -369,11 +369,11 @@ function PrPopover({
                   </span>
                 </>
               ) : (
-                <span className="shrink-0 text-faint">{pr ? `no ${words.short}` : "…"}</span>
+                <span className="shrink-0 text-faint">{pr ? noPrText(pr, words) : "…"}</span>
               )}
             </div>
             {pr?.title && <div className="mt-0.5 line-clamp-2 text-muted">{pr.title}</div>}
-            {pr && <div className="mt-0.5 font-mono text-[11px] text-faint">{localState(pr)}</div>}
+            {pr && <div className="mt-0.5 font-mono text-[11px] whitespace-pre-line text-faint">{localState(pr)}</div>}
             {blocker && <div className="mt-0.5 text-[11px] text-faint">Not mergeable yet: {blocker}</div>}
           </>
         );
@@ -399,12 +399,13 @@ function PrPopover({
   );
 }
 
-/** `tester/xyz-1 ← staging · 2 commits ahead · uncommitted changes` */
+/** `tester/xyz-1 ← staging · 2 commits ahead · uncommitted changes`, then why its PR was not read, if so. */
 function localState(pr: PrInfo): string {
   const parts = [`${pr.branch} ← ${pr.base_branch}`];
   parts.push(pr.ahead > 0 ? `${pr.ahead} commit${pr.ahead === 1 ? "" : "s"} ahead` : "no commit");
   if (pr.dirty) parts.push("uncommitted changes");
-  return parts.join(" · ");
+  const failure = readFailureText(pr);
+  return parts.join(" · ") + (failure ? `\n${failure}` : "");
 }
 
 function checksLabel(pr: PrInfo): string | null {

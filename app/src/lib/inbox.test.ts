@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatInfo, InboxLater, Mentioned, ReviewSubject, RoutineInfo, RoutineProposal, WorkspaceInfo } from "@chauffeur/protocol";
-import { canPutOff, dockLabel, filtersOf, groupOf, type InboxItem, inboxItems, type InboxSource, laterChoices, laterUntil, minutesText, remindedOf, reminderKey, shownItem } from "./inbox";
+import { canPutOff, dockLabel, filtersOf, groupOf, inboxCount, type InboxItem, inboxItems, type InboxSource, laterChoices, laterUntil, minutesText, remindedOf, reminderKey, shownItem } from "./inbox";
 
 const NOW = new Date("2026-12-27T15:00:00Z");
 const ws = (id: string, more: Partial<WorkspaceInfo> = {}) =>
@@ -13,8 +13,9 @@ const subject = (id: string, more: Partial<ReviewSubject> = {}) => ({ id, state:
 
 const byId = <T extends { id: string }>(all: T[]) => Object.fromEntries(all.map((one) => [one.id, one]));
 type Given = Partial<Omit<InboxSource, "workspaces" | "chats" | "routines">> & { workspaces?: WorkspaceInfo[]; chats?: ChatInfo[]; routines?: RoutineInfo[] };
-const items = ({ workspaces = [], chats = [], routines = [], ...rest }: Given, now = NOW) =>
-  inboxItems({ reviews: null, mentions: [], inboxLater: [], ...rest, workspaces: byId(workspaces), chats: byId(chats), routines: byId(routines) }, now);
+const source = ({ workspaces = [], chats = [], routines = [], ...rest }: Given): InboxSource =>
+  ({ reviews: null, mentions: [], inboxLater: [], ...rest, workspaces: byId(workspaces), chats: byId(chats), routines: byId(routines) });
+const items = (given: Given, now = NOW) => inboxItems(source(given), now);
 const keys = (list: InboxItem[]) => list.map((item) => item.key);
 
 describe("what waits for the user", () => {
@@ -267,8 +268,7 @@ describe("a reminder of a conversation", () => {
     }
   });
 
-  test("lights the Dock, and its key says what it is about", () => {
-    expect(dockLabel(items({ ...quiet, inboxLater: [reminder("reminder:a")] }), { badge: true, count: true })).toBe("•");
+  test("says what it is about in its key", () => {
     expect(["reminder:a", "reminder:a:one", "finished:a"].map(remindedOf)).toEqual([{ workspace: "a", chat: null }, { workspace: "a", chat: "one" }, null]);
     expect([reminderKey("a"), reminderKey("a", "one")]).toEqual(["reminder:a", "reminder:a:one"]);
   });
@@ -325,33 +325,33 @@ describe("a change an automation proposes", () => {
     // Answered, the run's result is to look at again.
     expect(keys(items({ workspaces: [ws("a", { unread: true })], chats: run, routines: [routine("r", "a")] }))).toEqual(["finished:a"]);
   });
-
-  test("counts in the Dock: an agent waits for it, once whatever else it asks", () => {
-    const shown = { badge: true, count: true };
-    expect(dockLabel(items({ workspaces: [ws("a")], chats: run, routines: [hunt] }), shown)).toBe("1");
-    const asks = [chat("run", "a", { status: "needs_input" })];
-    expect(dockLabel(items({ workspaces: [ws("a", { activity: "needs_input" })], chats: asks, routines: [hunt] }), shown)).toBe("1");
-  });
 });
 
 describe("the Dock", () => {
   const on = { badge: true, count: true };
-  const asks = ws("a", { activity: "needs_input" });
-  const chats = [chat("1", "a", { status: "needs_input" }), chat("2", "a", { status: "needs_input" })];
+  const place = { share_id: "s", thread: "t" };
+  const dock = (given: Given) => dockLabel(inboxCount(source(given)), on);
 
-  test("counts each conversation that waits, and each thread with a mention, once", () => {
-    const place = { share_id: "s", thread: "t" };
-    expect(dockLabel(items({ workspaces: [asks], chats, mentions: [mention("m", place), mention("n", place)] }), on)).toBe("3");
-    expect(dockLabel(items({ workspaces: [asks], chats, mentions: [mention("m", { ...place, chat: "1" })] }), on)).toBe("2");
-    expect(dockLabel(items({ workspaces: [asks], chats }), { badge: true, count: false })).toBe("•");
-    expect(dockLabel(items({ workspaces: [asks], chats }), { badge: false, count: true })).toBeUndefined();
+  test("says the number of the Inbox, whatever waits there", () => {
+    const given = {
+      workspaces: [ws("asks", { activity: "needs_input", unread: true }), ws("done", { unread: true }), ws("quiet")],
+      chats: [chat("1", "asks", { status: "needs_input" }), chat("2", "asks", { status: "needs_input" }), chat("3", "done")],
+      reviews: { counted_week: "2026-12-20", subjects: [subject("s"), subject("t")] },
+      mentions: [mention("m", place), mention("n", { ...place, chat: "1" })],
+      inboxLater: [{ key: "reminder:quiet", at: null, until: "2026-12-27T14:30:00Z" }],
+    };
+    expect(items(given)).toHaveLength(7);
+    expect(dock(given)).toBe("7");
   });
 
-  test("a dot for work done, nothing for a review's report nor for what was put off", () => {
-    expect(dockLabel(items({ workspaces: [ws("a", { unread: true })] }), on)).toBe("•");
-    expect(dockLabel(items({ workspaces: [ws("daily", { unread: true, daily_review_date: "2026-12-26" })] }), on)).toBeUndefined();
-    expect(dockLabel(items({ reviews: { counted_week: "2026-12-20", subjects: [subject("s")] } }), on)).toBeUndefined();
-    const later = [{ key: "finished:a", at: null, until: "2026-12-28T08:00:00Z" }];
-    expect(dockLabel(items({ workspaces: [ws("a", { unread: true })], inboxLater: later }), on)).toBeUndefined();
+  test("nothing for what the Inbox does not show: a review's report, what was put off", () => {
+    expect(dock({ workspaces: [ws("daily", { unread: true, daily_review_date: "2026-12-26" })] })).toBeUndefined();
+    const later = [{ key: "finished:a", at: null, until: new Date(Date.now() + 60_000).toISOString() }];
+    expect(dock({ workspaces: [ws("a", { unread: true })], inboxLater: later })).toBeUndefined();
+  });
+
+  test("a dot for who wants no number, nothing for who wants no badge", () => {
+    expect(dockLabel(3, { badge: true, count: false })).toBe("•");
+    expect(dockLabel(3, { badge: false, count: true })).toBeUndefined();
   });
 });

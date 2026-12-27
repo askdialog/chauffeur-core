@@ -74,6 +74,9 @@ export function inboxOf(source: InboxSource): InboxItem[] {
   return known.items;
 }
 
+/** How many items the Inbox has: the one number its entry, open or folded, and the Dock say. */
+export const inboxCount = (source: InboxSource): number => inboxOf(source).length;
+
 /** Everything that waits, by group then newest first; what the user put off left out. */
 export function inboxItems(source: InboxSource, now: Date): InboxItem[] {
   const routines = new Map(Object.values(source.routines).map((routine) => [routine.workspace_id, routine]));
@@ -312,20 +315,8 @@ export function answerable(routine: RoutineInfo, workspace: WorkspaceInfo | unde
   return workspace?.state === "ready" ? routine : { ...routine, proposal: undefined };
 }
 
-/** Whether an agent or a person waits for the user: what the Dock counts. */
-const isWaitedFor = (item: InboxItem): boolean => groupOf(item) === "waiting" || item.kind === "proposal" || item.kind === "mention";
-
-/** What the Dock says: how many agents and people wait for the user, a dot for work done and not looked at, or a reminder. */
-export function dockLabel(items: InboxItem[], prefs: { badge: boolean; count: boolean }): string | undefined {
-  if (!prefs.badge) return;
-  // A conversation counts once, whatever waits in it.
-  const waiting = new Set(items.filter(isWaitedFor).map(placeOf));
-  if (waiting.size > 0 && prefs.count) return String(waiting.size);
-  return waiting.size > 0 || items.some((item) => item.kind === "finished" || item.kind === "reminder") ? "•" : undefined;
-}
-
-function placeOf(item: InboxItem): string {
-  if (item.kind === "mention") return item.mention.chat ?? `${item.mention.share_id}:${item.mention.thread}`;
-  const about = conversationOf(item);
-  return about ? (about.chat ?? about.workspace) : item.key;
+/** What the Dock says of the Inbox's `count`: the number, or a dot for who wants none. */
+export function dockLabel(count: number, prefs: { badge: boolean; count: boolean }): string | undefined {
+  if (!prefs.badge || count === 0) return;
+  return prefs.count ? String(count) : "•";
 }

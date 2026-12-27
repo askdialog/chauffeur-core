@@ -1297,9 +1297,9 @@ function DesktopAlerts() {
       {/Mac/.test(navigator.platform) && (
         <>
           <Heading title="Dock">Keep the badge on even when banners are off.</Heading>
-          <Switch label="Show a badge" hint="A dot marks unread activity." on={prefs.badge}
+          <Switch label="Show a badge" hint="While something waits in your Inbox." on={prefs.badge}
             onChange={(badge) => useDesktopNotifications.setState({ badge })} testId="notify-badge" />
-          <Switch label="Count conversations" hint="Show a number for pending requests, unread errors and mentions."
+          <Switch label="Show the number" hint="How many items your Inbox has, as in the sidebar. Off, a dot."
             on={prefs.count} disabled={!prefs.badge} onChange={(count) => useDesktopNotifications.setState({ count })} testId="notify-count" />
         </>
       )}

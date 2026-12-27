@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Palette } from "@chauffeur/protocol";
-import { applyPalette, contrast, DEFAULT_TERMINAL_THEME, interfaceHint, interfaceVariables, isLight, paletteVariables, terminalTheme } from "./palette";
+import { applyPalette, contrast, DEFAULT_TERMINAL_THEME, interfaceHint, interfaceVariables, isLight, mix, paletteVariables, terminalTheme } from "./palette";
 
 const DRACULA: Palette = {
   background: "#282a36",
@@ -65,11 +65,19 @@ describe("interface colours from the theme", () => {
       expect(contrast(vars["--color-fg"], on)).toBeGreaterThanOrEqual(4.5);
       expect(contrast(vars["--color-muted"], on)).toBeGreaterThanOrEqual(4.5);
       expect(contrast(vars["--color-faint"], on)).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(vars["--color-accent"], on)).toBeGreaterThanOrEqual(3);
+      // A badge's text, on a tint of itself.
+      expect(contrast(vars["--color-accent"], mix(on, vars["--color-accent"], 0.15))).toBeGreaterThanOrEqual(4.5);
     }
-    // Its pale color4 is darkened so that a button's white label reads on it.
-    expect(contrast("#ffffff", vars["--color-accent"])).toBeGreaterThanOrEqual(3);
-    expect(contrast("#ffffff", vars["--color-accent-strong"])).toBeGreaterThanOrEqual(4.5);
+    // Its pale color4 is darkened so that a button's white label reads on it, under the mouse too.
+    expect(contrast("#ffffff", vars["--color-accent-hover"])).toBeGreaterThanOrEqual(4.5);
+    expect(contrast("#ffffff", vars["--color-accent-strong"])).toBeGreaterThan(contrast("#ffffff", vars["--color-accent-hover"]));
+  });
+
+  test("a deep blue is lightened where it is a text, not where a button has it behind its label", () => {
+    const vars = interfaceVariables({ ...WALLUST, ansi: WALLUST.ansi.with(4, "#2a4bd7") });
+    if (!vars) throw new Error("a dark theme colours the interface");
+    expect(contrast(vars["--color-accent"], mix(vars["--color-hover"], vars["--color-accent"], 0.15))).toBeGreaterThanOrEqual(4.5);
+    expect(vars["--color-accent-hover"]).toBe("#2a4bd7");
   });
 
   test("the colours that carry a meaning stay the app's own", () => {

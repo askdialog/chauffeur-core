@@ -3,7 +3,7 @@ import type { UpdatePhase } from "./UpdatePhase";
 
 /**
  * A newer packaged Chauffeur and where its installation stands (`update.status`). A build from
- * source, or a daemon that could not ask GitHub (no `gh`, no network, no access), has none.
+ * source has none.
  */
 export type UpdateStatus = { 
 /**
@@ -20,6 +20,11 @@ available: string | null, phase: UpdatePhase,
 error: string | null, 
 /**
  * The page of this build's published releases; none for a build without a release
- * repository (`CHAUFFEUR_RELEASE_REPO`).
+ * repository (`CHAUFFEUR_RELEASE_REPO`), which looks for no updates.
  */
-releases_url: string | null, };
+releases_url: string | null, 
+/**
+ * Why the last look for a newer version failed (no `gh`, no network, no access): `available`
+ * is then as of the one before. None once GitHub answers.
+ */
+check_error?: string, };

@@ -216,7 +216,11 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
             )}
           >
             {label}
-            {value === "week" && toDecide > 0 && <Badge tone="accent" className="ml-1.5">{toDecide}</Badge>}
+            {value === "week" && toDecide > 0 && (
+              <Badge tone="accent" className="ml-1.5" title={`${plural(toDecide, "proposal")} to decide`}>
+                {toDecide}
+              </Badge>
+            )}
           </button>
         ))}
       </nav>

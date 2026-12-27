@@ -773,7 +773,10 @@ async fn found(
         .await;
         let found = match found {
             Ok(pr) => Ok(pr.and_then(|(pr, _)| pr["number"].as_u64().map(|n| (n, pr)))),
-            Err(()) => Err(format!("could not read the pull requests of {}", tree.repo)),
+            Err(why) => Err(format!(
+                "could not read the pull requests of {}: {why}",
+                tree.repo
+            )),
         };
         out.push((tree, found));
     }

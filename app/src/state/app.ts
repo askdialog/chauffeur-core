@@ -59,7 +59,7 @@ import { hourly, stillOn, workerCopy } from "@/lib/workers";
 import { appendDraft, type PageScreen } from "@/lib/designHandoff";
 import { AGENT_SHORT_NAMES, AGENT_NAMES, effectiveLoadout, initialChoice, type ModelChoice } from "@/lib/models";
 import { bannerText } from "@/lib/bannerText";
-import { dockLabel, groupOf, inboxOf, isBack, remindedOf } from "@/lib/inbox";
+import { dockLabel, groupOf, inboxCount, inboxOf, isBack, remindedOf } from "@/lib/inbox";
 import { bannerEnabled, useDesktopNotifications, type BannerTarget } from "@/lib/desktopNotifications";
 import { listenForBanners, macDesktop, setDockLabel, notify, openExternal, resolveConnection, setAppZoom, setMenuKeys, setTrayAttention, windowFocused } from "@/lib/native";
 import { stepZoom, storedZoom, ZOOM_KEY } from "@/lib/appZoom";
@@ -2161,7 +2161,7 @@ export function startApp() {
   if (macDesktop) {
     let last: string | null | undefined = null;
     const sync = () => {
-      const label = dockLabel(inboxOf(get()), useDesktopNotifications.getState());
+      const label = dockLabel(inboxCount(get()), useDesktopNotifications.getState());
       if (label === last) return;
       last = label;
       void setDockLabel(label).catch((error) => console.warn("Dock badge update failed", error));

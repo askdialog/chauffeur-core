@@ -1399,7 +1399,7 @@ export function ChatConversation({
           />
         )}
       </div>
-      <div ref={foot} className="flex min-h-0 flex-col">
+      <div ref={foot} className="flex min-h-0 flex-col" data-keep-clear>
       {permissions.length > 0 && !readOnly && (
         <div className="mx-auto flex w-full max-w-[860px] items-center gap-2 px-5 pb-1 text-[12px] text-attention">
           <span className="h-1.5 w-1.5 rounded-full bg-attention" />
@@ -1875,7 +1875,7 @@ export const ComposerBox = memo(function ComposerBox({
   };
 
   return (
-    <div className="shrink-0 px-5 pb-3 pt-1">
+    <div className="shrink-0 px-5 pb-3 pt-1" data-keep-clear>
       <div
         {...attachments.dropTarget}
         className={cx(

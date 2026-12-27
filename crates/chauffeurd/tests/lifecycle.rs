@@ -8334,6 +8334,187 @@ if [ -f "$file" ]; then cat "$file"; else echo '[]'; fi"#,
     );
 }
 
+/// Gives the daemon a `gh` that can be cut. In repo-a, a branch that ends with `known` has PR 7, and
+/// its sub-agent's PR 8, stacked on it. While the first file returned is there, GitHub tells nothing
+/// of the branches that end with what it holds. A merge or a change of base, asked for all the same,
+/// is taken, and logged in the second one.
+fn github_that_cuts(f: &Fixture) -> (PathBuf, PathBuf) {
+    let bin = f.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let (cut, asked) = (f.root.join("cut"), f.root.join("asked"));
+    fake_tool(
+        &bin,
+        "gh",
+        &format!(
+            r#"case "$1 $2" in "pr merge"|"pr edit") echo "$*" >> '{asked}'; exit 0 ;; esac
+if [ -e '{cut}' ]; then case "$4" in *"$(cat '{cut}')") echo "error connecting to api.github.com" >&2; exit 1 ;; esac; fi
+pr() {{ printf '[{{"number":%s,"baseRefName":"%s","url":"https://example.com/pull/%s","state":"OPEN","title":"One","isDraft":false,"statusCheckRollup":[],"reviewDecision":"","mergeable":"MERGEABLE","headRefName":"%s","isCrossRepository":false}}]' $1 "$2" $1 "$3"; }}
+case "$(basename "$PWD") $1 $2 $3 $4" in
+  "repo-a pr list --head "*known) pr 7 main "$4" ;;
+  "repo-a pr list --head "*known--sub) pr 8 "${{4%--sub}}" "$4" ;;
+  *" pr list"*) echo '[]' ;;
+  *) exit 1 ;;
+esac"#,
+            cut = cut.display(),
+            asked = asked.display()
+        ),
+    );
+    let mut vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    let path = format!("{}:{}", bin.display(), vars["PATH"]);
+    vars.insert("PATH".into(), path);
+    f.daemon.shell_env.set_vars(vars);
+    (cut, asked)
+}
+
+async fn named_workspace(d: &Arc<Daemon>, name: &str) -> chauffeur_protocol::model::WorkspaceInfo {
+    let params = CreateWorkspaceParams {
+        name: Some(name.into()),
+        ..Default::default()
+    };
+    d.workspaces.create(params).await.unwrap().workspace
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_github_cannot_be_asked_for_is_told_as_last_read_never_as_none() {
+    let f = fixture(47680);
+    let d = &f.daemon;
+    let (cut, _) = github_that_cuts(&f);
+    let known = named_workspace(d, "known").await;
+    let new = named_workspace(d, "new").await;
+    let read = async |id: &str| chauffeurd::prs::status(d, id).await.unwrap();
+
+    let answered = read(&known.id).await;
+    assert_eq!(answered[0].number, Some(7));
+    assert!(answered.iter().all(|pr| pr.read_failure.is_none()));
+
+    std::fs::write(&cut, "").unwrap();
+    std::fs::write(Path::new(&known.worktrees[0].path).join("new.txt"), "").unwrap();
+    let first = read(&known.id).await;
+    let failure = first[0].read_failure.clone().unwrap();
+    assert_eq!(failure.error, "error connecting to api.github.com");
+    assert!(failure.read_at.is_some(), "as of the answer before");
+    assert_eq!(first[0].number, Some(7), "what GitHub last said stands");
+    assert!(first[0].dirty, "the worktree itself is read as it is now");
+    let again = read(&known.id).await[0].read_failure.clone().unwrap();
+    assert_eq!(
+        (again.since, again.read_at),
+        (failure.since, failure.read_at)
+    );
+    let never = read(&new.id).await;
+    let failure = never[0].read_failure.as_ref().unwrap();
+    assert_eq!(
+        (never[0].number, &failure.read_at),
+        (None, &None),
+        "unknown"
+    );
+    // A client that does not know of the failure does not offer to merge it either.
+    let blockers = [&first[0], &never[0]].map(|pr| pr.merge_blocker.as_deref());
+    assert_eq!(blockers, [Some("GitHub no longer answers"), None]);
+
+    // What `pr.status` keeps for whoever asks next is never a failure: a retry asks again.
+    let asked = async || {
+        chauffeurd::prs::cached_status(d, &known.id)
+            .await
+            .unwrap()
+            .remove(0)
+    };
+    assert!(asked().await.read_failure.is_some());
+    std::fs::remove_file(&cut).unwrap();
+    let back = asked().await;
+    assert!(back.read_failure.is_none() && back.merge_blocker.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_merged_on_what_github_last_said_of_a_pull_request() {
+    use chauffeur_protocol::client::{MergeMethod, MergeOutcome, MergePrsParams, PrRef};
+    let f = fixture(47690);
+    let d = &f.daemon;
+    let (cut, asked) = github_that_cuts(&f);
+    let known = named_workspace(d, "known").await;
+    let unknown = named_workspace(d, "unknown").await;
+    let sub = AddWorktreeParams {
+        workspace: unknown.id.clone(),
+        repos: vec!["repo-a".into()],
+        name: Some("sub".into()),
+        branch: None,
+    };
+    let sub = d.workspaces.add_agent_worktrees(sub).await.unwrap();
+    let merge = async |id: &str, branch: Option<&str>| {
+        let pr = |branch: &str| PrRef {
+            repo: "repo-a".into(),
+            branch: branch.into(),
+        };
+        let params = MergePrsParams {
+            workspace: id.into(),
+            method: MergeMethod::Squash,
+            prs: branch.map(pr).into_iter().collect(),
+        };
+        chauffeurd::prs::merge(d, &params).await
+    };
+    let why = |outcomes: chauffeurd::Result<Vec<MergeOutcome>>| {
+        let outcome = outcomes.unwrap().remove(0);
+        assert!(!outcome.merged);
+        outcome.error.unwrap()
+    };
+    let read = chauffeurd::prs::status(d, &known.id).await.unwrap();
+    assert_eq!(read[0].state.as_deref(), Some("OPEN"));
+
+    // The read just before the merge fails, though GitHub would take the merge itself.
+    std::fs::write(&cut, "").unwrap();
+    let mut said = vec![why(merge(&known.id, Some(&known.branch)).await)];
+    // Every one of them, or none: it may be the one the others wait for.
+    said.push(merge(&known.id, None).await.unwrap_err().to_string());
+    // Stacked on one that was never read, it would go into a branch that may be merged already.
+    std::fs::write(&cut, "known").unwrap();
+    let stacked = &sub.worktrees[0].branch;
+    said.push(why(merge(&unknown.id, Some(stacked)).await));
+    let asked = std::fs::read_to_string(&asked).unwrap_or_default();
+    assert_eq!(asked, "", "asked of GitHub");
+    let cut_off = "error connecting to api.github.com";
+    assert_eq!(
+        said,
+        [
+            format!("could not read its pull request: {cut_off}"),
+            format!("Could not read known's pull request in repo-a: {cut_off}"),
+            format!("could not read the pull request it is stacked on: {cut_off}"),
+        ]
+    );
+
+    std::fs::remove_file(&cut).unwrap();
+    let new = named_workspace(d, "new").await;
+    let none = merge(&new.id, None).await.unwrap_err().to_string();
+    assert_eq!(none, "new has no open pull request");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sidebar_says_what_was_last_read_of_a_workspace_whoever_asked() {
+    use serde_json::json;
+    let f = fixture(47700);
+    let d = &f.daemon;
+    let (cut, _) = github_that_cuts(&f);
+    let ws = named_workspace(d, "known").await;
+    let header = async || json!(chauffeurd::prs::cached_status(d, &ws.id).await.unwrap());
+    let sidebar = async || {
+        let all = chauffeurd::prs::overview(d).await.unwrap();
+        json!(all.into_iter().find(|w| w.workspace == ws.id).unwrap().prs)
+    };
+    let answered = sidebar().await;
+    assert_eq!(answered[0]["number"], 7);
+    assert_eq!(answered[0]["read_failure"], json!(null));
+
+    // Asked again from the header while GitHub is cut, then once it is back: each time the sidebar
+    // says the same, not the answer of its own last round.
+    std::fs::write(&cut, "").unwrap();
+    chauffeurd::prs::forget_status(&ws.id);
+    let failed = header().await;
+    assert_ne!(failed[0]["read_failure"], json!(null));
+    assert_eq!(sidebar().await, failed);
+    std::fs::remove_file(&cut).unwrap();
+    let back = header().await;
+    assert_eq!(back[0]["read_failure"], json!(null));
+    assert_eq!(sidebar().await, back);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merged_pull_request_is_told_to_its_workspace_s_chat_and_to_its_parent_s() {
     use chauffeur_protocol::events::{ChatEvent, MergedPr};
