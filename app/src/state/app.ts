@@ -69,7 +69,7 @@ import { forgetSoundFile, playSound, unlockAudio } from "@/lib/sounds";
 import { endedNotification, stillIdle, transferCopy } from "@/lib/transfer";
 import { digestText, excerpt as mentionExcerpt } from "@/lib/mentions";
 import { canStep, EMPTY_NAV, step, visit, type NavHistory } from "@/lib/navHistory";
-import { neighbourOf, orderedWorkspaces } from "@/lib/workspaceOrder";
+import { isReviewConversation, neighbourOf, orderedWorkspaces } from "@/lib/workspaceOrder";
 import type { DesignOption } from "@/lib/designs";
 import type { LinkedTicket } from "@/lib/newWorkspace";
 import { mergeRepos } from "@/lib/repoPicker";
@@ -1328,8 +1328,12 @@ export function upsertWorkspace(workspace: WorkspaceInfo) {
   leaveWhenArchiving(before, workspace);
 }
 
+/** The archives this window asked for and that go on: the daemon starts others by itself. */
+const archivingHere = new Set<string>();
+
 /** Starts archiving the workspace in the background and returns any refusal. */
 export async function archiveWorkspace(workspace: WorkspaceInfo, force = false): Promise<string | null> {
+  archivingHere.add(workspace.id);
   try {
     const archiving = await client.call("workspace.archive", { workspace: workspace.id, force, background: true });
     upsertWorkspace(archiving);
@@ -1338,6 +1342,7 @@ export async function archiveWorkspace(workspace: WorkspaceInfo, force = false):
     }
     return null;
   } catch (error) {
+    archivingHere.delete(workspace.id);
     return errorMessage(error);
   }
 }
@@ -1719,9 +1724,13 @@ function onRegistry(envelope: EventEnvelope) {
     const all = get().workspaces;
     const before = all[workspace.id];
     set((s) => ({ workspaces: { ...s.workspaces, [workspace.id]: workspace } }));
-    leaveWhenArchiving(all, workspace);
+    // The daemon archives the daily reviews the weekly one read, many at once: nothing to say, and
+    // the one being read stays shown, archived.
+    const byItself = isReviewConversation(workspace) && !archivingHere.has(workspace.id);
+    if (!byItself) leaveWhenArchiving(all, workspace);
+    if (before?.state === "archiving" && workspace.state !== "archiving") archivingHere.delete(workspace.id);
     // Archiving runs in the background: say how it ended.
-    if (before?.state === "archiving" && workspace.state === "archived") toast(`${workspaceName(workspace)} archived`, "info", { label: "View archive", run: () => selectWorkspace(workspace.id) });
+    if (before?.state === "archiving" && workspace.state === "archived" && !byItself) toast(`${workspaceName(workspace)} archived`, "info", { label: "View archive", run: () => selectWorkspace(workspace.id) });
     if (before?.state === "archiving" && workspace.state === "cleanup_failed") {
       toast(`Could not archive ${workspaceName(workspace)}: ${workspace.last_error ?? "a cleanup step failed"}`, "error", {
         label: "Retry archive",

@@ -38,7 +38,7 @@ const MAX_NOTES_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_CONTEXT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_EVENTS_BYTES: u64 = 1024 * 1024 * 1024;
 /// Written again by the destination's daemon: they describe its own paths and CLI.
-const GENERATED: [&str; 4] = ["CLAUDE.md", "AGENTS.md", ".claude", ".mcp.json"];
+pub(crate) const GENERATED: [&str; 4] = ["CLAUDE.md", "AGENTS.md", ".claude", ".mcp.json"];
 /// Folders of the workspace folder's own files that never travel, as a repo's ignored files do
 /// not: the destination installs them again.
 const LEFT_BEHIND: [&str; 2] = ["node_modules", ".venv"];

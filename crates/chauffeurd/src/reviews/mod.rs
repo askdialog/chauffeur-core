@@ -168,6 +168,14 @@ pub(crate) fn weekly_count(d: &Daemon, sunday: NaiveDate) -> Result<()> {
     )
 }
 
+/// Whether the weekly review of `sunday` gave its report.
+pub(crate) fn weekly_reported(d: &Daemon, sunday: NaiveDate) -> Result<bool> {
+    let id = format!("weekly:{sunday}");
+    Ok(data::reports(&d.store)?
+        .iter()
+        .any(|report| report.id == id && report.status == ReviewReportStatus::Complete))
+}
+
 /// Tells the phone the weekly review of `sunday` is ready (`RegistryEvent::WeeklyReviewReady`),
 /// once its subjects are counted and their fixes started, when one is open to decide.
 pub(crate) fn announce_weekly(d: &Daemon, sunday: NaiveDate) -> Result<bool> {

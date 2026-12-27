@@ -37,3 +37,49 @@ domTest("an archive failure offers to retry the same workspace without forcing i
     start.mockRestore();
   }
 });
+
+domTest("a review archived by the weekly one says nothing, and one being read stays shown", import.meta.path, async () => {
+  const { archiveWorkspace, client, selectWorkspace, startApp, useApp } = await import("./app");
+  const { useToasts } = await import("./toasts");
+  const start = spyOn(client, "start").mockImplementation(() => {});
+  const subscribe = spyOn(client, "subscribe");
+  const rpc = spyOn(client, "call").mockImplementation(async () => ({}) as never);
+
+  try {
+    useToasts.setState({ toasts: [] });
+    startApp();
+    const onRegistry = subscribe.mock.calls[0][1];
+    const announce = (workspace: WorkspaceInfo) =>
+      onRegistry({ seq: null, ts: "2026-12-20T18:30:00Z", event: { scope: "registry", event: { type: "workspace_upserted", workspace } } });
+    const review = { id: "review", slug: "daily-review-2026-12-14", state: "ready", daily_review_date: "2026-12-14", created_at: "2026-12-14T18:00:00Z" } as WorkspaceInfo;
+    const other = { id: "other", slug: "other", state: "ready", created_at: "2026-12-10T10:00:00Z" } as WorkspaceInfo;
+    announce(other);
+    announce(review);
+    selectWorkspace(review.id);
+
+    announce({ ...review, state: "archiving" });
+    announce({ ...review, state: "archived", archived_at: "2026-12-20T18:31:00Z" });
+    expect(useToasts.getState().toasts).toEqual([]);
+    expect(useApp.getState().selectedId).toBe(review.id);
+
+    // Archived by the user, it says so as any workspace does.
+    announce(review);
+    rpc.mockImplementation(async () => ({ ...review, state: "archiving" }) as never);
+    expect(await archiveWorkspace(review)).toBeNull();
+    announce({ ...review, state: "archived", archived_at: "2026-12-20T18:31:30Z" });
+    expect(useToasts.getState().toasts.map((toast) => toast.message)).toEqual(["daily-review-2026-12-14 archived"]);
+    expect(useApp.getState().selectedId).not.toBe(review.id);
+    useToasts.setState({ toasts: [] });
+
+    // An ordinary workspace still says it, and gives way to its neighbour.
+    selectWorkspace(other.id);
+    announce({ ...other, state: "archiving" });
+    announce({ ...other, state: "archived", archived_at: "2026-12-20T18:32:00Z" });
+    expect(useToasts.getState().toasts.map((toast) => toast.message)).toEqual(["other archived"]);
+    expect(useApp.getState().selectedId).not.toBe(other.id);
+  } finally {
+    rpc.mockRestore();
+    subscribe.mockRestore();
+    start.mockRestore();
+  }
+});

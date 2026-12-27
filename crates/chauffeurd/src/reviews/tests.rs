@@ -601,3 +601,94 @@ fn model_carryover_is_bounded_but_recorded_followups_keep_their_recommendations(
         .is_empty()
     );
 }
+
+#[tokio::test]
+async fn a_daily_review_holding_something_of_the_users_is_not_archived() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = seed(dir.path()).await;
+    let day = (Local::now().date_naive() - Days::new(2)).to_string();
+    let review = d
+        .workspaces
+        .create_for_review(
+            chauffeur_protocol::client::CreateWorkspaceParams {
+                name: Some("daily-with-checkout".into()),
+                explore: true,
+                ..Default::default()
+            },
+            Some(crate::store::Claim::Review(
+                &day,
+                crate::daily_review::ReviewKind::Daily,
+            )),
+            Some(crate::daily_review::section(&d).unwrap()),
+        )
+        .await
+        .unwrap()
+        .workspace;
+    let tomorrow = chrono::Utc::now() + chrono::Duration::days(1);
+    let can_leave = async || {
+        crate::daily_review::can_leave(&d, &review.id, tomorrow)
+            .await
+            .unwrap()
+    };
+    assert!(can_leave().await);
+
+    // A file of theirs, in a checkout or beside it; not what the Finder leaves behind.
+    let checkout = std::path::Path::new(&review.worktrees[0].path);
+    let root = std::path::Path::new(&review.path);
+    for file in [checkout.join("notes.txt"), root.join("analysis.csv")] {
+        std::fs::write(&file, "mine").unwrap();
+        assert!(!can_leave().await, "{}", file.display());
+        std::fs::remove_file(&file).unwrap();
+    }
+    std::fs::write(checkout.join(".DS_Store"), "").unwrap();
+    std::fs::write(root.join(".DS_Store"), "").unwrap();
+    assert!(can_leave().await);
+
+    // A commit of theirs, which no branch holds.
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(checkout)
+            .args(["-c", "user.name=Me", "-c", "user.email=me@example.invalid"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    };
+    git(&["commit", "-q", "--allow-empty", "-m", "mine"]);
+    assert!(!can_leave().await);
+    git(&["reset", "-q", "--soft", "HEAD~1"]);
+    assert!(can_leave().await);
+
+    // A command that outlived the terminal it came from.
+    let mut command = std::process::Command::new("sleep")
+        .arg("60")
+        .current_dir(checkout)
+        .spawn()
+        .unwrap();
+    assert!(!can_leave().await);
+    command.kill().unwrap();
+    command.wait().unwrap();
+    assert!(can_leave().await);
+
+    // A terminal left open.
+    let terminal = d
+        .terminals
+        .open(crate::terminals::OpenSpec {
+            workspace_id: review.id.clone(),
+            cwd: std::path::PathBuf::from(&review.path),
+            title: "Shell".into(),
+            cols: 80,
+            rows: 24,
+            command: Some("sleep 60".into()),
+            env: Default::default(),
+        })
+        .unwrap();
+    assert!(!can_leave().await);
+    d.terminals
+        .close_and_wait(&terminal.id, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(can_leave().await);
+    d.chats.sidecar.shutdown().await;
+}

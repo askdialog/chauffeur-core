@@ -692,6 +692,7 @@ function WeeklyReview() {
       <p className="font-medium text-fg">Weekly synthesis</p>
       <p className="mt-1">Sunday at 18:00 local time, for active weeks. Uses the same enablement and model.</p>
       <p className="mt-1">Daily context: 7 calendar days + latest weekly synthesis. Weekly context: 4 weeks. Schedule and windows are fixed.</p>
+      <p className="mt-1">The daily reviews it has read are archived; Reviews › Report history keeps them.</p>
     </div>
   );
 }

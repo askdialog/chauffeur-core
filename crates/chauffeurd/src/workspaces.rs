@@ -2110,6 +2110,46 @@ impl WorkspaceManager {
         Ok(worktree)
     }
 
+    /// Whether an exploration's folder is as Chauffeur made it: its checkouts at the commit they
+    /// were made on and holding nothing more, no file beside them, no process left inside. Its
+    /// archive keeps nothing of all that.
+    pub(crate) async fn untouched(&self, id: &str) -> Result<bool> {
+        /// What the Finder leaves in a folder it showed.
+        const FINDER: &str = ".DS_Store";
+        let d = self.d();
+        let root = PathBuf::from(d.workspaces.row(id)?.path);
+        let mut worktrees = d.store.worktrees_of(id)?;
+        worktrees.retain(|w| !w.removed);
+        for entry in std::fs::read_dir(&root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let known = [NOTES_DIR, FINDER]
+                .iter()
+                .chain(&crate::cloud_workspace_package::GENERATED)
+                .any(|known| name == *known);
+            if !known && !worktrees.iter().any(|w| Path::new(&w.path) == entry.path()) {
+                return Ok(false);
+            }
+        }
+        let git = self.git();
+        for w in &worktrees {
+            let head = git.rev_parse(Path::new(&w.path), "HEAD").await?;
+            if w.base_commit.as_deref() != Some(head.trim()) {
+                return Ok(false);
+            }
+        }
+        let clean = self.leftovers(&worktrees).await?.iter().all(|repo| {
+            repo.files.iter().all(|file| {
+                Path::new(file)
+                    .file_name()
+                    .is_some_and(|name| name == FINDER)
+            })
+        });
+        // Processes name their folder with its links resolved.
+        let root = root.canonicalize()?;
+        Ok(clean && procs::processes_inside(&root).await.is_empty())
+    }
+
     /// What each checkout holds beyond its commit, for the repos that hold anything.
     async fn leftovers(&self, worktrees: &[WorktreeRow]) -> Result<Vec<RepoLeftovers>> {
         let git = self.git();
