@@ -263,12 +263,22 @@ enum Pending {
 }
 
 /// This daemon's own dispatch, boxed: `rpc::handle` reaches the driver again through
-/// `cloud.transfer.start`, a cycle the compiler cannot type unboxed.
+/// `cloud.transfer.start`, a cycle the compiler cannot type unboxed. It runs in a task of its own,
+/// dropped with its caller: a second frame of the dispatch inside the first fills a worker's stack
+/// in a debug build.
 fn handle_here(
     daemon: Arc<Daemon>,
     call: ClientCall,
 ) -> std::pin::Pin<Box<dyn Future<Output = Result<Value>> + Send>> {
-    Box::pin(async move { crate::rpc::handle(&daemon, call).await })
+    Box::pin(async move {
+        let mut dispatch = tokio::task::JoinSet::new();
+        dispatch.spawn(async move { crate::rpc::handle(&daemon, call).await });
+        match dispatch.join_next().await {
+            Some(Ok(answer)) => answer,
+            Some(Err(error)) => Err(anyhow::Error::from(error).into()),
+            None => unreachable!("one call was dispatched"),
+        }
+    })
 }
 
 /// Another daemon over its Unix socket: its client methods on `/ws`, its peer methods on
