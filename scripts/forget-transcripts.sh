@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Removes the Claude Code transcripts of the sessions that ran inside a throwaway folder (an e2e
-# run's mktemp folder, verify-in-app's /tmp/<feature>), and only those.
+# run's mktemp folder, verify-in-app's /tmp/<feature>, a folder of Chauffeur Staging's), and only
+# those.
 #
 #   scripts/forget-transcripts.sh <throwaway folder>
 #
@@ -9,11 +10,12 @@
 # Never delete under ~/.claude/projects with a pattern by hand: an empty variable in it
 # (`rm -rf ~/.claude/projects/*-$T*`) erases the transcripts of every real chat, which can then
 # never resume ("No conversation found with session ID"). So this refuses a folder that is not
-# strictly inside a temporary folder ($TMPDIR, /tmp), and keeps a transcript folder unless every
-# session in it ran in the throwaway folder (its `cwd`), since the encoded names are ambiguous.
+# strictly inside a temporary folder ($TMPDIR, /tmp) or Chauffeur Staging's (~/chauffeur-staging,
+# scripts/staging-app.sh), and keeps a transcript folder unless every session in it ran in the
+# throwaway folder (its `cwd`), since the encoded names are ambiguous.
 set -euo pipefail
 
-usage() { echo "usage: $0 <throwaway folder inside \$TMPDIR or /tmp>" >&2; exit 2; }
+usage() { echo "usage: $0 <throwaway folder inside \$TMPDIR, /tmp or ~/chauffeur-staging>" >&2; exit 2; }
 [ $# -eq 1 ] && [ -n "$1" ] || usage
 if [ -d "$1" ]; then
   dir=$(cd "$1" && pwd -P)
@@ -25,13 +27,13 @@ else
 fi
 
 inside=
-for root in "${TMPDIR:-/tmp}" /tmp /private/tmp; do
+for root in "${TMPDIR:-/tmp}" /tmp /private/tmp "$HOME/chauffeur-staging"; do
   for form in "${root%/}" "$(cd "$root" 2>/dev/null && pwd -P)"; do
     [ -n "$form" ] || continue
     case "$dir" in "$form"/?*) inside=1 ;; esac
   done
 done
-[ -n "$inside" ] || { echo "$0: $dir is not inside a temporary folder: refusing" >&2; exit 2; }
+[ -n "$inside" ] || { echo "$0: $dir is not inside a temporary folder or ~/chauffeur-staging: refusing" >&2; exit 2; }
 
 projects="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 [ -d "$projects" ] || exit 0
