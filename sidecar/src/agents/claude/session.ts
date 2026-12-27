@@ -224,13 +224,14 @@ export class ClaudeSession implements AgentSession {
           this.params.board_file,
           this.params.unattended?.protected_branches,
           (toolName) => this.readOnlyMcpTool(toolName),
+          this.params.automation,
         ),
         abortController: this.abortController,
         stderr: (data) => this.host.log.debug(`claude: ${data.trimEnd()}`),
         // An exploration's agent has no CLI: `session_ensure` is its `chauffeur session ensure`.
         repoTools: design
           ? undefined
-          : claudeRepoTools(this.host, this.requests, { delegate: this.params.delegate, sessionEnsure: this.params.read_only }),
+          : claudeRepoTools(this.host, this.requests, { delegate: this.params.delegate, sessionEnsure: this.params.read_only, propose: !!this.params.automation }),
         designBrowser: design && this.host.browser ? claudeDesignBrowser(DESIGN_BROWSER, this.host.browser) : undefined,
         userPlaywright: this.params.browser
           ? claudePlaywright({ env: { ...this.deps.baseEnv, ...this.params.env }, cwd, directories: this.params.additional_directories })

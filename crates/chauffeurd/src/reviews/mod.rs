@@ -156,7 +156,7 @@ pub(crate) async fn resume_fixes(d: &Arc<Daemon>) -> Result<()> {
     code_fixes::resume(d).await
 }
 
-pub(crate) use code_fixes::{turn_ended as fix_turn_ended, unattended};
+pub(crate) use code_fixes::{protected_branches, turn_ended as fix_turn_ended, unattended};
 
 /// Counts the subjects' measures again for the weekly review of `sunday`, and withdraws applied
 /// fixes without effect.

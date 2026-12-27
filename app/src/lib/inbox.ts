@@ -4,7 +4,7 @@
 //
 // Nothing enters without something to do about it, and an item leaves once it is dealt with.
 
-import type { ChatInfo, InboxLater, Mentioned, ReviewsInfo, RoutineInfo, WorkspaceInfo } from "@chauffeur/protocol";
+import type { ChatInfo, InboxLater, Mentioned, ReviewsInfo, RoutineInfo, RoutineProposal, WorkspaceInfo } from "@chauffeur/protocol";
 import { isOpen } from "./reviewSubjects";
 import { shownActivity } from "./workspaceActivity";
 
@@ -25,9 +25,12 @@ export type ChatInboxItem = Common & {
   /** The ids of the requests the conversation waits on. */
   requests: string[];
 };
+/** A change an automation's run proposes, before any pull request (docs/adr/automations-propose.md). */
+export type ProposalItem = Common & { kind: "proposal"; routine: RoutineInfo; proposal: RoutineProposal };
 export type InboxItem =
   | ChatInboxItem
   | (Common & { kind: "routine"; routine: RoutineInfo })
+  | ProposalItem
   | (Common & { kind: "review"; open: number; minutes: number })
   | (Common & { kind: "mention"; mention: Mentioned });
 
@@ -35,6 +38,7 @@ const GROUP: Record<InboxItem["kind"], InboxGroup> = {
   request: "waiting",
   failed: "waiting",
   routine: "waiting",
+  proposal: "decide",
   review: "decide",
   finished: "look",
   mention: "look",
@@ -82,6 +86,9 @@ export function inboxItems(source: InboxSource, now: Date): InboxItem[] {
       : [],
   );
   for (const routine of Object.values(source.routines)) {
+    const { proposal } = routine;
+    // Put away with its workspace, it runs no more and nothing could be made of an answer.
+    if (proposal && source.workspaces[routine.workspace_id]?.state === "ready") items.push({ kind: "proposal", key: `proposal:${proposal.id}`, at: proposal.created_at, routine, proposal });
     // The reason is part of the item: another one is news, however long the first was put off.
     if (routine.error) items.push({ kind: "routine", key: `routine:${routine.id}:${digestOf(routine.error)}`, at: null, routine });
   }
@@ -108,9 +115,9 @@ function ofWorkspace(workspace: WorkspaceInfo, chats: ChatInfo[], routine: Routi
   // The workspace says what it is at before its chats are read, as after a reconnection.
   const asking = workspace.activity === "needs_input" ? chats.filter((chat) => chat.status === "needs_input") : [];
   const waiting = asking.length > 0 ? asking.map((chat) => item("request", chat)) : workspace.activity === "needs_input" ? [item("request", null)] : [];
-  // A review's report is read from Reviews, and its prepared fixes are decided with it: only a
-  // question of theirs is the user's to answer here.
-  if (workspace.daily_review_date || prepared || !workspace.unread) return waiting;
+  // A review's report is read from Reviews, and its prepared fixes are decided with it, as a run
+  // is with the change it proposes: only a question of theirs is the user's to answer here.
+  if (workspace.daily_review_date || prepared || routine?.proposal || !workspace.unread) return waiting;
   // A failure seen already does not come back with what another conversation just finished.
   const stopped = chats.filter(
     (chat) => (chat.status === "error" || (chat.status === "idle" && chat.last_turn_error != null)) && isAfter(chat.last_activity_at, workspace.seen_at),
@@ -189,7 +196,7 @@ export type InboxFilter = (typeof INBOX_FILTERS)[number];
 
 export function filterOf(item: InboxItem): InboxFilter {
   if (item.kind === "mention") return "team";
-  return item.kind === "routine" || item.kind === "review" || item.routine ? "automations" : "agents";
+  return item.kind === "routine" || item.kind === "proposal" || item.kind === "review" || item.routine ? "automations" : "agents";
 }
 
 /** The filters worth showing: none while every item is of the same kind. */
@@ -215,16 +222,20 @@ export function shownItem(items: InboxItem[], last: InboxItem | null, index: num
   return items.find((item) => item.key === last?.key) ?? items[Math.min(index, items.length - 1)] ?? null;
 }
 
+/** Whether an agent or a person waits for the user: what the Dock counts. */
+const isWaitedFor = (item: InboxItem): boolean => groupOf(item) === "waiting" || item.kind === "proposal" || item.kind === "mention";
+
 /** What the Dock says: how many agents and people wait for the user, a dot for work done and not looked at. */
 export function dockLabel(items: InboxItem[], prefs: { badge: boolean; count: boolean }): string | undefined {
   if (!prefs.badge) return;
   // A conversation counts once, whatever waits in it.
-  const waiting = new Set(items.flatMap((item) => (groupOf(item) === "waiting" || item.kind === "mention" ? [placeOf(item)] : [])));
+  const waiting = new Set(items.filter(isWaitedFor).map(placeOf));
   if (waiting.size > 0 && prefs.count) return String(waiting.size);
   return waiting.size > 0 || items.some((item) => item.kind === "finished") ? "•" : undefined;
 }
 
 function placeOf(item: InboxItem): string {
   if (item.kind === "mention") return item.mention.chat ?? `${item.mention.share_id}:${item.mention.thread}`;
+  if (item.kind === "proposal") return item.proposal.chat_id;
   return "workspace" in item ? (item.chat ?? item.workspace.id) : item.key;
 }

@@ -19,12 +19,13 @@
 
 import { FILE_UPLOAD } from "../../browser/tools.ts";
 import { resolve, sep } from "node:path";
-import type { PermissionMode } from "../../protocol.ts";
+import type { AutomationGuard, PermissionMode } from "../../protocol.ts";
 import { boardPathsRefusal } from "../../guard/board-guard.ts";
 import { clonePathRefusal, cloneCommandRefusal, type GuardedClone } from "../../guard/clone-guard.ts";
 import { designGuardDenial, planPathRefusal } from "../../guard/plan-guard.ts";
 import { DESIGN_READ_ONLY_DENIAL, READ_ONLY_DENIAL, writesOutsideTheCheckout } from "../../guard/read-only-guard.ts";
 import { ADD_REPO_DENIAL, runsChauffeurAddRepo, runsGitWorktreeAdd, WORKTREE_ADD_DENIAL } from "../../guard/worktree-guard.ts";
+import { automationRefusal, automationToolRefusal } from "../../guard/automation-guard.ts";
 import { unattendedRefusal, unattendedToolRefusal } from "../../guard/unattended-guard.ts";
 import type { AcpToolCall } from "./events.ts";
 
@@ -44,6 +45,8 @@ export interface PermissionContext {
   board?: string;
   /** A review fix's chat: the branches its pushes never reach (see `unattended-guard.ts`). */
   unattended?: string[];
+  /** A routine's run (see `automation-guard.ts`). */
+  automation?: AutomationGuard;
 }
 
 const EXPLORATION_EDIT_DENIAL =
@@ -62,6 +65,8 @@ const CHAUFFEUR_TOOL_PREFIX = "mcp__chauffeur__";
 export function decide(tool: AcpToolCall, context: PermissionContext): Decision {
   const external = context.unattended && unattendedToolRefusal(tool.name);
   if (external) return deny(external);
+  const sends = context.automation && automationToolRefusal(tool.name, context.automation);
+  if (sends) return deny(sends);
   // The browser's file upload can send any local file to a site: the mode decides, as for other MCP tools.
   if (tool.name.startsWith(CHAUFFEUR_TOOL_PREFIX) && !context.designDir && tool.name !== `${CHAUFFEUR_TOOL_PREFIX}${FILE_UPLOAD}`) return ALLOW;
   // A call the agent said nothing of (Vibe names one by its tool alone when it has not announced
@@ -83,6 +88,8 @@ export function decide(tool: AcpToolCall, context: PermissionContext): Decision 
     if (intoClone) return deny(intoClone);
     const unattended = context.unattended && unattendedRefusal(command, context.unattended);
     if (unattended) return deny(unattended);
+    const automation = context.automation && automationRefusal(command, context.automation);
+    if (automation) return deny(automation);
   }
   const edits = tool.kind === "edit" || tool.kind === "delete" || tool.kind === "move";
   if (edits) {

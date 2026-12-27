@@ -9,6 +9,7 @@ import { errorMessage } from "@/lib/rpc";
 import { stateText } from "@/lib/routines";
 import { client, reopenChat, selectChat, setTab, toast, upsertRoutine, useApp } from "@/state/app";
 import { Badge, Button } from "./ui";
+import { Proposal } from "./Proposal";
 import { RoutineEditor } from "./RoutineEditor";
 
 export function RoutinePanel({ workspace, routine }: { workspace: WorkspaceInfo; routine: RoutineInfo }) {
@@ -107,6 +108,8 @@ export function RoutinePanel({ workspace, routine }: { workspace: WorkspaceInfo;
             )}
           </div>
         </header>
+
+        {routine.proposal && <Proposal key={routine.proposal.id} routine={routine} proposal={routine.proposal} />}
 
         <RoutineEditor
           key={routine.id}

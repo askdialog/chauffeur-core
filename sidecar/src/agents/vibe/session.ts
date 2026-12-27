@@ -311,6 +311,7 @@ export class VibeSession implements AgentSession {
       TOOLS_DESCRIPTION,
       vibeChauffeurTools(this.host, this.requests, {
         delegate: !!this.params.delegate,
+        propose: !!this.params.automation,
         interrupted: () => this.interruption.signal,
         followUp: (text) => this.followUp(text),
         ...(this.deps.answerWithinMs === undefined ? {} : { answerWithinMs: this.deps.answerWithinMs }),
@@ -570,6 +571,7 @@ export class VibeSession implements AgentSession {
       mode: this.mode,
       readOnly: this.params.read_only,
       unattended: this.params.unattended?.protected_branches,
+      automation: this.params.automation,
       designDir: this.params.design_dir ?? undefined,
       cwd: this.params.design_dir ?? this.params.cwd,
       roots: [this.params.cwd, ...this.params.additional_directories],

@@ -1,6 +1,6 @@
 // A line of the Inbox: what waits, where, and the one thing to do about it.
 
-import { AtSign, Check, ClipboardCheck, Clock, MessageCircleQuestion, Repeat, ShieldQuestion, TriangleAlert, Unplug } from "lucide-react";
+import { AtSign, Check, ClipboardCheck, Clock, Lightbulb, MessageCircleQuestion, Repeat, ShieldQuestion, TriangleAlert, Unplug } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import { relativeTime } from "@/lib/format";
 import { canPutOff, type InboxItem, minutesText } from "@/lib/inbox";
@@ -13,7 +13,7 @@ import { Badge, Button, cx, IconButton } from "../ui";
 export function InboxRow({ item, selected, onPick, onAnswer }: { item: InboxItem; selected: boolean; onPick: () => void; onAnswer: () => void }) {
   const text = useItemText(item);
   const { icon, tone, action } = lookOf(item, useAsksPermission(item));
-  const routine = item.kind === "routine" || ("routine" in item && item.routine);
+  const routine = "routine" in item && item.routine;
   const line = useId();
   // One stop for Tab in the whole list, the item selected; the arrows go from one to the next.
   const tabIndex = selected ? 0 : -1;
@@ -63,7 +63,7 @@ export function InboxRow({ item, selected, onPick, onAnswer }: { item: InboxItem
         <Button
           size="sm"
           tabIndex={tabIndex}
-          onClick={() => (item.kind === "finished" ? void setUnread(item.workspace.id, false) : item.kind === "request" ? onAnswer() : openItem(item))}
+          onClick={() => (item.kind === "finished" ? void setUnread(item.workspace.id, false) : item.kind === "request" ? onAnswer() : item.kind === "proposal" ? onPick() : openItem(item))}
           title={item.kind === "finished" ? "Out of the Inbox, without opening it (A)" : undefined}
         >
           {action}
@@ -83,6 +83,8 @@ function lookOf(item: InboxItem, permission: boolean): Look {
       return { icon: <TriangleAlert size={15} />, tone: "bg-danger/12 text-danger", action: "Open" };
     case "routine":
       return { icon: <Unplug size={15} />, tone: "bg-danger/12 text-danger", action: "Open" };
+    case "proposal":
+      return { icon: <Lightbulb size={15} />, tone: "bg-accent/12 text-accent", action: "Decide" };
     case "review":
       return { icon: <ClipboardCheck size={15} />, tone: "bg-accent/12 text-accent", action: "Decide" };
     case "finished":
@@ -101,6 +103,8 @@ function lineOf(item: InboxItem, said: string | null) {
       return item.error ? `Stopped: ${item.error}` : "Stopped by an error";
     case "routine":
       return item.routine.error;
+    case "proposal":
+      return item.proposal.what.title;
     case "review":
       return `${item.open} ${item.open === 1 ? "proposal" : "proposals"}, about ${minutesText(item.minutes)} a week to gain`;
     case "finished":

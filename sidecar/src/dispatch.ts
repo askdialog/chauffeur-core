@@ -18,6 +18,7 @@ import {
   type SourceClone,
 } from "./protocol.ts";
 import { RpcError } from "./rpc/peer.ts";
+import { automationGuard } from "./guard/automation-guard.ts";
 import { restoreContexts } from "./agents/context-restore.ts";
 import { captureContext } from "./agents/context-capture.ts";
 import { memoryFolders } from "./agents/clone-memory.ts";
@@ -300,6 +301,11 @@ export function parseStartParams(params: unknown): SessionStartParams {
   if (sources.length > 0) start.source_clones = sources;
   if (p.unattended !== undefined && p.unattended !== null) {
     start.unattended = { protected_branches: strings(object(p.unattended, "unattended").protected_branches, "unattended.protected_branches") };
+  }
+  if (p.automation !== undefined && p.automation !== null) {
+    start.automation = automationGuard(p.automation);
+    // Without it the run would send its changes out unasked.
+    if (!start.automation) throw invalid("automation must give its protected_branches, trees and lifted_by");
   }
   if (p.browser !== undefined && p.browser !== null) {
     const browser = object(p.browser, "browser");

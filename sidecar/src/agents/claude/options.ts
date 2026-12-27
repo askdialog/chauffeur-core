@@ -21,6 +21,7 @@ import { DESIGN_BROWSER, designBrowserCommand } from "../design-browser.ts";
 import { ADD_REPO_TOOL, CHAUFFEUR_TOOLS, LIST_REPOS_TOOL, UPDATE_PLAN_TOOL } from "../repo-tools.ts";
 import { BROWSER_TOOL_NAMES, FILE_UPLOAD } from "../../browser/tools.ts";
 import type { ClaudePlaywright } from "../../browser/user-playwright.ts";
+import { PROPOSE_CHANGE_TOOL, RECORD_ANSWER_TOOL } from "../propose-tool.ts";
 import { SESSION_ENSURE_TOOL } from "../session-tool.ts";
 import { READ_BOARD_TOOL, UPDATE_BOARD_TOOL } from "../board-tools.ts";
 import { readOnlyAllowedDomains } from "../../guard/read-only-guard.ts";
@@ -204,6 +205,8 @@ export const CHAUFFEUR_TOOL_RULES = [
   DELEGATE_TOOL,
   UPDATE_PLAN_TOOL,
   SESSION_ENSURE_TOOL,
+  PROPOSE_CHANGE_TOOL,
+  RECORD_ANSWER_TOOL,
   READ_BOARD_TOOL,
   UPDATE_BOARD_TOOL,
 ];

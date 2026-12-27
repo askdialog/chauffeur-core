@@ -18,7 +18,7 @@ Mockups A1, A7 and A9 validated by Justin 2026-12-27: an **Inbox** at the top of
   | Group | What enters | How it leaves |
   |---|---|---|
   | Waiting for you | a conversation asking a question or a permission, an agent stopped by an error, an automation that could not start | answered, resumed or seen |
-  | To decide | the weekly review, one item for all its open proposals | each proposal decided |
+  | To decide | a change an automation proposes ([automations-propose](automations-propose.md)); the weekly review, one item for all its open proposals | answered; each proposal decided |
   | To look at | work finished and not seen, a mention not read | opened, or marked as seen |
 
 - A daily or weekly review's report is never "to look at": Reviews holds it. A question of theirs waits as any other. A fix an agent prepared for a proposal is decided with it.

@@ -6,9 +6,9 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { bannerText } from "@/lib/bannerText";
 import { workspaceName } from "@/lib/format";
-import { canPutOff, type ChatInboxItem, type InboxItem, inboxOf, laterUntil } from "@/lib/inbox";
+import { canPutOff, type ChatInboxItem, type InboxItem, inboxOf, laterUntil, type ProposalItem } from "@/lib/inbox";
 import { errorMessage } from "@/lib/rpc";
-import { client, loadInboxLater, openMention, openReviewConversation, selectChat, selectWorkspace, setTab, showPage, toast, useApp } from "./app";
+import { client, loadInboxLater, openMention, openReviewConversation, selectChat, selectWorkspace, setTab, showPage, toast, upsertRoutine, useApp } from "./app";
 
 export const useInbox = () => useApp(inboxOf);
 
@@ -86,7 +86,10 @@ export const useAsksPermission = (item: InboxItem): boolean => useItemSaid(item)
 export function openItem(item: InboxItem) {
   if (item.kind === "mention") return openMention(item.mention);
   if (item.kind === "review") return showPage("reviews");
-  if (item.kind === "routine") return selectWorkspace(item.routine.workspace_id);
+  if (item.kind === "routine" || item.kind === "proposal") {
+    selectWorkspace(item.routine.workspace_id);
+    return setTab(item.routine.workspace_id, "routine");
+  }
   // A review's conversation is no row of the sidebar.
   if (item.workspace.daily_review_date && item.chat) {
     openReviewConversation(item.workspace.id, item.chat).catch((error) => toast(`Could not open it: ${errorMessage(error)}`, "error"));
@@ -107,6 +110,30 @@ export async function answerPermission(item: ChatInboxItem, request: string, all
   } catch (error) {
     toast(`Could not answer: ${errorMessage(error)}`, "error");
     return false;
+  }
+}
+
+/** What the user adds to their answer, by proposal: it goes with the buttons as with the keys. */
+export const useProposalNote = create<Record<string, string>>(() => ({}));
+
+/** The answers on their way, by proposal: a yes or a no, wherever the proposal shows. */
+export const useProposalAnswer = create<Record<string, boolean>>(() => ({}));
+
+/** The user's answer to a change an automation proposes; false when it was not taken. */
+export async function decideProposal({ routine, proposal }: Pick<ProposalItem, "routine" | "proposal">, accept: boolean): Promise<boolean> {
+  if (proposal.id in useProposalAnswer.getState()) return false;
+  const note = useProposalNote.getState()[proposal.id]?.trim() || undefined;
+  useProposalAnswer.setState({ [proposal.id]: accept });
+  try {
+    upsertRoutine(await client.call("routine.decide", { routine: routine.id, proposal: proposal.id, accept, note }));
+    useProposalNote.setState(({ [proposal.id]: _, ...others }) => others, true);
+    toast(accept ? `${routine.spec.name} makes the change: its pull request will come here` : `${routine.spec.name} will not propose it again`);
+    return true;
+  } catch (error) {
+    toast(`Could not answer ${routine.spec.name}: ${errorMessage(error)}`, "error");
+    return false;
+  } finally {
+    useProposalAnswer.setState(({ [proposal.id]: _, ...others }) => others, true);
   }
 }
 
@@ -143,6 +170,7 @@ export function itemName(item: InboxItem): string {
     case "review":
       return "Weekly review";
     case "routine":
+    case "proposal":
       return item.routine.spec.name;
     default:
       return item.routine?.spec.name || workspaceName(item.workspace);

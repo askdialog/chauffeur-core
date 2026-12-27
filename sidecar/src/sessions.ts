@@ -23,6 +23,7 @@ import {
   type ContextDetail,
   type ContextUsage,
   type McpConnectResult,
+  type ProposedChange,
   type RequestResponse,
   type SessionStartParams,
   type SessionStartResult,
@@ -51,6 +52,8 @@ export interface DaemonLink {
   listRepos(chatId: string): Promise<ToolListReposResult>;
   addRepo(chatId: string, repo: string): Promise<ToolAddRepoResult>;
   sessionEnsure(chatId: string, name: string): Promise<LoginSessionInfo>;
+  propose(chatId: string, what: ProposedChange): Promise<void>;
+  recordAnswer(chatId: string, accepted: boolean, note?: string): Promise<void>;
   readBoard(chatId: string): Promise<Board>;
   updateBoard(chatId: string, ops: BoardOp[]): Promise<Board>;
   delegate(params: ToolDelegateParams): Promise<ToolDelegateStarted>;
@@ -361,6 +364,8 @@ export class SessionManager {
       listRepos: () => daemon().listRepos(chatId),
       addRepo: (repo) => daemon().addRepo(chatId, repo),
       sessionEnsure: (name) => daemon().sessionEnsure(chatId, name),
+      propose: (what) => daemon().propose(chatId, what),
+      recordAnswer: (accepted, note) => daemon().recordAnswer(chatId, accepted, note),
       readBoard: () => daemon().readBoard(chatId),
       updateBoard: (ops) => daemon().updateBoard(chatId, ops),
       delegate: (params) => daemon().delegate({ ...params, chat_id: chatId }),

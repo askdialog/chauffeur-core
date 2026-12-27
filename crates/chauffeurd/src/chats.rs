@@ -1288,6 +1288,7 @@ impl ChatManager {
             AgentKind::Claude => &workspace_repos,
             AgentKind::Codex | AgentKind::Vibe => &[],
         };
+        let automation = Box::pin(crate::proposals::guard(&d, &chat)).await;
         let params = SessionStartParams {
             launch_id: None,
             chat_id: chat.id.clone(),
@@ -1302,6 +1303,7 @@ impl ChatManager {
             permission_mode: chat.permission_mode,
             read_only: workspace.explore,
             unattended: crate::reviews::unattended(&d, &workspace.id),
+            automation,
             plans_dir: match chat.agent {
                 AgentKind::Claude if design_dir.is_none() => plans_dir(&workspace),
                 _ => None,
@@ -1617,6 +1619,24 @@ impl ChatManager {
             }
         }
         claimed
+    }
+
+    /// Whether a message sent now is handed to the agent at once, and says so: no shell command of
+    /// the user's runs in the chat, and no earlier message is on its way.
+    pub(crate) fn hands_over_now(&self, chat_id: &str) -> bool {
+        let shell = |shell: &RunningShell| shell.chat_id == chat_id;
+        !self.shells.lock().unwrap().values().any(shell)
+            && self
+                .deliveries
+                .lock()
+                .unwrap()
+                .get_mut(chat_id)
+                .is_none_or(|earlier| {
+                    !matches!(
+                        earlier.try_recv(),
+                        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                    )
+                })
     }
 
     /// Waits for the shell commands the message `message_id` claimed to end.
@@ -2647,7 +2667,7 @@ impl ChatManager {
         }
     }
 
-    fn notice(&self, chat: &ChatInfo, level: NoticeLevel, message: String) {
+    pub(crate) fn notice(&self, chat: &ChatInfo, level: NoticeLevel, message: String) {
         self.notice_with(chat, level, message, None);
     }
 
@@ -4041,6 +4061,7 @@ impl ChatManager {
             let _guard = lock.lock().await;
             self.stop_agent(&chat.id, "The chat was deleted").await;
             d.shares.stop_for_chat(&chat.id, &chat.workspace_id);
+            crate::proposals::chat_deleted(&d, &chat.id)?;
             d.store.delete_chat(&chat.id)?;
         }
         if let Err(error) =
@@ -4763,7 +4784,27 @@ impl ChatManager {
         if !self.is_live(&chat.id) {
             return Ok(true);
         }
-        Ok(self.last_seq(&chat.id, "user_message")? <= self.last_seq(&chat.id, "turn_ended")?)
+        let ended = self.last_seq(&chat.id, "turn_ended")?;
+        if self.last_seq(&chat.id, "user_message")? <= ended {
+            return Ok(true);
+        }
+        // One taken back before the agent read it starts no turn.
+        let latest = |kind| self.d().store.last_events_of_type(&chat.id, kind, 20);
+        let mut taken_back = std::collections::HashSet::new();
+        for withdrawn in latest("user_message_withdrawn")? {
+            if let Event::Chat { event, .. } = withdrawn.event
+                && let ChatEvent::UserMessageWithdrawn { message_id } = event
+            {
+                taken_back.insert(message_id);
+            }
+        }
+        Ok(!latest("user_message")?.iter().any(|said| {
+            said.seq.unwrap_or(0) > ended
+                && !matches!(&said.event, Event::Chat {
+                    event: ChatEvent::UserMessage { message_id: Some(id), .. },
+                    ..
+                } if taken_back.contains(id))
+        }))
     }
 
     /// Whether a delegated chat has answered: settled through its questions, with no subagent

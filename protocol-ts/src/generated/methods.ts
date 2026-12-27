@@ -316,6 +316,7 @@ import type { ReviewUndoParams } from "./ReviewUndoParams";
 import type { ReviewsInfo } from "./ReviewsInfo";
 import type { RoutineCreateByHandParams } from "./RoutineCreateByHandParams";
 import type { RoutineCreateParams } from "./RoutineCreateParams";
+import type { RoutineDecideParams } from "./RoutineDecideParams";
 import type { RoutineEditParams } from "./RoutineEditParams";
 import type { RoutineFindInfo } from "./RoutineFindInfo";
 import type { RoutineFindParams } from "./RoutineFindParams";
@@ -399,6 +400,8 @@ import type { ToolDelegateParams } from "./ToolDelegateParams";
 import type { ToolDelegateResult } from "./ToolDelegateResult";
 import type { ToolDelegateStarted } from "./ToolDelegateStarted";
 import type { ToolListReposResult } from "./ToolListReposResult";
+import type { ToolProposalAnswerParams } from "./ToolProposalAnswerParams";
+import type { ToolProposeParams } from "./ToolProposeParams";
 import type { ToolSessionEnsureParams } from "./ToolSessionEnsureParams";
 import type { ToolUpdateBoardParams } from "./ToolUpdateBoardParams";
 import type { TransferInfo } from "./TransferInfo";
@@ -531,6 +534,7 @@ export type ClientMethods = {
   "routine.update_settings": [RoutineUpdateSettingsParams, RoutineInfo];
   "routine.run": [RoutineParams, RoutineRun];
   "routine.set_active": [RoutineSetActiveParams, RoutineInfo];
+  "routine.decide": [RoutineDecideParams, RoutineInfo];
   "routine.history": [RoutineParams, RoutineHistory];
   "routine.delete": [RoutineParams, RoutinesResult];
   "reviews.info": [EmptyParams, ReviewsInfo];
@@ -878,6 +882,8 @@ export type DaemonHookMethods = {
   "tool.list_repos": [ToolChatParams, ToolListReposResult];
   "tool.add_repo": [ToolAddRepoParams, ToolAddRepoResult];
   "tool.session_ensure": [ToolSessionEnsureParams, LoginSessionInfo];
+  "tool.propose": [ToolProposeParams, Empty];
+  "tool.proposal_answer": [ToolProposalAnswerParams, Empty];
   "tool.read_board": [ToolChatParams, Board];
   "tool.update_board": [ToolUpdateBoardParams, Board];
   "tool.delegate": [ToolDelegateParams, ToolDelegateStarted];
@@ -984,6 +990,7 @@ export const METHOD_NAMES = [
   "routine.update_settings",
   "routine.run",
   "routine.set_active",
+  "routine.decide",
   "routine.history",
   "routine.delete",
   "reviews.info",
@@ -1252,6 +1259,7 @@ export const PHONE_METHODS = [
   "workspace.create",
   "workspace.list",
   "workspace.get",
+  "routine.decide",
   "reviews.info",
   "reviews.decide",
   "reviews.undo",

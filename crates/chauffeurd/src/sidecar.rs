@@ -441,6 +441,14 @@ async fn handle_hook_call(daemon: &Arc<Daemon>, call: SidecarToDaemon) -> Result
                 .tool_session_ensure(&params.chat_id, &params.name)
                 .await?,
         )?),
+        SidecarToDaemon::ToolPropose(params) => {
+            crate::proposals::propose(daemon, &params.chat_id, params.what)?;
+            Ok(serde_json::to_value(Empty {})?)
+        }
+        SidecarToDaemon::ToolProposalAnswer(params) => {
+            crate::proposals::answered_in_chat(daemon, params)?;
+            Ok(serde_json::to_value(Empty {})?)
+        }
         SidecarToDaemon::ToolReadBoard(params) => Ok(serde_json::to_value(
             daemon.chats.tool_read_board(&params.chat_id)?,
         )?),

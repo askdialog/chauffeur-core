@@ -18,6 +18,17 @@ import {
   UPDATE_BOARD_SCHEMA,
   updateBoard,
 } from "../board-tools.ts";
+import {
+  PROPOSE_CHANGE,
+  PROPOSE_CHANGE_DESCRIPTION,
+  PROPOSE_CHANGE_SCHEMA,
+  proposeChange,
+  type ProposeToolsHost,
+  RECORD_ANSWER,
+  RECORD_ANSWER_DESCRIPTION,
+  RECORD_ANSWER_SCHEMA,
+  recordAnswer,
+} from "../propose-tool.ts";
 import { SESSION_ENSURE, SESSION_ENSURE_DESCRIPTION, SESSION_ENSURE_SCHEMA, sessionEnsure, type SessionToolHost } from "../session-tool.ts";
 import {
   type AddRepoOptions,
@@ -42,7 +53,7 @@ import { BROWSER_TOOL_NAMES, BROWSER_TOOLS, type BrowserCall, browserToolSchema,
  * The tools a thread starts with: `delegate` but in a delegated chat, `session_ensure` in an
  * exploration, the board's, and the browser's in a chat given it.
  */
-export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure?: boolean; browser?: boolean } = {}): DynamicToolSpec[] {
+export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure?: boolean; propose?: boolean; browser?: boolean } = {}): DynamicToolSpec[] {
   return [
     {
       type: "namespace",
@@ -56,6 +67,12 @@ export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure
           : []),
         ...(options.sessionEnsure
           ? [{ type: "function" as const, name: SESSION_ENSURE, description: SESSION_ENSURE_DESCRIPTION, inputSchema: SESSION_ENSURE_SCHEMA }]
+          : []),
+        ...(options.propose
+          ? [
+              { type: "function" as const, name: PROPOSE_CHANGE, description: PROPOSE_CHANGE_DESCRIPTION, inputSchema: PROPOSE_CHANGE_SCHEMA },
+              { type: "function" as const, name: RECORD_ANSWER, description: RECORD_ANSWER_DESCRIPTION, inputSchema: RECORD_ANSWER_SCHEMA },
+            ]
           : []),
         { type: "function", name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: NO_INPUT_SCHEMA },
         { type: "function", name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_SCHEMA },
@@ -108,7 +125,7 @@ function hasChauffeurTool(dynamicTools: unknown, toolName: string): boolean {
  */
 export async function codexToolCall(
   params: DynamicToolCallParams,
-  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost & { browser?: BrowserCall },
+  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost & ProposeToolsHost & { browser?: BrowserCall },
   requests: PendingRequests,
   options: AddRepoOptions & { detach?: AbortSignal } = {},
 ): Promise<DynamicToolCallResponse> {
@@ -120,6 +137,8 @@ export async function codexToolCall(
   else if (params.tool === LIST_REPOS) answer = await listRepos(host);
   else if (params.tool === ADD_REPO) answer = await addRepo(host, requests, params.arguments, options);
   else if (params.tool === SESSION_ENSURE) answer = await sessionEnsure(host, params.arguments, { signal: options.signal });
+  else if (params.tool === PROPOSE_CHANGE) answer = await proposeChange(host, params.arguments);
+  else if (params.tool === RECORD_ANSWER) answer = await recordAnswer(host, params.arguments);
   else if (params.tool === READ_BOARD) answer = await readBoard(host);
   else if (params.tool === UPDATE_BOARD) answer = await updateBoard(host, params.arguments);
   else if (params.tool === DELEGATE) {

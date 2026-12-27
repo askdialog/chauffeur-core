@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn } from "bun:test";
-import type { ChatInfo, OpenRequest, WorkspaceInfo } from "@chauffeur/protocol";
+import type { ChatInfo, OpenRequest, RoutineInfo, WorkspaceInfo } from "@chauffeur/protocol";
 import { act, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { InboxItem } from "@/lib/inbox";
 import { domTest } from "@/test/dom";
@@ -374,6 +374,60 @@ domTest("Later takes an item out at once, and Undo brings it back", import.meta.
   await press("l");
   await until(() => rows().length === 3);
   expect(told()).toEqual(["Could not put it off: the daemon is away"]);
+});
+
+/** An automation, and the change its run `run` proposes. */
+const hunt = (id: string | null) =>
+  ({
+    id: "hunt",
+    workspace_id: "w",
+    error: null,
+    spec: { name: "Security hunt" },
+    ...(id ? { proposal: { id, chat_id: "run", created_at: "2026-12-27T09:04:00Z", what: FOUND } } : {}),
+  }) as unknown as RoutineInfo;
+const FOUND = { title: "An order opens without being logged in.", evidence: "A test.", impact: "The address.", change: "10 lines.", question: "Is it a real flaw?" };
+const proposing = () => ({ ...state(), workspaces: { w: ws("w", { unread: true }) }, chats: { run: chat("run", "w") }, routines: { hunt: hunt("p1") } });
+
+domTest("a change an automation proposes is accepted or declined once it shows beside the list", import.meta.path, async ({ render, until }) => {
+  const { useProposalNote } = await import("@/state/inbox");
+  let refuse = true;
+  const { asked } = await open(render, {
+    given: proposing(),
+    other: async (method) => {
+      if (method !== "routine.decide") return;
+      if (refuse) throw new Error("the daemon is away");
+      return hunt(null);
+    },
+  });
+  await until(() => rows().length === 1);
+  expect(rows()).toEqual(["proposal:p1"]);
+  expect(document.querySelector('[data-testid="inbox-text"]')?.textContent).toBe(FOUND.title);
+  await press("a");
+  expect(asked("routine.decide")).toEqual([]);
+  await settle();
+  // Refused, it stays, and can be answered again, with the word typed beside it.
+  await press("a");
+  expect(rows()).toEqual(["proposal:p1"]);
+  refuse = false;
+  useProposalNote.setState({ p1: " known since May " });
+  await press("d");
+  await press("d");
+  expect(asked("routine.decide")).toEqual([
+    { routine: "hunt", proposal: "p1", accept: true, note: undefined },
+    { routine: "hunt", proposal: "p1", accept: false, note: "known since May" },
+  ]);
+  // Answered, what its run did is to look at.
+  expect(rows()).toEqual(["finished:w"]);
+});
+
+domTest("without room to show it, no key answers a change an automation proposes", import.meta.path, async ({ render, until }) => {
+  width = 700;
+  const { asked } = await open(render, { given: proposing() });
+  await until(() => rows().length === 1);
+  await settle();
+  await press("a");
+  expect(asked("routine.decide")).toEqual([]);
+  expect(document.querySelector('[data-testid="inbox-keys"]')?.textContent).not.toContain("Accept");
 });
 
 domTest("nothing to do says so, with what is at work", import.meta.path, async ({ render }) => {

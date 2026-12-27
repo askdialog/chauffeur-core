@@ -23748,6 +23748,331 @@ fn first_prompt(d: &Daemon, chat_id: &str) -> String {
         .unwrap_or_default()
 }
 
+/// An active routine whose runs hunt a flaw, and the chat it was made from.
+async fn hunting(f: &Fixture) -> (String, String) {
+    use chauffeur_protocol::routines::RoutineCreateParams;
+    use chauffeurd::routines;
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let source = Box::pin(d.workspaces.create(CreateWorkspaceParams {
+        repos: vec!["repo-a".into()],
+        prompt: Some("Hunt a flaw".into()),
+        ..Default::default()
+    }))
+    .await
+    .unwrap()
+    .chat
+    .unwrap();
+    let made = RoutineCreateParams {
+        chat: source.id.clone(),
+        name: Some("Hunt".into()),
+    };
+    let routine = Box::pin(routines::create(d, made)).await.unwrap();
+    routines::set_active(d, &routine.id, true).await.unwrap();
+    (routine.id, source.id)
+}
+
+fn flaw(title: &str) -> chauffeur_protocol::routines::ProposedChange {
+    chauffeur_protocol::routines::ProposedChange {
+        title: title.into(),
+        evidence: "A test shows it.".into(),
+        impact: "An address leaks.".into(),
+        change: "1 file, 10 lines.".into(),
+        unverified: None,
+        question: "Is it a real flaw?".into(),
+        yes: Some("Yes, fix it".into()),
+        no: None,
+    }
+}
+
+/// Whether the chat is guarded as a run is, and not let out yet; none when it is no run's.
+async fn guarded(d: &Arc<Daemon>, chat: &str) -> Option<bool> {
+    let chat = d.chats.resolve(chat).unwrap();
+    let guard = chauffeurd::proposals::guard(d, &chat).await?;
+    assert!(guard.protected_branches.contains(&"main".to_string()));
+    assert_eq!(guard.trees[0].base, "origin/main");
+    Some(!guard.lifted_by.iter().any(|file| Path::new(file).exists()))
+}
+
+/// A call as whoever makes it, and the id its result gives at `id`.
+async fn called(
+    d: &Arc<Daemon>,
+    access: chauffeur_protocol::access::Access,
+    method: &str,
+    params: serde_json::Value,
+    id: &str,
+) -> String {
+    let call = serde_json::json!({ "method": method, "params": params });
+    let call = serde_json::from_value(call).unwrap();
+    let answer = Box::pin(chauffeurd::rpc::handle_from(d, access, call)).await;
+    answer
+        .unwrap()
+        .pointer(id)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn decide(
+    d: &Arc<Daemon>,
+    routine: &str,
+    accept: bool,
+    note: Option<&str>,
+) -> chauffeurd::Result<()> {
+    let open = chauffeurd::routines::get(d, routine).unwrap().proposal;
+    let params = chauffeur_protocol::routines::RoutineDecideParams {
+        routine: routine.into(),
+        proposal: open.unwrap().id,
+        accept,
+        note: note.map(Into::into),
+    };
+    Box::pin(chauffeurd::proposals::decide(d, params))
+        .await
+        .map(|_| ())
+}
+
+/// `record_answer`: a yes the run says was given in its chat.
+fn says_yes(d: &Daemon, chat: &str) -> chauffeurd::Result<()> {
+    let params = chauffeur_protocol::sidecar::ToolProposalAnswerParams {
+        chat_id: chat.into(),
+        accepted: true,
+        note: None,
+    };
+    chauffeurd::proposals::answered_in_chat(d, params)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_a_run_proposes_waits_for_the_user_before_it_goes_out() {
+    use chauffeurd::{proposals, routines};
+    let f = fixture(49810);
+    let d = &f.daemon;
+    let (routine, source) = hunting(&f).await;
+    let run = || async {
+        Box::pin(routines::run_now(d, &routine))
+            .await
+            .map(|run| run.chat_id)
+    };
+    let open = || routines::get(d, &routine).unwrap().proposal;
+    let last_said = |chat: &str| {
+        let last = d.store.last_events_of_type(chat, "user_message", 1);
+        serde_json::to_string(&last.unwrap()).unwrap()
+    };
+
+    // Only a run proposes, and only a run is guarded.
+    assert!(proposals::propose(d, &source, flaw("Elsewhere")).is_err());
+    assert_eq!(guarded(d, &source).await, None);
+    let first = run().await.unwrap();
+    assert!(first_prompt(d, &first).contains("`propose_change`"));
+    assert_eq!(guarded(d, &first).await, Some(true));
+
+    // Every part is said; proposed again, it replaces what waits.
+    assert!(proposals::propose(d, &first, flaw(" ")).is_err());
+    assert!(proposals::propose(d, &first, flaw(&"x".repeat(500))).is_err());
+    assert_eq!(open(), None);
+    proposals::propose(d, &first, flaw("A flaw")).unwrap();
+    proposals::propose(d, &first, flaw("The flaw, better said")).unwrap();
+    assert_eq!(open().unwrap().what.title, "The flaw, better said");
+    // The next run waits for the answer.
+    end_turn(d, &first);
+    let tomorrow = chrono::Local::now() + chrono::Duration::days(3);
+    routines::run_due(d, tomorrow).await.unwrap();
+    assert!(run().await.is_err());
+    assert_eq!(routines::history(d, &routine).unwrap().runs.len(), 1);
+
+    // Declined with nothing to undo: said in the chat, and to the next runs.
+    let before = last_said(&first);
+    decide(d, &routine, false, Some(" known ")).await.unwrap();
+    assert_eq!(open(), None);
+    assert_eq!(last_said(&first), before, "nothing asked of the agent");
+    assert!(
+        notices(d, &first)
+            .iter()
+            .any(|n| n.starts_with("The user answered “No”: known."))
+    );
+    assert_eq!(guarded(d, &first).await, Some(true));
+
+    // Declined with changes left in the worktree: the run undoes them.
+    let second = run().await.unwrap();
+    assert!(first_prompt(d, &second).contains("declined, “The flaw, better said”: known"));
+    proposals::propose(d, &second, flaw("Another")).unwrap();
+    end_turn(d, &second);
+    let home = routines::get(d, &routine).unwrap().workspace_id;
+    let tree = d.workspaces.get(&home).unwrap().worktrees[0].path.clone();
+    let draft = Path::new(&tree).join("draft.txt");
+    std::fs::write(&draft, "wip").unwrap();
+    decide(d, &routine, false, None).await.unwrap();
+    assert!(last_said(&second).contains("Put the worktrees back"));
+    std::fs::remove_file(&draft).unwrap();
+    // The answer reached it, its turn not told yet: the next run waits for that too.
+    assert!(run().await.is_err());
+    end_turn(d, &second);
+
+    // Declined while it works: it is told, whatever the worktree holds so far.
+    let third = run().await.unwrap();
+    proposals::propose(d, &third, flaw("Too soon")).unwrap();
+    decide(d, &routine, false, None).await.unwrap();
+    assert!(last_said(&third).contains("Put the worktrees back"));
+    end_turn(d, &third);
+
+    // Accepted, its tab closed meanwhile: it opens again and makes the change. An answer that
+    // cannot reach the run is taken back, as one a stopped daemon left on its way.
+    let fourth = run().await.unwrap();
+    proposals::propose(d, &fourth, flaw("A real one")).unwrap();
+    end_turn(d, &fourth);
+    d.chats.close(&fourth, false).await.unwrap();
+    let asked = open();
+    std::fs::write(f.root.join("start-fails"), "").unwrap();
+    assert!(decide(d, &routine, true, None).await.is_err());
+    assert_eq!(open(), asked);
+    assert_eq!(guarded(d, &fourth).await, Some(true));
+    std::fs::remove_file(f.root.join("start-fails")).unwrap();
+    let on_its_way = "UPDATE routine_proposals SET accepted = 1 WHERE decided_at IS NULL";
+    d.store.with(|c| c.execute(on_its_way, [])).unwrap();
+    assert_eq!(open(), None);
+    assert!(run().await.is_err());
+    assert!(proposals::propose(d, &fourth, flaw("Meanwhile")).is_err());
+    proposals::resume(d);
+    assert_eq!(open(), asked);
+    decide(d, &routine, true, Some("with a test"))
+        .await
+        .unwrap();
+    assert!(!d.chats.resolve(&fourth).unwrap().closed);
+    let told = last_said(&fourth);
+    assert!(told.contains("Yes, fix it\\nwith a test"), "{told}");
+    assert!(told.contains("open its pull request"), "{told}");
+    assert_eq!(guarded(d, &fourth).await, Some(false));
+    end_turn(d, &fourth);
+
+    // Deleted, it proposes nothing more: the next run no longer waits for it.
+    let fifth = run().await.unwrap();
+    assert!(first_prompt(d, &fifth).contains("accepted, “A real one”: with a test"));
+    proposals::propose(d, &fifth, flaw("Gone with its chat")).unwrap();
+    end_turn(d, &fifth);
+    d.chats.delete(&fifth, true).await.unwrap();
+    assert_eq!(open(), None);
+    run().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_user_says_yes_to_what_a_run_proposes() {
+    use chauffeur_protocol::access::Access;
+    use chauffeur_protocol::sidecar::ToolDelegateParams;
+    use chauffeurd::{proposals, routines};
+    let f = fixture(49830);
+    let d = &f.daemon;
+    let (routine, _) = hunting(&f).await;
+    let run = || async {
+        Box::pin(routines::run_now(d, &routine))
+            .await
+            .unwrap()
+            .chat_id
+    };
+    let says = async |access: Access, chat: &str, text: &str| {
+        let params = serde_json::json!({ "chat": chat, "text": text });
+        called(d, access, "chat.send", params, "/id").await
+    };
+
+    // A chat of theirs, from before any run, is no run's.
+    let home = routines::get(d, &routine).unwrap().workspace_id;
+    let chat = serde_json::json!({ "workspace": home, "prompt": "Fix it" });
+    let older = called(d, Access::Token, "chat.create", chat.clone(), "/id").await;
+
+    // The run does not answer for them, nor does another agent writing in its chat.
+    let first = run().await;
+    proposals::propose(d, &first, flaw("A flaw")).unwrap();
+    assert!(says_yes(d, &first).is_err());
+    says(Access::Agent, &first, "Yes, go on").await;
+    assert!(says_yes(d, &first).is_err());
+    says(Access::Phone, &first, "Yes, go on").await;
+    assert_eq!(
+        guarded(d, &first).await,
+        Some(true),
+        "a message is no answer"
+    );
+    says_yes(d, &first).unwrap();
+    assert_eq!(guarded(d, &first).await, Some(false));
+    assert!(says_yes(d, &first).is_err());
+    // What let that change out does not let the next one, nor does it answer for it.
+    proposals::propose(d, &first, flaw("Another")).unwrap();
+    assert_eq!(guarded(d, &first).await, Some(true));
+    assert!(says_yes(d, &first).is_err());
+
+    // What an agent starts for the run is guarded with it, and proposes nothing itself; what the
+    // user makes there is theirs.
+    let task = ToolDelegateParams {
+        chat_id: first.clone(),
+        prompt: "Fix it and open the pull request".into(),
+        ..Default::default()
+    };
+    let delegated = Box::pin(d.chats.tool_delegate(task)).await.unwrap().chat;
+    let child = serde_json::json!({ "repos": ["repo-a"], "parent": home, "prompt": "Fix it" });
+    let helper = called(d, Access::Agent, "chat.create", chat.clone(), "/id").await;
+    let below = called(
+        d,
+        Access::Agent,
+        "workspace.create",
+        child.clone(),
+        "/chat/id",
+    )
+    .await;
+    for chat in [&delegated, &helper, &below] {
+        assert_eq!(guarded(d, chat).await, Some(true));
+        assert!(proposals::propose(d, chat, flaw("Its own")).is_err());
+    }
+    let own = called(d, Access::Token, "chat.create", chat, "/id").await;
+    let under = called(d, Access::Token, "workspace.create", child, "/chat/id").await;
+    for chat in [&older, &own, &under] {
+        assert_eq!(guarded(d, chat).await, Some(false));
+    }
+
+    // Not given while a command of theirs holds up what is said to the run.
+    let flag = f.root.join("go");
+    let command = format!("while [ ! -e {} ]; do sleep 0.05; done", flag.display());
+    d.chats.shell(&first, &command).await.unwrap();
+    assert!(decide(d, &routine, true, None).await.is_err());
+    assert_eq!(guarded(d, &first).await, Some(true));
+    std::fs::write(&flag, "").unwrap();
+    shells_ended(d, &first, 1).await;
+    decide(d, &routine, true, None).await.unwrap();
+    // The yes is for all who work on the change.
+    for chat in [&first, &delegated, &helper, &below] {
+        assert_eq!(guarded(d, chat).await, Some(false));
+    }
+    end_turn(d, &first);
+
+    // Where nothing is proposed, the user writing directs the agent; another agent does not. The
+    // chats of the earlier run stay with it.
+    let second = run().await;
+    for (chat, kept) in [(&helper, false), (&below, false), (&second, true)] {
+        assert_eq!(guarded(d, chat).await, Some(kept));
+    }
+    says(Access::Agent, &second, "Push it").await;
+    assert_eq!(guarded(d, &second).await, Some(true));
+    says(Access::Private, &second, "Open the pull request").await;
+    assert_eq!(guarded(d, &second).await, Some(false));
+
+    // A message taken back before the agent read it is no turn to wait for.
+    end_turn(d, &second);
+    std::fs::remove_file(&flag).unwrap();
+    d.chats.shell(&second, &command).await.unwrap();
+    says(Access::Private, &second, "Never mind").await;
+    let last = d.store.last_events_of_type(&second, "user_message", 1);
+    let last = serde_json::to_value(&last.unwrap()[0].event).unwrap();
+    let id = last["event"]["message_id"].as_str().unwrap();
+    assert!(
+        d.chats
+            .withdraw_message(&second, id)
+            .await
+            .unwrap()
+            .withdrawn
+    );
+    std::fs::write(&flag, "").unwrap();
+    shells_ended(d, &second, 1).await;
+    run().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_routine_made_from_a_chat_runs_by_hand_then_catches_up_its_schedule_once() {
     use chauffeur_protocol::routines::{
@@ -23877,7 +24202,7 @@ async fn a_routine_made_from_a_chat_runs_by_hand_then_catches_up_its_schedule_on
     routines::run_due(d, tomorrow).await.unwrap();
     assert_eq!(routines::history(d, &routine.id).unwrap().runs.len(), 1);
     assert!(routines::run_now(d, &routine.id).await.is_err());
-    set_status("idle");
+    end_turn(d, &first.chat_id);
     // Meanwhile origin moved on: the clean worktree follows it.
     let seed = f.root.join("seed").join("repo-a");
     std::fs::write(seed.join("NEWS.md"), "new\n").unwrap();

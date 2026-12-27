@@ -224,6 +224,7 @@ export class CodexSession implements AgentSession {
         clones: this.params.source_clones ?? [],
         board: this.params.board_file,
         unattended: this.params.unattended?.protected_branches,
+        automation: this.params.automation,
       });
       server = this.deps.spawn({
         executable,
@@ -541,7 +542,7 @@ export class CodexSession implements AgentSession {
     };
     // A design chat adds no repo, delegates nothing and keeps no board: no Chauffeur tools. An
     // exploration's agent has no CLI: `session_ensure` is its `chauffeur session ensure`.
-    const tools = { delegate: this.params.delegate, sessionEnsure: this.params.read_only, browser };
+    const tools = { delegate: this.params.delegate, sessionEnsure: this.params.read_only, propose: !!this.params.automation, browser };
     const designTools = design && this.params.browser ? codexDesignBrowserTools() : [];
     this.threadSettings = { ...common, ...instructions(!design), dynamicTools: design ? designTools : codexChauffeurTools(tools) };
     const response = resumed

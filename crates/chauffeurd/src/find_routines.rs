@@ -224,6 +224,8 @@ impl Store {
 
 /// Find routines as it stands.
 pub fn info(d: &Daemon) -> Result<RoutineFindInfo> {
+    // Before the last one's result: one that ends in between is told as ended with it, or as running.
+    let running = RUNNING.lock().unwrap().clone();
     let last: Option<Last> = d
         .store
         .kv_get(LAST)?
@@ -242,7 +244,7 @@ pub fn info(d: &Daemon) -> Result<RoutineFindInfo> {
     // The new ones first, each kind the newest first.
     suggestions.sort_by_key(|s| s.state == RoutineSuggestionState::Later);
     Ok(RoutineFindInfo {
-        running: RUNNING.lock().unwrap().clone(),
+        running,
         last_ended_at: last.as_ref().map(|l| l.ended_at.clone()),
         last_error: last.as_ref().and_then(|l| l.error.clone()),
         last_found: last.and_then(|l| l.found),

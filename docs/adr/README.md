@@ -231,5 +231,6 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Ultracode is a switch of each Claude chat, off by default](ultracode-per-chat.md) | 2026-12-23 | accepted |
 | [A workspace whose agent left a task running shows working](running-tasks-show-the-workspace-working.md) | 2026-12-24 | accepted |
 | [Each agent compacts its chats its own way](agents-compact-their-own-way.md) | 2026-12-27 | accepted |
+| [An automation proposes a change; the pull request exists only after a yes](automations-propose.md) | 2026-12-27 | accepted |
 | [Daily reviews are archived once the weekly review has read them](daily-reviews-archived-once-read.md) | 2026-12-27 | accepted |
 | [The Inbox: what waits for the user, in one place](inbox.md) | 2026-12-27 | accepted |

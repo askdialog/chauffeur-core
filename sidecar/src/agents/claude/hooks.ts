@@ -17,9 +17,10 @@ import { DESIGN_READ_ONLY_DENIAL, READ_ONLY_DENIAL, writesOutsideTheCheckout } f
 import { boardWriteRefusal } from "../../guard/board-guard.ts";
 import { cloneCommandRefusal, cloneWriteRefusal, withRealPaths } from "../../guard/clone-guard.ts";
 import { ADD_REPO_DENIAL, runsChauffeurAddRepo, runsGitWorktreeAdd, WORKTREE_ADD_DENIAL } from "../../guard/worktree-guard.ts";
+import { automationRefusal, automationToolRefusal } from "../../guard/automation-guard.ts";
 import { unattendedRefusal, unattendedToolRefusal } from "../../guard/unattended-guard.ts";
 import { errorMessage } from "../../log.ts";
-import type { SourceClone } from "../../protocol.ts";
+import type { AutomationGuard, SourceClone } from "../../protocol.ts";
 import type { SessionHost } from "../agent.ts";
 
 /** Seconds the CLI waits for the daemon to create or remove a worktree (fetch + setup can be slow). */
@@ -51,6 +52,7 @@ export function buildHooks(
   board?: string,
   unattended?: string[],
   readOnlyTool: ReadOnlyTool = async () => false,
+  automation?: AutomationGuard,
 ): Hooks {
   const worktreeCreate: HookCallback = async (input) => {
     if (input.hook_event_name !== "WorktreeCreate") return {};
@@ -80,10 +82,12 @@ export function buildHooks(
         ? [guardWorktreeAdd, guardAddRepo, guardReadOnly]
         : [guardWorktreeAdd, guardAddRepo];
   if (unattended) bash.push(guardUnattended(unattended));
+  if (automation) bash.push(bashGuardOf((command) => automationRefusal(command, automation)));
   const preToolUse: HookCallbackMatcher[] = [{ matcher: "Bash", hooks: bash }];
   // A review fix's chat: no MCP tool but Chauffeur's and read-only ones, whatever the permission
   // mode allows.
   if (unattended) preToolUse.push({ hooks: [guardUnattendedTools(readOnlyTool)] });
+  if (automation) preToolUse.push({ hooks: [guardAutomationTools(automation, readOnlyTool)] });
   // Every tool, no matcher: the guards pick the file-writing ones (and Bash) by name themselves.
   // A confined session's guard says why the board is refused, rather than why its own folder
   // is the only one it writes.
@@ -108,10 +112,24 @@ export const guardAddRepo: HookCallback = bashGuard(runsChauffeurAddRepo, ADD_RE
 
 /** PreToolUse on Bash, in a review fix's chat: denies merges, pushes to a base branch and forge writes but a draft. */
 export function guardUnattended(protectedBranches: string[]): HookCallback {
+  return bashGuardOf((command) => unattendedRefusal(command, protectedBranches));
+}
+
+function bashGuardOf(refusalOf: (command: string) => string | undefined): HookCallback {
   return async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
     const command = commandOf(input.tool_input);
-    const refusal = command === undefined ? undefined : unattendedRefusal(command, protectedBranches);
+    const refusal = command === undefined ? undefined : refusalOf(command);
+    return refusal === undefined ? {} : denied(refusal);
+  };
+}
+
+/** PreToolUse on every tool, in a routine's run: denies the MCP tools that send a change out before the user's yes. */
+export function guardAutomationTools(guard: AutomationGuard, readOnlyTool: ReadOnlyTool): HookCallback {
+  return async (input) => {
+    if (input.hook_event_name !== "PreToolUse") return {};
+    if (automationToolRefusal(input.tool_name, guard) === undefined) return {};
+    const refusal = automationToolRefusal(input.tool_name, guard, await readOnlyTool(input.tool_name));
     return refusal === undefined ? {} : denied(refusal);
   };
 }

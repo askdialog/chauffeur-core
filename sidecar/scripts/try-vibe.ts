@@ -40,6 +40,8 @@ const host: SessionHost = {
       { name: "analytics", description: "Dashboards", path: null },
     ],
   }) as never,
+  propose: async () => {},
+  recordAnswer: async () => {},
   sessionEnsure: async () => {
     throw new Error("declared sessions require the Chauffeur daemon");
   },

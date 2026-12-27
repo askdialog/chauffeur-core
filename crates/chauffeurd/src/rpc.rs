@@ -29,6 +29,18 @@ use crate::{Daemon, Error, Result, diff, files, inbox, models, open, prs, sectio
 /// A call as the connection that made it. The phone's decisions on Reviews are checked as the
 /// phone's (`reviews::PERMISSIONS_STAY_ON_THE_MAC`), and its Reviews answers carry what it shows.
 pub async fn handle_from(daemon: &Arc<Daemon>, access: Access, call: ClientCall) -> Result<Value> {
+    let wrote = match access {
+        Access::Agent => None,
+        _ => crate::proposals::written_by(&call),
+    };
+    let value = answer_from(daemon, access, call).await?;
+    if let Some(wrote) = wrote {
+        crate::proposals::user_wrote(daemon, wrote, &value);
+    }
+    Ok(value)
+}
+
+async fn answer_from(daemon: &Arc<Daemon>, access: Access, call: ClientCall) -> Result<Value> {
     if access != Access::Phone {
         return handle(daemon, call).await;
     }
@@ -355,6 +367,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::RoutineUpdateSettings(_)
         | ClientCall::RoutineRun(_)
         | ClientCall::RoutineSetActive(_)
+        | ClientCall::RoutineDecide(_)
         | ClientCall::RoutineHistory(_)
         | ClientCall::RoutineDelete(_)
         | ClientCall::RoutineSuggestions(_)
@@ -1530,6 +1543,9 @@ fn handle_routine(
             }
             ClientCall::RoutineRun(params) => {
                 to_value(crate::routines::run_now(daemon, &params.routine).await?)
+            }
+            ClientCall::RoutineDecide(params) => {
+                to_value(crate::proposals::decide(daemon, params).await?)
             }
             ClientCall::RoutineSetActive(params) => {
                 to_value(crate::routines::set_active(daemon, &params.routine, params.active).await?)
