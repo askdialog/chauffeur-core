@@ -122,6 +122,11 @@ advice. Every Sunday at 18:00, an active week's separate weekly review synthesiz
 of reports and proposes one to three experiments with observable success measures. It uses the
 daily review's enablement and model, waits for ongoing daily reports, catches up after sleep,
 and lives in the same Daily reviews section. Archived or deleted reviews are not recreated.
+Once a weekly review has given its report, the daemon archives the daily reviews up to its Sunday,
+without force: Report history keeps them. One at work, waiting for the user, pinned or with a child
+workspace stays, and goes with a later week's; a weekly review that failed archives nothing
+(decided with Justin 2026-12-27, see
+[daily-reviews-archived-once-read](adr/daily-reviews-archived-once-read.md)).
 
 Recommendations keep their original date, evidence, next check and status (proposed, decided,
 tried, observed effect, or effect unknown). Adoption requires an explicit user decision or

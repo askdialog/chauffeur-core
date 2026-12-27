@@ -99,6 +99,23 @@ impl Store {
         })
     }
 
+    /// The daily reviews up to `last` that can leave the list: ready, not pinned, with no child
+    /// workspace of their own, none of their chats at work or waiting for the user.
+    fn settled_dailies(&self, last: &str) -> Result<Vec<String>> {
+        self.with(|c| {
+            c.prepare(
+                "SELECT w.id FROM daily_reviews r JOIN workspaces w ON w.id = r.workspace_id
+                 WHERE r.day <= ?1 AND w.state = 'ready' AND w.pinned = 0
+                 AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.workspace_id = w.id
+                   AND c.status IN ('starting','working','needs_input'))
+                 AND NOT EXISTS (SELECT 1 FROM workspaces k WHERE k.parent_id = w.id AND k.state != 'archived')
+                 ORDER BY r.day",
+            )?
+            .query_map([last], |r| r.get(0))?
+            .collect()
+        })
+    }
+
     fn export_review_events(
         &self,
         chat: &str,
@@ -277,10 +294,33 @@ async fn run_weekly_due(
         {
             tracing::warn!(%error, week = %week, "could not tell the phone the weekly review is ready");
         }
+        let read = *week;
         *week = *week + Days::new(7);
         d.store.kv_set(WEEKLY_CURSOR, &week.to_string())?;
+        if let Err(error) = archive_read_dailies(d, read).await {
+            tracing::warn!(%error, week = %read, "could not archive the daily reviews the weekly one read");
+        }
     }
     Ok(true)
+}
+
+/// Archives the daily reviews the weekly one of `week` read: Report history keeps them. Nothing
+/// leaves when that review gave no report. One left behind (at work, waiting for the user,
+/// pinned, with a child workspace, or refused) goes with a later week's.
+async fn archive_read_dailies(d: &Daemon, week: NaiveDate) -> Result<()> {
+    if !crate::reviews::weekly_reported(d, week)? {
+        return Ok(());
+    }
+    for id in d.store.settled_dailies(&week.to_string())? {
+        if d.shutdown.is_cancelled() {
+            break;
+        }
+        // Without force: an agent or a subagent that went back to work meanwhile is not cut.
+        if let Err(error) = Box::pin(d.workspaces.archive(&id, false)).await {
+            tracing::warn!(%error, workspace = id, "a daily review was not archived");
+        }
+    }
+    Ok(())
 }
 
 // A started session can still look idle before its first TurnStarted reaches the daemon.
@@ -815,6 +855,111 @@ mod tests {
         let again = section(&d).unwrap();
         assert!(crate::sections::resolve(&d, &again).unwrap().folded);
         assert_eq!(crate::sections::list(&d).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_daily_reviews_a_weekly_one_read_are_archived() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths::new(
+            dir.path().join("home"),
+            dir.path().join("workspaces"),
+            dir.path().join("repos"),
+        );
+        paths.ensure().unwrap();
+        std::fs::write(&paths.settings, "linear_enabled = false\n").unwrap();
+        let d = Daemon::open(paths).unwrap();
+        let week: NaiveDate = "2026-12-20".parse().unwrap();
+        // A review's workspace, its one chat in `status`, its report told by `turn` when it ended.
+        let review = |kind: ReviewKind, day: &str, status: &str, turn: Option<&str>| {
+            let id = format!("{}-{day}", kind.label());
+            let path = dir.path().join("workspaces").join(&id);
+            std::fs::create_dir_all(&path).unwrap();
+            d.store
+                .with(|c| {
+                    c.execute(
+                        "INSERT INTO workspaces(id,slug,path,branch,state,created_at,explore) VALUES (?1,?1,?2,'','ready','2026-12-20T18:00:00.000Z',1)",
+                        params![id, path.to_string_lossy()],
+                    )?;
+                    c.execute(
+                        "INSERT INTO chats(id,workspace_id,agent,permission_mode,status,created_at) VALUES (?1,?1,'claude','auto',?2,'2026-12-20T18:00:00.000Z')",
+                        params![id, status],
+                    )?;
+                    c.execute(
+                        &format!("INSERT INTO {}(day,workspace_id) VALUES (?1,?2)", kind.table()),
+                        params![day, id],
+                    )
+                })
+                .unwrap();
+            for event in turn.map_or(vec![], |outcome| {
+                vec![
+                    serde_json::json!({"type":"assistant_text","text":"The report."}),
+                    serde_json::json!({"type":"turn_ended","outcome":outcome}),
+                ]
+            }) {
+                let ts = "2026-12-20T18:10:00.000Z";
+                let payload = serde_json::json!({"ts":ts,"event":{"scope":"chat","workspace_id":id,"chat_id":id,"event":event}});
+                d.store
+                    .append_event(ts, Some(&id), Some(&id), false, &payload.to_string())
+                    .unwrap();
+            }
+            id
+        };
+        let state = |id: &str| d.store.find_workspace(id).unwrap().unwrap().state;
+        let read = review(ReviewKind::Daily, "2026-12-14", "idle", Some("success"));
+        let failed = review(ReviewKind::Daily, "2026-12-15", "error", None);
+        let asks = review(ReviewKind::Daily, "2026-12-16", "needs_input", None);
+        let works = review(ReviewKind::Daily, "2026-12-17", "working", None);
+        let kept = review(ReviewKind::Daily, "2026-12-18", "idle", Some("success"));
+        let parent = review(ReviewKind::Daily, "2026-12-19", "idle", Some("success"));
+        let next_week = review(ReviewKind::Daily, "2026-12-21", "idle", Some("success"));
+        let earlier = review(ReviewKind::Weekly, "2026-12-13", "idle", Some("success"));
+        d.store
+            .with(|c| c.execute("UPDATE workspaces SET pinned = 1 WHERE id = ?1", [&kept]))
+            .unwrap();
+        d.store.with(|c| c.execute("INSERT INTO workspaces(id,slug,path,branch,parent_id,state,created_at) VALUES ('fix','fix','/tmp/fix','fix',?1,'ready','2026-12-20T18:00:00.000Z')", [&parent])).unwrap();
+
+        // The week had no weekly review, or it failed: nothing read them.
+        archive_read_dailies(&d, week).await.unwrap();
+        assert_eq!(state(&read), WorkspaceState::Ready);
+        let weekly = review(ReviewKind::Weekly, "2026-12-20", "error", Some("error"));
+        archive_read_dailies(&d, week).await.unwrap();
+        assert_eq!(state(&read), WorkspaceState::Ready);
+
+        d.store
+            .with(|c| c.execute("UPDATE chats SET status = 'idle' WHERE id = ?1", [&weekly]))
+            .unwrap();
+        let ts = "2026-12-20T18:20:00.000Z";
+        for event in [
+            serde_json::json!({"type":"assistant_text","text":"The weekly report."}),
+            serde_json::json!({"type":"turn_ended","outcome":"success"}),
+        ] {
+            let payload = serde_json::json!({"ts":ts,"event":{"scope":"chat","workspace_id":weekly,"chat_id":weekly,"event":event}});
+            d.store
+                .append_event(
+                    ts,
+                    Some(&weekly),
+                    Some(&weekly),
+                    false,
+                    &payload.to_string(),
+                )
+                .unwrap();
+        }
+        archive_read_dailies(&d, week).await.unwrap();
+        for id in [&read, &failed] {
+            assert_eq!(state(id), WorkspaceState::Archived, "{id}");
+        }
+        // Left: what waits for the user or works, what they kept or built on, and what this week
+        // did not read. The weekly reviews themselves stay.
+        for id in [&asks, &works, &kept, &parent, &next_week, &earlier, &weekly] {
+            assert_eq!(state(id), WorkspaceState::Ready, "{id}");
+        }
+
+        // Answered since, it goes with the next weekly review.
+        d.store
+            .with(|c| c.execute("UPDATE chats SET status = 'idle' WHERE id = ?1", [&asks]))
+            .unwrap();
+        archive_read_dailies(&d, week).await.unwrap();
+        assert_eq!(state(&asks), WorkspaceState::Archived);
     }
 
     #[tokio::test]

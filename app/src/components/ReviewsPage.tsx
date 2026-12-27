@@ -1209,6 +1209,7 @@ function History({ info, open }: { info: ReviewsInfo; open: OpenSource }) {
         {info.projection && <SourceCoverageNote coverage={coverageSummary(info.projection.source_coverage)} className="mt-1" />}
         <p className="mt-1 text-muted">
           Daily analyses read the 7 prior calendar days and the latest weekly synthesis within 28 days. Weekly analyses read 4 weeks. These windows are fixed.
+          Daily reviews are archived once the weekly one has read them: they stay listed and readable here.
         </p>
       </div>
 
