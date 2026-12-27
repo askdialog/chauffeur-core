@@ -5248,6 +5248,20 @@ pub enum PushProvider {
     Fcm,
     Apns,
 }
+/// Which of its Macs this one is, for a phone that may have several: its notifications carry it, so
+/// that a tap opens them on the Mac they come from.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct PushMac {
+    /// Drawn at random by the phone for this Mac, it means nothing to anyone else: 16 characters of
+    /// base64url, so that a conversation's identifier fits beside it in what Apple takes.
+    pub tag: String,
+    /// What the phone's user calls this Mac, shown before the workspace's name and only while that
+    /// one may be. Absent from a phone that has this Mac alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+}
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
 #[ts(export)]
 pub struct PushRegistration {
@@ -5256,6 +5270,9 @@ pub struct PushRegistration {
     pub provider: Option<PushProvider>,
     pub token: String,
     pub preferences: PushPreferences,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mac: Option<PushMac>,
 }
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
 #[ts(export)]
@@ -5265,15 +5282,29 @@ pub struct PushConfigureParams {
     pub provider: Option<PushProvider>,
     pub token: Option<String>,
     pub preferences: PushPreferences,
+    /// Replaced each time, and kept only while notifications are on: a phone build that predates it
+    /// drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mac: Option<PushMac>,
+}
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct MacNameResult {
+    /// As its owner reads it in System Settings, `MacBook Pro de Nadia`; null when it has none.
+    pub name: Option<String>,
 }
 methods! {
     /// What the phone asks the mobile host itself, beside the daemon's methods it forwards: the
-    /// phone's own push notifications, kept by the daemon under `remote.push_*`.
+    /// phone's own push notifications, kept by the daemon under `remote.push_*`, and what this Mac
+    /// is called, for a phone that has several.
     pub enum MobileHostCall / MobileHostMethod {
         #[serde(rename = "push.status")]
         PushStatus(EmptyParams) -> PushPreferences,
         #[serde(rename = "push.configure")]
         PushConfigure(PushConfigureParams) -> PushPreferences,
+        #[serde(rename = "mac.name")]
+        MacName(EmptyParams) -> MacNameResult,
     }
 }
 

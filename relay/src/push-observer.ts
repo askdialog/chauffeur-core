@@ -145,7 +145,7 @@ export class PushObserver {
         }
         if(this.stopped || !this.devices().some(d=>d.info.id===device.info.id && d.push?.preferences.enabled))continue;
         const url=new URL(device.info.relay);url.protocol=url.protocol==="wss:"?"https:":"http:";url.pathname=`/v1/devices/${device.info.id}/push`;
-        const post=()=>this.send(url,{method:"POST",headers:{Authorization:`Bearer ${device.host_token}`,"Content-Type":"application/json"},body:JSON.stringify({provider:push.provider ?? "fcm",token:push.token,kind,language:pref.language,workspace:pref.show_workspace?workspace:undefined,...about}),signal:AbortSignal.timeout(8000)});
+        const post=()=>this.send(url,{method:"POST",headers:{Authorization:`Bearer ${device.host_token}`,"Content-Type":"application/json"},body:JSON.stringify({provider:push.provider ?? "fcm",token:push.token,kind,language:pref.language,workspace:pref.show_workspace?workspace:undefined,...about,mac:push.mac?.tag,mac_name:pref.show_workspace?push.mac?.name:undefined}),signal:AbortSignal.timeout(8000)});
         let response=await post();
         if(response.status===429) { await new Promise(resolve=>setTimeout(resolve,RELAY_PAUSE_MS)); if(this.stopped)throw new Error("Host stopped"); response=await post(); }
         if(response.status===410) { await this.daemon.call("remote.push_set",{device_id:device.info.id,config:{token:null,preferences:{...pref,enabled:false}}}); }

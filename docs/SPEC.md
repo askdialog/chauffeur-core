@@ -763,7 +763,9 @@ state. Device-trust RPCs are available only over the private Unix socket, includ
 when a TCP client has the local app token, and not to an agent (see the socket's callers below). A five-minute QR still bootstraps trust, with explicit Mac approval. Only
 inside that encrypted connection does the phone receive its reconnect profile:
 the two pinned identities, a per-device secret and relay role credential. It keeps
-one saved Mac in device-only SecureStore, never in Zustand or conversation state.
+its saved Macs in device-only SecureStore, never in Zustand or conversation state, and
+has a session with one of them at a time (several since 2026-12-27, see
+docs/adr/several-macs-on-the-phone.md).
 Every reconnect uses a fresh Noise handshake, a distinct resume prologue and
 mutual identity pins. Relay credentials alone cannot impersonate either device.
 

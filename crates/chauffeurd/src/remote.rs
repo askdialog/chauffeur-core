@@ -162,6 +162,21 @@ impl RemoteTrust {
         {
             return Err(Error::BadRequest("Invalid push registration".into()));
         }
+        if let Some(mac) = &params.config.mac
+            && !(mac.tag.len() == 16
+                && mac
+                    .tag
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                && mac.name.as_ref().is_none_or(|name| {
+                    (1..=40).contains(&name.chars().count()) && !name.chars().any(char::is_control)
+                }))
+        {
+            return Err(Error::BadRequest(
+                "A Mac's tag is 16 base64url characters, and its name 1 to 40 characters on one line"
+                    .into(),
+            ));
+        }
         let _guard = self.lock.lock().unwrap();
         let mut state = self.load()?;
         let device = state
@@ -198,6 +213,8 @@ impl RemoteTrust {
                 provider,
                 token,
                 preferences: prefs.clone(),
+                // Nothing of the phone's Macs stays here once it takes no notification.
+                mac: params.config.mac.filter(|_| prefs.enabled),
             });
         }
         self.save(&state)?;
@@ -301,6 +318,7 @@ mod push_tests {
                 token,
                 provider,
                 preferences: preferences.clone(),
+                mac: None,
             },
         };
         assert!(
@@ -340,6 +358,74 @@ mod push_tests {
         );
     }
     #[test]
+    fn a_phone_with_several_macs_names_this_one_until_it_registers_without_it() {
+        use chauffeur_protocol::client::PushMac;
+        let folder = tempfile::tempdir().expect("temporary folder");
+        let path = folder.path().join("trust.db");
+        let trust = RemoteTrust::new(Store::open(&path).expect("temporary store"));
+        let device = trust
+            .approve(RemoteApproveParams {
+                peer_id: format!("12D3KooW{}", "A".repeat(44)),
+                name: "Pixel".into(),
+                relay: "wss://relay.example".into(),
+            })
+            .expect("approved phone");
+        let set = |mac: Option<(&str, Option<&str>)>| RemotePushParams {
+            device_id: device.info.id.clone(),
+            config: PushConfigureParams {
+                provider: None,
+                token: Some("private_fcm_token_123456".into()),
+                preferences: PushPreferences {
+                    enabled: true,
+                    ..Default::default()
+                },
+                mac: mac.map(|(tag, name)| PushMac {
+                    tag: tag.into(),
+                    name: name.map(Into::into),
+                }),
+            },
+        };
+        let kept = |trust: &RemoteTrust| {
+            trust.load().expect("saved trust").devices[0]
+                .push
+                .as_ref()
+                .expect("push registration")
+                .mac
+                .clone()
+        };
+        let tag = "Zx3-qT_0aB9kLm2p";
+        trust
+            .push_set(set(Some((tag, Some("Perso")))))
+            .expect("a named Mac");
+        drop(trust);
+        let trust = RemoteTrust::new(Store::open(&path).expect("reopened store"));
+        let named = Some(PushMac {
+            tag: tag.into(),
+            name: Some("Perso".into()),
+        });
+        assert_eq!(kept(&trust), named);
+        for bad in [
+            ("Perso", None),
+            ("Zx3-qT_0aB9kLm2 ", None),
+            (tag, Some("")),
+            (tag, Some("two\nlines")),
+            (tag, Some("n".repeat(41).as_str())),
+        ] {
+            assert!(trust.push_set(set(Some(bad))).is_err(), "{bad:?}");
+        }
+        assert_eq!(kept(&trust), named, "a refusal changes nothing");
+        trust
+            .push_set(set(None))
+            .expect("a phone that knows one Mac only");
+        assert_eq!(kept(&trust), None);
+        let mut off = set(Some((tag, Some("Perso"))));
+        trust.push_set(off.clone()).expect("named again");
+        assert_eq!(kept(&trust), named);
+        off.config.preferences.enabled = false;
+        trust.push_set(off).expect("notifications turned off");
+        assert_eq!(kept(&trust), None, "nothing more to say of this Mac");
+    }
+    #[test]
     fn push_is_private_persisted_and_removed_with_device_trust() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("trust.db");
@@ -366,6 +452,7 @@ mod push_tests {
                     provider: Default::default(),
                     token: Some(token.into()),
                     preferences: prefs.clone(),
+                    mac: None,
                 },
             })
             .unwrap();
@@ -390,6 +477,7 @@ mod push_tests {
                     provider: Default::default(),
                     token: None,
                     preferences: prefs,
+                    mac: None,
                 },
             })
             .unwrap();

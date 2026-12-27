@@ -23,7 +23,7 @@ phone (Expo app) ── Noise XX over WSS ── relay (opaque) ── Mac mobil
 - The relay forwards ciphertext only: it cannot read commands, conversations or attachments. It runs where its operator deploys it (`relay/deploy/gcp.sh` provisions one on GCP, on a reserved public IPv4 with a public IP certificate or on a hostname). Core names no relay: `[mobile] relay` in `settings.toml` (Settings › Mobile) is empty by default, and mobile access stays off until it is set.
 - Pairing is a five-minute QR shown in a native window of the Mac app, approved on the Mac. Approved devices (16 at most) reconnect with a fresh, mutually pinned Noise handshake; the Mac revokes them from its pairing page.
 - The daemon supervises the bundled `chauffeur-mobile-host` once mobile access is on (Settings › Mobile). The host forwards an allowlist of RPCs over the daemon's private Unix socket: no terminals, files or settings, no workspace mutation but creating one and merging a pull request that is ready ([decision](adr/mobile-inbox-and-merging.md)), and the phone never receives the daemon's token.
-- Push (FCM on Android, APNs on iOS) is opt-in per category and carries no conversation content; workspace names only if the user allows it. It carries the identifiers of its conversation and workspace, so that a tap opens them ([decision](adr/phone-notifications-open-their-conversation.md)).
+- Push (FCM on Android, APNs on iOS) is opt-in per category and carries no conversation content; workspace names only if the user allows it. It carries the identifiers of its conversation and workspace, so that a tap opens them ([decision](adr/phone-notifications-open-their-conversation.md)), and the tag the phone gave this Mac, so that it opens them on the right one ([several Macs](#several-macs)).
 
 ## Delivery notes
 
@@ -104,6 +104,16 @@ required `prompt`, `agent`, `model`, `effort`, `fast`, `name` and `branch`, noth
 `state_changed`, `progress`, `warning`, `worktree_added` and `transfer` events and its setup
 scripts' `process_*` events, never terminal, run or archive output. See
 [the decision](adr/mobile-workspace-creation.md).
+
+## Several Macs
+
+The phone keeps several paired Macs and has a session with one at a time ([decision](adr/several-macs-on-the-phone.md)). Each Mac knows only its own phones, and nothing of the phone's other Macs.
+
+- `push.configure` takes `mac`, `{ tag, name? }`: 16 characters of base64url drawn by the phone for this Mac, and the name its user gave it, sent once the phone has two Macs or more and only while workspace names may show. The daemon keeps it with the registration, and drops it when the phone registers without it or turns its notifications off.
+- The host adds them to each push (`mac`, and `mac_name` while workspace names may show); the relay takes only that format. The tag is in the notification's data and in its thread (`chauffeur-<tag>.<conversation>`), since Android tells the app only the thread of a notification still shown.
+- `mac.name`, which the host answers itself, gives the computer's name as macOS shows it.
+
+A daemon, a host or a relay from before this drops the tag in silence: redeploy the relay for it to pass.
 
 ## Dictation
 
