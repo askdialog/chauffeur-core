@@ -34,16 +34,38 @@ const LOGIN_KEY: &str = "gh_login";
 /// 45 MB that asks GitHub: a round of the sidebar's pull requests after a night's sleep would
 /// otherwise start one per clone, then one per worktree of every workspace whose PRs changed.
 const CLI_AT_ONCE: usize = 3;
+/// What such a call may take: one that stalls (a connection the machine's sleep cut) never ends by
+/// itself, and would keep its turn, and whoever waits for its answer, for good.
+const CLI_LIMIT: Duration = Duration::from_secs(120);
 
-/// A turn to run a short forge CLI call (a read, a merge, a comment): it waits while
-/// [`CLI_AT_ONCE`] others run. Long ones (a sign-in, a download, a clone) take none, so as not to
-/// hold the reads up.
-pub(crate) async fn cli_turn() -> tokio::sync::SemaphorePermit<'static> {
+/// Runs a short forge CLI call (a read, a merge, a comment) to its end: it waits while
+/// [`CLI_AT_ONCE`] others run, and is stopped past [`CLI_LIMIT`]. Long ones (a sign-in, a download,
+/// a clone) do not come here, so as not to hold the reads up.
+pub(crate) async fn cli_output(command: &mut Command) -> std::io::Result<std::process::Output> {
+    cli_output_within(command, CLI_LIMIT).await
+}
+
+/// As `cli_output`, for a call that may take longer.
+pub(crate) async fn cli_output_within(
+    command: &mut Command,
+    limit: Duration,
+) -> std::io::Result<std::process::Output> {
     static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(CLI_AT_ONCE);
-    TURNS
+    let _turn = TURNS
         .acquire()
         .await
-        .expect("the forge CLI turns are never closed")
+        .expect("the forge CLI turns are never closed");
+    command.stdin(Stdio::null()).kill_on_drop(true);
+    match tokio::time::timeout(limit, crate::git::output(command)).await {
+        Ok(output) => output,
+        Err(_) => {
+            let late = format!(
+                "no answer within {} seconds: it was stopped",
+                limit.as_secs()
+            );
+            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, late))
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -470,15 +492,8 @@ pub(crate) fn last_line(output: &[u8]) -> String {
 /// The account `gh` is signed in to on github.com, with its organizations; none when signed out,
 /// or when GitHub refuses the token.
 async fn read_account(gh: &Path, env: &BTreeMap<String, String>) -> Account {
-    let _turn = cli_turn().await;
-    let run = |args: &'static [&'static str]| {
-        Command::new(gh)
-            .args(args)
-            .env_clear()
-            .envs(env)
-            .stdin(Stdio::null())
-            .output()
-    };
+    let run =
+        async |args: &[&str]| cli_output(Command::new(gh).args(args).env_clear().envs(env)).await;
     // Older user-installed gh versions have neither `auth status --active` nor `--json`.
     // Asking /user also verifies the credential gh actually uses, including an environment token.
     let login = match run(&["api", "--hostname", HOST, "user"]).await {
@@ -615,6 +630,21 @@ pub(crate) fn github_repo(url: &str) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_forge_call_that_stalls_is_stopped_and_gives_its_turn_back() {
+        let limit = Duration::from_millis(200);
+        let stalled = (0..CLI_AT_ONCE)
+            .map(|_| async { cli_output_within(Command::new("sleep").arg("30"), limit).await });
+        for output in futures_util::future::join_all(stalled).await {
+            assert_eq!(output.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        }
+        // Its answer is read even when a process it left behind keeps its output open.
+        let mut answers = Command::new("sh");
+        let answers = answers.args(["-c", "sleep 30 & echo there"]);
+        let output = cli_output_within(answers, Duration::from_secs(10)).await;
+        assert_eq!(output.unwrap().stdout, b"there\n");
+    }
 
     #[test]
     fn the_one_time_code_is_read_from_what_gh_prints() {
