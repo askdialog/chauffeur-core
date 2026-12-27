@@ -59,12 +59,12 @@ export function AutomationRuns({
       {others.length > 0 && (
         <ul className="overflow-hidden rounded-lg border border-line bg-panel">
           {others.slice(0, count).map(({ run, chat, state }) => (
-            <li key={run.chat_id} className="border-b border-line last:border-b-0">
+            <li key={run.chat_id} className="border-b border-line first:rounded-t-[7px] last:rounded-b-[7px] last:border-b-0">
               <button
                 type="button"
                 disabled={state === "deleted"}
                 onClick={() => void openConversation(routine, run.chat_id, run.closed)}
-                className="flex min-h-10 w-full items-center gap-2.5 px-3.5 text-left hover:bg-hover focus-visible:-outline-offset-1 disabled:opacity-60"
+                className="flex min-h-10 w-full items-center gap-2.5 rounded-[inherit] px-3.5 text-left hover:bg-hover focus-visible:-outline-offset-1 disabled:opacity-60"
                 data-testid="run"
               >
                 <span className="w-[122px] shrink-0 text-[12px] text-muted">{dayText(run.started_at, now)}</span>

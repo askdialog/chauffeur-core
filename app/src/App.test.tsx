@@ -1,0 +1,56 @@
+import { expect, mock, spyOn } from "bun:test";
+import type { WorkspaceInfo } from "@chauffeur/protocol";
+import { act } from "react";
+import type { AppState } from "@/state/app";
+import { domTest } from "@/test/dom";
+
+domTest("without a workspace to show, the app opens on the Inbox", import.meta.path, async ({ render }) => {
+  Object.assign(globalThis, {
+    CSS: window.CSS,
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+  });
+  // Each domTest runs in a process of its own, the only one these mocks reach.
+  void mock.module("@/components/WorkspaceView", () => ({ WorkspaceView: () => <p>The workspace</p> }));
+  const { client, useApp } = await import("@/state/app");
+  spyOn(client, "start").mockImplementation(() => {});
+  spyOn(client, "subscribe").mockReturnValue({ lastSeq: null, close: () => {} } as never);
+  spyOn(client, "call").mockImplementation((async () => ({ shares: [], agents: [], workspaces: [], later: [] })) as never);
+  const { App } = await import("@/App");
+  const { isMac } = await import("@/lib/keys");
+  const shop = { id: "shop", slug: "shop", title: "Shop", state: "ready", activity: "idle", unread: false, running_tasks: 0, tickets: [], worktrees: [], position: 0, created_at: "2026-12-27T08:00:00Z" } as unknown as WorkspaceInfo;
+  const show = (given: Partial<AppState>) => act(async () => useApp.setState(given));
+  const main = () => document.querySelector("main")!.textContent!;
+  const entry = () => document.querySelector('[data-testid="inbox-entry"]')!.className;
+
+  useApp.setState({ workspacesLoaded: true, workspaces: { shop }, selectedId: null, page: null, connection: { status: "open" } as never });
+  await render(<App />);
+  expect(main()).toContain("Nothing waits for you");
+  expect(main()).not.toContain("No workspace selected");
+  const lit = entry();
+  await show({ selectedId: "shop" });
+  expect(main()).toBe("The workspace");
+  // The sidebar says where the user is, as when they open the Inbox themselves.
+  expect(entry()).not.toBe(lit);
+  await show({ page: "inbox" });
+  expect(entry()).toBe(lit);
+
+  // The Inbox's own key goes back to what it was opened from.
+  const inboxKey = () => act(async () => void window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "i", code: "KeyI", metaKey: isMac, ctrlKey: !isMac, cancelable: true })));
+  await show({ page: "sharing" });
+  await inboxKey();
+  expect(useApp.getState().page).toBe("inbox");
+  await inboxKey();
+  expect(useApp.getState().page).toBe("sharing");
+
+  // Its workspace archived with no other to show.
+  await show({ page: null, selectedId: null });
+  expect(main()).toContain("Nothing waits for you");
+  // The very first launch keeps its welcome, and an app whose list is not read says so.
+  await show({ workspaces: {} });
+  expect(main()).toContain("Welcome to Chauffeur");
+  await show({ workspacesLoaded: false, connection: { status: "connecting", attempt: 3 } as never });
+  expect(main()).toContain("Workspaces unavailable while disconnected");
+});

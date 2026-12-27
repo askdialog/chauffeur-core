@@ -129,6 +129,9 @@ impl MobileHost {
             )),
         }
     }
+    pub fn enabled(&self, store: &Store) -> Result<bool> {
+        Ok(self.config(store)?.enabled)
+    }
     pub fn status(&self, store: &Store) -> Result<MobileHostStatus> {
         let config = self.config(store)?;
         let managed = self.managed(&config.relay);

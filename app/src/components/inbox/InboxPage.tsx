@@ -3,6 +3,7 @@
 
 import { Check, Inbox } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { drafts } from "@/lib/drafts";
 import {
   canPutOff,
   filterOf,
@@ -15,9 +16,12 @@ import {
   shownItem,
   shownKey,
 } from "@/lib/inbox";
+import { fromVimEditor } from "@/lib/keys";
 import { labelOf, pressed } from "@/lib/shortcuts";
-import { loadReviews, markMentionSeen, setUnread, useApp } from "@/state/app";
-import { answerPermission, decideProposal, openItem, putOff, useInbox, useReadItems } from "@/state/inbox";
+import { canLeaveInbox, leaveInbox, loadReviews, useApp } from "@/state/app";
+import { answerPermission, decideProposal, markItemSeen, openItem, useInbox, useReadItems } from "@/state/inbox";
+import { useTransfers } from "@/state/transfers";
+import { LaterMenu } from "../LaterMenu";
 import { cx, EmptyState, Kbd } from "../ui";
 import { useAtLeast } from "../useAtLeast";
 import { InboxDetail } from "./InboxDetail";
@@ -27,7 +31,7 @@ const GROUPS: Record<InboxGroup, string> = { waiting: "Waiting for you", decide:
 const FILTERS: Record<InboxFilter, string> = { agents: "Agents", automations: "Automations", team: "Team" };
 const STEPS: Record<string, number> = { j: 1, arrowdown: 1, k: -1, arrowup: -1 };
 
-/** How long what a key answers is shown before the key does: one pressed as it appears answers nothing. */
+/** How long what a key answers is shown before the key does: one pressed as it appears answers nothing. Nor does an Esc this close to another step back. */
 const SETTLE_MS = 400;
 /** How long the selection rests on an item before its conversation loads, for those passed by not to. */
 const REST_MS = 120;
@@ -47,6 +51,7 @@ export function InboxPage() {
   const active = filter && filters.includes(filter) ? filter : null;
   const shown = useMemo(() => (active ? items.filter((item) => filterOf(item) === active) : items), [items, active]);
 
+  const canLeave = useApp(canLeaveInbox);
   const page = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const detail = useRef<HTMLDivElement>(null);
@@ -112,8 +117,12 @@ export function InboxPage() {
       if (!beside || sent.current === item.key) return;
       sent.current = item.key;
       if (!(await decideProposal(item, yes))) sent.current = null;
-    } else if (yes && (item?.kind === "finished" || item?.kind === "failed")) void setUnread(item.workspace.id, false);
-    else if (yes && item?.kind === "mention") void markMentionSeen(item.mention.id);
+    } else if (yes && item) markItemSeen(item);
+  };
+  // Later's menu, under what asked for it: the item's line, which the keyboard comes back to, or a button of the detail.
+  const [later, setLater] = useState<{ item: InboxItem; under: HTMLElement } | null>(null);
+  const askWhen = (one: InboxItem, under = rowOf(one)) => {
+    if (under && canPutOff(one)) setLater({ item: one, under });
   };
 
   const onKey = (event: KeyboardEvent): boolean => {
@@ -137,36 +146,57 @@ export function InboxPage() {
     // The others deal with the item: only from the list, whose selection says which.
     if (!["a", "d", "l"].includes(pressedKey) || event.repeat || !list.current?.contains(target)) return false;
     if (performance.now() - since.current < SETTLE_MS) return true;
-    if (pressedKey === "l") void putOff(item);
+    if (pressedKey === "l") askWhen(item);
     else void answer(pressedKey === "a");
     return true;
   };
   const keys = useRef(onKey);
   const back = useRef(() => {});
+  const writing = useRef((): boolean => false);
   useLayoutEffect(() => {
     keys.current = onKey;
     back.current = () => {
       (document.activeElement as HTMLElement | null)?.blur();
       if (item) rowOf(item)?.focus();
     };
+    writing.current = () => !!item && isWriting(item);
   });
   useEffect(() => {
+    let lastEsc = -SETTLE_MS;
+    /** Not when held, nor right after another Esc, which closed a menu, interrupted the agent or came back to the list. */
+    const stepsBack = (event: KeyboardEvent) => {
+      const since = event.timeStamp - lastEsc;
+      lastEsc = event.timeStamp;
+      return !event.repeat && !event.isComposing && since >= SETTLE_MS;
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as Element | null;
+      const steps = event.key === "Escape" && stepsBack(event);
       if (event.defaultPrevented || document.querySelector("[role=dialog], [role=menu], [data-popover]")) return;
       if (detail.current?.contains(target)) {
-        if (!pressed(event, "inbox.show")) return;
-        event.preventDefault();
-        event.stopPropagation();
-        back.current();
+        if (pressed(event, "inbox.show")) {
+          event.preventDefault();
+          event.stopPropagation();
+          back.current();
+        } else if (steps && !fromVimEditor(event)) {
+          // The conversation's own Esc comes first: it interrupts the agent, or empties the composer when typed twice.
+          setTimeout(() => {
+            if (!event.defaultPrevented && !writing.current()) back.current();
+          });
+        }
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
       if (target?.closest?.("input, textarea, select, [contenteditable=''], [contenteditable='true']")) return;
       // The sidebar's own way through its workspaces (`moveFocus`).
       if (event.key.startsWith("Arrow") && target?.closest?.("[data-arrow-keys]")) return;
-      // Esc interrupts the agent of the conversation shown: only from within it.
-      if (event.key === "Escape" ? detail.current : keys.current(event)) event.preventDefault();
+      if (event.key === "Escape") {
+        // The workspaces picked in the sidebar go first.
+        if (useTransfers.getState().picked.length > 0 && !page.current?.contains(target)) return;
+        // It interrupts the agent of the conversation shown: only from within it.
+        if (detail.current) event.preventDefault();
+        if (steps) leaveInbox();
+      } else if (keys.current(event)) event.preventDefault();
     };
     // Before the conversation's own keys.
     window.addEventListener("keydown", onKeyDown, true);
@@ -210,14 +240,21 @@ export function InboxPage() {
                     </h2>
                     <ul className="overflow-hidden rounded-lg border border-line bg-panel">
                       {own.map((one) => (
-                        <InboxRow key={one.key} item={one} selected={one === item} onPick={() => (beside ? pick(one) : openItem(one))} onAnswer={() => reply(one)} />
+                        <InboxRow
+                          key={one.key}
+                          item={one}
+                          selected={one === item}
+                          onPick={() => (beside ? pick(one) : openItem(one))}
+                          onAnswer={() => reply(one)}
+                          onLater={() => askWhen(one)}
+                        />
                       ))}
                     </ul>
                   </section>
                 );
               })}
             </div>
-            <KeyHints item={item} permission={permission !== null} proposal={beside && item.kind === "proposal"} inside={inside} />
+            <KeyHints item={item} permission={permission !== null} proposal={beside && item.kind === "proposal"} inside={inside} back={canLeave} />
           </div>
           {beside && (
             <div
@@ -230,9 +267,10 @@ export function InboxPage() {
               onBlurCapture={(event) => setInside(event.currentTarget.contains(event.relatedTarget))}
               className="flex w-[46%] max-w-[760px] min-w-[380px] shrink-0 flex-col border-l border-line"
             >
-              <InboxDetail key={key} item={item} ready={rested === key} autoFocus={replying === item.key} onAsked={setAsked} />
+              <InboxDetail key={key} item={item} ready={rested === key} autoFocus={replying === item.key} onAsked={setAsked} onLater={(button) => askWhen(item, button)} />
             </div>
           )}
+          {later && <LaterMenu item={later.item} anchor={later.under} onClose={() => setLater(null)} />}
         </div>
       ) : (
         <NothingWaits />
@@ -254,8 +292,14 @@ function useRested<T>(value: T, ms: number): T {
 /** Whether the item has a conversation to write in. */
 const answersIn = (item: InboxItem): boolean => "workspace" in item || item.kind === "proposal";
 
-/** `permission` and `proposal`: whether a key may answer the one shown. */
-function KeyHints({ item, permission, proposal, inside }: { item: InboxItem; permission: boolean; proposal: boolean; inside: boolean }) {
+/** Whether something written in its conversation is not sent yet. */
+function isWriting(item: InboxItem): boolean {
+  const chat = item.kind === "proposal" ? item.proposal.chat_id : "workspace" in item ? item.chat : null;
+  return !!chat && (drafts.text(chat) !== "" || drafts.files(chat).length > 0);
+}
+
+/** `permission` and `proposal`: whether a key may answer the one shown. `back`: whether something showed before the Inbox. */
+function KeyHints({ item, permission, proposal, inside, back }: { item: InboxItem; permission: boolean; proposal: boolean; inside: boolean; back: boolean }) {
   const hints: Array<[string[], string] | false> = inside
     ? [[[labelOf("inbox.show")], "Back to the list"]]
     : [
@@ -266,8 +310,9 @@ function KeyHints({ item, permission, proposal, inside }: { item: InboxItem; per
         proposal && [["A"], "Accept"],
         proposal && [["D"], "Decline"],
         answersIn(item) && [["R"], "Reply"],
-        ["finished", "failed", "mention"].includes(item.kind) && [["A"], "Mark as seen"],
+        ["finished", "failed", "mention", "reminder"].includes(item.kind) && [["A"], "Mark as seen"],
         canPutOff(item) && [["L"], "Later"],
+        back && [["Esc"], "Back"],
       ];
   return (
     <div className="flex h-9 shrink-0 items-center gap-4 overflow-hidden border-t border-line px-4 text-[11.5px] whitespace-nowrap text-muted" data-testid="inbox-keys">

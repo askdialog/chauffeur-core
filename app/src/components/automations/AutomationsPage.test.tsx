@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import type { ChatInfo, DailyReviewSettings, ReviewsInfo, RoutineFindInfo, RoutineInfo, WaitResult } from "@chauffeur/protocol";
 import { act } from "react";
 import { automationDaemon, chatOf, routineOf, workspaceOf } from "@/test/automationDaemon";
-import { deferred, domTest } from "@/test/dom";
+import { cornersOf, deferred, domTest } from "@/test/dom";
 
 const page = async () => (await import("./AutomationsPage")).AutomationsPage;
 const row = (name: string) => document.querySelector<HTMLElement>(`[data-automation="${name}"]`)!;
@@ -122,6 +122,15 @@ domTest("a row opens its automation, and the weekly review's opens Reviews", imp
   await tap(document.querySelector<HTMLElement>('[data-testid="back-to-automations"]'));
   await tap(row("Weekly review").querySelector("button"));
   expect(useApp.getState().page).toBe("reviews");
+});
+
+domTest("the outline of the last automation follows the bottom corners of the list", import.meta.path, async ({ render }) => {
+  await automationDaemon({ routines: [routineOf("Digest")] });
+  const Page = await page();
+  await render(<Page />);
+  // Above them, the columns' names take the top ones.
+  expect(names().map((name) => cornersOf(row(name!)))).toEqual([[], ["bottom"]]);
+  expect(names().every((name) => row(name!).querySelector("button")!.className.includes("group-last/row:after:rounded-b-[7px]"))).toBe(true);
 });
 
 domTest("the field starts an automation from what it says, and Find says how many suggestions wait", import.meta.path, async ({ render, click, fill }) => {

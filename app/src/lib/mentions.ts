@@ -149,6 +149,9 @@ export function excerpt(text: string, max = 120): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
+/** What the notification of a mention says. */
+export const mentionText = (mention: Mentioned): string => `${mention.author.name} mentioned you on ${mention.share_title}: ${excerpt(mention.text)}`;
+
 /** The thread a share page's address asks for (`?thread=<id>`), if any. */
 export function threadParam(search: string): string | null {
   return new URLSearchParams(search).get("thread");

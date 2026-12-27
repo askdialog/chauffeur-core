@@ -134,6 +134,15 @@ by the daemon and again by the host, rather than closing the session.
 The Sunday review sends one push, `review`, a fixed sentence ("Your weekly review is ready.")
 and no subject; the notification's data names its kind so that a tap opens the list. Like the
 other kinds, it is sent live only: a host not running at that moment, or a relay refusing it, does
-not send it later. A relay deployed before this change refuses the new kind (400): redeploy it for
-the push.
+not send it later, but for a relay asked twice within a second, which the host asks again. A relay
+deployed before this change refuses the new kind (400): redeploy it for the push.
+
+## Reminders
+
+What the user put off in the Inbox, and what they asked to be reminded of, pushes at its moment by
+the kind the item has, `completed` for a conversation where nothing waits, and only if it still
+waits: the host works that out on the Mac, by the Inbox's own rules (`app/src/lib/comeBack.ts`; see
+[The Inbox](adr/inbox.md#reminders-2026-12-27)). The daemon keeps which ones the phone is still to
+be told of: unlike the other pushes, one that comes while no host runs, or that a relay cannot take,
+is sent later. No new kind: no relay to deploy again.
 

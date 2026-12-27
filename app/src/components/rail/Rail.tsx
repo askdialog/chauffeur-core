@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { moveFocus } from "@/lib/arrowKeys";
 import { labelOf } from "@/lib/shortcuts";
 import { shownWorkspace } from "@/lib/workspaceInFront";
-import { closeSidebarOver, openCreate, openSettings, openSidebarOver, openSwitcher, showPage, type SidebarOver as Purpose, toggleSidebar, useApp } from "@/state/app";
+import { closeSidebarOver, openCreate, openSettings, openSidebarOver, openSwitcher, shownPage, showPage, type SidebarOver as Purpose, toggleSidebar, useApp } from "@/state/app";
 import { useAutomationsEntry } from "@/state/automations";
 import { useInbox } from "@/state/inbox";
 import { useSidebarList } from "@/state/sidebar";
@@ -123,7 +123,7 @@ export function Rail() {
 }
 
 function InboxIcon() {
-  const selected = useApp((s) => s.page === "inbox");
+  const selected = useApp((s) => shownPage(s) === "inbox");
   const count = useInbox().length;
   return (
     <RailIcon

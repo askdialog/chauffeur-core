@@ -235,7 +235,10 @@ export function PassageCommentBox({
           onSelect={picker.track}
           onKeyDown={(event) => {
             if (picker.onKeyDown(event)) return;
-            if (event.key === "Escape") onClose();
+            if (event.key === "Escape") {
+              event.preventDefault();
+              onClose();
+            }
             if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
               event.preventDefault();
               submit();

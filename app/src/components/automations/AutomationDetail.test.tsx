@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import type { Board, BoardStep, BoardUpdateParams, ChatEvent, RoutineHistory, RoutineInfo, RoutineRun } from "@chauffeur/protocol";
 import { act } from "react";
 import { automationDaemon, chatOf, routineOf, workspaceOf } from "@/test/automationDaemon";
-import { deferred, domTest } from "@/test/dom";
+import { cornersOf, deferred, domTest } from "@/test/dom";
 import { SETTLE_MS } from "../useSteadyPresses";
 
 const routine = routineOf("Review");
@@ -313,6 +313,15 @@ domTest("older runs are shown on demand", import.meta.path, async ({ render, cli
   await click('[data-testid="older-runs"]');
   expect(lines()).toHaveLength(12);
   expect(document.querySelector('[data-testid="older-runs"]')).toBeNull();
+});
+
+domTest("the outline of a run follows the corners of the list", import.meta.path, async ({ render }) => {
+  await automationDaemon({ routines: [routine], history: { runs: ["a", "b", "c"].map((id) => runOf(id)), versions: [] } });
+  const Detail = await detail();
+  await render(<Detail routine={routine} />);
+  const runs = [...document.querySelectorAll('[data-testid="run"]')];
+  expect(runs.map((run) => cornersOf(run.parentElement!))).toEqual([["top"], [], ["bottom"]]);
+  expect(runs.every((run) => run.classList.contains("rounded-[inherit]"))).toBe(true);
 });
 
 const step = (id: string, status: BoardStep["status"], more: Partial<BoardStep> = {}): BoardStep => ({ id, text: `Follow ${id}`, status, created_at: "2026-12-08T09:00:00Z", ...more });

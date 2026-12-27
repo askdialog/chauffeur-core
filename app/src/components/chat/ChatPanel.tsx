@@ -80,6 +80,7 @@ import { PermissionPicker } from "../PermissionPicker";
 import { Badge, Button, cx, DesignOnlyMode, EmptyState, IconButton, inputClass, Kbd, Modal, Spinner } from "../ui";
 import { ContextMenu, type MenuItem } from "../ContextMenu";
 import { FileLinkContext } from "../FileLinks";
+import { reminderItem } from "../LaterMenu";
 import { useWorkspaceFileLinker } from "../WorkspaceFileLinker";
 import { ChatHostContext } from "./chatHost";
 import { useAppChatHost } from "./useAppChatHost";
@@ -356,6 +357,7 @@ function WorkspaceChats({ workspace, session, setup = null, onCloseShortcut, inU
         hint: actions.close ? `Keeps its conversation: reopen it from the closed chats (${kbd("⇧⌘T")}). ${kbd("⌘W")}` : why,
         onSelect: () => requestClose(c),
       },
+      ...(workspace.state === "ready" ? [reminderItem({ workspace, chat: c.id })] : []),
       ...(c.kind === "design"
         ? []
         : [

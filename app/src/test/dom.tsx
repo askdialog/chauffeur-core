@@ -91,6 +91,12 @@ export async function pressTab(shiftKey = false) {
   });
 }
 
+/** The corners of its card a line of a list takes, for the outline on it to follow them. */
+export const cornersOf = (line: Element) => [
+  ...(line.matches(":first-child") && /(^| )first:rounded-t-/.test(line.className) ? ["top"] : []),
+  ...(line.matches(":last-child") && /(^| )last:rounded-b-/.test(line.className) ? ["bottom"] : []),
+];
+
 export function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => { resolve = done; });

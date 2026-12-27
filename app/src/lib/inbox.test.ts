@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { ChatInfo, InboxLater, Mentioned, ReviewSubject, RoutineInfo, WorkspaceInfo } from "@chauffeur/protocol";
-import { dockLabel, filtersOf, groupOf, type InboxItem, inboxItems, type InboxSource, laterUntil, minutesText, nextReturn, shownItem } from "./inbox";
+import type { ChatInfo, InboxLater, Mentioned, ReviewSubject, RoutineInfo, RoutineProposal, WorkspaceInfo } from "@chauffeur/protocol";
+import { canPutOff, dockLabel, filtersOf, groupOf, type InboxItem, inboxItems, type InboxSource, laterChoices, laterUntil, minutesText, remindedOf, reminderKey, shownItem } from "./inbox";
 
 const NOW = new Date("2026-12-27T15:00:00Z");
 const ws = (id: string, more: Partial<WorkspaceInfo> = {}) =>
@@ -160,11 +160,117 @@ describe("Later", () => {
     expect(items({ ...given, inboxLater: [later({ at: null })] })).toEqual([]);
   });
 
-  test("the next morning at nine, and when to read the list again", () => {
+  test("back at its moment, it says so and goes on top, until something new happens to it", () => {
+    const back = later();
+    const list = (inboxLater: InboxLater[], now = new Date("2026-12-28T08:00:00Z")) =>
+      items({ workspaces: [...given.workspaces!, ws("b", { unread: true })], chats: [...given.chats!, chat("two", "b", { last_activity_at: "2026-12-28T07:00:00Z" })], inboxLater }, now);
+    expect(list([back]).map(({ key, reminder }) => [key, reminder])).toEqual([["finished:a", back], ["finished:b", undefined]]);
+    // Told late, by a daemon that was stopped or a Mac that slept; or to a phone whose clock is late.
+    for (const now of ["2026-12-28T12:00:00Z", "2026-12-28T07:59:50Z"]) {
+      expect(keys(list([{ ...back, came_at: "2026-12-28T10:00:00Z" }], new Date(now)))).toEqual(["finished:a", "finished:b"]);
+    }
+    expect(list([{ ...back, at: "2026-12-27T13:00:00Z" }]).map(({ key, reminder }) => [key, reminder])).toEqual([["finished:b", undefined], ["finished:a", undefined]]);
+  });
+
+  test("the choices, each at its moment", () => {
+    // A Sunday: Monday is tomorrow, once is enough.
+    expect(laterChoices(new Date(2026, 11, 27, 20, 10))).toEqual([
+      { choice: "30m", at: new Date(2026, 11, 27, 20, 40) },
+      { choice: "1h", at: new Date(2026, 11, 27, 21, 10) },
+      { choice: "3h", at: new Date(2026, 11, 27, 23, 10) },
+      { choice: "tomorrow", at: new Date(2026, 11, 28, 9) },
+    ]);
+    const monday = (now: Date) => laterChoices(now).find(({ choice }) => choice === "monday")?.at;
+    expect(monday(new Date(2026, 11, 28, 8))).toEqual(new Date(2027, 0, 4, 9));
+    expect(monday(new Date(2026, 11, 29, 8))).toEqual(new Date(2027, 0, 4, 9));
+    expect(monday(new Date(2027, 0, 2, 23))).toEqual(new Date(2027, 0, 4, 9));
     expect(laterUntil(new Date(2026, 11, 31, 23, 30))).toEqual(new Date(2027, 0, 1, 9));
     expect(laterUntil(new Date(2026, 11, 27, 0, 5))).toEqual(new Date(2026, 11, 28, 9));
-    expect(nextReturn([later({ until: "2026-12-29T08:00:00Z" }), later(), later({ until: "2026-12-26T08:00:00Z" })], NOW)).toEqual(new Date("2026-12-28T08:00:00Z"));
-    expect(nextReturn([], NOW)).toBeNull();
+  });
+
+  test("tomorrow at nine stays nine as the clocks change", () => {
+    const zone = process.env.TZ;
+    process.env.TZ = "Europe/Paris";
+    try {
+      const tomorrow = (now: Date) => laterUntil(now).toISOString();
+      expect(tomorrow(new Date("2027-03-27T20:00:00Z"))).toBe("2027-03-28T07:00:00.000Z");
+      expect(tomorrow(new Date("2027-10-30T20:00:00Z"))).toBe("2027-10-31T08:00:00.000Z");
+      // Three hours are three hours, whatever the clock says.
+      expect(laterChoices(new Date("2027-03-28T00:30:00Z"))[2]!.at.toISOString()).toBe("2027-03-28T03:30:00.000Z");
+    } finally {
+      process.env.TZ = zone ?? "UTC";
+    }
+  });
+});
+
+describe("a reminder of a conversation", () => {
+  const at = "2026-12-27T14:30:00Z";
+  const reminder = (key: string, until = at): InboxLater => ({ key, at: null, until });
+  const quiet: Given = { workspaces: [ws("a")], chats: [chat("one", "a", { last_activity_at: "2026-12-27T09:00:00Z" }), chat("two", "a")] };
+
+  test("comes at its moment though nothing waits, about its conversation or the workspace's latest", () => {
+    const kept = [reminder("reminder:a:one"), reminder("reminder:a", "2026-12-27T15:00:01Z")];
+    const list = items({ ...quiet, inboxLater: kept });
+    expect(list).toMatchObject([{ kind: "reminder", key: "reminder:a:one", chat: "one", at: "2026-12-27T09:00:00Z", reminder: kept[0] }]);
+    expect(list.map(groupOf)).toEqual(["look"]);
+    expect(list.every(canPutOff)).toBe(true);
+    expect(items({ ...quiet, inboxLater: [reminder("reminder:a")] })).toMatchObject([{ kind: "reminder", chat: "two" }]);
+    // The automation it belongs to is named, as for what else its workspace says.
+    expect(items({ ...quiet, routines: [routine("r", "a")], inboxLater: [reminder("reminder:a")] })).toMatchObject([{ routine: { id: "r" } }]);
+  });
+
+  test("shows before its conversation is read, not once that is put away", () => {
+    const inboxLater = [reminder("reminder:a:one")];
+    expect(items({ workspaces: [ws("a")], inboxLater })).toMatchObject([{ kind: "reminder", chat: "one", at: null }]);
+    expect(items({ workspaces: [ws("a", { state: "archived" })], chats: quiet.chats, inboxLater })).toEqual([]);
+    expect(items({ workspaces: [ws("a")], chats: [chat("one", "a", { closed: true })], inboxLater })).toEqual([]);
+    expect(items({ workspaces: [ws("a")], chats: [chat("two", "a")], inboxLater })).toEqual([]);
+    expect(items({ inboxLater })).toEqual([]);
+  });
+
+  test("marks what waits in that conversation rather than add a line to it", () => {
+    const asks = chat("one", "a", { status: "needs_input" });
+    const inboxLater = [reminder("reminder:a:one")];
+    const [item, ...rest] = items({ workspaces: [ws("a", { activity: "needs_input" })], chats: [asks], inboxLater });
+    expect(item).toMatchObject({ key: "request:one", reminder: inboxLater[0] });
+    expect(rest).toEqual([]);
+    expect(items({ workspaces: [ws("a", { unread: true })], chats: quiet.chats, inboxLater: [reminder("reminder:a")] })).toMatchObject([{ key: "finished:a", reminder: { key: "reminder:a" } }]);
+    // A change its run proposes is about that conversation too.
+    const proposal = { id: "p", chat_id: "two", created_at: "2026-12-27T09:04:00Z" } as RoutineProposal;
+    for (const key of ["reminder:a", "reminder:a:two"]) {
+      const proposed = items({ ...quiet, routines: [routine("r", "a", { proposal })], inboxLater: [reminder(key)] });
+      expect(proposed).toMatchObject([{ key: "proposal:p", reminder: { key } }]);
+    }
+    // Another conversation of the workspace is another line.
+    expect(keys(items({ workspaces: [ws("a", { unread: true })], chats: quiet.chats, inboxLater }))).toEqual(["reminder:a:one", "finished:a"]);
+  });
+
+  test("the last thing asked about a conversation holds", () => {
+    const given: Given = { workspaces: [ws("a", { unread: true })], chats: [chat("two", "a")] };
+    const away: InboxLater = { key: "finished:a", at: "2026-12-27T14:00:00Z", until: "2026-12-28T08:00:00Z" };
+    const back = reminder("reminder:a");
+    expect(items({ ...given, inboxLater: [away, back] })).toMatchObject([{ key: "finished:a", reminder: back }]);
+    expect(items({ ...given, inboxLater: [back, away] })).toEqual([]);
+    // Both came: it is back for the last one, which is what the user is told of.
+    const came = { ...away, until: "2026-12-27T14:10:00Z" };
+    expect(items({ ...given, inboxLater: [came, back] })).toMatchObject([{ key: "finished:a", reminder: back }]);
+    expect(items({ ...given, inboxLater: [back, came] })).toMatchObject([{ key: "finished:a", reminder: came }]);
+    expect(items({ ...given, inboxLater: [came, reminder("reminder:a", "2026-12-28T08:00:00Z")] })).toMatchObject([{ key: "finished:a", reminder: came }]);
+  });
+
+  test("two of one conversation, from its tab and from its workspace, each come at their moment, on one line", () => {
+    const tab = reminder("reminder:a:two", "2026-12-27T14:10:00Z");
+    const workspace = reminder("reminder:a", "2026-12-27T14:30:00Z");
+    for (const inboxLater of [[tab, workspace], [workspace, tab]]) {
+      const told = (now: string) => items({ ...quiet, inboxLater }, new Date(now)).map((item) => item.reminder);
+      expect([told("2026-12-27T14:20:00Z"), told("2026-12-27T14:40:00Z")]).toEqual([[tab], [workspace]]);
+    }
+  });
+
+  test("lights the Dock, and its key says what it is about", () => {
+    expect(dockLabel(items({ ...quiet, inboxLater: [reminder("reminder:a")] }), { badge: true, count: true })).toBe("•");
+    expect(["reminder:a", "reminder:a:one", "finished:a"].map(remindedOf)).toEqual([{ workspace: "a", chat: null }, { workspace: "a", chat: "one" }, null]);
+    expect([reminderKey("a"), reminderKey("a", "one")]).toEqual(["reminder:a", "reminder:a:one"]);
   });
 });
 

@@ -19,6 +19,20 @@ describe("bannerText", () => {
     expect(bannerText("needs_input", "c", { last_text: null, open_requests: [three] })).toBe("Which team? (+2)");
   });
 
+  test("a question and a confirmation read as plain text, a command stays as it runs", () => {
+    const question = ask({ type: "question", questions: [{ question: "In src/price.js, `filterByPrice` compares **listPrice**: keep it?" }] } as never);
+    const confirmation = ask({ type: "mcp_elicitation", server_name: "linear", message: "Delete `CHK-212`?" } as never);
+    const titled = ask({ type: "permission_request", tool_name: "mcp__linear__create_issue", input: {}, title: "Create `CHK-213`" } as never);
+    const bash = ask({ type: "permission_request", tool_name: "Bash", input: { command: "echo `date` **/*.md" }, title: null } as never);
+    const said = (request: OpenRequest) => bannerText("needs_input", "c", { last_text: null, open_requests: [request] });
+    expect(said(question)).toBe("In src/price.js, filterByPrice compares listPrice: keep it?");
+    expect(said(confirmation)).toBe("Delete CHK-212?");
+    expect(said(titled)).toBe("linear create_issue: Create CHK-213");
+    expect(said(bash)).toBe("Bash: echo `date` **/*.md");
+    // Nothing but code: better shown as it is than not at all.
+    expect(said(ask({ type: "mcp_elicitation", server_name: "x", message: "```\nrm -r build\n```" } as never))).toBe("``` rm -r build ```");
+  });
+
   test("a permission request says the exact command rather than the agent's sentence about it", () => {
     const bash = ask({ type: "permission_request", tool_name: "Bash", input: { command: "make reindex ENV=staging" }, title: "Reindex?" } as never);
     const mcp = ask({ type: "permission_request", tool_name: "mcp__linear__create_issue", input: {}, title: "Create the ticket" } as never);

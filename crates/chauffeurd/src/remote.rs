@@ -65,6 +65,13 @@ impl RemoteTrust {
         })
     }
 
+    /// Whether a phone asked for notifications.
+    pub fn takes_pushes(&self) -> Result<bool> {
+        let devices = self.state()?.devices;
+        let mut pushes = devices.iter().filter_map(|device| device.push.as_ref());
+        Ok(pushes.any(|push| push.preferences.enabled))
+    }
+
     pub fn approve(&self, params: RemoteApproveParams) -> Result<RemoteDevice> {
         if !params.peer_id.starts_with("12D3KooW")
             || params.peer_id.len() != 52

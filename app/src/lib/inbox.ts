@@ -2,7 +2,8 @@
 // what is theirs to decide, and what is done and not looked at yet. Pure, from what the clients
 // already hold: the Mac's Inbox, its count, the Dock and the phone all read the same list.
 //
-// Nothing enters without something to do about it, and an item leaves once it is dealt with.
+// Nothing enters without something to do about it, and an item leaves once it is dealt with. The
+// user puts one off until a moment, or asks to be reminded of a conversation where nothing waits.
 
 import type { ChatInfo, InboxLater, Mentioned, ReviewsInfo, RoutineInfo, RoutineProposal, WorkspaceInfo } from "@chauffeur/protocol";
 import { isOpen } from "./reviewSubjects";
@@ -11,11 +12,14 @@ import { shownActivity } from "./workspaceActivity";
 export type InboxGroup = "waiting" | "decide" | "look";
 export const INBOX_GROUPS: InboxGroup[] = ["waiting", "decide", "look"];
 
-/** `at` is when its last event happened (RFC 3339), null when unknown. */
-type Common = { key: string; at: string | null };
-/** An item about a workspace's chat; `chat` is null until the workspace's chats are known. */
+/**
+ * `at` is when its last event happened (RFC 3339), null when unknown. `reminder` is what brought it
+ * back: it was put off until then, or the user asked to be reminded of its conversation.
+ */
+type Common = { key: string; at: string | null; reminder?: InboxLater };
+/** An item about a workspace's chat; `chat` is null until the workspace's chats are known. A `reminder` is about one where nothing else waits. */
 export type ChatInboxItem = Common & {
-  kind: "request" | "failed" | "finished";
+  kind: "request" | "failed" | "finished" | "reminder";
   workspace: WorkspaceInfo;
   chat: string | null;
   /** The automation the workspace runs, when it is one's. */
@@ -41,6 +45,7 @@ const GROUP: Record<InboxItem["kind"], InboxGroup> = {
   proposal: "decide",
   review: "decide",
   finished: "look",
+  reminder: "look",
   mention: "look",
 };
 
@@ -53,7 +58,7 @@ export type InboxSource = {
   /** Null until read. */
   reviews: Pick<ReviewsInfo, "subjects" | "counted_week"> | null;
   mentions: Mentioned[];
-  /** What the user put off, until when. */
+  /** What the user put off or asked to be reminded of, in the order they did, and until when. */
   inboxLater: InboxLater[];
 };
 
@@ -96,8 +101,75 @@ export function inboxItems(source: InboxSource, now: Date): InboxItem[] {
   for (const mention of source.mentions) {
     if (!mention.seen) items.push({ kind: "mention", key: `mention:${mention.id}`, at: new Date(mention.at).toISOString(), mention });
   }
+  // A conversation has one line: a reminder marks the one it has, and adds one when nothing waits there. Of
+  // several, the line is for the one that came last.
+  const reminders = new Map<InboxItem, InboxLater>();
+  const came = source.inboxLater.filter((entry) => isBack(entry, now)).sort((a, b) => Date.parse(a.until) - Date.parse(b.until));
+  for (const entry of came) {
+    const about = remindedOf(entry.key);
+    const item = about && remindedItem(entry.key, about, source, chats, routines);
+    if (!item) continue;
+    const line = items.find((one) => {
+      const own = conversationOf(one);
+      return own?.workspace === about.workspace && (!about.chat || !own.chat || own.chat === about.chat);
+    });
+    if (!line) items.push(item);
+    reminders.set(line ?? item, entry);
+  }
   const later = new Map(source.inboxLater.map((entry) => [entry.key, entry]));
-  return items.filter((item) => !putOff(item, later.get(item.key), now)).sort(byGroupThenNewest);
+  return items
+    .flatMap((item) => {
+      const entry = item.kind === "reminder" ? undefined : later.get(item.key);
+      // Something new since then: it is no longer what was put off.
+      const putOff = entry && !(entry.at && isAfter(item.at, entry.at)) ? entry : undefined;
+      const reminder = reminders.get(item);
+      // Of Later and a reminder, the last one asked for holds: it keeps the item away, or brings it back.
+      const last = source.inboxLater.findLast((one) => one === putOff || one === reminder);
+      if (!last) return [item];
+      return isBack(last, now) ? [{ ...item, reminder: last }] : [];
+    })
+    .sort(byGroupThenNewest);
+}
+
+/** Whether its moment came. The daemon's word holds over a clock that is late, as a phone's may be. */
+export const isBack = (entry: InboxLater, now: Date): boolean => !!entry.came_at || Date.parse(entry.until) <= now.getTime();
+
+/** A conversation: its workspace, and its chat once known. */
+type About = { workspace: string; chat: string | null };
+
+/** The conversation an item is about, when it is about one. */
+export function conversationOf(item: InboxItem): About | null {
+  if ("workspace" in item) return { workspace: item.workspace.id, chat: item.chat };
+  return item.kind === "proposal" ? { workspace: item.routine.workspace_id, chat: item.proposal.chat_id } : null;
+}
+
+/** The key of a reminder: of a conversation, or of whatever its workspace's latest one is. */
+export const reminderKey = (workspace: string, chat?: string): string => `reminder:${workspace}${chat ? `:${chat}` : ""}`;
+
+/** What a reminder is about, by its key; null for the key of an item. */
+export function remindedOf(key: string): About | null {
+  const [kind, workspace, chat] = key.split(":");
+  return kind === "reminder" && workspace ? { workspace, chat: chat ?? null } : null;
+}
+
+/** The line of a reminder that came; null once what it is about was put away: its workspace archived, its tab closed. */
+function remindedItem(key: string, about: About, source: InboxSource, chats: Map<string, ChatInfo[]>, routines: Map<string, RoutineInfo>): ChatInboxItem | null {
+  const workspace = source.workspaces[about.workspace];
+  if (workspace?.state !== "ready") return null;
+  const open = chats.get(workspace.id) ?? [];
+  const chat = about.chat ? open.find((one) => one.id === about.chat) : latestOf(open);
+  // Its conversations may not be read yet.
+  if (about.chat && !chat && Object.values(source.chats).some((one) => one.workspace_id === workspace.id)) return null;
+  return {
+    kind: "reminder",
+    key,
+    at: chat?.last_activity_at ?? null,
+    workspace,
+    chat: chat?.id ?? about.chat,
+    routine: routines.get(workspace.id) ?? null,
+    error: null,
+    requests: [],
+  };
 }
 
 function ofWorkspace(workspace: WorkspaceInfo, chats: ChatInfo[], routine: RoutineInfo | null, prepared: boolean): ChatInboxItem[] {
@@ -126,9 +198,11 @@ function ofWorkspace(workspace: WorkspaceInfo, chats: ChatInfo[], routine: Routi
   // Its conversations say whether it works, once known: the workspace may still tell of a failure seen.
   const works = chats.some((chat) => chat.status === "working" || chat.status === "starting");
   if (works || workspace.running_tasks > 0 || (chats.length === 0 && shownActivity(workspace) !== "idle")) return [];
-  const last = chats.reduce<ChatInfo | null>((a, b) => ((a?.last_activity_at ?? "") >= (b.last_activity_at ?? "") && a ? a : b), null);
-  return [item("finished", last)];
+  return [item("finished", latestOf(chats))];
 }
+
+const latestOf = (chats: ChatInfo[]) =>
+  chats.reduce<ChatInfo | null>((a, b) => ((a?.last_activity_at ?? "") >= (b.last_activity_at ?? "") && a ? a : b), null);
 
 /** The workspaces where an agent prepared the fix of a subject the user has not decided. */
 function undecidedFixes(reviews: InboxSource["reviews"]): Set<string> {
@@ -142,12 +216,6 @@ function reviewItem(reviews: InboxSource["reviews"]): InboxItem | null {
   // The weekly count is as of its Sunday at 18:00, local time.
   const at = reviews?.counted_week ? new Date(`${reviews.counted_week}T18:00:00`) : null;
   return { kind: "review", key: "review", at: at && !Number.isNaN(at.getTime()) ? at.toISOString() : null, open: open.length, minutes };
-}
-
-/** Put off until later, and nothing new happened since. */
-function putOff(item: InboxItem, entry: InboxLater | undefined, now: Date): boolean {
-  if (!entry || Date.parse(entry.until) <= now.getTime()) return false;
-  return !(entry.at && isAfter(item.at, entry.at));
 }
 
 /** A text in a few characters, to tell one from another. */
@@ -164,22 +232,40 @@ export function isAfter(at: string | null | undefined, before: string | null | u
 }
 
 /** Whether Later can take the item out: what a conversation is at must be known, to tell when it changes. */
-export const canPutOff = (item: InboxItem): boolean => !("workspace" in item) || item.at !== null;
+export const canPutOff = (item: InboxItem): boolean => !("workspace" in item) || item.kind === "reminder" || item.at !== null;
 
 function byGroupThenNewest(a: InboxItem, b: InboxItem): number {
   const group = INBOX_GROUPS.indexOf(groupOf(a)) - INBOX_GROUPS.indexOf(groupOf(b));
-  return group || (b.at ?? "").localeCompare(a.at ?? "") || a.key.localeCompare(b.key);
+  return group || newestOf(b).localeCompare(newestOf(a)) || a.key.localeCompare(b.key);
 }
 
-/** When Later brings an item back: the next morning at nine, local time. */
+/** An item that comes back is news, however old what it is about. */
+const newestOf = ({ at, reminder }: InboxItem): string => (reminder && !isAfter(at, reminder.until) ? reminder.until : at) ?? "";
+
+/** The next morning at nine, local time: the usual Later. */
 export function laterUntil(now: Date): Date {
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9);
+  return morning(now, 1);
 }
 
-/** When the next item put off comes back, for the list to be read again then. */
-export function nextReturn(later: InboxLater[], now: Date): Date | null {
-  const times = later.map((entry) => Date.parse(entry.until)).filter((time) => time > now.getTime());
-  return times.length > 0 ? new Date(Math.min(...times)) : null;
+const morning = (now: Date, days: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 9);
+
+/** How far a moment may be, in days: the daemon refuses further (`DAYS_MAX` in `inbox.rs`). */
+export const LATER_DAYS_MAX = 31;
+
+/** The moments offered to put an item off or to be reminded; the user may also pick their own. */
+export type LaterChoice = "30m" | "1h" | "3h" | "tomorrow" | "monday";
+
+/** The choices in the order they show, each with its moment; Monday only when it is not tomorrow. */
+export function laterChoices(now: Date): { choice: LaterChoice; at: Date }[] {
+  const inMinutes = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+  const monday = (8 - now.getDay()) % 7 || 7;
+  return [
+    { choice: "30m", at: inMinutes(30) },
+    { choice: "1h", at: inMinutes(60) },
+    { choice: "3h", at: inMinutes(180) },
+    { choice: "tomorrow", at: laterUntil(now) },
+    ...(monday > 1 ? [{ choice: "monday" as const, at: morning(now, monday) }] : []),
+  ];
 }
 
 /** `45 min`, `1 h 50 min`, `3 h`. */
@@ -229,17 +315,17 @@ export function answerable(routine: RoutineInfo, workspace: WorkspaceInfo | unde
 /** Whether an agent or a person waits for the user: what the Dock counts. */
 const isWaitedFor = (item: InboxItem): boolean => groupOf(item) === "waiting" || item.kind === "proposal" || item.kind === "mention";
 
-/** What the Dock says: how many agents and people wait for the user, a dot for work done and not looked at. */
+/** What the Dock says: how many agents and people wait for the user, a dot for work done and not looked at, or a reminder. */
 export function dockLabel(items: InboxItem[], prefs: { badge: boolean; count: boolean }): string | undefined {
   if (!prefs.badge) return;
   // A conversation counts once, whatever waits in it.
   const waiting = new Set(items.filter(isWaitedFor).map(placeOf));
   if (waiting.size > 0 && prefs.count) return String(waiting.size);
-  return waiting.size > 0 || items.some((item) => item.kind === "finished") ? "•" : undefined;
+  return waiting.size > 0 || items.some((item) => item.kind === "finished" || item.kind === "reminder") ? "•" : undefined;
 }
 
 function placeOf(item: InboxItem): string {
   if (item.kind === "mention") return item.mention.chat ?? `${item.mention.share_id}:${item.mention.thread}`;
-  if (item.kind === "proposal") return item.proposal.chat_id;
-  return "workspace" in item ? (item.chat ?? item.workspace.id) : item.key;
+  const about = conversationOf(item);
+  return about ? (about.chat ?? about.workspace) : item.key;
 }

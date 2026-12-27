@@ -7,6 +7,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bundle;
+#[cfg(target_os = "macos")]
+mod clock;
 mod daemon;
 mod document_window;
 mod downloads;
@@ -253,6 +255,8 @@ fn main() {
             screen_snapshot::screen_snapshots_release,
             #[cfg(target_os = "linux")]
             tray::set_attention,
+            #[cfg(target_os = "macos")]
+            clock::twenty_four_hour_clock,
             #[cfg(target_os = "macos")]
             notifications::send_banner,
             #[cfg(target_os = "macos")]

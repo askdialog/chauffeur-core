@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { Plus, Search, Telescope, X } from "lucide-react";
+import { Plus, Telescope, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CreateWorkspaceDialog } from "./components/CreateWorkspaceDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -9,6 +9,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { SpotlightGuide, SpotlightOnboarding, SpotlightSuggestion } from "./components/SpotlightExclusion";
 import { FindRoutinesDialog } from "./components/FindRoutinesDialog";
 import { NewRoutineDialog } from "./components/NewRoutineDialog";
+import { PickTime } from "./components/PickTime";
 import { TransferBatch } from "./components/TransferBatch";
 import { AutomationsPage } from "./components/automations/AutomationsPage";
 import { InboxPage } from "./components/inbox/InboxPage";
@@ -22,10 +23,10 @@ import { checkForUpdates } from "./lib/checkForUpdates";
 import { onMenuAction, openMobileConnection } from "./lib/native";
 import {
   client,
-  closePage,
   dismissToast,
   goInHistory,
   goToWorkspace,
+  leaveInbox,
   openCreate,
   openReviewConversation,
   openSettings,
@@ -35,6 +36,7 @@ import {
   selectWorkspace,
   showLinearMap,
   showOffice,
+  shownPage,
   showPage,
   startApp,
   toggleSidebar,
@@ -42,7 +44,7 @@ import {
   zoomApp,
 } from "./state/app";
 import { digitOf, fromTerminal, hasMod, historyKey, kbd } from "./lib/keys";
-import { type Id, labelOf, pressed } from "./lib/shortcuts";
+import { type Id, pressed } from "./lib/shortcuts";
 import { sendToastReport, type Toast, useToasts } from "./state/toasts";
 import { sidebarGroups, visibleRows } from "./lib/workspaceOrder";
 
@@ -51,12 +53,14 @@ import { BrandEditor } from "./components/BrandEditor";
 import { useSidebarPrOverview } from "./state/workspacePrs";
 import { refreshGitlab } from "./state/gitlab";
 import { useReadInFront } from "./state/reading";
+import { followReminders } from "./state/reminders";
 import { useFollowUpdate } from "./state/update";
 import { useFollowUsage } from "./state/usage";
 
 export function App() {
   useEffect(() => {
     startApp();
+    followReminders();
     void refreshGitlab();
   }, []);
   useShortcuts();
@@ -67,10 +71,9 @@ export function App() {
   const workspace = useApp((s) => (s.selectedId ? s.workspaces[s.selectedId] : undefined));
   const connected = useApp((s) => s.connection.status === "open");
   const loaded = useApp((s) => s.workspacesLoaded);
-  const firstRun = useApp((s) => s.workspacesLoaded && Object.keys(s.workspaces).length === 0);
   const sidebarOver = useApp((s) => s.sidebarOver !== null);
   const rowsShown = useApp((s) => !s.officeShown && (!s.sidebarFolded || s.sidebarOver !== null));
-  const page = useApp((s) => s.page);
+  const page = useApp(shownPage);
   const officeShown = useApp((s) => s.officeShown);
   const linearMapShown = useApp((s) => s.linearMapShown);
   const showPrs = useApp((s) => !!s.appearance?.sidebar_pr_status);
@@ -105,11 +108,11 @@ export function App() {
             <WorkspaceView workspace={workspace} />
           </ErrorBoundary>
         ) : (
-          <EmptyState title={!loaded ? (connected ? "Loading workspaces…" : "Workspaces unavailable while disconnected") : firstRun ? "Welcome to Chauffeur" : "No workspace selected"}>
+          <EmptyState title={loaded ? "Welcome to Chauffeur" : connected ? "Loading workspaces…" : "Workspaces unavailable while disconnected"}>
             {loaded && (
               <div className="flex flex-col items-center gap-3">
                 <ForgeSetup />
-                {firstRun && <SpotlightOnboarding />}
+                <SpotlightOnboarding />
                 <span>A workspace is one worktree per repo on one branch, with its chats, terminals and scripts.</span>
                 <div className="flex items-center gap-2">
                   <Button variant="primary" onClick={() => openCreate()}>
@@ -118,11 +121,6 @@ export function App() {
                   <Button onClick={() => openCreate(true, true)} title="Ask about the code at each repo's base branch, read-only">
                     <Telescope size={13} /> Explore <Kbd>{kbd("⇧⌘N")}</Kbd>
                   </Button>
-                  {!firstRun && (
-                    <Button onClick={() => openSwitcher()} title="Messages, notes and pull requests of every workspace, archived ones included">
-                      <Search size={13} /> Search everything <Kbd>{labelOf("switcher.open")}</Kbd>
-                    </Button>
-                  )}
                 </div>
               </div>
             )}
@@ -135,6 +133,7 @@ export function App() {
       <SpotlightGuide />
       <FindRoutinesDialog />
       <NewRoutineDialog />
+      <PickTime />
       <TransferBatch />
       <Toasts />
     </div>
@@ -185,7 +184,7 @@ function useShortcuts() {
         openSettings(!useApp.getState().settingsOpen);
       } else if (on("inbox.show")) {
         event.preventDefault();
-        if (useApp.getState().page === "inbox") closePage();
+        if (useApp.getState().page === "inbox") leaveInbox();
         else showPage("inbox");
       } else if (on("office.show")) {
         // On macOS the Window menu takes ⇧⌘O first; this is Linux's, which has no menu.

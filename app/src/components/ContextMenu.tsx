@@ -15,6 +15,8 @@ export type MenuItem =
       /** One letter, pressed while the menu is open. */
       shortcut?: string;
       danger?: boolean;
+      /** The keyboard starts on it rather than on the first. */
+      preselected?: boolean;
       /** Shown greyed, doing nothing; `hint` says why. */
       disabled?: boolean;
       current?: boolean;
@@ -26,9 +28,13 @@ export type MenuItem =
     }
   | "separator";
 
-const WIDTH = 220;
 const ENABLED_ITEM = '[role="menuitem"]:not([aria-disabled="true"])';
-const PANEL_STYLE = "fixed max-h-[calc(100dvh-16px)] overflow-y-auto rounded-xl border border-line-strong bg-sidebar p-1.5 text-[13px] shadow-2xl shadow-black/70";
+/** As wide as its longest line asks, within reason. */
+const PANEL_STYLE = "fixed w-max min-w-[220px] max-w-[300px] max-h-[calc(100dvh-16px)] overflow-y-auto rounded-xl border border-line-strong bg-sidebar p-1.5 text-[13px] shadow-2xl shadow-black/70";
+
+/** Gives the keyboard to the item it starts on. */
+const enter = (menu: HTMLElement | null) =>
+  (menu?.querySelector<HTMLElement>(`[data-preselected]${ENABLED_ITEM}`) ?? menu?.querySelector<HTMLElement>(ENABLED_ITEM))?.focus({ preventScroll: true });
 
 export function ContextMenu({
   x,
@@ -51,14 +57,15 @@ export function ContextMenu({
   // Kept inside the window.
   useLayoutEffect(() => {
     const height = panel.current?.offsetHeight ?? 0;
+    const width = panel.current?.offsetWidth ?? 0;
     const rect = anchor?.getBoundingClientRect();
-    const left = rect ? rect.right - WIDTH : x;
+    const left = rect ? rect.right - width : x;
     const top = rect ? (rect.bottom + height + 12 <= window.innerHeight ? rect.bottom + 4 : rect.top - height - 4) : y;
     setPosition({
-      left: Math.max(8, Math.min(left, window.innerWidth - WIDTH - 8)),
+      left: Math.max(8, Math.min(left, window.innerWidth - width - 8)),
       top: Math.max(8, Math.min(top, window.innerHeight - height - 8)),
     });
-    if (anchor) panel.current?.querySelector<HTMLElement>(ENABLED_ITEM)?.focus({ preventScroll: true });
+    if (anchor) enter(panel.current);
   }, [anchor, x, y]);
 
   const closeAndFocus = () => {
@@ -122,7 +129,7 @@ export function ContextMenu({
       data-context-menu
       role="menu"
       aria-label={label}
-      style={{ left: position.left, top: position.top, width: WIDTH }}
+      style={{ left: position.left, top: position.top }}
       className={cx(PANEL_STYLE, "z-[70]")}
       onContextMenu={(event) => event.preventDefault()}
     >
@@ -171,7 +178,7 @@ function MenuRow({
   const submenu = useRef<HTMLDivElement>(null);
   const openSubmenu = () => {
     onHover();
-    requestAnimationFrame(() => submenu.current?.querySelector<HTMLElement>(ENABLED_ITEM)?.focus());
+    requestAnimationFrame(() => enter(submenu.current));
   };
   if (item.inline) {
     return (
@@ -190,6 +197,7 @@ function MenuRow({
         onFocus={onBack}
         aria-disabled={item.disabled || undefined}
         aria-current={item.current || undefined}
+        data-preselected={item.preselected || undefined}
         aria-haspopup={item.submenu ? "menu" : undefined}
         aria-expanded={item.submenu ? open : undefined}
         title={item.hint}
@@ -246,11 +254,11 @@ function Submenu({
     const rect = anchor.current?.getBoundingClientRect();
     if (!rect) return;
     const height = panel.current?.offsetHeight ?? 0;
-    const right = rect.right + 6 + WIDTH < window.innerWidth;
+    const width = panel.current?.offsetWidth ?? 0;
+    const right = rect.right + 6 + width < window.innerWidth;
     setStyle({
-      left: right ? rect.right + 6 : rect.left - WIDTH - 6,
+      left: right ? rect.right + 6 : rect.left - width - 6,
       top: Math.max(8, Math.min(rect.top - 6, window.innerHeight - height - 8)),
-      width: WIDTH,
     });
   }, [anchor, panel]);
   return createPortal(

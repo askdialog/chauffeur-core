@@ -569,6 +569,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::InboxSetLater(params) => {
             to_value(inbox::set_later(daemon, params, chrono::Utc::now())?)
         }
+        ClientCall::InboxTold(params) => to_value(inbox::told(daemon, params, chrono::Utc::now())?),
         ClientCall::ChatRegenerateBrief(params) => {
             to_value(daemon.chats.regenerate_brief(&params.chat)?)
         }

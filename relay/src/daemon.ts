@@ -60,7 +60,7 @@ async function openRoute(socketPath: string, signal?: AbortSignal, phone = false
       const entry = pending.get(message.id);
       if (!entry) return;
       pending.delete(message.id); clearTimeout(entry.timer);
-      if (message.error) entry.reject(new Error(String(message.error.message)));
+      if (message.error) entry.reject(Object.assign(new Error(String(message.error.message)), { code: message.error.code }));
       else entry.resolve(message.result);
     } catch { socket.terminate(); }
   });

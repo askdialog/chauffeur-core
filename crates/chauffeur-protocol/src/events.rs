@@ -238,8 +238,9 @@ pub enum RegistryEvent {
         #[ts(as = "Option<Vec<String>>", optional)]
         new: Vec<String>,
     },
-    /// The user put an Inbox item off, or brought one back, here or on their phone.
-    /// Ephemeral: `inbox.later` gives them.
+    /// The user put an Inbox item off, asked for a reminder or dropped one, here or on their phone;
+    /// or some came, or were told on a screen, as their `came_at` and `to_tell` say. Ephemeral:
+    /// `inbox.later` gives them.
     InboxLaterChanged {
         later: Vec<crate::inbox::InboxLater>,
     },
