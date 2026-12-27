@@ -150,13 +150,22 @@ describe("mapping fabricated messages", () => {
   });
 
 
-  test("a turn that ended on the agent's own answer did not fail, even when Claude Code says so", () => {
+  test("a turn that ended on the agent's own answer did not fail, though auto mode could not check one of its calls", () => {
     const mapper = new ClaudeEventMapper();
-    const flagged = { is_error: true, stop_reason: "end_turn", result: "All done." };
+    const unchecked = { tool_name: "Bash", tool_use_id: "t1", tool_input: {}, auto_mode_unchecked: "no_verdict" };
+    const flagged = { is_error: true, stop_reason: "end_turn", result: "All done.", permission_denials: [unchecked], terminal_reason: "completed" };
     mapper.map(sdk.text("m1", "All done."));
     expect(mapper.map(sdk.result(flagged))[0]).toMatchObject({ outcome: "success", error: null });
     // The turn after it says nothing: that answer is not its own.
     expect(mapper.map(sdk.result({ ...flagged, result: "Prompt is too long" }))[0]).toMatchObject({ outcome: "error", error: "Prompt is too long" });
+  });
+
+  test("a failure Claude Code names is one, even after a whole answer", () => {
+    for (const named of [{ api_error_status: 529 }, { terminal_reason: "blocking_limit" }, { terminal_reason: "api_error" }]) {
+      const mapper = new ClaudeEventMapper();
+      mapper.map(sdk.text("m1", "All done."));
+      expect(mapper.map(sdk.result({ is_error: true, stop_reason: "end_turn", result: "All done.", ...named }))[0]).toMatchObject({ outcome: "error" });
+    }
   });
 
   test("an API error is one, though it comes as a message of the agent's", () => {

@@ -7,6 +7,7 @@ import type {
   SDKMessage,
   SDKPartialAssistantMessage,
   SDKResultMessage,
+  SDKResultSuccess,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ChatEvent, ImageInput, JsonValue, NoticeLevel, TurnOutcome } from "../../protocol.ts";
@@ -347,12 +348,19 @@ export class ClaudeEventMapper {
     return events;
   }
 
+  /**
+   * Whether a turn flagged as an error ended on its agent's whole answer all the same: Claude Code flags one in which auto
+   * mode could not check a call, which it refused. The agent read why and went on, as after any refusal, and the call shows it.
+   */
+  private endedOnAnswer(result: SDKResultSuccess): boolean {
+    const named = result.api_error_status != null || (result.terminal_reason !== undefined && result.terminal_reason !== "completed");
+    return this.answered && result.stop_reason === "end_turn" && !named;
+  }
+
   turnEnded(result: SDKResultMessage, interruptRequested: boolean): ChatEvent {
     const interrupted =
       interruptRequested || result.terminal_reason === "aborted_streaming" || result.terminal_reason === "aborted_tools";
-    // Claude Code may flag a turn that ended on its agent's whole answer, which then read as the error.
-    const answered = this.answered && result.stop_reason === "end_turn";
-    const failed = result.subtype !== "success" || (result.is_error && !answered);
+    const failed = result.subtype !== "success" || (result.is_error && !this.endedOnAnswer(result));
     const outcome: TurnOutcome = interrupted ? "interrupted" : failed ? "error" : "success";
     // A finished turn's transcript ends on a whole exchange: a fork can stop there.
     const forkPoint = outcome === "success" && this.session && this.lastMessage ? { session_id: this.session.id, up_to: this.lastMessage } : undefined;
