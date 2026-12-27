@@ -85,6 +85,13 @@ ln -s "$shared" "$checkout/target"
 ! staging || fail "With target linked to a shared folder, it should refuse to build."
 rm -r "$checkout/target" "$shared"
 
+ln -s "$home/.chauffeur" "$state"
+for action in --dry-run --remove ""; do
+  ! staging $action <<< y || fail "With its state folder linked to the installed Chauffeur's, it should refuse ${action:-to install}."
+done
+untouched "Refusing a link"
+rm "$state"
+
 staging || fail "Installing should succeed."
 [[ -d $app ]] || fail "Chauffeur Staging should be in ~/Applications."
 [[ ! -e $shared ]] || fail "It should build in its checkout, not in the shared folder."
@@ -92,6 +99,8 @@ untouched "Installing"
 grep -qx 'github_org = "acme"' "$settings" && grep -qx 'default_repos = \["web","api"\]' "$settings" ||
   fail "The first settings should have the installed Chauffeur's organization and default repos."
 ! grep -q secret "$settings" || fail "The first settings should have nothing else of the installed Chauffeur's."
+
+grep -q "^export 'CHAUFFEUR_HOME=$state'$" "$state/bin/chauffeurd" || fail "Run by hand, its daemon should be on its own folders."
 
 cli() { env CHAUFFEUR_HOME="$home/.chauffeur" CHAUFFEUR_WORKSPACE_ID=mine "$state/cli/chauffeur" "$@"; }
 [[ $(cli ls) == "$state no workspace: ls" ]] ||
@@ -107,6 +116,23 @@ untouched "Removing the app"
 
 staging || fail "Installing after a removal should succeed."
 mkdir -p "$home/chauffeur-staging/workspaces/try"
+
+# Settings it cannot read stop it before the app already there is touched.
+mv "$settings" "$settings.kept"
+mv "$home/.chauffeur/settings.toml" "$test_dir/installed.toml"
+echo 'github_org = ' > "$home/.chauffeur/settings.toml"
+! staging || fail "With settings it cannot read, installing should fail."
+[[ -d $app ]] || fail "An install that fails should leave the app already there."
+mv "$test_dir/installed.toml" "$home/.chauffeur/settings.toml"
+mv "$settings.kept" "$settings"
+
+# A workspace that cannot be archived may still run something: its data stays.
+fake_cli="$app/Contents/Helpers/chauffeur"
+cp "$fake_cli" "$test_dir/cli"
+printf '#!/bin/sh\nexit 1\n' > "$fake_cli"
+! staging --remove <<< y || fail "Without archiving its workspaces, removing should fail."
+[[ -d $app && -d $home/chauffeur-staging/workspaces/try ]] || fail "A removal that fails should delete nothing."
+cp "$test_dir/cli" "$fake_cli"
 transcript "$home/chauffeur-staging/workspaces/try"
 staging --remove <<< y || fail "Removing everything should succeed."
 grep -q "^$state no workspace: archive try --force$" "$test_dir/output" || fail "Removing should archive the workspaces."

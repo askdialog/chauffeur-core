@@ -168,8 +168,13 @@ build() {
 write_commands() {
   mkdir -p "$(dirname "$CLI")" "$STATE/bin"
   # Where the app looks for a daemon that is not beside it. Not $CHAUFFEURD, which its agents would
-  # inherit: a `chauffeur` they build would start this daemon instead of the one they built.
-  printf '#!/bin/sh\nexec "%s" "$@"\n' "$APP/Contents/Helpers/chauffeurd" > "$STATE/bin/chauffeurd"
+  # inherit: a `chauffeur` they build would start this daemon instead of the one they built. On its
+  # own folders too when it is run by hand.
+  {
+    echo "#!/bin/sh"
+    sed "s/.*/export '&'/" <<<"$OWN_ENV"
+    echo "exec '$APP/Contents/Helpers/chauffeurd' \"\$@\""
+  } > "$STATE/bin/chauffeurd"
   # Its CLI, for its agents and terminals (CHAUFFEUR_CLI) and for yours.
   {
     echo "#!/bin/sh"
@@ -222,15 +227,17 @@ TOML
 }
 
 install() {
-  stop
-  mkdir -p "$HOME/Applications"
-  rm -rf "$APP"
-  mv "target/staging/bundle/macos/$NAME.app" "$APP"
-  write_commands
+  # What can fail comes first, while the app already there still works: without its settings, the new
+  # one would start on the installed Chauffeur's defaults.
+  mkdir -p "$HOME/Applications" "$STATE"
   if [[ ! -f $STATE/settings.toml ]]; then
     first_settings > "$STATE/settings.toml.new"
     mv "$STATE/settings.toml.new" "$STATE/settings.toml"
   fi
+  write_commands
+  stop
+  rm -rf "$APP"
+  mv "target/staging/bundle/macos/$NAME.app" "$APP"
 }
 
 # In the background, since you do something else by the end of a build, and without this shell's
@@ -256,7 +263,8 @@ remove() {
   if [[ $answer == [yY]* && -x $CLI && -d $APP ]]; then
     # Archiving ends what a workspace runs, which stopping the daemon does not.
     for workspace in "$FOLDER"/workspaces/*/; do
-      [[ ! -d $workspace ]] || "$CLI" archive "$(basename "$workspace")" --force || true
+      [[ ! -d $workspace ]] || "$CLI" archive "$(basename "$workspace")" --force ||
+        fail "nothing deleted: $(basename "$workspace") could not be archived, and may still run something. Archive it in $NAME, then run this again."
     done
   fi
   stop
@@ -282,10 +290,14 @@ esac
 # Cargo knows a crate by its path in the checkout: in a folder several checkouts build in, it can take
 # another's code for this one's.
 [[ ! -L target ]] || fail "target is a link, maybe to a folder other checkouts build in: remove the link, then run this again."
+# A link there, to the installed Chauffeur's folders say, would have all this act on them.
+for path in "$APP" "$STATE" "$STATE/bin" "$STATE/cli" "$CLI" "$FOLDER" "$FOLDER/workspaces" "$FOLDER/repos"; do
+  [[ ! -L $path ]] || fail "$path is a link: $NAME only has folders of its own. Remove the link, then run this again."
+done
 [[ ${CHAUFFEUR_HOME:-} != "$STATE" ]] || fail "this stops $NAME, where you are running it: run it from another terminal."
 
 COMMIT=$(git rev-parse --short HEAD)
-MODIFIED=$(git diff --quiet HEAD || echo 1)
+MODIFIED=$([[ -z $(git status --porcelain) ]] || echo 1)
 BUILD="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)+$COMMIT${MODIFIED:+.dirty}"
 BRANCH=$(git branch --show-current)
 TITLE="$NAME · ${BRANCH:-no branch} · $COMMIT${MODIFIED:+ with uncommitted changes}"
