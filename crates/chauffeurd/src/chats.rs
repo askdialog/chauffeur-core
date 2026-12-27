@@ -2133,6 +2133,12 @@ impl ChatManager {
             self.forget_auto_resume(&chat.id);
             self.after_turn(&chat);
             crate::reviews::fix_turn_ended(&d, &chat.id, &chat.workspace_id, error, cost);
+            let (daemon, chat_id) = (d.clone(), chat.id.clone());
+            tokio::spawn(async move {
+                if let Err(error) = crate::routines::turn_ended(&daemon, &chat_id).await {
+                    tracing::warn!(%error, chat = chat_id, "could not end a routine run's turn");
+                }
+            });
         }
         if let Some(status) = next
             && (status != chat.status || notification.is_some())

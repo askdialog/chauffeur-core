@@ -89,7 +89,7 @@ export function RoutineHistoryPanel({
               className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] hover:bg-hover disabled:opacity-60"
             >
               <span className="w-32 shrink-0 text-fg">{whenText(run.started_at, now)}</span>
-              <span className="w-24 shrink-0 text-muted">{run.trigger === "manual" ? "by hand" : "on schedule"}</span>
+              <span className="w-24 shrink-0 text-muted">{run.trigger === "manual" ? "by hand" : run.trigger === "retry" ? "retried" : "on schedule"}</span>
               <span className="w-10 shrink-0 text-faint">v{run.version}</span>
               <span
                 className={cx(

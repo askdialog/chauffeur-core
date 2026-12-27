@@ -221,6 +221,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Mac notification banners and Dock badge](mac-notifications.md) | 2026-12-13 | accepted |
 | [The memory guard counts the physical footprint, and an app connecting later finds its warning](memory-guard-footprint-and-standing-warning.md) | 2026-12-13 | accepted |
 | [Reinstall a Codex that no longer runs, beside the chat that could not start](reinstall-a-broken-codex.md) | 2026-12-13 | accepted |
+| [A routine's run goes on without an expired login, withdraws its request at its end, and tries once more later](routine-runs-past-an-expired-login.md) | 2026-12-13 | proposed |
 | [Settings navigation and task-specific model defaults](settings-navigation-and-model-defaults.md) | 2026-12-13 | accepted |
 | [Personal workspace colors in the sidebar](workspace-colors.md) | 2026-12-13 | accepted |
 | [Linear Map: an official extension that shows Linear projects and their agents as trees](linear-map-extension.md) | 2026-12-16 | proposed (asked by Benjamin 2026-12-16; awaiting Justin) |
