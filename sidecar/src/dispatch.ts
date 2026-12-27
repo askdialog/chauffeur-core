@@ -45,7 +45,8 @@ export function createDispatcher(
       return {};
     },
     "session.interrupt": async (params) => {
-      await sessions.interrupt(string(object(params), "chat_id"));
+      const p = object(params);
+      await sessions.interrupt(string(p, "chat_id"), optionalBoolean(p, "send_now"));
       return {};
     },
     "session.withdraw": async (params) => {

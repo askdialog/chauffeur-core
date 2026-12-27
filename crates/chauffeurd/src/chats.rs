@@ -27,11 +27,11 @@ use chauffeur_protocol::sidecar::{
     AgentForkResult, AgentRetitleParams, AgentSubagentMessagesParams, AgentSubagentMessagesResult,
     AgentTitleParams, AgentTitleResult, CloseIdleResult, DelegateTier, McpConnectResult,
     MemoryFoldersParams, MemoryFoldersResult, SessionConfigureParams, SessionContextUsageParams,
-    SessionContextUsageResult, SessionMcpParams, SessionParams, SessionRespondParams,
-    SessionSendParams, SessionStartParams, SessionStartResult, SessionTaskParams,
-    SessionWithdrawParams, SessionWithdrawResult, SidecarCall, ToolAddRepoResult,
-    ToolDelegateChildParams, ToolDelegateParams, ToolDelegateResult, ToolDelegateStarted,
-    ToolListReposResult, ToolRepo,
+    SessionContextUsageResult, SessionInterruptParams, SessionMcpParams, SessionParams,
+    SessionRespondParams, SessionSendParams, SessionStartParams, SessionStartResult,
+    SessionTaskParams, SessionWithdrawParams, SessionWithdrawResult, SidecarCall,
+    ToolAddRepoResult, ToolDelegateChildParams, ToolDelegateParams, ToolDelegateResult,
+    ToolDelegateStarted, ToolListReposResult, ToolRepo,
 };
 
 use crate::events::Activity;
@@ -156,6 +156,8 @@ pub struct ChatManager {
     /// they worked): left open once they have answered. In memory: an answer is given within the
     /// daemon's run.
     taken_part: std::sync::Mutex<HashSet<String>>,
+    /// By delegated chat, until its next task.
+    delegate_waits: std::sync::Mutex<HashMap<String, DelegateWait>>,
     /// Messages logged but not handed to the agent yet, waiting for shell commands or an earlier
     /// message: true once the user took one back (`withdraw_message`), and it is never handed over.
     waiting: std::sync::Mutex<HashMap<String, bool>>,
@@ -196,6 +198,18 @@ struct Delivery {
     /// The seq of the user's message before it, and its own.
     since: i64,
     sent: i64,
+    /// An agent at work reads it at once (`send_now`), whenever it gets it.
+    read_now: bool,
+}
+
+/// Where the answer to a delegated chat's last task goes (`tool_delegate`).
+enum DelegateWait {
+    /// To its parent's `delegate` call, whose wait ends when this drops.
+    Call {
+        _held: tokio::sync::oneshot::Sender<()>,
+    },
+    /// To its parent as a message: the call waits no longer, or will not when it comes to it.
+    Detached,
 }
 
 /// Who a message comes from, when the user did not write it in the chat.
@@ -220,8 +234,9 @@ struct Delegation {
 
 /// How often a wait on a chat looks again without an event: a lagging receiver misses some.
 const WAIT_RECHECK: std::time::Duration = std::time::Duration::from_secs(5);
-/// How long after one of its tasks ended an idle agent may take to start the turn that reads it.
-const TASK_WAKE_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
+/// How long an idle agent may take to start the turn that reads what came: one of its tasks that
+/// ended, a message its last turn left unread.
+const WAKE_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
 
 struct FirstMessage {
     chat_id: String,
@@ -259,6 +274,7 @@ impl ChatManager {
             shell_ended: tokio::sync::watch::Sender::new(0),
             deliveries: Default::default(),
             taken_part: Default::default(),
+            delegate_waits: Default::default(),
             waiting: Default::default(),
             failed_resume_pass: Default::default(),
             api_reachable_override: Default::default(),
@@ -780,13 +796,14 @@ impl ChatManager {
             self.publish_queue(&chat)?;
             return self.current(&chat.id);
         }
-        self.deliver_admitted(&chat, text, attachments, from, _admission)
+        self.deliver_admitted(&chat, text, attachments, from, _admission, false)
             .await
     }
 
     /// Hands a message to the agent: it starts a turn, or steers the running one. The chat shows
     /// it at once; while shell commands of the user's run in the chat, or an earlier message waits
     /// for some, the agent gets it once they ended, with their output, and the call does not wait.
+    /// `read_now`: an agent at work reads it at once when it gets it.
     async fn deliver_admitted(
         &self,
         chat: &ChatInfo,
@@ -794,6 +811,7 @@ impl ChatManager {
         attachments: Vec<Attachment>,
         from: Sender,
         admission: crate::workspace_execution::Admission,
+        read_now: bool,
     ) -> Result<ChatInfo> {
         let d = self.d();
         let chat = self.current(&chat.id)?;
@@ -849,6 +867,7 @@ impl ChatManager {
             message_id,
             since,
             sent,
+            read_now,
         };
         // Its place in the line, taken before anything waits: a message sent right after it comes
         // after it.
@@ -868,6 +887,8 @@ impl ChatManager {
             let _handed = handed;
             return self.hand_over(&chat.id, message, admission).await;
         }
+        // Seen handed over, it is not to be waited for: tokio panics on a channel read twice.
+        let before = before.filter(|_| !before_handed);
         let chat_id = chat.id.clone();
         self.waiting
             .lock()
@@ -904,7 +925,7 @@ impl ChatManager {
     ) -> Result<ChatInfo> {
         let d = self.d();
         let lock = self.agent_lock(chat_id);
-        let _guard = lock.lock().await;
+        let guard = lock.lock().await;
         let chat = self.current(chat_id)?;
         let Delivery {
             text,
@@ -961,6 +982,18 @@ impl ChatManager {
         self.told_what_moved(&chat, moved);
         self.told_where_it_lives(&chat, imported);
         crate::user_changes::told(&chat.id, said);
+        drop(guard);
+        // Codex takes a steer in at once: nothing waits.
+        let waits = sent
+            && matches!(chat.status, ChatStatus::Working | ChatStatus::NeedsInput)
+            && chat.agent != AgentKind::Codex;
+        // Should it fail, the message went all the same, and shows a "Send now" of its own.
+        if message.read_now
+            && waits
+            && let Err(error) = self.send_now(&chat.id).await
+        {
+            tracing::warn!(%error, chat = chat.id, "could not have a queued message read at once");
+        }
         self.current(&chat.id)
     }
 
@@ -1058,7 +1091,7 @@ impl ChatManager {
         self.publish_queue(&chat)
     }
 
-    /// Sends one queued message now, out of turn.
+    /// Sends one queued message now, out of turn: an agent at work reads it at once (`send_now`).
     pub async fn queue_send(&self, key: &str, id: &str) -> Result<ChatInfo> {
         let chat = self.resolve(key)?;
         let admission = self.d().execution.admit(&chat.workspace_id)?;
@@ -1075,6 +1108,7 @@ impl ChatManager {
             message.attachments,
             Sender::User,
             admission,
+            true,
         )
         .await
     }
@@ -1111,6 +1145,7 @@ impl ChatManager {
                     message.attachments,
                     Sender::User,
                     admission,
+                    false,
                 )
                 .await
             {
@@ -1450,11 +1485,22 @@ impl ChatManager {
     }
 
     pub async fn interrupt(&self, key: &str) -> Result<ChatInfo> {
+        self.interrupt_with(key, false).await
+    }
+
+    /// Has the agent read now the messages that steer its turn: the turn goes on where what it
+    /// waits on can move to the background, and is interrupted otherwise.
+    pub async fn send_now(&self, key: &str) -> Result<ChatInfo> {
+        self.interrupt_with(key, true).await
+    }
+
+    async fn interrupt_with(&self, key: &str, send_now: bool) -> Result<ChatInfo> {
         let chat = self.resolve(key)?;
         if self.is_live(&chat.id) {
             self.sidecar
-                .call(SidecarCall::SessionInterrupt(SessionParams {
+                .call(SidecarCall::SessionInterrupt(SessionInterruptParams {
                     chat_id: chat.id.clone(),
+                    send_now,
                 }))
                 .await?;
         }
@@ -4590,6 +4636,7 @@ impl ChatManager {
                         "the delegated chat {id} is still working (the user may be talking with it): wait for it, or start another"
                     )));
                 }
+                self.delegate_waits.lock().unwrap().remove(&child.id);
                 self.send_with(&child.id, prompt, &[], SendMode::Steer)
                     .await?
             }
@@ -4634,8 +4681,28 @@ impl ChatManager {
         params: ToolDelegateChildParams,
     ) -> Result<ToolDelegateResult> {
         let child = self.child_of(&params.chat_id, &params.child)?;
-        let child = self.wait_answered(&child.id).await?;
-        let result = self.delegate_result(&child)?;
+        let detached = || {
+            Error::Conflict(format!(
+                "the answer of the delegated chat {} comes as a message",
+                child.id
+            ))
+        };
+        let (held, dropped) = tokio::sync::oneshot::channel::<()>();
+        {
+            // The daemon runs the sidecar's requests side by side: the detachment may come first.
+            let mut waits = self.delegate_waits.lock().unwrap();
+            if matches!(waits.get(&child.id), Some(DelegateWait::Detached)) {
+                return Err(detached());
+            }
+            waits.insert(child.id.clone(), DelegateWait::Call { _held: held });
+        }
+        let answered = tokio::select! {
+            biased;
+            _ = dropped => return Err(detached()),
+            answered = self.wait_answered(&child.id) => answered,
+        };
+        self.delegate_waits.lock().unwrap().remove(&child.id);
+        let result = self.delegate_result(&answered?)?;
         self.close_once_answered(&result);
         Ok(result)
     }
@@ -4647,14 +4714,19 @@ impl ChatManager {
         Ok(())
     }
 
-    /// The parent's turn ended before the delegated chat answered, without an interrupt (Codex
-    /// may end its turn while its tool calls still run): the delegated chat works on, and once
-    /// it is done its answer goes to the parent as a new message, which wakes the parent's agent
-    /// or steers its running turn. Lost if the daemon stops first; the delegated chat's own
-    /// agent stops with it.
+    /// The parent's call ended before the delegated chat answered, without an interrupt (Codex may
+    /// end its turn while its tool calls still run; "Send now" has a Claude turn go on without the
+    /// answer): the delegated chat works on, and once it is done its answer goes to the parent as
+    /// a new message, which wakes the parent's agent or steers its running turn. None comes if the
+    /// daemon stops first: the delegated chat's own agent stops with it.
     pub async fn tool_delegate_detach(&self, params: ToolDelegateChildParams) -> Result<()> {
         let child = self.child_of(&params.chat_id, &params.child)?;
         let parent = params.chat_id;
+        // The call's own wait ends, or will as it begins: the one below takes its place.
+        self.delegate_waits
+            .lock()
+            .unwrap()
+            .insert(child.id.clone(), DelegateWait::Detached);
         let d = self.d();
         tokio::spawn(async move {
             let forwarded = async {
@@ -4671,7 +4743,15 @@ impl ChatManager {
                 d.chats.close_once_answered(&result);
                 Ok::<_, Error>(())
             };
-            if let Err(error) = forwarded.await {
+            // Archived meanwhile, the workspace takes no message: what the delegated chat said
+            // stays in it.
+            let takes_messages = || {
+                let workspace = d.workspaces.row(&child.workspace_id);
+                workspace.is_ok_and(|workspace| workspace.state == WorkspaceState::Ready)
+            };
+            if let Err(error) = forwarded.await
+                && takes_messages()
+            {
                 tracing::warn!(%error, parent, child = child.id, "could not send a delegated chat's answer to its parent");
             }
         });
@@ -4730,14 +4810,14 @@ impl ChatManager {
     /// What a delegated chat answered: its last turn's outcome and message, when a turn ended
     /// since its last message.
     fn delegate_result(&self, chat: &ChatInfo) -> Result<ToolDelegateResult> {
-        let d = self.d();
-        let asked = self.last_seq(&chat.id, "user_message")?;
-        let ended = d
+        let ended = self
+            .d()
             .store
             .last_events_of_type(&chat.id, "turn_ended", 1)?
-            .into_iter()
-            .next()
-            .filter(|envelope| envelope.seq.unwrap_or(0) > asked);
+            .pop();
+        let since = ended.as_ref().and_then(|ended| ended.seq).unwrap_or(0);
+        let asked_since = self.message_waits(&chat.id, since, &[])?;
+        let ended = ended.filter(|_| !asked_since);
         let (outcome, error) = match ended.map(|envelope| envelope.event) {
             Some(Event::Chat {
                 event: ChatEvent::TurnEnded { outcome, error, .. },
@@ -4791,27 +4871,42 @@ impl ChatManager {
         if !self.is_live(&chat.id) {
             return Ok(true);
         }
-        let ended = self.last_seq(&chat.id, "turn_ended")?;
-        if self.last_seq(&chat.id, "user_message")? <= ended {
-            return Ok(true);
-        }
-        // One taken back before the agent read it starts no turn.
-        let latest = |kind| self.d().store.last_events_of_type(&chat.id, kind, 20);
-        let mut taken_back = std::collections::HashSet::new();
-        for withdrawn in latest("user_message_withdrawn")? {
+        let ended = self
+            .d()
+            .store
+            .last_events_of_type(&chat.id, "turn_ended", 1)?
+            .pop();
+        let since = ended.as_ref().and_then(|ended| ended.seq).unwrap_or(0);
+        let left_unread = ended.as_ref().map_or(&[][..], left_unread);
+        Ok(!self.message_waits(&chat.id, since, left_unread)?)
+    }
+
+    /// Whether a message waits for the chat's agent: one sent after the event `since`, or one of
+    /// `left_unread`, sent before. One taken back since starts no turn.
+    fn message_waits(&self, chat_id: &str, since: i64, left_unread: &[String]) -> Result<bool> {
+        let d = self.d();
+        let after = |kind| d.store.events_of_type_after(chat_id, kind, since);
+        let mut taken_back = HashSet::new();
+        for withdrawn in after("user_message_withdrawn")? {
             if let Event::Chat { event, .. } = withdrawn.event
                 && let ChatEvent::UserMessageWithdrawn { message_id } = event
             {
                 taken_back.insert(message_id);
             }
         }
-        Ok(!latest("user_message")?.iter().any(|said| {
-            said.seq.unwrap_or(0) > ended
-                && !matches!(&said.event, Event::Chat {
-                    event: ChatEvent::UserMessage { message_id: Some(id), .. },
-                    ..
-                } if taken_back.contains(id))
-        }))
+        let sent = after("user_message")?;
+        let sent = sent.iter().map(|sent| match &sent.event {
+            Event::Chat {
+                event: ChatEvent::UserMessage { message_id, .. },
+                ..
+            } => message_id.as_ref(),
+            _ => None,
+        });
+        Ok(left_unread
+            .iter()
+            .map(Some)
+            .chain(sent)
+            .any(|id| id.is_none_or(|id| !taken_back.contains(id))))
     }
 
     /// Whether a chat's agent has nothing left under way: settled through its questions, with no
@@ -4833,25 +4928,15 @@ impl ChatManager {
     }
 
     /// Whether a task of the chat's agent ended after its last turn, a moment ago: the agent is
-    /// woken to read its result, and reports the turn a moment later. Past `TASK_WAKE_GRACE`
-    /// without a turn, none is coming (a task stopped with its agent's session, say).
+    /// woken to read its result, and reports the turn a moment later. Past `WAKE_GRACE` without a
+    /// turn, none is coming (a task stopped with its agent's session, say).
     fn task_wake_pending(&self, chat_id: &str, turn_ended: i64) -> Result<bool> {
-        let Some(ended) = self
+        let ended = self
             .d()
             .store
             .last_events_of_type(chat_id, "task_ended", 1)?
-            .into_iter()
-            .next()
-            .filter(|envelope| envelope.seq.unwrap_or(0) > turn_ended)
-        else {
-            return Ok(false);
-        };
-        Ok(
-            chrono::DateTime::parse_from_rfc3339(&ended.ts).is_ok_and(|at| {
-                chrono::Utc::now().signed_duration_since(at)
-                    < chrono::Duration::from_std(TASK_WAKE_GRACE).unwrap_or_default()
-            }),
-        )
+            .pop();
+        Ok(ended.is_some_and(|ended| ended.seq.unwrap_or(0) > turn_ended && may_wake(&ended)))
     }
 
     /// Waits until a chat is settled (`chat_settled`), or the timeout; true when it timed out.
@@ -5687,9 +5772,32 @@ fn handoff(from: AgentKind, to: AgentKind, events: &[ChatEvent]) -> Option<Strin
     ))
 }
 
-/// A delegated chat's answer as its parent's agent reads it, once its turn had ended before:
-/// as the `delegate` tool's result would have read (the sidecar's `answer`), saying why it comes
-/// as a message.
+/// Whether an event is so recent that the turn it calls for may still be coming (`WAKE_GRACE`).
+fn may_wake(event: &EventEnvelope) -> bool {
+    chrono::DateTime::parse_from_rfc3339(&event.ts).is_ok_and(|at| {
+        chrono::Utc::now().signed_duration_since(at)
+            < chrono::Duration::from_std(WAKE_GRACE).unwrap_or_default()
+    })
+}
+
+/// The messages a turn left unread as it ended, by id, while the one that reads them is coming.
+fn left_unread(turn_ended: &EventEnvelope) -> &[String] {
+    match &turn_ended.event {
+        Event::Chat {
+            event:
+                ChatEvent::TurnEnded {
+                    waiting: Some(messages),
+                    ..
+                },
+            ..
+        } if may_wake(turn_ended) => messages,
+        _ => &[],
+    }
+}
+
+/// A delegated chat's answer as its parent's agent reads it, once its call had ended before: as
+/// the `delegate` tool's result would have read (the sidecar's `answer`), saying why it comes as a
+/// message.
 fn late_answer(result: &ToolDelegateResult) -> String {
     let name = match result.agent {
         AgentKind::Codex => "Codex",
@@ -5707,7 +5815,7 @@ fn late_answer(result: &ToolDelegateResult) -> String {
         .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty());
-    let head = "Chauffeur: your turn ended before this delegated chat answered your delegate call, so its answer comes as this message.";
+    let head = "Chauffeur: your delegate call ended before this delegated chat answered, so its answer comes as this message.";
     let body = match result.outcome {
         Some(TurnOutcome::Success) => {
             format!("{who} answered:\n\n{}", message.unwrap_or("(no message)"))

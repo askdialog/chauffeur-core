@@ -26,6 +26,7 @@ import type {
   ProposedChange,
 } from "../../src/protocol.ts";
 import { AsyncQueue } from "../../src/util/async-queue.ts";
+import { CommandQueue } from "./command-queue.ts";
 
 export { flush } from "./flush.ts";
 
@@ -188,7 +189,10 @@ export class FakeHost implements SessionHost {
   }
 }
 
-/** Stands in for the SDK's Query: the test pushes SDK messages and reads what the session sent. */
+/**
+ * Stands in for the SDK's Query: the test pushes SDK messages and reads what the session sent. In
+ * between, it says what becomes of each message it was given, as Claude Code does (`announces`).
+ */
 export class FakeQuery implements QueryLike {
   readonly sent: SDKUserMessage[] = [];
   readonly calls: string[] = [];
@@ -201,7 +205,21 @@ export class FakeQuery implements QueryLike {
   /** What `initializationResult()` answers, only fields the SDK declares; set before it settles. */
   initResult: Partial<SDKControlInitializeResponse> = { models: [] };
 
-  constructor(prompt: AsyncIterable<SDKUserMessage>, options: Options, initialized = true) {
+  private readonly queue = new CommandQueue((message) => {
+    if (this.announces) this.output.push(message);
+  });
+  /** Whether the turn of what waits starts as soon as the one before has ended. */
+  startsNext = true;
+  /** The calls of the main conversation without a result yet, and whether its reply is still written. */
+  private readonly running = new Set<string>();
+  private writing = false;
+
+  constructor(
+    prompt: AsyncIterable<SDKUserMessage>,
+    options: Options,
+    initialized = true,
+    private readonly announces = true,
+  ) {
     this.options = options;
     this.init = new Promise((resolve, reject) => {
       this.settleInit = (error) => (error ? reject(error) : resolve(this.initResult as SDKControlInitializeResponse));
@@ -216,7 +234,30 @@ export class FakeQuery implements QueryLike {
   }
 
   push(...messages: SDKMessage[]): void {
-    for (const message of messages) this.output.push(message);
+    for (const message of messages) {
+      this.output.push(message);
+      if ((message as { parent_tool_use_id?: string | null }).parent_tool_use_id == null) this.follow(message);
+    }
+  }
+
+  /** What Claude Code does, after what it has just said, with the messages that wait. */
+  private follow(message: SDKMessage): void {
+    if (message.type === "assistant" || message.type === "stream_event") this.queue.turn ??= [];
+    if (message.type === "stream_event" && message.event.type === "message_start") this.writing = true;
+    if (message.type === "stream_event" && message.event.type === "message_stop") this.writing = false;
+    if (message.type === "assistant") {
+      for (const block of message.message.content) if (block.type === "tool_use") this.running.add(block.id);
+    }
+    if (message.type === "user" && Array.isArray(message.message.content)) {
+      for (const block of message.message.content) if (block.type === "tool_result") this.running.delete(block.tool_use_id);
+      if (this.running.size === 0 && !this.writing) this.queue.takeIn();
+    }
+    if (message.type === "result") {
+      this.running.clear();
+      this.writing = false;
+      this.queue.endTurn();
+      if (this.queue.size > 0 && this.startsNext) this.queue.takeIn();
+    }
   }
 
   /** Makes the query's iteration throw, as a crashed CLI would. */
@@ -245,17 +286,33 @@ export class FakeQuery implements QueryLike {
     return this.init;
   }
 
+  interruptError: Error | undefined;
+
+  /** Without a turn to stop, as while a message is on its way, it says yes and does nothing. */
   async interrupt(): Promise<undefined> {
-    this.calls.push("interrupt");
+    this.calls.push(this.queue.turn ? "interrupt" : "interrupt:idle");
+    if (this.interruptError) throw this.interruptError;
     return undefined;
   }
 
-  /** What `cancelAsyncMessage` answers: false once the CLI took the message in. */
-  cancels = true;
+  /** The messages it was asked to interrupt the turn for, in order. */
+  readonly interruptedFor: string[] = [];
+  /** It takes in what waits just before what it is asked reaches it, which its answer is then about. */
+  takesInFirst = false;
+
+  async sendQueuedNow(uuid: string): Promise<unknown> {
+    this.interruptedFor.push(uuid);
+    if (this.takesInFirst) this.queue.takeIn();
+    if (!this.queue.waits(uuid)) return "nothing_waiting";
+    this.calls.push("interrupt");
+    if (this.interruptError) throw this.interruptError;
+    return "stopped";
+  }
 
   async cancelAsyncMessage(uuid: string): Promise<boolean> {
     this.calls.push(`cancel:${uuid}`);
-    return this.cancels;
+    if (this.takesInFirst) this.queue.takeIn();
+    return this.queue.cancel(uuid);
   }
 
   async setModel(model?: string): Promise<void> {
@@ -303,32 +360,17 @@ export class FakeQuery implements QueryLike {
   async getContextUsage(opts?: { detail?: "summary" | "full" }): Promise<SDKControlGetContextUsageResponse> {
     this.contextReads.push(opts?.detail ?? "full");
     if (this.contextError) throw this.contextError;
-    const total = this.contextPercentage * 2_000;
-    return {
-      percentage: this.contextPercentage,
-      totalTokens: total,
-      maxTokens: 200_000,
-      rawMaxTokens: 200_000,
-      model: "claude-opus-5-5",
-      categories: [
-        { name: "System prompt", tokens: 3_000, color: "promptBorder", kind: "used" },
-        { name: "Messages", tokens: Math.max(0, total - 3_000), color: "purple", kind: "used" },
-        { name: "MCP tools (deferred)", tokens: 9_000, color: "inactive", isDeferred: true, kind: "deferred" },
-        { name: "Autocompact buffer", tokens: 33_000, color: "inactive", kind: "buffer" },
-        { name: "Free space", tokens: 167_000 - total, color: "promptBorder", kind: "free" },
-      ],
-      gridRows: [],
-      memoryFiles: [{ path: "/w/CLAUDE.md", type: "Project", tokens: 120 }],
-      mcpTools: [
-        { name: "mcp__linear__get_issue", serverName: "linear", tokens: 400, isLoaded: false },
-        { name: "mcp__linear__list_issues", serverName: "linear", tokens: 600 },
-      ],
-      skills: { totalSkills: 1, includedSkills: 1, tokens: 80, skillFrontmatter: [{ name: "release", source: "projectSettings", tokens: 80 }] },
-      agents: [{ agentType: "reviewer", source: "projectSettings", tokens: 50 }],
-      autoCompactThreshold: 167_000,
-      isAutoCompactEnabled: true,
-      apiUsage: null,
-    } as SDKControlGetContextUsageResponse;
+    return contextReading(this.contextPercentage);
+  }
+
+  /** The calls whose task `backgroundTasks` finds, by tool use id: none until a test registers one. */
+  readonly foreground = new Set<string>();
+  backgroundTasksError: Error | undefined;
+
+  async backgroundTasks(toolUseId?: string): Promise<boolean> {
+    this.calls.push(`background:${toolUseId}`);
+    if (this.backgroundTasksError) throw this.backgroundTasksError;
+    return toolUseId !== undefined && this.foreground.has(toolUseId);
   }
 
   stopTaskError: Error | undefined;
@@ -366,9 +408,32 @@ export class FakeQuery implements QueryLike {
     this.output.end();
   }
 
+  /** What it was sent stays unread, as on a busy machine, until `readsOn`. */
+  private unread: SDKUserMessage[] | undefined;
+
+  stopsReading(): void {
+    this.unread = [];
+  }
+
+  readsOn(): void {
+    const unread = this.unread ?? [];
+    this.unread = undefined;
+    for (const message of unread) this.read(message);
+  }
+
+  private read(message: SDKUserMessage): void {
+    if (this.unread) {
+      this.unread.push(message);
+      return;
+    }
+    this.queue.add(message.uuid ?? "", message.message.content);
+    if (!this.queue.turn && this.startsNext) this.queue.takeIn();
+  }
+
   private async consume(prompt: AsyncIterable<SDKUserMessage>): Promise<void> {
     for await (const message of prompt) {
       this.sent.push(message);
+      this.read(message);
       const waiters = this.sentWaiters;
       this.sentWaiters = [];
       for (const resolve of waiters) resolve();
@@ -376,10 +441,40 @@ export class FakeQuery implements QueryLike {
   }
 }
 
+/** Claude Code's `/context` with this share of the context in use, in %. */
+export function contextReading(percentage: number): SDKControlGetContextUsageResponse {
+  const total = percentage * 2_000;
+  return {
+    percentage,
+    totalTokens: total,
+    maxTokens: 200_000,
+    rawMaxTokens: 200_000,
+    model: "claude-opus-5-5",
+    categories: [
+      { name: "System prompt", tokens: 3_000, color: "promptBorder", kind: "used" },
+      { name: "Messages", tokens: Math.max(0, total - 3_000), color: "purple", kind: "used" },
+      { name: "MCP tools (deferred)", tokens: 9_000, color: "inactive", isDeferred: true, kind: "deferred" },
+      { name: "Autocompact buffer", tokens: 33_000, color: "inactive", kind: "buffer" },
+      { name: "Free space", tokens: 167_000 - total, color: "promptBorder", kind: "free" },
+    ],
+    gridRows: [],
+    memoryFiles: [{ path: "/w/CLAUDE.md", type: "Project", tokens: 120 }],
+    mcpTools: [
+      { name: "mcp__linear__get_issue", serverName: "linear", tokens: 400, isLoaded: false },
+      { name: "mcp__linear__list_issues", serverName: "linear", tokens: 600 },
+    ],
+    skills: { totalSkills: 1, includedSkills: 1, tokens: 80, skillFrontmatter: [{ name: "release", source: "projectSettings", tokens: 80 }] },
+    agents: [{ agentType: "reviewer", source: "projectSettings", tokens: 50 }],
+    autoCompactThreshold: 167_000,
+    isAutoCompactEnabled: true,
+    apiUsage: null,
+  } as SDKControlGetContextUsageResponse;
+}
+
 /** Minimal SDK messages, typed loosely: tests only fill the fields the sidecar reads. */
 export const sdk = {
-  init(sessionId = "sess-1", model = "claude-haiku-4-5-20251001"): SDKMessage {
-    return { type: "system", subtype: "init", session_id: sessionId, model } as SDKMessage;
+  init(sessionId = "sess-1", model = "claude-haiku-4-5-20251001", capabilities = ["msg_lifecycle_v1", "interrupt_send_now_v1"]): SDKMessage {
+    return { type: "system", subtype: "init", session_id: sessionId, model, capabilities } as SDKMessage;
   },
   text(id: string, text: string, parent: string | null = null): SDKMessage {
     return {

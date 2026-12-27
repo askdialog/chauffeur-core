@@ -6,6 +6,7 @@ import {
   activitySummary,
   type AssistantItem,
   buildChatView,
+  type ChatView,
   delegatedAgent,
   delegatedChat,
   delegatedAnswers,
@@ -462,6 +463,19 @@ describe("reduceChat", () => {
     expect(view.queue).toEqual([queued]);
     view = reduceChat(view, p({ type: "queue_changed", messages: [] }));
     expect(view.queue).toEqual([]);
+  });
+
+  test("a turn that ends keeps the mark of the messages it says still wait", () => {
+    const marks = (view: ChatView) => view.items.flatMap((item) => (item.kind === "user" ? [item.queued] : []));
+    let view = buildChatView([
+      p({ type: "turn_started" }),
+      p({ type: "user_message", text: "and this", queued: true, message_id: "m1" }),
+      p({ type: "user_message", text: "and that", queued: true, message_id: "m2" }),
+      p({ type: "turn_ended", outcome: "success", duration_ms: 1, cost_usd: null, context_tokens: null, error: null, waiting: ["m2"] }),
+    ]);
+    expect(marks(view)).toEqual([false, true]);
+    view = [p({ type: "turn_started" }), p({ type: "user_message_delivered", message_id: "m2" })].reduce(reduceChat, view);
+    expect(marks(view)).toEqual([false, false]);
   });
 
   test("a message taken back before the agent read it leaves the chat's rows", () => {

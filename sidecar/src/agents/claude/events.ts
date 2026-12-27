@@ -18,7 +18,7 @@ import { ClaudeTasks } from "./tasks.ts";
 export const TOOL_OUTPUT_LIMIT = 20_000;
 
 export interface MapContext {
-  /** An interrupt was requested during the turn a `result` ends. */
+  /** An interrupt was requested during the turn a `result` ends: believed when the result does not say. */
   interrupted?: boolean;
 }
 
@@ -358,8 +358,10 @@ export class ClaudeEventMapper {
   }
 
   turnEnded(result: SDKResultMessage, interruptRequested: boolean): ChatEvent {
-    const interrupted =
-      interruptRequested || result.terminal_reason === "aborted_streaming" || result.terminal_reason === "aborted_tools";
+    // Asked as the turn ended by itself, an interrupt stopped nothing. A compaction or a local
+    // command does not say how it ended.
+    const reason = result.terminal_reason;
+    const interrupted = reason === undefined ? interruptRequested : reason === "aborted_streaming" || reason === "aborted_tools";
     const failed = result.subtype !== "success" || (result.is_error && !this.endedOnAnswer(result));
     const outcome: TurnOutcome = interrupted ? "interrupted" : failed ? "error" : "success";
     // A finished turn's transcript ends on a whole exchange: a fork can stop there.

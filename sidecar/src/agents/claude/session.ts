@@ -1,5 +1,10 @@
 // One Claude chat: a long-lived SDK query() fed by a streaming input queue, so messages sent
 // mid-turn are queued by the CLI itself.
+//
+// What became of a message is what Claude Code says of it (`command_lifecycle`, by uuid, seen from
+// 2.1.303 to 2.1.354): it has it, a turn takes it in, it was taken back. Nothing else tells: the
+// `queued_turn_count` of a result is 0 with a message about to run. A turn opens when Claude Code
+// runs one, or on the message sent while it rests, never ahead for those that wait.
 
 import { ClaudeProcess } from "./process.ts";
 import { settlesWithin } from "../../util/settles-within.ts";
@@ -12,6 +17,7 @@ import type {
   SDKControlGetContextUsageResponse,
   SDKControlInitializeResponse,
   SDKMessage,
+  SDKResultMessage,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import {
@@ -46,6 +52,7 @@ import { PendingRequests } from "../pending.ts";
 import { AlwaysAllowed } from "./always.ts";
 import { claudeCanUseTool } from "./requests.ts";
 import { userContent } from "./content.ts";
+import { TurnCalls } from "./turn-calls.ts";
 
 /** The part of the SDK's Query the session uses (tests provide a fake). */
 export type QueryLike = AsyncIterable<SDKMessage> &
@@ -62,12 +69,20 @@ export type QueryLike = AsyncIterable<SDKMessage> &
     | "stopTask"
     | "close"
   > &
-  Partial<Pick<Query, "mcpServerStatus" | "reconnectMcpServer">> & {
+  Partial<Pick<Query, "mcpServerStatus" | "reconnectMcpServer" | "backgroundTasks">> & {
     /**
-     * Drops a message from the CLI's queue by its uuid: false once the CLI took it in. The SDK
-     * has it, its types do not yet.
+     * Drops a message from the CLI's queue by its uuid. False once the CLI took it in, and while it
+     * is on its way to the queue, which then drops it all the same. The SDK has it, its types do
+     * not yet.
      */
     cancelAsyncMessage?(uuid: string): Promise<boolean>;
+    /**
+     * Interrupts the turn for a message that waits in the CLI's queue, by its uuid: "stopped" when it
+     * did; "nothing_waiting" or "delivering" when the CLI took the message in, the turn going on. A
+     * CLI that does not know it (`AIMS`) interrupts, and says nothing. The SDK has it, its types do
+     * not yet.
+     */
+    sendQueuedNow?(uuid: string): Promise<unknown>;
   };
 
 export type QueryFn = (args: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => QueryLike;
@@ -86,8 +101,11 @@ export interface ClaudeSessionDeps {
   trace?: (chatId: string, message: SDKMessage) => void;
   /** How long the reading of the context after a turn may hold the turn's end. */
   contextTimeoutMs?: number;
+  /** How long after "Send now" a message may still be unread before the turn is interrupted. */
+  sendNowGraceMs?: number;
 }
 
+type TurnEnded = Extract<ChatEvent, { type: "turn_ended" }>;
 
 const AUTO_UNAVAILABLE = "Auto mode is unavailable for this chat";
 const AUTO_FALLBACK = 'Claude asks before acting instead, as in "Ask for permissions"';
@@ -108,7 +126,52 @@ const OUR_PERMISSION_MODES = new Map<SdkPermissionMode, PermissionMode>(
 /** Said in the chat once a `/clear` started Claude Code on an empty conversation. */
 export const CLEARED = "Conversation cleared: the agent starts again from an empty context. The messages above stay here, but it no longer sees them";
 
+/** Longer than Claude Code takes to register a command's task, which moves only then. */
+const SEND_NOW_GRACE_MS = 10_000;
+
+/** Among an init's `capabilities`: it says what becomes of each message. */
+const ANNOUNCES = "msg_lifecycle_v1";
+/** Among them too: it can interrupt a turn for a message that waits, and only while it does. */
+const AIMS = "interrupt_send_now_v1";
+
 type State = "new" | "starting" | "running" | "stopping" | "ended";
+
+/** A message given to Claude Code that no turn has taken in yet. */
+interface Message {
+  /** What Claude Code knows it by. */
+  readonly uuid: string;
+  /** The daemon's id: none on the prompt a session starts with. */
+  readonly id: string | undefined;
+  readonly clear: boolean;
+  /** Sent while the agent rests: it starts a turn, so it is told as read at once and stays. */
+  readonly starts: boolean;
+  /** When "Send now" was first asked for it. */
+  askedAt?: number;
+  /** The user takes it back. */
+  unwanted?: boolean;
+  /** Since it was sent, the agent had results or ended its turn: its next reply has read it. */
+  passed?: boolean;
+  /** Settles once Claude Code has it, or no longer. */
+  readonly arrived: PromiseWithResolvers<void>;
+  /** Settles with what became of it: `dropped` when the session ends first. */
+  readonly left: PromiseWithResolvers<"read" | "withdrawn" | "dropped">;
+}
+
+/** The turn under way, as the chat knows it. */
+interface Turn {
+  /** Claude Code runs it: the message that starts it may still be on its way. */
+  begun: boolean;
+  /** Claude Code has ended it, which the chat is told once its context is read. */
+  over: boolean;
+  /** The agent has taken messages in, which its next reply answers. */
+  owes: boolean;
+  /** The user wants it stopped. */
+  stop: boolean;
+  /** Claude Code said it stopped it. */
+  stopped: boolean;
+  /** An interruption is being asked, one at a time. */
+  asking?: Promise<void>;
+}
 
 export class ClaudeSession implements AgentSession {
   private readonly input = new AsyncQueue<SDKUserMessage>();
@@ -122,20 +185,27 @@ export class ClaudeSession implements AgentSession {
   private state: State = "new";
   private stopping: Promise<void> | undefined;
   private readonly process = new ClaudeProcess((data) => this.host.log.debug(`claude: ${data.trimEnd()}`));
-  /** A turn is running: between `turn_started` and `turn_ended`. */
-  private busy = false;
+  /** Between `turn_started` and `turn_ended`. What is asked of it is dropped once it is over. */
+  private turn: Turn | undefined;
   /** Background tasks that will wake the agent when they end (not ambient watchers). */
   private backgroundTasks = 0;
+  /** What Claude Code was given and no turn has taken in yet, by uuid, oldest first. */
+  private readonly waiting = new Map<string, Message>();
   /**
-   * Messages sent mid-turn that the agent has not read yet. The CLI says nothing when it folds
-   * one in: that happens when it next calls the model, after a tool result, or when it runs them
-   * as the next turn. The first reply after that point marks them read.
+   * Claude Code says what becomes of each. With one that says nothing, a message waits until the
+   * first reply after a result or a turn's end (`passed`), which has read it.
    */
-  private undelivered: string[] = [];
-  /** The uuid each unread message went to the CLI with, to take it back (`withdraw`). */
-  private readonly uuids = new Map<string, { uuid: string; clear: boolean }>();
-  private foldPoint = false;
-  private interruptRequested = false;
+  private announces = false;
+  /**
+   * Claude Code can interrupt the turn for a message alone, and says whether it did: so have all that
+   * announce their messages, unless its init says otherwise.
+   */
+  private aims = true;
+  /** The API message the agent writes, or last wrote. */
+  private reply: string | undefined;
+  private readonly turnCalls: TurnCalls;
+  /** Runs out when a message "Send now" was asked for must have been read. */
+  private sendNowTimer: ReturnType<typeof setTimeout> | undefined;
   private failStart: ((error: unknown) => void) | undefined;
   /**
    * A `/clear` was sent: Claude Code starts another session, which the chat then follows, while
@@ -182,6 +252,13 @@ export class ClaudeSession implements AgentSession {
       emit: (event) => this.emit(event),
       read: () => this.readMcp(),
       log: (message) => host.log.debug(message),
+    });
+    this.turnCalls = new TurnCalls({
+      move: async (toolUseId) => {
+        if (!this.query?.backgroundTasks) throw new Error("this Claude Agent SDK moves no call to the background");
+        await this.query.backgroundTasks(toolUseId);
+      },
+      refused: (why) => this.interruptFor(why),
     });
   }
 
@@ -231,7 +308,12 @@ export class ClaudeSession implements AgentSession {
         // An exploration's agent has no CLI: `session_ensure` is its `chauffeur session ensure`.
         repoTools: design
           ? undefined
-          : claudeRepoTools(this.host, this.requests, { delegate: this.params.delegate, sessionEnsure: this.params.read_only, propose: !!this.params.automation }),
+          : claudeRepoTools(this.host, this.requests, {
+              delegate: this.params.delegate,
+              sessionEnsure: this.params.read_only,
+              propose: !!this.params.automation,
+              detach: (toolUseId) => this.turnCalls.detachSignal(toolUseId),
+            }),
         designBrowser: design && this.host.browser ? claudeDesignBrowser(DESIGN_BROWSER, this.host.browser) : undefined,
         userPlaywright: this.params.browser
           ? claudePlaywright({ env: { ...this.deps.baseEnv, ...this.params.env }, cwd, directories: this.params.additional_directories })
@@ -363,16 +445,12 @@ export class ClaudeSession implements AgentSession {
     if (this.state === "stopping" || this.state === "ended") {
       throw new RpcError(ErrorCode.NOT_FOUND, "the session is stopping");
     }
-    const uuid = randomUUID();
     const clear = /^\/clear(\s|$)/.test(text.trim());
-    if (messageId) {
-      // Idle: the message starts a turn, so it is taken in at once.
-      if (this.busy) {
-        this.undelivered.push(messageId);
-        this.uuids.set(messageId, { uuid, clear });
-      } else this.emit({ type: "user_message_delivered", message_id: messageId });
-    }
     if (clear) this.clearing = true;
+    const starts = !this.turn && this.waiting.size === 0;
+    if (starts && messageId) this.emit({ type: "user_message_delivered", message_id: messageId });
+    const uuid = randomUUID();
+    this.waiting.set(uuid, { uuid, id: messageId, clear, starts, arrived: Promise.withResolvers(), left: Promise.withResolvers() });
     this.input.push({
       type: "user",
       message: { role: "user", content: userContent(text, attachments, this.params.cwd) },
@@ -382,31 +460,30 @@ export class ClaudeSession implements AgentSession {
   }
 
   async withdraw(messageId: string): Promise<boolean> {
-    const sent = this.uuids.get(messageId);
-    if (!sent || !this.undelivered.includes(messageId)) return false;
-    // Still in the input stream, or in the CLI's queue until it folds it into the turn.
-    let taken = this.input.remove((message) => message.uuid === sent.uuid);
-    if (!taken && this.query?.cancelAsyncMessage) {
+    const message = this.steering().find(({ id }) => id === messageId);
+    if (!message) return false;
+    message.unwanted = true;
+    // Still in the input stream, or in the CLI's queue until a turn takes it in.
+    let withdrawn = this.input.remove(({ uuid }) => uuid === message.uuid);
+    if (!withdrawn) {
+      if (!this.query?.cancelAsyncMessage) return false;
       try {
-        taken = await this.query.cancelAsyncMessage(sent.uuid);
+        withdrawn = await this.query.cancelAsyncMessage(message.uuid);
       } catch (error) {
         throw new RpcError(ErrorCode.INTERNAL, `could not take the message back: ${errorMessage(error)}`);
       }
     }
-    if (!taken) return false;
-    this.uuids.delete(messageId);
-    this.undelivered = this.undelivered.filter((id) => id !== messageId);
-    if (this.undelivered.length === 0) this.foldPoint = false;
-    if (sent.clear) this.clearing = false;
-    this.emit({ type: "user_message_withdrawn", message_id: messageId });
-    return true;
+    if (withdrawn) this.leave(message, "withdrawn");
+    // Refused, it was just taken in, or is dropped on its way to the queue: Claude Code says which.
+    else if (!this.announces) return false;
+    return (await message.left.promise) === "withdrawn";
   }
 
   keptBy(): string[] {
     return [
       this.state !== "running" && `session ${this.state}`,
-      this.busy && "turn running",
-      this.input.size > 0 && "messages queued",
+      this.turn && "turn running",
+      this.waiting.size > 0 && "messages queued",
       this.backgroundTasks > 0 && `${this.backgroundTasks} background task(s)`,
       this.requests.waiting() && "waiting for an answer",
     ].filter((reason): reason is string => typeof reason === "string");
@@ -416,13 +493,115 @@ export class ClaudeSession implements AgentSession {
     // The turn ends, not the background subagents (perTaskStopAffordance): their requests stay
     // open, answerable across turns.
     this.requests.cancelTurn();
-    if (this.state !== "running" || !this.busy || !this.query) return;
-    this.interruptRequested = true;
-    try {
-      await this.query.interrupt();
-    } catch (error) {
-      throw new RpcError(ErrorCode.INTERNAL, `interrupt failed: ${errorMessage(error)}`);
+    const turn = this.turn;
+    if (this.state !== "running" || !turn || turn.stopped) return;
+    turn.stop = true;
+    // Asked before Claude Code runs it, the interruption would hit nothing (`runTurn`); once it is
+    // over, the next one (`askToStop`).
+    if (turn.begun) await this.stopTurn(turn);
+  }
+
+  /** Several may ask at once: Esc, "Send now", its delay. */
+  private stopTurn(turn: Turn): Promise<void> {
+    turn.asking ??= this.askToStop(turn).finally(() => (turn.asking = undefined));
+    return turn.asking;
+  }
+
+  /**
+   * Asks Claude Code to interrupt the turn, for a message while one waits: it then stops this turn,
+   * never the one that takes the message in, which may have begun without the session knowing it
+   * yet. A plain interruption would stop that one, and leave the message without an answer.
+   */
+  private async askToStop(turn: Turn): Promise<void> {
+    const query = this.query;
+    while (query && this.turn === turn && !turn.over) {
+      const aims = this.announces && this.aims && query.sendQueuedNow;
+      const message = aims ? (turn.stop ? [...this.waiting.values()][0] : this.wanted) : undefined;
+      try {
+        if (!message) {
+          if (turn.stop) await query.interrupt();
+          return;
+        }
+        await message.arrived.promise;
+        if (!this.waiting.has(message.uuid) || turn.over) continue;
+        const answer = await query.sendQueuedNow?.(message.uuid);
+        if (answer === "stopped") {
+          turn.stopped = true;
+          if (this.turn === turn && !turn.over) this.requests.cancelTurn();
+          return;
+        }
+        if (answer !== "nothing_waiting" && answer !== "delivering") {
+          this.host.log.warn(`Claude Code does not say whether it interrupted the turn (${String(answer)}): not asked again for a message`);
+          this.aims = false;
+          continue;
+        }
+      } catch (error) {
+        turn.stop = false;
+        throw new RpcError(ErrorCode.INTERNAL, `interrupt failed: ${errorMessage(error)}`);
+      }
+      // Just taken in, by this turn or as the next one: what Claude Code says next tells which.
+      await message.left.promise;
+      if (!turn.stop) return;
     }
+  }
+
+  async sendNow(): Promise<void> {
+    const now = Date.now();
+    for (const message of this.steering()) message.askedAt ??= now;
+    const turn = this.stoppable;
+    if (turn && !(this.turnCalls.movable && !this.requests.turnWaits())) await this.stopTurn(turn);
+    else this.followSendNow();
+  }
+
+  /** The messages sent while the agent works, which wait. */
+  private steering(): Message[] {
+    return [...this.waiting.values()].filter((message) => !message.starts);
+  }
+
+  /** The oldest message "Send now" was asked for: the first asked. */
+  private get wanted(): Message | undefined {
+    return this.steering().find((message) => message.askedAt !== undefined);
+  }
+
+  /**
+   * The turn, when it can be interrupted for a message that is wanted now: not before the reply that
+   * answers those the agent has just taken in, which would lose it.
+   */
+  private get stoppable(): Turn | undefined {
+    const turn = this.turn;
+    return this.wanted && turn?.begun && !turn.over && !turn.owes && !turn.stopped ? turn : undefined;
+  }
+
+  /**
+   * While a message waits that "Send now" was asked for, the turn is to let go of its calls, and is
+   * interrupted once the message has waited too long, whatever the agent does then.
+   */
+  private followSendNow(): void {
+    const askedAt = this.wanted?.askedAt;
+    if (askedAt === undefined) {
+      this.stopSendNow();
+      return;
+    }
+    this.turnCalls.release(askedAt);
+    clearTimeout(this.sendNowTimer);
+    const graceMs = this.deps.sendNowGraceMs ?? SEND_NOW_GRACE_MS;
+    this.sendNowTimer = setTimeout(
+      () => this.interruptFor(`a message is still not read after ${graceMs / 1000} s`),
+      Math.max(0, askedAt + graceMs - Date.now()),
+    );
+  }
+
+  /** Where it cannot yet, it is looked at again as the turn begins, or its next reply (`followSendNow`). */
+  private interruptFor(why: string): void {
+    const turn = this.stoppable;
+    if (!turn) return;
+    this.host.log.info(`"Send now" interrupts the turn, where Claude Code can for a message that still waits: ${why}`);
+    this.stopTurn(turn).catch((error: unknown) => this.host.log.warn(errorMessage(error)));
+  }
+
+  private stopSendNow(): void {
+    clearTimeout(this.sendNowTimer);
+    this.turnCalls.settle();
   }
 
   respond(requestId: string, response: RequestResponse): void {
@@ -554,7 +733,7 @@ export class ClaudeSession implements AgentSession {
     this.state = "stopping";
     this.failStart?.(new Error("the session was stopped while starting"));
     this.requests.cancelAll();
-    if (running && this.busy) this.endTurn({ outcome: "interrupted", error: null });
+    if (running && this.turn) this.endTurn({ outcome: "interrupted", error: null });
     this.shutdown();
     const timeout = this.deps.stopTimeoutMs ?? 5_000;
     await this.process.stop(timeout);
@@ -570,7 +749,11 @@ export class ClaudeSession implements AgentSession {
     await this.ready;
     for await (const message of this.input) {
       if (this.state !== "running") return;
-      this.beginTurn();
+      if (this.waiting.get(message.uuid ?? "")?.starts) {
+        const turn = this.openTurn();
+        // One that announces nothing may show nothing of this turn before its end (`/compact`).
+        if (this.sessionSeen !== undefined && !this.announces) turn.begun = true;
+      }
       yield message;
     }
   }
@@ -587,32 +770,13 @@ export class ClaudeSession implements AgentSession {
 
   private async handle(message: SDKMessage): Promise<void> {
     this.deps.trace?.(this.host.chatId, message);
-    if (this.state === "ended") return;
+    // What Claude Code had said before it was stopped is still to come: it would open a turn again.
+    if (this.state === "stopping" || this.state === "ended") return;
     this.noteAccount(message);
-    if (message.type === "result") {
-      this.firstTurnOver = true;
-      // Keep turn_started / turn_ended paired even for a turn the CLI started on its own.
-      this.beginTurn();
-      const interrupted = this.interruptRequested;
-      this.interruptRequested = false;
-      const queuedTurns = message.queued_turn_count ?? 0;
-      // Folded into the turn that just ended, unless they run as the next one.
-      if (queuedTurns === 0) this.markDelivered();
-      else this.foldPoint = true;
-      let events = this.mapper.map(message, { interrupted });
-      // One reading of the context per turn, for the app's meter.
-      const reading = await this.readContext();
-      if (reading) events = withReading(events, contextUsageOf(reading));
-      this.busy = false;
-      for (const event of events) this.emit(event);
-      // A turn may have used, or lost, a server: read them again.
-      void this.mcp.refresh();
-      // Messages sent mid-turn that the CLI did not fold into this turn run as the next one.
-      if (queuedTurns > 0) this.beginTurn();
-      return;
-    }
+    if (message.type === "result") return this.turnOver(message);
+    if (isAnnouncement(message)) return this.announced(message);
     // A suggestion for a turn already followed by another (a queued message, a steer) is stale.
-    if (message.type === "prompt_suggestion" && this.busy) return;
+    if (message.type === "prompt_suggestion" && (this.turn || this.waiting.size > 0)) return;
     // Each turn's init, and status messages, carry the mode Claude Code runs in; once auto mode fell
     // back, a turn's init only repeats the mode asked (the status right after says default).
     if (message.type === "system" && (message.subtype === "init" || message.subtype === "status")) {
@@ -620,23 +784,58 @@ export class ClaudeSession implements AgentSession {
       if (!(message.subtype === "init" && this.autoFellBack && mode === this.requestedMode)) this.reportMode(mode);
       // Auto mode that the plan or settings turn off: Claude Code runs the first turn in default.
       if (mode === "default" && !this.firstTurnOver) void this.fallBackFromAuto();
+      // From one that announces nothing, the first sign of a `/compact` the session starts with.
+      if (message.subtype === "status" && message.status && this.turn && !this.announces) this.runTurn();
     }
     if (message.type === "system" && message.subtype === "background_tasks_changed") {
       this.backgroundTasks = message.tasks.filter((task) => !task.ambient).length;
     }
-    this.trackDelivery(message);
+    this.turnCalls.observe(message);
     // Only the agent itself opens a turn: a background subagent goes on after the turn that
     // started it ended, and the chat stays idle meanwhile (its task shows as running). When the
     // subagent hands back, Claude Code starts a turn of the agent's own, which opens one here.
-    if (isTurnActivity(message) && fromAgentItself(message)) this.beginTurn();
+    if (isTurnActivity(message) && fromAgentItself(message)) this.follow(this.runTurn(), message);
     for (const event of this.mapper.map(message)) this.emit(event);
     if (message.type === "system" && message.subtype === "init") {
+      this.announces ||= message.capabilities?.includes(ANNOUNCES) === true;
+      this.aims &&= message.capabilities?.includes(AIMS) === true;
       if (this.clearing && this.sessionSeen !== undefined && message.session_id !== this.sessionSeen) {
         this.clearing = false;
         this.emit(notice("info", CLEARED));
       }
       this.sessionSeen = message.session_id;
     }
+  }
+
+  private async turnOver(result: SDKResultMessage): Promise<void> {
+    this.firstTurnOver = true;
+    this.turnCalls.turnEnded();
+    // Keep turn_started / turn_ended paired even for a turn the CLI started on its own.
+    const turn = this.openTurn();
+    turn.over = true;
+    let events = this.mapper.map(result, { interrupted: turn.stopped || turn.stop });
+    // One reading of the context per turn, for the app's meter.
+    const reading = await this.readContext();
+    // The session's own end closed it meanwhile.
+    if (this.turn !== turn) return;
+    if (!this.announces) {
+      // Those sent while the context was read as well: the next reply has read them all.
+      for (const message of this.waiting.values()) {
+        if (message.starts) this.leave(message, "read");
+        else message.passed = true;
+      }
+    }
+    if (reading) events = withReading(events, contextUsageOf(reading));
+    this.turn = undefined;
+    for (const event of events) this.emit(event.type === "turn_ended" ? this.withWaiting(event) : event);
+    // A turn may have used, or lost, a server: read them again.
+    void this.mcp.refresh();
+  }
+
+  /** The turn's end, saying which messages wait for the next one: they are not read yet. */
+  private withWaiting(ended: TurnEnded): TurnEnded {
+    const waiting = this.steering().flatMap(({ id }) => id ?? []);
+    return waiting.length > 0 ? { ...ended, waiting } : ended;
   }
 
   /**
@@ -676,21 +875,45 @@ export class ClaudeSession implements AgentSession {
     }
   }
 
-  private trackDelivery(message: SDKMessage): void {
-    if (this.undelivered.length === 0) return;
-    if (message.type === "user" && isTurnActivity(message)) {
-      this.foldPoint = true;
-    } else if (this.foldPoint && (message.type === "assistant" || message.type === "stream_event") && message.parent_tool_use_id === null) {
-      this.markDelivered();
+  private announced({ command_uuid, state }: Announcement): void {
+    this.announces = true;
+    const message = this.waiting.get(command_uuid);
+    if (!message) return;
+    if (state === "queued") message.arrived.resolve();
+    if (state === "started") {
+      this.runTurn();
+      this.leave(message, "read");
+    }
+    // Unasked, its turn was cut before it began: the agent has the message all the same.
+    if (state === "cancelled") this.leave(message, message.unwanted ? "withdrawn" : "read");
+  }
+
+  /** What the agent's own messages say of the ones it was sent. */
+  private follow(turn: Turn, message: SDKMessage): void {
+    const reply = replyOf(message);
+    if (reply !== undefined && reply !== this.reply) {
+      this.reply = reply;
+      if (!this.announces) {
+        for (const waiting of this.waiting.values()) if (waiting.starts || waiting.passed) this.leave(waiting, "read");
+      }
+      turn.owes = false;
+      this.followSendNow();
+    } else if (message.type === "user") {
+      for (const waiting of this.waiting.values()) waiting.passed = true;
     }
   }
 
-  private markDelivered(): void {
-    this.foldPoint = false;
-    for (const id of this.undelivered.splice(0)) {
-      this.uuids.delete(id);
-      this.emit({ type: "user_message_delivered", message_id: id });
+  /** The message waits no longer: the agent has it, or never will. */
+  private leave(message: Message, how: "read" | "withdrawn"): void {
+    if (!this.waiting.delete(message.uuid)) return;
+    message.arrived.resolve();
+    message.left.resolve(how);
+    if (how === "withdrawn" && message.clear) this.clearing = false;
+    if (!message.starts) {
+      if (how === "read" && this.turn) this.turn.owes = true;
+      if (message.id) this.emit({ type: how === "read" ? "user_message_delivered" : "user_message_withdrawn", message_id: message.id });
     }
+    this.followSendNow();
   }
 
   private async queryEnded(failure: unknown): Promise<void> {
@@ -704,7 +927,7 @@ export class ClaudeSession implements AgentSession {
     this.host.log.error(`session ended: ${reason}`);
     this.host.emit(notice("error", `Claude session ended: ${reason}`));
     for (const event of this.mapper.tasks.endAll("The agent process stopped")) this.host.emit(event);
-    if (this.busy) this.endTurn({ outcome: "error", error: reason }, true);
+    if (this.turn) this.endTurn({ outcome: "error", error: reason }, true);
     this.shutdown();
     try {
       await this.process.stop(this.deps.stopTimeoutMs ?? 5_000);
@@ -716,14 +939,26 @@ export class ClaudeSession implements AgentSession {
     }
   }
 
-  private beginTurn(): void {
-    if (this.busy) return;
-    this.busy = true;
-    this.emit({ type: "turn_started" });
+  private openTurn(): Turn {
+    if (!this.turn) {
+      this.turn = { begun: false, over: false, owes: false, stop: false, stopped: false };
+      this.emit({ type: "turn_started" });
+    }
+    return this.turn;
+  }
+
+  /** Claude Code runs a turn: the one the chat knows of, or a new one. */
+  private runTurn(): Turn {
+    const turn = this.openTurn();
+    if (!turn.begun) {
+      turn.begun = true;
+      if (turn.stop) this.stopTurn(turn).catch((error: unknown) => this.host.log.warn(errorMessage(error)));
+    }
+    return turn;
   }
 
   private endTurn(end: { outcome: "error" | "interrupted"; error: string | null }, force = false): void {
-    this.busy = false;
+    this.turn = undefined;
     const event: ChatEvent = {
       type: "turn_ended",
       outcome: end.outcome,
@@ -739,6 +974,12 @@ export class ClaudeSession implements AgentSession {
   /** Ends the input, aborts the CLI and releases a pending start. */
   private shutdown(): void {
     this.mcp.stop();
+    this.stopSendNow();
+    for (const message of this.waiting.values()) {
+      message.arrived.resolve();
+      message.left.resolve("dropped");
+    }
+    this.waiting.clear();
     this.input.end();
     this.markReady();
     if (!this.abortController.signal.aborted) this.abortController.abort();
@@ -825,6 +1066,24 @@ function withReading(events: ChatEvent[], usage: ContextUsage): ChatEvent[] {
 /** Not a subagent's: its own messages carry the Agent tool call that started it. */
 function fromAgentItself(message: SDKMessage): boolean {
   return (message as { parent_tool_use_id?: string | null }).parent_tool_use_id == null;
+}
+
+/** What Claude Code says of a message it was given, outside the SDK's types. */
+interface Announcement {
+  type: "command_lifecycle";
+  command_uuid: string;
+  /** `completed` also exists: the turn that took it in has ended. */
+  state: string;
+}
+
+function isAnnouncement(message: SDKMessage | Announcement): message is Announcement {
+  return message.type === "command_lifecycle";
+}
+
+/** The id of the API message a message begins or belongs to. */
+function replyOf(message: SDKMessage): string | undefined {
+  if (message.type === "assistant") return message.message.id;
+  return message.type === "stream_event" && message.event.type === "message_start" ? message.event.message.id : undefined;
 }
 
 /** Messages that only exist inside a turn (the agent's or a subagent's). */

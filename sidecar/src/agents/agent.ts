@@ -72,7 +72,7 @@ export interface SessionHost {
   /** Interrupts a delegated chat whose answer is no longer awaited (`tool.delegate_stop`). */
   delegateStop(child: string): Promise<void>;
   /**
-   * The agent's turn ended before a delegated chat answered, not by an interrupt: it works on,
+   * The agent's call ended before a delegated chat answered, not by an interrupt: it works on,
    * and the daemon sends its answer as a new message (`tool.delegate_detach`).
    */
   delegateDetach(child: string): Promise<void>;
@@ -112,6 +112,12 @@ export interface AgentSession {
   send(text: string, attachments?: Attachment[], messageId?: string): void;
   /** Cancels pending requests and stops the current turn. */
   interrupt(): Promise<void>;
+  /**
+   * Has the agent read now the messages sent mid-turn: its turn goes on and reads them, the calls
+   * it waits on moving to the background; interrupted where they cannot. Nothing when none waits.
+   * Absent from Codex: its turn is interrupted.
+   */
+  sendNow?(): Promise<void>;
   /**
    * Takes back a message sent with an id that the agent has not read yet: emits
    * `user_message_withdrawn` and resolves true. False once the agent read it, or when it never

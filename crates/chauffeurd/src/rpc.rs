@@ -489,7 +489,6 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
                 .await
                 .ok_or_else(|| Error::not_found(format!("process {}", params.process)))?,
         ),
-        ClientCall::ChatCreate(params) => to_value(daemon.chats.create(params).await?),
         ClientCall::ChatList(params) => to_value(ChatsResult {
             chats: daemon.chats.list(&params.workspace, params.all)?,
         }),
@@ -508,7 +507,17 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::ChatFork(_)
         | ClientCall::ChatSendConfirmed(_)
         | ClientCall::ChatSend(_)
-        | ClientCall::ChatShell(_)) => handle_chat_actions(daemon, call).await,
+        | ClientCall::ChatShell(_)
+        | ClientCall::ChatCreate(_)
+        | ClientCall::ChatQueueSend(_)
+        | ClientCall::ChatInterrupt(_)
+        | ClientCall::ChatWithdrawMessage(_)
+        | ClientCall::ChatStopTask(_)
+        | ClientCall::ChatMcpConnect(_)
+        | ClientCall::ChatContextUsage(_)
+        | ClientCall::ChatSubagentMessages(_)
+        | ClientCall::ChatRespond(_)
+        | ClientCall::ChatConfigure(_)) => handle_chat_actions(daemon, call).await,
         ClientCall::ChatResumeFailed(_) => {
             daemon.chats.resume_failed_turns()?;
             to_value(EmptyParams {})
@@ -606,44 +615,6 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::ChatQueueSet(params) => to_value(QueueResult {
             messages: daemon.chats.queue_set(&params.chat, &params.items)?,
         }),
-        ClientCall::ChatQueueSend(params) => {
-            to_value(daemon.chats.queue_send(&params.chat, &params.id).await?)
-        }
-        ClientCall::ChatInterrupt(params) => to_value(daemon.chats.interrupt(&params.chat).await?),
-        ClientCall::ChatWithdrawMessage(params) => to_value(
-            daemon
-                .chats
-                .withdraw_message(&params.chat, &params.message_id)
-                .await?,
-        ),
-        ClientCall::ChatStopTask(params) => to_value(
-            daemon
-                .chats
-                .stop_task(&params.chat, &params.task_id)
-                .await?,
-        ),
-        ClientCall::ChatMcpConnect(params) => to_value(
-            daemon
-                .chats
-                .mcp_connect(&params.chat, &params.server)
-                .await?,
-        ),
-        ClientCall::ChatContextUsage(params) => to_value(
-            daemon
-                .chats
-                .context_usage(&params.chat, params.detail)
-                .await?,
-        ),
-        ClientCall::ChatSubagentMessages(params) => {
-            to_value(daemon.chats.subagent_messages(params).await?)
-        }
-        ClientCall::ChatRespond(params) => to_value(
-            daemon
-                .chats
-                .respond(&params.chat, &params.request_id, params.response)
-                .await?,
-        ),
-        ClientCall::ChatConfigure(params) => to_value(daemon.chats.configure(params).await?),
         ClientCall::EventsHistory(params) => {
             if params.tail && (params.chat.is_none() || params.workspace.is_some()) {
                 return Err(crate::Error::BadRequest(
@@ -1462,8 +1433,8 @@ fn handle_security_audits(
     })
 }
 
-/// Closing, sending to and forking chats: out of `handle_other`, whose poll frame is at the edge of
-/// a worker's stack when a transfer reenters it.
+/// What is awaited of a chat: out of `handle_other`, whose poll frame is at the edge of a worker's
+/// stack, when a transfer reenters it for one.
 #[inline(never)]
 fn handle_chat_actions(
     daemon: &Arc<Daemon>,
@@ -1506,6 +1477,48 @@ fn handle_chat_actions(
             ClientCall::ChatShell(params) => {
                 to_value(daemon.chats.shell(&params.chat, &params.command).await?)
             }
+            ClientCall::ChatCreate(params) => to_value(daemon.chats.create(params).await?),
+            ClientCall::ChatQueueSend(params) => {
+                to_value(daemon.chats.queue_send(&params.chat, &params.id).await?)
+            }
+            ClientCall::ChatInterrupt(params) => to_value(match params.send_now {
+                true => daemon.chats.send_now(&params.chat).await?,
+                false => daemon.chats.interrupt(&params.chat).await?,
+            }),
+            ClientCall::ChatWithdrawMessage(params) => to_value(
+                daemon
+                    .chats
+                    .withdraw_message(&params.chat, &params.message_id)
+                    .await?,
+            ),
+            ClientCall::ChatStopTask(params) => to_value(
+                daemon
+                    .chats
+                    .stop_task(&params.chat, &params.task_id)
+                    .await?,
+            ),
+            ClientCall::ChatMcpConnect(params) => to_value(
+                daemon
+                    .chats
+                    .mcp_connect(&params.chat, &params.server)
+                    .await?,
+            ),
+            ClientCall::ChatContextUsage(params) => to_value(
+                daemon
+                    .chats
+                    .context_usage(&params.chat, params.detail)
+                    .await?,
+            ),
+            ClientCall::ChatSubagentMessages(params) => {
+                to_value(daemon.chats.subagent_messages(params).await?)
+            }
+            ClientCall::ChatRespond(params) => to_value(
+                daemon
+                    .chats
+                    .respond(&params.chat, &params.request_id, params.response)
+                    .await?,
+            ),
+            ClientCall::ChatConfigure(params) => to_value(daemon.chats.configure(params).await?),
             _ => unreachable!("only chat actions reach this handler"),
         }
     })

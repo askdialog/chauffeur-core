@@ -458,7 +458,7 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         suggested_by: Option<crate::client::CommentAuthor>,
-        /// The delegated chat whose answer this is, sent by Chauffeur once the parent's turn had
+        /// The delegated chat whose answer this is, sent by Chauffeur once the parent's call had
         /// ended before it (story 49): shown to people; the agent reads it in the text.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -648,6 +648,11 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         remedy: Option<TurnRemedy>,
+        /// The messages sent while the agent worked that it had not read when its turn ended, by
+        /// id: they wait for the next one. Absent when none waits, and from older events.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        waiting: Option<Vec<String>>,
     },
     StatusChanged {
         status: ChatStatus,

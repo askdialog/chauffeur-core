@@ -78,8 +78,8 @@ export interface DelegateOptions {
   /** The agent gave up on the call (an interrupt): the delegated chat is interrupted too. */
   signal?: AbortSignal;
   /**
-   * The agent's turn ended without waiting for the call, not by an interrupt: the delegated chat
-   * works on, and its answer comes to the agent as a new message.
+   * The agent waits no longer for the call, not because of an interrupt (its turn ended, or reads
+   * what the user sent now): the delegated chat works on, its answer to come as a new message.
    */
   detach?: AbortSignal;
   /** The agent's id for the call, kept on a new delegated chat for the parent's chat to link to it. */

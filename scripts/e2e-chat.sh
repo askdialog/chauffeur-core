@@ -660,6 +660,53 @@ for _ in $(seq 1 60); do [ -f "$T/workspaces/bg-ask/greeting.txt" ] && break; sl
 [ "$(cat "$T/workspaces/bg-ask/greeting.txt")" = hello ]
 c archive --force bg-ask >/dev/null
 
+echo "== 1c6d. Send now moves the running command to the background: its turn goes on and reads the message"
+c new --name send-now --model "$MODEL" --prompt "Use the Bash tool, in the foreground with timeout 300000, to run exactly: ping -c 40 127.0.0.1 > /dev/null . Then reply with the single word pinged." >/dev/null
+NOW_CHAT=$(chat_id send-now)
+for _ in $(seq 1 60); do events "$NOW_CHAT" | has '"type":"tool_call"' && break; sleep 1; done
+c send send-now "Reply with the single word KIWI-12 and nothing else." >/dev/null
+bun scripts/app-call.ts chat.interrupt "{\"chat\": \"$NOW_CHAT\", \"send_now\": true}" >/dev/null
+for _ in $(seq 1 90); do events "$NOW_CHAT" | has '"type":"task_ended"' && break; sleep 1; done
+events "$NOW_CHAT" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+def first(what, found):
+    index = next((i for i, e in enumerate(events) if found(e)), None)
+    assert index is not None, (what, [e["type"] for e in events])
+    return index
+assert not [e for e in events if e["type"] == "turn_ended" and e["outcome"] == "interrupted"], "the turn was interrupted"
+moved = first("the command did not move", lambda e: e["type"] == "task_started" and e["kind"] == "command" and e["background"])
+answered = first("the message was not answered", lambda e: e["type"] == "assistant_text" and "KIWI-12" in e["text"])
+ended = first("the command did not end", lambda e: e["type"] == "task_ended")
+print("moved, answered, ended:", moved, answered, ended, events[ended]["status"])
+assert moved < answered < ended and events[ended]["status"] == "completed", events[ended]'
+c archive --force send-now >/dev/null
+
+echo "== 1c6e. a message sent while Claude Code compacts waits for it, says so, and is answered next"
+c new --name compact-one --model "$MODEL" --prompt "Without using any tool, write a 200-word text about lighthouses." >/dev/null
+c --json wait compact-one --timeout 180 >/dev/null
+COMPACT_CHAT=$(chat_id compact-one)
+c send compact-one "/compact" >/dev/null
+sleep 1
+c send compact-one "Reply with the single word LIME-34 and nothing else." >/dev/null
+for _ in $(seq 1 120); do [ "$(events "$COMPACT_CHAT" | grep -c '"type":"turn_ended"')" -ge 3 ] && break; sleep 1; done
+events "$COMPACT_CHAT" | python3 -c '
+import sys, json
+events = [json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
+def first(what, found):
+    index = next((i for i, e in enumerate(events) if found(e)), None)
+    assert index is not None, (what, [e["type"] for e in events])
+    return index
+sent = first("the message was not sent", lambda e: e["type"] == "user_message" and "LIME-34" in e["text"])
+message = events[sent]["message_id"]
+compacted = first("Claude Code did not compact", lambda e: e["type"] == "notice" and e["message"].startswith("Conversation compacted"))
+ended = first("the compaction did not end with the message waiting", lambda e: e["type"] == "turn_ended" and message in e.get("waiting", []))
+read = first("the message was not read", lambda e: e["type"] == "user_message_delivered" and e["message_id"] == message)
+answered = first("the message was not answered", lambda e: e["type"] == "assistant_text" and "LIME-34" in e["text"])
+print("sent, compacted, ended, read, answered:", sent, compacted, ended, read, answered)
+assert sent < compacted < ended < read < answered, events[sent:]'
+c archive --force compact-one >/dev/null
+
 echo "== 1c7. a subagent's conversation is read from its transcript; its text is never stored"
 c new --name sub-one --model "$MODEL" --prompt "Use the Agent tool once, in the foreground, with subagent_type general-purpose, description 'e2e lighthouse', and this prompt: 'Without using any tool, reply with exactly this sentence: The lighthouse keeper counts the waves.' Then reply with the single word done." >/dev/null
 c --json wait sub-one --timeout 240 >/dev/null

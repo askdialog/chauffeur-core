@@ -57,7 +57,13 @@ export const REPO_TOOLS_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 export function claudeRepoTools(
   host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost & ProposeToolsHost & { browser?: BrowserCall },
   requests: PendingRequests,
-  options: { delegate?: boolean; sessionEnsure?: boolean; propose?: boolean } = {},
+  options: {
+    delegate?: boolean;
+    sessionEnsure?: boolean;
+    propose?: boolean;
+    /** The signal that has a `delegate` call return before its answer (`DelegateOptions.detach`), by the call's id. */
+    detach?: (toolUseId: string | undefined) => AbortSignal | undefined;
+  } = {},
 ): McpSdkServerConfigWithInstance {
   const delegateTool = tool(
     DELEGATE,
@@ -71,7 +77,10 @@ export function claudeRepoTools(
       model: z.string().optional().describe(DELEGATE_INPUT.model),
       chat: z.string().optional().describe(DELEGATE_INPUT.chat),
     },
-    async (args, extra) => callResult(await delegate(host, args, { signal: signalOf(extra), toolUseId: toolUseIdOf(extra) })),
+    async (args, extra) => {
+      const toolUseId = toolUseIdOf(extra);
+      return callResult(await delegate(host, args, { signal: signalOf(extra), detach: options.detach?.(toolUseId), toolUseId }));
+    },
     { annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
   );
   const sessionTool = tool(

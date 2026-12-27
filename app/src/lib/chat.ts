@@ -45,7 +45,7 @@ export type UserItem = Base & {
   withdrawn?: boolean;
   /** The guest of the workspace's share who suggested it (story 53); the agent never sees it. */
   suggestedBy?: CommentAuthor;
-  /** The delegated chat whose answer Chauffeur sent, the parent's turn having ended before (story 49). */
+  /** The delegated chat whose answer Chauffeur sent, the parent's call having ended before (story 49). */
   delegatedAnswer?: DelegatedAnswer;
   /** The pull request Chauffeur saw merged, told to the chat of its workspace and of its parent. */
   mergedPr?: MergedPr;
@@ -629,9 +629,9 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
 
     case "turn_ended": {
       // Anything still streaming or open belongs to the finished turn; a message sent mid-turn
-      // was read by now, or opens the next turn (older events carry no delivery report).
+      // was read by now, unless the event says it waits (older ones carry no delivery report).
       const items = view.items.map((item) => {
-        if (item.kind === "user" && item.queued) return { ...item, queued: false };
+        if (item.kind === "user" && item.queued) return { ...item, queued: event.waiting?.includes(item.messageId ?? "") === true };
         if ((item.kind === "assistant" || item.kind === "thinking") && item.streaming) {
           return { ...item, streaming: false };
         }
@@ -1024,7 +1024,7 @@ export type DelegateState = "working" | "waiting for you" | "answered" | "stoppe
 
 /**
  * Where a `delegate` call stands. A delegated chat at work shows so whatever the call's result:
- * the parent's turn may have ended first, its result then only saying that the chat works on and
+ * the parent's call may have ended first, its result then only saying that the chat works on and
  * that its answer will come as a message. Once that answer came (`answered`, see
  * `delegatedAnswers`) the call is answered, whatever its result said (Chauffeur used to give it
  * Codex's cancellation of the call, an error). Otherwise the result says how it ended.
@@ -1041,7 +1041,7 @@ export function delegateState(
   return item.result.isError ? "stopped" : "answered";
 }
 
-/** The delegated chats whose answer came to this chat as a message, its turn having ended first. */
+/** The delegated chats whose answer came to this chat as a message, its call having ended first. */
 export function delegatedAnswers(items: readonly ChatItem[]): ReadonlySet<string> {
   return new Set(items.flatMap((item) => (item.kind === "user" && item.delegatedAnswer ? [item.delegatedAnswer.chat] : [])));
 }

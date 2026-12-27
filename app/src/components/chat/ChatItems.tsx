@@ -1,4 +1,4 @@
-import type { Attachment, JsonValue, RequestResponse } from "@chauffeur/protocol";
+import type { AgentKind, Attachment, JsonValue, RequestResponse } from "@chauffeur/protocol";
 import {
   AlertTriangle,
   Brain,
@@ -23,7 +23,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { createContext, memo, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
+import { createContext, memo, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ElicitationCard } from "./ElicitationCard";
 import { SessionRequestCard } from "./SessionRequestCard";
 import { ShareCommentCards } from "./ShareComments";
@@ -113,11 +113,22 @@ export const SubagentOpenContext = createContext<((target: SubagentTarget) => vo
  */
 export const ForkTurnContext = createContext<((turn: number) => void) | null>(null);
 
-/**
- * Interrupts the turn, so that the messages steering it, not read yet, run as the next one
- * instead of waiting for the end of the step under way; null where the chat cannot be interrupted.
- */
-export const SendNowContext = createContext<(() => void) | null>(null);
+/** Has the agent read the messages steering its turn now, not once the step under way ends. */
+export interface SendNow {
+  /** Resolves false when it failed, the user having been told. */
+  run: () => Promise<boolean>;
+  /** What becomes of the step under way (`sendNowTitle`). */
+  title: string;
+}
+
+/** Null where the chat cannot be interrupted. */
+export const SendNowContext = createContext<SendNow | null>(null);
+
+/** Only Claude's work can go on in the background: Codex's and Vibe's turn is interrupted. */
+export const sendNowTitle = (agent: AgentKind) =>
+  agent === "claude"
+    ? "The agent reads this now: a command, a subagent or a delegated chat it waits for goes on in the background, anything else is interrupted"
+    : "Interrupt the agent so that it reads this now (as Esc does)";
 
 /**
  * Takes back a message steering the turn before the agent reads it, its text going back to the
@@ -335,17 +346,7 @@ function UserMessage({ item }: { item: UserItem }) {
             <Badge tone="working" title="Sent while the agent works: it reads it at its next step, once the step under way ends">
               steering…
             </Badge>
-            {sendNow && (
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={sendNow}
-                title="Interrupt the agent so that it reads this now (as Esc does)"
-                data-testid="send-now"
-              >
-                Send now
-              </Button>
-            )}
+            {sendNow && <SendNowButton {...sendNow} />}
             {withdraw && item.messageId && (
               <Button
                 size="xs"
@@ -367,7 +368,7 @@ function UserMessage({ item }: { item: UserItem }) {
         {item.delegatedAnswer && (
           <div
             className="mt-1 text-right text-[11px] text-muted"
-            title="Your agent's turn had ended before this delegated chat answered: Chauffeur sent its answer"
+            title="Your agent no longer waited for this delegated chat when it answered: Chauffeur sent its answer"
             data-testid="delegated-answer"
           >
             Answer of the delegated chat {item.delegatedAnswer.title ? `“${item.delegatedAnswer.title}”` : item.delegatedAnswer.chat}
@@ -393,6 +394,28 @@ function UserMessage({ item }: { item: UserItem }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** Longer than the agent takes to read the message: a command just started moves within 10 s. */
+const SEND_NOW_BUSY_MS = 14_000;
+
+/** Busy until the agent reads the message, which takes the button away; back should it not. */
+function SendNowButton({ run, title }: SendNow) {
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setTimeout(() => setBusy(false), SEND_NOW_BUSY_MS);
+    return () => clearTimeout(timer);
+  }, [busy]);
+  const send = async () => {
+    setBusy(true);
+    if (!(await run())) setBusy(false);
+  };
+  return (
+    <Button size="xs" variant="ghost" busy={busy} onClick={() => void send()} title={title} data-testid="send-now">
+      Send now
+    </Button>
   );
 }
 

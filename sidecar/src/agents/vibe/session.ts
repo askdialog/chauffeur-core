@@ -100,6 +100,8 @@ export class VibeSession implements AgentSession {
   private cancelledForRefusal = false;
   /** The user interrupted the turn. */
   private userInterrupted = false;
+  /** The user's interruption of the prompt under way was sent: one more would add nothing to it. */
+  private cancelled = false;
   /** Told the daemon once that Vibe refused its credentials. */
   private accountLost = false;
   /** Said in the chat once the session has started. */
@@ -359,8 +361,14 @@ export class VibeSession implements AgentSession {
     this.requests.cancelAll();
     this.interruption.abort();
     this.interruption = new AbortController();
-    if (this.state !== "running" || !this.connection || !this.prompting) return;
+    if (this.state !== "running" || !this.connection || !this.prompting || this.cancelled) return;
+    this.cancelled = true;
     this.connection.notify("session/cancel", { sessionId: this.sessionId });
+  }
+
+  /** Vibe reads nothing mid-turn: the turn a message waits for is interrupted. */
+  async sendNow(): Promise<void> {
+    if (this.queue.length > 0) await this.interrupt();
   }
 
   respond(requestId: string, response: RequestResponse): void {
@@ -454,6 +462,7 @@ export class VibeSession implements AgentSession {
       let prompt = await this.promptBlocks(messages);
       this.delivered(messages);
       for (;;) {
+        this.cancelled = false;
         outcome = { response: await connection.request<PromptResponse>("session/prompt", { sessionId: this.sessionId, prompt }) };
         const cancelledForRefusal = this.cancelledForRefusal;
         this.cancelledForRefusal = false;

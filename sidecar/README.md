@@ -61,7 +61,9 @@ Behaviour worth knowing on the daemon side, for every agent:
 
 ### Claude
 
-- `turn_started` is emitted when a message is handed to the CLI while idle, or when the CLI starts a turn on its own. Messages sent mid-turn are queued by the CLI; when one runs as its own turn, `turn_ended` is immediately followed by `turn_started`.
+- `turn_started` is emitted when a message is handed to the CLI while idle, or when the CLI runs a turn: one of its own, or that of messages sent mid-turn. The CLI queues those and says what becomes of each (`command_lifecycle`): one waits until it is announced read or taken back, and `turn_ended.waiting` names those that still wait.
+- `session.interrupt` with `send_now` has the turn read the messages it has not read yet: the calls it waits on move to the background (`turn-calls.ts`), and the turn is interrupted only where they cannot. A Vibe session interrupts the turn a message waits for, a Codex one its turn in any case.
+- Between Claude Code's result and `turn_ended`, the session reads the context (a few ms, 5 s at most). An interruption asked meanwhile does nothing: the turn is over, and the next one may have begun.
 - `message_id` is `<API message id>:<block index>`. `cost_usd` is the SDK's `total_cost_usd` (session-cumulative). `context_tokens` is the input + output of the turn's last main-thread API call.
 - `session.configure` changes model, permission mode and effort live; if the effort cannot change live, a `notice` says it applies at the next start.
 - `auto` is Claude Code's auto mode: a classifier runs what it judges safe, denies the rest (the agent reads why in the tool result; a `permission_denied` from the classifier also becomes a warning `notice`, "Auto mode blocked …"), and asks through `permission_request` when it cannot decide. Where auto mode is unavailable (a model without it such as Haiku 4.5, a plan, an admin, `disableAutoMode`), Claude Code starts in `default` (asks) without an error and refuses a live switch to auto: the session then sets `default` and a warning `notice` says the chat asks instead. Never a mode that asks less.

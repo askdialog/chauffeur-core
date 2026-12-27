@@ -1,15 +1,21 @@
 // The chat's queue: messages sent with ⌘⏎ while the agent works, held by the daemon until the
-// turn ends, then sent one by one. Drag to reorder, edit, delete, or send one now (it steers).
+// turn ends, then sent one by one. Drag to reorder, edit, delete, or send one now: the agent at
+// work reads it at once, as with the "Send now" of a message that steers its turn.
 
-import type { QueuedMessage } from "@chauffeur/protocol";
+import type { AgentKind, QueuedMessage } from "@chauffeur/protocol";
 import { ArrowUp, GripVertical, Paperclip, Pencil, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { moveEntry } from "@/lib/models";
 import { errorMessage } from "@/lib/rpc";
 import { client, toast } from "@/state/app";
 import { Button, cx } from "../ui";
+import { sendNowTitle } from "./ChatItems";
 
-export function QueuePanel({ chatId, queue, working }: { chatId: string; queue: QueuedMessage[]; working: boolean }) {
+/** Codex takes a steer in at once, so its turn is only steered (the daemon's `queue_send`). */
+const rowTitle = (agent: AgentKind, working: boolean) =>
+  !working ? "Send now" : agent === "codex" ? "Send now (steers the running turn)" : `Send now. ${sendNowTitle(agent)}`;
+
+export function QueuePanel({ chatId, agent, queue, working }: { chatId: string; agent: AgentKind; queue: QueuedMessage[]; working: boolean }) {
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const [drag, setDrag] = useState<{ from: number; over: number } | null>(null);
   const rows = useRef<Array<HTMLDivElement | null>>([]);
@@ -115,7 +121,7 @@ export function QueuePanel({ chatId, queue, working }: { chatId: string; queue: 
               </span>
             )}
             <span className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100">
-              <RowAction title="Send now (steers the running turn)" onClick={() => void sendNow(message.id)}>
+              <RowAction title={rowTitle(agent, working)} onClick={() => void sendNow(message.id)}>
                 <ArrowUp size={12} />
               </RowAction>
               <RowAction title="Edit" onClick={() => setEditing({ id: message.id, text: message.text })}>

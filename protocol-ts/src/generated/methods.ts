@@ -195,6 +195,7 @@ import type { InboxSetLaterParams } from "./InboxSetLaterParams";
 import type { InboxToldParams } from "./InboxToldParams";
 import type { InboxToldResult } from "./InboxToldResult";
 import type { InstructionChangeParams } from "./InstructionChangeParams";
+import type { InterruptParams } from "./InterruptParams";
 import type { JsonValue } from "./serde_json/JsonValue";
 import type { JukeboxCommand } from "./JukeboxCommand";
 import type { JukeboxResolveParams } from "./JukeboxResolveParams";
@@ -350,6 +351,7 @@ import type { SessionConfigureParams } from "./SessionConfigureParams";
 import type { SessionContextUsageParams } from "./SessionContextUsageParams";
 import type { SessionContextUsageResult } from "./SessionContextUsageResult";
 import type { SessionEventParams } from "./SessionEventParams";
+import type { SessionInterruptParams } from "./SessionInterruptParams";
 import type { SessionMcpParams } from "./SessionMcpParams";
 import type { SessionParams } from "./SessionParams";
 import type { SessionRespondParams } from "./SessionRespondParams";
@@ -589,7 +591,7 @@ export type ClientMethods = {
   "chat.list": [ChatListParams, ChatsResult];
   "chat.send": [SendParams, ChatInfo];
   "chat.send_confirmed": [SendParams, ChatInfo];
-  "chat.interrupt": [ChatParams, ChatInfo];
+  "chat.interrupt": [InterruptParams, ChatInfo];
   "chat.withdraw_message": [WithdrawMessageParams, WithdrawMessageResult];
   "chat.respond": [RespondParams, ChatInfo];
   "chat.stop_task": [StopTaskParams, ChatInfo];
@@ -849,7 +851,7 @@ export type MobileHostMethods = {
 export type SidecarMethods = {
   "session.start": [SessionStartParams, SessionStartResult];
   "session.send": [SessionSendParams, Empty];
-  "session.interrupt": [SessionParams, Empty];
+  "session.interrupt": [SessionInterruptParams, Empty];
   "session.withdraw": [SessionWithdrawParams, SessionWithdrawResult];
   "session.respond": [SessionRespondParams, Empty];
   "session.configure": [SessionConfigureParams, Empty];
