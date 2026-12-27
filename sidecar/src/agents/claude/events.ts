@@ -92,6 +92,8 @@ export class ClaudeEventMapper {
   private lastUsage: Usage | undefined;
   /** Transcript uuid of the main thread's last message in the turn: where a fork from it ends. */
   private lastMessage: string | undefined;
+  /** The main thread's last message in the turn is Claude's own: an API error comes as one too, marked. */
+  private answered = false;
   private rateLimitStatus: string | undefined;
   private readonly reported = new Set<string>();
   /** Tool use id → the file a tool read, which names the images of its result. */
@@ -109,7 +111,10 @@ export class ClaudeEventMapper {
       case "stream_event":
         return this.mapStreamEvent(message);
       case "assistant":
-        if (message.parent_tool_use_id === null) this.lastMessage = message.uuid;
+        if (message.parent_tool_use_id === null) {
+          this.lastMessage = message.uuid;
+          this.answered = !message.error;
+        }
         return this.mapAssistant(message);
       case "user":
         if (message.parent_tool_use_id === null && message.uuid) this.lastMessage = message.uuid;
@@ -345,7 +350,9 @@ export class ClaudeEventMapper {
   turnEnded(result: SDKResultMessage, interruptRequested: boolean): ChatEvent {
     const interrupted =
       interruptRequested || result.terminal_reason === "aborted_streaming" || result.terminal_reason === "aborted_tools";
-    const failed = result.subtype !== "success" || result.is_error;
+    // Claude Code may flag a turn that ended on its agent's whole answer, which then read as the error.
+    const answered = this.answered && result.stop_reason === "end_turn";
+    const failed = result.subtype !== "success" || (result.is_error && !answered);
     const outcome: TurnOutcome = interrupted ? "interrupted" : failed ? "error" : "success";
     // A finished turn's transcript ends on a whole exchange: a fork can stop there.
     const forkPoint = outcome === "success" && this.session && this.lastMessage ? { session_id: this.session.id, up_to: this.lastMessage } : undefined;
@@ -360,6 +367,7 @@ export class ClaudeEventMapper {
       ...(forkPoint ? { fork_point: forkPoint } : {}),
     };
     this.lastMessage = undefined;
+    this.answered = false;
     this.streaming.clear();
     this.streamedBlocks.clear();
     this.unstreamedBlocks.clear();

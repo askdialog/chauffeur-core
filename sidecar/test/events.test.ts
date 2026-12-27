@@ -149,6 +149,28 @@ describe("mapping fabricated messages", () => {
     expect(only(events, "session_started").map((e) => e.agent_session_id)).toEqual(["a", "b"]);
   });
 
+
+  test("a turn that ended on the agent's own answer did not fail, even when Claude Code says so", () => {
+    const mapper = new ClaudeEventMapper();
+    const flagged = { is_error: true, stop_reason: "end_turn", result: "All done." };
+    mapper.map(sdk.text("m1", "All done."));
+    expect(mapper.map(sdk.result(flagged))[0]).toMatchObject({ outcome: "success", error: null });
+    // The turn after it says nothing: that answer is not its own.
+    expect(mapper.map(sdk.result({ ...flagged, result: "Prompt is too long" }))[0]).toMatchObject({ outcome: "error", error: "Prompt is too long" });
+  });
+
+  test("an API error is one, though it comes as a message of the agent's", () => {
+    const mapper = new ClaudeEventMapper();
+    const refused = "API Error: Connection refused";
+    mapper.map(sdk.text("m1", "I start."));
+    mapper.map({ ...sdk.text("m2", refused), error: "server_error" } as SDKMessage);
+    // A subagent that goes on answers nothing for the agent.
+    mapper.map(sdk.text("m3", "Found it.", "tool-1"));
+    for (const stop_reason of ["stop_sequence", "end_turn"]) {
+      expect(mapper.map(sdk.result({ is_error: true, stop_reason, result: refused }))[0]).toMatchObject({ outcome: "error", error: refused });
+    }
+  });
+
   test("turns errors and interruptions into turn outcomes", () => {
     const mapper = new ClaudeEventMapper();
     const errored = mapper.map(sdk.result({ subtype: "error_max_turns", is_error: true, errors: [] }));
