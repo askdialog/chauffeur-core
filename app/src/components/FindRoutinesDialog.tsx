@@ -1,7 +1,7 @@
 // Find routines (docs/adr/find-routines.md): starts an analysis of the user's own messages of the
 // last days with the agent and model chosen, and shows what it proposes as cards: the requests a
 // routine comes from, with a link to their chat, the routine written properly, and Create, Later
-// or Ignore. The cards stay, behind the sidebar's Suggestions entry, until acted on.
+// or Ignore. The cards stay, counted on the Automations page, until acted on.
 
 import type { RoutineSuggestion } from "@chauffeur/protocol";
 import { ChevronRight, ExternalLink, Repeat, Sparkles } from "lucide-react";
@@ -57,7 +57,7 @@ function Dialog() {
   };
   const suggestions = find?.suggestions ?? [];
   return (
-    <Modal open onClose={() => showFindRoutines(false)} title="Find routines" width={760} height={640}>
+    <Modal open onClose={() => showFindRoutines(false)} title="Find automations" width={760} height={640}>
       <div className="flex h-full min-h-0 flex-col gap-3 text-[12.5px]" data-testid="find-routines">
         <form
           onSubmit={(event) => {
@@ -93,13 +93,13 @@ function Dialog() {
               disabled={!valid || !!running}
               data-testid="find-routines-start"
             >
-              <Sparkles size={13} /> Find routines
+              <Sparkles size={13} /> Find automations
             </Button>
           </div>
           <p className="text-[11.5px] text-faint">
-            Reads only what you wrote, in every workspace, archived ones included, then proposes a routine for a request that comes
-            back worded differently, or that names a time window (“the last 3 days”, “every morning”). Nothing runs until you create
-            a routine and activate it.
+            Reads only what you wrote, in every workspace, archived ones included, then proposes an automation for a request that
+            comes back worded differently, or that names a time window (“the last 3 days”, “every morning”). Nothing runs until you
+            create an automation and activate it.
           </p>
         </form>
         {running ? (
@@ -113,7 +113,7 @@ function Dialog() {
         ) : find?.last_error ? (
           <p className="text-danger selectable">The last analysis failed: {find.last_error}</p>
         ) : find?.last_found === 0 && suggestions.length === 0 ? (
-          <p className="text-muted">The last analysis found nothing worth a routine.</p>
+          <p className="text-muted">The last analysis found nothing worth an automation.</p>
         ) : null}
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
           {suggestions.map((suggestion) => (
@@ -198,10 +198,10 @@ function SuggestionCard({ suggestion }: { suggestion: RoutineSuggestion }) {
           variant="primary"
           busy={busy}
           onClick={() => void act(() => createSuggestedRoutine(suggestion))}
-          title="A draft routine in a workspace of its own, with this proposal as its first version: run it by hand before activating it"
+          title="A draft in a workspace of its own, with this proposal as its first version: run it by hand before activating it"
           data-testid="create-suggested-routine"
         >
-          Create the routine
+          Create the automation
         </Button>
       </div>
     </section>

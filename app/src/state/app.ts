@@ -7,6 +7,7 @@ import type {
   AgentModels,
   AgentUsage,
   ChatInfo,
+  DailyReviewSettings,
   InboxLater,
   EventEnvelope,
   ExtensionInfo,
@@ -72,6 +73,7 @@ import { forgetSoundFile, playSound, unlockAudio } from "@/lib/sounds";
 import { endedNotification, stillIdle, transferCopy } from "@/lib/transfer";
 import { digestText, excerpt as mentionExcerpt } from "@/lib/mentions";
 import { canStep, EMPTY_NAV, step, visit, type NavHistory } from "@/lib/navHistory";
+import { filedAsRoutine, routineOfWorkspace } from "@/lib/routines";
 import { isReviewConversation, neighbourOf, orderedWorkspaces } from "@/lib/workspaceOrder";
 import type { DesignOption } from "@/lib/designs";
 import type { LinkedTicket } from "@/lib/newWorkspace";
@@ -120,8 +122,9 @@ export type AppState = {
   routineFind: RoutineFindInfo | null;
   /** Find routines' dialog is open. */
   findRoutinesShown: boolean;
-  /** The dialog that makes a routine by hand is open (docs/adr/routines-by-hand.md). */
+  /** The dialog that makes a routine by hand is open (docs/adr/routines-by-hand.md), on this description. */
   newRoutineShown: boolean;
+  newRoutinePrefill: string;
   chats: Record<string, ChatInfo>;
   selectedId: string | null;
   /** The workspaces shown before and after the selected one, for the back and forward arrows. */
@@ -164,6 +167,8 @@ export type AppState = {
   sidebarWidth: number;
   /** The page that fills the main area instead of the selected workspace. */
   page: Page | null;
+  /** The automation the Automations page shows, by its routine's id; null for their list. */
+  automation: string | null;
   /** The brand editor (docs/adr/brands.md) fills the main area: the brand, and the chat that makes it. */
   brandEditor: { brand: string; name: string; chat: string; workspace: string } | null;
   /** The 3D Office (docs/office.md) fills the main area instead of the selected workspace. */
@@ -236,6 +241,8 @@ export type AppState = {
   mentionsConnection: ShareConnection;
   /** What the Reviews page shows, as last read; null until then. The Inbox counts its open subjects. */
   reviews: ReviewsInfo | null;
+  /** Settings › Daily review, which switches the weekly review too; null until read from the daemon. */
+  dailyReview: DailyReviewSettings | null;
   /** The items of the Inbox the user put off, until when. */
   inboxLater: InboxLater[];
   /** The desktop's Slack session expired or was revoked: « Ouvrir dans Chauffeur » no longer reaches it. */
@@ -250,7 +257,7 @@ export type AppState = {
 };
 
 /** Pages of the main area that are no workspace's. */
-export type Page = "inbox" | "reviews" | "sharing";
+export type Page = "inbox" | "automations" | "reviews" | "sharing";
 
 export type TerminalRequest = { command: string; nonce: number };
 
@@ -278,6 +285,7 @@ export const useApp = create<AppState>(() => ({
   routineFind: null,
   findRoutinesShown: false,
   newRoutineShown: false,
+  newRoutinePrefill: "",
   chats: {},
   selectedId: localStorage.getItem(SELECTED_KEY),
   nav: EMPTY_NAV,
@@ -303,6 +311,7 @@ export const useApp = create<AppState>(() => ({
   sidebarHidden: localStorage.getItem(SIDEBAR_KEY) === "1",
   sidebarWidth: storedSidebarWidth(localStorage.getItem(SIDEBAR_WIDTH_KEY)),
   page: null,
+  automation: null,
   brandEditor: null,
   officeShown: false,
   linearMapShown: false,
@@ -341,6 +350,7 @@ export const useApp = create<AppState>(() => ({
   designShares: {},
   mentions: [],
   reviews: null,
+  dailyReview: null,
   inboxLater: [],
   mentionsConnection: { state: "off" },
   slackSignedOut: false,
@@ -1012,7 +1022,7 @@ async function loadAppearance() {
     setErrorReports(settings);
     setAppearance(settings.appearance);
     setNotificationSound(settings.notifications.sound);
-    set({ chatDefault: settings.chat_default, notifySessions: settings.notifications.sessions ?? false });
+    set({ chatDefault: settings.chat_default, notifySessions: settings.notifications.sessions ?? false, dailyReview: settings.daily_review });
     setKeyboard(settings.keyboard);
   } catch {
     // The app's own fonts stay.
@@ -1347,7 +1357,7 @@ export async function sendToChat(workspaceId: string, target: ChatInfo | null, m
  * A design chat's own buttons ("Send N new to the agent", "Keep these"; story 51): the message is
  * sent to the chat, queued for after the agent's turn when it works; the draft is left alone.
  */
-export async function sendNow(chat: ChatInfo, message: string): Promise<boolean> {
+export async function sendNow(chat: Pick<ChatInfo, "id">, message: string): Promise<boolean> {
   try {
     await client.call("chat.send", { chat: chat.id, text: message, mode: "queue" });
     return true;
@@ -1388,7 +1398,7 @@ export async function archiveWorkspace(workspace: WorkspaceInfo, force = false):
  */
 function leaveWhenArchiving(before: Record<string, WorkspaceInfo>, workspace: WorkspaceInfo) {
   if (workspace.state !== "archiving" || get().selectedId !== workspace.id) return;
-  const next = neighbourOf(before, workspace.id, get().sections);
+  const next = neighbourOf(before, workspace.id, get().sections, get().routines);
   if (next === undefined) return;
   // Archiving goes on in the background: it does not take the user out of a page, behind which the
   // neighbour is not looked at.
@@ -1618,32 +1628,57 @@ export async function refreshWorkspaces() {
   }
 }
 
+/** What was told of automations (null: gone) while their list is being read: newer than the list. */
+let toldMeanwhile: Record<string, RoutineInfo | null> | null = null;
+
 export async function loadRoutines() {
+  const told: typeof toldMeanwhile = {};
+  toldMeanwhile = told;
   try {
     const result = await client.call("routine.list", {});
-    set({ routines: Object.fromEntries(result.routines.map((routine) => [routine.id, routine])) });
+    // Read again since: that answer is the newer one.
+    if (toldMeanwhile !== told) return;
+    setRoutines({ ...Object.fromEntries(result.routines.map((routine) => [routine.id, routine])), ...told });
   } catch (error) {
-    toast(`Could not list the routines: ${errorMessage(error)}`, "error");
+    toast(`Could not list the automations: ${errorMessage(error)}`, "error");
+  } finally {
+    if (toldMeanwhile === told) toldMeanwhile = null;
   }
 }
 
-export function upsertRoutine(routine: RoutineInfo) {
-  set((s) => ({ routines: { ...s.routines, [routine.id]: routine } }));
+const setRoutines = (routines: Record<string, RoutineInfo | null>) =>
+  set({ routines: Object.fromEntries(Object.entries(routines).filter((entry): entry is [string, RoutineInfo] => entry[1] !== null)) });
+
+function routineTold(id: string, routine: RoutineInfo | null) {
+  if (toldMeanwhile) toldMeanwhile[id] = routine;
+  setRoutines({ ...get().routines, [id]: routine });
+}
+
+export const upsertRoutine = (routine: RoutineInfo) => routineTold(routine.id, routine);
+
+/** How many times each workspace filed as an automation's was looked for in their list. */
+const lookedFor = new Map<string, number>();
+
+/** A workspace that looks like an automation's not told of yet; a few times only, since it may be the user's own. */
+function lookForItsRoutine(workspace: string) {
+  const times = lookedFor.get(workspace) ?? 0;
+  if (times >= 5) return;
+  lookedFor.set(workspace, times + 1);
+  void loadRoutines();
 }
 
 /**
  * Makes a draft routine from a chat (docs/adr/routines.md): a workspace of its own, created with
- * its worktrees, then shown on its Routine view while its refining chat drafts the file.
+ * its worktrees, then shown in Automations while its refining chat drafts the file.
  */
 export async function makeRoutine(chat: ChatInfo) {
-  toast("Making a routine from this chat: creating its workspace…");
+  toast("Making an automation from this chat: creating its workspace…");
   try {
     const routine = await client.call("routine.create", { chat: chat.id });
     upsertRoutine(routine);
-    selectWorkspace(routine.workspace_id);
-    setTab(routine.workspace_id, "routine");
+    openAutomation(routine.id);
   } catch (error) {
-    toast(`Could not make a routine from this chat: ${errorMessage(error)}`, "error");
+    toast(`Could not make an automation from this chat: ${errorMessage(error)}`, "error");
   }
 }
 
@@ -1651,25 +1686,24 @@ export async function loadRoutineFind() {
   try {
     set({ routineFind: await client.call("routine.suggestions", {}) });
   } catch (error) {
-    toast(`Could not read the routine suggestions: ${errorMessage(error)}`, "error");
+    toast(`Could not read the suggested automations: ${errorMessage(error)}`, "error");
   }
 }
 
-export function showNewRoutine(shown: boolean) {
-  set({ newRoutineShown: shown });
+export function showNewRoutine(shown: boolean, description = "") {
+  set({ newRoutineShown: shown, newRoutinePrefill: description });
 }
 
-/** Makes a routine by hand, then shows its workspace on its Routine view; false when refused. */
+/** Makes a routine by hand, then shows it in Automations; false when refused. */
 export async function createRoutineByHand(params: RoutineCreateByHandParams): Promise<boolean> {
   try {
     const routine = await client.call("routine.create_by_hand", params);
     upsertRoutine(routine);
     set({ newRoutineShown: false });
-    selectWorkspace(routine.workspace_id);
-    setTab(routine.workspace_id, "routine");
+    openAutomation(routine.id);
     return true;
   } catch (error) {
-    toast(`Could not make the routine ${params.name.trim()}: ${errorMessage(error)}`, "error");
+    toast(`Could not make the automation ${params.name.trim()}: ${errorMessage(error)}`, "error");
     return false;
   }
 }
@@ -1684,22 +1718,21 @@ export async function findRoutines(params: RoutineFindParams): Promise<boolean> 
     set({ routineFind: await client.call("routine.find", params) });
     return true;
   } catch (error) {
-    toast(`Could not start Find routines: ${errorMessage(error)}`, "error");
+    toast(`Could not look for automations: ${errorMessage(error)}`, "error");
     return false;
   }
 }
 
-/** Makes a suggestion a draft routine, then shows it on its Routine view. */
+/** Makes a suggestion a draft routine, then shows it in Automations. */
 export async function createSuggestedRoutine(suggestion: RoutineSuggestion) {
-  toast(`Making the routine ${suggestion.spec.name}: creating its workspace…`);
+  toast(`Making the automation ${suggestion.spec.name}: creating its workspace…`);
   try {
     const routine = await client.call("routine.suggestion_create", { suggestion: suggestion.id });
     upsertRoutine(routine);
     set({ findRoutinesShown: false });
-    selectWorkspace(routine.workspace_id);
-    setTab(routine.workspace_id, "routine");
+    openAutomation(routine.id);
   } catch (error) {
-    toast(`Could not make the routine ${suggestion.spec.name}: ${errorMessage(error)}`, "error");
+    toast(`Could not make the automation ${suggestion.spec.name}: ${errorMessage(error)}`, "error");
   }
 }
 
@@ -1781,6 +1814,9 @@ function onRegistry(envelope: EventEnvelope) {
       });
     }
     if (workspace.state !== "creating") forgetCreation(workspace.id);
+    // Its automation is told of only once its agent has started, seconds later. Read as soon as the daemon has it, so that
+    // the workspace is no row meanwhile: that is after its first news as ready, and before the next.
+    if (workspace.state === "ready" && filedAsRoutine(workspace, get().sections) && !routineOfWorkspace(get().routines, workspace.id)) lookForItsRoutine(workspace.id);
     // News in the workspace the user is looking at is read at once.
     if (workspace.unread && viewing(workspace.id)) markSeen(workspace.id);
   } else if (event.event.type === "chat_upserted") {
@@ -1797,7 +1833,7 @@ function onRegistry(envelope: EventEnvelope) {
     const routine = event.event.routine;
     upsertRoutine(routine);
     if (event.event.routine_notification === "failed" && !windowFocused() && bannerEnabled("failed")) {
-      void notify(routine.spec.name, routine.error ?? "The routine could not start");
+      void notify(routine.spec.name, routine.error ?? "The automation could not start");
       playNotificationSound().catch(() => {});
     }
   } else if (event.event.type === "routine_suggestions_changed") {
@@ -1806,16 +1842,11 @@ function onRegistry(envelope: EventEnvelope) {
     set({ routineFind: find });
     // The analysis just ended: say so when its dialog is not there to show it.
     if (before?.running && !find.running && !get().findRoutinesShown) {
-      if (find.last_error) toast(`Find routines failed: ${find.last_error}`, "error");
-      else toast(find.last_found ? `Find routines proposes ${find.last_found} routine${find.last_found === 1 ? "" : "s"}` : "Find routines found nothing worth a routine");
+      if (find.last_error) toast(`Could not find automations in your recent work: ${find.last_error}`, "error");
+      else toast(find.last_found ? `Found ${find.last_found} automation${find.last_found === 1 ? "" : "s"} to propose in your recent work` : "Found nothing worth an automation in your recent work");
     }
   } else if (event.event.type === "routine_removed") {
-    const id = event.event.routine_id;
-    set((s) => {
-      const routines = { ...s.routines };
-      delete routines[id];
-      return { routines };
-    });
+    routineTold(event.event.routine_id, null);
   } else if (event.event.type === "identity_changed") {
     setIdentity(event.event.identity);
     void loadMentions();
@@ -1834,7 +1865,11 @@ function onRegistry(envelope: EventEnvelope) {
     set((s) => ({ signingIn: s.signingIn.filter((a) => a !== agent) }));
     if (!success) toast(`${AGENT_NAMES[agent]} could not sign in: ${error ?? "try signing in again"}`, "error");
   } else if (event.event.type === "chat_removed") {
-    removeChat(event.event.chat_id);
+    const id = event.event.chat_id;
+    removeChat(id);
+    // The automation it was the last run of is not told of, though it has no result any more.
+    const routine = Object.values(get().routines).find((one) => one.last_run?.chat_id === id);
+    if (routine) void client.call("routine.get", { routine: routine.id }).then(upsertRoutine, () => {});
   } else if (event.event.type === "idle_reminder") {
     remindIdle(event.event.workspace_ids);
   } else if (event.event.type === "transfer_ended") {
@@ -1957,8 +1992,8 @@ export function startApp() {
   client.onStateChange((connection) => {
     set({ connection });
     if (connection.status === "open") {
-      void refreshWorkspaces();
-      void loadRoutines();
+      // The automations first: the sidebar lists the workspaces that are none's.
+      void loadRoutines().then(refreshWorkspaces);
       void loadRoutineFind();
       void loadLoadout();
       void loadAppearance();
@@ -2040,8 +2075,13 @@ export function chatsOf(chats: Record<string, ChatInfo>, workspaceId: string): C
 }
 
 /** Shows a page in the main area; the workspace selected stays selected behind it. */
-export function showPage(page: Page) {
-  set({ page, brandEditor: null, officeShown: false, linearMapShown: false, switcherOpen: false });
+export function showPage(page: Page, automation: string | null = null) {
+  set({ page, automation, brandEditor: null, officeShown: false, linearMapShown: false, switcherOpen: false });
+}
+
+/** Shows an automation, by its routine's id. */
+export function openAutomation(id: string) {
+  showPage("automations", id);
 }
 
 /** Back to the workspace selected, which counts as looked at again. */

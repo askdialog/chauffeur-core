@@ -1,7 +1,7 @@
 # Routines made by hand, from the sidebar's "Routines" section
 
 - **Date:** 2026-11-19
-- **Status:** proposed
+- **Status:** proposed; the "+" in the sidebar superseded by [automations-page](automations-page.md)
 
 ## Context
 

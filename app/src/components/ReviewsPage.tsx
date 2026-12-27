@@ -3,7 +3,7 @@
 // follow-ups, and the reports themselves. The source conversations stay the evidence: every claim
 // links back to one through `onOpenSource`.
 import type { ReviewEvidence, ReviewExperiment, ReviewPattern, ReviewReport, ReviewsInfo } from "@chauffeur/protocol";
-import { ChevronLeft, ChevronRight, ClipboardList, RefreshCw, Settings, Wrench } from "lucide-react";
+import { ChevronLeft, ChevronRight, RefreshCw, Settings, Wrench } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage } from "@/lib/rpc";
 import {
@@ -46,6 +46,7 @@ import {
 } from "@/lib/reviews";
 import { client, openSettings, startReviewFix, toast, useApp } from "@/state/app";
 import { weekLabel } from "@/lib/reviewSubjects";
+import { BackToAutomations } from "./automations/common";
 import { type ReviewsTab, ThisWeek } from "./ReviewSubjects";
 import { ShowSidebarButton } from "./ShowSidebarButton";
 import { Badge, Button, EmptyState, IconButton, Select, type SelectOption, Spinner, cx, inputClass } from "./ui";
@@ -170,7 +171,7 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
     <section className="flex min-h-0 flex-1 flex-col" data-testid="reviews-page">
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-4" data-tauri-drag-region>
         <ShowSidebarButton className="-ml-1.5" />
-        <ClipboardList size={14} className="shrink-0 text-muted" />
+        <BackToAutomations />
         <h1 className="min-w-0 truncate text-[13px] font-medium" data-tauri-drag-region>
           Reviews{pattern && <span className="text-muted"> / Pattern</span>}
         </h1>

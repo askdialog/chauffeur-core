@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { SectionInfo, WorkspaceInfo, WorktreeInfo } from "@chauffeur/protocol";
+import type { RoutineInfo, SectionInfo, WorkspaceInfo, WorktreeInfo } from "@chauffeur/protocol";
 import {
   canEnterSection,
   dropPlace,
@@ -8,6 +8,7 @@ import {
   headingDropPlace,
   neighbourOf,
   orderedWorkspaces,
+  sectionsFor,
   sectionDropBefore,
   shownRows,
   sidebarGroups,
@@ -185,6 +186,144 @@ describe("sections", () => {
   test("the selection goes to the next workspace in the sidebar's order", () => {
     expect(neighbourOf(all(), "b", sections())).toBe("w");
     expect(neighbourOf(all(), "w", sections())).toBe("c");
+  });
+});
+
+describe("automations and reviews, which have a page of their own", () => {
+  const section = (id: string, more: Partial<SectionInfo> = {}): SectionInfo => ({ id, name: id, folded: false, ...more });
+  // The daemon files the reviews in "reviews" and the automations in "automations", under its own names; the others are the user's.
+  const sections = [section("web"), section("reviews", { name: "Daily reviews", reviews: true }), section("automations", { name: "Routines" }), section("empty")];
+  const all = (...more: WorkspaceInfo[]) =>
+    byId(
+      ws("site", "08:00", { section_id: "web" }),
+      ws("daily", "09:00", { section_id: "reviews", daily_review_date: "2026-12-26" }),
+      ws("triage", "10:00", { section_id: "automations" }),
+      ws("digest", "10:30", { section_id: "automations" }),
+      ws("other", "11:00"),
+      ...more,
+    );
+  const routines = Object.fromEntries(["triage", "digest"].map((id) => [id, { id, workspace_id: id } as RoutineInfo]));
+  const ids = (rows: { workspace: WorkspaceInfo }[]) => rows.map((r) => r.workspace.id);
+  const shown = (workspaces: Record<string, WorkspaceInfo>, given?: Record<string, RoutineInfo>, listed = sections) =>
+    sidebarGroups(workspaces, listed, given).map((g) => [g.key, ids(g.rows)]);
+  /** The sections, some of them changed by the user. */
+  const with_ = (changes: Record<string, Partial<SectionInfo>>) => sections.map((one) => ({ ...one, ...changes[one.id] }));
+
+  test("are no rows, and the sections that held only them are gone; the user's own stay, even empty", () => {
+    expect(shown(all(), routines)).toEqual([
+      ["web", ["site"]],
+      ["empty", []],
+      ["workspaces", ["other"]],
+    ]);
+  });
+
+  test("an automation or a review the user pinned is a row again, its section still gone", () => {
+    const pinned = all(ws("digest", "10:30", { section_id: "automations", pinned: true }), ws("daily", "09:00", { section_id: "reviews", daily_review_date: "2026-12-26", pinned: true }));
+    expect(shown(pinned, routines)).toEqual([
+      ["pinned", ["digest", "daily"]],
+      ["web", ["site"]],
+      ["empty", []],
+      ["workspaces", ["other"]],
+    ]);
+    // All of them pinned, or put away: it is no more the user's for that.
+    const none = all(...["triage", "digest"].map((id) => ws(id, "10:00", { section_id: "automations", pinned: true })));
+    expect(shown(none, routines).map(([key]) => key)).toEqual(["pinned", "web", "empty", "workspaces"]);
+    const away = all(...["triage", "digest"].map((id) => ws(id, "10:00", { section_id: "automations", state: "archived" })));
+    expect(shown(away, routines).map(([key]) => key)).toEqual(["web", "empty", "workspaces"]);
+  });
+
+  test("a section that also holds the user's workspaces stays, as any other", () => {
+    const mixed = all(
+      ws("notes", "12:00", { section_id: "reviews" }),
+      // A workspace one of the automations made.
+      ws("fix", "12:30", { section_id: "automations", parent_id: "triage" }),
+    );
+    expect(shown(mixed, routines)).toEqual([
+      ["web", ["site"]],
+      ["reviews", ["notes"]],
+      ["automations", ["fix"]],
+      ["empty", []],
+      ["workspaces", ["other"]],
+    ]);
+  });
+
+  test("the workspaces an automation made stay though they were folded under it: nothing would unfold them", () => {
+    const made = all(ws("fix", "12:30", { section_id: "automations", parent_id: "triage" }));
+    const folded = new Set(["triage"]);
+    expect(ids(visibleRows(sidebarGroups(made, sections, routines), folded))).toEqual(["site", "fix", "other"]);
+    // Pinned, it is there to unfold them.
+    const pinned = { ...made, triage: { ...made.triage!, pinned: true } };
+    expect(ids(visibleRows(sidebarGroups(pinned, sections, routines), folded))).toEqual(["triage", "site", "other"]);
+  });
+
+  test("a section of the user's stays though it holds nothing but automations, even all of them", () => {
+    const moved = all(...["triage", "digest"].map((id) => ws(id, "10:00", { section_id: "empty" })));
+    expect(shown(moved, routines).map(([key]) => key)).toEqual(["web", "automations", "empty", "workspaces"]);
+  });
+
+  test("one of the daemon's sections the user renamed or gave default repos is theirs: it stays, even empty", () => {
+    const keys = (changes: Record<string, Partial<SectionInfo>>) => shown(all(), routines, with_(changes)).map(([key]) => key);
+    expect(keys({ automations: { repos: ["shop"] } })).toEqual(["web", "automations", "empty", "workspaces"]);
+    expect(keys({ automations: { name: "Every morning" }, reviews: { name: "Retros" } })).toEqual(["web", "reviews", "automations", "empty", "workspaces"]);
+    // The daemon takes a section the user made for its own, whatever its case.
+    expect(keys({ automations: { name: "routines" }, reviews: { name: "daily reviews" } })).toEqual(["web", "empty", "workspaces"]);
+  });
+
+  test("a section the user named as the daemon would shows until something is filed there", () => {
+    const mine = with_({ reviews: { reviews: undefined } });
+    expect(shown(byId(ws("other", "11:00")), {}, mine).map(([key]) => key)).toEqual(["web", "reviews", "automations", "empty", "workspaces"]);
+  });
+
+  test("one being made is no row either: until it is ready, its workspace is known by its name and where it is filed", () => {
+    const making = ws("new", "12:00", { slug: "routine-new", state: "creating", section_id: "automations" });
+    expect(shown(byId(ws("other", "11:00"), making), {})).toEqual([["web", []], ["empty", []], ["workspaces", ["other"]]]);
+    // Ready and no automation's, it is a workspace like the others: its automation was deleted.
+    expect(shown(byId({ ...making, state: "ready" }), {})).toContainEqual(["automations", ["new"]]);
+    // A workspace the user makes is a row from the start, whatever its name, even for one of an automation's.
+    for (const section_id of [null, "web"]) {
+      const cleanup = { ...making, slug: "routine-cleanup", section_id };
+      expect(shown(byId(cleanup), {})).toContainEqual([section_id ?? "workspaces", ["new"]]);
+      expect(neighbourOf(byId(ws("site", "11:00", { section_id }), cleanup), "site", sections, {})).toBe("new");
+    }
+    const own = ws("own", "12:00", { slug: "own", state: "creating" });
+    const child = ws("child", "12:30", { slug: "routine-child", state: "creating", parent_id: "triage", section_id: "automations" });
+    expect(shown(all(own, child), routines)).toContainEqual(["automations", ["child"]]);
+    expect(shown(all(own, child), routines)).toContainEqual(["workspaces", ["own", "other"]]);
+  });
+
+  test("a client that does not say which are automations shows them as before", () => {
+    expect(shown(all())).toEqual([
+      ["web", ["site"]],
+      ["reviews", []],
+      ["automations", ["digest", "triage"]],
+      ["empty", []],
+      ["workspaces", ["other"]],
+    ]);
+    const making = ws("new", "12:00", { slug: "routine-new", state: "creating", section_id: "automations" });
+    expect(shown(byId(making))).toContainEqual(["automations", ["new"]]);
+  });
+
+  test("a workspace moves to a section that shows; the one it is in is told, shown or not", () => {
+    const workspaces = all(ws("digest", "10:30", { section_id: "automations", pinned: true }));
+    const offered = (id: string) => sectionsFor(workspaces[id]!, { workspaces, sections, routines }).map((one) => one.id);
+    expect(offered("other")).toEqual(["web", "empty"]);
+    expect(offered("site")).toEqual(["web", "empty"]);
+    expect(offered("digest")).toEqual(["web", "automations", "empty"]);
+  });
+
+  test("⌘1–9 count the rows shown only", () => {
+    expect(ids(visibleRows(sidebarGroups(all(), sections, routines)))).toEqual(["site", "other"]);
+  });
+
+  test("archiving a workspace never leads to one the sidebar does not show", () => {
+    expect(neighbourOf(all(), "site", sections, routines)).toBe("other");
+    expect(neighbourOf(all(), "other", sections, routines)).toBe("site");
+    // An automation's own workspace, archived while shown, gives way to a row too.
+    expect(neighbourOf(all(), "triage", sections, routines)).toBe("other");
+    const { other: _, ...rest } = all();
+    expect(neighbourOf(rest, "site", sections, routines)).toBeNull();
+    // Pinned, it is a row like the others.
+    expect(neighbourOf({ ...rest, digest: ws("digest", "10:30", { pinned: true }) }, "site", sections, routines)).toBe("digest");
   });
 });
 

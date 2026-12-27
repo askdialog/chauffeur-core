@@ -119,7 +119,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [The iOS and Android companion has its own source repository](separate-mobile-repository.md) | 2026-11-05 | accepted |
 | [Invitations come from the operator's sender, of a subdomain verified alone](share-invitation-sender.md) | 2026-11-05 | accepted |
 | [Import from Conductor in one command](conductor-import.md) | 2026-11-06 | accepted |
-| [File daily reviews in a folded section of their own](daily-reviews-in-their-own-section.md) | 2026-11-06 | accepted |
+| [File daily reviews in a folded section of their own](daily-reviews-in-their-own-section.md) | 2026-11-06 | accepted; the section in the sidebar superseded by [automations-page](automations-page.md) |
 | [Interface mockup requests use Chauffeur design chats](design-requests-use-design-chats.md) | 2026-11-06 | accepted |
 | [Create a design without repos](designs-without-repos.md) | 2026-11-06 | accepted |
 | [Import public Claude Design canvases](import-public-claude-designs.md) | 2026-11-06 | accepted |
@@ -136,13 +136,13 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Mobile model selection and the Mac's workspace organization](mobile-models-and-workspace-hierarchy.md) | 2026-11-08 | accepted |
 | [Open private Canvas screens on the phone](mobile-private-canvas.md) | 2026-11-08 | accepted |
 | [Mobile dictation through Voxtral and the GCP relay](mobile-voxtral-dictation.md) | 2026-11-08 | accepted |
-| [Routines: a prompt Chauffeur runs by itself at set times, born from a chat](routines.md) | 2026-11-08 | accepted |
+| [Routines: a prompt Chauffeur runs by itself at set times, born from a chat](routines.md) | 2026-11-08 | accepted; the sidebar section and the routine view superseded by [automations-page](automations-page.md) |
 | [A workspace share holds all its chats or the ones its owner picks, and an import's prompt continues a single chat](share-chosen-chats.md) | 2026-11-08 | accepted |
 | [A markdown file is commented on, shared alone, and its comments are sent to the chat that wrote it](comment-and-share-markdown-files.md) | 2026-11-09 | accepted |
 | [Only Chauffeur Core is released under MIT](core-mit-license.md) | 2026-11-09 | accepted |
 | [A delegated chat runs on its parent's agent, a review on the other](delegate-agent-and-model.md) | 2026-11-09 | accepted |
 | [A delegated chat outlives its parent's turn, and its answer comes as a message](delegated-chats-outlive-the-parents-turn.md) | 2026-11-09 | accepted |
-| [Find routines: proposing routines from the user's own recent requests](find-routines.md) | 2026-11-09 | accepted |
+| [Find routines: proposing routines from the user's own recent requests](find-routines.md) | 2026-11-09 | accepted; the button and the suggestions in the sidebar superseded by [automations-page](automations-page.md) |
 | [One design comment thread is sent to the agent alone](send-one-comment-thread.md) | 2026-11-09 | accepted |
 | [HTML and PDF deliverables stay in their conversation](chat-document-deliverables.md) | 2026-11-10 | version history superseded by [deliverable-versions](deliverable-versions.md) |
 | [Core CI checks the changed surface and packages Linux on a separate schedule](core-ci-by-changed-surface.md) | 2026-11-10 | accepted |
@@ -160,7 +160,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Slide decks are chat deliverables with a reader, presenting and text editing](slide-decks.md) | 2026-11-14 | accepted |
 | [The phone creates a workspace on the Mac](mobile-workspace-creation.md) | 2026-11-15 | accepted |
 | [Reviews starts a fix in a new workspace and records the decision](reviews-fix-with-an-agent.md) | 2026-11-15 | accepted |
-| [Review conversations are read from Reviews, not listed in the sidebar](reviews-without-sidebar-conversations.md) | 2026-11-15 | accepted |
+| [Review conversations are read from Reviews, not listed in the sidebar](reviews-without-sidebar-conversations.md) | 2026-11-15 | accepted; the Reviews entry in the sidebar superseded by [automations-page](automations-page.md) |
 | [Chats read the Claude memory of their repo](claude-memory-per-repo.md) | 2026-11-16 | accepted; its limits on writing and on the first repo alone are superseded by [memory-in-the-agents-own-files](memory-in-the-agents-own-files.md) |
 | [Reconnect MCP servers directly from their warning](direct-mcp-reconnection.md) | 2026-11-16 | accepted |
 | [Reactivate an archived exploration](reactivate-archived-explorations.md) | 2026-11-16 | accepted |
@@ -186,7 +186,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A fork's clone reads its base and its PRs from the parent](fork-clones.md) | 2026-11-19 | proposed, awaiting Justin |
 | [Invitation-only mobile access](mobile-beta-access.md) | 2026-11-19 | accepted |
 | [Questions on shared designs](questions-on-shared-designs.md) | 2026-11-19 | accepted |
-| [Routines made by hand, from the sidebar's "Routines" section](routines-by-hand.md) | 2026-11-19 | proposed |
+| [Routines made by hand, from the sidebar's "Routines" section](routines-by-hand.md) | 2026-11-19 | proposed; the "+" in the sidebar superseded by [automations-page](automations-page.md) |
 | [Create workspaces from a repository or group in the sidebar](sidebar-repository-shortcuts.md) | 2026-11-19 | accepted |
 | [Auto uses native Smart Approve in Vibe workspace chats](vibe-smart-approve.md) | 2026-11-19 | accepted |
 | [Open the browser directly for sessions with browser consent](browser-consent-for-session-renewal.md) | 2026-11-20 | accepted |
@@ -231,6 +231,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Ultracode is a switch of each Claude chat, off by default](ultracode-per-chat.md) | 2026-12-23 | accepted |
 | [A workspace whose agent left a task running shows working](running-tasks-show-the-workspace-working.md) | 2026-12-24 | accepted |
 | [Each agent compacts its chats its own way](agents-compact-their-own-way.md) | 2026-12-27 | accepted |
+| [Automations: what Chauffeur does by itself, on a page of its own](automations-page.md) | 2026-12-27 | accepted |
 | [An automation proposes a change; the pull request exists only after a yes](automations-propose.md) | 2026-12-27 | accepted |
 | [Daily reviews are archived once the weekly review has read them](daily-reviews-archived-once-read.md) | 2026-12-27 | accepted |
 | [The Inbox: what waits for the user, in one place](inbox.md) | 2026-12-27 | accepted |

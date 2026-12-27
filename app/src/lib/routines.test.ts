@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { RoutineFindInfo, RoutineInfo, RoutineSuggestion, WorkspaceInfo } from "@chauffeur/protocol";
-import { routineOfWorkspace, routinesSection, sameSchedule, scheduleText, stateText, suggestionsText, whenText } from "./routines";
+import type { RoutineFindInfo, RoutineInfo, RoutineSuggestion } from "@chauffeur/protocol";
+import { dayText, routineOfWorkspace, sameSchedule, scheduleText, stateText, suggestionsText, whenText } from "./routines";
 
 const routine = (more: Partial<RoutineInfo> = {}) =>
   ({ id: "r", workspace_id: "w", state: "draft", pending: false, next_run_at: null, ...more }) as RoutineInfo;
@@ -35,6 +35,13 @@ describe("routines", () => {
     expect(whenText(new Date(2026, 10, 20, 8, 0).toISOString(), now)).toBe("20 Nov 08:00");
   });
 
+  test("where there is room, a moment names its day in full", () => {
+    const now = new Date(2026, 11, 27, 9); // Sunday
+    const said = (day: number, hour: number, minute = 0) => dayText(new Date(2026, 11, day, hour, minute).toISOString(), now);
+    expect([said(27, 8, 1), said(26, 23, 59), said(28, 0)]).toEqual(["Today, 08:01", "Yesterday, 23:59", "Tomorrow, 00:00"]);
+    expect([said(20, 18), said(30, 6), said(32, 6)]).toEqual(["Sun 20 Dec, 18:00", "Wed 30 Dec, 06:00", "Fri 1 Jan, 06:00"]);
+  });
+
   test("only an active routine shows its next run, and a due one says so", () => {
     const now = new Date(2026, 10, 9, 7, 0);
     const next = new Date(2026, 10, 9, 8, 0).toISOString();
@@ -49,27 +56,15 @@ describe("routines", () => {
     expect(routineOfWorkspace({ r: routine() }, "other")).toBeUndefined();
   });
 
-  test("the routines' section is the one their workspaces are in", () => {
-    const ws = (id: string, section_id: string | null) => ({ id, section_id }) as WorkspaceInfo;
-    const workspaces = { a: ws("a", "s1"), b: ws("b", "s2"), c: ws("c", "s2"), d: ws("d", null) };
-    const routines = {
-      r1: routine({ id: "r1", workspace_id: "a" }),
-      r2: routine({ id: "r2", workspace_id: "b" }),
-      r3: routine({ id: "r3", workspace_id: "c" }),
-    };
-    expect(routinesSection(routines, workspaces)).toBe("s2");
-    expect(routinesSection({ r: routine({ workspace_id: "d" }) }, workspaces)).toBeNull();
-    expect(routinesSection({}, workspaces)).toBeNull();
-  });
-
-  test("the Suggestions entry shows while an analysis runs or suggestions wait", () => {
+  test("the suggestions kept are counted, and an analysis under way says so", () => {
     const find = (more: Partial<RoutineFindInfo>) =>
       ({ running: null, last_ended_at: null, last_error: null, last_found: null, suggestions: [], ...more }) as RoutineFindInfo;
     expect(suggestionsText(null)).toBeNull();
     expect(suggestionsText(find({}))).toBeNull();
-    expect(suggestionsText(find({ suggestions: [{} as RoutineSuggestion, {} as RoutineSuggestion] }))).toBe("Suggestions (2)");
+    expect(suggestionsText(find({ suggestions: [{} as RoutineSuggestion] }))).toBe("1 suggestion");
+    expect(suggestionsText(find({ suggestions: [{} as RoutineSuggestion, {} as RoutineSuggestion] }))).toBe("2 suggestions");
     expect(
       suggestionsText(find({ running: { started_at: "", days: 14, agent: "claude", messages: 10 } })),
-    ).toBe("Finding routines…");
+    ).toBe("Looking through your messages…");
   });
 });

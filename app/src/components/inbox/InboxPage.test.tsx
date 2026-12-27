@@ -420,6 +420,12 @@ domTest("a change an automation proposes is accepted or declined once it shows b
   expect(rows()).toEqual(["finished:w"]);
 });
 
+domTest("a change an automation proposes opens on that automation's page", import.meta.path, async ({ render }) => {
+  const { useApp } = await open(render, { given: proposing() });
+  await press("Enter");
+  expect(useApp.getState()).toMatchObject({ page: "automations", automation: "hunt", selectedId: "other" });
+});
+
 domTest("without room to show it, no key answers a change an automation proposes", import.meta.path, async ({ render, until }) => {
   width = 700;
   const { asked } = await open(render, { given: proposing() });
@@ -428,6 +434,14 @@ domTest("without room to show it, no key answers a change an automation proposes
   await press("a");
   expect(asked("routine.decide")).toEqual([]);
   expect(document.querySelector('[data-testid="inbox-keys"]')?.textContent).not.toContain("Accept");
+});
+
+domTest("an automation that could not start opens on its own page", import.meta.path, async ({ render }) => {
+  const seo = { id: "seo", workspace_id: "seo-ws", error: "Log in to Search Console", spec: { name: "SEO report" } } as RoutineInfo;
+  const { useApp } = await open(render, { given: { ...state(), workspaces: { "seo-ws": ws("seo-ws") }, chats: {}, routines: { seo } } });
+  expect(rows()).toEqual([expect.stringMatching(/^routine:seo:/)]);
+  await press("Enter");
+  expect(useApp.getState()).toMatchObject({ page: "automations", automation: "seo", selectedId: "other" });
 });
 
 domTest("nothing to do says so, with what is at work", import.meta.path, async ({ render }) => {

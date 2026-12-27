@@ -21,3 +21,9 @@ _Avoid_: org, company, team (alone)
 **Sign-in link**:
 A single-use link, valid for 15 minutes, that the share service e-mails to an invitee who asks for it, and that signs them in as that address.
 _Avoid_: magic link, login link
+
+## Automations
+
+**Automation**:
+A prompt Chauffeur runs by itself at set times. This is the interface's word; the code, the protocol, the CLI and the files say `routine`. Automations lists the weekly review with them.
+_Avoid_: routine (in the interface), scheduled task, job

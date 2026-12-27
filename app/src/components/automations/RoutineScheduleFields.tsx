@@ -1,6 +1,6 @@
 import type { RoutineSchedule } from "@chauffeur/protocol";
 import { DAYS } from "@/lib/routines";
-import { Button } from "./ui";
+import { Button } from "../ui";
 
 const field = "rounded border border-line bg-raised px-2 py-1 text-fg";
 

@@ -1,7 +1,7 @@
-// A routine made by hand (docs/adr/routines-by-hand.md), from the sidebar's "Routines" section: its
-// name, its repos, what each run should do in the user's words, and the agent and model. The
-// daemon makes the draft and starts its refining chat, which writes the prompt from the
-// description and asks when it should run.
+// A routine made by hand (docs/adr/routines-by-hand.md), from the Automations page: its name, its
+// repos, what each run should do in the user's words, and the agent and model. The daemon makes the
+// draft and starts its refining chat, which writes the prompt from the description and asks when it
+// should run.
 
 import { Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -24,7 +24,7 @@ function Dialog() {
   const catalog = useApp((s) => s.models);
   const [name, setName] = useState("");
   const [repos, setRepos] = useState<string[]>([]);
-  const [description, setDescription] = useState("");
+  const [description, setDescription] = useState(useApp.getState().newRoutinePrefill);
   const [choice, setChoice] = useState<ModelChoice | null>(null);
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -54,7 +54,7 @@ function Dialog() {
     <Modal
       open
       onClose={close}
-      title="New routine"
+      title="New automation"
       width={560}
       footer={
         <>
@@ -121,7 +121,7 @@ function Dialog() {
           </div>
         </Field>
         <p className="text-[11.5px] text-faint">
-          It starts as a draft: its refining chat rewrites the prompt and asks when it should run. Nothing runs by itself until you activate it.
+          It starts as a draft: its agent rewrites the prompt and asks when it should run. Nothing runs by itself until you activate it.
         </p>
       </form>
     </Modal>

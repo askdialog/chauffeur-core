@@ -10,6 +10,7 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
+  Repeat,
   ScrollText,
   Sparkles,
   Telescope,
@@ -18,11 +19,12 @@ import {
 import { useEffect, useState } from "react";
 import { workspaceName, workspaceRepoNames, workspaceRepos } from "@/lib/format";
 import { openExternal } from "@/lib/native";
+import { routineOfWorkspace } from "@/lib/routines";
 import { errorMessage, isNotImplemented } from "@/lib/rpc";
 import { ticketsCollapsed, ticketsEditable, ticketTooltip, ticketUnread, withoutTicket, withTicket } from "@/lib/tickets";
 import type { LogEntry } from "@/lib/workspaceLive";
 import { type RemoteOpen, watchRemote } from "@/lib/workers";
-import { client, openSettings, toast, upsertWorkspace } from "@/state/app";
+import { client, openAutomation, openSettings, toast, upsertWorkspace, useApp } from "@/state/app";
 import { useRepoCatalog } from "@/state/repos";
 import { useWorkspaceSelector, useWorkspaceSession, type WorkspaceSession } from "@/state/session";
 import { recordPrs, useWindowShown } from "@/state/workspacePrs";
@@ -60,6 +62,7 @@ function Header({ workspace, session }: { workspace: WorkspaceInfo; session: Wor
   const repos = workspace.state === "archived" ? workspaceRepoNames(workspace) : workspaceRepos(workspace);
   const prs = usePrStatus(workspace, session);
   const status = workspaceStatus(workspace);
+  const automation = useApp((s) => routineOfWorkspace(s.routines, workspace.id));
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveRefusal, setArchiveRefusal] = useState<string | null>(null);
   // No confirmation: a workspace can be restored; the dialog only says why the daemon refused.
@@ -127,6 +130,11 @@ function Header({ workspace, session }: { workspace: WorkspaceInfo; session: Wor
           <Badge tone={status.tone === "attention" ? "attention" : status.tone === "danger" ? "danger" : "working"}>
             {status.label}
           </Badge>
+        )}
+        {automation && (
+          <Button size="sm" variant="ghost" onClick={() => openAutomation(automation.id)} title="Its instructions, its schedule and its runs" data-testid="open-automation">
+            <Repeat size={12} /> Automation
+          </Button>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <LogButton session={session} />

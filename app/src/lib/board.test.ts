@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Board, BoardStep } from "@chauffeur/protocol";
-import { boardCount, boardLock, boardProgress, dropSide, editOp, moveOp, type NoteDraft, noteUnchanged, plannedText, refusalText, refusedNote, tickOp } from "./board";
+import { boardCount, boardLock, boardProgress, dropSide, editOp, moveOp, type NoteDraft, noteUnchanged, openSteps, plannedText, refusalText, refusedNote, tickOp } from "./board";
 import { RpcCallError } from "./rpc";
 
 const step = (id: string, status: BoardStep["status"]): BoardStep => ({ id, text: id, status, created_at: "2026-11-30T09:00:00Z" });
@@ -32,6 +32,11 @@ describe("a board's progress", () => {
   test("of a board without steps, even with a note, has no steps to count", () => {
     expect(boardProgress(board([]))).toEqual({ done: 0, total: 0 });
   });
+});
+
+test("the steps still open are those not done, whatever they wait for", () => {
+  const steps = [step("s1", "done"), step("s2", "in_progress"), step("s3", "blocked"), step("s4", "pending")];
+  expect(openSteps(board(steps)).map((one) => one.id)).toEqual(["s2", "s3", "s4"]);
 });
 
 describe("the Board tab's and a workspace row's count", () => {

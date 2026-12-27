@@ -1,7 +1,7 @@
 # File daily reviews in a folded section of their own
 
 - **Date:** 2026-11-06
-- **Status:** accepted
+- **Status:** accepted; the section in the sidebar superseded by [automations-page](automations-page.md)
 
 ## Context
 

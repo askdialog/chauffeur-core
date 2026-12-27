@@ -1,6 +1,6 @@
 import type { RoutineSpec } from "@chauffeur/protocol";
 import { useId } from "react";
-import { Badge } from "./ui";
+import { Badge } from "../ui";
 
 type Policy = NonNullable<RoutineSpec["notifications"]>;
 export const policyText: Record<Policy, string> = {

@@ -1,8 +1,9 @@
 // The order of the sidebar's workspaces: pinned first, then the user's sections in their order,
-// then the others ("Workspaces"); where a dragged workspace goes; where the selection goes when
-// one leaves the sidebar.
+// then the others ("Workspaces"); which ones show in Automations instead; where a dragged workspace
+// goes; where the selection goes when one leaves the sidebar.
 
-import type { SectionInfo, WorkspaceInfo } from "@chauffeur/protocol";
+import type { RoutineInfo, SectionInfo, WorkspaceInfo } from "@chauffeur/protocol";
+import { filedAsRoutine, isRoutinesSection, routineOfWorkspace } from "./routines";
 import { shownActivity } from "./workspaceActivity";
 
 export type SidebarRow = { workspace: WorkspaceInfo; depth: number };
@@ -57,12 +58,36 @@ export function orderedWorkspaces(
   return out;
 }
 
-/** A daily or weekly review's conversation: shown by Reviews, never as a sidebar row. */
+/** A daily or weekly review's conversation: read from Reviews (docs/adr/reviews-without-sidebar-conversations.md). */
 export function isReviewConversation(workspace: WorkspaceInfo): boolean {
   return !!workspace.daily_review_date;
 }
 
-/** Whether a review conversation works or needs the user: its Reviews entry says so, as a folded section would. */
+/** An automation's workspace, or one being made for it: the daemon has no automation to tell of yet. */
+function isAutomation(workspace: WorkspaceInfo, routines: Record<string, RoutineInfo>, sections: SectionInfo[]): boolean {
+  return routineOfWorkspace(routines, workspace.id) !== undefined || (workspace.state === "creating" && filedAsRoutine(workspace, sections));
+}
+
+/**
+ * Whether a workspace shows in Automations rather than as a sidebar row (docs/adr/automations-page.md):
+ * a review's conversation or an automation's workspace, unless the user pinned it.
+ */
+export function inAutomations(workspace: WorkspaceInfo, routines: Record<string, RoutineInfo>, sections: SectionInfo[]): boolean {
+  return !workspace.pinned && (isReviewConversation(workspace) || isAutomation(workspace, routines, sections));
+}
+
+/**
+ * Whether a section that shows no row is one the daemon made for what Automations shows: the
+ * reviews', which it tells, or the one that holds automations under the name it gives. Renamed, or
+ * given default repos, either is the user's.
+ */
+function isDaemons(section: SectionInfo, workspaces: Record<string, WorkspaceInfo>, sections: SectionInfo[], routines: Record<string, RoutineInfo>): boolean {
+  if (section.repos?.length) return false;
+  if (section.reviews) return section.name.toLowerCase() === "daily reviews";
+  return isRoutinesSection(section) && Object.values(workspaces).some((w) => w.section_id === section.id && isAutomation(w, routines, sections));
+}
+
+/** Whether a review conversation works or needs the user: the reviews' line in Automations says so. */
 export function reviewIndicator(workspaces: Record<string, WorkspaceInfo>): { working: boolean; needsInput: boolean } {
   return foldedIndicator(
     Object.values(workspaces)
@@ -80,11 +105,16 @@ function groupKey(workspace: WorkspaceInfo, known: Set<string>): string {
 /**
  * The sidebar's groups, in order: Pinned (only when a workspace is pinned), every section (even
  * empty, to drop workspaces in), then Workspaces. Children come under their parent, in its group.
+ * What shows in Automations is left out, with the sections the daemon files it in while they hold
+ * nothing else; a client that gives no `routines` lists the automations' workspaces as any other.
  */
-export function sidebarGroups(workspaces: Record<string, WorkspaceInfo>, sections: SectionInfo[]): SidebarGroup[] {
+export function sidebarGroups(
+  workspaces: Record<string, WorkspaceInfo>,
+  sections: SectionInfo[],
+  routines?: Record<string, RoutineInfo>,
+): SidebarGroup[] {
   const known = new Set(sections.map((s) => s.id));
-  // The automatic reviews are read from Reviews, not listed here (docs/adr/reviews-without-sidebar-conversations.md).
-  const rows = orderedWorkspaces(workspaces, false, sections).filter((r) => !isReviewConversation(r.workspace));
+  const rows = orderedWorkspaces(workspaces, false, sections).filter(({ workspace }) => !(routines ? inAutomations(workspace, routines, sections) : isReviewConversation(workspace)));
   const byKey = new Map<string, SidebarRow[]>();
   let key = "workspaces";
   for (const row of rows) {
@@ -95,14 +125,28 @@ export function sidebarGroups(workspaces: Record<string, WorkspaceInfo>, section
   const groups: SidebarGroup[] = [];
   const pinned = byKey.get("pinned") ?? [];
   if (pinned.length > 0) groups.push({ kind: "pinned", key: "pinned", rows: pinned });
-  for (const section of sections) groups.push({ kind: "section", key: section.id, section, rows: byKey.get(section.id) ?? [] });
+  for (const section of sections) {
+    const own = byKey.get(section.id) ?? [];
+    if (routines && own.length === 0 && isDaemons(section, workspaces, sections, routines)) continue;
+    groups.push({ kind: "section", key: section.id, section, rows: own });
+  }
   groups.push({ kind: "workspaces", key: "workspaces", rows: byKey.get("workspaces") ?? [] });
   return groups;
 }
 
-/** The rows of a group that are shown: the children of a collapsed parent are left out. */
+/** The sections a workspace can be moved to, those the sidebar shows, and the one it is in, shown or not. */
+export function sectionsFor(
+  workspace: WorkspaceInfo,
+  { workspaces, sections, routines }: { workspaces: Record<string, WorkspaceInfo>; sections: SectionInfo[]; routines: Record<string, RoutineInfo> },
+): SectionInfo[] {
+  const shown = new Set(sidebarGroups(workspaces, sections, routines).map((group) => group.key));
+  return sections.filter((section) => shown.has(section.id) || section.id === workspace.section_id);
+}
+
+/** The rows of a group that are shown: the children of a collapsed parent are left out, while it is there to unfold them. */
 export function shownRows(rows: SidebarRow[], collapsed: ReadonlySet<string>): SidebarRow[] {
-  return rows.filter((r) => !(r.depth > 0 && r.workspace.parent_id && collapsed.has(r.workspace.parent_id)));
+  const folded = new Set(rows.map((r) => r.workspace.id).filter((id) => collapsed.has(id)));
+  return rows.filter((r) => !(r.depth > 0 && r.workspace.parent_id && folded.has(r.workspace.parent_id)));
 }
 
 /** The rows shown, in order: what ⌘1–9 select. A folded section's rows and a collapsed parent's children are skipped. */
@@ -121,17 +165,19 @@ export function foldedIndicator(rows: SidebarRow[]): { working: boolean; needsIn
 
 /**
  * The workspace to show instead of `id`, which leaves the list: the next one, else the one above,
- * else none; its children leave with it. Undefined when `id` was not in the list (already
- * archiving, opened from the switcher): the user chose to look at it.
+ * else none; its children leave with it, and what shows in Automations is no place to go. Undefined
+ * when `id` was not in the list (already archiving, opened from the switcher): the user chose to
+ * look at it.
  */
 export function neighbourOf(
   workspaces: Record<string, WorkspaceInfo>,
   id: string,
   sections: SectionInfo[] = [],
+  routines: Record<string, RoutineInfo> = {},
 ): string | null | undefined {
   const list = orderedWorkspaces(workspaces, false, sections)
     .map((row) => row.workspace)
-    .filter((w) => w.id === id || w.parent_id !== id);
+    .filter((w) => w.id === id || (w.parent_id !== id && !inAutomations(w, routines, sections)));
   const at = list.findIndex((w) => w.id === id);
   if (at === -1) return undefined;
   return list[at + 1]?.id ?? list[at - 1]?.id ?? null;
