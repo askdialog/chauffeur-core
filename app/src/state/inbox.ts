@@ -1,74 +1,30 @@
 // The Inbox (docs/adr/inbox.md) as the app shows it: what each conversation says in a line, and
 // what the user does with an item. What waits is worked out in `lib/inbox.ts`.
 
-import type { RequestResponse, WaitResult } from "@chauffeur/protocol";
-import { useEffect } from "react";
+import type { RequestResponse } from "@chauffeur/protocol";
+import { useMemo } from "react";
 import { create } from "zustand";
 import { bannerText } from "@/lib/bannerText";
 import { workspaceName } from "@/lib/format";
 import { canPutOff, type ChatInboxItem, type InboxItem, inboxOf, laterUntil, type ProposalItem } from "@/lib/inbox";
 import { errorMessage } from "@/lib/rpc";
-import { client, loadInboxLater, openMention, openReviewConversation, selectChat, selectWorkspace, setTab, showPage, toast, upsertRoutine, useApp } from "./app";
+import { client, loadInboxLater, openAutomation, openMention, openReviewConversation, selectChat, selectWorkspace, setTab, showPage, toast, upsertRoutine, useApp } from "./app";
+import { type Listed, useReadListed, useSaid } from "./said";
 
 export const useInbox = () => useApp(inboxOf);
 
 // --- what an item says ---
 
-type Said = Pick<WaitResult, "last_text" | "open_requests">;
-/** What the listed conversations say or ask, by item, moment and requests: anything new is read again. */
-const useSaid = create<Record<string, Said>>(() => ({}));
-const saidKey = (item: ChatInboxItem) => `${item.key}@${item.at}#${item.requests.join()}`;
+/** The item's conversation, when what it says is to be read: why an agent stopped is on the item itself. */
+const listedOf = (item: InboxItem): Listed | null =>
+  "workspace" in item && item.kind !== "failed" && item.chat !== null ? { chat: item.chat, at: item.at, requests: item.requests } : null;
 
-/** Conversations read at a time, whatever the length of the list. */
-const READS = 3;
-let wanted: ChatInboxItem[] = [];
-const reading = new Set<string>();
-
-/** Reads the conversations not known yet, from the top of the list. */
-function readNext() {
-  while (reading.size < READS) {
-    const item = wanted.find((one) => !reading.has(saidKey(one)) && !(saidKey(one) in useSaid.getState()));
-    if (!item) return;
-    void read(item, saidKey(item)).then(readNext);
-  }
-}
-
-async function read(item: ChatInboxItem, key: string): Promise<void> {
-  reading.add(key);
-  try {
-    const { last_text, open_requests } = await client.call("workspace.wait", { workspace: item.chat!, timeout_secs: 0 });
-    // Out of the list meanwhile, or asking something else: not kept.
-    if (wanted.some((one) => saidKey(one) === key)) useSaid.setState({ [key]: { last_text, open_requests } });
-  } catch (error) {
-    // Read again when the list next changes, as after a reconnection.
-    wanted = wanted.filter((one) => saidKey(one) !== key);
-    console.warn("what an item of the Inbox says", errorMessage(error));
-  } finally {
-    reading.delete(key);
-  }
-}
-
-/** Keeps at hand what the listed conversations say, and nothing of those that left. */
+/** Keeps at hand what the listed conversations say. */
 export function useReadItems(items: InboxItem[]) {
-  useEffect(() => {
-    // Why an agent stopped is on the item itself.
-    wanted = items.filter((item): item is ChatInboxItem => "workspace" in item && item.kind !== "failed" && item.chat !== null);
-    const keep = new Set(wanted.map(saidKey));
-    const said = useSaid.getState();
-    if (Object.keys(said).some((key) => !keep.has(key))) {
-      useSaid.setState(Object.fromEntries(Object.entries(said).filter(([key]) => keep.has(key))), true);
-    }
-    readNext();
-  }, [items]);
-  useEffect(
-    () => () => {
-      wanted = [];
-    },
-    [],
-  );
+  useReadListed(useMemo(() => items.flatMap((item) => listedOf(item) ?? []), [items]));
 }
 
-const useItemSaid = (item: InboxItem) => useSaid((s) => ("workspace" in item ? (s[saidKey(item)] ?? null) : null));
+const useItemSaid = (item: InboxItem) => useSaid(listedOf(item));
 
 /** The conversation's last words, or what it asks, in a line; null while unknown. */
 export function useItemText(item: InboxItem): string | null {
@@ -86,10 +42,7 @@ export const useAsksPermission = (item: InboxItem): boolean => useItemSaid(item)
 export function openItem(item: InboxItem) {
   if (item.kind === "mention") return openMention(item.mention);
   if (item.kind === "review") return showPage("reviews");
-  if (item.kind === "routine" || item.kind === "proposal") {
-    selectWorkspace(item.routine.workspace_id);
-    return setTab(item.routine.workspace_id, "routine");
-  }
+  if (item.kind === "routine" || item.kind === "proposal") return openAutomation(item.routine.id);
   // A review's conversation is no row of the sidebar.
   if (item.workspace.daily_review_date && item.chat) {
     openReviewConversation(item.workspace.id, item.chat).catch((error) => toast(`Could not open it: ${errorMessage(error)}`, "error"));

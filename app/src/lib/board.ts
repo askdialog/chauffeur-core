@@ -52,6 +52,9 @@ export function boardProgress(board: Board): ChatProgress {
   return { done: board.steps.filter((step) => step.status === "done").length, total: board.steps.length };
 }
 
+/** What is left to do or to follow. */
+export const openSteps = (board: Board): BoardStep[] => board.steps.filter((step) => step.status !== "done");
+
 export type BoardCount = { text: string; tip: string };
 
 /** The Board tab's and the sidebar row's count: done steps of all; nothing while the board has no steps. */

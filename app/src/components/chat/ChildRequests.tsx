@@ -48,11 +48,11 @@ export function useChildRequests(workspaceId: string): ChildRequest[] {
   return useMemo(() => children.flatMap((child) => byChild[child.id] ?? []), [children, byChild]);
 }
 
-/** Answers a child's request on its own chat. */
-export function respondTo(request: ChildRequest) {
+/** Answers a request shown away from its chat. */
+export function respondTo(chat: string) {
   return async (requestId: string, response: RequestResponse) => {
     try {
-      await client.call("chat.respond", { chat: request.chatId, request_id: requestId, response });
+      await client.call("chat.respond", { chat, request_id: requestId, response });
     } catch (error) {
       toast(`Could not answer: ${errorMessage(error)}`, "error");
     }
@@ -97,7 +97,7 @@ export function ChildRequestsPanel({
 function ChildRequestRow({ request, shown, onAnswer }: { request: ChildRequest; shown: boolean; onAnswer: (requestId: string) => void }) {
   const item = request.item;
   const name = workspaceName(request.workspace);
-  const respond = respondTo(request);
+  const respond = respondTo(request.chatId);
   const what = item.kind === "question" ? "asks you" : item.kind === "permission" ? "asks your permission" : "asks you to confirm";
   return (
     <div className="my-1" data-testid="child-request" data-child={request.workspace.id}>

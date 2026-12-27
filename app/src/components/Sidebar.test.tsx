@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import type { WorkspaceInfo } from "@chauffeur/protocol";
+import type { RoutineInfo, WorkspaceInfo } from "@chauffeur/protocol";
 import { act } from "react";
 import { domTest } from "@/test/dom";
 
@@ -78,4 +78,81 @@ domTest("a workspace whose subagent works after the turn shows working, on its r
   expect(signs("resting")).toBe(0);
   expect(document.querySelector('[data-workspace="resting"] [title="Idle"]')).not.toBeNull();
   expect(document.querySelector('[title="A workspace in it is working"]')).not.toBeNull();
+});
+
+domTest("the automations and the reviews are behind one entry, which says when one could not start", import.meta.path, async ({ render, click }) => {
+  const { useApp } = await import("@/state/app");
+  const { Sidebar } = await import("./Sidebar");
+  const workspace = (id: string, more: Partial<WorkspaceInfo> = {}) =>
+    ({ id, slug: id, title: null, path: id, branch: id, parent_id: null, state: "ready", activity: "idle", tickets: [], worktrees: [], created_at: "2026-01-01", pinned: false, position: 0, running_tasks: 0, section_id: null, ...more }) as WorkspaceInfo;
+  const routine = (id: string, more: Partial<RoutineInfo> = {}) =>
+    ({ id, workspace_id: id, state: "active", error: null, pending: false, next_run_at: null, spec: { name: id, schedule: { days: [], times: [] } }, ...more }) as RoutineInfo;
+  useApp.setState({
+    workspacesLoaded: true,
+    sections: [{ id: "auto", name: "Routines", folded: false }, { id: "daily", name: "Daily reviews", folded: false, reviews: true }],
+    routines: { triage: routine("triage"), digest: routine("digest") },
+    workspaces: {
+      shop: workspace("shop"),
+      triage: workspace("triage", { section_id: "auto" }),
+      digest: workspace("digest", { section_id: "auto", pinned: true }),
+      review: workspace("review", { section_id: "daily", daily_review_date: "2026-12-26" }),
+    },
+  });
+  await render(<Sidebar />);
+  const rows = () => [...document.querySelectorAll("[data-workspace]")].map((row) => row.getAttribute("data-workspace"));
+  const entry = () => document.querySelector('[data-testid="automations-entry"]')!;
+  const current = () => [...document.querySelectorAll('[aria-current="page"]')].map((one) => one.getAttribute("data-testid") ?? one.getAttribute("data-workspace"));
+  const show = (state: object) => act(async () => useApp.setState(state));
+  expect(rows()).toEqual(["digest", "shop"]);
+  expect(document.querySelectorAll("[data-section]")).toHaveLength(0);
+  expect(document.querySelector("nav")!.textContent).not.toMatch(/routines|reviews/i);
+  expect(entry().querySelector("[aria-label]")).toBeNull();
+
+  await click('[data-testid="automations-entry"]');
+  expect(useApp.getState().page).toBe("automations");
+  expect(current()).toEqual(["automations-entry"]);
+  await show({ page: "reviews" });
+  expect(current()).toEqual(["automations-entry"]);
+  // Of what has no row, the entry is where the user is; a pinned automation has its own.
+  for (const [selectedId, where] of [["triage", "automations-entry"], ["review", "automations-entry"], ["digest", "digest"], ["shop", "shop"]] as const) {
+    await show({ page: null, selectedId });
+    expect(current()).toEqual([where]);
+  }
+  // In the Office, only the workspace whose chat is open beside the scene.
+  await show({ selectedId: "triage", officeShown: true, officeChat: null });
+  expect(current()).toEqual([]);
+  await show({ selectedId: "shop", officeChat: { workspace: "triage" } });
+  expect(current()).toEqual(["automations-entry"]);
+  await show({ officeShown: false, officeChat: null });
+  await show({ routines: { triage: routine("triage", { error: "Log in to Linear" }) } });
+  expect(entry().querySelector("[aria-label]")!.getAttribute("aria-label")).toBe("An automation could not start");
+});
+
+domTest("a workspace is moved only to a section the sidebar shows, and told which one it is in", import.meta.path, async ({ render }) => {
+  const { useApp } = await import("@/state/app");
+  const { Sidebar } = await import("./Sidebar");
+  const workspace = (id: string, more: Partial<WorkspaceInfo> = {}) =>
+    ({ id, slug: id, title: null, path: id, branch: id, parent_id: null, state: "ready", activity: "idle", tickets: [], worktrees: [], created_at: "2026-01-01", pinned: false, position: 0, running_tasks: 0, section_id: null, ...more }) as WorkspaceInfo;
+  const section = (id: string, name: string, more = {}) => ({ id, name, folded: false, ...more });
+  useApp.setState({
+    workspacesLoaded: true,
+    sections: [section("web", "Checkout"), section("auto", "Routines"), section("daily", "Daily reviews", { reviews: true })],
+    routines: { triage: { id: "triage", workspace_id: "triage", state: "active", error: null, spec: { name: "triage", schedule: { days: [], times: [] } } } as unknown as RoutineInfo },
+    workspaces: { shop: workspace("shop"), triage: workspace("triage", { section_id: "auto", pinned: true }) },
+  });
+  await render(<Sidebar />);
+  const items = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  /** The sections its menu lists, the one it is in marked. */
+  const sectionsOf = async (id: string) => {
+    await act(async () => void document.querySelector(`[data-workspace="${id}"]`)!.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+    await act(async () => items().find((one) => one.textContent!.startsWith("Move to section"))!.click());
+    const listed = items().map((one) => one.textContent! + (one.getAttribute("aria-current") ? " (current)" : ""));
+    await act(async () => void document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    return listed.filter((one) => /Checkout|Routines|Daily reviews|No section/.test(one));
+  };
+  expect(await sectionsOf("shop")).toEqual(["Checkout", "No section (current)"]);
+  await render(null);
+  await render(<Sidebar />);
+  // Pinned, it is still filed in a section that does not show.
+  expect(await sectionsOf("triage")).toEqual(["Checkout", "Routines (current)", "No section"]);
 });

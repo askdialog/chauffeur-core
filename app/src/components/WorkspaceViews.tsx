@@ -28,7 +28,6 @@ import {
   tooSmall,
   type ViewId,
 } from "@/lib/splitLayout";
-import { routineOfWorkspace } from "@/lib/routines";
 import { terminalsIndicator } from "@/lib/terminalActivity";
 import { type ViewBadge, viewBadge } from "@/lib/viewBadge";
 import { chatsOf, designChatShown, loadChats, mainView, setTab, splitOf, toast, toggleDesignChat, useApp } from "@/state/app";
@@ -40,7 +39,6 @@ import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { DiffPanel } from "./DiffPanel";
 import { FilesPanel } from "./FilesPanel";
 import { ProcessesPanel } from "./ProcessesPanel";
-import { RoutinePanel } from "./RoutinePanel";
 import { SecurityAuditCard } from "./SecurityAuditCard";
 import { cx, IconButton, Spinner } from "./ui";
 
@@ -58,8 +56,6 @@ const TABS: Array<{ id: ViewId; label: string }> = [
   { id: "terminal", label: "Terminal" },
   { id: "processes", label: "Processes" },
   ...WORKSPACE_EXTENSION_VIEWS.map(({ id, label }) => ({ id, label })),
-  // A routine's workspace only.
-  { id: "routine", label: "Routine" },
 ];
 const LABEL = Object.fromEntries(TABS.map((t) => [t.id, t.label])) as Record<ViewId, string>;
 
@@ -101,10 +97,7 @@ export function WorkspaceViews({
   const extensions = useApp((state) => state.extensions);
   const savedLayout = useApp((s) => splitOf(s, id));
   const layout = availableLayout(extensions, savedLayout);
-  const routine = useApp((s) => routineOfWorkspace(s.routines, id));
-  const savedMain = useApp((s) => mainView(s, id));
-  // A routine deleted while its view was shown: back to the chat.
-  const main = savedMain === "routine" && !routine ? "chat" : savedMain;
+  const main = useApp((s) => mainView(s, id));
   const focusRequest = useApp((s) => s.splitFocus[id] ?? 0);
   const designShown = useApp((s) => designChatShown(s, id) != null);
   const chats = useApp((s) => openChats(chatsOf(s.chats, id)).length);
@@ -352,7 +345,6 @@ export function WorkspaceViews({
         role="tablist"
       >
         {TABS.filter((tab) => {
-          if (tab.id === "routine") return routine != null;
           const contribution = WORKSPACE_EXTENSION_VIEWS.find((view) => view.id === tab.id);
           return !contribution || extensionEnabled(extensions, contribution.extension);
         }).map((t) => {
@@ -413,7 +405,6 @@ export function WorkspaceViews({
         {shown("diff") && slot("diff", <DiffPanel workspace={workspace} session={session} />)}
         <WorkspaceExtensionViews extensions={extensions} workspace={workspace} main={main} side={side} slot={slot} />
         {shown("processes") && slot("processes", <ProcessesPanel workspace={workspace} session={session} />)}
-        {routine && shown("routine") && slot("routine", <RoutinePanel workspace={workspace} routine={routine} />)}
         {filesMounted && workspace.state !== "creating" && slot("files", <FilesPanel workspace={workspace} session={session} visible={shown("files")} />)}
         {terminalMounted &&
           slot(

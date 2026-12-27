@@ -86,9 +86,8 @@ export function inboxItems(source: InboxSource, now: Date): InboxItem[] {
       : [],
   );
   for (const routine of Object.values(source.routines)) {
-    const { proposal } = routine;
-    // Put away with its workspace, it runs no more and nothing could be made of an answer.
-    if (proposal && source.workspaces[routine.workspace_id]?.state === "ready") items.push({ kind: "proposal", key: `proposal:${proposal.id}`, at: proposal.created_at, routine, proposal });
+    const { proposal } = answerable(routine, source.workspaces[routine.workspace_id]);
+    if (proposal) items.push({ kind: "proposal", key: `proposal:${proposal.id}`, at: proposal.created_at, routine, proposal });
     // The reason is part of the item: another one is news, however long the first was put off.
     if (routine.error) items.push({ kind: "routine", key: `routine:${routine.id}:${digestOf(routine.error)}`, at: null, routine });
   }
@@ -159,7 +158,7 @@ function digestOf(text: string): string {
 }
 
 /** Whether `at` comes after `before`; anything known comes after never. */
-function isAfter(at: string | null | undefined, before: string | null | undefined): boolean {
+export function isAfter(at: string | null | undefined, before: string | null | undefined): boolean {
   if (!at) return !before;
   return !before || Date.parse(at) > Date.parse(before);
 }
@@ -220,6 +219,11 @@ export function shownItem(items: InboxItem[], last: InboxItem | null, index: num
   // The key may now tell of another conversation of the workspace: not where the user is writing.
   if (inside && last) return last;
   return items.find((item) => item.key === last?.key) ?? items[Math.min(index, items.length - 1)] ?? null;
+}
+
+/** An automation with the change it proposes only while an answer can be taken: put away with its workspace, nothing could be made of one. */
+export function answerable(routine: RoutineInfo, workspace: WorkspaceInfo | undefined): RoutineInfo {
+  return workspace?.state === "ready" ? routine : { ...routine, proposal: undefined };
 }
 
 /** Whether an agent or a person waits for the user: what the Dock counts. */

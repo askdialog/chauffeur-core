@@ -11,6 +11,7 @@ import { FindRoutinesDialog } from "./components/FindRoutinesDialog";
 import { NewRoutineDialog } from "./components/NewRoutineDialog";
 import { TransferBatch } from "./components/TransferBatch";
 import { ShowSidebarButton } from "./components/ShowSidebarButton";
+import { AutomationsPage } from "./components/automations/AutomationsPage";
 import { InboxPage } from "./components/inbox/InboxPage";
 import { ReviewsPage } from "./components/ReviewsPage";
 import { SharingPage } from "./components/SharingPage";
@@ -139,6 +140,8 @@ function MainPage({ page }: { page: Page }) {
   switch (page) {
     case "inbox":
       return <InboxPage />;
+    case "automations":
+      return <AutomationsPage />;
     case "reviews":
       return <ReviewsPage onOpenSource={openReviewConversation} />;
     case "sharing":
@@ -195,8 +198,8 @@ function useShortcuts() {
         openSwitcher(!useApp.getState().switcherOpen);
       } else if (on("workspace.goto")) {
         // In the Office, its chat opens beside the scene.
-        const { workspaces, sections, collapsedParents } = useApp.getState();
-        const list = visibleRows(sidebarGroups(workspaces, sections), new Set(collapsedParents));
+        const { workspaces, sections, routines, collapsedParents } = useApp.getState();
+        const list = visibleRows(sidebarGroups(workspaces, sections, routines), new Set(collapsedParents));
         const target = list[(digitOf(event) ?? 0) - 1];
         if (target) {
           event.preventDefault();

@@ -1,7 +1,7 @@
 # Routines: a prompt Chauffeur runs by itself at set times, born from a chat
 
 - **Date:** 2026-11-08
-- **Status:** accepted
+- **Status:** accepted; the sidebar section and the routine view superseded by [automations-page](automations-page.md)
 
 ## Context
 

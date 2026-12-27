@@ -2,7 +2,7 @@
 // item shown beside it to be answered on the spot, and the keys to go through them.
 
 import { Check, Inbox } from "lucide-react";
-import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   canPutOff,
   filterOf,
@@ -20,6 +20,7 @@ import { loadReviews, markMentionSeen, setUnread, useApp } from "@/state/app";
 import { answerPermission, decideProposal, openItem, putOff, useInbox, useReadItems } from "@/state/inbox";
 import { ShowSidebarButton } from "../ShowSidebarButton";
 import { cx, EmptyState, Kbd } from "../ui";
+import { useAtLeast } from "../useAtLeast";
 import { InboxDetail } from "./InboxDetail";
 import { InboxRow } from "./InboxRow";
 
@@ -50,7 +51,7 @@ export function InboxPage() {
   const page = useRef<HTMLElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const detail = useRef<HTMLDivElement>(null);
-  const beside = useBeside(page);
+  const beside = useAtLeast(page, BESIDE_PX);
   const rowOf = (item: InboxItem) => list.current?.querySelector<HTMLElement>(`[data-inbox-item="${CSS.escape(item.key)}"] > [data-inbox-row]`);
 
   const [last, setLast] = useState<InboxItem | null>(null);
@@ -238,20 +239,6 @@ export function InboxPage() {
       )}
     </section>
   );
-}
-
-/** Whether the page has room for an item beside the list. */
-function useBeside(page: RefObject<HTMLElement | null>): boolean {
-  const [beside, setBeside] = useState(false);
-  useLayoutEffect(() => {
-    const element = page.current!;
-    const measure = () => setBeside(element.clientWidth >= BESIDE_PX);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [page]);
-  return beside;
 }
 
 /** The value once it has not changed for a while. */

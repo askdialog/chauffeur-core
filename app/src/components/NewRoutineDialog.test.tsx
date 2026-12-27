@@ -43,3 +43,17 @@ domTest("adding a second repo does not create the routine before Create is click
     useApp.setState(before, true);
   }
 });
+
+domTest("it starts on what the user already described", import.meta.path, async ({ render }) => {
+  const { NewRoutineDialog } = await import("./NewRoutineDialog");
+  const { showNewRoutine, useApp } = await import("@/state/app");
+  useApp.setState({ models: [], loadout: [] });
+  const description = () => document.querySelector<HTMLTextAreaElement>('[data-testid="new-routine-description"]')?.value;
+  showNewRoutine(true, "Triage the new tickets every morning");
+  await render(<NewRoutineDialog />);
+  expect(description()).toBe("Triage the new tickets every morning");
+  await render(null);
+  showNewRoutine(true);
+  await render(<NewRoutineDialog />);
+  expect(description()).toBe("");
+});

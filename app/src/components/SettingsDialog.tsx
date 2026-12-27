@@ -149,7 +149,7 @@ export function SettingsDialog() {
       setErrorReports(next);
       setAppearance(next.appearance);
       setNotificationSound(next.notifications.sound);
-      useApp.setState({ chatDefault: next.chat_default, notifySessions: next.notifications.sessions ?? false });
+      useApp.setState({ chatDefault: next.chat_default, notifySessions: next.notifications.sessions ?? false, dailyReview: next.daily_review });
       setKeyboard(next.keyboard);
       // The create dialog's preselected repos.
       if (change.workspaces) await loadAllRepos();
@@ -1264,7 +1264,7 @@ function KeyboardSection({ settings, update, busy }: SectionProps) {
 const bannerOptions = [
   ["finished", "Completed turns", "An agent finished its work."],
   ["needs_input", "Questions and approvals", "An agent needs an answer or permission."],
-  ["failed", "Errors", "A turn or routine failed."],
+  ["failed", "Errors", "A turn or an automation failed."],
   ["comments", "Mentions and comments", "Someone mentioned you or commented on a share."],
 ] as const;
 

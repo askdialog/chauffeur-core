@@ -1,7 +1,7 @@
 # Find routines: proposing routines from the user's own recent requests
 
 - **Date:** 2026-11-09
-- **Status:** accepted
+- **Status:** accepted; the button and the suggestions in the sidebar superseded by [automations-page](automations-page.md)
 
 ## Context
 

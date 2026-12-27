@@ -381,7 +381,7 @@ function WorkspaceChats({ workspace, session, setup = null, onCloseShortcut, inU
               onSelect: () => void newDesignChat(c),
             },
             {
-              label: "Make a routine",
+              label: "Make an automation",
               icon: <Repeat size={13} />,
               disabled: !actions.design,
               hint: actions.design
@@ -1449,7 +1449,7 @@ export function ChatConversation({
         <QuestionPrompt
           key={childQuestion.item.requestId}
           item={childQuestion.item}
-          respond={respondTo(childQuestion)}
+          respond={respondTo(childQuestion.chatId)}
           onEscape={() => setAsideQuestions((current) => new Set(current).add(childQuestion.item.requestId))}
         />
       ) : (

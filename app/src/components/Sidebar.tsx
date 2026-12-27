@@ -54,15 +54,16 @@ import { clockTime, workspaceName, workspaceRepoNames, workspaceRepos } from "@/
 import { forgeWords } from "@/lib/forge";
 import { openExternal } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
-import { routineOfWorkspace, routinesSection, scheduleText, stateText, suggestionsText } from "@/lib/routines";
+import { routineOfWorkspace, scheduleText, stateText } from "@/lib/routines";
 import {
   type DropPlace,
   canEnterSection,
   dropPlace,
   foldedIndicator,
-  reviewIndicator,
   headingDropPlace,
+  inAutomations,
   sectionDropBefore,
+  sectionsFor,
   shownRows,
   type SidebarGroup,
   type SidebarRow,
@@ -90,14 +91,15 @@ import {
   selectWorkspace,
   setUnread,
   setWorkspaceSection,
-  showFindRoutines,
-  showNewRoutine,
   showLinearMap,
   showOffice,
   toast,
+  type AppState,
+  type Page,
   upsertWorkspace,
   useApp,
 } from "@/state/app";
+import { couldNotRun, listed } from "@/lib/automations";
 import { shownActivity } from "@/lib/workspaceActivity";
 import { colorChoices, palette } from "@/lib/workspaceColors";
 import { ArchiveDialog, archiveWorkspace } from "./ArchiveDialog";
@@ -167,15 +169,13 @@ export function Sidebar() {
   const page = useApp((s) => s.page);
   const workspaces = useApp(useShallow((s) => s.workspaces));
   const sections = useApp((s) => s.sections);
-  const reviewSectionId = sections.find(s => s.reviews)?.id;
   const loaded = useApp((s) => s.workspacesLoaded);
   const connection = useApp((s) => s.connection);
   const officeEnabled = useApp((s) => s.officeEnabled);
   const linearMapEnabled = useApp((s) => viewAvailable(s.extensions, "linear_map"));
   const sidebarWidth = useApp((s) => s.sidebarWidth);
-  const groups = useMemo(() => sidebarGroups(workspaces, sections), [workspaces, sections]);
   const routines = useApp((s) => s.routines);
-  const routinesSectionId = useMemo(() => routinesSection(routines, workspaces), [routines, workspaces]);
+  const groups = useMemo(() => sidebarGroups(workspaces, sections, routines), [workspaces, sections, routines]);
   const activeCount = groups.reduce((n, g) => n + g.rows.length, 0);
   // ⌘1–9 follow the rows shown: folded sections and folded children are skipped.
   const collapsedList = useApp((s) => s.collapsedParents);
@@ -372,7 +372,6 @@ export function Sidebar() {
           shortcut={shortcuts.get(workspace.id) ?? null}
           children={childrenOf.get(workspace.id) ?? null}
           childrenFolded={collapsed.has(workspace.id)}
-          sections={sections}
           picked={picked.includes(workspace.id)}
           pickedCount={picked.length}
           actions={actions}
@@ -397,12 +396,9 @@ export function Sidebar() {
               setDragging({ kind: "section", id: group.key });
             }}
             onDragEnd={endDrag}
-            routines={group.key === routinesSectionId}
             onEditRepos={() => setSectionRepos(group.section)}
             {...headingDrop(group.key, true)}
           />
-          {group.key === routinesSectionId && <SuggestionsEntry />}
-          {group.key === reviewSectionId && <ReviewsEntry selected={page === "reviews"} />}
           {!group.section.folded && shownRows(group.rows, collapsed).map(renderRow)}
         </div>
       );
@@ -410,8 +406,6 @@ export function Sidebar() {
     const title = group.kind === "pinned" ? "Pinned" : "Workspaces";
     return (
       <Fragment key={group.key}>
-        {group.kind === "workspaces" && !routinesSectionId && <RoutinesHeading />}
-        {group.kind === "workspaces" && !reviewSectionId && <><SectionTitle>Daily reviews</SectionTitle><ReviewsEntry selected={page === "reviews"} /></>}
         {group.kind === "workspaces" && newSection && (
           <NewSectionField workspace={newSection.workspace} onDone={() => setNewSection(null)} />
         )}
@@ -472,6 +466,7 @@ export function Sidebar() {
       </button>
 
       <InboxEntry selected={page === "inbox"} />
+      <AutomationsEntry />
       <nav ref={workspaceList} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 [&::-webkit-scrollbar]:w-2" aria-label="Workspaces">
         {!loaded && connection.status !== "open" ? (
           <>
@@ -749,7 +744,6 @@ function SectionHeading({
   onDragStart,
   onDragEnd,
   onEditRepos,
-  routines = false,
   ...drop
 }: {
   section: SectionInfo;
@@ -760,8 +754,6 @@ function SectionHeading({
   onDragStart: (event: React.DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
   onEditRepos: () => void;
-  /** The routines' section: it holds Find routines. */
-  routines?: boolean;
 } & DropHandlers) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState(false);
@@ -834,14 +826,9 @@ function SectionHeading({
             <Spinner size={10} />
           </span>
         )}
-        {routines && <NewRoutineButton />}
-        {routines && <FindRoutinesButton />}
-        {/* The reviews' section lists none: its count would always read 0. */}
-        {!section.reviews && (
-          <span title={`${rows.length} ${rows.length === 1 ? "workspace" : "workspaces"}`} className="min-w-3 shrink-0 text-center text-[11px] font-normal tabular-nums normal-case text-faint" data-testid="section-count">
-            {rows.length}
-          </span>
-        )}
+        <span title={`${rows.length} ${rows.length === 1 ? "workspace" : "workspaces"}`} className="min-w-3 shrink-0 text-center text-[11px] font-normal tabular-nums normal-case text-faint" data-testid="section-count">
+          {rows.length}
+        </span>
         {repos.length > 0 && !renaming && (
           <IconButton
             title={`New workspace in ${section.name}`}
@@ -861,7 +848,7 @@ function SectionHeading({
           y={menu.y}
           items={[
             { label: "Rename", icon: <Pencil size={13} />, shortcut: "r", onSelect: () => setRenaming(true) },
-            ...(!section.reviews && !routines ? [{ label: "Edit default repos…", icon: <GitBranch size={13} />, onSelect: onEditRepos }] : []),
+            { label: "Edit default repos…", icon: <GitBranch size={13} />, onSelect: onEditRepos },
             { label: section.folded ? "Unfold" : "Fold", icon: <ChevronRight size={13} />, shortcut: "f", onSelect: toggle },
             "separator",
             {
@@ -876,70 +863,6 @@ function SectionHeading({
         />
       )}
     </div>
-  );
-}
-
-/** Makes a routine by hand (docs/adr/routines-by-hand.md), in the routines' section heading. */
-function NewRoutineButton() {
-  return (
-    <IconButton
-      title="New routine: describe the work, its refining chat writes the prompt"
-      className="h-5 w-5 normal-case"
-      onClick={() => showNewRoutine(true)}
-      data-testid="new-routine-button"
-    >
-      <Plus size={12} />
-    </IconButton>
-  );
-}
-
-/** Opens Find routines (docs/adr/find-routines.md), in the routines' section heading. */
-function FindRoutinesButton() {
-  return (
-    <IconButton
-      title="Find routines: look through your recent requests for work worth running by itself"
-      className="h-5 w-5 normal-case"
-      onClick={() => showFindRoutines(true)}
-      data-testid="find-routines-button"
-    >
-      <Sparkles size={12} />
-    </IconButton>
-  );
-}
-
-/** "Routines" before any routine is filed in a section: where Find routines is. */
-function RoutinesHeading() {
-  return (
-    <>
-      <div className="flex items-center justify-between pr-2" data-group-heading="Routines">
-        <SectionTitle>Routines</SectionTitle>
-        <span className="mt-1 flex items-center">
-          <NewRoutineButton />
-          <FindRoutinesButton />
-        </span>
-      </div>
-      <SuggestionsEntry />
-    </>
-  );
-}
-
-/** The suggestions Find routines made, kept under the routines' heading until acted on. */
-function SuggestionsEntry() {
-  const find = useApp((s) => s.routineFind);
-  const text = suggestionsText(find);
-  if (!text) return null;
-  const fresh = find?.suggestions.some((s) => s.state === "new") ?? false;
-  return (
-    <button
-      type="button"
-      onClick={() => showFindRoutines(true)}
-      className="mb-0.5 flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12.5px] text-muted hover:bg-panel hover:text-fg"
-      data-testid="routine-suggestions"
-    >
-      {find?.running ? <Spinner size={11} /> : <Sparkles size={12} className="shrink-0 text-accent" />}
-      <span className="min-w-0 flex-1 truncate">{text}</span>
-      {fresh && !find?.running && <span aria-label="New suggestions" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
-    </button>
   );
 }
 
@@ -1036,13 +959,15 @@ type RowActions = {
   newSection: (workspace: WorkspaceInfo) => void;
 };
 
+/** The workspace the main area shows; in the Office, the one whose chat is open beside the scene. */
+const shownWorkspace = (s: AppState): string | null => (s.page ? null : s.officeShown ? (s.officeChat?.workspace ?? null) : s.selectedId);
+
 const WorkspaceRow = memo(function WorkspaceRow({
   workspace,
   depth,
   shortcut,
   children,
   childrenFolded,
-  sections,
   picked,
   pickedCount,
   actions,
@@ -1056,14 +981,12 @@ const WorkspaceRow = memo(function WorkspaceRow({
   /** Its child workspaces, when it has some: a button folds them. */
   children: SidebarRow[] | null;
   childrenFolded: boolean;
-  sections: SectionInfo[];
   actions: RowActions;
 }) {
   const color = useApp((s) => s.workspaceColors[workspace.id]);
   const onPick = (range: boolean) => actions.pick(workspace, range);
   const onArchive = () => actions.archive(workspace);
-  // In the Office, the workspace whose chat is open beside the scene.
-  const selected = useApp((s) => (!s.page && (s.officeShown ? s.officeChat?.workspace === workspace.id : s.selectedId === workspace.id)));
+  const selected = useApp((s) => shownWorkspace(s) === workspace.id);
   const routine = useApp((s) => routineOfWorkspace(s.routines, workspace.id));
   // Marked unread from its menu, the workspace shown says so too.
   const unread = !!workspace.unread;
@@ -1153,7 +1076,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
           {routine ? (
             <Badge
               tone={routine.state === "active" ? "success" : routine.state === "paused" ? "attention" : "neutral"}
-              title={`Routine: ${scheduleText(routine.spec.schedule)}${routine.state === "active" ? "" : ", runs only by hand until activated"}`}
+              title={`Automation: ${scheduleText(routine.spec.schedule)}${routine.state === "active" ? "" : ", runs only by hand until activated"}`}
               className="shrink-0"
             >
               <Repeat size={10} /> {stateText(routine, new Date())}
@@ -1196,7 +1119,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
             onRename: () => setRenaming(true),
             onAutoRename: () => setAutoRenaming(true),
             // A child shown under its parent follows it.
-            sections: depth === 0 ? sections : null,
+            sections: depth === 0 ? sectionsFor(workspace, useApp.getState()) : null,
             onNewSection: () => actions.newSection(workspace),
           })}
           onClose={() => setMenu(null)}
@@ -1669,36 +1592,70 @@ function RowBadge({ workspace }: { workspace: WorkspaceInfo }) {
   return null;
 }
 
-/** What waits for the user, every workspace together (docs/adr/inbox.md), always at the same place. */
-function InboxEntry({ selected }: { selected: boolean }) {
-  const count = useInbox().length;
+/** A page of the main area, always at the same place above the workspaces. */
+function PageEntry({
+  page,
+  icon: Icon,
+  label,
+  title,
+  selected,
+  lit = selected,
+  children,
+}: {
+  page: Page;
+  icon: LucideIcon;
+  label: string;
+  title: string;
+  selected: boolean;
+  /** Its icon takes the accent colour. */
+  lit?: boolean;
+  /** What it has to tell, at its end. */
+  children?: React.ReactNode;
+}) {
   return (
     <button
       type="button"
-      onClick={() => showPage("inbox")}
+      onClick={() => showPage(page)}
       aria-current={selected ? "page" : undefined}
-      title={`What waits for you, in every workspace (${labelOf("inbox.show")})`}
+      title={title}
       className={cx("mx-2 mb-1 flex h-8 shrink-0 items-center gap-2 rounded-md px-2.5 text-[12.5px]", selected ? "bg-hover text-fg" : "text-muted hover:bg-hover hover:text-fg")}
-      data-testid="inbox-entry"
+      data-testid={`${page}-entry`}
     >
-      <Inbox size={14} className={cx("shrink-0", count > 0 && "text-accent")} />
-      <span className="flex-1 text-left">Inbox</span>
+      <Icon size={14} className={cx("shrink-0", lit && "text-accent")} />
+      <span className="flex-1 text-left">{label}</span>
+      {children}
+    </button>
+  );
+}
+
+/** What waits for the user, every workspace together (docs/adr/inbox.md). */
+function InboxEntry({ selected }: { selected: boolean }) {
+  const count = useInbox().length;
+  return (
+    <PageEntry page="inbox" icon={Inbox} label="Inbox" title={`What waits for you, in every workspace (${labelOf("inbox.show")})`} selected={selected} lit={count > 0}>
       {count > 0 && (
         <span className="min-w-[18px] rounded-full bg-accent/20 px-1.5 text-center text-[11px] leading-[18px] font-medium text-fg" data-testid="inbox-count">
           {count}
         </span>
       )}
-    </button>
+    </PageEntry>
   );
 }
 
-function ReviewsEntry({selected}: {selected: boolean}) {
-  const workspaces = useApp(useShallow((s) => s.workspaces));
-  const { working, needsInput } = useMemo(() => reviewIndicator(workspaces), [workspaces]);
-  return <button type="button" onClick={() => showPage("reviews")} data-testid="reviews-entry" aria-current={selected ? "page" : undefined}
-    className={cx("my-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-hover", selected ? "bg-hover text-accent" : "text-muted")}>
-    <ClipboardCheck size={13} /> Reviews
-    {needsInput ? <span title="A review needs you" className="ml-auto h-2 w-2 rounded-full bg-attention" />
-      : working ? <span title="A review is running" className="ml-auto text-working"><Spinner size={11} /></span> : null}
-  </button>;
+/**
+ * What Chauffeur does by itself (docs/adr/automations-page.md): selected too while the main area
+ * shows what is reached from there and is no row, the reviews or an automation's workspace.
+ */
+function AutomationsEntry() {
+  const selected = useApp((s) => {
+    if (s.page) return s.page === "automations" || s.page === "reviews";
+    const workspace = s.workspaces[shownWorkspace(s) ?? ""];
+    return !!workspace && inAutomations(workspace, s.routines, s.sections);
+  });
+  const failing = useApp((s) => couldNotRun(listed(s.routines, s.workspaces)).length > 0);
+  return (
+    <PageEntry page="automations" icon={Repeat} label="Automations" title="What Chauffeur does by itself: your automations, and the weekly review" selected={selected}>
+      {failing && <span role="img" aria-label="An automation could not start" title="An automation could not start" className="mr-1 h-2 w-2 rounded-full bg-danger" />}
+    </PageEntry>
+  );
 }

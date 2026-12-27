@@ -1,7 +1,7 @@
-// Routines (docs/adr/routines.md): how the sidebar and the Routine view word a routine's state
-// and schedule. Pure: the daemon computes the next run, this only says it.
+// Routines (docs/adr/routines.md), which the app calls automations: how it words their state and
+// schedule. Pure: the daemon computes the next run, this only says it.
 
-import type { RoutineFindInfo, RoutineInfo, RoutineSchedule, Weekday, WorkspaceInfo } from "@chauffeur/protocol";
+import type { RoutineFindInfo, RoutineInfo, RoutineSchedule, SectionInfo, Weekday, WorkspaceInfo } from "@chauffeur/protocol";
 
 export const DAYS: Weekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_NAMES: Record<Weekday, string> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
@@ -42,18 +42,34 @@ export function scheduleText(schedule: RoutineSchedule): string {
   return `${when} at ${at}`;
 }
 
-/** A moment as the sidebar says it: "08:00" today, "Tue 08:00" within the week, else the date. */
+/** A moment in as few words as possible: "08:00" today, "Tue 08:00" within the week, else the date. */
 export function whenText(rfc3339: string, now: Date): string {
-  const date = new Date(rfc3339);
-  const time = date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-  const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const days = Math.round((startOf(date) - startOf(now)) / 86_400_000);
+  const { days, weekday, date, time } = momentOf(rfc3339, now);
   if (days === 0) return time;
-  if (days > 0 && days < 7) return `${DAY_NAMES[DAYS[(date.getDay() + 6) % 7]]} ${time}`;
-  return `${date.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${time}`;
+  return days > 0 && days < 7 ? `${weekday} ${time}` : `${date} ${time}`;
 }
 
-/** The routine's state in a few words, for its workspace's row and its view's header. */
+/** A moment where there is room for its day: "Today, 08:00", "Tomorrow, 08:00", "Wed 30 Dec, 06:00". */
+export function dayText(rfc3339: string, now: Date): string {
+  const { days, weekday, date, time } = momentOf(rfc3339, now);
+  return `${NEAR_DAYS[days] ?? `${weekday} ${date}`}, ${time}`;
+}
+
+const NEAR_DAYS: Record<number, string> = { [-1]: "Yesterday", 0: "Today", 1: "Tomorrow" };
+
+/** A moment's parts, local time; `days` counts the midnights from now. */
+function momentOf(rfc3339: string, now: Date) {
+  const at = new Date(rfc3339);
+  const startOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  return {
+    days: Math.round((startOf(at) - startOf(now)) / 86_400_000),
+    weekday: DAY_NAMES[DAYS[(at.getDay() + 6) % 7]],
+    date: at.toLocaleDateString("en-GB", { day: "numeric", month: "short" }),
+    time: at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
+  };
+}
+
+/** The routine's state in a few words, for the row of its workspace once pinned. */
 export function stateText(routine: RoutineInfo, now: Date): string {
   if (routine.state === "draft") return "draft";
   if (routine.state === "paused") return "paused";
@@ -61,26 +77,19 @@ export function stateText(routine: RoutineInfo, now: Date): string {
   return routine.next_run_at ? `active · ${whenText(routine.next_run_at, now)}` : "active";
 }
 
-/**
- * The sidebar section the routines are filed in: the one most of their workspaces are in. None
- * before a routine is made, or once they were all taken out of it.
- */
-export function routinesSection(routines: Record<string, RoutineInfo>, workspaces: Record<string, WorkspaceInfo>): string | null {
-  const counts = new Map<string, number>();
-  for (const routine of Object.values(routines)) {
-    const section = workspaces[routine.workspace_id]?.section_id;
-    if (section) counts.set(section, (counts.get(section) ?? 0) + 1);
-  }
-  let best: string | null = null;
-  for (const [section, count] of counts) if (best == null || count > (counts.get(best) ?? 0)) best = section;
-  return best;
+/** The section the daemon files the routines in: nothing but its name tells it, so that renamed it is the user's. */
+export const isRoutinesSection = (section: SectionInfo): boolean => section.name.toLowerCase() === "routines";
+
+/** Whether a workspace is named and filed as the daemon does a routine's: a sign, not a proof. */
+export function filedAsRoutine(workspace: WorkspaceInfo, sections: SectionInfo[]): boolean {
+  if (workspace.parent_id || !workspace.slug.startsWith("routine-")) return false;
+  return sections.some((section) => section.id === workspace.section_id && isRoutinesSection(section));
 }
 
-/** What the sidebar's Suggestions entry says, or null when it has nothing to show. */
+/** What Find routines is at, or how many of its suggestions wait; null when there is nothing to say. */
 export function suggestionsText(find: RoutineFindInfo | null): string | null {
   if (!find) return null;
-  if (find.running) return "Finding routines…";
+  if (find.running) return "Looking through your messages…";
   const waiting = find.suggestions.length;
-  if (waiting > 0) return `Suggestions (${waiting})`;
-  return null;
+  return waiting > 0 ? `${waiting} ${waiting === 1 ? "suggestion" : "suggestions"}` : null;
 }

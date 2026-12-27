@@ -1,15 +1,18 @@
-import type { RoutineInfo, RoutineRun, RoutineUpdateSettingsParams } from "@chauffeur/protocol";
-import { Bell, Check, Clock, Cpu, Pencil } from "lucide-react";
+// An automation's settings, each saved as a new version of its file, then the file itself, folded:
+// edited as text, or put back as one of its versions was.
+
+import type { RoutineInfo, RoutineUpdateSettingsParams } from "@chauffeur/protocol";
+import { Bell, Check, ChevronRight, Clock, Cpu, Pencil, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AGENT_SHORT_NAMES } from "@/lib/models";
 import { errorMessage } from "@/lib/rpc";
 import { sameSchedule, scheduleText, whenText } from "@/lib/routines";
 import { client, upsertRoutine } from "@/state/app";
-import { ModelPicker } from "./ModelPicker";
-import { RoutineHistoryPanel } from "./RoutineHistoryPanel";
+import { ModelPicker } from "../ModelPicker";
+import { Button, Spinner } from "../ui";
+import { type HistoryLoad, ReadError } from "./routineHistory";
 import { policyText, RoutineNotifications } from "./RoutineNotifications";
 import { RoutineScheduleFields } from "./RoutineScheduleFields";
-import { Button, Spinner } from "./ui";
 
 const sections = [
   { key: "model", label: "Model", Icon: Cpu },
@@ -21,16 +24,16 @@ type Candidate = { params: RoutineUpdateSettingsParams; result?: RoutineInfo; er
 
 export function RoutineEditor({
   routine,
+  load,
   locked,
   saving,
   setSaving,
-  openRun,
 }: {
   routine: RoutineInfo;
+  load: HistoryLoad;
   locked: boolean;
   saving: boolean;
   setSaving: (value: boolean) => void;
-  openRun: (run: RoutineRun) => void;
 }) {
   const [section, setSection] = useState<Section | null>(null);
   const [params, setParams] = useState<RoutineUpdateSettingsParams | null>(null);
@@ -215,7 +218,7 @@ export function RoutineEditor({
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <span className="mr-auto text-muted">Saves a new version of the routine’s file.</span>
+        <span className="mr-auto text-muted">Saves a new version of its file.</span>
         <Button aria-label="Cancel settings changes" size="sm" onClick={finish}>
           Cancel
         </Button>
@@ -227,59 +230,49 @@ export function RoutineEditor({
   return (
     <>
       <section
-        aria-label="Routine settings"
+        aria-label="Settings"
         className="divide-y divide-line overflow-hidden rounded-md border border-line bg-panel text-[12px] text-fg"
       >
-        {sections.map(({ key: which, label, Icon }) => {
-          const isTime = which === "schedule";
-          return (
-            <div key={which}>
-              <div className="flex min-h-[42px] flex-wrap items-center gap-2 px-3 py-1.5">
-                <span className="flex w-[136px] items-center gap-2 font-medium">
-                  <Icon size={13} className="text-muted" />
-                  {label}
-                </span>
-                <Button
-                  size="sm"
-                  className="max-w-full whitespace-normal text-left tabular-nums aria-expanded:border-accent"
-                  aria-label={`Edit ${which}`}
-                  aria-expanded={section === which}
-                  disabled={locked || raw != null}
-                  title={raw ? "Save or discard your file changes to edit settings" : `Edit ${which}`}
-                  onClick={(e) => edit(which, e.currentTarget)}
-                >
-                  {which === "model" && [AGENT_SHORT_NAMES[agent], model ?? "Default", effort].filter(Boolean).join(" · ")}
-                  {isTime && scheduleText(routine.spec.schedule)}
-                  {which === "notifications" && policyText[policy] + (failures ? " · also on failure" : "")}{" "}
-                  <Pencil size={11} />
-                </Button>
-                {isTime && (
-                  <span className="ml-auto text-muted tabular-nums">
-                    {routine.state !== "active"
-                      ? "Runs only when you run it"
-                      : routine.next_run_at && `Next run ${whenText(routine.next_run_at, now)}`}
-                  </span>
-                )}
-              </div>
-              {section === which && form}
+        {sections.map(({ key: which, label, Icon }) => (
+          <div key={which}>
+            <div className="flex min-h-[42px] flex-wrap items-center gap-2 px-3 py-1.5">
+              <span className="flex w-[136px] items-center gap-2 font-medium">
+                <Icon size={13} className="text-muted" />
+                {label}
+              </span>
+              <Button
+                size="sm"
+                className="max-w-full whitespace-normal text-left tabular-nums aria-expanded:border-accent"
+                aria-label={`Edit ${which}`}
+                aria-expanded={section === which}
+                disabled={locked || raw != null}
+                title={raw ? "Save or discard your file changes to edit settings" : `Edit ${which}`}
+                onClick={(e) => edit(which, e.currentTarget)}
+              >
+                {which === "model" && [AGENT_SHORT_NAMES[agent], model ?? "Default", effort].filter(Boolean).join(" · ")}
+                {which === "schedule" && scheduleText(routine.spec.schedule)}
+                {which === "notifications" && policyText[policy] + (failures ? " · also on failure" : "")}{" "}
+                <Pencil size={11} />
+              </Button>
             </div>
-          );
-        })}
+            {section === which && form}
+          </div>
+        ))}
         {savedVersion === routine.version && (
           <p role="status" className="flex items-center gap-1 px-3 py-2 text-success">
             <Check size={12} /> Saved as version {savedVersion}.
           </p>
         )}
       </section>
-      <section className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="mr-auto text-[12px] font-semibold uppercase tracking-wide text-faint">
-            File · version {routine.version}
-          </h3>
-          {section ? (
-            dirty && <span className="text-[12px] text-attention">Unsaved changes</span>
-          ) : (
-            <>
+      <details className="group/file mt-3 text-[12px]" data-testid="view-file">
+        <summary className="flex h-7 w-fit list-none items-center gap-1.5 rounded-md text-[12.5px] font-medium text-muted hover:text-fg [&::-webkit-details-marker]:hidden">
+          <ChevronRight size={13} className="transition-transform group-open/file:rotate-90" /> View file
+          {dirty && <span className="font-normal text-attention">Unsaved changes</span>}
+        </summary>
+        <div className="flex flex-col gap-2 pt-1.5">
+          {!section && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <span className="mr-auto text-muted">Version {routine.version}</span>
               {raw && (
                 <Button
                   variant="ghost"
@@ -295,45 +288,91 @@ export function RoutineEditor({
                 </Button>
               )}
               {saveButton}
-            </>
+            </div>
           )}
+          {raw && raw.base !== routine.file && (
+            <p className="text-attention">
+              Version {routine.version} was saved while you were editing. Saving your file creates a version after it.
+            </p>
+          )}
+          {!section && error && (
+            <p role="alert" className="text-danger">
+              {error}
+            </p>
+          )}
+          <textarea
+            ref={textarea}
+            aria-label="The automation's file"
+            spellCheck={false}
+            readOnly={!!section || locked}
+            value={raw?.file ?? previewInfo?.file ?? routine.file}
+            onChange={(e) => {
+              const file = e.target.value;
+              setRaw(file === routine.file ? null : { file, base: raw?.base ?? routine.file });
+              setSavedVersion(null);
+              setError("");
+            }}
+            className="min-h-[260px] w-full resize-y rounded-md border border-line bg-raised p-3 font-mono text-[12px] leading-relaxed text-fg outline-none focus:border-line-strong"
+          />
+          <Versions
+            routine={routine}
+            load={load}
+            locked={locked || !!section}
+            restore={(file) => {
+              setRaw(file === routine.file ? null : { file, base: routine.file });
+              setSavedVersion(null);
+              setError("");
+              textarea.current?.focus();
+            }}
+          />
         </div>
-        {raw && raw.base !== routine.file && (
-          <p className="text-[12px] text-attention">
-            Version {routine.version} was saved while you were editing. Saving your file creates a version after it.
-          </p>
-        )}
-        {!section && error && (
-          <p role="alert" className="text-[12px] text-danger">
-            {error}
-          </p>
-        )}
-        <textarea
-          ref={textarea}
-          aria-label="The routine's file"
-          spellCheck={false}
-          readOnly={!!section || locked}
-          value={raw?.file ?? previewInfo?.file ?? routine.file}
-          onChange={(e) => {
-            const file = e.target.value;
-            setRaw(file === routine.file ? null : { file, base: raw?.base ?? routine.file });
-            setSavedVersion(null);
-            setError("");
-          }}
-          className="min-h-[260px] w-full resize-y rounded-md border border-line bg-raised p-3 font-mono text-[12px] leading-relaxed text-fg outline-none focus:border-line-strong"
-        />
-      </section>
-      <RoutineHistoryPanel
-        routine={routine}
-        openRun={openRun}
-        locked={locked || !!section}
-        load={(file) => {
-          setRaw(file === routine.file ? null : { file, base: routine.file });
-          setSavedVersion(null);
-          setError("");
-          textarea.current?.focus();
-        }}
-      />
+      </details>
     </>
+  );
+}
+
+/** Every version of the file, the newest first; one put in the editor becomes the current one once saved. */
+function Versions({
+  routine,
+  load: { history, error, retry },
+  restore,
+  locked,
+}: {
+  routine: RoutineInfo;
+  load: HistoryLoad;
+  restore: (file: string) => void;
+  locked: boolean;
+}) {
+  const failure = error || history?.versions_error;
+  const now = new Date();
+  return (
+    <section aria-label="Versions" className="flex flex-col gap-1 text-muted">
+      {failure ? (
+        <ReadError label="the versions" error={failure} retry={retry} />
+      ) : !history ? (
+        <p role="status">
+          <Spinner /> Loading the versions…
+        </p>
+      ) : (
+        history.versions.map((version) => (
+          <div key={version.version} className="flex items-center gap-2 px-1 py-0.5 text-[12.5px]">
+            <span className="w-10 shrink-0 text-fg">v{version.version}</span>
+            <span className="flex-1">{whenText(version.created_at, now)}</span>
+            {version.version !== routine.version && (
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={locked}
+                aria-label={`Load version ${version.version}`}
+                onClick={() => restore(version.file)}
+                title="Put this version in the editor; save to make it current"
+              >
+                <RotateCcw size={10} /> Load
+              </Button>
+            )}
+          </div>
+        ))
+      )}
+    </section>
   );
 }

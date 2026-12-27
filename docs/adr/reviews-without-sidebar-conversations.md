@@ -1,7 +1,7 @@
 # Review conversations are read from Reviews, not listed in the sidebar
 
 - **Date:** 2026-11-15
-- **Status:** accepted
+- **Status:** accepted; the Reviews entry in the sidebar superseded by [automations-page](automations-page.md)
 
 ## Context
 
