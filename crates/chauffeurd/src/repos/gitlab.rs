@@ -187,10 +187,11 @@ pub(super) async fn clone_repo(
         .await
         .map_err(|error| anyhow::Error::from(error).context("running git clone"))?;
     if !output.status.success() {
-        return Err(Error::Unavailable(format!(
-            "could not clone {full_name}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+        return Err(super::clone_failed(
+            full_name,
+            &output.stderr,
+            "The project you were looking for could not be found",
+        ));
     }
     Ok(())
 }

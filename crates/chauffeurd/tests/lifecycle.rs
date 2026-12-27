@@ -22666,6 +22666,257 @@ async fn daily_reviews_retry_failed_and_interrupted_starts_in_the_same_chat() {
     }
 }
 
+/// A day's work: a workspace with `repos` (a design when there are none), and a message in its
+/// chat.
+async fn worked_in(d: &Daemon, name: &str, repos: &[&str]) {
+    use chauffeur_protocol::model::ChatKind;
+    let workspace = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some(name.into()),
+            repos: repos.iter().map(|repo| repo.to_string()).collect(),
+            no_repos: repos.is_empty(),
+            chat_kind: repos.is_empty().then_some(ChatKind::Design),
+            explore: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_chat(d, &workspace.id).await;
+    d.events.chat(
+        &workspace.id,
+        &chat.id,
+        ChatEvent::UserMessage {
+            text: "Find why the build fails".into(),
+            queued: false,
+            attachments: None,
+            message_id: None,
+            suggested_by: None,
+            delegated_answer: None,
+            merged_pr: None,
+        },
+    );
+}
+
+/// Runs the `kind` (`daily` or `weekly`) review of today, alone.
+async fn review_today(d: &Arc<Daemon>, kind: &str) -> chauffeurd::Result<()> {
+    use chrono::{Days, Local, TimeZone};
+    let today = Local::now().date_naive();
+    for cursor in ["daily", "weekly"] {
+        let next = if cursor == kind {
+            today
+        } else {
+            today + Days::new(30)
+        };
+        d.store
+            .kv_set(&format!("{cursor}_review.next_day"), &next.to_string())?;
+    }
+    let evening = Local
+        .from_local_datetime(&today.and_hms_opt(18, 0, 0).unwrap())
+        .earliest()
+        .unwrap();
+    chauffeurd::daily_review::run_due(d, evening).await
+}
+
+/// The review made, if one, with the repos it checked out and what its agent was asked.
+fn review_made(d: &Daemon) -> Option<(chauffeurd::store::WorkspaceRow, Vec<String>, String)> {
+    let review = d
+        .store
+        .list_workspaces()
+        .unwrap()
+        .into_iter()
+        .find(|w| w.slug.contains("-review-"))?;
+    let repos = d.store.worktrees_of(&review.id).unwrap();
+    let chat = d.store.chats_of(&review.id).unwrap().remove(0);
+    let prompt = d
+        .store
+        .events_of_chat(&chat.id)
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e.event {
+            Event::Chat {
+                event: ChatEvent::UserMessage { text, .. },
+                ..
+            } => Some(text),
+            _ => None,
+        })
+        .unwrap();
+    let repos = repos.into_iter().map(|w| w.repo).collect();
+    Some((review, repos, prompt))
+}
+
+/// A fixture whose reviews start an agent that answers nothing.
+fn review_fixture() -> Fixture {
+    let f = fixture(46900);
+    let log = f.root.join("review-sidecar.log");
+    f.daemon
+        .chats
+        .sidecar
+        .use_binary(daily_review_sidecar(&f.root, &log));
+    f
+}
+
+/// repo-b is no more: its clone deleted, and nothing in the settings names it.
+fn lose_repo_b(f: &Fixture) {
+    f.daemon
+        .settings
+        .update(|doc| {
+            doc["repos"].as_table_like_mut().unwrap().remove("repo-b");
+            doc["default_repos"] = toml_edit::value(toml_edit::Array::from_iter(["repo-a"]));
+        })
+        .unwrap();
+    std::fs::remove_dir_all(f.root.join("clones/repo-b")).unwrap();
+}
+
+/// Sets the installation to a GitLab without a main group, whose `glab` runs `answer`.
+fn use_gitlab(f: &Fixture, answer: &str) {
+    f.daemon
+        .settings
+        .update(|doc| {
+            doc["forge"] = toml_edit::value("gitlab");
+            doc["gitlab_host"] = toml_edit::value("gitlab.example.com");
+            doc["github_sources"] = toml_edit::value(true);
+        })
+        .unwrap();
+    let bin = f.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    fake_tool(&bin, "glab", answer);
+    let mut vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    vars.insert("PATH".into(), format!("{}:{}", bin.display(), vars["PATH"]));
+    f.daemon.shell_env.set_vars(vars);
+}
+
+/// `<owner>/shop` of that GitLab, cloned where Chauffeur clones it.
+fn gitlab_shop(f: &Fixture, owner: &str) -> PathBuf {
+    let made = make_repo(&f.root.join(owner), "shop", &[("README.md", owner)]);
+    let clone = f.root.join("repos").join(owner).join("shop");
+    std::fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    std::fs::rename(made, &clone).unwrap();
+    let origin = f.root.join(owner).join("origin/shop.git");
+    let url = format!("https://gitlab.example.com/{owner}/shop.git");
+    let instead = format!("url.{}.insteadOf", origin.display());
+    git(&clone, &["config", &instead, &url]);
+    git(&clone, &["remote", "set-url", "origin", &url]);
+    clone
+}
+
+#[tokio::test]
+async fn a_review_checks_out_a_repo_outside_the_main_group_whether_or_not_it_is_listed() {
+    let f = review_fixture();
+    let d = &f.daemon;
+    gitlab_shop(&f, "team");
+    // A project the account is no member of, or an archived one: GitLab does not list it.
+    use_gitlab(&f, "echo '[]'");
+    worked_in(d, "sessions", &["team/shop"]).await;
+    review_today(d, "daily").await.unwrap();
+    let (review, repos, prompt) = review_made(d).unwrap();
+    assert_eq!(repos, ["shop"]);
+    assert!(!prompt.contains("not checked out"), "{prompt}");
+    assert_eq!(workspace_warnings(d, &review.id), [""; 0]);
+    d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_review_goes_without_a_repo_that_is_gone_and_says_so() {
+    for kind in ["daily", "weekly"] {
+        let f = review_fixture();
+        let d = &f.daemon;
+        worked_in(d, "sessions", &["repo-a", "repo-b"]).await;
+        lose_repo_b(&f);
+        // Its agent cannot start yet, and the message it was to get is lost with the daemon.
+        let fail = f.root.join("fail-review-start");
+        std::fs::write(&fail, "").unwrap();
+        assert!(review_today(d, kind).await.is_err());
+        let (review, repos, asked) = review_made(d).unwrap();
+        assert_eq!(repos, ["repo-a"], "{kind}");
+        let warnings = workspace_warnings(d, &review.id);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("repo-b is neither in"), "{warnings:?}");
+        rusqlite::Connection::open(&d.paths.db)
+            .unwrap()
+            .execute(
+                "DELETE FROM events WHERE workspace_id = ?1
+                 AND json_extract(payload, '$.event.event.type') = 'user_message'",
+                [&review.id],
+            )
+            .unwrap();
+        std::fs::remove_file(fail).unwrap();
+        review_today(d, kind).await.unwrap();
+        let (again, _, asked_again) = review_made(d).unwrap();
+        assert_eq!(again.id, review.id);
+        for prompt in [asked, asked_again] {
+            assert!(prompt.contains("not checked out here"), "{prompt}");
+            assert!(prompt.contains("- repo-b: "), "{prompt}");
+            assert!(!prompt.contains("- repo-a: "), "{prompt}");
+        }
+        assert_eq!(workspace_warnings(d, &review.id).len(), 1);
+        d.chats.sidecar.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_review_of_a_day_without_a_repo_left_never_takes_the_default_ones() {
+    for (repos, lost) in [(&[][..], false), (&["repo-b"], true)] {
+        let f = review_fixture();
+        let d = &f.daemon;
+        worked_in(d, "sessions", repos).await;
+        lose_repo_b(&f);
+        review_today(d, "daily").await.unwrap();
+        let (review, checked_out, prompt) = review_made(d).unwrap();
+        assert_eq!(review.state, WorkspaceState::Ready);
+        assert_eq!(checked_out, [""; 0]);
+        assert_eq!(prompt.contains("- repo-b: "), lost, "{prompt}");
+        assert_eq!(prompt.contains("not checked out here"), lost, "{prompt}");
+        d.chats.sidecar.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_review_waits_for_a_forge_that_does_not_answer_rather_than_go_without_its_code() {
+    let f = review_fixture();
+    let d = &f.daemon;
+    let clone = gitlab_shop(&f, "team");
+    use_gitlab(&f, "echo 'no such host' >&2; exit 1");
+    worked_in(d, "sessions", &["repo-a", "team/shop"]).await;
+    std::fs::remove_dir_all(clone).unwrap();
+    let error = review_today(d, "daily").await.unwrap_err();
+    assert!(
+        matches!(error, chauffeurd::Error::Unavailable(_)),
+        "{error:?}"
+    );
+    assert!(review_made(d).is_none());
+    // It answers, and two are of that name: which one is not known, the review is made without it.
+    let listed = ["one", "two"]
+        .map(|owner| format!(r#"{{"path":"shop","path_with_namespace":"{owner}/shop"}}"#))
+        .join(",");
+    use_gitlab(&f, &format!("echo '[{listed}]'"));
+    review_today(d, "daily").await.unwrap();
+    let (_, repos, prompt) = review_made(d).unwrap();
+    assert_eq!(repos, ["repo-a"]);
+    assert!(prompt.contains("- shop: several owners"), "{prompt}");
+    d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_review_of_two_repos_of_one_name_checks_out_one_and_names_the_other() {
+    let f = review_fixture();
+    let d = &f.daemon;
+    gitlab_shop(&f, "other");
+    gitlab_shop(&f, "team");
+    use_gitlab(&f, "echo '[]'");
+    worked_in(d, "one", &["team/shop"]).await;
+    worked_in(d, "two", &["other/shop"]).await;
+    review_today(d, "daily").await.unwrap();
+    let (review, repos, prompt) = review_made(d).unwrap();
+    assert_eq!(repos, ["shop"]);
+    let readme = Path::new(&review.path).join("shop/README.md");
+    assert_eq!(std::fs::read_to_string(readme).unwrap(), "other");
+    assert!(prompt.contains("- team/shop: "), "{prompt}");
+    assert!(prompt.contains("this one has other/shop"), "{prompt}");
+    d.chats.sidecar.shutdown().await;
+}
+
 #[tokio::test]
 async fn without_gh_chauffeur_installs_its_own_signs_it_in_and_lets_git_push_through_it() {
     use chauffeurd::github::{Release, VERSION};

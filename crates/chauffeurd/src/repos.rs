@@ -446,6 +446,22 @@ impl RepoRegistry {
         }
     }
 
+    /// What `resolve` takes for the repo of a workspace's checkout, known by its folder and its
+    /// clone: the folder's name when that finds the clone, else the repo its `origin` names (one
+    /// outside the main organization is `owner/name`, its folder `name`).
+    pub(crate) fn reference_of(&self, folder: &str, clone: &Path) -> String {
+        if self.clone_matches(clone, folder) {
+            return folder.to_string();
+        }
+        let settings = self.settings.get();
+        origin_url(clone)
+            .and_then(|url| forge_repo(&settings, &url))
+            .map_or_else(
+                || folder.to_string(),
+                |(owner, name)| repo_reference(&settings, &owner, &name),
+            )
+    }
+
     pub(crate) fn clone_matches(&self, clone: &Path, reference: &str) -> bool {
         let settings = self.settings.get();
         let Ok((owner, name)) = parse_repo_ref(settings.forge, reference) else {
@@ -481,7 +497,8 @@ impl RepoRegistry {
     }
 
     /// Resolves a repo (`name`, or `owner/name` outside the main organization) to a local clone,
-    /// cloning it if needed.
+    /// cloning it if needed. `NotFound` is about this repo (no longer listed, refused by the forge,
+    /// its declared clone gone); a forge that did not answer is `Unavailable`.
     pub async fn resolve(
         &self,
         reference: &str,
@@ -493,6 +510,7 @@ impl RepoRegistry {
         let default_in_main = !main_owner(&settings).is_empty()
             && settings.default_repos.iter().any(|repo| repo == name);
         let mut cache = self.cached(&settings)?;
+        let mut forge_error = None;
         if owner.is_none()
             && !cache.iter().any(|repo| repo.name == name)
             && !settings.repos.contains_key(name)
@@ -500,8 +518,10 @@ impl RepoRegistry {
             && self.find_clone(name).is_none()
         {
             // A name nothing local knows: list GitHub first when the cache is empty (a fresh
-            // install, or the one an upgrade emptied) or stale, as the picker would.
-            self.list(false, env).await?;
+            // install, or the one an upgrade emptied) or stale, as the picker would, or when it
+            // did not answer the last time.
+            let failed = self.github_error.lock().unwrap().is_some();
+            forge_error = self.listing(failed, env).await?.github_error;
             cache = self.cached(&settings)?;
         }
         let owner = match owner.filter(|owner| !is_main(&settings, owner)) {
@@ -525,14 +545,19 @@ impl RepoRegistry {
                     match others.as_slice() {
                         [one] => Some(one.owner().to_string()),
                         [] => {
-                            return Err(Error::NotFound(format!(
-                                "repo {name} is neither in {} nor in the settings",
-                                match (main_owner(&settings), settings.forge) {
-                                    ("", Forge::Github) => "your GitHub repos",
-                                    ("", Forge::Gitlab) => "your GitLab projects",
-                                    (main, _) => main,
-                                }
-                            )));
+                            return Err(match forge_error {
+                                Some(why) => Error::Unavailable(format!(
+                                    "could not look for repo {name}: {why}"
+                                )),
+                                None => Error::NotFound(format!(
+                                    "repo {name} is neither in {} nor in the settings",
+                                    match (main_owner(&settings), settings.forge) {
+                                        ("", Forge::Github) => "your GitHub repos",
+                                        ("", Forge::Gitlab) => "your GitLab projects",
+                                        (main, _) => main,
+                                    }
+                                )),
+                            });
                         }
                         many => {
                             return Err(Error::BadRequest(format!(
@@ -559,6 +584,13 @@ impl RepoRegistry {
             .map(|r| r.full_name.clone())
             .unwrap_or_else(|| format!("{}/{}", main_owner(&settings), name));
         let clone_path = match self.find_clone(name) {
+            // A path the settings declare, which `find_clone` takes at its word.
+            Some(path) if !path.is_dir() => {
+                return Err(Error::NotFound(format!(
+                    "the clone of {name} is no longer at {}: change its path in the settings",
+                    path.display()
+                )));
+            }
             Some(path) => path,
             None => {
                 let target = self.paths.repos_dir.join(name);
@@ -1081,12 +1113,25 @@ async fn clone_repo(full_name: &str, target: &Path, env: &ShellEnv) -> Result<()
                 .into(),
         })?;
     if !output.status.success() {
-        return Err(Error::Unavailable(format!(
-            "could not clone {full_name}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+        return Err(clone_failed(
+            full_name,
+            &output.stderr,
+            "Could not resolve to a Repository",
+        ));
     }
     Ok(())
+}
+
+/// Why a clone failed: `NotFound` when the forge answered `gone`, that it has no such repo for
+/// this account; anything else may pass (the network, a login that expired).
+fn clone_failed(full_name: &str, stderr: &[u8], gone: &str) -> Error {
+    let stderr = String::from_utf8_lossy(stderr);
+    let message = format!("could not clone {full_name}: {}", stderr.trim());
+    if stderr.contains(gone) {
+        Error::NotFound(message)
+    } else {
+        Error::Unavailable(message)
+    }
 }
 
 #[cfg(test)]
@@ -1546,6 +1591,153 @@ mod tests {
         assert!(!registry.clone_matches(&dir.path().join("code/notes"), "notes"));
         std::os::unix::fs::symlink(dir.path().join("repos"), dir.path().join("link")).unwrap();
         assert!(registry.clone_matches(&dir.path().join("link/notes"), "notes"));
+    }
+
+    /// An environment where `tool` is a script running `body`.
+    #[cfg(unix)]
+    fn with_tool(dir: &Path, tool: &str, body: &str) -> ShellEnv {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(tool), format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(bin.join(tool), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = ShellEnv::new();
+        env.set_vars(BTreeMap::from([(
+            "PATH".into(),
+            format!("{}:/usr/bin:/bin", bin.display()),
+        )]));
+        env
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_nothing_knows_is_gone_only_once_the_forge_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, settings) = registry(dir.path(), &[]);
+        settings
+            .update(|doc| {
+                doc["forge"] = toml_edit::value("gitlab");
+                doc["gitlab_host"] = toml_edit::value("gitlab.example.com");
+            })
+            .unwrap();
+        let git = Git::new(ShellEnv::new());
+        let down = with_tool(dir.path(), "glab", "echo 'no such host' >&2; exit 1");
+        let error = registry.resolve("shop", &git, &down).await.unwrap_err();
+        assert!(matches!(error, Error::Unavailable(_)), "{error:?}");
+        assert!(error.to_string().contains("no such host"), "{error}");
+
+        let answers = r#"echo '[{"path":"web","path_with_namespace":"team/web"}]'"#;
+        let up = with_tool(dir.path(), "glab", answers);
+        let error = registry.resolve("shop", &git, &up).await.unwrap_err();
+        assert!(matches!(error, Error::NotFound(_)), "{error:?}");
+        // Listed today, but asked again in vain since: asked once more before it is said gone.
+        let down = with_tool(dir.path(), "glab", "echo 'no such host' >&2; exit 1");
+        registry.list(true, &down).await.unwrap();
+        let error = registry.resolve("shop", &git, &down).await.unwrap_err();
+        assert!(matches!(error, Error::Unavailable(_)), "{error:?}");
+        let up = with_tool(dir.path(), "glab", answers);
+        let error = registry.resolve("shop", &git, &up).await.unwrap_err();
+        assert!(matches!(error, Error::NotFound(_)), "{error:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_repo_that_cannot_be_cloned_is_gone_only_when_the_forge_says_so() {
+        let gone = "GraphQL: Could not resolve to a Repository with the name 'example/old'.";
+        let gone_on_gitlab = "remote: The project you were looking for could not be found or you don't have permission to view it.";
+        for (forge, tool, stderr, is_gone) in [
+            ("github", "gh", gone, true),
+            ("github", "gh", "error connecting to api.github.com", false),
+            ("gitlab", "git", gone_on_gitlab, true),
+            ("gitlab", "git", "fatal: Could not resolve host", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (registry, settings) = registry(dir.path(), &[]);
+            settings
+                .update(|doc| {
+                    doc["forge"] = toml_edit::value(forge);
+                    doc["gitlab_host"] = toml_edit::value("gitlab.example.com");
+                })
+                .unwrap();
+            let env = with_tool(
+                dir.path(),
+                tool,
+                &format!("cat >&2 <<'EOF'\n{stderr}\nEOF\nexit 128"),
+            );
+            let error = registry
+                .resolve("example/old", &Git::new(env.clone()), &env)
+                .await
+                .unwrap_err();
+            assert_eq!(matches!(error, Error::NotFound(_)), is_gone, "{error:?}");
+            assert_eq!(
+                matches!(error, Error::Unavailable(_)),
+                !is_gone,
+                "{error:?}"
+            );
+            assert!(error.to_string().contains(stderr), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_declared_clone_that_left_its_folder_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, settings) = registry(dir.path(), &[]);
+        let clone = dir.path().join("code/notes");
+        settings
+            .update(|doc| {
+                doc["repos"]["notes"]["path"] = toml_edit::value(clone.to_string_lossy().as_ref());
+            })
+            .unwrap();
+        git_repo(&clone, "");
+        let env = ShellEnv::new();
+        let git = Git::new(env.clone());
+        assert_eq!(
+            registry
+                .resolve("notes", &git, &env)
+                .await
+                .unwrap()
+                .clone_path,
+            clone
+        );
+        std::fs::rename(&clone, dir.path().join("code/moved")).unwrap();
+        let error = registry.resolve("notes", &git, &env).await.unwrap_err();
+        assert!(matches!(error, Error::NotFound(_)), "{error:?}");
+        assert!(error.to_string().contains("code/notes"), "{error}");
+    }
+
+    #[test]
+    fn a_checkout_s_repo_is_named_as_it_resolves_to_its_clone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, settings) = registry(dir.path(), &[]);
+        let code = dir.path().join("code");
+        settings
+            .update(|doc| {
+                doc["github_org"] = toml_edit::value("example");
+                doc["clone_roots"] = toml_edit::value(toml_edit::Array::from_iter([code
+                    .to_string_lossy()
+                    .as_ref()]));
+            })
+            .unwrap();
+        let clone = |path: &str, origin: &str| {
+            git_repo(&dir.path().join(path), origin);
+            dir.path().join(path)
+        };
+        let main = clone("repos/api", "https://github.com/example/api.git");
+        let theirs = clone("repos/someone/api", "https://github.com/someone/api.git");
+        let local = clone("code/scratch", "");
+        let renamed = clone("code/my-tool", "git@github.com:someone/tool.git");
+        for (folder, clone, reference) in [
+            ("api", &main, "api"),
+            // Another owner's, whose folder alone is the main organization's repo.
+            ("api", &theirs, "someone/api"),
+            ("scratch", &local, "scratch"),
+            // Found by its folder, not by its repo's name.
+            ("my-tool", &renamed, "my-tool"),
+            // Gone: its folder is all that is known.
+            ("old", &dir.path().join("repos/someone/old"), "old"),
+        ] {
+            assert_eq!(registry.reference_of(folder, clone), reference, "{folder}");
+        }
     }
 
     #[test]
