@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { WorkspaceInfo } from "@chauffeur/protocol";
-import { childRequests, childrenNeedingInput } from "./childRequests";
+import type { ChatInfo, WorkspaceInfo } from "@chauffeur/protocol";
+import { childRequests, childrenNeedingInput, dateRequests, keepRequests } from "./childRequests";
 
 function workspace(id: string, extra: Partial<WorkspaceInfo> = {}): WorkspaceInfo {
   return {
@@ -37,11 +37,30 @@ describe("childRequests", () => {
       ["c2", "permission", "p1", "open"],
     ]);
     expect(requests[0].workspace).toBe(child);
+    // `workspace.wait` does not say when each was asked: its chat's last event does, near enough, once known.
+    expect(requests.map((r) => r.item.ts)).toEqual(["", ""]);
+    const dated = dateRequests(requests, { c1: { last_activity_at: "2026-11-14T09:01:00Z" } as ChatInfo, c2: { last_activity_at: null } as ChatInfo });
+    expect(dated.map((r) => r.item.ts)).toEqual(["2026-11-14T09:01:00Z", ""]);
+    expect(dateRequests(dated, { c1: { last_activity_at: "2026-11-14T09:30:00Z" } as ChatInfo })).toEqual(dated);
   });
 
   test("an empty list gives no card", () => {
     expect(childRequests({ workspace: workspace("child"), open_requests: [] })).toEqual([]);
   });
+});
+
+test("a request read again keeps its card, and the time it was first seen; an answered one goes", () => {
+  const child = workspace("child", { parent_id: "parent" });
+  const read = (at: string, ...ids: string[]) => dateRequests(childRequests({
+    workspace: child,
+    open_requests: ids.map((id) => ({ chat_id: "c1", request: { type: "permission_request", request_id: id, tool_name: "Bash", input: { command: "ls" }, title: null } })),
+  } as never), { c1: { last_activity_at: at } as ChatInfo });
+  const first = read("2026-11-14T09:01:00Z", "p1", "p2");
+  // A subagent of the chat goes on meanwhile: its events do not make the request a new one.
+  const again = keepRequests(first, read("2026-11-14T09:09:00Z", "p2", "p3"));
+  expect(again.map((r) => [r.item.requestId, r.item.ts])).toEqual([["p2", "2026-11-14T09:01:00Z"], ["p3", "2026-11-14T09:09:00Z"]]);
+  expect(again[0]).toBe(first[1]);
+  expect(keepRequests(undefined, first)).toEqual(first);
 });
 
 describe("childrenNeedingInput", () => {

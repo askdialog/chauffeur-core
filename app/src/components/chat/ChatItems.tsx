@@ -63,7 +63,7 @@ import { isAgentCall, type SubagentTarget } from "@/lib/subagent";
 import { foldedOutput, shellEnding } from "@/lib/shell";
 import { formatCost, formatDuration, formatTokens } from "@/lib/format";
 import { usageNotice } from "@/lib/usage-notice";
-import { withoutPrivate } from "@/lib/files";
+import { relativeTo } from "@/lib/files";
 import { useFileLinker, useFileMenu } from "../FileLinks";
 import { Lightbox } from "../Lightbox";
 import { FileIcon } from "./FileIcon";
@@ -89,10 +89,7 @@ export const ChatIdContext = createContext<string | null>(null);
 
 function useRelative(): (text: string) => string {
   const base = useContext(WorkspacePathContext);
-  if (!base) return (text) => text;
-  const prefix = `${withoutPrivate(base.replace(/\/$/, ""))}/`;
-  // Agents may report /tmp/… as /private/tmp/… on macOS.
-  return (text) => text.split(`/private${prefix}`).join("").split(prefix).join("");
+  return (text) => relativeTo(base, text);
 }
 
 /** Which folded groups of steps are open, kept by the chat: the list unmounts rows scrolled away. */
@@ -169,10 +166,13 @@ export function RequestCard({
   item,
   readOnly,
   respond,
+  whole = false,
 }: {
   item: PermissionItem | ElicitationItem | SessionRequestItem;
   readOnly: boolean;
   respond: Respond;
+  /** A permission shows all it would allow at once, away from the chat that says what it is for. */
+  whole?: boolean;
 }) {
   if (item.kind === "elicitation") return <ElicitationCard item={item} readOnly={readOnly} respond={respond} />;
   if (item.kind === "session") return <SessionRequestCard item={item} readOnly={readOnly} respond={respond} />;
@@ -180,7 +180,7 @@ export function RequestCard({
   return proposal ? (
     <AddRepoCard item={item} proposal={proposal} readOnly={readOnly} respond={respond} />
   ) : (
-    <PermissionCard item={item} readOnly={readOnly} respond={respond} />
+    <PermissionCard item={item} readOnly={readOnly} respond={respond} whole={whole} />
   );
 }
 
@@ -900,7 +900,7 @@ export function RequestFrame({
   );
 }
 
-function PermissionCard({ item, readOnly, respond }: { item: PermissionItem; readOnly: boolean; respond: Respond }) {
+function PermissionCard({ item, readOnly, respond, whole }: { item: PermissionItem; readOnly: boolean; respond: Respond; whole: boolean }) {
   const [busy, setBusy] = useState<string | null>(null);
   const relative = useRelative();
   const workspace = useContext(WorkspacePathContext);
@@ -928,8 +928,14 @@ function PermissionCard({ item, readOnly, respond }: { item: PermissionItem; rea
           </span>
         </div>
       )}
-      {item.summary && <div className="mb-2 font-mono text-[11.5px] text-muted selectable">{relative(item.summary)}</div>}
-      <ToolInputDisclosure name={item.toolName} input={item.input} />
+      {whole ? (
+        <ToolInput name={item.toolName} input={item.input} />
+      ) : (
+        <>
+          {item.summary && <div className="mb-2 font-mono text-[11.5px] text-muted selectable">{relative(item.summary)}</div>}
+          <ToolInputDisclosure name={item.toolName} input={item.input} />
+        </>
+      )}
       {item.rules && (
         <div className="mt-1.5 text-[11.5px] text-faint" data-testid="request-always">
           Not asked again in this chat:{" "}

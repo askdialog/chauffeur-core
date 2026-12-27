@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Board, BoardStep } from "@chauffeur/protocol";
-import { boardCount, boardLock, boardProgress, dropSide, editOp, moveOp, type NoteDraft, noteUnchanged, openSteps, plannedText, refusalText, refusedNote, tickOp } from "./board";
+import { boardLock, draftFields, dropSide, editOp, moveOp, type NoteDraft, noteUnchanged, meanwhile, openSteps, plannedText, refusalText, refusedNote, saveOp, type StepDraft, tickOp, typeInto } from "./board";
 import { RpcCallError } from "./rpc";
 
 const step = (id: string, status: BoardStep["status"]): BoardStep => ({ id, text: id, status, created_at: "2026-11-30T09:00:00Z" });
@@ -23,32 +23,9 @@ describe("a step's planned day", () => {
   });
 });
 
-describe("a board's progress", () => {
-  test("counts only its done steps, out of all of them", () => {
-    const steps = [step("s1", "done"), step("s2", "in_progress"), step("s3", "blocked"), step("s4", "done"), step("s5", "pending")];
-    expect(boardProgress(board(steps))).toEqual({ done: 2, total: 5 });
-  });
-
-  test("of a board without steps, even with a note, has no steps to count", () => {
-    expect(boardProgress(board([]))).toEqual({ done: 0, total: 0 });
-  });
-});
-
 test("the steps still open are those not done, whatever they wait for", () => {
   const steps = [step("s1", "done"), step("s2", "in_progress"), step("s3", "blocked"), step("s4", "pending")];
   expect(openSteps(board(steps)).map((one) => one.id)).toEqual(["s2", "s3", "s4"]);
-});
-
-describe("the Board tab's and a workspace row's count", () => {
-  test("shows the done steps of all, and says so in its tooltip", () => {
-    expect(boardCount({ done: 3, total: 7 })).toEqual({ text: "3/7", tip: "Board: 3 of 7 steps done" });
-    expect(boardCount({ done: 0, total: 1 })).toEqual({ text: "0/1", tip: "Board: 0 of 1 step done" });
-  });
-
-  test("shows nothing while the board has no steps", () => {
-    expect(boardCount(undefined)).toBeNull();
-    expect(boardCount({ done: 0, total: 0 })).toBeNull();
-  });
 });
 
 describe("a refused Save of the note", () => {
@@ -111,10 +88,10 @@ describe("each gesture on a step is one operation of board.update", () => {
     expect(editOp(step("s2", "pending"), "  ", "")).toEqual({ op: "edit", id: "s2", text: "  " });
   });
 
-  test("moving a step up or down, or dropping it on another, puts it at that step's place", () => {
-    expect(moveOp(steps, "s3", 1)).toEqual({ op: "move", id: "s3", position: 1 });
-    expect(moveOp(steps, "s1", 3)).toEqual({ op: "move", id: "s1", position: 3 });
-    expect(moveOp(steps, "s4", 0)).toEqual({ op: "move", id: "s4", position: 0 });
+  test("moving a step past another, or dropping it on one, puts it at that step's place among them all", () => {
+    expect(moveOp(steps, "s3", "s2")).toEqual({ op: "move", id: "s3", position: 1 });
+    expect(moveOp(steps, "s1", "s4")).toEqual({ op: "move", id: "s1", position: 3 });
+    expect(moveOp(steps, "s4", "s1")).toEqual({ op: "move", id: "s4", position: 0 });
   });
 
   test("a step dragged over another shows where it would land: above it coming from below, below it coming from above", () => {
@@ -124,35 +101,74 @@ describe("each gesture on a step is one operation of board.update", () => {
     expect(dropSide(steps, null, "s2")).toBeNull();
   });
 
-  test("a step moved to its own place, past either end, or no longer on the board is not moved", () => {
-    expect(moveOp(steps, "s2", 1)).toBeNull();
-    expect(moveOp(steps, "s1", -1)).toBeNull();
-    expect(moveOp(steps, "s4", 4)).toBeNull();
-    expect(moveOp(steps, "s9", 0)).toBeNull();
+  test("a step dropped on itself, or moved while it or the other left the board, is not moved", () => {
+    expect(moveOp(steps, "s2", "s2")).toBeNull();
+    expect(moveOp(steps, "s1", "s9")).toBeNull();
+    expect(moveOp(steps, "s9", "s1")).toBeNull();
   });
 });
 
-describe("who can change a board in the Board tab", () => {
+describe("a step being edited", () => {
+  const was: BoardStep = { ...step("s2", "pending"), text: "Test on staging", planned_on: "2026-12-02" };
+  const opened: StepDraft = { from: { step: was, place: 1 }, typed: {}, saving: false, error: null };
+  /** Typed over the step as its editor opened on it, or over what it became since. */
+  const draft = ({ text, day }: { text?: string; day?: string } = {}, over = was) => {
+    const typed = text === undefined ? opened : typeInto(opened, over, "text", text);
+    return day === undefined ? typed : typeInto(typed, over, "day", day);
+  };
+
+  test("shows what the user typed, and a field they left alone as it now is", () => {
+    expect(draftFields(draft({ day: "" }), { ...was, text: "Test on prod" })).toEqual({ text: "Test on prod", day: "" });
+    expect(draftFields(draft({ text: "Test" }), { ...was, planned_on: undefined })).toEqual({ text: "Test", day: "" });
+  });
+
+  test("tells what changed meanwhile only where Save would undo it", () => {
+    const says = (typed: Parameters<typeof draft>[0], now?: Partial<BoardStep>) => meanwhile(draft(typed), now ? [{ ...was, ...now }] : [], new Date(2026, 10, 30));
+    const now = { text: "Test on prod", planned_on: "2026-12-05" };
+    const planned = plannedText("2026-12-05", new Date(2026, 10, 30));
+    expect(says({ text: "Test" }, now)).toBe("Changed meanwhile: it now reads “Test on prod”. Save replaces that with yours.");
+    expect(says({ day: "" }, now)).toBe(`Changed meanwhile: it now is planned ${planned}. Save replaces that with yours.`);
+    expect(says({ text: "Test", day: "2026-12-04" }, { ...now, planned_on: undefined })).toBe("Changed meanwhile: it now reads “Test on prod” and has no planned day. Save replaces that with yours.");
+    // The same change made by both, none, or to the fields the user left alone.
+    expect(says({ text: "Test on prod ", day: "2026-12-05" }, now)).toBeNull();
+    expect(says({ text: "Test", day: "" }, {})).toBeNull();
+    expect(says({}, now)).toBeNull();
+    // Changed before the user typed in it, they had it in front of them; and what they typed since goes on from there.
+    const seen = typeInto(draft({ text: "Test" }, { ...was, ...now }), was, "text", "Test it");
+    expect(meanwhile(seen, [{ ...was, ...now }], new Date())).toBeNull();
+    expect(says({ text: "Test" })).toBe("Removed from the board meanwhile: Save adds it again.");
+  });
+
+  test("is saved as the fields that differ from the board, or added again where it was once removed", () => {
+    const steps = [step("s1", "done"), { ...was, text: "Test on prod" }];
+    expect(saveOp(draft({ day: "2026-12-04" }), steps)).toEqual({ op: "edit", id: "s2", planned_on: "2026-12-04" });
+    expect(saveOp(draft(), steps)).toBeNull();
+    expect(saveOp(draft({ text: "Test" }), [step("s1", "done"), step("s3", "pending")])).toEqual({ op: "add", text: "Test", planned_on: "2026-12-02", position: 1 });
+    expect(saveOp(draft({ day: "" }), [])).toEqual({ op: "add", text: "Test on staging", position: 0 });
+  });
+});
+
+describe("who can change the board in the Tasks view", () => {
   test("anyone, in a ready workspace", () => {
     expect(boardLock("ready", false)).toBeNull();
   });
 
   test("nobody in an archived workspace, nor one being archived or whose archive failed: it is restored first", () => {
     for (const state of ["archived", "archiving", "cleanup_failed"] as const) {
-      expect(boardLock(state, false)).toBe("This workspace is archived: restore it to change its board.");
+      expect(boardLock(state, false)).toBe("This workspace is archived: restore it to change its steps and note.");
     }
   });
 
   test("nobody while the machine a moved workspace runs on does not answer", () => {
-    expect(boardLock("ready", true)).toBe("The machine this workspace runs on does not answer: its board can be changed once it does.");
+    expect(boardLock("ready", true)).toBe("The machine this workspace runs on does not answer: its steps and note can be changed once it does.");
   });
 
   test("nobody in a workspace being created or restored, until it is ready", () => {
-    expect(boardLock("creating", false)).toBe("This workspace is not ready yet: its board can be changed once it is.");
+    expect(boardLock("creating", false)).toBe("This workspace is not ready yet: its steps and note can be changed once it is.");
   });
 });
 
-describe("a refused change, as the tab says it", () => {
+describe("a refused change, as the view says it", () => {
   test("names what failed, then the daemon's reason without the number of the operation in its batch", () => {
     expect(refusalText("Could not save the step", "operation 1 (edit): a step's text is empty; nothing was changed")).toBe(
       "Could not save the step: a step's text is empty; nothing was changed",

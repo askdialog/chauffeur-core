@@ -1,7 +1,7 @@
 # Each workspace has a board its agent keeps: steps and a note
 
 - **Date:** 2026-11-28 (accepted 2026-11-29)
-- **Status:** accepted
+- **Status:** accepted; the Board tab and the count on the sidebar row superseded by [tasks-replace-the-board-tab](tasks-replace-the-board-tab.md)
 
 ## Context
 

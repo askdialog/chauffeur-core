@@ -349,12 +349,12 @@ describe("view shortcuts", () => {
     expect(viewKey(press("1", { code: "Digit1", ctrlKey: true }), "chat", false)).toBeNull();
   });
 
-  test("⌥⌘7 shows the Board (Alt+7 outside macOS, from the terminal too), and keys given to it replace them", () => {
-    expect(viewKey(press("¶", { code: "Digit7", metaKey: true, altKey: true }), "chat", true)).toBe("board");
-    expect(viewKey(press("7", { code: "Digit7", altKey: true, target: xterm }), "terminal", false)).toBe("board");
-    expect(labelOf(viewShortcut("board"), true, {})).toBe("⌥⌘7");
-    expect(labelOf(viewShortcut("board"), false, {})).toBe("Alt+7");
-    expect(viewKey(press("b", { code: "KeyB", metaKey: true, altKey: true }), "chat", true, { "view.board": "⌥⌘B" })).toBe("board");
+  test("⌥⌘7 shows the Tasks view (Alt+7 outside macOS, from the terminal too), as do the keys given to the Board it replaces", () => {
+    expect(viewKey(press("¶", { code: "Digit7", metaKey: true, altKey: true }), "chat", true)).toBe("tasks");
+    expect(viewKey(press("7", { code: "Digit7", altKey: true, target: xterm }), "terminal", false)).toBe("tasks");
+    expect(labelOf(viewShortcut("tasks"), true, {})).toBe("⌥⌘7");
+    expect(labelOf(viewShortcut("tasks"), false, {})).toBe("Alt+7");
+    expect(viewKey(press("b", { code: "KeyB", metaKey: true, altKey: true }), "chat", true, { "view.board": "⌥⌘B" })).toBe("tasks");
     expect(viewKey(press("¶", { code: "Digit7", metaKey: true, altKey: true }), "chat", true, { "view.board": "⌥⌘B" })).toBeNull();
   });
 

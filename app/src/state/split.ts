@@ -7,6 +7,7 @@ import {
   LAYOUTS_KEY,
   moveToMain,
   openSide,
+  openTasksOnce,
   serializeLayouts,
   type SplitLayout,
   type SplitPosition,
@@ -41,7 +42,14 @@ export function openOnSide(workspaceId: string, view: ViewId, position: SplitPos
   change(workspaceId, (layout, main) => openSide(layout, main, view, position));
 }
 
-/** Opens a file a view names (the chat, the board) in the Files view, beside that view when it can. */
+/** Opens the Tasks view by itself, beside the view shown: once per workspace, never over another view. */
+export function openTasksByItself(workspaceId: string) {
+  const s = get();
+  const opened = openTasksOnce(splitOf(s, workspaceId), mainView(s, workspaceId));
+  if (opened) change(workspaceId, () => opened);
+}
+
+/** Opens a file a view names (the chat, the board's note) in the Files view, beside that view when it can. */
 export function openFileBeside(workspaceId: string, from: ViewId, path: string, line: number | null) {
   const s = get();
   const beside = filesBeside(splitOf(s, workspaceId), mainView(s, workspaceId), from, s.splitNarrow[workspaceId] ?? false);

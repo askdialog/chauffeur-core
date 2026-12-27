@@ -3,10 +3,10 @@
 // panes' boxes, the collapse rule for a small window, the drop zones of a dragged tab, and what is
 // kept per workspace across restarts of the app.
 
-export type ViewId = "chat" | "board" | "diff" | "files" | "terminal" | "processes" | "database" | "agent_context";
+export type ViewId = "chat" | "tasks" | "diff" | "files" | "terminal" | "processes" | "database" | "agent_context";
 export type SplitPosition = "right" | "bottom";
 
-export const VIEWS: ViewId[] = ["chat", "board", "diff", "files", "terminal", "processes", "database", "agent_context"];
+export const VIEWS: ViewId[] = ["chat", "tasks", "diff", "files", "terminal", "processes", "database", "agent_context"];
 
 export type SplitLayout = {
   /** The view in the side pane; null when the split is closed. */
@@ -16,6 +16,8 @@ export type SplitLayout = {
   position: SplitPosition;
   /** The side pane's share of the view area, for each position. */
   size: Record<SplitPosition, number>;
+  /** The Tasks view was in the side pane once: it does not open there by itself any more. */
+  tasksShown?: true;
 };
 
 export const DEFAULT_LAYOUT: SplitLayout = {
@@ -54,13 +56,23 @@ type Change = { layout: SplitLayout; main: ViewId };
 /** Puts `view` in the side pane; the main pane gives it up for another view if it showed it. */
 export function openSide(layout: SplitLayout, main: ViewId, view: ViewId, position: SplitPosition): Change {
   return {
-    layout: { ...layout, side: view, last: view, position },
+    layout: { ...layout, side: view, last: view, position, ...(view === "tasks" ? { tasksShown: true } : {}) },
     main: main === view ? fallbackMain(view, layout.side) : main,
   };
 }
 
 /**
- * A file named in `from` (the chat, the board) opens in the Files view beside it, so that both
+ * The Tasks view opened by itself, on the right of the view shown, the first time the workspace has a
+ * task to show there. Null when it may not: it was there once (closed since, it stays so), another
+ * view is on the side, or it already shows.
+ */
+export function openTasksOnce(layout: SplitLayout, main: ViewId): Change | null {
+  if (layout.tasksShown || layout.side || main === "tasks") return null;
+  return openSide(layout, main, "tasks", "right");
+}
+
+/**
+ * A file named in `from` (the chat, the board's note) opens in the Files view beside it, so that both
  * stay in sight: in the side pane where it is, on the right when the split is closed. Null when
  * it opens in the main pane as any view asked for: `from` is not the main pane's view, or the
  * split waits (a small window, a design chat).
@@ -184,8 +196,13 @@ export const LAYOUTS_KEY = "chauffeur.splitLayouts";
 /** Workspaces whose layout is kept at most: the oldest go first. */
 const MAX_LAYOUTS = 200;
 
-function isView(value: unknown): value is ViewId {
-  return typeof value === "string" && (VIEWS as string[]).includes(value);
+/** The Tasks view is kept under the name of the Board it replaced, the one an older version of the app reads. */
+const KEPT_AS: Partial<Record<ViewId, string>> = { tasks: "board" };
+
+const keptAs = (view: ViewId) => KEPT_AS[view] ?? view;
+
+function viewOf(value: unknown): ViewId | null {
+  return VIEWS.find((view) => view === value || keptAs(view) === value) ?? null;
 }
 
 function share(value: unknown, fallback: number): number {
@@ -196,14 +213,17 @@ function share(value: unknown, fallback: number): number {
 export function parseLayout(value: unknown): SplitLayout {
   const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const size = (raw.size && typeof raw.size === "object" ? raw.size : {}) as Record<string, unknown>;
+  const side = viewOf(raw.side);
+  const last = viewOf(raw.last) ?? DEFAULT_LAYOUT.last;
   return {
-    side: isView(raw.side) ? raw.side : null,
-    last: isView(raw.last) ? raw.last : DEFAULT_LAYOUT.last,
+    side,
+    last,
     position: raw.position === "bottom" ? "bottom" : "right",
     size: {
       right: share(size.right, DEFAULT_LAYOUT.size.right),
       bottom: share(size.bottom, DEFAULT_LAYOUT.size.bottom),
     },
+    ...(raw.tasksShown === true || side === "tasks" || last === "tasks" ? { tasksShown: true } : {}),
   };
 }
 
@@ -224,5 +244,6 @@ export function parseLayouts(text: string | null): Record<string, SplitLayout> {
 export function serializeLayouts(layouts: Record<string, SplitLayout>, changed?: string): string {
   const entries = Object.entries(layouts).filter(([id]) => id !== changed);
   if (changed && layouts[changed]) entries.push([changed, layouts[changed]]);
-  return JSON.stringify(Object.fromEntries(entries.slice(-MAX_LAYOUTS)));
+  const kept = entries.slice(-MAX_LAYOUTS).map(([id, layout]) => [id, { ...layout, side: layout.side && keptAs(layout.side), last: keptAs(layout.last) }]);
+  return JSON.stringify(Object.fromEntries(kept));
 }

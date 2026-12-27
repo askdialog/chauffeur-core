@@ -108,6 +108,7 @@ import { DesignChatLayout } from "../design/DesignChatLayout";
 import { useImageSource } from "../useImageSource";
 import { useTabDrag } from "../useTabDrag";
 import { type PendingImage, toImageInputs } from "@/lib/images";
+import type { ChildRequest } from "@/lib/childRequests";
 import { drafts } from "@/lib/drafts";
 import { inShellMode, messageText, shellCommand } from "@/lib/shell";
 import { type BriefBanner, briefBanner, briefFill, briefMemos } from "@/lib/designBrief";
@@ -117,12 +118,14 @@ import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ContextMeter } from "./ContextMeter";
 import { AutoFocusContext } from "./autoFocus";
 import { McpServers } from "./McpServers";
-import { ChildRequestsPanel, respondTo, useChildRequests } from "./ChildRequests";
+import { useChildRequests } from "@/state/childRequests";
+import { ChildRequestsPanel, respondTo } from "./ChildRequests";
 import { QuestionPrompt } from "./QuestionPrompt";
 import { QueuePanel } from "./QueuePanel";
 import { TasksPanel } from "./TasksPanel";
 import { isDoubleEsc, NO_RECALL, type Recall, recall, recallable } from "@/lib/promptHistory";
 import { useSlashMenu } from "./useSlashMenu";
+import { useOneRequestPerPress } from "../useSteadyPresses";
 import { usePromptsMenu } from "./usePromptsMenu";
 import { TimelineRail } from "./TimelineRail";
 import { ChatFind, textRanges } from "./ChatFind";
@@ -142,6 +145,8 @@ type ChatPanelProps = {
   inUse?: boolean;
   /** Whether the Terminal view is the one in use: its own keys then open and close terminals. */
   terminalInUse?: boolean;
+  /** Whether the Tasks view shows beside it. */
+  tasksBeside?: boolean;
 };
 
 /** A workspace's chats; moved to another machine, they pick among that machine's models. */
@@ -154,7 +159,7 @@ export function ChatPanel(props: ChatPanelProps) {
   );
 }
 
-function WorkspaceChats({ workspace, session, setup = null, onCloseShortcut, inUse = true, terminalInUse = false }: ChatPanelProps) {
+function WorkspaceChats({ workspace, session, setup = null, onCloseShortcut, inUse = true, terminalInUse = false, tasksBeside = false }: ChatPanelProps) {
   // The same list while chats of other workspaces change.
   const all = useApp(useShallow((s) => chatsOf(s.chats, workspace.id)));
   const open = useMemo(() => workspace.state === "archived" ? all : openChats(all), [all, workspace.state]);
@@ -185,7 +190,7 @@ function WorkspaceChats({ workspace, session, setup = null, onCloseShortcut, inU
     },
   });
 
-  useEffect(() => loadChats(workspace.id), [workspace.id]);
+  useEffect(() => void loadChats(workspace.id), [workspace.id]);
 
   const chat = shownChat(open, selected);
   const shownId = chat?.id;
@@ -559,6 +564,7 @@ function WorkspaceChats({ workspace, session, setup = null, onCloseShortcut, inU
             settingUp={workspace.state === "creating"}
             loading={!replayed}
             partial={partial}
+            tasksBeside={tasksBeside}
           />
         </DesignOrPlain>
       ) : (
@@ -861,6 +867,7 @@ export function ChatConversation({
   settingUp = false,
   loading = false,
   partial = false,
+  tasksBeside = false,
 }: {
   chat: ChatInfo;
   view: ChatView;
@@ -876,6 +883,8 @@ export function ChatConversation({
   loading?: boolean;
   /** Only the end of the conversation is here yet: what counts or looks through all of it waits. */
   partial?: boolean;
+  /** The Tasks view shows beside it. */
+  tasksBeside?: boolean;
 }) {
   const view = useMemo(() => withOpenRequests(received, chat.open_requests), [received, chat.open_requests]);
   const remote = useRemoteCatalog();
@@ -897,6 +906,15 @@ export function ChatConversation({
   const navigation = useRef<(() => void) | null>(null);
   const scrollIntent = useRef<ChatScrollIntent>({ following: true, awaitingUserScroll: false });
   const root = useRef<HTMLDivElement>(null);
+  const oneRequestPerPress = useOneRequestPerPress();
+  const foot = useRef<HTMLDivElement>(null);
+  /** Whether the user is writing at the foot of the chat: their message, or their own answer to the question there. */
+  const writing = () => {
+    const field = document.activeElement;
+    if (!field || !foot.current?.contains(field)) return false;
+    if (field instanceof window.HTMLInputElement) return field.value !== "";
+    return field.matches("[contenteditable=true]") && drafts.text(chat.id) !== "";
+  };
   const [highlight, setHighlight] = useState<string | null>(null);
   useEffect(() => {
     if (!highlight) return;
@@ -910,9 +928,10 @@ export function ChatConversation({
   const requests = chat.status === "idle" ? [] : openRequests(view);
   // The oldest open question is answered in place of the composer; permissions stay in the list.
   const question = requests.find((r): r is QuestionItem => r.kind === "question") ?? null;
-  // A child workspace's requests show here too; its oldest question takes the composer's place
-  // when the chat has none of its own, until Esc sets it aside.
-  const childRequests = useChildRequests(chat.workspace_id);
+  // A child workspace's requests show here too, but beside the Tasks view, which shows them; its oldest question
+  // takes the composer's place when the chat has none of its own, until Esc sets it aside.
+  const fromChildren = useChildRequests(chat.workspace_id);
+  const childRequests = tasksBeside ? NO_REQUESTS : fromChildren;
   const [asideQuestions, setAsideQuestions] = useState<ReadonlySet<string>>(() => new Set());
   const childQuestion = readOnly || question
     ? null
@@ -1244,7 +1263,7 @@ export function ChatConversation({
     <WithdrawContext.Provider value={withdrawMessage}>
     <ShareCommentsContext.Provider value={owner.context}>
     <Deliverables key={chat.id} workspaceId={chat.workspace_id} chat={chat} revision={view.turns}>
-    <div ref={root} className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div ref={root} {...oneRequestPerPress} className="flex min-h-0 min-w-0 flex-1 flex-col" data-chat-column>
       <div
         className="group/list relative min-h-0 flex-1"
         onMouseDown={() => setSelected(null)}
@@ -1367,6 +1386,7 @@ export function ChatConversation({
           />
         )}
       </div>
+      <div ref={foot} className="flex min-h-0 flex-col">
       {permissions.length > 0 && !readOnly && (
         <div className="mx-auto flex w-full max-w-[860px] items-center gap-2 px-5 pb-1 text-[12px] text-attention">
           <span className="h-1.5 w-1.5 rounded-full bg-attention" />
@@ -1382,7 +1402,7 @@ export function ChatConversation({
           </button>
         </div>
       )}
-      {!readOnly && (
+      {!readOnly && childRequests.length > 0 && (
         <ChildRequestsPanel
           requests={childRequests}
           shownQuestion={childQuestion?.item.requestId ?? null}
@@ -1444,13 +1464,14 @@ export function ChatConversation({
           {archived ? "This workspace is archived: its chats are read-only." : "This chat is read-only."}
         </div>
       ) : question ? (
-        <QuestionPrompt key={question.requestId} item={question} respond={respond} />
+        <QuestionPrompt key={question.requestId} item={question} respond={respond} writing={writing} />
       ) : childQuestion?.item.kind === "question" ? (
         <QuestionPrompt
           key={childQuestion.item.requestId}
           item={childQuestion.item}
-          respond={respondTo(childQuestion.chatId)}
+          respond={respondTo(childQuestion)}
           onEscape={() => setAsideQuestions((current) => new Set(current).add(childQuestion.item.requestId))}
+          writing={writing}
         />
       ) : (
         <ComposerBox
@@ -1478,6 +1499,7 @@ export function ChatConversation({
           controls={controls}
         />
       )}
+      </div>
     </div>
     </Deliverables>
     {providerChoice && (
@@ -1644,6 +1666,7 @@ function useListMount(rows: ChatRow[], partial: boolean, atBottom: boolean, scro
 }
 
 const NO_CHATS: ChatInfo[] = [];
+const NO_REQUESTS: ChildRequest[] = [];
 
 /**
  * What each row is expected to measure when the list mounts: its height when last drawn at this

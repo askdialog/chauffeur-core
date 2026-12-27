@@ -10,11 +10,11 @@ import { emptyChatView, openRequests, type QuestionItem, withOpenRequests } from
 import { formatDuration } from "@/lib/format";
 import { dayText } from "@/lib/routines";
 import { openConversation } from "@/state/automations";
+import { answerIn } from "@/state/childRequests";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import { AutoFocusContext } from "../chat/autoFocus";
 import { ChatHostContext } from "../chat/chatHost";
-import { RequestCard, WorkspaceIdContext, WorkspacePathContext } from "../chat/ChatItems";
-import { respondTo } from "../chat/ChildRequests";
+import { RequestCard, type Respond, WorkspaceIdContext, WorkspacePathContext } from "../chat/ChatItems";
 import { QuestionPrompt } from "../chat/QuestionPrompt";
 import { useAppChatHost } from "../chat/useAppChatHost";
 import { Button, Spinner } from "../ui";
@@ -101,7 +101,7 @@ function WaitingRun({
   const relay = useWorkspaceSelector(session, (s) => s.relay);
   const unreachable = !!workspace.moved_to && relay?.connected === false;
   const requests = unreachable ? [] : openRequests(withOpenRequests(view, chat?.open_requests));
-  const respond = respondTo(run.chat_id);
+  const respond: Respond = async (requestId, response) => void (await answerIn(run.chat_id, requestId, response));
   const open = () => void openConversation(routine, run.chat_id, run.closed);
   const said = opening(run.last_text ?? "");
   const lasted = chat?.last_activity_at ? Date.parse(chat.last_activity_at) - Date.parse(run.started_at) : 0;
@@ -149,7 +149,7 @@ function Cards({ workspace, children }: { workspace: WorkspaceInfo; children: Re
   );
 }
 
-function Question({ item, respond, onReplyInChat }: { item: QuestionItem; respond: ReturnType<typeof respondTo>; onReplyInChat: () => void }) {
+function Question({ item, respond, onReplyInChat }: { item: QuestionItem; respond: Respond; onReplyInChat: () => void }) {
   return (
     // The prompt keeps the margins it has under a conversation: taken back here.
     <div className="-mx-5 -mb-4 pt-1.5">

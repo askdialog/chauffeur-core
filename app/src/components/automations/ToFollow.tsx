@@ -1,6 +1,6 @@
 // What an automation keeps in mind from one run to the next: the open steps of its workspace's
 // board (docs/adr/workspace-board.md), which its agents write and read. The board itself is edited
-// in the workspace's Board tab; here a step can only be let go.
+// in the workspace's Tasks view; here a step can only be let go.
 
 import type { BoardStep, WorkspaceInfo } from "@chauffeur/protocol";
 import { X } from "lucide-react";

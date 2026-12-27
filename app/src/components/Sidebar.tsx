@@ -1,4 +1,4 @@
-import type { ChatProgress, OpenApp, SectionInfo, WorkspaceInfo } from "@chauffeur/protocol";
+import type { OpenApp, SectionInfo, WorkspaceInfo } from "@chauffeur/protocol";
 import { viewAvailable } from "@/lib/extensions";
 import {
   AlarmClock,
@@ -24,7 +24,6 @@ import {
   Inbox,
   Layers,
   ListPlus,
-  ListTodo,
   Mail,
   MailOpen,
   Network,
@@ -49,7 +48,6 @@ import {
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { moveFocus } from "@/lib/arrowKeys";
-import { boardCount } from "@/lib/board";
 import { clockTime, workspaceName, workspaceRepoNames, workspaceRepos } from "@/lib/format";
 import { forgeWords } from "@/lib/forge";
 import { openExternal } from "@/lib/native";
@@ -1096,7 +1094,6 @@ const WorkspaceRow = memo(function WorkspaceRow({
           {workspace.pinned && depth === 0 && <Pin size={10} className="shrink-0 text-faint" aria-label="Pinned" />}
           {unread && <span title="Unread" className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
           <TasksCount count={workspace.running_tasks ?? 0} />
-          <BoardCount progress={workspace.board_progress} />
           <ShareMark workspaceId={workspace.id} />
           <RowPrs workspaceId={workspace.id} />
           <RowBadge workspace={workspace} />
@@ -1493,13 +1490,6 @@ function TasksCount({ count }: { count: number }) {
       ? "1 agent task running: a background command or a subagent"
       : `${count} agent tasks running: background commands or subagents`;
   return <RowCount icon={Layers} tip={tip} testId="row-tasks" text={String(count)} />;
-}
-
-/** Its board's done steps of all, while it has steps. */
-function BoardCount({ progress }: { progress: ChatProgress | undefined }) {
-  const count = boardCount(progress);
-  if (!count) return null;
-  return <RowCount icon={ListTodo} tip={count.tip} testId="row-board" text={count.text} />;
 }
 
 /** A count on a workspace's row, its meaning in its tooltip. */

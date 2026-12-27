@@ -8,7 +8,7 @@
 
 import type { Board, BoardOp, EventEnvelope, LoginSessionInfo, ProcessInfo, TerminalInfo } from "@chauffeur/protocol";
 import { useEffect, useSyncExternalStore } from "react";
-import type { BoardLoad, NoteDraft } from "@/lib/board";
+import type { BoardLoad, NoteDraft, StepDraft } from "@/lib/board";
 import { base64ToBytes } from "@/lib/format";
 import { errorMessage, type Subscription } from "@/lib/rpc";
 import {
@@ -61,8 +61,10 @@ export class WorkspaceSession {
   private viewedTerminal: string | null = null;
   /** Bumped by each `board.get` sent, each `board_updated` and each `board.update` answered: only the latest of them is shown. */
   private boardTurn = 0;
-  /** The note being edited in the Board tab, kept while the tab is hidden (`setNoteDraft`). */
+  /** The board's note being edited in the Tasks view, kept while the view is hidden (`setNoteDraft`). */
   noteDraft: NoteDraft | null = null;
+  /** Its steps being edited there, by id, kept as the note is (`setStepDraft`). */
+  stepDrafts: Readonly<Record<string, StepDraft>> = {};
   refs = 0;
 
   constructor(readonly workspaceId: string) {
@@ -266,6 +268,12 @@ export class WorkspaceSession {
   /** Told at once, not at the next frame: the editor's text follows each key. */
   setNoteDraft(draft: NoteDraft | null) {
     this.noteDraft = draft;
+    for (const listener of this.listeners) listener();
+  }
+
+  setStepDraft(id: string, draft: StepDraft | null) {
+    const { [id]: _, ...others } = this.stepDrafts;
+    this.stepDrafts = draft ? { ...others, [id]: draft } : others;
     for (const listener of this.listeners) listener();
   }
 

@@ -153,7 +153,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A chat's images are saved to Downloads by the desktop shell](attachments-saved-to-downloads.md) | 2026-11-13 | accepted |
 | [A shared markdown file can carry the files it links to, on the same link](share-linked-files.md) | 2026-11-13 | accepted |
 | [Brands give decks and documents one look, shared by link](brands.md) | 2026-11-14 | accepted |
-| [A child workspace's requests reach its parent, where the user or the parent's agent answers them](child-questions-reach-the-parent.md) | 2026-11-14 | accepted |
+| [A child workspace's requests reach its parent, where the user or the parent's agent answers them](child-questions-reach-the-parent.md) | 2026-11-14 | accepted; where they show while the Tasks view is beside the parent's chat superseded by [tasks-replace-the-board-tab](tasks-replace-the-board-tab.md) |
 | [Deliverables keep their versions](deliverable-versions.md) | 2026-11-14 | accepted |
 | [Reviews has an overview, evidence and dated recommendation follow-up](reviews-interface.md) | 2026-11-14 | accepted |
 | [Reviews learn across days and follow their recommendations](reviews-learn-across-days.md) | 2026-11-14 | accepted; "one to three experiments" as what the screen shows, and "analysis only" (no code changes or agent delegation), superseded by [reviews-subjects-and-decisions](reviews-subjects-and-decisions.md) |
@@ -204,7 +204,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A design share's link shows a preview of the design to anyone who has it](design-link-previews.md) | 2026-11-27 | accepted |
 | [Memory and global instructions stay in the agents' own files](memory-in-the-agents-own-files.md) | 2026-11-27 | accepted |
 | [Reviews are subjects to decide, each arriving with its fix prepared](reviews-subjects-and-decisions.md) | 2026-11-27 | accepted |
-| [Each workspace has a board its agent keeps: steps and a note](workspace-board.md) | 2026-11-28 | accepted |
+| [Each workspace has a board its agent keeps: steps and a note](workspace-board.md) | 2026-11-28 | accepted; the Board tab and the count on the sidebar row superseded by [tasks-replace-the-board-tab](tasks-replace-the-board-tab.md) |
 | [A Claude exploration's sandbox reaches macOS's trustd, so that `gh` verifies GitHub's certificate](exploration-sandbox-reaches-trustd.md) | 2026-11-30 | accepted |
 | [Debug mode for 24 hours, and a scrubbed export of the logs](debug-mode-and-logs-export.md) | 2026-12-02 | accepted |
 | [Keep a workspace's file shares when it is archived](archived-files-stay-shared.md) | 2026-12-03 | accepted |
@@ -237,3 +237,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Daily reviews are archived once the weekly review has read them](daily-reviews-archived-once-read.md) | 2026-12-27 | accepted |
 | [The Inbox: what waits for the user, in one place](inbox.md) | 2026-12-27 | accepted |
 | [The sidebar folds to a rail, which keeps what needs the user](sidebar-rail.md) | 2026-12-27 | accepted |
+| [A Tasks view that fills itself replaces the Board tab](tasks-replace-the-board-tab.md) | 2026-12-27 | accepted |
