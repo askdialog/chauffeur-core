@@ -1,4 +1,4 @@
-import type { Activity, ChatStatus, RoutineNotification, OpenRequest, WorkspaceInfo } from "@chauffeur/protocol";
+import type { Activity, ChatStatus, RoutineNotification, OpenRequest } from "@chauffeur/protocol";
 
 export type Attention = "finished" | "failed" | "needs_input";
 
@@ -41,14 +41,6 @@ export function attentionText(attention: Attention, agent: string, runningTasks 
     case "finished":
       return runningTasks > 0 ? `${agent} is still working in the background` : `${agent} finished`;
   }
-}
-
-/**
- * How many workspaces wait for the user, for the tray icon: those the sidebar badges "needs input"
- * (a chat asks a question or a permission). A finished turn only marks its workspace unread.
- */
-export function needingYou(workspaces: Record<string, WorkspaceInfo>): number {
-  return Object.values(workspaces).filter((w) => w.state === "ready" && w.activity === "needs_input").length;
 }
 
 /** Whether a chat waits on declared sessions' logins only (docs/adr/declared-sessions.md). */

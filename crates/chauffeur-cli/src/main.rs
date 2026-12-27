@@ -3460,6 +3460,7 @@ mod tests {
             archived_at: None,
             last_error: None,
             unread: false,
+            seen_at: None,
             pinned: false,
             position: 0.0,
             house_position: None,

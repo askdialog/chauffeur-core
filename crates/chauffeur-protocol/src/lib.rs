@@ -42,6 +42,7 @@ pub mod extension_host;
 pub mod extensions;
 pub mod generate;
 pub mod identity;
+pub mod inbox;
 pub mod instructions;
 pub mod model;
 pub mod office;

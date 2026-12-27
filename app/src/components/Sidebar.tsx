@@ -3,10 +3,12 @@ import { viewAvailable } from "@/lib/extensions";
 import {
   AlarmClock,
   Archive,
+  ArrowRightLeft,
   Ban,
   Check,
   ChevronRight,
   ClipboardCheck,
+  Container,
   Copy,
   CornerDownRight,
   Ellipsis,
@@ -20,31 +22,30 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
+  Inbox,
   Layers,
   ListPlus,
   ListTodo,
   Mail,
   MailOpen,
+  Network,
+  Package,
+  PanelLeftClose,
   Pencil,
   Pin,
   PinOff,
-  Repeat,
   Plus,
+  Repeat,
   Search,
   Settings,
-  Package,
+  Sparkles,
+  SquareCheck,
   Telescope,
   Trash2,
-  PanelLeftClose,
-  ArrowRightLeft,
+  type LucideIcon,
   Undo2,
-  Container,
-  SquareCheck,
-  Sparkles,
   Users,
   X,
-  type LucideIcon,
-  Network,
 } from "lucide-react";
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -78,8 +79,7 @@ import {
   moveSection,
   openCreate,
   openSettings,
-  showSharing,
-  showReviews,
+  showPage,
   openSwitcher,
   renameSection,
   resizeSidebar,
@@ -117,6 +117,7 @@ import { PromoteDialog } from "./PromoteDialog";
 import { DevServicesDialog } from "./DevServicesDialog";
 import { WorkspaceShareDialog } from "./WorkspaceShareDialog";
 import { SectionReposDialog, type SectionReposAction } from "./SectionReposDialog";
+import { useInbox } from "@/state/inbox";
 import { chatIdsOf, pendingCount, shareIndicator } from "@/lib/workspaceShare";
 import { useWorkspaceShares } from "@/state/workspaceShares";
 import { PR_STATUS_LABEL, prSummary, prSummaryTitle, type PrStatusKind } from "@/lib/prSummary";
@@ -163,8 +164,7 @@ function isBelowMiddle(event: React.DragEvent<HTMLElement>) {
 }
 
 export function Sidebar() {
-  const reviewsShown = useApp((s) => s.reviewsShown);
-  const sharingShown = useApp((s) => s.sharingShown);
+  const page = useApp((s) => s.page);
   const workspaces = useApp(useShallow((s) => s.workspaces));
   const sections = useApp((s) => s.sections);
   const reviewSectionId = sections.find(s => s.reviews)?.id;
@@ -402,7 +402,7 @@ export function Sidebar() {
             {...headingDrop(group.key, true)}
           />
           {group.key === routinesSectionId && <SuggestionsEntry />}
-          {group.key === reviewSectionId && <ReviewsEntry selected={reviewsShown} />}
+          {group.key === reviewSectionId && <ReviewsEntry selected={page === "reviews"} />}
           {!group.section.folded && shownRows(group.rows, collapsed).map(renderRow)}
         </div>
       );
@@ -411,7 +411,7 @@ export function Sidebar() {
     return (
       <Fragment key={group.key}>
         {group.kind === "workspaces" && !routinesSectionId && <RoutinesHeading />}
-        {group.kind === "workspaces" && !reviewSectionId && <><SectionTitle>Daily reviews</SectionTitle><ReviewsEntry selected={reviewsShown} /></>}
+        {group.kind === "workspaces" && !reviewSectionId && <><SectionTitle>Daily reviews</SectionTitle><ReviewsEntry selected={page === "reviews"} /></>}
         {group.kind === "workspaces" && newSection && (
           <NewSectionField workspace={newSection.workspace} onDone={() => setNewSection(null)} />
         )}
@@ -471,6 +471,7 @@ export function Sidebar() {
         <Kbd>{labelOf("switcher.open")}</Kbd>
       </button>
 
+      <InboxEntry selected={page === "inbox"} />
       <nav ref={workspaceList} className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 [&::-webkit-scrollbar]:w-2" aria-label="Workspaces">
         {!loaded && connection.status !== "open" ? (
           <>
@@ -484,7 +485,7 @@ export function Sidebar() {
       {pickedWorkspaces.length > 0 && (
         <SelectionBar count={pickedWorkspaces.length} onTransfer={() => setTransferring(pickedWorkspaces)} />
       )}
-      <button onClick={showSharing} data-testid="sharing-button" className={cx("mx-2 mb-2 flex items-center gap-2 rounded-md px-2 py-2 text-xs hover:bg-hover", sharingShown ? "bg-hover text-accent" : "text-muted")}>
+      <button onClick={() => showPage("sharing")} data-testid="sharing-button" className={cx("mx-2 mb-2 flex items-center gap-2 rounded-md px-2 py-2 text-xs hover:bg-hover", page === "sharing" ? "bg-hover text-accent" : "text-muted")}>
         <Users size={14} /> Sharing
       </button>
       <BannerPermissionCard />
@@ -1062,7 +1063,7 @@ const WorkspaceRow = memo(function WorkspaceRow({
   const onPick = (range: boolean) => actions.pick(workspace, range);
   const onArchive = () => actions.archive(workspace);
   // In the Office, the workspace whose chat is open beside the scene.
-  const selected = useApp((s) => (!s.reviewsShown && (s.officeShown ? s.officeChat?.workspace === workspace.id : s.selectedId === workspace.id)));
+  const selected = useApp((s) => (!s.page && (s.officeShown ? s.officeChat?.workspace === workspace.id : s.selectedId === workspace.id)));
   const routine = useApp((s) => routineOfWorkspace(s.routines, workspace.id));
   // Marked unread from its menu, the workspace shown says so too.
   const unread = !!workspace.unread;
@@ -1668,10 +1669,33 @@ function RowBadge({ workspace }: { workspace: WorkspaceInfo }) {
   return null;
 }
 
+/** What waits for the user, every workspace together (docs/adr/inbox.md), always at the same place. */
+function InboxEntry({ selected }: { selected: boolean }) {
+  const count = useInbox().length;
+  return (
+    <button
+      type="button"
+      onClick={() => showPage("inbox")}
+      aria-current={selected ? "page" : undefined}
+      title={`What waits for you, in every workspace (${labelOf("inbox.show")})`}
+      className={cx("mx-2 mb-1 flex h-8 shrink-0 items-center gap-2 rounded-md px-2.5 text-[12.5px]", selected ? "bg-hover text-fg" : "text-muted hover:bg-hover hover:text-fg")}
+      data-testid="inbox-entry"
+    >
+      <Inbox size={14} className={cx("shrink-0", count > 0 && "text-accent")} />
+      <span className="flex-1 text-left">Inbox</span>
+      {count > 0 && (
+        <span className="min-w-[18px] rounded-full bg-accent/20 px-1.5 text-center text-[11px] leading-[18px] font-medium text-fg" data-testid="inbox-count">
+          {count}
+        </span>
+      )}
+    </button>
+  );
+}
+
 function ReviewsEntry({selected}: {selected: boolean}) {
   const workspaces = useApp(useShallow((s) => s.workspaces));
   const { working, needsInput } = useMemo(() => reviewIndicator(workspaces), [workspaces]);
-  return <button type="button" onClick={showReviews} data-testid="reviews-entry" aria-current={selected ? "page" : undefined}
+  return <button type="button" onClick={() => showPage("reviews")} data-testid="reviews-entry" aria-current={selected ? "page" : undefined}
     className={cx("my-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-hover", selected ? "bg-hover text-accent" : "text-muted")}>
     <ClipboardCheck size={13} /> Reviews
     {needsInput ? <span title="A review needs you" className="ml-auto h-2 w-2 rounded-full bg-attention" />

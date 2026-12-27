@@ -29,6 +29,7 @@ import {
   toolSummary,
   type TurnItem,
   type UserItem,
+  withOpenRequests,
 } from "./chat";
 
 let seq = 0;
@@ -1004,6 +1005,18 @@ test("MCP confirmations survive replay, resolve, and expire without retaining su
   expect(expired.items[0]).toMatchObject({ state: "expired" });
   expect(openRequests(expired)).toHaveLength(0);
   expect(buildChatView(events)).toEqual(view);
+});
+
+test("a background subagent's request outlives the turn, while the agent still waits on it", () => {
+  const asks = (id: string) => p({ type: "permission_request", request_id: id, tool_name: "Bash", input: { command: id }, title: null });
+  const ended = buildChatView([asks("the turn's"), asks("the subagent's"), p({ type: "turn_ended", outcome: "success", duration_ms: null, cost_usd: null, context_tokens: null, error: null })]);
+  expect(openRequests(ended)).toEqual([]);
+  expect(openRequests(withOpenRequests(ended, ["the subagent's"])).map((item) => item.requestId)).toEqual(["the subagent's"]);
+  // Nothing to change, nothing copied; one answered stays so.
+  expect(withOpenRequests(ended, undefined)).toBe(ended);
+  expect(withOpenRequests(ended, ["another"])).toBe(ended);
+  const answered = reduceChat(ended, p({ type: "request_resolved", request_id: "the subagent's", outcome: "allowed" }));
+  expect(withOpenRequests(answered, ["the subagent's"])).toBe(answered);
 });
 
 test("an MCP confirmation accepted always keeps its rule", () => {

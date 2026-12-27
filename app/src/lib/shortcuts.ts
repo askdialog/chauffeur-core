@@ -63,6 +63,7 @@ export const SHORTCUTS: Record<Id, Shortcut> = {
   // `historyKey` reads them, by the key's place too: AZERTY types "[" with Shift.
   "workspace.back": { label: "The previous workspace shown", where: "Anywhere", mac: ["⌘["], terminal: "shell", fixed: true },
   "workspace.forward": { label: "The next workspace shown", where: "Anywhere", mac: ["⌘]"], terminal: "shell", fixed: true },
+  "inbox.show": { label: "The Inbox, and back", where: "Anywhere", mac: ["⌘I"], terminal: "shell" },
   "sidebar.toggle": { label: "Hide or show the sidebar", where: "Anywhere", mac: ["⌘B"], terminal: "shell" },
   "settings.open": { label: "Settings", where: "Anywhere", mac: ["⌘,"], terminal: "shell" },
   // The macOS menu's (File › Close Window); Linux has no menu.

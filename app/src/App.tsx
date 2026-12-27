@@ -11,6 +11,7 @@ import { FindRoutinesDialog } from "./components/FindRoutinesDialog";
 import { NewRoutineDialog } from "./components/NewRoutineDialog";
 import { TransferBatch } from "./components/TransferBatch";
 import { ShowSidebarButton } from "./components/ShowSidebarButton";
+import { InboxPage } from "./components/inbox/InboxPage";
 import { ReviewsPage } from "./components/ReviewsPage";
 import { SharingPage } from "./components/SharingPage";
 import { Sidebar } from "./components/Sidebar";
@@ -20,6 +21,7 @@ import { checkForUpdates } from "./lib/checkForUpdates";
 import { onMenuAction, openMobileConnection } from "./lib/native";
 import {
   client,
+  closePage,
   dismissToast,
   goInHistory,
   goToWorkspace,
@@ -27,10 +29,12 @@ import {
   openReviewConversation,
   openSettings,
   openSwitcher,
+  type Page,
   requestFiles,
   selectWorkspace,
   showLinearMap,
   showOffice,
+  showPage,
   startApp,
   toggleSidebar,
   useApp,
@@ -58,8 +62,7 @@ export function App() {
   const loaded = useApp((s) => s.workspacesLoaded);
   const firstRun = useApp((s) => s.workspacesLoaded && Object.keys(s.workspaces).length === 0);
   const sidebarHidden = useApp((s) => s.sidebarHidden);
-  const reviewsShown = useApp((s) => s.reviewsShown);
-  const sharingShown = useApp((s) => s.sharingShown);
+  const page = useApp((s) => s.page);
   const officeShown = useApp((s) => s.officeShown);
   const linearMapShown = useApp((s) => s.linearMapShown);
   const showPrs = useApp((s) => !!s.appearance?.sidebar_pr_status);
@@ -88,7 +91,7 @@ export function App() {
             </ErrorBoundary>
           </div>
         )}
-        {officeShown || linearMapShown ? null : brandEditor ? <ErrorBoundary key={brandEditor.chat}><BrandEditor editor={brandEditor} /></ErrorBoundary> : reviewsShown ? <ErrorBoundary><ReviewsPage onOpenSource={openReviewConversation} /></ErrorBoundary> : sharingShown ? <SharingPage /> : workspace ? (
+        {officeShown || linearMapShown ? null : brandEditor ? <ErrorBoundary key={brandEditor.chat}><BrandEditor editor={brandEditor} /></ErrorBoundary> : page ? <ErrorBoundary key={page}><MainPage page={page} /></ErrorBoundary> : workspace ? (
           <ErrorBoundary key={workspace.id}>
             <WorkspaceView workspace={workspace} />
           </ErrorBoundary>
@@ -132,6 +135,17 @@ export function App() {
   );
 }
 
+function MainPage({ page }: { page: Page }) {
+  switch (page) {
+    case "inbox":
+      return <InboxPage />;
+    case "reviews":
+      return <ReviewsPage onOpenSource={openReviewConversation} />;
+    case "sharing":
+      return <SharingPage />;
+  }
+}
+
 function useShortcuts() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -148,6 +162,10 @@ function useShortcuts() {
       } else if (on("settings.open")) {
         event.preventDefault();
         openSettings(!useApp.getState().settingsOpen);
+      } else if (on("inbox.show")) {
+        event.preventDefault();
+        if (useApp.getState().page === "inbox") closePage();
+        else showPage("inbox");
       } else if (on("office.show")) {
         // On macOS the Window menu takes ⇧⌘O first; this is Linux's, which has no menu.
         event.preventDefault();
@@ -225,7 +243,7 @@ function useShortcuts() {
   }, []);
 
   // Drop a selection that no longer exists once the list is known.
-  const selectedMissing = useApp((s) => s.workspacesLoaded && !s.reviewsShown && !!s.selectedId && !s.workspaces[s.selectedId]);
+  const selectedMissing = useApp((s) => s.workspacesLoaded && !s.page && !!s.selectedId && !s.workspaces[s.selectedId]);
   useEffect(() => {
     if (selectedMissing) selectWorkspace(null);
   }, [selectedMissing]);

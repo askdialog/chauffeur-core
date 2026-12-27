@@ -5,6 +5,7 @@ import type { ChatInfo } from "./ChatInfo";
 import type { CommentsDigest } from "./CommentsDigest";
 import type { ExtensionInfo } from "./ExtensionInfo";
 import type { IdentityState } from "./IdentityState";
+import type { InboxLater } from "./InboxLater";
 import type { LoadoutEntry } from "./LoadoutEntry";
 import type { MemoryWarning } from "./MemoryWarning";
 import type { Mentioned } from "./Mentioned";
@@ -19,7 +20,7 @@ export type RegistryEvent = { "type": "extensions_changed", extensions: Array<Ex
 /**
  * The run version's completion policy evaluated when this event occurred.
  */
-routine_notification?: RoutineNotification, routine: RoutineInfo, } | { "type": "routine_removed", routine_id: string, } | { "type": "routine_suggestions_changed", find: RoutineFindInfo, } | { "type": "workspace_removed", workspace_id: string, slug: string, error: string | null, } | { "type": "chat_removed", workspace_id: string, chat_id: string, } | { "type": "idle_reminder", workspace_ids: Array<string>, } | { "type": "weekly_review_ready", week: string, } | { "type": "remote_trust_changed" } | { "type": "worker_stop_changed" } | { "type": "transfer_ended", transfer: TransferInfo, } | { "type": "account_changed", agent: AgentKind, account: AccountStatus, 
+routine_notification?: RoutineNotification, routine: RoutineInfo, } | { "type": "routine_removed", routine_id: string, } | { "type": "routine_suggestions_changed", find: RoutineFindInfo, } | { "type": "workspace_removed", workspace_id: string, slug: string, error: string | null, } | { "type": "chat_removed", workspace_id: string, chat_id: string, } | { "type": "idle_reminder", workspace_ids: Array<string>, } | { "type": "weekly_review_ready", week: string, } | { "type": "reviews_changed" } | { "type": "remote_trust_changed" } | { "type": "worker_stop_changed" } | { "type": "transfer_ended", transfer: TransferInfo, } | { "type": "account_changed", agent: AgentKind, account: AccountStatus, 
 /**
  * Why it is signed out, as the agent said.
  */
@@ -27,7 +28,7 @@ error: string | null, } | { "type": "identity_changed", identity: IdentityState,
 /**
  * The ids of those that just came: clients tell the user of each, once.
  */
-new?: Array<string>, } | { "type": "comments_digest", digests: Array<CommentsDigest>, } | { "type": "memory_pressure", warning: MemoryWarning | null, } | { "type": "login_ended", agent: AgentKind, 
+new?: Array<string>, } | { "type": "inbox_later_changed", later: Array<InboxLater>, } | { "type": "comments_digest", digests: Array<CommentsDigest>, } | { "type": "memory_pressure", warning: MemoryWarning | null, } | { "type": "login_ended", agent: AgentKind, 
 /**
  * The worker it ran on (`worker.login`); none for this machine's own.
  */

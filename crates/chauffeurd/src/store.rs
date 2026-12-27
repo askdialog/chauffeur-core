@@ -959,6 +959,13 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
         // Brands came with slide decks (docs/adr/brands.md).
         conn.execute_batch("ALTER TABLE chats ADD COLUMN brand TEXT")?;
     }
+    let has_last_turn_error = conn
+        .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'last_turn_error'")?
+        .exists([])?;
+    if !has_last_turn_error {
+        // Came with the Inbox (docs/adr/inbox.md): unknown for the turns that failed before.
+        conn.execute_batch("ALTER TABLE chats ADD COLUMN last_turn_error TEXT")?;
+    }
     // A chat's events of one type, without reading the others' payloads. Built once over the
     // existing history, which can take a few seconds on a large log.
     conn.execute_batch(&format!(
@@ -1006,8 +1013,8 @@ fn insert_chat_event(
 /// Inserts a chat into a workspace that still exists: 1 row, or 0 when the workspace is gone.
 pub(crate) fn insert_chat_row(c: &Connection, chat: &ChatInfo) -> rusqlite::Result<usize> {
     c.execute(
-        "INSERT INTO chats (id, workspace_id, agent, model, effort, fast, permission_mode, title, status, agent_session_id, created_at, closed, auto_title, kind, source_chat, brief, parent_chat, parent_tool_use, tab_position, forked_from_agent, brand, ultracode)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?8, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21
+        "INSERT INTO chats (id, workspace_id, agent, model, effort, fast, permission_mode, title, status, agent_session_id, created_at, closed, auto_title, kind, source_chat, brief, parent_chat, parent_tool_use, tab_position, forked_from_agent, brand, ultracode, last_turn_error)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?8, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
          WHERE EXISTS (SELECT 1 FROM workspaces WHERE id = ?2)",
         params![
             chat.id,
@@ -1030,7 +1037,8 @@ pub(crate) fn insert_chat_row(c: &Connection, chat: &ChatInfo) -> rusqlite::Resu
             chat.tab_position,
             chat.forked_from_agent.map(AgentKind::as_str),
             chat.brand,
-            chat.ultracode
+            chat.ultracode,
+            chat.last_turn_error
         ],
     )
 }
@@ -2192,7 +2200,21 @@ impl Store {
             tab_position: row.get("tab_position")?,
             forked_from_agent: forked_from_agent.as_deref().and_then(AgentKind::parse),
             brand: row.get("brand")?,
+            last_turn_error: row.get("last_turn_error")?,
+            // Kept in memory by the chat manager, which fills it in.
+            open_requests: Vec::new(),
         })
+    }
+
+    /// Why a chat's last turn failed; None once one ended well or another started.
+    pub fn set_last_turn_error(&self, id: &str, error: Option<&str>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE chats SET last_turn_error = ?2 WHERE id = ?1",
+                params![id, error],
+            )
+        })?;
+        Ok(())
     }
 
     /// Numbers the Office's houses in the order given, in one transaction.

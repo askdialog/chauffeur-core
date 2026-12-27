@@ -164,6 +164,10 @@ pub struct WorkspaceInfo {
     /// (`workspace.seen`).
     #[serde(default)]
     pub unread: bool,
+    /// RFC 3339: when the user last looked at it; absent if they never did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub seen_at: Option<String>,
     /// Kept at the top of the sidebar.
     #[serde(default)]
     pub pinned: bool,
@@ -434,6 +438,15 @@ pub struct ChatInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub brand: Option<String>,
+    /// Why its last turn failed (empty when the agent gave no reason); absent once one ended well,
+    /// was interrupted or started since. The chat is idle all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_turn_error: Option<String>,
+    /// The ids of the requests it waits on: each one that comes or is answered is told.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub open_requests: Vec<String>,
 }
 
 /// Steps done out of all, in an agent's plan or a workspace's board.

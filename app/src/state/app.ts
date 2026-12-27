@@ -7,6 +7,7 @@ import type {
   AgentModels,
   AgentUsage,
   ChatInfo,
+  InboxLater,
   EventEnvelope,
   ExtensionInfo,
   IdentityState,
@@ -14,6 +15,7 @@ import type {
   LoadoutEntry,
   PermissionMode,
   RepoInfo,
+  ReviewsInfo,
   RoutineCreateByHandParams,
   RoutineFindInfo,
   RoutineFindParams,
@@ -35,7 +37,7 @@ import { ErrorCode } from "@chauffeur/protocol";
 import { create } from "zustand";
 import { availableLayout, viewAvailable } from "@/lib/extensions";
 import { SIGN_IN_BANNER_KEY, visibleExtensions } from "@/lib/members";
-import { type Attention, attentionText, chatAttention, notificationAttention, needingYou, onlySessionRequests } from "@/lib/attention";
+import { type Attention, attentionText, chatAttention, notificationAttention, onlySessionRequests } from "@/lib/attention";
 import {
   type AwaitedServer,
   awaitedAfterReload,
@@ -56,7 +58,8 @@ import { hourly, stillOn, workerCopy } from "@/lib/workers";
 import { appendDraft, type PageScreen } from "@/lib/designHandoff";
 import { AGENT_SHORT_NAMES, AGENT_NAMES, effectiveLoadout, initialChoice, type ModelChoice } from "@/lib/models";
 import { bannerText } from "@/lib/bannerText";
-import { bannerEnabled, dockLabel, useDesktopNotifications, type BannerTarget } from "@/lib/desktopNotifications";
+import { dockLabel, groupOf, inboxOf, nextReturn } from "@/lib/inbox";
+import { bannerEnabled, useDesktopNotifications, type BannerTarget } from "@/lib/desktopNotifications";
 import { listenForBanners, macDesktop, setDockLabel, notify, openExternal, resolveConnection, setAppZoom, setMenuKeys, setTrayAttention, windowFocused } from "@/lib/native";
 import { stepZoom, storedZoom, ZOOM_KEY } from "@/lib/appZoom";
 import { storedWorkspaceColors, withWorkspaceColor, type WorkspaceColor, type WorkspaceColors } from "@/lib/workspaceColors";
@@ -159,8 +162,8 @@ export type AppState = {
   sidebarHidden: boolean;
   /** The sidebar's width in pixels, dragged from its right edge. */
   sidebarWidth: number;
-  sharingShown: boolean;
-  reviewsShown: boolean;
+  /** The page that fills the main area instead of the selected workspace. */
+  page: Page | null;
   /** The brand editor (docs/adr/brands.md) fills the main area: the brand, and the chat that makes it. */
   brandEditor: { brand: string; name: string; chat: string; workspace: string } | null;
   /** The 3D Office (docs/office.md) fills the main area instead of the selected workspace. */
@@ -231,6 +234,10 @@ export type AppState = {
   /** The user's mentions in shares' comments, newest first, as the daemon last told them. */
   mentions: Mentioned[];
   mentionsConnection: ShareConnection;
+  /** What the Reviews page shows, as last read; null until then. The Inbox counts its open subjects. */
+  reviews: ReviewsInfo | null;
+  /** The items of the Inbox the user put off, until when. */
+  inboxLater: InboxLater[];
   /** The desktop's Slack session expired or was revoked: « Ouvrir dans Chauffeur » no longer reaches it. */
   slackSignedOut: boolean;
   /** A thread a design chat's canvas, or a shared workspace's chat, opens once it shows (a mention clicked in the sidebar). */
@@ -241,6 +248,9 @@ export type AppState = {
   collapsedParents: string[];
   workspaceColors: WorkspaceColors;
 };
+
+/** Pages of the main area that are no workspace's. */
+export type Page = "inbox" | "reviews" | "sharing";
 
 export type TerminalRequest = { command: string; nonce: number };
 
@@ -292,8 +302,7 @@ export const useApp = create<AppState>(() => ({
   settingsSection: null,
   sidebarHidden: localStorage.getItem(SIDEBAR_KEY) === "1",
   sidebarWidth: storedSidebarWidth(localStorage.getItem(SIDEBAR_WIDTH_KEY)),
-  sharingShown: false,
-  reviewsShown: false,
+  page: null,
   brandEditor: null,
   officeShown: false,
   linearMapShown: false,
@@ -331,6 +340,8 @@ export const useApp = create<AppState>(() => ({
   canvasPage: {},
   designShares: {},
   mentions: [],
+  reviews: null,
+  inboxLater: [],
   mentionsConnection: { state: "off" },
   slackSignedOut: false,
   threadTarget: null,
@@ -364,12 +375,18 @@ export function leaveOfficeFor(id: string) {
 }
 
 function select(id: string | null) {
+  set({ page: null, brandEditor: null, switcherOpen: false });
+  keepSelected(id);
+  if (id) markSeen(id);
+}
+
+/** The workspace selected, without showing it: a page may stay over it. */
+function keepSelected(id: string | null) {
   if (id) localStorage.setItem(SELECTED_KEY, id);
   else localStorage.removeItem(SELECTED_KEY);
   const { selectedId, nav } = get();
-  set({ sharingShown: false, reviewsShown: false, brandEditor: null, selectedId: id, nav: id ? visit(nav, selectedId, id) : nav, switcherOpen: false });
+  set({ selectedId: id, nav: id ? visit(nav, selectedId, id) : nav });
   keptUnread = null;
-  if (id) markSeen(id);
 }
 
 /** Whether the user can go back (-1) or forward (1) to a workspace they were on. */
@@ -396,7 +413,7 @@ function reachable(workspaces: Record<string, WorkspaceInfo>, id: string): boole
 /** Shows the 3D Office in the main area, or the selected workspace again. */
 export function showOffice(shown = !get().officeShown) {
   if (shown && !get().officeEnabled) return;
-  set({ sharingShown: false, reviewsShown: false, brandEditor: null, officeShown: shown, ...(shown ? { linearMapShown: false } : {}) });
+  set({ page: null, brandEditor: null, officeShown: shown, ...(shown ? { linearMapShown: false } : {}) });
 }
 
 /**
@@ -405,7 +422,7 @@ export function showOffice(shown = !get().officeShown) {
  */
 export function showLinearMap(shown = !get().linearMapShown) {
   if (shown && !viewAvailable(get().extensions, "linear_map")) return;
-  set({ sharingShown: false, reviewsShown: false, brandEditor: null, linearMapShown: shown, ...(shown ? { officeShown: false } : {}) });
+  set({ page: null, brandEditor: null, linearMapShown: shown, ...(shown ? { officeShown: false } : {}) });
 }
 
 /** Leaves the Linear Map for a workspace's full view, the sidebar back. */
@@ -576,7 +593,7 @@ export async function setWorkspaceSection(workspace: string, section: string | n
 
 /** Whether the user is looking at this workspace right now. */
 function viewing(id: string): boolean {
-  return windowFocused() && !get().reviewsShown && get().selectedId === id;
+  return windowFocused() && !get().page && get().selectedId === id;
 }
 
 /** Opens an archived conversation at the message found, without changing its closed state. */
@@ -882,7 +899,6 @@ export function prefillCreate(prompt: string, options: { repos?: string[] } = {}
     createParent: s.createOpen ? s.createParent : null,
     switcherOpen: false,
     settingsOpen: false,
-    sharingShown: false,
     officeShown: false, linearMapShown: false,
   }));
 }
@@ -899,7 +915,6 @@ export function startReviewFix(prompt: string, experimentId: string | null, titl
     createParent: null,
     switcherOpen: false,
     settingsOpen: false,
-    sharingShown: false,
     officeShown: false, linearMapShown: false,
   });
 }
@@ -1144,6 +1159,26 @@ async function loadMentions() {
   }
 }
 
+// --- the Inbox (docs/adr/inbox.md); its items and actions are in `state/inbox.ts` ---
+
+/** What the weekly review leaves to decide. */
+export async function loadReviews() {
+  try {
+    set({ reviews: await client.call("reviews.info", {}) });
+  } catch (error) {
+    // The Reviews page says why when it is opened.
+    console.warn("the reviews", errorMessage(error));
+  }
+}
+
+export async function loadInboxLater() {
+  try {
+    set({ inboxLater: (await client.call("inbox.later", {})).later });
+  } catch (error) {
+    console.warn("what was put off", errorMessage(error));
+  }
+}
+
 /** The mentions changed: the new ones are told, as a toast, or a notification when the window is not in front. */
 function mentionsChanged(mentions: Mentioned[], fresh: readonly string[]) {
   set({ mentions });
@@ -1354,8 +1389,11 @@ export async function archiveWorkspace(workspace: WorkspaceInfo, force = false):
 function leaveWhenArchiving(before: Record<string, WorkspaceInfo>, workspace: WorkspaceInfo) {
   if (workspace.state !== "archiving" || get().selectedId !== workspace.id) return;
   const next = neighbourOf(before, workspace.id, get().sections);
-  // Archiving goes on in the background: it does not take the user out of the Office.
-  if (next !== undefined) select(next);
+  if (next === undefined) return;
+  // Archiving goes on in the background: it does not take the user out of a page, behind which the
+  // neighbour is not looked at.
+  if (get().page) keepSelected(next);
+  else select(next);
 }
 
 export function upsertChats(chats: ChatInfo[]) {
@@ -1569,11 +1607,9 @@ export async function refreshWorkspaces() {
     const workspaces: Record<string, WorkspaceInfo> = {};
     for (const workspace of result.workspaces) workspaces[workspace.id] = workspace;
     set({ workspaces, sections: result.sections ?? [], workspacesLoaded: true });
-    if (macDesktop) {
-      // The registry lists workspaces, but the Dock counts individual conversations.
-      for (const w of result.workspaces) {
-        if (w.state === "ready" && (w.activity === "needs_input" || (w.unread && w.activity !== "idle"))) loadChats(w.id);
-      }
+    // The registry lists workspaces, but the Inbox and the Dock count individual conversations.
+    for (const w of result.workspaces) {
+      if (w.state === "ready" && (w.activity === "needs_input" || (w.unread && !w.daily_review_date))) loadChats(w.id);
     }
     const selected = get().selectedId;
     if (selected && viewing(selected)) markSeen(selected);
@@ -1681,14 +1717,16 @@ export async function setSuggestion(suggestion: RoutineSuggestion, state: "later
 function lookingAtChat(id: string) {
   const s = get();
   const workspace = s.selectedId;
-  return !!workspace && viewing(workspace) && !s.sharingShown && !s.settingsOpen &&
+  return !!workspace && viewing(workspace) && !s.settingsOpen &&
     mainView(s, workspace) === "chat" && shownChatOf(s, workspace)?.id === id;
 }
 
 function onChatUpserted(chat: ChatInfo) {
   const state = get();
   const workspace = state.workspaces[chat.workspace_id];
-  const attention = chatAttention(state.chats[chat.id]?.status, chat.status, workspace?.activity);
+  const ended = chatAttention(state.chats[chat.id]?.status, chat.status, workspace?.activity);
+  // A turn that failed leaves its chat idle, as one that ended well.
+  const attention = ended === "finished" && chat.last_turn_error != null ? "failed" : ended;
   set((s) => ({ chats: { ...s.chats, [chat.id]: chat } }));
   announceSettled(chat);
   // A server the agent needed while it was broken: said once, while the app is not in front
@@ -1802,7 +1840,11 @@ function onRegistry(envelope: EventEnvelope) {
   } else if (event.event.type === "transfer_ended") {
     announceTransferEnded(event.event.transfer);
   } else if (event.event.type === "weekly_review_ready") {
-    // For the phone's push: Reviews reads `reviews.info` again whenever it is shown.
+    void loadReviews();
+  } else if (event.event.type === "reviews_changed") {
+    void loadReviews();
+  } else if (event.event.type === "inbox_later_changed") {
+    set({ inboxLater: event.event.later });
   } else if (event.event.type === "worker_stop_changed") {
     void loadWorkersStillOn(true);
   } else if (event.event.type === "remote_trust_changed") {
@@ -1922,6 +1964,8 @@ export function startApp() {
       void loadAppearance();
       void loadIdentity();
       void loadMentions();
+      void loadReviews();
+      void loadInboxLater();
       void loadMemoryWarning();
       void loadWorkersStillOn();
       void loadExtensions().catch((error) => toast(`Could not load extensions: ${errorMessage(error)}`, "error"));
@@ -1935,33 +1979,42 @@ export function startApp() {
     onRegistry,
   );
   client.start();
+  // An item put off comes back at its moment. Looked at each minute until then: a timer set for the
+  // morning would be late by as long as the Mac slept.
+  let returning: ReturnType<typeof setTimeout> | undefined;
+  const comeBack = (at: number) => {
+    returning = setTimeout(() => (Date.now() < at ? comeBack(at) : set({ inboxLater: [...get().inboxLater] })), Math.min(at - Date.now(), 60_000));
+  };
+  useApp.subscribe((s, prev) => {
+    if (s.inboxLater === prev.inboxLater) return;
+    clearTimeout(returning);
+    const next = nextReturn(s.inboxLater, new Date());
+    if (next) comeBack(next.getTime());
+  });
   if (macDesktop) {
     let last: string | null | undefined = null;
     const sync = () => {
-      const s = get();
-      const label = dockLabel(s.workspaces, s.chats, s.mentions, useDesktopNotifications.getState());
+      const label = dockLabel(inboxOf(get()), useDesktopNotifications.getState());
       if (label === last) return;
       last = label;
       void setDockLabel(label).catch((error) => console.warn("Dock badge update failed", error));
     };
     useDesktopNotifications.subscribe(sync);
-    useApp.subscribe((s, prev) => {
-      if (s.chats !== prev.chats || s.workspaces !== prev.workspaces || s.mentions !== prev.mentions) sync();
-    });
+    useApp.subscribe(sync);
     sync();
     void listenForBanners(openBanner).catch((error) => console.warn("notification listener failed", error));
   }
   // The tray is told only when the count changes, and once after a reload of the page.
   let needing: number | null = null;
   useApp.subscribe((s) => {
-    const count = needingYou(s.workspaces);
+    const count = inboxOf(s).filter((item) => groupOf(item) === "waiting").length;
     if (count === needing) return;
     needing = count;
     void setTrayAttention(count);
   });
   window.addEventListener("focus", () => {
     const id = get().selectedId;
-    if (id) markSeen(id);
+    if (id && viewing(id)) markSeen(id);
   });
 }
 
@@ -1986,8 +2039,14 @@ export function chatsOf(chats: Record<string, ChatInfo>, workspaceId: string): C
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
-export function showSharing() {
-  set({ sharingShown: true, reviewsShown: false, brandEditor: null, officeShown: false, linearMapShown: false });
+/** Shows a page in the main area; the workspace selected stays selected behind it. */
+export function showPage(page: Page) {
+  set({ page, brandEditor: null, officeShown: false, linearMapShown: false, switcherOpen: false });
+}
+
+/** Back to the workspace selected, which counts as looked at again. */
+export function closePage() {
+  select(get().selectedId);
 }
 
 /** Shows a brand's editor in the main area: the chat that makes it beside its specimen and layouts. */
@@ -1997,19 +2056,13 @@ export function openBrandEditor(brand: { id: string; name: string }, chat: ChatI
     brandEditor: { brand: brand.id, name: brand.name, chat: chat.id, workspace: chat.workspace_id },
     settingsOpen: false,
     settingsSection: null,
-    reviewsShown: false,
-    sharingShown: false,
+    page: null,
     officeShown: false, linearMapShown: false,
   });
 }
 
 export function closeBrandEditor() {
   set({ brandEditor: null });
-}
-
-/** Opens the global review overview without changing any report conversation. */
-export function showReviews() {
-  set({ reviewsShown: true, sharingShown: false, brandEditor: null, officeShown: false, linearMapShown: false });
 }
 
 /** Opens a live or archived review source at its cited event, preserving its closed state. */

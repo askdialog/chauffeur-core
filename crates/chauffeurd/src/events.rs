@@ -152,6 +152,8 @@ pub fn is_ephemeral(event: &Event) -> bool {
                 | RegistryEvent::ModelsChanged
                 | RegistryEvent::IdentityChanged { .. }
                 | RegistryEvent::MentionsChanged { .. }
+                | RegistryEvent::InboxLaterChanged { .. }
+                | RegistryEvent::ReviewsChanged
                 | RegistryEvent::CommentsDigest { .. }
                 | RegistryEvent::MemoryPressure { .. }
                 | RegistryEvent::RemoteTrustChanged
@@ -192,6 +194,8 @@ pub fn for_registry(event: &Event) -> bool {
                 | RegistryEvent::ModelsChanged
                 | RegistryEvent::IdentityChanged { .. }
                 | RegistryEvent::MentionsChanged { .. }
+                | RegistryEvent::InboxLaterChanged { .. }
+                | RegistryEvent::ReviewsChanged
                 | RegistryEvent::CommentsDigest { .. }
                 | RegistryEvent::MemoryPressure { .. }
                 | RegistryEvent::RemoteTrustChanged

@@ -217,6 +217,9 @@ impl WorkspaceManager {
             archived_at: row.archived_at.clone(),
             last_error: row.last_error.clone(),
             unread: remote.as_ref().map_or_else(|| row.unread(), |r| r.unread),
+            seen_at: remote
+                .as_ref()
+                .map_or_else(|| row.seen_at.clone(), |r| r.seen_at.clone()),
             pinned: row.pinned,
             position: row.position,
             house_position: row.house_position,
@@ -3789,7 +3792,7 @@ fn open_requests_of(store: &crate::store::Store, chats: &[ChatInfo]) -> Vec<Open
         .iter()
         .filter(|chat| chat.status == ChatStatus::NeedsInput)
         .flat_map(|chat| {
-            crate::chats::open_request_events(store, &chat.id)
+            crate::chats::open_request_events(store, &chat.id, &chat.open_requests)
                 .into_iter()
                 .map(|request| OpenRequest {
                     chat_id: chat.id.clone(),

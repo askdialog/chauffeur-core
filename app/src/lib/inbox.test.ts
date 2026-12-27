@@ -1,0 +1,224 @@
+import { describe, expect, test } from "bun:test";
+import type { ChatInfo, InboxLater, Mentioned, ReviewSubject, RoutineInfo, WorkspaceInfo } from "@chauffeur/protocol";
+import { dockLabel, filtersOf, groupOf, type InboxItem, inboxItems, type InboxSource, laterUntil, minutesText, nextReturn, shownItem } from "./inbox";
+
+const NOW = new Date("2026-12-27T15:00:00Z");
+const ws = (id: string, more: Partial<WorkspaceInfo> = {}) =>
+  ({ id, slug: id, state: "ready", activity: "idle", unread: false, running_tasks: 0, ...more }) as WorkspaceInfo;
+const chat = (id: string, workspace_id: string, more: Partial<ChatInfo> = {}) =>
+  ({ id, workspace_id, status: "idle", closed: false, last_activity_at: "2026-12-27T14:00:00Z", ...more }) as ChatInfo;
+const routine = (id: string, workspace_id: string, more: Partial<RoutineInfo> = {}) => ({ id, workspace_id, error: null, ...more }) as RoutineInfo;
+const mention = (id: string, more: Partial<Mentioned> = {}) => ({ id, seen: false, at: Date.parse("2026-12-27T13:00:00Z"), ...more }) as Mentioned;
+const subject = (id: string, more: Partial<ReviewSubject> = {}) => ({ id, state: "open", weight: { value: 30 }, ...more }) as ReviewSubject;
+
+const byId = <T extends { id: string }>(all: T[]) => Object.fromEntries(all.map((one) => [one.id, one]));
+type Given = Partial<Omit<InboxSource, "workspaces" | "chats" | "routines">> & { workspaces?: WorkspaceInfo[]; chats?: ChatInfo[]; routines?: RoutineInfo[] };
+const items = ({ workspaces = [], chats = [], routines = [], ...rest }: Given, now = NOW) =>
+  inboxItems({ reviews: null, mentions: [], inboxLater: [], ...rest, workspaces: byId(workspaces), chats: byId(chats), routines: byId(routines) }, now);
+const keys = (list: InboxItem[]) => list.map((item) => item.key);
+
+describe("what waits for the user", () => {
+  test("a conversation asking, each one once, whatever the number of its requests", () => {
+    const list = items({
+      workspaces: [ws("a", { activity: "needs_input", unread: true })],
+      chats: [
+        chat("one", "a", { status: "needs_input", last_activity_at: "2026-12-27T14:10:00Z" }),
+        chat("two", "a", { status: "needs_input", last_activity_at: "2026-12-27T14:20:00Z" }),
+        chat("done", "a"),
+        chat("closed", "a", { status: "needs_input", closed: true }),
+      ],
+    });
+    expect(keys(list)).toEqual(["request:two", "request:one"]);
+    expect(list.map(groupOf)).toEqual(["waiting", "waiting"]);
+  });
+
+  test("a workspace asking before its conversations are known", () => {
+    const [item, ...rest] = items({ workspaces: [ws("a", { activity: "needs_input" })] });
+    expect(item).toMatchObject({ kind: "request", key: "request:a", chat: null, at: null });
+    expect(rest).toEqual([]);
+  });
+
+  test("an agent stopped by an error, until the workspace is seen", () => {
+    const chats = [chat("one", "a", { status: "error" })];
+    expect(keys(items({ workspaces: [ws("a", { activity: "error", unread: true })], chats }))).toEqual(["failed:one"]);
+    expect(items({ workspaces: [ws("a", { activity: "error" })], chats })).toEqual([]);
+    // One conversation asks while another stopped: both wait.
+    expect(
+      keys(items({ workspaces: [ws("a", { activity: "needs_input", unread: true })], chats: [...chats, chat("two", "a", { status: "needs_input" })] })),
+    ).toEqual(["failed:one", "request:two"]);
+  });
+
+  test("an agent whose last turn failed, though its conversation is idle", () => {
+    const chats = [chat("one", "a", { last_turn_error: "529 the service is overloaded" }), chat("two", "a", { last_activity_at: "2026-12-27T14:30:00Z" })];
+    expect(keys(items({ workspaces: [ws("a", { unread: true })], chats }))).toEqual(["failed:one"]);
+    // Seen since, it does not hide what another conversation of the workspace finished.
+    const seen = ws("a", { unread: true, seen_at: "2026-12-27T14:20:00.000Z" });
+    expect(items({ workspaces: [seen], chats })).toMatchObject([{ key: "finished:a", chat: "two" }]);
+    // As when it is the conversation's status that still says so, and the workspace's with it.
+    const stopped = [chat("one", "a", { status: "error" }), chats[1]!];
+    const both = ws("a", { unread: true, activity: "error", seen_at: "2026-12-27T14:20:00.000Z" });
+    expect(items({ workspaces: [both], chats: stopped })).toMatchObject([{ key: "finished:a", chat: "two" }]);
+    expect(items({ workspaces: [both], chats: [stopped[0]!, chat("two", "a", { status: "working" })] })).toEqual([]);
+    // Failed again after that look, it waits again.
+    const again = [chat("one", "a", { last_turn_error: "529", last_activity_at: "2026-12-27T14:25:00Z" })];
+    expect(keys(items({ workspaces: [seen], chats: again }))).toEqual(["failed:one"]);
+    // Seen, it no longer waits; at work again, neither.
+    expect(items({ workspaces: [ws("a")], chats })).toEqual([]);
+    expect(items({ workspaces: [ws("a", { unread: true, activity: "working" })], chats: [chat("one", "a", { status: "working" })] })).toEqual([]);
+  });
+
+  test("an automation that could not start", () => {
+    const list = items({ workspaces: [ws("a")], routines: [routine("r", "a", { error: "Log in to Search Console" }), routine("fine", "b")] });
+    expect(list).toMatchObject([{ kind: "routine", routine: { error: "Log in to Search Console" } }]);
+    // Put off, it comes back when it fails for another reason.
+    const inboxLater = [{ key: list[0]!.key, at: null, until: "2026-12-28T08:00:00Z" }];
+    const failing = (error: string) => items({ workspaces: [ws("a")], routines: [routine("r", "a", { error })], inboxLater });
+    expect(failing("Log in to Search Console")).toEqual([]);
+    expect(failing("No model")).toMatchObject([{ routine: { error: "No model" } }]);
+    // However alike they start.
+    const long = "a".repeat(400);
+    expect(keys(failing(`${long}1`))).not.toEqual(keys(failing(`${long}2`)));
+  });
+
+  test("the automation a conversation belongs to is named", () => {
+    const [item] = items({ workspaces: [ws("a", { activity: "needs_input" })], routines: [routine("r", "a")] });
+    expect(item).toMatchObject({ kind: "request", routine: { id: "r" } });
+  });
+});
+
+describe("what is done and not looked at", () => {
+  test("one per workspace, about its latest conversation", () => {
+    const list = items({
+      workspaces: [ws("a", { unread: true })],
+      chats: [chat("old", "a", { last_activity_at: "2026-12-26T10:00:00Z" }), chat("new", "a"), chat("closed", "a", { closed: true, last_activity_at: "2026-12-27T14:59:00Z" })],
+    });
+    expect(list).toMatchObject([{ kind: "finished", key: "finished:a", chat: "new", at: "2026-12-27T14:00:00Z" }]);
+  });
+
+  test("not while it works again, nor while a subagent goes on", () => {
+    expect(items({ workspaces: [ws("a", { unread: true, activity: "working" }), ws("b", { unread: true, running_tasks: 1 })] })).toEqual([]);
+  });
+
+  test("not a review's report, nor a fix prepared for a subject still to decide", () => {
+    const reviews = { counted_week: "2026-12-20", subjects: [subject("s", { code_fix: { workspace_id: "fix" } as never })] };
+    const list = items({
+      workspaces: [ws("daily", { unread: true, daily_review_date: "2026-12-26" }), ws("failed", { unread: true, activity: "error", daily_review_date: "2026-12-25" }), ws("fix", { unread: true })],
+      reviews,
+    });
+    expect(keys(list)).toEqual(["review"]);
+    // Decided, its workspace is an ordinary one again.
+    const decided = { ...reviews, subjects: [{ ...reviews.subjects[0]!, state: "applied" as const }] };
+    expect(keys(items({ workspaces: [ws("fix", { unread: true })], reviews: decided }))).toEqual(["finished:fix"]);
+  });
+
+  test("a question of a review still waits for its answer", () => {
+    expect(keys(items({ workspaces: [ws("daily", { activity: "needs_input", unread: true, daily_review_date: "2026-12-26" })] }))).toEqual(["request:daily"]);
+  });
+
+  test("a mention not read, and nothing of an archived or unready workspace", () => {
+    const list = items({
+      workspaces: [ws("a", { state: "archived", unread: true, activity: "needs_input" }), ws("b", { state: "creating", unread: true })],
+      mentions: [mention("m"), mention("read", { seen: true })],
+    });
+    expect(list).toMatchObject([{ key: "mention:m", at: "2026-12-27T13:00:00.000Z" }]);
+    expect(groupOf(list[0]!)).toBe("look");
+  });
+});
+
+test("the weekly review is one item, with what there is to gain", () => {
+  const [item, ...rest] = items({ reviews: { counted_week: "2026-12-20", subjects: [subject("a"), subject("b", { weight: { value: 80 } as never }), subject("c", { state: "declined" })] } });
+  expect(item).toMatchObject({ kind: "review", open: 2, minutes: 110 });
+  expect(item!.at).toBe(new Date("2026-12-20T18:00:00").toISOString());
+  expect(rest).toEqual([]);
+  expect(items({ reviews: { counted_week: "2026-12-20", subjects: [subject("c", { state: "applied" })] } })).toEqual([]);
+});
+
+test("the groups in order, the newest first in each", () => {
+  const list = items({
+    workspaces: [ws("done", { unread: true }), ws("asks", { activity: "needs_input" }), ws("asked", { activity: "needs_input" })],
+    chats: [chat("d", "done"), chat("1", "asks", { status: "needs_input" }), chat("0", "asked", { status: "needs_input", last_activity_at: "2026-12-27T09:00:00Z" })],
+    reviews: { counted_week: "2026-12-20", subjects: [subject("s")] },
+    mentions: [mention("m")],
+  });
+  expect(keys(list)).toEqual(["request:1", "request:0", "review", "finished:done", "mention:m"]);
+});
+
+describe("Later", () => {
+  const given: Given = { workspaces: [ws("a", { unread: true })], chats: [chat("one", "a")] };
+  const later = (more: Partial<InboxLater> = {}): InboxLater => ({ key: "finished:a", at: "2026-12-27T14:00:00Z", until: "2026-12-28T08:00:00Z", ...more });
+
+  test("leaves the list until its moment", () => {
+    expect(items({ ...given, inboxLater: [later()] })).toEqual([]);
+    expect(keys(items({ ...given, inboxLater: [later()] }, new Date("2026-12-28T08:00:00Z")))).toEqual(["finished:a"]);
+    expect(keys(items({ ...given, inboxLater: [later({ key: "finished:b" })] }))).toEqual(["finished:a"]);
+  });
+
+  test("something new brings it back at once", () => {
+    expect(keys(items({ ...given, inboxLater: [later({ at: "2026-12-27T13:59:59.000Z" })] }))).toEqual(["finished:a"]);
+    // The same moment written another way is not news.
+    expect(items({ ...given, inboxLater: [later({ at: "2026-12-27T14:00:00.000Z" })] })).toEqual([]);
+    expect(items({ ...given, inboxLater: [later({ at: null })] })).toEqual([]);
+  });
+
+  test("the next morning at nine, and when to read the list again", () => {
+    expect(laterUntil(new Date(2026, 11, 31, 23, 30))).toEqual(new Date(2027, 0, 1, 9));
+    expect(laterUntil(new Date(2026, 11, 27, 0, 5))).toEqual(new Date(2026, 11, 28, 9));
+    expect(nextReturn([later({ until: "2026-12-29T08:00:00Z" }), later(), later({ until: "2026-12-26T08:00:00Z" })], NOW)).toEqual(new Date("2026-12-28T08:00:00Z"));
+    expect(nextReturn([], NOW)).toBeNull();
+  });
+});
+
+test("minutes in words", () => {
+  expect([0, 45, 60, 110, 180.4].map(minutesText)).toEqual(["0 min", "45 min", "1 h", "1 h 50 min", "3 h"]);
+});
+
+test("filters only when the items are of several kinds", () => {
+  const asks = ws("a", { activity: "needs_input" });
+  expect(filtersOf(items({ workspaces: [asks, ws("b", { unread: true })] }))).toEqual([]);
+  expect(filtersOf(items({ workspaces: [asks], mentions: [mention("m")] }))).toEqual(["agents", "team"]);
+  // A conversation of an automation is the automation's.
+  expect(filtersOf(items({ workspaces: [asks, ws("b", { activity: "needs_input" })], routines: [routine("r", "a")] }))).toEqual(["agents", "automations"]);
+});
+
+test("dealing with an item leads to the one that took its place", () => {
+  const chats = ["1", "2", "3"].map((id) => chat(id, "a", { status: "needs_input", last_activity_at: `2026-12-27T14:0${9 - Number(id)}:00Z` }));
+  const list = items({ workspaces: [ws("a", { activity: "needs_input" })], chats });
+  const [a, b, c] = list as [InboxItem, InboxItem, InboxItem];
+  expect(list.map((item) => item.key)).toEqual(["request:1", "request:2", "request:3"]);
+  expect(shownItem(list, b, 0, false)).toBe(b);
+  expect(shownItem([a, c], b, 1, false)).toBe(c);
+  expect(shownItem([a], c, 2, false)).toBe(a);
+  expect(shownItem(list, null, 0, false)).toBe(a);
+  expect(shownItem([], a, 0, false)).toBeNull();
+  // While the user writes in it, it stays; what its conversation waits for next takes over.
+  expect(shownItem([a, c], b, 1, true)).toBe(b);
+  const done = { ...b, key: "finished:a", kind: "finished" } as InboxItem;
+  expect(shownItem([a, c, done], b, 1, true)).toBe(done);
+  expect(shownItem([a, c, done], b, 1, false)).toBe(done);
+  // The same item may tell of another conversation of its workspace: not where the user writes.
+  const other = { ...done, chat: "4" } as InboxItem;
+  expect(shownItem([a, other], done, 1, true)).toBe(done);
+  expect(shownItem([a, other], done, 0, false)).toBe(other);
+});
+
+describe("the Dock", () => {
+  const on = { badge: true, count: true };
+  const asks = ws("a", { activity: "needs_input" });
+  const chats = [chat("1", "a", { status: "needs_input" }), chat("2", "a", { status: "needs_input" })];
+
+  test("counts each conversation that waits, and each thread with a mention, once", () => {
+    const place = { share_id: "s", thread: "t" };
+    expect(dockLabel(items({ workspaces: [asks], chats, mentions: [mention("m", place), mention("n", place)] }), on)).toBe("3");
+    expect(dockLabel(items({ workspaces: [asks], chats, mentions: [mention("m", { ...place, chat: "1" })] }), on)).toBe("2");
+    expect(dockLabel(items({ workspaces: [asks], chats }), { badge: true, count: false })).toBe("•");
+    expect(dockLabel(items({ workspaces: [asks], chats }), { badge: false, count: true })).toBeUndefined();
+  });
+
+  test("a dot for work done, nothing for a review's report nor for what was put off", () => {
+    expect(dockLabel(items({ workspaces: [ws("a", { unread: true })] }), on)).toBe("•");
+    expect(dockLabel(items({ workspaces: [ws("daily", { unread: true, daily_review_date: "2026-12-26" })] }), on)).toBeUndefined();
+    expect(dockLabel(items({ reviews: { counted_week: "2026-12-20", subjects: [subject("s")] } }), on)).toBeUndefined();
+    const later = [{ key: "finished:a", at: null, until: "2026-12-28T08:00:00Z" }];
+    expect(dockLabel(items({ workspaces: [ws("a", { unread: true })], inboxLater: later }), on)).toBeUndefined();
+  });
+});

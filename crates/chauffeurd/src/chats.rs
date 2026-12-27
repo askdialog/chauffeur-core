@@ -313,6 +313,14 @@ impl ChatManager {
             Ok(Some(ts)) => Some(ts),
             _ => Some(chat.created_at.clone()),
         };
+        chat.open_requests = self
+            .pending
+            .lock()
+            .unwrap()
+            .get(&chat.id)
+            .map(|open| open.iter().cloned().collect())
+            .unwrap_or_default();
+        chat.open_requests.sort_unstable();
         chat
     }
 
@@ -590,6 +598,8 @@ impl ChatManager {
             parent_chat: parent.map(|p| p.chat),
             forked_from_agent: None,
             brand: None,
+            last_turn_error: None,
+            open_requests: Vec::new(),
         };
         let chat = ChatInfo {
             last_activity_at: Some(chat.created_at.clone()),
@@ -2059,6 +2069,23 @@ impl ChatManager {
             } => Some((error.clone(), *cost_usd)),
             _ => None,
         };
+        let request_changed =
+            request_id(&event).is_some() || matches!(event, ChatEvent::RequestResolved { .. });
+        let last_turn_error = match &event {
+            ChatEvent::TurnStarted => Some(None),
+            ChatEvent::TurnEnded { outcome, error, .. } => {
+                Some((*outcome == TurnOutcome::Error).then(|| error.clone().unwrap_or_default()))
+            }
+            _ => None,
+        };
+        if let Some(error) = last_turn_error
+            && error != chat.last_turn_error
+        {
+            if let Err(error) = d.store.set_last_turn_error(&chat.id, error.as_deref()) {
+                tracing::warn!(%error, chat = chat.id, "could not record how the turn ended");
+            }
+            chat.last_turn_error = error;
+        }
         let next = {
             let mut pending = self.pending.lock().unwrap();
             let open = pending.entry(chat.id.clone()).or_default();
@@ -2108,7 +2135,7 @@ impl ChatManager {
                         // A background subagent's request answered while the agent rested.
                         self.send_next_queued(chat.id.clone());
                     }
-                    open.is_empty().then(|| settled(open, turn))
+                    Some(settled(open, turn))
                 }
                 ChatEvent::TurnEnded { outcome, .. } => {
                     in_turn.remove(&chat.id);
@@ -2145,11 +2172,15 @@ impl ChatManager {
             self.after_turn(&chat);
             crate::reviews::fix_turn_ended(&d, &chat.id, &chat.workspace_id, error, cost);
         }
-        if let Some(status) = next
-            && (status != chat.status || notification.is_some())
-            && chat.status != ChatStatus::Closed
-        {
+        let Some(status) = next.filter(|_| chat.status != ChatStatus::Closed) else {
+            return;
+        };
+        if status != chat.status || notification.is_some() {
             self.set_status_with_notification(&chat, status, notification);
+        } else if request_changed {
+            d.events.registry(RegistryEvent::ChatUpserted {
+                chat: self.as_seen(chat),
+            });
         }
     }
 
@@ -2566,6 +2597,11 @@ impl ChatManager {
             &chat.id,
             ChatEvent::StatusChanged { status },
         );
+        // The status is an event of the chat too: told as its last activity, so that a later
+        // reading gives the same moment.
+        if let Ok(Some(at)) = d.store.chat_last_event_at(&chat.id) {
+            chat.last_activity_at = Some(at);
+        }
         let notification = notification.or_else(|| match status {
             ChatStatus::Error => self.routine_notification(&chat.id, TurnOutcome::Error),
             ChatStatus::Idle => self.routine_notification(&chat.id, TurnOutcome::Interrupted),
@@ -2710,6 +2746,16 @@ impl ChatManager {
             };
             self.cancel_open_requests(&chat);
             self.notice(&chat, level, message);
+            if !resumes {
+                // The user has to send a message, even where the agent had only started.
+                let told = d
+                    .store
+                    .set_last_turn_error(&chat.id, Some(why))
+                    .and_then(|_| d.store.set_workspace_attention(&chat.workspace_id));
+                if let Err(error) = told {
+                    tracing::warn!(%error, chat = chat.id, "could not record how the turn ended");
+                }
+            }
             self.set_status(&chat, ChatStatus::Idle);
             if resumes {
                 self.auto_resumed.lock().unwrap().insert(chat.id.clone());
@@ -2765,12 +2811,16 @@ impl ChatManager {
                 }
                 return;
             }
+            let why = format!("Could not resume the agent's turn: {error}");
+            if let Err(error) = d.store.set_last_turn_error(&chat_id, Some(&why)) {
+                tracing::warn!(%error, chat = chat_id, "could not record how the turn ended");
+            }
             if let Ok(chat) = d.chats.current(&chat_id) {
-                d.chats.notice(
-                    &chat,
-                    NoticeLevel::Error,
-                    format!("Could not resume the agent's turn: {error}; send a message to resume"),
-                );
+                let message = format!("{why}; send a message to resume");
+                d.chats.notice(&chat, NoticeLevel::Error, message);
+                d.events.registry(RegistryEvent::ChatUpserted {
+                    chat: d.chats.as_seen(chat),
+                });
             }
         });
     }
@@ -4065,6 +4115,8 @@ impl ChatManager {
             parent_tool_use: None,
             forked_from_agent: None,
             brand: None,
+            last_turn_error: None,
+            open_requests: Vec::new(),
         };
         let origin = crate::claudecode::resume::origin_entry(&chat.id, origin)?;
         let inserted = d.events.store_and_announce(|| {
@@ -4233,6 +4285,8 @@ impl ChatManager {
                 .brand
                 .clone()
                 .filter(|_| source.kind == ChatKind::Chat),
+            last_turn_error: None,
+            open_requests: Vec::new(),
         };
         let Some(copied) =
             d.store
@@ -5760,7 +5814,7 @@ fn repos_for_agent(
 
 /// The ids of the requests of a chat's last turn no `request_resolved` event closed, oldest first.
 fn open_requests(store: &crate::store::Store, chat_id: &str) -> Vec<String> {
-    open_request_events(store, chat_id)
+    open_request_events(store, chat_id, &[])
         .into_iter()
         .filter_map(|event| request_id(&event).map(str::to_string))
         .collect()
@@ -5776,14 +5830,34 @@ fn request_id(event: &ChatEvent) -> Option<&str> {
     }
 }
 
-/// The requests of a chat's last turn no `request_resolved` event closed, oldest first.
-pub(crate) fn open_request_events(store: &crate::store::Store, chat_id: &str) -> Vec<ChatEvent> {
+/// The requests of a chat's last turn no `request_resolved` event closed, oldest first, and those
+/// of `known` that are older: a background subagent's outlives the turn it was asked in.
+pub(crate) fn open_request_events(
+    store: &crate::store::Store,
+    chat_id: &str,
+    known: &[String],
+) -> Vec<ChatEvent> {
+    let turn_end = store
+        .last_events_of_type(chat_id, "turn_ended", 1)
+        .ok()
+        .and_then(|ends| ends.first().and_then(|envelope| envelope.seq))
+        .unwrap_or(0);
+    let open = requests_since(store, chat_id, turn_end);
+    if known
+        .iter()
+        .all(|id| open.iter().any(|event| request_id(event) == Some(id)))
+    {
+        return open;
+    }
+    requests_since(store, chat_id, 0)
+        .into_iter()
+        .filter(|event| request_id(event).is_some_and(|id| known.iter().any(|known| known == id)))
+        .collect()
+}
+
+/// The requests after `turn_end` no `request_resolved` event closed, oldest first.
+fn requests_since(store: &crate::store::Store, chat_id: &str, turn_end: i64) -> Vec<ChatEvent> {
     let read = || -> Result<Vec<ChatEvent>> {
-        let turn_end = store
-            .last_events_of_type(chat_id, "turn_ended", 1)?
-            .first()
-            .and_then(|envelope| envelope.seq)
-            .unwrap_or(0);
         let mut open: Vec<(i64, ChatEvent)> = Vec::new();
         for kind in [
             "permission_request",

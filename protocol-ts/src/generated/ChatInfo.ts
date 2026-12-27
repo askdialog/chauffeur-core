@@ -92,4 +92,13 @@ forked_from_agent?: AgentKind,
  * brand when absent. A design chat: the brand it makes, whose folder is its design folder
  * (docs/adr/brands.md).
  */
-brand?: string, };
+brand?: string, 
+/**
+ * Why its last turn failed (empty when the agent gave no reason); absent once one ended well,
+ * was interrupted or started since. The chat is idle all the same.
+ */
+last_turn_error?: string, 
+/**
+ * The ids of the requests it waits on: each one that comes or is answered is told.
+ */
+open_requests?: Array<string>, };

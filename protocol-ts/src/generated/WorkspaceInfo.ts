@@ -46,6 +46,10 @@ last_error: string | null,
  */
 unread: boolean, 
 /**
+ * RFC 3339: when the user last looked at it; absent if they never did.
+ */
+seen_at?: string, 
+/**
  * Kept at the top of the sidebar.
  */
 pinned: boolean, 

@@ -4664,6 +4664,178 @@ async fn a_restore_tried_again_starts_the_setup_of_every_group_it_brought_back_o
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_chat_says_why_its_last_turn_failed_until_another_starts() {
+    use chauffeur_protocol::events::ChatEvent;
+    use chauffeur_protocol::model::TurnOutcome;
+    let f = fixture(47545);
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("overloaded".into()),
+            repos: vec!["repo-a".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_chat(d, &ws.id).await;
+    let turn = |outcome, error: Option<&str>| {
+        d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+        assert_eq!(
+            d.store.chat(&chat.id).unwrap().unwrap().last_turn_error,
+            None
+        );
+        d.chats.on_event(
+            &chat.id,
+            ChatEvent::TurnEnded {
+                routine_notification: None,
+                outcome,
+                duration_ms: None,
+                cost_usd: None,
+                estimated_cost_usd: None,
+                session_tokens: None,
+                tokens: None,
+                context_tokens: None,
+                error: error.map(Into::into),
+                fork_point: None,
+                remedy: None,
+            },
+        );
+        let chat = d.store.chat(&chat.id).unwrap().unwrap();
+        assert_eq!(chat.status, ChatStatus::Idle);
+        chat.last_turn_error
+    };
+    assert_eq!(
+        turn(TurnOutcome::Error, Some("529 the service is overloaded")).as_deref(),
+        Some("529 the service is overloaded")
+    );
+    assert_eq!(turn(TurnOutcome::Success, None), None);
+    // One the agent gave no reason for failed all the same; one the user stopped did not.
+    assert_eq!(turn(TurnOutcome::Interrupted, None), None);
+    assert_eq!(turn(TurnOutcome::Error, None).as_deref(), Some(""));
+    // Kept by a copy of the chat, as when its workspace comes back from another machine.
+    let copy = chauffeur_protocol::model::ChatInfo {
+        id: uuid::Uuid::now_v7().to_string(),
+        ..d.store.chat(&chat.id).unwrap().unwrap()
+    };
+    assert!(d.store.insert_chat(&copy).unwrap());
+    let copy = d.store.chat(&copy.id).unwrap().unwrap();
+    assert_eq!(copy.last_turn_error.as_deref(), Some(""));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_request_a_chat_waits_on_is_told_as_it_comes_and_goes() {
+    use chauffeur_protocol::events::{ChatEvent, RegistryEvent};
+    let f = fixture(47546);
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("asks-twice".into()),
+            repos: vec!["repo-a".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_chat(d, &ws.id).await;
+    let ask = |id: &str| {
+        d.chats.on_event(
+            &chat.id,
+            ChatEvent::PermissionRequest {
+                request_id: id.into(),
+                tool_name: "Bash".into(),
+                input: serde_json::json!({ "command": id }),
+                title: None,
+                agent: None,
+            },
+        )
+    };
+    let told = || -> Vec<(ChatStatus, Vec<String>, Option<String>)> {
+        let registry = EventFilter {
+            registry: true,
+            ..Default::default()
+        };
+        let events = d.store.events_after(0, &registry).unwrap();
+        events
+            .into_iter()
+            .filter_map(|e| match e.event {
+                Event::Registry {
+                    event: RegistryEvent::ChatUpserted { chat: told },
+                } if told.id == chat.id => {
+                    Some((told.status, told.open_requests, told.last_activity_at))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let last = || {
+        let (status, open, at) = told().pop().unwrap();
+        // The moment told is the one a later reading gives.
+        let read = d.chats.list(&ws.id, false).unwrap().remove(0);
+        assert_eq!(
+            (read.open_requests.clone(), read.last_activity_at),
+            (open.clone(), at)
+        );
+        (status, open)
+    };
+    d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+    ask("first");
+    assert_eq!(last(), (ChatStatus::NeedsInput, vec!["first".into()]));
+    // A second one, a subagent's, while the first waits: the status is the same, the list is not.
+    ask("second");
+    assert_eq!(
+        last(),
+        (
+            ChatStatus::NeedsInput,
+            vec!["first".into(), "second".into()]
+        )
+    );
+    d.chats.on_event(
+        &chat.id,
+        ChatEvent::RequestResolved {
+            request_id: "first".into(),
+            outcome: "allowed".into(),
+            rules: None,
+        },
+    );
+    assert_eq!(last(), (ChatStatus::NeedsInput, vec!["second".into()]));
+
+    // The turn ends, the subagent still asks: its request is read all the same.
+    d.chats.on_event(
+        &chat.id,
+        ChatEvent::TurnEnded {
+            routine_notification: None,
+            outcome: chauffeur_protocol::model::TurnOutcome::Success,
+            duration_ms: None,
+            cost_usd: None,
+            estimated_cost_usd: None,
+            session_tokens: None,
+            tokens: None,
+            context_tokens: None,
+            error: None,
+            fork_point: None,
+            remedy: None,
+        },
+    );
+    let said = d
+        .workspaces
+        .wait(&chat.id, Some(Duration::ZERO))
+        .await
+        .unwrap();
+    let asked: Vec<_> = said
+        .open_requests
+        .iter()
+        .map(|open| match &open.request {
+            ChatEvent::PermissionRequest { request_id, .. } => request_id.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(asked, ["second"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_workspace_whose_restore_failed_takes_no_chat_and_no_message() {
     let f = fixture(47550);
     let d = &f.daemon;
@@ -5929,6 +6101,11 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
         notices(d, &chat.id)
     );
     assert_eq!(status(&waiting.id), ChatStatus::Idle);
+    let failure = |id: &str| d.chats.resolve(id).unwrap().last_turn_error;
+    assert_eq!(
+        failure(&waiting.id).as_deref(),
+        Some("Chauffeur restarted and interrupted the agent")
+    );
     assert!(
         notices(d, &waiting.id)
             .iter()
@@ -5964,25 +6141,39 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
 
     // A turn that ends lets the next cut resume again.
     d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
-    d.chats.on_event(
-        &chat.id,
-        ChatEvent::TurnEnded {
-            routine_notification: None,
-            outcome: TurnOutcome::Success,
-            duration_ms: None,
-            cost_usd: None,
-            estimated_cost_usd: None,
-            session_tokens: None,
-            tokens: None,
-            context_tokens: None,
-            error: None,
-            fork_point: None,
-            remedy: None,
-        },
-    );
+    let ended = || ChatEvent::TurnEnded {
+        routine_notification: None,
+        outcome: TurnOutcome::Success,
+        duration_ms: None,
+        cost_usd: None,
+        estimated_cost_usd: None,
+        session_tokens: None,
+        tokens: None,
+        context_tokens: None,
+        error: None,
+        fork_point: None,
+        remedy: None,
+    };
+    d.chats.on_event(&chat.id, ended());
     d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
     d.chats.recover_after_restart();
     eventually("the second cut turn to resume", || resumes().len() == 2).await;
+
+    // One that cannot resume says why: it does not read as a turn that ended well.
+    d.chats.on_event(&chat.id, ended());
+    d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+    std::fs::write(f.root.join("start-fails"), "").unwrap();
+    d.chats.on_sidecar_exit();
+    eventually("the failed resume to be told", || {
+        failure(&chat.id).is_some()
+    })
+    .await;
+    assert!(
+        failure(&chat.id).is_some_and(|why| why.starts_with("Could not resume the agent's turn: ")),
+        "{:?}",
+        failure(&chat.id)
+    );
+    std::fs::remove_file(f.root.join("start-fails")).unwrap();
 
     // Turned off, no turn resumes on its own.
     d.settings
@@ -5991,8 +6182,12 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
     d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
     d.chats.on_sidecar_exit();
     assert_eq!(status(&chat.id), ChatStatus::Idle);
+    assert_eq!(
+        failure(&chat.id).as_deref(),
+        Some("The agent process stopped")
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(resumes().len(), 2);
+    assert_eq!(resumes().len(), 3);
 
     // While the daemon stops, the sidecar's exit leaves the turn for the next start to resume.
     d.chats.on_event(&chat.id, ChatEvent::TurnStarted);

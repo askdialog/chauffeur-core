@@ -232,3 +232,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A workspace whose agent left a task running shows working](running-tasks-show-the-workspace-working.md) | 2026-12-24 | accepted |
 | [Each agent compacts its chats its own way](agents-compact-their-own-way.md) | 2026-12-27 | accepted |
 | [Daily reviews are archived once the weekly review has read them](daily-reviews-archived-once-read.md) | 2026-12-27 | accepted |
+| [The Inbox: what waits for the user, in one place](inbox.md) | 2026-12-27 | accepted |

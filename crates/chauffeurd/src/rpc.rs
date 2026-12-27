@@ -24,7 +24,7 @@ use crate::access::Access;
 use crate::git::Git;
 use crate::store::EventFilter;
 use crate::terminals::OpenSpec;
-use crate::{Daemon, Error, Result, diff, files, models, open, prs, sections};
+use crate::{Daemon, Error, Result, diff, files, inbox, models, open, prs, sections};
 
 /// A call as the connection that made it. The phone's decisions on Reviews are checked as the
 /// phone's (`reviews::PERMISSIONS_STAY_ON_THE_MAC`), and its Reviews answers carry what it shows.
@@ -40,14 +40,16 @@ pub async fn handle_from(daemon: &Arc<Daemon>, access: Access, call: ClientCall)
             | ClientCall::ReviewsPrepareFix(_)
     );
     let mut value = match call {
-        ClientCall::ReviewsDecide(params) => to_value(
-            Box::pin(crate::reviews::decide(
+        ClientCall::ReviewsDecide(params) => {
+            let info = Box::pin(crate::reviews::decide(
                 daemon,
                 params,
                 crate::reviews::Origin::Phone,
             ))
-            .await?,
-        )?,
+            .await?;
+            daemon.events.registry(RegistryEvent::ReviewsChanged);
+            to_value(info)?
+        }
         call => handle(daemon, call).await?,
     };
     if reviews {
@@ -517,6 +519,10 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::DesignImport(params) => to_value(daemon.shares.import(&params).await?),
         ClientCall::MentionsList(_) => to_value(daemon.mentions.list()),
         ClientCall::MentionsSeen(params) => to_value(daemon.mentions.seen(&params.id)?),
+        ClientCall::InboxLater(_) => to_value(inbox::later(daemon, chrono::Utc::now())?),
+        ClientCall::InboxSetLater(params) => {
+            to_value(inbox::set_later(daemon, params, chrono::Utc::now())?)
+        }
         ClientCall::ChatRegenerateBrief(params) => {
             to_value(daemon.chats.regenerate_brief(&params.chat)?)
         }
@@ -1312,9 +1318,15 @@ async fn handle_reviews(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value>
         ClientCall::ReviewsRefresh(_) => to_value(crate::reviews::refresh(daemon)?),
         ClientCall::ReviewsFollowUp(params) => to_value(crate::reviews::follow_up(daemon, params)?),
         ClientCall::ReviewsDecide(params) => {
-            to_value(crate::reviews::decide(daemon, params, crate::reviews::Origin::Mac).await?)
+            let info = crate::reviews::decide(daemon, params, crate::reviews::Origin::Mac).await?;
+            daemon.events.registry(RegistryEvent::ReviewsChanged);
+            to_value(info)
         }
-        ClientCall::ReviewsUndo(params) => to_value(crate::reviews::undo(daemon, params).await?),
+        ClientCall::ReviewsUndo(params) => {
+            let info = crate::reviews::undo(daemon, params).await?;
+            daemon.events.registry(RegistryEvent::ReviewsChanged);
+            to_value(info)
+        }
         ClientCall::ReviewsPrepareFix(params) => {
             to_value(crate::reviews::prepare_fix(daemon, params).await?)
         }
