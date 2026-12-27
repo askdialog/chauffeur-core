@@ -270,7 +270,7 @@ pub async fn set(d: &Arc<Daemon>, update: SettingsUpdate) -> Result<AppSettings>
             .update(|doc| doc["prompt_suggestions"] = toml_edit::value(suggest))
             .map_err(refused)?;
         // Idle Claude chats take the change at their next message.
-        d.chats.restart_idle(AgentKind::Claude).await;
+        d.chats.renew_sessions(AgentKind::Claude).await;
     }
     if let Some(on) = update.codex_auto_update {
         d.settings
@@ -285,9 +285,9 @@ pub async fn set(d: &Arc<Daemon>, update: SettingsUpdate) -> Result<AppSettings>
             .map_err(refused)?;
         // Idle chats take the change at their next message: their tools and MCP servers are
         // given when their session starts.
-        d.chats.restart_idle(AgentKind::Claude).await;
-        d.chats.restart_idle(AgentKind::Codex).await;
-        d.chats.restart_idle(AgentKind::Vibe).await;
+        d.chats.renew_sessions(AgentKind::Claude).await;
+        d.chats.renew_sessions(AgentKind::Codex).await;
+        d.chats.renew_sessions(AgentKind::Vibe).await;
     }
     if let Some(mode) = update.error_reports
         && mode != d.settings.get().error_reports

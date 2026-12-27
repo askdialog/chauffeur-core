@@ -1115,6 +1115,22 @@ impl ChatManager {
         self.live.lock().unwrap().contains(id)
     }
 
+    /// The chats whose session runs or is starting: a change of what sessions start with concerns
+    /// them all, as a starting one may have read what held before.
+    fn with_session(&self) -> HashSet<String> {
+        // Starting first: a session that finishes starting in between is live by then.
+        let mut chats: HashSet<String> = self
+            .start_locks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, lock)| lock.try_lock().is_err())
+            .map(|(id, _)| id.clone())
+            .collect();
+        chats.extend(self.live.lock().unwrap().iter().cloned());
+        chats
+    }
+
     fn require_native_context(&self, chat: &str) -> Result<()> {
         let reason: Option<String> = self.d().store.with(|c| {
             use rusqlite::OptionalExtension;
@@ -3340,33 +3356,11 @@ impl ChatManager {
             .unwrap_or(self.started)
     }
 
-    /// Stops the idle sessions of `agent`'s chats: their next message resumes them with the
-    /// settings of now.
-    pub async fn restart_idle(&self, agent: AgentKind) {
-        let live: Vec<String> = self.live.lock().unwrap().iter().cloned().collect();
-        for id in live {
-            let Ok(chat) = self.current(&id) else {
-                continue;
-            };
-            if chat.agent != agent || chat.status != ChatStatus::Idle {
-                continue;
-            }
-            let _ = self
-                .sidecar
-                .call(SidecarCall::SessionStop(SessionParams {
-                    chat_id: id.clone(),
-                }))
-                .await;
-            self.live.lock().unwrap().remove(&id);
-        }
-    }
-
-    /// `agent`'s CLI was updated: its chats' sessions, running the old one, close as soon as they
-    /// are idle (now, or at their next message once idle), and the next message resumes each with
-    /// the new CLI, the conversation kept. A working agent is never interrupted.
-    pub async fn agent_updated(&self, agent: AgentKind) {
-        let live: Vec<String> = self.live.lock().unwrap().iter().cloned().collect();
-        for id in live {
+    /// What `agent`'s sessions start with changed (its CLI, a setting): each closes as soon as it is
+    /// idle (now, or at its next message once idle), and the next message resumes it with what holds
+    /// now, the conversation kept. Neither a working agent nor a task it left running is interrupted.
+    pub async fn renew_sessions(&self, agent: AgentKind) {
+        for id in self.with_session() {
             let Ok(chat) = self.current(&id) else {
                 continue;
             };
@@ -3484,8 +3478,9 @@ impl ChatManager {
     /// conversation kept. `notice` is told to the chats that already talked to their agent.
     async fn sessions_outdated(&self, workspace_id: &str, notice: Option<&str>) {
         let d = self.d();
+        let with_session = self.with_session();
         for chat in d.store.chats_of(workspace_id).unwrap_or_default() {
-            if !self.is_live(&chat.id) {
+            if !with_session.contains(&chat.id) {
                 continue;
             }
             self.stale_briefing.lock().unwrap().insert(chat.id.clone());
