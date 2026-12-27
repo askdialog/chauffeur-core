@@ -149,6 +149,37 @@ describe("mapping fabricated messages", () => {
     expect(only(events, "session_started").map((e) => e.agent_session_id)).toEqual(["a", "b"]);
   });
 
+
+  test("a turn that ended on the agent's own answer did not fail, though auto mode could not check one of its calls", () => {
+    const mapper = new ClaudeEventMapper();
+    const unchecked = { tool_name: "Bash", tool_use_id: "t1", tool_input: {}, auto_mode_unchecked: "no_verdict" };
+    const flagged = { is_error: true, stop_reason: "end_turn", result: "All done.", permission_denials: [unchecked], terminal_reason: "completed" };
+    mapper.map(sdk.text("m1", "All done."));
+    expect(mapper.map(sdk.result(flagged))[0]).toMatchObject({ outcome: "success", error: null });
+    // The turn after it says nothing: that answer is not its own.
+    expect(mapper.map(sdk.result({ ...flagged, result: "Prompt is too long" }))[0]).toMatchObject({ outcome: "error", error: "Prompt is too long" });
+  });
+
+  test("a failure Claude Code names is one, even after a whole answer", () => {
+    for (const named of [{ api_error_status: 529 }, { terminal_reason: "blocking_limit" }, { terminal_reason: "api_error" }]) {
+      const mapper = new ClaudeEventMapper();
+      mapper.map(sdk.text("m1", "All done."));
+      expect(mapper.map(sdk.result({ is_error: true, stop_reason: "end_turn", result: "All done.", ...named }))[0]).toMatchObject({ outcome: "error" });
+    }
+  });
+
+  test("an API error is one, though it comes as a message of the agent's", () => {
+    const mapper = new ClaudeEventMapper();
+    const refused = "API Error: Connection refused";
+    mapper.map(sdk.text("m1", "I start."));
+    mapper.map({ ...sdk.text("m2", refused), error: "server_error" } as SDKMessage);
+    // A subagent that goes on answers nothing for the agent.
+    mapper.map(sdk.text("m3", "Found it.", "tool-1"));
+    for (const stop_reason of ["stop_sequence", "end_turn"]) {
+      expect(mapper.map(sdk.result({ is_error: true, stop_reason, result: refused }))[0]).toMatchObject({ outcome: "error", error: refused });
+    }
+  });
+
   test("turns errors and interruptions into turn outcomes", () => {
     const mapper = new ClaudeEventMapper();
     const errored = mapper.map(sdk.result({ subtype: "error_max_turns", is_error: true, errors: [] }));
@@ -200,7 +231,7 @@ describe("mapping fabricated messages", () => {
     const mapper = new ClaudeEventMapper();
     const events = mapAll(
       [
-        { type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 2000, error_status: 529, error: "overloaded" },
+        { type: "system", subtype: "api_retry", attempt: 3, max_retries: 10, retry_delay_ms: 2000, error_status: 529, error: "overloaded" },
         { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", pre_tokens: 150000 } },
         { type: "auth_status", isAuthenticating: false, output: [], error: "token expired" },
         { type: "rate_limit_event", rate_limit_info: { status: "allowed" } },
@@ -212,8 +243,8 @@ describe("mapping fabricated messages", () => {
       mapper,
     );
     expect(events).toEqual([
-      { type: "notice", level: "warning", message: "Claude API error 529 (overloaded), retry 1/10 in 2s" },
-      { type: "notice", level: "info", message: "Conversation compacted (auto, 150000 tokens before)" },
+      { type: "notice", level: "warning", message: "Claude is overloaded, trying again (up to 10 times)." },
+      { type: "notice", level: "info", message: "Conversation compacted (150k tokens before)" },
       { type: "notice", level: "error", message: "Claude authentication failed: token expired" },
       { type: "notice", level: "error", message: "Claude usage limit reached (five_hour)" },
       { type: "notice", level: "warning", message: "Stop hook said no" },

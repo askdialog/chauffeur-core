@@ -7,9 +7,11 @@ import type {
   SDKMessage,
   SDKPartialAssistantMessage,
   SDKResultMessage,
+  SDKResultSuccess,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ChatEvent, ImageInput, JsonValue, NoticeLevel, TurnOutcome } from "../../protocol.ts";
+import { ApiRetries } from "./api-retries.ts";
 import { ClaudeTasks } from "./tasks.ts";
 
 /** Tool outputs are cut to this many characters. */
@@ -91,12 +93,15 @@ export class ClaudeEventMapper {
   private lastUsage: Usage | undefined;
   /** Transcript uuid of the main thread's last message in the turn: where a fork from it ends. */
   private lastMessage: string | undefined;
+  /** The main thread's last message in the turn is Claude's own: an API error comes as one too, marked. */
+  private answered = false;
   private rateLimitStatus: string | undefined;
   private readonly reported = new Set<string>();
   /** Tool use id → the file a tool read, which names the images of its result. */
   private readonly readFiles = new Map<string, string>();
   /** The agent's tasks: background commands, subagents. */
   readonly tasks = new ClaudeTasks();
+  private readonly retries = new ApiRetries();
   /** Tool use ids whose automatic permission check (auto mode) is reported running. */
   private readonly checking = new Set<string>();
 
@@ -107,7 +112,10 @@ export class ClaudeEventMapper {
       case "stream_event":
         return this.mapStreamEvent(message);
       case "assistant":
-        if (message.parent_tool_use_id === null) this.lastMessage = message.uuid;
+        if (message.parent_tool_use_id === null) {
+          this.lastMessage = message.uuid;
+          this.answered = !message.error;
+        }
         return this.mapAssistant(message);
       case "user":
         if (message.parent_tool_use_id === null && message.uuid) this.lastMessage = message.uuid;
@@ -155,22 +163,15 @@ export class ClaudeEventMapper {
         return [{ type: "session_started", agent_session_id: message.session_id, model }];
       }
       case "api_retry": {
-        const status = message.error_status ? ` ${message.error_status}` : "";
-        const delay = Math.round(message.retry_delay_ms / 1000);
-        return [
-          notice(
-            "warning",
-            `Claude API error${status} (${message.error}), retry ${message.attempt}/${message.max_retries} in ${delay}s`,
-          ),
-        ];
+        const text = this.retries.notice(message);
+        return text ? [notice("warning", text)] : [];
       }
-      case "compact_boundary":
-        return [
-          notice(
-            "info",
-            `Conversation compacted (${message.compact_metadata.trigger}, ${message.compact_metadata.pre_tokens} tokens before)`,
-          ),
-        ];
+      case "compact_boundary": {
+        this.retries.compacted();
+        const { pre_tokens, post_tokens } = message.compact_metadata;
+        const size = post_tokens === undefined ? ` (${thousands(pre_tokens)} tokens before)` : `: ${thousands(pre_tokens)} tokens down to ${thousands(post_tokens)}`;
+        return [notice("info", `Conversation compacted${size}`)];
+      }
       case "informational":
         if (message.level === "info") return [];
         return [notice(message.level === "warning" ? "warning" : "info", message.content)];
@@ -233,7 +234,10 @@ export class ClaudeEventMapper {
       case "message_start":
         this.streaming.set(key, event.message.id);
         this.streamedBlocks.set(event.message.id, []);
-        if (mainThread) this.lastUsage = { ...event.message.usage };
+        if (mainThread) {
+          this.lastUsage = { ...event.message.usage };
+          this.retries.answered();
+        }
         return [];
       case "message_delta":
         if (mainThread && this.lastUsage) {
@@ -344,10 +348,19 @@ export class ClaudeEventMapper {
     return events;
   }
 
+  /**
+   * Whether a turn flagged as an error ended on its agent's whole answer all the same: Claude Code flags one in which auto
+   * mode could not check a call, which it refused. The agent read why and went on, as after any refusal, and the call shows it.
+   */
+  private endedOnAnswer(result: SDKResultSuccess): boolean {
+    const named = result.api_error_status != null || (result.terminal_reason !== undefined && result.terminal_reason !== "completed");
+    return this.answered && result.stop_reason === "end_turn" && !named;
+  }
+
   turnEnded(result: SDKResultMessage, interruptRequested: boolean): ChatEvent {
     const interrupted =
       interruptRequested || result.terminal_reason === "aborted_streaming" || result.terminal_reason === "aborted_tools";
-    const failed = result.subtype !== "success" || result.is_error;
+    const failed = result.subtype !== "success" || (result.is_error && !this.endedOnAnswer(result));
     const outcome: TurnOutcome = interrupted ? "interrupted" : failed ? "error" : "success";
     // A finished turn's transcript ends on a whole exchange: a fork can stop there.
     const forkPoint = outcome === "success" && this.session && this.lastMessage ? { session_id: this.session.id, up_to: this.lastMessage } : undefined;
@@ -362,6 +375,7 @@ export class ClaudeEventMapper {
       ...(forkPoint ? { fork_point: forkPoint } : {}),
     };
     this.lastMessage = undefined;
+    this.answered = false;
     this.streaming.clear();
     this.streamedBlocks.clear();
     this.unstreamedBlocks.clear();
@@ -423,6 +437,11 @@ function withSessionTokens(result: SDKResultMessage): { session_tokens?: number 
 
 export function notice(level: NoticeLevel, message: string, badge?: string): ChatEvent {
   return badge ? { type: "notice", level, message, badge } : { type: "notice", level, message };
+}
+
+/** `785k`. */
+function thousands(tokens: number): string {
+  return tokens < 1000 ? String(tokens) : `${Math.round(tokens / 1000)}k`;
 }
 
 function resultError(result: SDKResultMessage): string {
