@@ -43,7 +43,7 @@ const USAGE: ContextUsage = {
 
 describe("the ring's colour", () => {
   const at = (percent: number, threshold: number | null, over_limit = false) =>
-    contextTone({ percent, over_limit, compaction: threshold == null ? null : { by: "jev", threshold_percent: threshold } });
+    contextTone({ percent, over_limit, compaction: threshold == null ? null : { by: "claude_code", threshold_percent: threshold } });
 
   test("neutral, amber within 10 points of the compaction threshold, red past it or over the window", () => {
     expect(at(15, 60)).toBe("neutral");
@@ -153,13 +153,11 @@ describe("paths and numbers", () => {
     expect(formatPercent(0.4)).toBe("0.4%");
     expect(usageHeadline(USAGE)).toBe("15% used · 154.2k / 1M");
     // Chauffeur's estimate after a compaction, until the agent measures it.
-    expect(usageHeadline({ ...USAGE, estimated: true })).toBe("≈15% used · 154.2k / 1M");
   });
 
   test("the chat tab says how full the context is past half the window only", () => {
     expect(tabPercent({ ...USAGE, percent: 50 })).toBeNull();
     expect(tabPercent({ ...USAGE, percent: 63 })).toBe("63%");
-    expect(tabPercent({ ...USAGE, percent: 63, estimated: true })).toBe("≈63%");
     expect(tabPercent(null)).toBeNull();
   });
 
@@ -169,7 +167,6 @@ describe("paths and numbers", () => {
     expect(readAtText(new Date(2026, 9, 17, 10, 31).toISOString(), now)).toMatch(/^read Oct 17 at 10:31/);
     expect(readAtText(null)).toBeNull();
     expect(compactionText(USAGE)).toBe("Claude Code compacts at 97%");
-    expect(compactionText({ compaction: { by: "jev", threshold_percent: 60 } })).toBe("Jev compacts at 60%");
     expect(compactionText({ compaction: null })).toBeNull();
   });
 });

@@ -648,11 +648,6 @@ enum Command {
         #[command(subcommand)]
         action: Option<OllamaAction>,
     },
-    /// Compaction of Claude and Codex chats through Jev (TypeSafe): status, on, off, threshold, API key.
-    Jev {
-        #[command(subcommand)]
-        action: Option<JevAction>,
-    },
     /// Linear: store the API key, search and show issues.
     Linear {
         #[command(subcommand)]
@@ -769,25 +764,6 @@ enum OllamaAction {
     Pull { model: String },
     /// Delete a model from disk.
     Rm { model: String },
-}
-
-#[derive(Subcommand)]
-enum JevAction {
-    /// Whether Jev is on, its threshold and whether a key is saved.
-    Status,
-    /// Compact Claude and Codex chats through Jev (needs a saved key).
-    On,
-    Off,
-    /// Compact a chat once its context reaches this share (%), as Claude Code's /context counts it.
-    Threshold {
-        percent: u8,
-    },
-    /// Save a TypeSafe API key (prompted, or read from standard input; never on the command line).
-    Key {
-        /// Forget the saved key (turns Jev off).
-        #[arg(long)]
-        remove: bool,
-    },
 }
 
 #[derive(Subcommand)]
@@ -2596,48 +2572,6 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                 print_or(json, &deleted, || format!("{model} is deleted"));
             }
         },
-        Command::Jev { action } => {
-            let update = match action.unwrap_or(JevAction::Status) {
-                JevAction::Status => None,
-                JevAction::On => Some(JevUpdate {
-                    enabled: Some(true),
-                    ..Default::default()
-                }),
-                JevAction::Off => Some(JevUpdate {
-                    enabled: Some(false),
-                    ..Default::default()
-                }),
-                JevAction::Threshold { percent } => Some(JevUpdate {
-                    threshold_percent: Some(percent),
-                    ..Default::default()
-                }),
-                JevAction::Key { remove } => {
-                    let key = if remove {
-                        String::new()
-                    } else {
-                        let key = linear_key::read_hidden("TypeSafe API key: ")?;
-                        anyhow::ensure!(!key.is_empty(), "no key given");
-                        key
-                    };
-                    Some(JevUpdate {
-                        api_key: Some(key),
-                        ..Default::default()
-                    })
-                }
-            };
-            let result: AppSettings = match update {
-                None => client.call(ClientCall::SettingsGet(EmptyParams {})).await?,
-                Some(jev) => {
-                    client
-                        .call(ClientCall::SettingsSet(Box::new(SettingsUpdate {
-                            jev: Some(jev),
-                            ..Default::default()
-                        })))
-                        .await?
-                }
-            };
-            print_or(json, &result, || render::jev(&result.jev));
-        }
         Command::Linear { action } => match action {
             LinearAction::InstallTool => unreachable!(),
             LinearAction::Login => {

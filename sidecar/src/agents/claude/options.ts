@@ -15,7 +15,6 @@ import { ErrorCode, type PermissionMode, type SessionStartParams } from "../../p
 import { RpcError } from "../../rpc/peer.ts";
 import { SIDECAR_VERSION } from "../../version.ts";
 import type { Hooks } from "./hooks.ts";
-import { USER_JEV_PLUGIN } from "./jev.ts";
 import { type CloneMemory, memoriesPrompt, memoryDirs } from "../clone-memory.ts";
 import { DELEGATE_TOOL } from "../delegate-tool.ts";
 import { DESIGN_BROWSER, designBrowserCommand } from "../design-browser.ts";
@@ -62,8 +61,7 @@ export const READ_ONLY_NO_PLANS_DISALLOWED_TOOLS = ["Edit", "Write", "MultiEdit"
  * the plan guard), and in the exploration's own temporary folder (`CLAUDE_CODE_TMPDIR`, from the
  * daemon); no Unix socket (so no way to the daemon: a declared login goes through the
  * `session_ensure` tool, session-tool.ts), no network but GitHub (and the GitLab on an
- * installation set to it, plus macOS's trustd so that `gh` can verify GitHub's certificate), the
- * Jev key withheld.
+ * installation set to it, plus macOS's trustd so that `gh` can verify GitHub's certificate).
  * A command that fails under the sandbox is never retried outside it, and a machine without the
  * sandbox's dependencies refuses the session rather than running unsandboxed. The read-only
  * guard (hooks.ts) still refuses git and GitHub writes by name, with a reason the agent can read.
@@ -88,9 +86,6 @@ export function readOnlySandbox(notesDir?: string, gitlabHost?: string): NonNull
       allowUnixSockets: [],
       allowAllUnixSockets: false,
       allowLocalBinding: false,
-    },
-    credentials: {
-      envVars: [{ name: "TYPESAFE_API_KEY", mode: "deny" }],
     },
     ...(notesDir ? { filesystem: { denyWrite: [notesDir] } } : {}),
   };
@@ -139,8 +134,7 @@ function addRules(settings: Settings, kind: "allow" | "deny", rules: string[]): 
 
 /**
  * A design chat's Bash runs in the same OS sandbox as an exploration's (no Unix socket, no network
- * but GitHub, never retried outside, the Jev key withheld), with two differences. Its commands run
- * without asking: inside the sandbox they can write only the design folder, which is the session's
+ * but GitHub, never retried outside), with two differences. Its commands run without asking: inside the sandbox they can write only the design folder, which is the session's
  * own folder (`cwd`). And the repos, which the session reads as additional directories, are denied
  * writing, so nothing a command does reaches the code.
  */
@@ -163,6 +157,9 @@ export function plansDirectory(plansDir: string, cwd: string): string {
   return inside && inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside) ? inside : plansDir;
 }
 
+/** A plugin that takes the place of Claude Code's compaction, kept out of every chat. */
+export const JEV_PLUGIN = "fast-jev-compaction@fast-jev-compaction";
+
 export const EFFORT_LEVELS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
 
 export function effortLevel(value: string): EffortLevel {
@@ -181,8 +178,6 @@ export interface OptionDeps {
   hooks: Hooks;
   abortController: AbortController;
   stderr: (data: string) => void;
-  /** The folder of Chauffeur's Jev plugin, written on first use. */
-  jevPluginDir: () => string;
   /** Chauffeur's own tools (the repo tools, `delegate`), for every chat but a design chat's. */
   repoTools?: McpSdkServerConfigWithInstance;
   /** The user's memories of the workspace's repos, read from their clones for this session. */
@@ -300,13 +295,9 @@ export function buildClaudeOptions(params: SessionStartParams, deps: OptionDeps)
     addRules(settings, "allow", folderRules("Read", dir));
     addRules(settings, "deny", folderRules("Edit", dir));
   }
-  if (params.jev) {
-    options.plugins = [{ type: "local", path: deps.jevPluginDir() }];
-    options.env = { ...options.env, CLAUDE_CODE_ENABLE_FUNCTION_HOOKS: "1", TYPESAFE_API_KEY: params.jev.api_key };
-    // The user's own install would compact a second time, and so would Claude Code while idle.
-    settings.enabledPlugins = { [USER_JEV_PLUGIN]: false };
-    settings.idleCompaction = false;
-  }
+  // A user's own install of it would replace Claude Code's compaction, and erase what the user said
+  // while the agent worked (docs/adr/agents-compact-their-own-way.md).
+  settings.enabledPlugins = { [JEV_PLUGIN]: false };
   // Chauffeur's browser (docs/adr/shared-browser-for-agents.md): its tools allowed as the other
   // Chauffeur tools are, and the user's own Playwright servers not started in this session.
   if (params.browser && deps.repoTools && !params.design_dir) {

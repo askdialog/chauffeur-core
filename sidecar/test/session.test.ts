@@ -3,12 +3,15 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CanUseTool, HookCallback, HookInput, PermissionUpdate, SDKMessage, Settings } from "@anthropic-ai/claude-agent-sdk";
-import { CHAUFFEUR_TOOL_RULES, plansDirectory } from "../src/agents/claude/options.ts";
+import { CHAUFFEUR_TOOL_RULES, plansDirectory, JEV_PLUGIN } from "../src/agents/claude/options.ts";
 import { CLEARED, ClaudeSession } from "../src/agents/claude/session.ts";
 import { ErrorCode, type SessionStartParams } from "../src/protocol.ts";
 import { RpcError } from "../src/rpc/peer.ts";
 import { appended, memoryDir } from "./support/claude-options.ts";
 import { FakeHost, FakeQuery, flush, sdk } from "./support/fakes.ts";
+
+/** What the settings of every session say: the plugin that would compact in Claude Code's place stays out. */
+const KEPT_OUT = { enabledPlugins: { [JEV_PLUGIN]: false } };
 
 const PLANS = "/workspaces/ws-1/.chauffeur/plans";
 const DESIGN = "/workspaces/ws-1/.chauffeur/designs/chat-1";
@@ -160,7 +163,7 @@ describe("starting", () => {
     expect(query.options.permissionMode).toBe("plan");
     expect(query.options.allowDangerouslySkipPermissions).toBe(false);
     expect(query.options.disallowedTools).toEqual(["NotebookEdit", "ExitPlanMode"]);
-    expect(query.options.settings).toEqual({ plansDirectory: ".chauffeur/plans", permissions: { allow: CHAUFFEUR_TOOL_RULES } });
+    expect(query.options.settings).toEqual({ ...KEPT_OUT, plansDirectory: ".chauffeur/plans", permissions: { allow: CHAUFFEUR_TOOL_RULES } });
     // The plan guard: on every tool, after the Bash guards.
     expect(query.options.hooks?.PreToolUse?.map((m) => m.matcher)).toEqual(["Bash", undefined]);
   });
@@ -210,12 +213,12 @@ describe("starting", () => {
   test("an exploration without a plans folder does without every edit tool", async () => {
     const { query } = await started({ read_only: true });
     expect(query.options.disallowedTools).toEqual(["Edit", "Write", "MultiEdit", "NotebookEdit", "ExitPlanMode"]);
-    expect(query.options.settings).toEqual({ permissions: { allow: CHAUFFEUR_TOOL_RULES } });
+    expect(query.options.settings).toEqual({ ...KEPT_OUT, permissions: { allow: CHAUFFEUR_TOOL_RULES } });
   });
 
   test("a workspace's plans go to its notes too, with no tool taken away and no plan guard", async () => {
     const { query } = await started({ plans_dir: PLANS });
-    expect(query.options.settings).toEqual({ plansDirectory: ".chauffeur/plans", permissions: { allow: CHAUFFEUR_TOOL_RULES } });
+    expect(query.options.settings).toEqual({ ...KEPT_OUT, plansDirectory: ".chauffeur/plans", permissions: { allow: CHAUFFEUR_TOOL_RULES } });
     expect(query.options.disallowedTools).toBeUndefined();
     expect(query.options.permissionMode).toBe("default");
     expect(query.options.hooks?.PreToolUse?.map((m) => m.matcher)).toEqual(["Bash"]);
@@ -246,11 +249,10 @@ describe("starting", () => {
         allowLocalBinding: false,
       },
       filesystem: { denyWrite: ["/workspaces/ws-1/web", "/workspaces/ws-1/api"] },
-      credentials: { envVars: [{ name: "TYPESAFE_API_KEY", mode: "deny" }] },
     });
     // The Artifact tool asks each time (a rule, and a hook whatever auto mode decides); no plans
     // folder for a chat that never plans.
-    expect(query.options.settings).toEqual({ permissions: { ask: ["Artifact"] } });
+    expect(query.options.settings).toEqual({ ...KEPT_OUT, permissions: { ask: ["Artifact"] } });
     expect(query.options.hooks?.PreToolUse?.map((m) => m.matcher)).toEqual(["Bash", undefined, "Artifact"]);
     const [ask] = query.options.hooks?.PreToolUse?.[2]?.hooks ?? [];
     expect(await ask?.({ hook_event_name: "PreToolUse", tool_name: "Artifact", tool_input: {} } as never, "toolu_1", { signal: new AbortController().signal })).toMatchObject({
@@ -268,13 +270,14 @@ describe("starting", () => {
       try {
         const { query } = await started({ cwd: DESIGN, design_dir: DESIGN, notes_dir: join(link, ".chauffeur") });
         expect(query.options.settings).toEqual({
+          ...KEPT_OUT,
           permissions: { ask: ["Artifact"], allow: [`Read(/${link}/.chauffeur/**)`, `Read(/${notes}/**)`] },
         });
       } finally {
         rmSync(link);
       }
       const plain = await started({ cwd: DESIGN, design_dir: DESIGN, notes_dir: notes });
-      expect(plain.query.options.settings).toEqual({ permissions: { ask: ["Artifact"], allow: [`Read(/${notes}/**)`] } });
+      expect(plain.query.options.settings).toEqual({ ...KEPT_OUT, permissions: { ask: ["Artifact"], allow: [`Read(/${notes}/**)`] } });
     } finally {
       rmSync(ws, { recursive: true, force: true });
     }
@@ -286,12 +289,12 @@ describe("starting", () => {
     expect(query.options.disallowedTools).toEqual(["NotebookEdit", "ExitPlanMode", "EnterWorktree"]);
     expect(query.options.sandbox?.filesystem).toEqual({ denyWrite: ["/x/repo"] });
     expect(query.options.sandbox?.autoAllowBashIfSandboxed).toBe(true);
-    expect(query.options.settings).toEqual({ permissions: { ask: ["Artifact"] } });
+    expect(query.options.settings).toEqual({ ...KEPT_OUT, permissions: { ask: ["Artifact"] } });
   });
 
   test("a design chat's Artifact rule is merged with the other flag settings", async () => {
     const { query } = await started({ cwd: DESIGN, design_dir: DESIGN, fast: true });
-    expect(query.options.settings).toEqual({ fastMode: true, permissions: { ask: ["Artifact"] } });
+    expect(query.options.settings).toEqual({ ...KEPT_OUT, fastMode: true, permissions: { ask: ["Artifact"] } });
   });
 
   test("resumes with the given id and returns it", async () => {
@@ -1027,7 +1030,7 @@ describe("configure and stop", () => {
 
   test("fast mode is a flag setting, at start and live", async () => {
     const { session, query } = await started({ fast: true });
-    expect(query.options.settings).toEqual({ fastMode: true, permissions: { allow: CHAUFFEUR_TOOL_RULES } });
+    expect(query.options.settings).toEqual({ ...KEPT_OUT, fastMode: true, permissions: { allow: CHAUFFEUR_TOOL_RULES } });
     await session.configure({ fast: false });
     expect(query.calls).toEqual(['applyFlagSettings:{"fastMode":false}']);
     const plain = await started();

@@ -5,11 +5,6 @@ retains its original license and attribution.
 
 ## Vendored source
 
-- **Jev compaction** — `sidecar/plugins/jev/`, copied from
-  [tamaratran/fast-jev-compaction](https://github.com/tamaratran/fast-jev-compaction) at `e3f262a`,
-  under its [MIT license](sidecar/plugins/jev/LICENSE). The
-  [plugin README](sidecar/plugins/jev/README.md) records Chauffeur's modifications. Its embedded
-  copy in `sidecar/src/agents/claude/jev-plugin.generated.ts` carries the same license.
 - **OpenAI Codex protocol bindings** — `sidecar/src/agents/codex/generated/`, generated from
   codex-cli `0.167.0` with `codex app-server generate-ts`. Codex is Copyright 2025 OpenAI,
   licensed under [Apache-2.0](sidecar/licenses/codex-LICENSE); its

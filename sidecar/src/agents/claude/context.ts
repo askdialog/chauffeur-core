@@ -6,14 +6,12 @@ import type { ContextCategoryKind, ContextCompaction, ContextDetails, ContextUsa
 const KINDS: readonly ContextCategoryKind[] = ["used", "free", "buffer", "deferred"];
 
 /**
- * The reading as the app shows it. `jevThreshold`: Chauffeur compacts the chat through Jev from
- * that share of the context; otherwise Claude Code's autocompact does, where its buffer starts.
- * `details` adds the items behind the categories (MCP tools, memory files, skills, agents), kept
+ * The reading as the app shows it, with where Claude Code's autocompact starts. `details` adds the items behind the categories (MCP tools, memory files, skills, agents), kept
  * out of the per-turn event: hundreds of MCP tools would bloat the log.
  */
 export function contextUsageOf(
   reading: SDKControlGetContextUsageResponse,
-  options: { jevThreshold?: number | undefined; details?: boolean } = {},
+  options: { details?: boolean } = {},
 ): ContextUsage {
   const max = tokens(reading.rawMaxTokens || reading.maxTokens);
   const used = tokens(reading.totalTokens);
@@ -29,14 +27,13 @@ export function contextUsageOf(
     percent: typeof reading.percentage === "number" ? reading.percentage : max > 0 ? Math.round((used / max) * 100) : 0,
     over_limit: max > 0 && used > max,
     categories,
-    compaction: compactionOf(reading, max, options.jevThreshold),
+    compaction: compactionOf(reading, max),
   };
   if (options.details) usage.details = detailsOf(reading);
   return usage;
 }
 
-function compactionOf(reading: SDKControlGetContextUsageResponse, max: number, jevThreshold: number | undefined): ContextCompaction | null {
-  if (jevThreshold !== undefined) return { by: "jev", threshold_percent: jevThreshold };
+function compactionOf(reading: SDKControlGetContextUsageResponse, max: number): ContextCompaction | null {
   if (!reading.isAutoCompactEnabled || max <= 0) return null;
   if (reading.autoCompactThreshold && reading.autoCompactThreshold > 0) {
     return { by: "claude_code", threshold_percent: clampPercent((reading.autoCompactThreshold / max) * 100) };

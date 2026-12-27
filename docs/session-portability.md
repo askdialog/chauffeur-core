@@ -74,7 +74,7 @@ Also on 2026-10-19, the separate hosted Codex proof passed with `codex-cli 0.162
 ## Limits and remaining gates
 
 - Text, a narrow completed file-tool sequence and manual local/custom-provider compaction only. No arbitrary commands, unfinished/background processes, subagents, images/attachments, encrypted thinking, queued messages, pending approvals, MCP state, checkpoints or large histories.
-- Automatic context-limit triggers, partial/preserved-segment compaction, Jev/plugin compaction and compaction with tool history remain unvalidated. The deterministic fixture does not evaluate real model summary fidelity; the hosted proof covers only one short manually compacted Codex thread.
+- Automatic context-limit triggers, partial/preserved-segment compaction, plugin compaction and compaction with tool history remain unvalidated. The deterministic fixture does not evaluate real model summary fidelity; the hosted proof covers only one short manually compacted Codex thread.
 - The hosted proof uses a still-valid ChatGPT access token with native external auth. It does not validate durable account persistence, refresh, expiration, revocation, Claude cloud authentication, provider policy or authorization of a real GCP worker. The default deterministic fixture inherits no credentials.
 - No production daemon session routing, ownership transfer/fencing, Git worktree reconstruction, database migration, cloud provisioning, E2E archive encryption or fault recovery.
 - Linux arm64 only in the recorded run; validate the intended worker CPU architecture separately.

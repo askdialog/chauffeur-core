@@ -3,7 +3,6 @@ import type { AppearanceUpdate } from "./AppearanceUpdate";
 import type { ChildModelSettings } from "./ChildModelSettings";
 import type { DailyReviewSettings } from "./DailyReviewSettings";
 import type { ErrorReports } from "./ErrorReports";
-import type { JevUpdate } from "./JevUpdate";
 import type { KeyboardUpdate } from "./KeyboardUpdate";
 import type { LinearUpdate } from "./LinearUpdate";
 import type { LoadoutEntry } from "./LoadoutEntry";
@@ -25,7 +24,7 @@ child_models?: ChildModelSettings,
 /**
  * Replaces the daily review settings.
  */
-daily_review?: DailyReviewSettings, workspaces?: WorkspaceDefaultsUpdate, linear?: LinearUpdate, jev?: JevUpdate, appearance?: AppearanceUpdate, notifications?: NotificationsUpdate, keyboard?: KeyboardUpdate, power?: PowerUpdate, search?: SearchUpdate, start_at_login?: boolean, prompt_suggestions?: boolean, agent_browser?: boolean, codex_auto_update?: boolean, 
+daily_review?: DailyReviewSettings, workspaces?: WorkspaceDefaultsUpdate, linear?: LinearUpdate, appearance?: AppearanceUpdate, notifications?: NotificationsUpdate, keyboard?: KeyboardUpdate, power?: PowerUpdate, search?: SearchUpdate, start_at_login?: boolean, prompt_suggestions?: boolean, agent_browser?: boolean, codex_auto_update?: boolean, 
 /**
  * Empty removes it: the first favorite of the model picker again.
  */

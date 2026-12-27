@@ -42,7 +42,7 @@ export function skillCommands(skills: SkillMetadata[]): SlashCommand[] {
 /** Chauffeur's own command: the session compacts the thread (see CodexSession). */
 export const COMPACT_COMMAND: SlashCommand = {
   name: "compact",
-  description: "Compact the conversation: through Jev when it is on, else Codex's own way",
+  description: "Compact the conversation, as Codex does once it fills up",
   argument_hint: "",
   builtin: true,
 };

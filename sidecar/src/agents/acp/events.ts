@@ -48,8 +48,6 @@ export class AcpEventMapper {
   private contextSize: number | null = null;
   /** The session's model, for its context readings. */
   model: string | null = null;
-  /** Jev's threshold (%), when the chat compacts through Jev. */
-  jevThreshold: number | undefined;
 
   /** The tool call of this id, as announced. */
   tool(id: string): AcpToolCall | undefined {
@@ -201,7 +199,7 @@ export class AcpEventMapper {
           percent: Math.round((used / size) * 100),
           over_limit: used > size,
           categories: [],
-          compaction: this.jevThreshold === undefined ? null : { by: "jev", threshold_percent: this.jevThreshold },
+          compaction: null,
         },
       },
     ];

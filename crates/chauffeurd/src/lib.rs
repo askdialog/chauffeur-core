@@ -68,7 +68,6 @@ pub mod google;
 pub mod identity;
 pub mod idle;
 pub mod idle_reminders;
-pub mod jev;
 pub mod linear;
 pub mod linked_files;
 pub mod login;
@@ -196,7 +195,6 @@ pub struct Daemon {
     pub terminals: terminals::TerminalManager,
     pub linear: linear::Linear,
     pub news: news::News,
-    pub jev: jev::Jev,
     pub models: models::ModelCatalog,
     /// The Codex CLI chats run, and its update from the app.
     pub codex_cli: codex_cli::CodexCli,
@@ -285,7 +283,6 @@ impl Daemon {
             terminals: terminals::TerminalManager::new(events.clone(), execution.clone()),
             linear: linear::Linear::new(secrets::Secrets::for_paths(&paths)),
             news: news::News::new(),
-            jev: jev::Jev::new(secrets::Secrets::for_paths(&paths)),
             models: models::ModelCatalog::default(),
             codex_cli: codex_cli::CodexCli::default(),
             ollama: ollama::Ollama::new(weak.clone()),

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createSdkMcpServer, type Settings } from "@anthropic-ai/claude-agent-sdk";
-import { buildClaudeOptions } from "../src/agents/claude/options.ts";
+import { buildClaudeOptions, JEV_PLUGIN } from "../src/agents/claude/options.ts";
 import { codexChauffeurTools, codexToolCall, hasBrowserTools } from "../src/agents/codex/repo-tools.ts";
 import { claudePlaywright, isPlaywrightServer, playwrightServers, vibePlaywrightEnv } from "../src/browser/user-playwright.ts";
 import { vibeChauffeurTools } from "../src/agents/vibe/tools.ts";
@@ -75,7 +75,7 @@ describe("the user's own Playwright servers", () => {
     const userPlaywright = { servers: ["playwright"], plugins: ["playwright@claude-plugins-official"] };
     const on = buildClaudeOptions(startParams({ browser: BROWSER }), { ...deps, userPlaywright }).settings as Settings;
     expect(on.deniedMcpServers).toEqual([{ serverName: "playwright" }]);
-    expect(on.enabledPlugins).toEqual({ "playwright@claude-plugins-official": false });
+    expect(on.enabledPlugins).toEqual({ [JEV_PLUGIN]: false, "playwright@claude-plugins-official": false });
     expect(on.permissions?.allow).toContain("mcp__chauffeur__browser_navigate");
     expect(on.permissions?.allow).toContain("mcp__chauffeur__browser_take_screenshot");
     // The file upload goes through the session's permission rules: no allow rule of the chat's.
@@ -83,7 +83,7 @@ describe("the user's own Playwright servers", () => {
 
     const off = (buildClaudeOptions(startParams({}), { ...deps, userPlaywright }).settings ?? {}) as Settings;
     expect(off.deniedMcpServers).toBeUndefined();
-    expect(off.enabledPlugins).toBeUndefined();
+    expect(off.enabledPlugins).toEqual({ [JEV_PLUGIN]: false });
     expect(off.permissions?.allow ?? []).not.toContain("mcp__chauffeur__browser_navigate");
   });
 });

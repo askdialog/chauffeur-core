@@ -1338,7 +1338,6 @@ impl ChatManager {
             design_dir,
             prompt,
             prompt_attachments: attachments,
-            jev: d.jev.session_params(&d.store),
             prompt_suggestions: settings.prompt_suggestions,
             always_allow: always_allowed(&d.store, &chat.id),
             // One level of delegation: a delegated chat answers its parent, it delegates nothing.
@@ -1681,13 +1680,9 @@ impl ChatManager {
                 } => Some((usage, envelope.ts)),
                 _ => None,
             });
-        let jev = d
-            .jev
-            .session_params(&d.store)
-            .map(|jev| jev.threshold_percent);
         Ok(match last {
             Some((usage, ts)) => ContextUsageResult {
-                usage: Some(stored_reading(usage, chat.agent, jev)),
+                usage: Some(stored_reading(usage, chat.agent)),
                 read_at: Some(ts),
                 live: false,
             },
@@ -5122,27 +5117,10 @@ pub fn repo_dirs(workspace: &WorkspaceInfo) -> Vec<String> {
 
 /// Whether a status change deserves the user's attention (an unread workspace): a turn ended or
 /// failed, or the agent asks for input. A session that merely started is not news.
-/// A reading of the log, with the compaction that applies now: Jev turned on or off since, the
-/// session (closed) resumes with it at its next message. Without Jev, Claude Code compacts where
-/// its buffer starts, and Codex where it does not say.
-pub fn stored_reading(
-    mut usage: ContextUsage,
-    agent: AgentKind,
-    jev_threshold: Option<u8>,
-) -> ContextUsage {
-    // Vibe compacts on its own (`/compact`); Jev does not compact its sessions yet.
-    if let Some(threshold) = jev_threshold.filter(|_| agent != AgentKind::Vibe) {
-        usage.compaction = Some(ContextCompaction {
-            by: CompactionBy::Jev,
-            threshold_percent: f64::from(threshold),
-        });
-    } else if agent != AgentKind::Claude {
-        usage.compaction = None;
-    } else if usage
-        .compaction
-        .as_ref()
-        .is_some_and(|c| c.by == CompactionBy::Jev)
-    {
+/// A reading of the log: one of a Claude chat that names no threshold (logged while Chauffeur
+/// compacted it through Jev) gets Claude Code's, where its buffer starts.
+pub fn stored_reading(mut usage: ContextUsage, agent: AgentKind) -> ContextUsage {
+    if agent == AgentKind::Claude && usage.compaction.is_none() {
         let buffer: u64 = usage
             .categories
             .iter()
@@ -6111,45 +6089,31 @@ mod tests {
                 kind: ContextCategoryKind::Buffer,
             }],
             compaction,
-            estimated: false,
             details: None,
         }
     }
 
     #[test]
-    fn a_stored_reading_marks_the_compaction_that_applies_now() {
-        let jev = |threshold| {
-            Some(ContextCompaction {
-                by: CompactionBy::Jev,
-                threshold_percent: threshold,
-            })
-        };
-        // Jev turned on since: its threshold.
-        assert_eq!(
-            stored_reading(reading(None), AgentKind::Claude, Some(55)).compaction,
-            jev(55.0)
-        );
-        // Jev turned off since: where Claude Code's buffer starts.
-        let off = stored_reading(reading(jev(60.0)), AgentKind::Claude, None).compaction;
-        assert_eq!(off.as_ref().map(|c| c.by), Some(CompactionBy::ClaudeCode));
-        assert!((off.unwrap().threshold_percent - 83.5).abs() < 1e-9);
-        // Unchanged otherwise.
+    fn a_stored_reading_says_where_claude_code_compacts() {
+        // Logged while the chat compacted through Jev: it opens, and Claude Code's buffer tells.
+        let mut logged = serde_json::to_value(reading(None)).unwrap();
+        logged["compaction"] = serde_json::json!({ "by": "jev", "threshold_percent": 60.0 });
+        logged["estimated"] = true.into();
+        let logged: ContextUsage = serde_json::from_value(logged).unwrap();
+        assert_eq!(logged.compaction, None);
+        let now = stored_reading(logged.clone(), AgentKind::Claude).compaction;
+        assert_eq!(now.as_ref().map(|c| c.by), Some(CompactionBy::ClaudeCode));
+        assert!((now.unwrap().threshold_percent - 83.5).abs() < 1e-9);
+        // Codex does not say where it compacts.
+        assert_eq!(stored_reading(logged, AgentKind::Codex).compaction, None);
+        // A threshold the agent gave stays as it is.
         let auto = Some(ContextCompaction {
             by: CompactionBy::ClaudeCode,
             threshold_percent: 96.7,
         });
         assert_eq!(
-            stored_reading(reading(auto.clone()), AgentKind::Claude, None).compaction,
+            stored_reading(reading(auto.clone()), AgentKind::Claude).compaction,
             auto
-        );
-        // A Codex chat compacts at Jev's threshold, or where Codex does not say.
-        assert_eq!(
-            stored_reading(reading(None), AgentKind::Codex, Some(60)).compaction,
-            jev(60.0)
-        );
-        assert_eq!(
-            stored_reading(reading(jev(60.0)), AgentKind::Codex, None).compaction,
-            None
         );
     }
 }

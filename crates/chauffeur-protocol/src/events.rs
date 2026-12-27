@@ -792,14 +792,9 @@ pub struct ContextUsage {
     /// The breakdown by category, in the agent's order (rows may be zero); empty when the agent
     /// gives none (Codex).
     pub categories: Vec<ContextCategory>,
-    /// Where the chat compacts; none when unknown (Codex without Jev compacts where it does not
-    /// say).
+    /// Where the chat compacts; none when unknown (Codex does not say).
+    #[serde(default, deserialize_with = "known_compaction")]
     pub compaction: Option<ContextCompaction>,
-    /// Chauffeur's estimate rather than the agent's count: the context a Jev compaction of a Codex
-    /// thread left, until Codex's first response in the new thread measures it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub estimated: bool,
     /// The items behind the categories: only in a full reading, never in the log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -831,6 +826,15 @@ pub enum ContextCategoryKind {
     Deferred,
 }
 
+/// The log keeps readings of chats that compacted in a way Chauffeur dropped since (through Jev, up
+/// to 0.54.1): they still open, without a threshold.
+fn known_compaction<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ContextCompaction>, D::Error> {
+    let logged = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(logged.and_then(|compaction| serde_json::from_value(compaction).ok()))
+}
+
 /// The share of the window from which the chat compacts.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 #[ts(export)]
@@ -843,8 +847,6 @@ pub struct ContextCompaction {
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum CompactionBy {
-    /// Chauffeur's compaction through Jev (story 44), at its threshold.
-    Jev,
     /// Claude Code's own autocompact, where its buffer starts.
     ClaudeCode,
 }

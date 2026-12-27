@@ -254,7 +254,12 @@ fn run(command: &mut std::process::Command, input: Option<&str>) -> anyhow::Resu
 mod system {
     use std::process::Command;
 
+    use anyhow::bail;
+
     use super::{SecretName, run};
+
+    /// How `security` exits when the Keychain holds no such item.
+    const NOT_FOUND: i32 = 44;
 
     pub fn read(name: &SecretName) -> Option<String> {
         run(
@@ -274,15 +279,15 @@ mod system {
         run(Command::new("security").arg("-i"), Some(&command)).map(|_| ())
     }
 
+    /// Without reading the value first: a locked Keychain gives none, yet lets go of the item.
     pub fn delete(name: &SecretName) -> anyhow::Result<()> {
-        if read(name).is_none() {
+        let deleted = Command::new("security")
+            .args(["delete-generic-password", "-s", name.service])
+            .output()?;
+        if deleted.status.success() || deleted.status.code() == Some(NOT_FOUND) {
             return Ok(());
         }
-        run(
-            Command::new("security").args(["delete-generic-password", "-s", name.service]),
-            None,
-        )
-        .map(|_| ())
+        bail!("{}", String::from_utf8_lossy(&deleted.stderr).trim());
     }
 }
 
@@ -326,13 +331,20 @@ mod system {
     }
 
     pub fn delete(name: &SecretName) -> anyhow::Result<()> {
-        let _ = run(
+        let cleared = run(
             Command::new("secret-tool").args(["clear", "service", name.service]),
             None,
         );
-        match file(name) {
-            Some(path) => remove_file(&path),
-            None => Ok(()),
+        let path = file(name);
+        let in_file = path.as_ref().is_some_and(|path| path.exists());
+        if let Some(path) = path {
+            remove_file(&path)?;
+        }
+        match cleared {
+            // The Secret Service did not answer, and no file held the secret: it is still there.
+            Err(error) if !in_file && !error.is::<std::io::Error>() => Err(error),
+            // Cleared, kept in the file, or no `secret-tool` here.
+            _ => Ok(()),
         }
     }
 

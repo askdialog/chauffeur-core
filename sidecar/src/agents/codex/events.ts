@@ -80,16 +80,9 @@ const IGNORED_ITEMS = new Set<string>(["userMessage", "hookPrompt", "plan", "sub
 
 /**
  * How full the context is after a turn: the last response's tokens against the model's window.
- * Codex gives no breakdown, and compacts on OpenAI's side at a point it does not say; with Jev on,
- * the chat compacts at its threshold.
+ * Codex gives no breakdown, and compacts on OpenAI's side at a point it does not say.
  */
-function contextReading(
-  tokens: number,
-  window: number | null,
-  model: string | null,
-  jevThreshold?: number,
-  estimated = false,
-): ChatEvent | null {
+function contextReading(tokens: number, window: number | null, model: string | null): ChatEvent | null {
   if (tokens <= 0 || !window || window <= 0) return null;
   return {
     type: "context_usage",
@@ -100,8 +93,7 @@ function contextReading(
       percent: Math.round((tokens / window) * 100),
       over_limit: tokens > window,
       categories: [],
-      compaction: jevThreshold === undefined ? null : { by: "jev", threshold_percent: jevThreshold },
-      ...(estimated ? { estimated } : {}),
+      compaction: null,
     },
   };
 }
@@ -127,14 +119,8 @@ export class CodexEventMapper {
   fast = false;
   /** The model's context window, as Codex last reported it. */
   private contextWindow: number | null = null;
-  /** The tokens of the last reading given, measured or estimated. */
-  private readTokens: number | undefined;
-  /** The last reading given is an estimate: Codex's next token count replaces it at once. */
-  private estimated = false;
   /** The thread's model, for its context readings. */
   model: string | null = null;
-  /** Jev's threshold (%), when the chat compacts through Jev. */
-  jevThreshold: number | undefined;
   /** The thread runs a local model, through Ollama (story 52). */
   local = false;
   private readonly reported = new Set<string>();
@@ -195,10 +181,7 @@ export class CodexEventMapper {
         }
         this.lastUsage = message.params.tokenUsage.last;
         this.contextWindow = message.params.tokenUsage.modelContextWindow ?? this.contextWindow;
-        if (!this.estimated) return [];
-        // The first response in the thread a compaction left measures it: no wait for the turn's end.
-        this.estimated = false;
-        return this.reading(this.lastUsage.totalTokens);
+        return [];
       }
       case "error":
         // A final error also fails the turn, whose `turn_ended` carries it.
@@ -339,26 +322,9 @@ export class CodexEventMapper {
     return events;
   }
 
-  /**
-   * The reading after a compaction removed about `removedTokens` from the context: the last
-   * reading less them, marked estimated until Codex's next token count. None without a reading
-   * to start from (a session resumed since its last turn).
-   */
-  estimateAfterCompaction(removedTokens: number): ChatEvent[] {
-    this.estimated = true;
-    if (this.readTokens === undefined) return [];
-    const tokens = Math.max(1, this.readTokens - Math.round(removedTokens));
-    const reading = contextReading(tokens, this.contextWindow, this.model, this.jevThreshold, true);
-    if (!reading) return [];
-    this.readTokens = tokens;
-    return [reading];
-  }
-
   private reading(tokens: number): ChatEvent[] {
-    const reading = contextReading(tokens, this.contextWindow, this.model, this.jevThreshold);
-    if (!reading) return [];
-    this.readTokens = tokens;
-    return [reading];
+    const reading = contextReading(tokens, this.contextWindow, this.model);
+    return reading ? [reading] : [];
   }
 
   private unexpected(kind: string): ChatEvent[] {

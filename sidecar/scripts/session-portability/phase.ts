@@ -7,7 +7,7 @@ import { spawnAppServer } from "../../src/agents/codex/app-server.ts";
 import { silentLogger } from "../../src/log.ts";
 import { CODEX_APP_SERVER_VERSION, CLAUDE_AGENT_SDK_VERSION } from "../../src/version.ts";
 import { captureCodexContext, restoreCodexContext } from "../../src/agents/codex/context-bundle.ts";
-import { readThreadHistory } from "../../src/agents/codex/history.ts";
+import { readThreadHistory } from "../../test/support/codex-history.ts";
 import { ClaudeProcess } from "../../src/agents/claude/process.ts";
 import { captureClaudeContext, restoreClaudeContext, claudeProjectKey, claudeMainRecords } from "../../src/agents/claude/context-bundle.ts";
 import { fixtureProvider } from "./provider.ts";

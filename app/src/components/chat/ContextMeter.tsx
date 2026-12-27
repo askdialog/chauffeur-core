@@ -1,11 +1,10 @@
 // How full the chat's context window is, after the cost in the composer's footer: a ring that
-// fills with use, a tick where the chat compacts (Jev's threshold, else Claude Code's autocompact),
+// fills with use, a tick where Claude Code compacts the chat (Codex and Vibe do not say where),
 // amber within 10 points of it, red past it. Hovering opens a panel above it (as the model menu
 // and the sidebar's usage panel do), a click pins it until a click elsewhere or Escape: the
 // breakdown by category as Claude Code's `/context` gives it, then what the categories hold (MCP
 // tools by server, memory files, skills, agents), counted exactly on opening (`chat.context_usage`
-// with `full`). A chat whose session is closed shows its last reading, and says so; the threshold
-// marked is the compaction that applies now (Jev turned on or off since).
+// with `full`). A chat whose session is closed shows its last reading, and says so.
 
 import type { AgentKind, ContextUsage, ContextUsageResult } from "@chauffeur/protocol";
 import { ChevronRight } from "lucide-react";
@@ -102,8 +101,7 @@ export function ContextMeter({
     };
   }, [open, close]);
 
-  // The daemon's reading after each turn (the compaction that applies now, whether the session
-  // runs), and the exact breakdown on opening and after each turn while open.
+  // The daemon's reading after each turn (and whether the session runs), and the exact breakdown on opening and after each turn while open.
   const [latest, setLatest] = useState<ContextUsageResult | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -274,11 +272,6 @@ function ContextPanel({
             <span className="truncate text-[11px] text-faint">{[usage.model, compaction].filter(Boolean).join(" · ")}</span>
           )}
           {usage.over_limit && <span className="text-[11px] text-danger">Over the window: the next turn compacts or fails</span>}
-          {usage.estimated && (
-            <span className="text-[11px] text-muted" data-testid="context-estimated">
-              Estimated after the compaction: measured at the agent's next response
-            </span>
-          )}
         </header>
         <StackedBar usage={usage} />
         {rows.length > 0 ? (

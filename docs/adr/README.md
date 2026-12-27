@@ -47,7 +47,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [0005. Creating and naming a workspace](0005-creating-and-naming-a-workspace.md) | 2026-10-15 | accepted |
 | [0006. What a chat's transcript shows](0006-chat-transcript.md) | 2026-10-15 | accepted |
 | [0007. Resuming cut turns and closing idle sessions](0007-resuming-chats-and-idle-sessions.md) | 2026-10-15 | accepted |
-| [0008. Compaction through Jev](0008-jev-compaction.md) | 2026-10-15 | accepted |
+| [0008. Compaction through Jev](0008-jev-compaction.md) | 2026-10-15 | superseded by [agents-compact-their-own-way](agents-compact-their-own-way.md) |
 | [0009. Settings window, appearance and defaults](0009-settings.md) | 2026-10-15 | accepted |
 | [0010. Plan usage, lost logins and broken MCP servers](0010-plan-usage-logins-and-mcp-servers.md) | 2026-10-15 | accepted |
 | [0011. Sidebar order, sections, child folding and notification sounds](0011-sidebar.md) | 2026-10-16 | accepted |
@@ -230,4 +230,5 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A phone notification opens the conversation it is about](phone-notifications-open-their-conversation.md) | 2026-12-23 | accepted |
 | [Ultracode is a switch of each Claude chat, off by default](ultracode-per-chat.md) | 2026-12-23 | accepted |
 | [A workspace whose agent left a task running shows working](running-tasks-show-the-workspace-working.md) | 2026-12-24 | accepted |
+| [Each agent compacts its chats its own way](agents-compact-their-own-way.md) | 2026-12-27 | accepted |
 | [Daily reviews are archived once the weekly review has read them](daily-reviews-archived-once-read.md) | 2026-12-27 | accepted |

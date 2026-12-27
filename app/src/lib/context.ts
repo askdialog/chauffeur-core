@@ -59,13 +59,13 @@ export function formatTokenCount(tokens: number): string {
   return String(Math.round(tokens));
 }
 
-/** The share in use: `15%`, `≈15%` for Chauffeur's estimate after a compaction. */
-export function usagePercent(usage: Pick<ContextUsage, "percent" | "estimated">): string {
-  return `${usage.estimated ? "≈" : ""}${formatPercent(usage.percent)}`;
+/** The share in use: `15%`. */
+export function usagePercent(usage: Pick<ContextUsage, "percent">): string {
+  return formatPercent(usage.percent);
 }
 
 /** `15% used · 154.2k / 1M`. */
-export function usageHeadline(usage: Pick<ContextUsage, "percent" | "used_tokens" | "max_tokens" | "estimated">): string {
+export function usageHeadline(usage: Pick<ContextUsage, "percent" | "used_tokens" | "max_tokens">): string {
   return `${usagePercent(usage)} used · ${formatTokenCount(usage.used_tokens)} / ${formatTokenCount(usage.max_tokens)}`;
 }
 
@@ -198,20 +198,18 @@ export function readAtText(iso: string | null | undefined, now = new Date()): st
   return sameDay ? `read at ${time}` : `read ${at.toLocaleDateString([], { month: "short", day: "numeric" })} at ${time}`;
 }
 
-/** What compacts the chat, for the threshold's tooltip and the panel. */
+/** Where the chat compacts, for the threshold's tooltip and the panel. */
 export function compactionText(usage: Pick<ContextUsage, "compaction">): string | null {
   const compaction = usage.compaction;
   if (!compaction) return null;
-  const at = formatPercent(compaction.threshold_percent);
-  return compaction.by === "jev" ? `Jev compacts at ${at}` : `Claude Code compacts at ${at}`;
+  return `Claude Code compacts at ${formatPercent(compaction.threshold_percent)}`;
 }
 
 export type Reading = { usage: ContextUsage; readAt: string; live: boolean | null };
 
 /**
  * The reading to show: the chat's last one (its events), unless the daemon answered one at least
- * as recent (`chat.context_usage`: the exact count, the compaction that applies now, whether the
- * session runs). On a tie the later argument wins: the full reading over the summary.
+ * as recent (`chat.context_usage`: the exact count, whether the session runs). On a tie the later argument wins: the full reading over the summary.
  */
 export function freshestReading(events: { usage: ContextUsage; readAt: string }, ...answers: Array<ContextUsageResult | null>): Reading {
   let best: Reading = { ...events, live: null };

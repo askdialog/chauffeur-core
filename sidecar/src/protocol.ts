@@ -49,7 +49,6 @@ export type {
   ContextDetails,
   ContextUsage,
   ImageInput,
-  JevParams,
   JsonValue,
   NoticeLevel,
   PermissionMode,

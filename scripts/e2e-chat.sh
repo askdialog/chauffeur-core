@@ -728,28 +728,6 @@ echo "$LAST"
 case "$LAST" in *second*|*Second*|*SECOND*) ;; *) echo "the message sent during the setup never ran"; exit 1 ;; esac
 c archive --force bg-one >/dev/null
 
-echo "== 1e. with Jev on, a chat past the threshold compacts after its turn"
-# A key TypeSafe refuses and a short chat: Jev leaves the summary to Claude Code, which still
-# shows that the plugin ran and the compaction happened.
-echo "not-a-typesafe-key" | c jev key >/dev/null
-c jev threshold 1 >/dev/null
-c jev on | has "on, from 1% of the context"
-c new --name jev-one --model "$MODEL" --prompt "Reply with the single word pong and nothing else." >/dev/null
-c --json wait jev-one --timeout 300 >/dev/null
-JEV_CHAT=$(c --json chats jev-one | python3 -c 'import sys,json; print(json.load(sys.stdin)["chats"][0]["id"])')
-sqlite3 "$CHAUFFEUR_HOME/chauffeur.db" "SELECT payload FROM events WHERE chat_id = '$JEV_CHAT'" | python3 -c '
-import sys,json
-events=[json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
-notices=[e["message"] for e in events if e["type"]=="notice"]
-print("\n".join(notices))
-assert any(n.startswith("Compacting the conversation with Jev") for n in notices), notices
-assert any(n.startswith("jev: ") for n in notices), notices
-assert any(n.startswith("Conversation compacted") for n in notices), notices
-ends=[e for e in events if e["type"]=="turn_ended"]
-assert len(ends)==1 and ends[0]["outcome"]=="success", ends'
-c jev key --remove >/dev/null
-c archive --force jev-one >/dev/null
-
 echo "== 2. the agent works across both repos"
 c send chat-one "Create a file named hello.txt containing 'hi' in BOTH the alpha and beta folders, then reply DONE."
 c wait chat-one --timeout 240 | tail -3
@@ -1409,7 +1387,7 @@ c chat close "$ACROSS" >/dev/null
   c wait codex-one --timeout 180 | tee "$T/codex-skill.txt" | tail -1
   grep -q "PONG-CODEX" "$T/codex-skill.txt"
 
-  echo "== 5b2. /compact compacts a Codex chat Codex's own way while Jev is off, in a turn of its own"
+  echo "== 5b2. /compact has Codex compact a chat, in a turn of its own"
   c commands codex-one --agent codex | has -E "^/compact"
   CODEX_ONE=$(chat_id codex-one)
   codex_events() {
@@ -1425,28 +1403,6 @@ print([e["type"] if e["type"]!="notice" else e["message"] for e in events])
 assert any(e["type"]=="notice" and e["message"]=="Conversation compacted" for e in events), "Codex did not compact"
 ends=[e for e in events if e["type"]=="turn_ended"]
 assert len(ends)==1 and ends[0]["outcome"]=="success", ends'
-
-  echo "== 5b3. with Jev on, a Codex chat past the threshold compacts after its turn, Codex's way when Jev fails"
-  # A key TypeSafe refuses: Jev fails, Codex compacts instead, within the same turn.
-  echo "not-a-typesafe-key" | c jev key >/dev/null
-  c jev threshold 1 >/dev/null
-  c jev on >/dev/null
-  BEFORE=$(codex_events | wc -l)
-  c send codex-one "Reply with the single word pong and nothing else." >/dev/null
-  c wait codex-one --timeout 300 >/dev/null
-  codex_events | tail -n +"$((BEFORE + 1))" | python3 -c '
-import sys,json
-events=[json.loads(line)["event"]["event"] for line in sys.stdin if line.strip()]
-notices=[e["message"] for e in events if e["type"]=="notice"]
-print("\n".join(notices))
-reading=[e for e in events if e["type"]=="context_usage"]
-assert reading and reading[-1]["usage"]["compaction"]=={"by":"jev","threshold_percent":1.0}, reading
-assert any(n.startswith("Compacting the conversation with Jev") for n in notices), notices
-assert any(n.startswith("Jev did not compact the conversation") for n in notices), notices
-assert "Conversation compacted" in notices, notices
-ends=[e for e in events if e["type"]=="turn_ended"]
-assert len(ends)==1 and ends[0]["outcome"]=="success", ends'
-  c jev key --remove >/dev/null
 
   echo "== 5b-switch. a confirmed provider change keeps one chat and carries context in both directions"
   c new --name provider-switch --repo alpha --model "$MODEL" --prompt "Remember the secret word APRICOT-83. Reply READY only." >/dev/null

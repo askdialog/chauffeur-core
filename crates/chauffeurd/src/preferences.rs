@@ -1,6 +1,6 @@
 //! The app's settings window: what it shows (`settings.get`) and changes (`settings.set`). Workspace
 //! defaults and Linear's switches go to `settings.toml` (its comments kept), the API keys to the
-//! user's secrets, Jev to the store, starting at login to a LaunchAgent or a systemd unit.
+//! user's secrets, starting at login to a LaunchAgent or a systemd unit.
 
 use std::sync::Arc;
 
@@ -13,7 +13,26 @@ use chauffeur_protocol::model::{AgentKind, KeepAwake};
 
 use crate::linear::Linear;
 use crate::login::Login;
+use crate::secrets::{SecretName, Secrets};
+use crate::store::Store;
 use crate::{Daemon, Error, Result};
+
+/// Chauffeur no longer compacts chats through Jev (docs/adr/agents-compact-their-own-way.md): what it
+/// saved for that goes, once, starting with the TypeSafe key among the user's secrets.
+pub fn forget_jev(store: &Store, secrets: &Secrets) -> Result<()> {
+    if store.kv_get(JEV)?.is_none() {
+        return Ok(());
+    }
+    secrets.delete(&JEV_KEY)?;
+    store.kv_delete(JEV)
+}
+
+const JEV: &str = "jev";
+const JEV_KEY: SecretName<'static> = SecretName {
+    service: "chauffeur-jev",
+    file: "jev-api-key",
+    label: "Chauffeur: TypeSafe API key (Jev)",
+};
 
 pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
     let settings = d.settings.get();
@@ -74,7 +93,6 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
             key_saved: d.linear.key_saved(),
             key_from_env: Linear::key_from_env().is_some(),
         },
-        jev: d.jev.settings(&d.store)?,
         appearance: Appearance {
             interface_font: settings.appearance.interface_font.clone(),
             code_font: settings.appearance.code_font.clone(),
@@ -200,16 +218,6 @@ pub async fn set(d: &Arc<Daemon>, update: SettingsUpdate) -> Result<AppSettings>
                     }
                 })
                 .map_err(refused)?;
-        }
-    }
-    if let Some(jev) = update.jev {
-        let before = d.jev.session_params(&d.store);
-        d.jev.update(&d.store, jev)?;
-        // Idle chats take the change at their next message.
-        if d.jev.session_params(&d.store) != before {
-            for agent in AgentKind::ALL {
-                d.chats.restart_idle(agent).await;
-            }
         }
     }
     if let Some(appearance) = update.appearance {
@@ -1151,6 +1159,33 @@ fn set_workers(d: &Daemon, workers: chauffeur_protocol::client::WorkerConfigurat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_jev_left_goes_once_and_its_key_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| dir.path().join(name);
+        let paths = crate::paths::Paths::new(folder("home"), folder("workspaces"), folder("repos"));
+        let secrets = Secrets::for_paths(&paths);
+        let store = Store::open_in_memory().unwrap();
+        // Never turned on: nothing to look for.
+        forget_jev(&store, &secrets).unwrap();
+
+        store.kv_set(JEV, "{}").unwrap();
+        // A folder in the key's place stands for a store that cannot let go of it.
+        let key = folder("home").join("secrets").join(JEV_KEY.file);
+        std::fs::create_dir_all(&key).unwrap();
+        forget_jev(&store, &secrets).unwrap_err();
+        assert!(
+            store.kv_get(JEV).unwrap().is_some(),
+            "tried again at the next start"
+        );
+
+        std::fs::remove_dir(&key).unwrap();
+        secrets.store(&JEV_KEY, "ts_key").unwrap();
+        forget_jev(&store, &secrets).unwrap();
+        assert_eq!(secrets.read(&JEV_KEY), None);
+        assert_eq!(store.kv_get(JEV).unwrap(), None);
+    }
 
     #[test]
     fn saving_the_repos_table_changes_only_the_path_and_branch_of_each_repo() {
