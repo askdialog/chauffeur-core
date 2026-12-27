@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RepoInfo } from "@chauffeur/protocol";
+import { defaultRepos, ownRepos, repo } from "@/test/repos";
 import {
   branchErrorOf,
   branchPrefix,
@@ -8,11 +9,13 @@ import {
   isDesignShareLink,
   isClaudeArtifactLink,
   isWorkspaceShareLink,
+  type RepoChoice,
   slugify,
   startsTicket,
+  ticketOf,
   toggledRepo,
-  withoutTicketRepos,
-  withTicketRepos,
+  withoutReposFrom,
+  withReposFrom,
 } from "./newWorkspace";
 import { RpcCallError } from "./rpc";
 
@@ -82,20 +85,83 @@ test("the prefix is the setting, else the GitHub login, else chauffeur", () => {
   expect(branchPrefix(null)).toBe("chauffeur");
 });
 
+// The main organization is acme: its repos are named without it.
+const catalog = [repo("web"), repo("api"), repo("analytics"), { ...repo("web"), key: "other/web", owner: "other", full_name: "other/web" }];
+const link = (choice: RepoChoice, ticket: string, repos: string[]) => withReposFrom(choice, ticket, repos, catalog);
+const toggle = (choice: RepoChoice, name: string) => toggledRepo(choice, name, catalog);
+
 describe("the repos a ticket brings", () => {
   test("are marked as its own, and go when it is unlinked", () => {
-    let choice = { selection: ["web"], sources: {} };
-    choice = withTicketRepos(choice, "ABC-123", ["api", "web", "analytics"]);
+    const choice = link(ownRepos("web"), "ABC-123", ["api", "web", "analytics"]);
     expect(choice.selection).toEqual(["web", "api", "analytics"]);
-    expect(choice.sources).toEqual({ "api": "ABC-123", "analytics": "ABC-123" });
-    expect(withoutTicketRepos(choice, "ABC-123")).toEqual({ selection: ["web"], sources: {} });
+    expect(choice.selection.map((repo) => ticketOf(choice, repo))).toEqual([undefined, "ABC-123", "ABC-123"]);
+    expect(withoutReposFrom(choice, "ABC-123")).toEqual(ownRepos("web"));
+  });
+
+  test("a default repo a ticket names too was not brought by it: unmarked, it stays when the ticket is unlinked", () => {
+    const choice = link(defaultRepos("web"), "ABC-123", ["web", "api"]);
+    expect(choice.selection.map((repo) => ticketOf(choice, repo))).toEqual([undefined, "ABC-123"]);
+    expect(withoutReposFrom(choice, "ABC-123")).toEqual(defaultRepos("web"));
   });
 
   test("a repo removed and picked again by hand is the user's own", () => {
-    let choice = withTicketRepos({ selection: [], sources: {} }, "ABC-123", ["analytics"]);
-    choice = toggledRepo(toggledRepo(choice, "analytics"), "analytics");
-    expect(choice).toEqual({ selection: ["analytics"], sources: {} });
-    expect(withoutTicketRepos(choice, "ABC-123").selection).toEqual(["analytics"]);
+    let choice = link(ownRepos(), "ABC-123", ["analytics"]);
+    choice = toggle(toggle(choice, "analytics"), "analytics");
+    expect(choice).toEqual(ownRepos("analytics"));
+    expect(withoutReposFrom(choice, "ABC-123").selection).toEqual(["analytics"]);
+  });
+
+  test("a repo two linked tickets name stays until both are unlinked, its chip naming one still linked", () => {
+    const linked = link(link(ownRepos("web"), "ABC-1", ["api"]), "ABC-2", ["api", "analytics"]);
+    expect(ticketOf(linked, "api")).toBe("ABC-1");
+    expect(withoutReposFrom(linked, "ABC-2").selection).toEqual(["web", "api"]);
+    const second = withoutReposFrom(linked, "ABC-1");
+    expect(second.selection).toEqual(["web", "api", "analytics"]);
+    expect(ticketOf(second, "api")).toBe("ABC-2");
+    expect(withoutReposFrom(second, "ABC-2")).toEqual(ownRepos("web"));
+  });
+
+  test("a repo removed by hand stays out, whatever ticket names it then or later, until it is picked again", () => {
+    const removed = toggle(link(link(ownRepos("web"), "ABC-1", ["api"]), "ABC-2", ["api"]), "api");
+    for (const ticket of ["ABC-1", "ABC-2"]) expect(withoutReposFrom(removed, ticket).selection).toEqual(["web"]);
+    expect(link(removed, "ABC-3", ["acme/API", "analytics"]).selection).toEqual(["web", "analytics"]);
+    // Picked again, it is the user's own as if it had never been out.
+    expect(toggle(removed, "api")).toEqual(ownRepos("web", "api"));
+  });
+
+  test("a repo may have the name of what every object has", () => {
+    for (const name of ["constructor", "toString", "__proto__"]) {
+      expect(ticketOf(ownRepos(name), name)).toBeUndefined();
+      const linked = link(ownRepos("web"), "ABC-1", [name]);
+      expect([linked.selection, ticketOf(linked, name)]).toEqual([["web", name], "ABC-1"]);
+      expect(withoutReposFrom(linked, "ABC-1").selection).toEqual(["web"]);
+    }
+  });
+});
+
+describe("one repo named in two ways", () => {
+  test("is chosen once when a ticket names it: in any case, with the main organization or without", () => {
+    expect(link(ownRepos("api"), "ABC-1", ["API", "acme/api", "Acme/API"])).toEqual(ownRepos("api"));
+    const brought = link(ownRepos(), "ABC-1", ["acme/API", "api"]);
+    // As the repo picker names it.
+    expect(brought.selection).toEqual(["api"]);
+    expect(withoutReposFrom(brought, "ABC-1")).toEqual(ownRepos());
+    // As given, while the catalog does not have it.
+    expect(link(ownRepos(), "ABC-1", ["New-Repo", "acme/new-repo"]).selection).toEqual(["New-Repo"]);
+  });
+
+  test("is two repos when another owner has one of that name", () => {
+    expect(link(ownRepos("web"), "ABC-1", ["Other/Web", "other/web"]).selection).toEqual(["web", "other/web"]);
+  });
+
+  test("is one row to pick in the repo picker, which takes the place of the other spelling", () => {
+    const linked = withReposFrom(ownRepos("web"), "ABC-1", ["acme/api"], []);
+    expect(linked.selection).toEqual(["web", "acme/api"]);
+    const picked = toggle(linked, "api");
+    expect(picked).toEqual(ownRepos("web", "api"));
+    expect(toggle(picked, "api").selection).toEqual(["web"]);
+    // Both given to the dialog: the chip removed is the one clicked.
+    expect(toggle(ownRepos("api", "API"), "API").selection).toEqual(["api"]);
   });
 });
 

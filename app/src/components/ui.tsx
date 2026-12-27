@@ -227,8 +227,8 @@ export function Modal({
     const onKey = (event: KeyboardEvent) => {
       if (openModals.at(-1) !== self) return;
       if (event.key === "Escape") {
-        // A portalled picker owns Escape before its dialog.
-        if (document.querySelector("[data-popover]")) return;
+        // A portalled picker owns Escape before its dialog, and so does a field edited in place in it.
+        if (document.querySelector("[data-popover]") || (event.target as Element | null)?.closest?.("[data-keeps-escape]")) return;
         event.stopPropagation();
         event.preventDefault();
         if (close.current.dismissable) close.current.onClose();
@@ -348,6 +348,8 @@ export interface SelectOption<T extends string> {
   /** On the button, and in the menu unless `name` is given. */
   label: string;
   name?: string;
+  /** In grey beside the name, in the menu. */
+  detail?: string;
   /** A line under the name, in the menu. */
   description?: string;
   icon?: ReactNode;
@@ -355,6 +357,8 @@ export interface SelectOption<T extends string> {
   warning?: boolean;
   /** Why it cannot be picked now: shown in place of the description. */
   unavailable?: string | null;
+  /** Under a line that sets it apart from the ones above, in the menu. */
+  separated?: boolean;
 }
 
 /**
@@ -441,7 +445,8 @@ export function Select<T extends string>({
   );
 }
 
-function SelectMenu<T extends string>({
+/** The menu of a `Select`, for a field whose button is its own. */
+export function SelectMenu<T extends string>({
   anchor,
   label,
   options,
@@ -461,11 +466,18 @@ function SelectMenu<T extends string>({
   const panel = useRef<HTMLDivElement>(null);
   const [highlight, setHighlight] = useState(() => Math.max(0, options.findIndex((option) => option.value === value)));
   const described = options.some((option) => option.description || option.unavailable);
-  const position = usePopoverPosition(anchor, width, options.length * (described ? 46 : 32) + 20);
+  const lines = options.filter((option) => option.separated).length;
+  const position = usePopoverPosition(anchor, width, options.length * (described ? 46 : 32) + lines * 9 + 20);
 
+  // For the opening and the keyboard only: on hover, a row half hidden at the edge of a long list
+  // would scroll away under the pointer.
+  const reveal = (index: number) => panel.current?.querySelector(`#select-option-${index}`)?.scrollIntoView({ block: "nearest" });
   // Once placed: an element still hidden cannot take the focus.
   useEffect(() => {
-    const frame = requestAnimationFrame(() => panel.current?.focus());
+    const frame = requestAnimationFrame(() => {
+      panel.current?.focus();
+      reveal(highlight);
+    });
     return () => cancelAnimationFrame(frame);
   }, []);
 
@@ -494,22 +506,27 @@ function SelectMenu<T extends string>({
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
+  const moveTo = (index: number) => {
+    setHighlight(index);
+    reveal(index);
+  };
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
-      setHighlight((h) => (h + step + options.length) % options.length);
+      moveTo((highlight + step + options.length) % options.length);
     } else if (event.key === "Home" || event.key === "End") {
-      event.preventDefault();
-      setHighlight(event.key === "Home" ? 0 : options.length - 1);
+      moveTo(event.key === "Home" ? 0 : options.length - 1);
     } else if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
       const option = options[highlight];
       if (option && !option.unavailable) onPick(option.value);
     } else if (event.key === "Tab") {
-      event.preventDefault();
       onClose();
+    } else {
+      return;
     }
+    // Taken here: through the portal, a form around the menu would act on it too, before the pick (⌘↵).
+    event.preventDefault();
+    event.stopPropagation();
   };
 
   return createPortal(
@@ -536,11 +553,13 @@ function SelectMenu<T extends string>({
               aria-disabled={option.unavailable ? true : undefined}
               data-value={option.value}
               onMouseDown={(event) => event.preventDefault()}
-              onMouseEnter={() => setHighlight(i)}
+              // Not `onMouseEnter`: the list scrolled by the keyboard under a still mouse is no hover.
+              onMouseMove={() => highlight !== i && setHighlight(i)}
               onClick={() => !option.unavailable && onPick(option.value)}
               className={cx(
                 "mx-1 flex cursor-default items-center gap-2.5 rounded-md px-2.5",
                 option.description || option.unavailable ? "py-1.5" : "h-8",
+                option.separated && "relative mt-[9px] before:absolute before:inset-x-0 before:-top-[5px] before:h-px before:bg-line",
                 highlight === i && "bg-hover",
               )}
             >
@@ -555,8 +574,14 @@ function SelectMenu<T extends string>({
                 </span>
               )}
               <div className="min-w-0 flex-1">
-                <div className={cx("truncate", option.unavailable ? "text-faint" : option.warning ? "text-attention" : "text-fg")}>
-                  {option.name ?? option.label}
+                <div className="flex items-baseline gap-2">
+                  <span
+                    title={option.detail && (option.name ?? option.label)}
+                    className={cx("truncate", option.unavailable ? "text-faint" : option.warning ? "text-attention" : "text-fg")}
+                  >
+                    {option.name ?? option.label}
+                  </span>
+                  {option.detail && <span className="shrink-0 text-[11.5px] text-faint">{option.detail}</span>}
                 </div>
                 {option.unavailable ? (
                   <div className="text-[11.5px] text-faint">{option.unavailable}</div>

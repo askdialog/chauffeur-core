@@ -1237,6 +1237,7 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                     parent,
                     chat_kind: section.as_ref().map(|_| ChatKind::Chat),
                     section,
+                    section_choice: None,
                     prompt: prompt.map(text_or_stdin).transpose()?,
                     images: image_inputs(&images)?,
                     agent: agent.map(Into::into),

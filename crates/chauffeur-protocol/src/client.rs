@@ -1873,6 +1873,11 @@ pub struct CreateWorkspaceParams {
     /// Start in this sidebar section, using its repos if none are specified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
+    /// Where the user files it in the sidebar. Without it, nor `section`: the first section with
+    /// exactly its repos, else "Workspaces".
+    // Boxed: these params are the largest of `ClientCall` already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_choice: Option<Box<SectionChoice>>,
     /// Starts a first chat with this prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
@@ -1935,6 +1940,26 @@ pub enum WorkspaceDesign {
     Share { url: String },
     /// A design chat of another workspace of the user's (any id or prefix `chat.*` takes).
     Chat { chat: String },
+}
+
+/// Where the user files a new workspace in the sidebar.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum SectionChoice {
+    /// In no section: "Workspaces", even when one has exactly its repos.
+    None,
+    /// In this one, by its id; deleted since, the workspace goes where it would without a choice.
+    Section { id: String },
+    /// In a new one, made with the workspace, gone again if its creation fails; in the one that
+    /// has this name already, if any.
+    New {
+        name: String,
+        /// Its default repos, exactly the workspace's; none for a section filled by hand.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        repos: Vec<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

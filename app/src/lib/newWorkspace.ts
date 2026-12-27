@@ -3,6 +3,7 @@
 // (`crates/chauffeurd/src/slug.rs`, `Workspaces::create`) so the dialog shows them before creating.
 
 import type { LinearIssue, RepoInfo } from "@chauffeur/protocol";
+import { repoIdentity, repoKey } from "./repoPicker";
 import { RpcCallError } from "./rpc";
 
 export type CreateKind = "workspace" | "explore" | "design";
@@ -97,34 +98,91 @@ export function branchPreview({
   return { kind: "later", prefix: `${prefix}/`, note: "named from the first prompt" };
 }
 
-/** The repos chosen, and which ticket brought each one a ticket added. */
-export type RepoChoice = { selection: string[]; sources: Record<string, string> };
+/** The repos chosen, and why each one is there. */
+export type RepoChoice = {
+  selection: string[];
+  /**
+   * What names each repo the user did not pick: linked tickets, and `FROM_SECTION`. It goes with
+   * the last of them. No plain object: a repo may be called `constructor`.
+   */
+  sources: ReadonlyMap<string, string[]>;
+  /**
+   * The default repos nobody touched, in order. Those that the section chosen does not take are out
+   * of the selection until it is left, unless a ticket names them.
+   */
+  defaults: string[];
+  /** The repos of the section chosen, the only ones it takes; empty when it takes any, or none is chosen. */
+  required: string[];
+  /** Removed by hand: out, whatever names them, until picked again. */
+  removed: string[];
+};
 
-/** A ticket linked: the repos its `## Repo` section names join the choice, marked as its own. */
-export function withTicketRepos(choice: RepoChoice, ticket: string, repos: string[]): RepoChoice {
-  const added = repos.filter((repo) => !choice.selection.includes(repo));
-  if (added.length === 0) return choice;
-  const sources = { ...choice.sources };
-  for (const repo of added) sources[repo] = ticket;
-  return { selection: [...choice.selection, ...added], sources };
+/** What names the repos of the workspace's section; no ticket has this id. */
+export const FROM_SECTION = "section";
+
+/** Whether a default repo nobody touched is there by itself: the section takes any repo, or this one. */
+function byDefault({ defaults, required }: RepoChoice, repo: string): boolean {
+  return defaults.includes(repo) && (required.length === 0 || required.includes(repo));
 }
 
-/** A ticket unlinked: the repos it added go with it. */
-export function withoutTicketRepos(choice: RepoChoice, ticket: string): RepoChoice {
-  const brought = Object.keys(choice.sources).filter((repo) => choice.sources[repo] === ticket);
-  if (brought.length === 0) return choice;
-  const sources = { ...choice.sources };
-  for (const repo of brought) delete sources[repo];
-  return { selection: choice.selection.filter((repo) => !brought.includes(repo)), sources };
+/** The default repos nobody touched put where they go: first, or out of a section that takes others. */
+export function withDefaultsPlaced(choice: RepoChoice): RepoChoice {
+  const there = choice.defaults.filter((repo) => byDefault(choice, repo) || choice.sources.has(repo));
+  return { ...choice, selection: [...there, ...choice.selection.filter((repo) => !choice.defaults.includes(repo))] };
 }
 
-/** A repo toggled by hand: it is the user's own from then on. */
-export function toggledRepo(choice: RepoChoice, repo: string): RepoChoice {
-  const sources = { ...choice.sources };
-  delete sources[repo];
-  return choice.selection.includes(repo)
-    ? { selection: choice.selection.filter((r) => r !== repo), sources }
-    : { selection: [...choice.selection, repo], sources };
+/**
+ * A ticket linked, or a section chosen: the repos it names join the choice, for as long as
+ * something names them. One the user picked is theirs, and stays; one they removed stays out.
+ */
+export function withReposFrom(choice: RepoChoice, source: string, repos: string[], catalog: RepoInfo[]): RepoChoice {
+  const identity = repoIdentity(catalog);
+  return repos.reduce((current, repo) => {
+    const same = (key: string) => identity(key) === identity(repo);
+    const there = current.selection.find(same);
+    const picked = there && !current.sources.has(there) && !current.defaults.includes(there);
+    if (picked || current.removed.some(same)) return current;
+    const key = there ?? repoKey(repo, catalog);
+    return {
+      ...current,
+      selection: there ? current.selection : [...current.selection, key],
+      sources: new Map(current.sources).set(key, [...new Set([...(current.sources.get(key) ?? []), source])]),
+    };
+  }, choice);
+}
+
+/** A ticket unlinked, or a section left: the repos that nothing else names go with it, except those there by default. */
+export function withoutReposFrom(choice: RepoChoice, source: string): RepoChoice {
+  const sources = new Map(
+    [...choice.sources]
+      .map(([repo, from]) => [repo, from.filter((other) => other !== source)] as const)
+      .filter(([, from]) => from.length > 0),
+  );
+  const selection = choice.selection.filter((repo) => !choice.sources.has(repo) || sources.has(repo) || byDefault(choice, repo));
+  return { ...choice, selection, sources };
+}
+
+/** The ticket a repo's chip names: one that brought it, not one that names a repo there anyway. */
+export function ticketOf(choice: RepoChoice, repo: string): string | undefined {
+  return byDefault(choice, repo) ? undefined : choice.sources.get(repo)?.find((source) => source !== FROM_SECTION);
+}
+
+/**
+ * A repo toggled by hand: it is the user's own from then on, in the place of the same one named
+ * otherwise, or out for good. So is the choice: the default repos that gave way to the section do
+ * not come back.
+ */
+export function toggledRepo(choice: RepoChoice, repo: string, catalog: RepoInfo[]): RepoChoice {
+  const identity = repoIdentity(catalog);
+  const removing = choice.selection.includes(repo);
+  const other = (key: string) => (removing ? key !== repo : identity(key) !== identity(repo));
+  return {
+    ...choice,
+    selection: [...choice.selection.filter(other), ...(removing ? [] : [repo])],
+    sources: new Map([...choice.sources].filter(([key]) => other(key))),
+    defaults: choice.defaults.filter((key) => other(key) && byDefault(choice, key)),
+    removed: removing ? [...choice.removed, repo] : choice.removed.filter(other),
+  };
 }
 
 /** Whether creating moves `ticket` to In Progress: the setting is on, the work changes code,
