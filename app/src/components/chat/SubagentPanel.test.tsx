@@ -89,3 +89,80 @@ domTest("a running subagent stays on its end as its transcript takes the place o
     call.mockRestore();
   }
 });
+
+domTest("a reader who begins to go up in a subagent is not taken back to its end by what arrives before the view moves", import.meta.path, async ({ render }) => {
+  let height = 900;
+  let messages = 1;
+  const view = () => document.querySelector<HTMLElement>('[data-testid="subagent-scroll"]')!;
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get: () => height });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 100 });
+  Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", { configurable: true, value: () => ({ right: 400 }) });
+  Object.assign(globalThis, { Element: window.Element, ResizeObserver: class { observe() {} disconnect() {} } });
+  const { client } = await import("@/state/app");
+  const { USER_SCROLL_SETTLE_MS } = await import("./scrollSignals");
+  const { SubagentPanel } = await import("./SubagentPanel");
+  const call = spyOn(client, "call").mockImplementation((() => new Promise(() => {})) as never);
+  // The time a gesture takes to settle passes by hand.
+  let time = 0;
+  const settling = new Map<unknown, { at: number; run: () => void }>();
+  const { setTimeout: start, clearTimeout: stop } = globalThis;
+  Object.assign(globalThis, {
+    setTimeout: (run: () => void, ms?: number) => {
+      if (ms !== USER_SCROLL_SETTLE_MS) return start(run, ms);
+      const timer = {};
+      settling.set(timer, { at: time + ms, run });
+      return timer;
+    },
+    clearTimeout: (timer: never) => void (settling.delete(timer) || stop(timer)),
+  });
+  const pass = (ms: number) => act(async () => {
+    time += ms;
+    for (const [timer, { at, run }] of settling) if (at <= time && settling.delete(timer)) run();
+  });
+  const show = () => {
+    const events: ChatEvent[] = [
+      { type: "tool_call", tool_use_id: "agent", name: "Agent", input: { description: "Read it all", prompt: "Read." }, parent_tool_use_id: null },
+      ...Array.from({ length: messages }, (_, n): ChatEvent => ({ type: "assistant_text", message_id: `m${n}`, text: `Part ${n} read.`, parent_tool_use_id: "agent" })),
+    ];
+    const seen = buildChatView(events.map((event, i) => ({ seq: i + 1, ts: "2026-12-27T10:00:00Z", event: { scope: "chat", workspace_id: "w", chat_id: "c", event } })));
+    return render(<SubagentPanel chat={{ id: "c" } as ChatInfo} view={{ ...seen, working: true }} stack={[{ toolUseId: "agent", agentId: null }]} readOnly onPush={() => {}} onBack={() => {}} onClose={() => {}} />);
+  };
+  /** A message arrives: whether the view goes with it. */
+  const follows = async () => {
+    [height, messages] = [height + 90, messages + 1];
+    await show();
+    return view().scrollTop === height;
+  };
+  const input = (type: string, fields: object) => act(async () => void view().dispatchEvent(Object.assign(new Event(type, { bubbles: true }), fields)));
+  try {
+    await show();
+    for (const [type, fields] of [["wheel", { deltaX: 0, deltaY: -1 }], ["touchstart", { touches: [{}] }], ["keydown", { key: "PageUp" }], ["pointerdown", { clientX: 395 }]] as const) {
+      expect([type, await follows()]).toEqual([type, true]);
+      await input(type, fields);
+      expect([type, await follows()]).toEqual([type, false]);
+      // Their gesture over, they come back to the end.
+      await pass(200);
+      view().scrollTop = height - 100;
+      await input("scroll", {});
+    }
+    // WebKit animates a notch of the wheel over several frames, the first of them still at the end.
+    await input("wheel", { deltaX: 0, deltaY: -1 });
+    await pass(100);
+    await input("scroll", {});
+    await pass(100);
+    expect(await follows()).toBe(false);
+    view().scrollTop = height - 100;
+    await pass(200);
+    // One that moved nothing leaves them at the end once it is over; neither does going down, nor a click, let go of it.
+    await input("wheel", { deltaX: 0, deltaY: -1 });
+    await pass(200);
+    expect(await follows()).toBe(true);
+    for (const [type, fields] of [["wheel", { deltaX: 0, deltaY: 1 }], ["keydown", { key: "PageDown" }], ["pointerdown", { clientX: 100 }]] as const) {
+      await input(type, fields);
+      expect([type, await follows()]).toEqual([type, true]);
+    }
+  } finally {
+    Object.assign(globalThis, { setTimeout: start, clearTimeout: stop });
+    call.mockRestore();
+  }
+});

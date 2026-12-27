@@ -3,10 +3,7 @@ import type { VirtuosoHandle } from "react-virtuoso";
 import type { ListLocation } from "@/lib/chatList";
 import { scrollToChatRow } from "@/lib/chatRowScroll";
 import { afterChatScroll, atChatEnd, type ChatScrollIntent, type ChatScrollPosition } from "@/lib/chatScroll";
-import { onPageChange } from "./useFollowEnd";
-
-/** How long an upward input keeps the end released after its last scroll event. */
-const USER_SCROLL_SETTLE_MS = 150;
+import { onPageChange, onReaderInput, USER_SCROLL_SETTLE_MS } from "./scrollSignals";
 
 function position(scroller: HTMLElement): ChatScrollPosition {
   return { top: scroller.scrollTop, height: scroller.scrollHeight, viewport: scroller.clientHeight };
@@ -133,33 +130,6 @@ export function useChatScroll(
   useEffect(() => {
     if (!scroller) return;
     before.current = position(scroller);
-    const wheel = (event: WheelEvent) => {
-      if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
-      cancelNavigation();
-      if (event.deltaY >= 0 || scroller.scrollTop <= 0) return;
-      // A code block, table or card with its own scroll area keeps its wheel movement.
-      for (let el = event.target instanceof Element ? event.target : null; el && el !== scroller; el = el.parentElement) {
-        const style = getComputedStyle(el);
-        if (el.scrollHeight > el.clientHeight && /auto|scroll/.test(style.overflowY) &&
-            (el.scrollTop > 0 || /contain|none/.test(style.overscrollBehaviorY))) return;
-      }
-      userScroll();
-    };
-    const pointer = (event: PointerEvent) => {
-      cancelNavigation();
-      if (event.clientX >= scroller.getBoundingClientRect().right - 12) userScroll();
-    };
-    const touch = (event: TouchEvent) => {
-      if (event.touches.length === 1) userScroll();
-      else cancelNavigation();
-    };
-    const key = (event: KeyboardEvent) => {
-      if (event.target instanceof Element && event.target.closest("input, textarea, select, button, a, [contenteditable=true]")) return;
-      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
-        cancelNavigation();
-        if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) userScroll();
-      }
-    };
     const scroll = () => {
       const after = position(scroller);
       intent.current = afterChatScroll(intent.current, before.current ?? after, after, jumping.current, measuring.current);
@@ -167,11 +137,8 @@ export function useChatScroll(
       if (intent.current.awaitingUserScroll) settleUserScroll();
       refresh();
     };
-    scroller.addEventListener("wheel", wheel, { passive: true });
-    scroller.addEventListener("pointerdown", pointer);
-    scroller.addEventListener("touchstart", touch, { passive: true });
     scroller.addEventListener("scroll", scroll, { passive: true });
-    scroller.addEventListener("keydown", key);
+    const unlisten = onReaderInput(scroller, userScroll, cancelNavigation);
     const resize = new ResizeObserver(() => {
       keepEnd();
       measured();
@@ -182,11 +149,8 @@ export function useChatScroll(
     const thread = scroller.parentElement!;
     const unwatch = onPageChange(thread.parentElement!, keepEnd, thread);
     return () => {
-      scroller.removeEventListener("wheel", wheel);
-      scroller.removeEventListener("pointerdown", pointer);
-      scroller.removeEventListener("touchstart", touch);
       scroller.removeEventListener("scroll", scroll);
-      scroller.removeEventListener("keydown", key);
+      unlisten();
       clearTimeout(settleTimer.current);
       cancelAnimationFrame(measureFrame.current);
       resize.disconnect();

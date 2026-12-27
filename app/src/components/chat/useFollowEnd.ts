@@ -1,18 +1,6 @@
 import { type RefObject, useLayoutEffect } from "react";
-import { afterChatScroll, type ChatScrollPosition } from "@/lib/chatScroll";
-
-/**
- * Calls `changed` each time the page changed in `area`, but for what `except` holds: before the browser tells of a
- * scroll, and before it paints. WebKit may lay a change out halfway, the old gone and the new not there yet: it takes
- * a view back to the end of what is left, and tells of it once all is in place, as if the reader had scrolled.
- */
-export function onPageChange(area: Element, changed: () => void, except?: Element): () => void {
-  const observer = new MutationObserver((records) => {
-    if (!except || records.some(({ target }) => !except.contains(target))) changed();
-  });
-  observer.observe(area, { childList: true, subtree: true });
-  return () => observer.disconnect();
-}
+import { afterChatScroll, atChatEnd, type ChatScrollPosition } from "@/lib/chatScroll";
+import { onPageChange, onReaderInput, USER_SCROLL_SETTLE_MS } from "./scrollSignals";
 
 /**
  * Shows a scroller on the end of its content and keeps it there as it grows, until the reader
@@ -30,13 +18,24 @@ export function useFollowEnd(scroller: RefObject<HTMLElement | null>, content: R
       if (intent.following) view.scrollTop = view.scrollHeight;
       before = position();
     };
+    let settling: ReturnType<typeof setTimeout>;
+    const settle = () => {
+      clearTimeout(settling);
+      settling = setTimeout(() => { intent = { following: atChatEnd(position()), awaitingUserScroll: false }; }, USER_SCROLL_SETTLE_MS);
+    };
     const scroll = () => {
       const after = position();
       intent = afterChatScroll(intent, before, after, false);
       before = after;
+      if (intent.awaitingUserScroll) settle();
     };
     follow();
     view.addEventListener("scroll", scroll, { passive: true });
+    // Let go of at once: what arrives before the view has moved would take the reader back.
+    const unlisten = onReaderInput(view, () => {
+      intent = { following: false, awaitingUserScroll: true };
+      settle();
+    });
     // Text drawn late (a diagram, an image, a coloured block) moves the end without a render here.
     const resize = new ResizeObserver(follow);
     resize.observe(inner);
@@ -44,6 +43,8 @@ export function useFollowEnd(scroller: RefObject<HTMLElement | null>, content: R
     const unwatch = onPageChange(inner, follow);
     return () => {
       view.removeEventListener("scroll", scroll);
+      unlisten();
+      clearTimeout(settling);
       resize.disconnect();
       unwatch();
     };
