@@ -4,7 +4,7 @@ import type { SDKAPIRetryMessage } from "@anthropic-ai/claude-agent-sdk";
 
 /** The try from which it is told, two seconds in: before, the next one most often gets through. */
 const TOLD_FROM = 3;
-/** Longer than the ten tries of a request: subagents cut at the same time have nothing new to say. */
+/** Longer than the ten tries of a request: subagents cut with their agent have nothing new to say. */
 const OUTAGE_MS = 200_000;
 /** How long after a compaction Claude Code may still be sending the retries that the conversation kept. */
 const KEPT_MS = 1_000;
@@ -26,6 +26,11 @@ export class ApiRetries {
     this.told = NEVER;
   }
 
+  /** Claude answered the agent: what fails from now on is another outage. */
+  answered(): void {
+    this.told = NEVER;
+  }
+
   /** What to say of a retry; undefined when it is no news. */
   notice(retry: SDKAPIRetryMessage): string | undefined {
     const now = this.now();
@@ -42,7 +47,7 @@ function wording({ error, error_status: status, max_retries, no_response }: SDKA
   if (no_response) return `Claude has not started to answer in ${Math.round(no_response.waited_ms / 1000)} s, asking again.`;
   const again = `trying again (up to ${max_retries} times).`;
   if (error === "overloaded") return `Claude is overloaded, ${again}`;
-  if (error === "rate_limit") return `Claude takes no more requests for now, ${again}`;
+  if (error === "rate_limit") return `Claude's rate limit is reached, ${again}`;
   if (status === null) return `Can't reach Claude, ${again} Check your internet connection.`;
   return `Claude's servers answered with an error (${status}), ${again}`;
 }

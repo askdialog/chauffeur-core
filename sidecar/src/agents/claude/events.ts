@@ -228,7 +228,10 @@ export class ClaudeEventMapper {
       case "message_start":
         this.streaming.set(key, event.message.id);
         this.streamedBlocks.set(event.message.id, []);
-        if (mainThread) this.lastUsage = { ...event.message.usage };
+        if (mainThread) {
+          this.lastUsage = { ...event.message.usage };
+          this.retries.answered();
+        }
         return [];
       case "message_delta":
         if (mainThread && this.lastUsage) {

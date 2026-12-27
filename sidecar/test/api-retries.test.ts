@@ -60,10 +60,25 @@ describe("what a chat says while Claude Code tries again", () => {
     expect(told(retries, clock, OUTAGE)).toEqual([UNREACHABLE]);
   });
 
+  test("another outage, moments after an answer came, is told again", () => {
+    const { clock, retries } = started();
+    told(retries, clock, OUTAGE.slice(0, 4));
+    retries.answered();
+    clock.now += 30_000;
+    expect(told(retries, clock, OUTAGE)).toEqual([UNREACHABLE]);
+  });
+
+  test("the main agent's answer is what tells one outage from the next", () => {
+    const mapper = new ClaudeEventMapper();
+    const start = (parent: string | null) => ({ type: "stream_event", parent_tool_use_id: parent, event: { type: "message_start", message: { id: "m", usage: {} } } });
+    const lines = [retry(3), start("subagent"), retry(4), start(null), retry(3)].map((message) => mapper.map(message as unknown as SDKMessage).length);
+    expect(lines).toEqual([1, 0, 0, 0, 1]);
+  });
+
   test("the reason is said in words", () => {
     for (const [fields, text] of [
       [{ error_status: 529, error: "overloaded" }, "Claude is overloaded, trying again (up to 10 times)."],
-      [{ error_status: 429, error: "rate_limit" }, "Claude takes no more requests for now, trying again (up to 10 times)."],
+      [{ error_status: 429, error: "rate_limit" }, "Claude's rate limit is reached, trying again (up to 10 times)."],
       [{ error_status: 502, error: "server_error" }, "Claude's servers answered with an error (502), trying again (up to 10 times)."],
       [{ error_status: 408, error: "unknown", max_retries: 3 }, "Claude's servers answered with an error (408), trying again (up to 3 times)."],
     ] as const) {
