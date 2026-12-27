@@ -114,7 +114,7 @@ impl CodexCli {
 
     async fn refresh_chats_and_models(daemon: &Arc<Daemon>) {
         daemon.models.forget(AgentKind::Codex).await;
-        daemon.chats.agent_updated(AgentKind::Codex).await;
+        daemon.chats.renew_sessions(AgentKind::Codex).await;
         daemon.events.registry(RegistryEvent::ModelsChanged);
     }
 

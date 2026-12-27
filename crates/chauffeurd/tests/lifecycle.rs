@@ -3299,8 +3299,9 @@ async fn sections_file_workspaces_in_the_sidebar() {
     )));
 }
 
-/// A stand-in for the agent sidecar: answers every request (a session closes when asked) and
-/// writes each to `log`, so that no agent ever starts.
+/// A stand-in for the agent sidecar: answers every request and writes each to `log`, so that no
+/// agent ever starts. A session closes when asked, unless `subagents-at-work` names its chat; none
+/// finishes starting while `start-waits` exists.
 fn fake_sidecar(root: &Path, log: &Path) -> PathBuf {
     let script = root.join("fake-sidecar");
     std::fs::write(
@@ -3321,6 +3322,7 @@ while IFS= read -r line; do
         printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32010,"message":"codex is not installed: no codex on PATH"}}}}\n' "$id"
         continue
       fi
+      while [ -e '{root}/start-waits' ]; do sleep 0.05; done
       clone=$(printf '%s' "$line" | sed -n 's/.*"memory_clones":\["\([^"]*\)".*/\1/p')
       if [ -n "$clone" ]; then
         printf '{{"jsonrpc":"2.0","id":%s,"result":{{"agent_session_id":null,"memory":[{{"clone":"%s","chars":120,"cut":true}},{{"clone":"/not/of/the/workspace","chars":7,"cut":false}}]}}}}\n' "$id" "$clone"
@@ -3332,6 +3334,13 @@ while IFS= read -r line; do
     *'"method":"memory.folders"'*)
       [ -e '{root}/memory-slow' ] && sleep 1
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"folders":["{root}/memory-of/workspace",null,"{root}/memory-of/clone"]}}}}\n' "$id" ;;
+    *'"method":"session.close_idle"'*)
+      chat=$(printf '%s' "$line" | sed -n 's/.*"chat_id":"\([^"]*\)".*/\1/p')
+      if grep -qs "$chat" '{root}/subagents-at-work'; then
+        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"closed":false,"kept_by":["a subagent"]}}}}\n' "$id"
+      else
+        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"closed":true}}}}\n' "$id"
+      fi ;;
     *) [ -n "$id" ] && printf '{{"jsonrpc":"2.0","id":%s,"result":{{"closed":true}}}}\n' "$id" ;;
   esac
 done
@@ -26474,7 +26483,7 @@ async fn a_codex_update_renews_idle_chats_and_lets_a_working_chat_finish() {
             })
             .count()
     };
-    d.chats.agent_updated(AgentKind::Codex).await;
+    d.chats.renew_sessions(AgentKind::Codex).await;
     assert_eq!(count("session.close_idle", &idle), 1);
     assert_eq!(count("session.close_idle", &working), 0);
     assert_eq!(
@@ -26502,6 +26511,121 @@ async fn a_codex_update_renews_idle_chats_and_lets_a_working_chat_finish() {
         assert_eq!(count("session.close_idle", id), 1);
         assert_eq!(count("session.start", id), 2);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_setting_renews_idle_chats_and_never_cuts_a_subagent_at_work() {
+    use chauffeur_protocol::client::SettingsUpdate;
+    let f = fixture(49383);
+    let d = &f.daemon;
+    let log = f.root.join("settings-sessions.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("settings-change".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let resting = new_chat(d, &ws.id).await.id;
+    let delegating = new_chat(d, &ws.id).await.id;
+    for id in [&resting, &delegating] {
+        d.chats.send(id, "first message").await.unwrap();
+    }
+    let at_work = f.root.join("subagents-at-work");
+    std::fs::write(&at_work, &delegating).unwrap();
+    let count = |method: &str, chat_id: &str| {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|line| {
+                line.contains(&format!(r#""method":"{method}""#)) && line.contains(chat_id)
+            })
+            .count()
+    };
+
+    chauffeurd::preferences::set(
+        d,
+        SettingsUpdate {
+            prompt_suggestions: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(count("session.stop", &resting), 0);
+    assert_eq!(count("session.stop", &delegating), 0);
+
+    // The session whose subagent works goes on, a message included.
+    d.chats.send(&delegating, "meanwhile").await.unwrap();
+    assert_eq!(count("session.start", &delegating), 1);
+
+    // Each takes the setting at its first message at rest.
+    std::fs::remove_file(&at_work).unwrap();
+    for id in [&resting, &delegating] {
+        d.chats.send(id, "next message").await.unwrap();
+        assert_eq!(count("session.start", id), 2);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_starting_while_a_setting_or_its_repos_change_takes_the_change_next() {
+    use chauffeur_protocol::client::SettingsUpdate;
+    let f = fixture(49387);
+    let d = &f.daemon;
+    let log = f.root.join("starting-sessions.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("starting".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_chat(d, &ws.id).await.id;
+    let starts = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .matches(r#""method":"session.start""#)
+            .count()
+    };
+    let waits = f.root.join("start-waits");
+    // Sends a message whose session starts, and lets it finish only once `change` is over.
+    let started_across =
+        async |text: &'static str, change: std::pin::Pin<Box<dyn Future<Output = ()> + '_>>| {
+            let before = starts();
+            std::fs::write(&waits, "").unwrap();
+            let (daemon, id) = (d.clone(), chat.clone());
+            let sent = tokio::spawn(async move { daemon.chats.send(&id, text).await });
+            eventually("the session starts", || starts() == before + 1).await;
+            change.await;
+            std::fs::remove_file(&waits).unwrap();
+            sent.await.unwrap().unwrap();
+        };
+
+    let setting = async {
+        let update = SettingsUpdate {
+            prompt_suggestions: Some(false),
+            ..Default::default()
+        };
+        chauffeurd::preferences::set(d, update).await.unwrap();
+    };
+    started_across("first message", Box::pin(setting)).await;
+    // Its session read the old setting: the next message starts another, whose repos change.
+    started_across(
+        "second message",
+        Box::pin(d.chats.repo_added(&ws.id, "shop")),
+    )
+    .await;
+    d.chats.send(&chat, "third message").await.unwrap();
+    assert_eq!(starts(), 3);
+    // Nothing changed since.
+    d.chats.send(&chat, "fourth message").await.unwrap();
+    assert_eq!(starts(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]
