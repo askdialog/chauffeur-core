@@ -1,4 +1,4 @@
-import { expect, spyOn } from "bun:test";
+import { expect, setSystemTime, spyOn } from "bun:test";
 import type { InboxLater, WorkspaceInfo } from "@chauffeur/protocol";
 import { act } from "react";
 import { domTest } from "@/test/dom";
@@ -9,6 +9,8 @@ const labels = () => items().map((one) => one.textContent!);
 const pickItem = (label: string) => act(async () => items().find((one) => one.textContent!.startsWith(label))!.click());
 
 async function daemon() {
+  // In an hour is still today: past eleven at night, it is said otherwise.
+  setSystemTime(new Date(2026, 10, 3, 14, 0));
   const { client, useApp } = await import("@/state/app");
   const { useToasts } = await import("@/state/toasts");
   const sent: Array<{ key: string; until?: string }> = [];
