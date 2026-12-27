@@ -3,13 +3,14 @@
 // subagent's own tasks sit under it, indented, with a guide line.
 
 import { ChevronDown, ChevronRight, Square, Terminal, Users, Workflow } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type TaskView, taskStep } from "@/lib/chat";
 import { formatElapsed } from "@/lib/format";
 import { errorMessage } from "@/lib/rpc";
 import { compactTasks, foldedSummary, MAX_TASK_INDENT, nestTasks, taskLines, tasksHeader } from "@/lib/tasks";
 import { client, toast } from "@/state/app";
 import { Button, cx } from "../ui";
+import { useNow } from "../useNow";
 
 export function TasksPanel({
   chatId,
@@ -30,18 +31,18 @@ export function TasksPanel({
   const [expanded, setExpanded] = useState<boolean | null>(null);
   const hasTasks = tasks.length > 0;
   useLayoutEffect(() => {
-    const parent = container.current?.parentElement;
-    if (!parent) return;
-    const measure = () => setHeight(parent.getBoundingClientRect().height);
+    const column = container.current?.closest("[data-chat-column]");
+    if (!column) return;
+    const measure = () => setHeight(column.getBoundingClientRect().height);
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(parent);
+    observer.observe(column);
     return () => observer.disconnect();
   }, [hasTasks]);
   const compact = compactTasks(height, awaitingInput);
   const open = expanded ?? !compact;
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
-  const now = useNow(tasks.length > 0);
+  const now = useNow(tasks.length > 0 ? 1000 : null);
   const trees = useMemo(() => nestTasks(tasks), [tasks]);
   if (tasks.length === 0) return null;
   const header = tasksHeader(trees);
@@ -173,16 +174,4 @@ function TaskRow({
  * Stopping a subagent with tasks of its own, as Claude Code does it (seen 2026-10-18): the
  * commands it left running stop with it, the subagents it started go on.
  */
-const OWN_TASKS_ON_STOP = "Stop this subagent: the commands it left running stop with it, the subagents it started keep running";
-
-/** The time now, every second while `live`. */
-function useNow(live: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!live) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [live]);
-  return now;
-}
+export const OWN_TASKS_ON_STOP = "Stop this subagent: the commands it left running stop with it, the subagents it started keep running";

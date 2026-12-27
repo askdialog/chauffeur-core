@@ -10,6 +10,7 @@ import {
   MIN_PANE,
   moveToMain,
   openSide,
+  openTasksOnce,
   panes,
   parseLayouts,
   serializeLayouts,
@@ -39,10 +40,10 @@ describe("a file named in a view opens beside it", () => {
   });
 
   test("in the side pane where it is, replacing its view", () => {
-    const opened = filesBeside(withSide("terminal", "bottom"), "board", "board", false);
+    const opened = filesBeside(withSide("terminal", "bottom"), "tasks", "tasks", false);
     expect(opened?.layout.side).toBe("files");
     expect(opened?.layout.position).toBe("bottom");
-    expect(opened?.main).toBe("board");
+    expect(opened?.main).toBe("tasks");
   });
 
   test("in the main pane when the view naming it is on the side, or the split waits", () => {
@@ -121,6 +122,34 @@ describe("which view goes where", () => {
   });
 });
 
+describe("the Tasks view opens by itself", () => {
+  test("once, on the right of the view shown; closed, it stays so, after a restart too", () => {
+    const opened = openTasksOnce({ ...DEFAULT_LAYOUT, position: "bottom" }, "chat");
+    expect(opened?.main).toBe("chat");
+    expect(opened?.layout).toMatchObject({ side: "tasks", position: "right" });
+    const closed = closeSide(opened!.layout);
+    expect(openTasksOnce(closed, "chat")).toBeNull();
+    expect(openTasksOnce(parseLayouts(serializeLayouts({ ws: closed })).ws, "chat")).toBeNull();
+    // Still one shortcut away.
+    expect(toggleSide(closed, "chat").layout.side).toBe("tasks");
+  });
+
+  test("not in place of a view on the side, nor when it shows already", () => {
+    expect(openTasksOnce(withSide("terminal"), "chat")).toBeNull();
+    expect(openTasksOnce(DEFAULT_LAYOUT, "tasks")).toBeNull();
+    // Neither counts: it may open later.
+    expect(openTasksOnce(closeSide(withSide("terminal")), "chat")).not.toBeNull();
+  });
+
+  test("not once the user had it on the side, closed since or given up for another view", () => {
+    const byHand = openSide(DEFAULT_LAYOUT, "chat", "tasks", "bottom").layout;
+    expect(openTasksOnce(closeSide(byHand), "chat")).toBeNull();
+    expect(openTasksOnce(closeSide(openSide(byHand, "chat", "diff", "right").layout), "chat")).toBeNull();
+    const board = parseLayouts('{"ws":{"side":"board"}}').ws;
+    expect(openTasksOnce(closeSide(board), "chat")).toBeNull();
+  });
+});
+
 describe("sizes", () => {
   test("a window too narrow for two panes collapses a split on the right, not one below", () => {
     const narrow = MIN_PANE.right * 2 + DIVIDER - 1;
@@ -179,11 +208,35 @@ describe("kept per workspace", () => {
     expect(LAYOUTS_KEY).toBe("chauffeur.splitLayouts");
   });
 
-  test("the Board view is kept on the side and as the view ⌘\\ reopens; a layout saved before it still loads", () => {
-    const board = { ...withSide("board", "right"), last: "board" as const };
-    expect(parseLayouts(serializeLayouts({ ws: board }))).toEqual({ ws: board });
+  test("the Tasks view is kept on the side and as the view ⌘\\ reopens; a layout saved before it still loads", () => {
+    const tasks = openSide(DEFAULT_LAYOUT, "chat", "tasks", "right").layout;
+    expect(tasks).toMatchObject({ side: "tasks", last: "tasks" });
+    expect(parseLayouts(serializeLayouts({ ws: tasks }))).toEqual({ ws: tasks });
     const before = '{"ws":{"side":"terminal","last":"terminal","position":"bottom","size":{"right":0.5,"bottom":0.3}}}';
     expect(parseLayouts(before)).toEqual({ ws: { side: "terminal", last: "terminal", position: "bottom", size: { right: 0.5, bottom: 0.3 } } });
+  });
+
+  test("a version from before the Tasks view finds the pane it knew, on the side or closed", () => {
+    // What it did with a view's name: one it did not know was dropped.
+    const known = ["chat", "board", "diff", "files", "terminal", "processes", "database", "agent_context", "routine"];
+    const before = (text: string) => Object.values(JSON.parse(text) as Record<string, { side: string | null; last: string }>)
+      .map(({ side, last }) => [side && known.includes(side) ? side : null, known.includes(last) ? last : "terminal"]);
+    const tasks = openSide(DEFAULT_LAYOUT, "chat", "tasks", "right").layout;
+    expect(before(serializeLayouts({ on: tasks, closed: closeSide(tasks), other: withSide("diff") }))).toEqual([["board", "board"], [null, "board"], ["diff", "diff"]]);
+  });
+
+  test("a Board closed before the Tasks view came counts as the view closed: it does not open by itself", () => {
+    const { ws } = parseLayouts('{"ws":{"side":null,"last":"board"}}');
+    expect(openTasksOnce(ws, "chat")).toBeNull();
+    expect(openTasksOnce(parseLayouts('{"ws":{"side":null,"last":"diff"}}').ws, "chat")).not.toBeNull();
+  });
+
+  test("a layout saved with the Board shows the Tasks view in its place", () => {
+    const saved = '{"on":{"side":"board","last":"board","position":"bottom","size":{"right":0.5,"bottom":0.3}},"closed":{"side":null,"last":"board"}}';
+    expect(parseLayouts(saved)).toMatchObject({
+      on: { side: "tasks", last: "tasks", position: "bottom", size: { right: 0.5, bottom: 0.3 } },
+      closed: { side: null, last: "tasks" },
+    });
   });
 
   test("anything unreadable falls back to the defaults", () => {

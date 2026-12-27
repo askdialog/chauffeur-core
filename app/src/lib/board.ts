@@ -1,10 +1,10 @@
-// A workspace's board as the Board tab shows it (docs/adr/workspace-board.md): read with
+// A workspace's board as its Tasks view shows it (docs/adr/workspace-board.md): read with
 // `board.get`, then replaced by each `board_updated`; the operation of `board.update` each of the
-// tab's gestures on a step sends, and its note as the user edits it. And its progress, `done/total`,
-// on the tab's label and on the workspace's sidebar row (there from `WorkspaceInfo.board_progress`).
+// view's gestures on a step sends, and its note as the user edits it.
 
-import { type Board, type BoardNote, type BoardOp, type BoardStep, type ChatProgress, ErrorCode, type WorkspaceState } from "@chauffeur/protocol";
+import { type Board, type BoardNote, type BoardOp, type BoardStep, ErrorCode, type WorkspaceState } from "@chauffeur/protocol";
 import { errorMessage, RpcCallError } from "./rpc";
+import type { EditedStep } from "./workspaceTasks";
 
 /** The board as last read: on its way, read, or why it could not be. */
 export type BoardLoad = { status: "loading" } | { status: "ready"; board: Board } | { status: "error"; message: string };
@@ -47,31 +47,17 @@ export function plannedText(day: string, now: Date): string {
   return date.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) });
 }
 
-/** A board's done steps of all, `total` 0 without steps, which `boardCount` shows as nothing. */
-export function boardProgress(board: Board): ChatProgress {
-  return { done: board.steps.filter((step) => step.status === "done").length, total: board.steps.length };
-}
-
 /** What is left to do or to follow. */
 export const openSteps = (board: Board): BoardStep[] => board.steps.filter((step) => step.status !== "done");
 
-export type BoardCount = { text: string; tip: string };
-
-/** The Board tab's and the sidebar row's count: done steps of all; nothing while the board has no steps. */
-export function boardCount(progress: ChatProgress | undefined): BoardCount | null {
-  if (!progress || progress.total <= 0) return null;
-  const { done, total } = progress;
-  return { text: `${done}/${total}`, tip: `Board: ${done} of ${total} ${total === 1 ? "step" : "steps"} done` };
-}
-
 /**
- * Why the board cannot be changed in the tab: the daemon refuses it unless the workspace is ready,
+ * Why the board cannot be changed in the view: the daemon refuses it unless the workspace is ready,
  * and a moved workspace's board is changed on its machine, which must answer (`unreachable`).
  */
 export function boardLock(state: WorkspaceState, unreachable: boolean): string | null {
-  if (state === "creating") return "This workspace is not ready yet: its board can be changed once it is.";
-  if (state !== "ready") return "This workspace is archived: restore it to change its board.";
-  if (unreachable) return "The machine this workspace runs on does not answer: its board can be changed once it does.";
+  if (state === "creating") return "This workspace is not ready yet: its steps and note can be changed once it is.";
+  if (state !== "ready") return "This workspace is archived: restore it to change its steps and note.";
+  if (unreachable) return "The machine this workspace runs on does not answer: its steps and note can be changed once it does.";
   return null;
 }
 
@@ -91,23 +77,67 @@ export function editOp(step: BoardStep, text: string, plannedOn: string): BoardO
   return op.text === undefined && op.planned_on === undefined ? null : op;
 }
 
+type StepFields = { text: string; day: string };
+
+/** What the user typed in a field of a step, and what it read when they began to. */
+type Typed = { now: string; over: string };
+
+/** A step as the user edits it: the fields they typed in, whether its Save is on its way, and why the last one was refused. */
+export type StepDraft = { from: EditedStep; typed: Partial<Record<keyof StepFields, Typed>>; saving: boolean; error: string | null };
+
+const fieldsOf = (step: BoardStep): StepFields => ({ text: step.text, day: step.planned_on ?? "" });
+
+/** The fields as the editor shows them: what the user typed, else what the step now reads. */
+export function draftFields({ typed }: StepDraft, step: BoardStep): StepFields {
+  const { text, day } = fieldsOf(step);
+  return { text: typed.text?.now ?? text, day: typed.day?.now ?? day };
+}
+
+export function typeInto(draft: StepDraft, step: BoardStep, field: keyof StepFields, now: string): StepDraft {
+  const over = draft.typed[field]?.over ?? fieldsOf(step)[field];
+  return { ...draft, typed: { ...draft.typed, [field]: { now, over } } };
+}
+
+/** What became of the step meanwhile, by an agent or another window, that Save would undo; null for nothing. */
+export function meanwhile(draft: StepDraft, steps: BoardStep[], today: Date): string | null {
+  const step = steps.find(({ id }) => id === draft.from.step.id);
+  if (!step) return "Removed from the board meanwhile: Save adds it again.";
+  const { text, day } = fieldsOf(step);
+  const undone = (typed: Typed | undefined, reads: string) => !!typed && reads !== typed.over && reads !== typed.now.trim();
+  const changed = [
+    undone(draft.typed.text, text) && `reads “${text}”`,
+    undone(draft.typed.day, day) && (day ? `is planned ${plannedText(day, today)}` : "has no planned day"),
+  ].filter(Boolean);
+  return changed.length > 0 ? `Changed meanwhile: it now ${changed.join(" and ")}. Save replaces that with yours.` : null;
+}
+
+/** What Save sends: the fields that differ from the board's, nothing when none does; a step removed meanwhile is added again. */
+export function saveOp(draft: StepDraft, steps: BoardStep[]): BoardOp | null {
+  const { step: was, place } = draft.from;
+  const now = steps.find((step) => step.id === was.id);
+  const { text, day } = draftFields(draft, now ?? was);
+  if (now) return editOp(now, text, day);
+  return { op: "add", text, ...(day ? { planned_on: day } : {}), position: Math.min(place, steps.length) };
+}
+
+const placeOf = (steps: BoardStep[], id: string) => steps.findIndex((step) => step.id === id);
+
 /** Where a step dragged over another would land, as `moveOp` puts it: above it coming from below, else below. */
 export function dropSide(steps: BoardStep[], dragged: string | null, over: string): "above" | "below" | null {
   if (!dragged || dragged === over) return null;
-  const index = (id: string) => steps.findIndex((step) => step.id === id);
-  return index(dragged) > index(over) ? "above" : "below";
+  return placeOf(steps, dragged) > placeOf(steps, over) ? "above" : "below";
 }
 
-/** A step moved up, down or dropped on another: to that place; nothing when it would not move. */
-export function moveOp(steps: BoardStep[], id: string, to: number): BoardOp | null {
-  const from = steps.findIndex((step) => step.id === id);
-  if (from < 0 || to < 0 || to >= steps.length || to === from) return null;
-  return { op: "move", id, position: to };
+/** A step moved past another, or dropped on it: to that one's place on the board; nothing when it would not move. */
+export function moveOp(steps: BoardStep[], id: string, past: string): BoardOp | null {
+  const from = placeOf(steps, id);
+  const position = placeOf(steps, past);
+  return from < 0 || position < 0 || position === from ? null : { op: "move", id, position };
 }
 
 /**
- * A refused change as the tab says it: what failed, then the daemon's reason, without the number
- * of the operation in its batch (`operation 1 (edit): `), since the tab sends one at a time.
+ * A refused change as the view says it: what failed, then the daemon's reason, without the number
+ * of the operation in its batch (`operation 1 (edit): `), since the view sends one at a time.
  */
 export function refusalText(what: string, message: string): string {
   return `${what}: ${message.replace(/^operation \d+ \([a-z_]+\): /, "")}`;

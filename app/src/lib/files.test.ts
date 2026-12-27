@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ancestors, besideDocument, besideFileRef, buildIndex, buildTree, exactFileRef, filesEndingWith, filterFiles, imagePath, resolveDocumentRef, resolveFileRef, resolveWorkspacesPath, unlistedFileRefs } from "./files";
+import { ancestors, besideDocument, besideFileRef, buildIndex, buildTree, exactFileRef, filesEndingWith, filterFiles, imagePath, relativeTo, resolveDocumentRef, resolveFileRef, resolveWorkspacesPath, unlistedFileRefs } from "./files";
 
 const index = buildIndex([
   {
@@ -149,4 +149,10 @@ test("an image a document names is read from the document's folder, an absolute 
   expect(imagePath("../a.png", "web/docs/guide.md")).toBe("web/docs/../a.png");
   expect(imagePath("/tmp/a.png", "web/docs/guide.md")).toBe("/tmp/a.png");
   expect(imagePath("file:///tmp/a.png", "web/docs/guide.md")).toBe("file:///tmp/a.png");
+});
+
+test("a text names the files of a folder from it, however macOS spells the folder", () => {
+  expect(relativeTo("/tmp/ws", "Read /private/tmp/ws/web/a.ts and /tmp/ws/b.md")).toBe("Read web/a.ts and b.md");
+  expect(relativeTo("/tmp/ws/", "/tmp/ws2/a.ts")).toBe("/tmp/ws2/a.ts");
+  expect(relativeTo(null, "/tmp/ws/a.ts")).toBe("/tmp/ws/a.ts");
 });

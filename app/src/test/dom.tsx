@@ -77,6 +77,20 @@ async function withDom(run: (dom: DomTest) => Promise<void>) {
   }
 }
 
+/**
+ * Tab as a browser does it, which this DOM does not: unless the page keeps the key, the focus goes to the next
+ * control of the page, or to the one before.
+ */
+export async function pressTab(shiftKey = false) {
+  await act(async () => {
+    const from = document.activeElement as HTMLElement;
+    if (!from.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true }))) return;
+    const controls = [...document.querySelectorAll<HTMLElement>("button, input, textarea, select, a[href], [contenteditable=true], [tabindex]")]
+      .filter((control) => control.tabIndex >= 0 && !control.hasAttribute("disabled"));
+    controls[controls.indexOf(from) + (shiftKey ? -1 : 1)]?.focus();
+  });
+}
+
 export function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => { resolve = done; });

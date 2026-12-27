@@ -120,7 +120,8 @@ export const SHORTCUTS: Record<Id, Shortcut> = {
   "view.terminal": { label: "The Terminal view", where: "A workspace", mac: ["⌥⌘4"], other: ["⌥4"], terminal: "app" },
   "view.database": { label: "The Database view", where: "A workspace", mac: ["⌥⌘6"], other: ["⌥6"], terminal: "app" },
   "view.processes": { label: "The Processes view", where: "A workspace", mac: ["⌥⌘5"], other: ["⌥5"], terminal: "app" },
-  "view.board": { label: "The Board view", where: "A workspace", mac: ["⌥⌘7"], other: ["⌥7"], terminal: "app" },
+  // Named after the Board, which the Tasks view replaced: the id is part of `settings.toml`.
+  "view.board": { label: "The Tasks view", where: "A workspace", mac: ["⌥⌘7"], other: ["⌥7"], terminal: "app" },
   "view.agent_context": { label: "The Agent context view", where: "A workspace", mac: ["⌥⌘8"], other: ["⌥8"], terminal: "app" },
   "chat.find": { label: "Find in the chat", where: "A chat", mac: ["⌘F"], fixed: true },
   "find.step": { label: "Next or previous match", where: "A chat's find bar", mac: ["⌘G", "⇧⌘G"], fixed: true },
@@ -443,7 +444,7 @@ const VIEW_KEYS: Array<[ViewId, Id]> = [
   ["terminal", "view.terminal"],
   ["processes", "view.processes"],
   ["database", "view.database"],
-  ["board", "view.board"],
+  ["tasks", "view.board"],
   ["agent_context", "view.agent_context"],
 ];
 
@@ -454,7 +455,7 @@ export function viewShortcut(view: ViewId): Id {
 
 /**
  * The view a key press shows, from `current`, the view in use: by default ⌥⌘1–7 (Alt+1–7
- * outside macOS) show Chat, Diff, Files, Terminal, Processes, Database or Board; ⌃` (Ctrl+`
+ * outside macOS) show Chat, Diff, Files, Terminal, Processes, Database or Tasks; ⌃` (Ctrl+`
  * outside macOS) the Terminal, and from there the Chat again. The terminal and the editors leave them to the app.
  */
 export function viewKey(event: Press & Pick<Event, "target">, current: ViewId, mac = isMac, overrides = active): ViewId | null {

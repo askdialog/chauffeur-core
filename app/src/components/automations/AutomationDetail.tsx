@@ -118,7 +118,7 @@ export function AutomationDetail({ routine: told }: { routine: RoutineInfo }) {
           >
             <Play size={12} /> Run now
           </Button>
-          <Button size="sm" onClick={() => selectWorkspace(routine.workspace_id)} aria-label="Open workspace" title="Open its workspace: its conversations, files and board">
+          <Button size="sm" onClick={() => selectWorkspace(routine.workspace_id)} aria-label="Open workspace" title="Open its workspace: its conversations, tasks and files">
             <ArrowUpRight size={12} /> {wide && "Open workspace"}
           </Button>
           {workspace && !archived && (

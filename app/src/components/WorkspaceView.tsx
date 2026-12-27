@@ -35,6 +35,7 @@ import { HistoryButtons } from "./HistoryButtons";
 import { ArchiveDialog, archiveWorkspace } from "./ArchiveDialog";
 import { TransferBanner } from "./TransferBanner";
 import { CreatePrDialog, MergeDialog } from "./PrDialogs";
+import { TasksProvider } from "./tasks/TasksProvider";
 import { TicketResults, useTicketSearch } from "./TicketSearch";
 import { Badge, Button, cx, IconButton, inputClass, Modal, Spinner, StatusDot, workspaceStatus } from "./ui";
 import { WorkspaceViews } from "./WorkspaceViews";
@@ -47,11 +48,13 @@ export function WorkspaceView({ workspace }: { workspace: WorkspaceInfo }) {
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
       <Header workspace={workspace} session={session} />
-      <WorkspaceViews
-        workspace={workspace}
-        session={session}
-        setup={<SetupProgress workspace={workspace} session={session} />}
-      />
+      <TasksProvider workspace={workspace} session={session}>
+        <WorkspaceViews
+          workspace={workspace}
+          session={session}
+          setup={<SetupProgress workspace={workspace} session={session} />}
+        />
+      </TasksProvider>
     </div>
   );
 }

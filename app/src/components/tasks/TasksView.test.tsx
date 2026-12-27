@@ -1,5 +1,6 @@
 import { expect, spyOn } from "bun:test";
 import type { Board, BoardUpdateParams, WorkspaceInfo } from "@chauffeur/protocol";
+import type { WorkspaceSession } from "@/state/session";
 import { boardDaemon } from "@/test/boardDaemon";
 import { deferred, domTest } from "@/test/dom";
 
@@ -22,6 +23,8 @@ const board: Board = {
   note: { text: "Staging is [the preview](https://example.com).\n\n<i>raw</i>", version: 3 },
 };
 
+const EMPTY =
+  "Nothing here yetThe work of this workspace's agents shows here by itself: child workspaces, delegated chats, subagents, and the pull requests to review. What waits for you comes first, and you answer it here.";
 const EDIT = '[data-testid="note-edit"]';
 const TEXT = '[data-testid="note-text"]';
 const SAVE = '[data-testid="note-save"]';
@@ -33,8 +36,22 @@ const noteOf = (params: BoardUpdateParams) => {
   return op.text;
 };
 
+/** What renders a workspace's Tasks view, its folded groups open unless `folded`. */
+async function tasksView(folded = false) {
+  const { TasksProvider } = await import("./TasksProvider");
+  const { TasksView } = await import("./TasksView");
+  const { useOpenGroups } = await import("@/state/tasksView");
+  if (!folded) useOpenGroups.setState({ ws: { next: true, done: true, note: true } });
+  return (shown: WorkspaceInfo, session: WorkspaceSession) => (
+    <TasksProvider workspace={shown} session={session}>
+      <TasksView workspace={shown} session={session} />
+    </TasksProvider>
+  );
+}
+
 const steps = () => [...document.querySelectorAll("[data-step]")].map((row) => [row.getAttribute("data-status"), row.textContent]);
-/** The operations of each `board.update` the tab sent, in order. */
+const statusOf = (step: string) => document.querySelector(`[data-step="${step}"]`)?.getAttribute("data-status");
+/** The operations of each `board.update` the view sent, in order. */
 const sent = (daemon: { updates: () => BoardUpdateParams[] }) => daemon.updates().map((params) => params.ops);
 const answered = (change: (steps: Board["steps"]) => Board["steps"]): Board => ({ ...board, steps: change(board.steps) });
 const key = (selector: string, key: string) => {
@@ -45,21 +62,23 @@ const key = (selector: string, key: string) => {
 const menuItem = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent?.trim() === label);
 
-domTest("the tab waits for the board, then shows its steps in order and its note", file, async ({ render, until }) => {
+domTest("the view waits for the board, then shows its steps to come in order, those done after, and its note", file, async ({ render, until }) => {
   const daemon = await boardDaemon(async () => board);
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     expect(document.querySelector('[data-testid="board-loading"]')).not.toBeNull();
     daemon.send({ type: "replayed" });
-    await until(() => !!document.querySelector('[data-testid="board-panel"]'));
+    await until(() => steps().length === 4);
+    expect(document.querySelector('[data-testid="board-loading"]')).toBeNull();
     const planned = new Date(2026, 11, 2).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
     expect(steps()).toEqual([
-      ["done", expect.stringMatching(/^Done: Ship ticket 1Done .+$/)],
       ["in_progress", `In progress: Test on stagingIn progress · Planned ${planned}`],
       ["blocked", "Blocked: <b>Wait</b> for the reviewBlocked"],
       ["pending", "Pending: Ship ticket 2"],
+      ["done", expect.stringMatching(/^Done: Ship ticket 1Done .+$/)],
     ]);
+    expect([...document.querySelectorAll('section[aria-label="Next"] [data-step]')].map((row) => row.getAttribute("data-step"))).toEqual(["s2", "s3", "s4"]);
     // A step's text is text: its markup reads literally.
     expect(document.querySelector("[data-step] b")).toBeNull();
     const note = document.querySelector('section[aria-label="Note"]');
@@ -76,8 +95,8 @@ domTest("an image of the note is loaded from the workspace's folder", file, asyn
   const { client } = await import("@/state/app");
   const url = spyOn(client, "httpUrl").mockImplementation((route) => `http://daemon.test${route}?token=test`);
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => !!document.querySelector('section[aria-label="Note"] img'));
     expect(document.querySelector('section[aria-label="Note"] img')?.getAttribute("src")).toBe(
@@ -89,20 +108,21 @@ domTest("an image of the note is loaded from the workspace's folder", file, asyn
   }
 });
 
-domTest("a board without steps or note says the agent starts one, and Add a note writes its first note", file, async ({ render, click, fill, until }) => {
+domTest("an empty view says what will show there, and Add a note writes the board's first note", file, async ({ render, click, fill, until }) => {
   const empty: Board = { steps: [], note: { text: "", version: 0 } };
   const daemon = await boardDaemon(async () => empty, async (params) => ({ ...empty, note: { text: noteOf(params), version: 1 } }));
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView(true);
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
-    await until(() => document.body.textContent === "No board yet: the agent starts one when the work spans several steps. Add step Add a note");
+    await until(() => document.body.textContent === `${EMPTY} Add step Add a note`);
     await click(EDIT);
     expect(editor()?.value).toBe("");
     await fill(TEXT, "Staging is *down* until Monday.");
     await click(SAVE);
     await until(() => !editor());
     expect(daemon.updates()).toEqual([{ workspace: "ws", ops: [{ op: "set_note", text: "Staging is *down* until Monday.", version: 0 }] }]);
+    // Written, it is there to read: its group does not fold on it.
     expect(noteSection()?.querySelector("em")?.textContent).toBe("down");
   } finally {
     daemon.restore();
@@ -117,8 +137,8 @@ domTest("a board that cannot be read says why with the daemon's message, and Try
     return board;
   });
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => document.body.textContent?.includes("Could not read the board") === true);
     expect(document.body.textContent).toContain("could not read .chauffeur/board.json: expected value at line 1");
@@ -134,13 +154,15 @@ domTest("a board that cannot be read says why with the daemon's message, and Try
 domTest("an agent's change shows at once", file, async ({ render, until }) => {
   const daemon = await boardDaemon(async () => board);
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
-    await until(() => steps()[1]?.[0] === "in_progress");
+    await until(() => statusOf("s2") === "in_progress");
     const done = board.steps.map((step) => (step.id === "s2" ? { ...step, status: "done" as const, done_at: "2026-11-30T09:30:00Z" } : step));
     daemon.send({ type: "board_updated", board: { ...board, steps: done } });
-    await until(() => steps()[1]?.[0] === "done");
+    await until(() => statusOf("s2") === "done");
+    // Out of the steps to come, and first of those done.
+    expect(steps().map(([status]) => status)).toEqual(["blocked", "pending", "done", "done"]);
     expect(daemon.reads()).toBe(1);
   } finally {
     daemon.restore();
@@ -150,8 +172,8 @@ domTest("an agent's change shows at once", file, async ({ render, until }) => {
 domTest("the note's Edit opens its markdown, and Save sends it at the version read and shows it rendered", file, async ({ render, click, fill, until }) => {
   const daemon = await boardDaemon(async () => board, async (params) => ({ ...board, note: { text: noteOf(params), version: 4 } }));
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => !!document.querySelector(EDIT));
     await click(EDIT);
@@ -173,8 +195,8 @@ domTest("the note's Edit opens its markdown, and Save sends it at the version re
 domTest("Cancel leaves the note as it was", file, async ({ render, click, fill, until }) => {
   const daemon = await boardDaemon(async () => board, async () => board);
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => !!document.querySelector(EDIT));
     await click(EDIT);
@@ -203,8 +225,8 @@ domTest("a note changed meanwhile refuses the save, shows the current note and k
     return { ...board, note: { text: noteOf(params), version: 6 } };
   });
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => !!document.querySelector(EDIT));
     await click(EDIT);
@@ -232,8 +254,8 @@ domTest("a refused note shows the daemon's message and keeps the text, which can
     throw new RpcCallError("board.update", { code: 400, message });
   });
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => !!document.querySelector(EDIT));
     await click(EDIT);
@@ -253,8 +275,8 @@ domTest("a refused note shows the daemon's message and keeps the text, which can
 domTest("the board updating live leaves the text being edited as it is", file, async ({ render, click, fill, until }) => {
   const daemon = await boardDaemon(async () => board, async () => board);
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => !!document.querySelector(EDIT));
     await click(EDIT);
@@ -267,27 +289,27 @@ domTest("the board updating live leaves the text being edited as it is", file, a
   }
 });
 
-domTest("the text being edited, and its Save on its way, are kept while the tab is hidden", file, async ({ render, click, fill, until }) => {
+domTest("the text being edited, and its Save on its way, are kept while the view is hidden", file, async ({ render, click, fill, until }) => {
   const answered = deferred<void>();
   const daemon = await boardDaemon(async () => board, async (params) => {
     await answered.promise;
     return { ...board, note: { text: noteOf(params), version: 4 } };
   });
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => !!document.querySelector(EDIT));
     await click(EDIT);
     await fill(TEXT, "Mine");
     await render(<div />);
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    await render(view(workspace, daemon.session));
     expect(editor()?.value).toBe("Mine");
-    // Shown again, the tab does not take the focus.
+    // Shown again, the view does not take the focus.
     expect(document.activeElement).not.toBe(editor());
     await click(SAVE);
     await render(<div />);
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    await render(view(workspace, daemon.session));
     expect(editor()?.readOnly).toBe(true);
     answered.resolve();
     await until(() => !editor());
@@ -305,18 +327,18 @@ domTest("an archived workspace's note, or a board that could not be read, offers
     return answer;
   });
   try {
-    const { BoardPanel } = await import("./BoardPanel");
+    const view = await tasksView();
     const archived: WorkspaceInfo = { ...workspace, state: "archived", archived_at: "2026-11-30T09:00:00Z" };
-    await render(<BoardPanel workspace={archived} session={daemon.session} />);
+    await render(view(archived, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => !!noteSection());
     expect(document.querySelector(EDIT)).toBeNull();
     answer = { steps: [], note: { text: "", version: 0 } };
     daemon.session.readBoard();
-    await until(() => document.body.textContent === "This workspace is archived: restore it to change its board.No board yet: the agent starts one when the work spans several steps.");
+    await until(() => document.body.textContent === "This workspace is archived: restore it to change its steps and note.Nothing here");
     expect(document.querySelector("button")).toBeNull();
     answer = null;
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    await render(view(workspace, daemon.session));
     daemon.session.readBoard();
     await until(() => document.body.textContent?.includes("Could not read the board") === true);
     expect(document.querySelector(EDIT)).toBeNull();
@@ -325,12 +347,12 @@ domTest("an archived workspace's note, or a board that could not be read, offers
   }
 });
 
-domTest("a step's checkbox marks it done or pending, and the tab shows the board board.update answers", file, async ({ render, click, until }) => {
+domTest("a step's checkbox marks it done or pending, and the view shows the board board.update answers", file, async ({ render, click, until }) => {
   const daemon = await boardDaemon(async () => board, async ({ ops: [op] }) =>
     answered((steps) => steps.map((step) => (op.op === "set_status" && step.id === op.id ? { ...step, status: op.status } : step))));
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => steps().length === 4);
     expect(document.querySelector('[data-step="s1"] [role="checkbox"]')?.getAttribute("aria-checked")).toBe("true");
@@ -346,9 +368,9 @@ domTest("a step's checkbox marks it done or pending, and the tab shows the board
 domTest("a step's menu sets any status, moves it up or down and removes it", file, async ({ render, click, until }) => {
   const daemon = await boardDaemon(async () => board, async () => board);
   try {
-    const { BoardPanel } = await import("./BoardPanel");
+    const view = await tasksView();
     const { act } = await import("react");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => steps().length === 4);
     const choose = async (step: string, label: string) => {
@@ -362,20 +384,27 @@ domTest("a step's menu sets any status, moves it up or down and removes it", fil
     // The status it already has changes nothing.
     await choose("s3", "Blocked");
     await choose("s4", "In progress");
-    await choose("s2", "Move up");
+    await choose("s3", "Move up");
     await choose("s2", "Move down");
     await choose("s3", "Delete");
+    // Done, a step no longer has a place among those to come: it is put back there, or removed.
+    await choose("s1", "Pending");
     expect(sent(daemon)).toEqual([
       [{ op: "set_status", id: "s4", status: "blocked" }],
       [{ op: "set_status", id: "s4", status: "in_progress" }],
-      [{ op: "move", id: "s2", position: 0 }],
+      [{ op: "move", id: "s3", position: 1 }],
       [{ op: "move", id: "s2", position: 2 }],
       [{ op: "remove", id: "s3" }],
+      [{ op: "set_status", id: "s1", status: "pending" }],
     ]);
-    // The first step cannot go up, the last cannot go down; the step's status is marked as current.
-    await click('[data-step="s1"] [data-step-menu]');
+    // The first step to come cannot go up, the last cannot go down; the step's status is marked as current.
+    await click('[data-step="s2"] [data-step-menu]');
     expect(menuItem("Move up")?.getAttribute("aria-disabled")).toBe("true");
+    expect(menuItem("In progress")?.getAttribute("aria-current")).toBe("true");
+    await click('[data-step="s2"] [data-step-menu]');
+    await click('[data-step="s1"] [data-step-menu]');
     expect(menuItem("Done")?.getAttribute("aria-current")).toBe("true");
+    expect(menuItem("Move up") ?? menuItem("Move down")).toBeUndefined();
   } finally {
     daemon.restore();
   }
@@ -384,8 +413,8 @@ domTest("a step's menu sets any status, moves it up or down and removes it", fil
 domTest("dropping a dragged step on another puts it at that step's place", file, async ({ render, until }) => {
   const daemon = await boardDaemon(async () => board, async () => board);
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => steps().length === 4);
     const { act } = await import("react");
@@ -408,8 +437,8 @@ domTest("a step's text and planned day are edited in place: Enter saves, Escape 
   const daemon = await boardDaemon(async () => board, async () =>
     answered((steps) => steps.map((step) => (step.id === "s2" ? { ...step, text: "Test on prod", planned_on: undefined } : step))));
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => steps().length === 4);
     // Escape leaves the step as it was.
@@ -424,7 +453,10 @@ domTest("a step's text and planned day are edited in place: Enter saves, Escape 
     await fill('[data-step="s2"] [aria-label="Step text"]', "Test on prod");
     await fill('[data-step="s2"] input[aria-label="Planned day"]', "");
     daemon.send({ type: "board_updated", board: answered((steps) => steps.map((step) => (step.id === "s2" ? { ...step, text: "Agent's text" } : step))) });
-    await until(() => document.querySelector('[data-step="s2"]')?.getAttribute("data-status") === "in_progress");
+    await until(() => {
+      const load = daemon.session.state.board;
+      return load.status === "ready" && load.board.steps[1]?.text === "Agent's text" && !!document.querySelector('[data-testid="step-changed"]');
+    });
     expect(document.querySelector<HTMLInputElement>('[aria-label="Step text"]')?.value).toBe("Test on prod");
     key('[data-step="s2"] [aria-label="Step text"]', "Enter");
     await until(() => !document.querySelector('[aria-label="Step text"]'));
@@ -447,6 +479,123 @@ domTest("a step's text and planned day are edited in place: Enter saves, Escape 
   }
 });
 
+const FIELD = '[aria-label="Step text"]';
+const field = () => document.querySelector<HTMLTextAreaElement>(FIELD);
+const groupOf = (step: string) => document.querySelector(`[data-step="${step}"]`)?.closest("section")?.getAttribute("aria-label");
+const stepNow = (id: string, changed: Partial<Board["steps"][number]>) => answered((steps) => steps.map((step) => (step.id === id ? { ...step, ...changed } : step)));
+const editorSays = () => document.querySelector('[data-testid="step-changed"]')?.textContent ?? null;
+
+domTest("a step finished by an agent while it is edited keeps its field, its place and what is typed; saved, it joins those done", file, async ({ render, click, fill, until }) => {
+  const daemon = await boardDaemon(async () => board, async () => stepNow("s4", { text: "Ship ticket 2 and 3", status: "done", done_at: "2026-11-30T10:00:00Z" }));
+  try {
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
+    daemon.send({ type: "replayed" });
+    await until(() => steps().length === 4);
+    await click('[data-step="s4"] [data-step-text]');
+    await fill(FIELD, "Ship ticket 2 and 3");
+    const typing = field();
+    daemon.send({ type: "board_updated", board: stepNow("s4", { status: "done", done_at: "2026-11-30T10:00:00Z" }) });
+    await until(() => statusOf("s4") === "done");
+    expect([field() === typing, document.activeElement === typing, field()?.value, groupOf("s4")]).toEqual([true, true, "Ship ticket 2 and 3", "Next"]);
+    key(FIELD, "Enter");
+    await until(() => !field());
+    expect(sent(daemon)).toEqual([[{ op: "edit", id: "s4", text: "Ship ticket 2 and 3" }]]);
+    expect(groupOf("s4")).toBe("Done");
+    // The other way: one done, put back to do.
+    await click('[data-step="s1"] [data-step-text]');
+    daemon.send({ type: "board_updated", board: stepNow("s1", { status: "pending", done_at: undefined }) });
+    await until(() => statusOf("s1") === "pending");
+    expect([!!field(), groupOf("s1")]).toEqual([true, "Done"]);
+    key(FIELD, "Escape");
+    await until(() => groupOf("s1") === "Next");
+  } finally {
+    daemon.restore();
+  }
+});
+
+domTest("a field another changed while the user edits it is told, with what it now reads; one they left alone shows it", file, async ({ render, click, fill, until }) => {
+  const daemon = await boardDaemon(async () => board, async () => board);
+  try {
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
+    daemon.send({ type: "replayed" });
+    await until(() => steps().length === 4);
+    await click('[data-step="s2"] [data-step-text]');
+    await fill('[data-step="s2"] input[aria-label="Planned day"]', "2026-12-04");
+    daemon.send({ type: "board_updated", board: stepNow("s2", { text: "Test on prod" }) });
+    await until(() => field()?.value === "Test on prod");
+    await fill(FIELD, "Test on both");
+    // They typed over it, having it in front of them.
+    expect(editorSays()).toBeNull();
+    daemon.send({ type: "board_updated", board: stepNow("s2", { text: "Test on prod, then roll out", planned_on: undefined }) });
+    await until(() => editorSays() !== null);
+    expect(field()?.value).toBe("Test on both");
+    expect(editorSays()).toBe("Changed meanwhile: it now reads “Test on prod, then roll out” and has no planned day. Save replaces that with yours.");
+    key(FIELD, "Enter");
+    await until(() => !field());
+    expect(sent(daemon)).toEqual([[{ op: "edit", id: "s2", text: "Test on both", planned_on: "2026-12-04" }]]);
+  } finally {
+    daemon.restore();
+  }
+});
+
+domTest("a step removed while it is edited keeps what is typed, and Save adds it again where it was", file, async ({ render, click, fill, until }) => {
+  const daemon = await boardDaemon(async () => board, async () => board);
+  try {
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
+    daemon.send({ type: "replayed" });
+    await until(() => steps().length === 4);
+    await click('[data-step="s3"] [data-step-text]');
+    await fill(FIELD, "Wait for both reviews");
+    const typing = field();
+    daemon.send({ type: "board_updated", board: answered((steps) => steps.filter((step) => step.id !== "s3")) });
+    await until(() => editorSays() !== null);
+    expect(editorSays()).toBe("Removed from the board meanwhile: Save adds it again.");
+    expect([field() === typing, document.activeElement === typing]).toEqual([true, true]);
+    // Nothing else can be done to a step that is no longer there.
+    expect(document.querySelector('[data-step="s3"] [role="checkbox"], [data-step="s3"] [data-step-menu]')).toBeNull();
+    key(FIELD, "Enter");
+    await until(() => !field());
+    expect(sent(daemon)).toEqual([[{ op: "add", text: "Wait for both reviews", position: 2 }]]);
+  } finally {
+    daemon.restore();
+  }
+});
+
+domTest("a step being edited, its Save refused included, is kept while the view is hidden or its group folded, and does not take the focus back", file, async ({ render, click, fill, until }) => {
+  const { RpcCallError } = await import("@/lib/rpc");
+  const refusal = deferred<void>();
+  const daemon = await boardDaemon(async () => board, async () => {
+    await refusal.promise;
+    throw new RpcCallError("board.update", { code: 400, message: "operation 1 (edit): a step holds at most 500 characters; nothing was changed" });
+  });
+  try {
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
+    daemon.send({ type: "replayed" });
+    await until(() => steps().length === 4);
+    await click('[data-step="s4"] [data-step-text]');
+    await fill(FIELD, "Ship ticket 2 and 3");
+    await click('[data-group="next"] [data-heading]');
+    expect(field()).toBeNull();
+    await click('[data-group="next"] [data-heading]');
+    expect([field()?.value, document.activeElement === field()]).toEqual(["Ship ticket 2 and 3", false]);
+    key(FIELD, "Enter");
+    await until(() => field()?.readOnly === true);
+    await render(<div />);
+    refusal.resolve();
+    await until(() => daemon.reads() === 2);
+    await render(view(workspace, daemon.session));
+    await until(() => !!document.querySelector('[data-step="s4"] [role="alert"]'));
+    expect(document.querySelector('[data-step="s4"] [role="alert"]')?.textContent).toBe("Could not save the step: a step holds at most 500 characters; nothing was changed");
+    expect([field()?.value, field()?.readOnly, document.activeElement === field()]).toEqual(["Ship ticket 2 and 3", false, false]);
+  } finally {
+    daemon.restore();
+  }
+});
+
 domTest("a refused change shows the daemon's message by the step and the board as it is now", file, async ({ render, click, fill, until }) => {
   const { RpcCallError } = await import("@/lib/rpc");
   let now = board;
@@ -457,8 +606,8 @@ domTest("a refused change shows the daemon's message by the step and the board a
     throw new RpcCallError("board.update", { code: 400, message: "operation 1 (set_status): the board has no step s3; nothing was changed" });
   });
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => steps().length === 4);
     // An emptied text: refused, the editor kept open with what was typed.
@@ -472,13 +621,13 @@ domTest("a refused change shows the daemon's message by the step and the board a
     // A step gone meanwhile: its message stays in view, the board read again without it.
     await click('[data-step="s3"] [role="checkbox"]');
     await until(() => steps().length === 3);
-    expect(document.querySelector('[data-testid="board-panel"] [role="alert"]')?.textContent).toBe("Could not change the step's status: the board has no step s3; nothing was changed");
+    expect(document.querySelector('[data-testid="tasks-view"] [role="alert"]')?.textContent).toBe("Could not change the step's status: the board has no step s3; nothing was changed");
   } finally {
     daemon.restore();
   }
 });
 
-domTest("Add step adds one at the end, also on an empty board, which keeps its sentence", file, async ({ render, click, fill, until }) => {
+domTest("Add step adds one at the end, also from the empty view, its field open for the next one", file, async ({ render, click, fill, until }) => {
   let now: Board = { steps: [], note: { text: "", version: 0 } };
   const daemon = await boardDaemon(async () => now, async ({ ops: [op] }) => {
     if (op.op !== "add") throw new Error("not an add");
@@ -486,18 +635,19 @@ domTest("Add step adds one at the end, also on an empty board, which keeps its s
     return now;
   });
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView(true);
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
-    await until(() => document.body.textContent?.includes("No board yet: the agent starts one when the work spans several steps.") === true);
+    await until(() => document.body.textContent?.includes(EMPTY) === true);
     await click('[data-testid="board-add-step"]');
     // Nothing to add yet.
     key('input[aria-label="New step"]', "Enter");
     await fill('input[aria-label="New step"]', "Ship ticket 1");
     key('input[aria-label="New step"]', "Enter");
     await until(() => steps().length === 1);
-    // The field stays open, empty, for the next step.
+    // The field stays open and in use, empty, for the next step, though the view is laid out anew around it.
     expect(document.querySelector<HTMLInputElement>('input[aria-label="New step"]')?.value).toBe("");
+    expect(document.activeElement).toBe(document.querySelector('input[aria-label="New step"]'));
     await fill('input[aria-label="New step"]', "Test on staging");
     key('input[aria-label="New step"]', "Enter");
     await until(() => steps().length === 2);
@@ -512,8 +662,8 @@ domTest("Add step adds one at the end, also on an empty board, which keeps its s
 domTest("an archived workspace's board is read-only and says to restore the workspace to change it", file, async ({ render, click, until }) => {
   const daemon = await boardDaemon(async () => board);
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={{ ...workspace, state: "archived" }} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view({ ...workspace, state: "archived" }, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => steps().length === 4);
     expect(document.querySelector('[data-testid="board-locked"]')).not.toBeNull();
@@ -529,8 +679,8 @@ domTest("an archived workspace's board is read-only and says to restore the work
 domTest("a moved workspace's board is read-only while its machine does not answer", file, async ({ render, until }) => {
   const daemon = await boardDaemon(async () => board);
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={{ ...workspace, moved_to: "worker-1" }} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view({ ...workspace, moved_to: "worker-1" }, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => !!document.querySelector('[role="checkbox"]'));
     daemon.send({ type: "relay", machine: "worker-1", connected: false, error: "no route" });
@@ -545,8 +695,8 @@ domTest("while a step's Save is on its way, its editor is read as sent and a sec
   const answer = deferred<Board>();
   const daemon = await boardDaemon(async () => board, () => answer.promise);
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => steps().length === 4);
     await click('[data-step="s4"] [data-step-text]');
@@ -567,13 +717,13 @@ domTest("while a step's Save is on its way, its editor is read as sent and a sec
 domTest("a note being edited when the workspace is archived stays to be read, and cannot be saved", file, async ({ render, click, fill, until }) => {
   const daemon = await boardDaemon(async () => board, async () => board);
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => !!document.querySelector(EDIT));
     await click(EDIT);
     await fill(TEXT, "Mine");
-    await render(<BoardPanel workspace={{ ...workspace, state: "archived" }} session={daemon.session} />);
+    await render(view({ ...workspace, state: "archived" }, daemon.session));
     await until(() => !!document.querySelector('[data-testid="board-locked"]'));
     expect(editor()?.value).toBe("Mine");
     expect(editor()?.readOnly).toBe(true);
@@ -598,8 +748,8 @@ domTest("a refused change whose board then cannot be read still says why it was 
     },
   );
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => steps().length === 4);
     await click('[data-step="s4"] [role="checkbox"]');
@@ -618,8 +768,8 @@ domTest("Add step closed while its add is on its way still says why it was refus
   });
   const daemon = await boardDaemon(async () => board, () => answer);
   try {
-    const { BoardPanel } = await import("./BoardPanel");
-    await render(<BoardPanel workspace={workspace} session={daemon.session} />);
+    const view = await tasksView();
+    await render(view(workspace, daemon.session));
     daemon.send({ type: "replayed" });
     await until(() => steps().length === 4);
     await click('[data-testid="board-add-step"]');

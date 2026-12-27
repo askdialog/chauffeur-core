@@ -4,58 +4,18 @@
 
 import type { RequestResponse } from "@chauffeur/protocol";
 import { ArrowUpRight, MessageCircleQuestion } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { useShallow } from "zustand/react/shallow";
-import { type ChildRequest, childRequests, childrenNeedingInput } from "@/lib/childRequests";
+import { useRef } from "react";
+import type { ChildRequest } from "@/lib/childRequests";
 import { workspaceName } from "@/lib/format";
-import { errorMessage } from "@/lib/rpc";
-import { client, selectChat, selectWorkspace, toast, useApp } from "@/state/app";
+import { selectChat, selectWorkspace } from "@/state/app";
+import { answerRequest } from "@/state/childRequests";
+import { useSteadyPresses } from "../useSteadyPresses";
 import { RequestCard, WorkspaceIdContext, WorkspacePathContext } from "./ChatItems";
 
-/** The events after which a child's open requests may have changed. */
-const REQUEST_EVENTS = new Set(["question", "permission_request", "mcp_elicitation", "request_resolved", "status_changed"]);
-
-/** The open requests of `workspaceId`'s children, kept up to date while they wait on the user. */
-export function useChildRequests(workspaceId: string): ChildRequest[] {
-  const children = useApp(useShallow((s) => childrenNeedingInput(s.workspaces, workspaceId)));
-  const ids = children.map((c) => c.id).join(",");
-  const [byChild, setByChild] = useState<Record<string, ChildRequest[]>>({});
-
-  useEffect(() => {
-    const list = ids ? ids.split(",") : [];
-    let live = true;
-    const load = (id: string) =>
-      client
-        .call("workspace.wait", { workspace: id, timeout_secs: 0 })
-        .then((result) => live && setByChild((current) => ({ ...current, [id]: childRequests(result) })))
-        .catch(() => {});
-    setByChild((current) => Object.fromEntries(Object.entries(current).filter(([id]) => list.includes(id))));
-    list.forEach((id) => void load(id));
-    if (list.length === 0) return;
-    const subscription = client.subscribe(
-      { all: false, registry: false, workspaces: list, chats: [], ephemeral: false },
-      (envelope) => {
-        const event = envelope.event;
-        if (event.scope === "chat" && REQUEST_EVENTS.has(event.event.type)) void load(event.workspace_id);
-      },
-    );
-    return () => {
-      live = false;
-      subscription.close();
-    };
-  }, [ids]);
-
-  return useMemo(() => children.flatMap((child) => byChild[child.id] ?? []), [children, byChild]);
-}
-
-/** Answers a request shown away from its chat. */
-export function respondTo(chat: string) {
-  return async (requestId: string, response: RequestResponse) => {
-    try {
-      await client.call("chat.respond", { chat, request_id: requestId, response });
-    } catch (error) {
-      toast(`Could not answer: ${errorMessage(error)}`, "error");
-    }
+/** Answers a child's request on its own chat, for its card. */
+export function respondTo(request: ChildRequest) {
+  return async (_: string, response: RequestResponse) => {
+    await answerRequest(request, response);
   };
 }
 
@@ -79,9 +39,10 @@ export function ChildRequestsPanel({
   shownQuestion: string | null;
   onAnswer: (requestId: string) => void;
 }) {
-  if (requests.length === 0) return null;
+  const root = useRef<HTMLDivElement>(null);
+  const steady = useSteadyPresses(root);
   return (
-    <div className="mx-auto max-h-[45vh] w-full max-w-[860px] overflow-y-auto px-5 pb-1" data-testid="child-requests">
+    <div ref={root} {...steady} className="mx-auto max-h-[45vh] w-full max-w-[860px] overflow-y-auto px-5 pb-1" data-testid="child-requests">
       {requests.map((request) => (
         <ChildRequestRow
           key={`${request.chatId}:${request.item.requestId}`}
@@ -97,7 +58,7 @@ export function ChildRequestsPanel({
 function ChildRequestRow({ request, shown, onAnswer }: { request: ChildRequest; shown: boolean; onAnswer: (requestId: string) => void }) {
   const item = request.item;
   const name = workspaceName(request.workspace);
-  const respond = respondTo(request.chatId);
+  const respond = respondTo(request);
   const what = item.kind === "question" ? "asks you" : item.kind === "permission" ? "asks your permission" : "asks you to confirm";
   return (
     <div className="my-1" data-testid="child-request" data-child={request.workspace.id}>

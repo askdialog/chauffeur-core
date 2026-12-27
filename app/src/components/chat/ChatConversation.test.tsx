@@ -1,0 +1,310 @@
+import { expect, spyOn } from "bun:test";
+import type { ChatEvent, ChatInfo, OpenRequest, WorkspaceInfo } from "@chauffeur/protocol";
+import { EditorView } from "@codemirror/view";
+import { type ChatView, emptyChatView, reduceChat } from "@/lib/chat";
+import { domTest, pressTab } from "@/test/dom";
+import { stackLines } from "@/test/layout";
+
+const file = import.meta.path;
+const at = "2026-12-27T10:00:00Z";
+
+const workspace = (id: string, fields: Partial<WorkspaceInfo> = {}): WorkspaceInfo => ({
+  id, slug: id, title: null, path: `/tmp/${id}`, branch: id, parent_id: null, state: "ready", activity: "idle", explore: false, weekly_review: false,
+  tickets: [], port_base: 0, port_count: 0, created_at: at, archived_at: null, last_error: null, unread: false, pinned: false,
+  position: 0, running_tasks: 0, section_id: null, section: null, worktrees: [], ...fields,
+});
+const child = (id: string) => workspace(id, { parent_id: "ws", activity: "needs_input" });
+const chat: ChatInfo = {
+  id: "main", workspace_id: "ws", agent: "claude", model: null, effort: null, fast: false, ultracode: false, permission_mode: "auto",
+  title: null, status: "idle", agent_session_id: "session", created_at: at, running_tasks: 0, closed: false, last_activity_at: at, mcp_servers: [], kind: "chat",
+};
+const question = (request_id: string, text: string): ChatEvent => ({
+  type: "question", request_id, questions: [{ question: text, header: "", multi_select: false, options: [{ label: "Yes", description: "" }, { label: "No", description: "" }] }],
+});
+const permission = (request_id: string, command: string): ChatEvent => ({ type: "permission_request", request_id, tool_name: "Bash", input: { command }, title: null });
+
+let later = 0;
+const now = Date.now;
+Date.now = () => now() + later;
+/** Time for the user to see what just came. */
+const wait = () => void (later += 1000);
+
+/** The conversation of `main`, whose workspace has the children that `asked` says wait, each on its request. */
+async function conversation(render: (children: React.ReactNode) => Promise<void>, draft = "") {
+  stackLines();
+  const { client, useApp } = await import("@/state/app");
+  const { drafts } = await import("@/lib/drafts");
+  const { act } = await import("react");
+  const { ChatConversation } = await import("./ChatPanel");
+  const { VirtuosoMockContext } = await import("react-virtuoso");
+  const asked: Record<string, ChatEvent> = {};
+  const answers: unknown[] = [];
+  const sent: string[] = [];
+  spyOn(client, "subscribe").mockImplementation(() => ({ lastSeq: null, close: () => {} }));
+  spyOn(client, "call").mockImplementation((async (method: string, params: { workspace: string; text: string }) => {
+    if (method === "chat.respond") answers.push(params);
+    if (method === "chat.send") sent.push(params.text);
+    if (method === "workspace.wait") return { workspace: child(params.workspace), chats: [], last_text: null, timed_out: false, open_requests: [{ chat_id: `${params.workspace}-chat`, request: asked[params.workspace] } as OpenRequest] };
+    if (method === "chat.list") return { chats: [] };
+    if (method === "commands.list") return { commands: [] };
+    if (method === "files.list") return [];
+    return {};
+  }) as never);
+  drafts.setText("main", draft);
+  useApp.setState({ workspaces: { ws: workspace("ws") }, chats: { main: chat }, selectedId: "ws" });
+  let own: ChatEvent[] = [];
+  let tasksBeside = false;
+  const show = () => {
+    const status = own.length > 0 ? "needs_input" : "idle";
+    const view = own.reduce<ChatView>((read, event, i) => reduceChat(read, { seq: i + 1, ts: at, event: { scope: "chat", workspace_id: "ws", chat_id: "main", event } }), { ...emptyChatView, status });
+    // The thread draws the rows that fit in its height, which this DOM does not know.
+    return render(
+      <VirtuosoMockContext.Provider value={{ viewportHeight: 900, itemHeight: 100 }}>
+        <ChatConversation chat={{ ...chat, status }} view={view} readOnly={false} archived={false} tasksBeside={tasksBeside} />
+      </VirtuosoMockContext.Provider>,
+    );
+  };
+  const composer = () => document.querySelector<HTMLElement>('[data-testid="composer"]');
+  const prompt = () => document.querySelector<HTMLElement>('[data-testid="question-prompt"]');
+  await show();
+  return {
+    answers, sent, composer, prompt, drafts, useApp,
+    beside: (shown: boolean) => { tasksBeside = shown; return show(); },
+    /** The chat's own agent asks. */
+    ask: (...events: ChatEvent[]) => { own = events; return show(); },
+    /** The children that wait now, each on its request. */
+    children: (waiting: Record<string, ChatEvent>) => act(async () => {
+      Object.assign(asked, waiting);
+      useApp.setState({ workspaces: { ws: workspace("ws"), ...Object.fromEntries(Object.keys(waiting).map((id) => [id, child(id)])) } });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }),
+    type: (text: string) => act(async () => {
+      const box = composer();
+      const editor = box && EditorView.findFromDOM(box);
+      editor?.focus();
+      editor?.dispatch(editor.state.replaceSelection(text), { userEvent: "input.type" });
+    }),
+    press: async (key: string) => {
+      const event = new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      await act(async () => void document.activeElement?.dispatchEvent(event as never));
+      return event.defaultPrevented;
+    },
+    /** A press of the pointer on `target`, there on the screen. */
+    click: (target: Element | null | undefined, [clientX, clientY] = [0, 0]) => act(async () => {
+      for (const type of ["mousedown", "mouseup", "click"]) target?.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, detail: 1, clientX, clientY }) as never);
+    }),
+  };
+}
+
+const answer = (id: string, text: string, option: string) => ({ chat: `${id}-chat`, request_id: `q-${id}`, response: { type: "answer", answers: { [text]: option } } });
+
+domTest("a question that comes while the user writes a message takes none of its keys: it waits for a click, Tab or an arrow", file, async ({ render }) => {
+  const { answers, children, composer, drafts, press, prompt, type } = await conversation(render);
+  await type("Fix the ");
+  expect(document.activeElement === composer()).toBe(true);
+  const fees = { "the-fees": question("q-the-fees", "By country?") };
+  await children({ promo: question("q-promo", "Both at once?"), ...fees });
+  expect(!!composer()).toBe(false);
+  // The caret was on its way to another line of the message.
+  await press("ArrowDown");
+  wait();
+  for (const key of ["2", " ", "Enter", "j"]) await press(key);
+  expect(answers).toEqual([]);
+  expect(prompt()?.textContent).toContain("Your message is kept");
+  expect(drafts.text("main")).toBe("Fix the ");
+  await press("ArrowDown");
+  await press("Enter");
+  expect(answers).toEqual([answer("promo", "Both at once?", "No")]);
+  // Answering now, they are not writing, though their message still waits: the next question takes its keys.
+  await children(fees);
+  expect(!!composer()).toBe(false);
+  wait();
+  await press("1");
+  expect(answers[1]).toEqual(answer("the-fees", "By country?", "Yes"));
+  expect(drafts.text("main")).toBe("Fix the ");
+});
+
+domTest("while the user writes, Escape gives their message back from a child's question, and leaves the chat's own one unanswered", file, async ({ render }) => {
+  const { answers, ask, children, click, composer, drafts, press, prompt, type } = await conversation(render);
+  await type("Fix the ");
+  await children({ promo: question("q-promo", "Both at once?") });
+  await press("Escape");
+  expect([!!prompt(), !!composer(), document.activeElement === composer(), drafts.text("main")]).toEqual([false, true, true, "Fix the "]);
+  await ask(question("q-main", "Which page?"));
+  wait();
+  // Escape there would decline it; let through, it would stop the agent.
+  expect(await press("Escape")).toBe(true);
+  expect(answers).toEqual([]);
+  // A click on it is enough to turn to it.
+  await click([...(prompt()?.querySelectorAll("div") ?? [])].find((line) => line.textContent === "Which page?"));
+  await press("1");
+  expect(answers).toEqual([{ chat: "main", request_id: "q-main", response: { type: "answer", answers: { "Which page?": "Yes" } } }]);
+});
+
+domTest("a question that interrupts a message is left backwards at once, and a digit answers it only once they are back in it", file, async ({ render }) => {
+  const { answers, ask, press, prompt, type } = await conversation(render);
+  const inIt = () => document.activeElement === prompt();
+  await type("Fix the ");
+  await ask(question("q-main", "Which page?"));
+  wait();
+  expect(inIt()).toBe(true);
+  await pressTab(true);
+  await press("1");
+  expect([inIt(), answers]).toEqual([false, []]);
+  await pressTab();
+  expect(inIt()).toBe(true);
+  await press("2");
+  expect(answers).toEqual([{ chat: "main", request_id: "q-main", response: { type: "answer", answers: { "Which page?": "No" } } }]);
+});
+
+domTest("with nothing written the question takes the keyboard, but not the key pressed as it came", file, async ({ render }) => {
+  const { answers, children, composer, press, prompt } = await conversation(render);
+  expect(document.activeElement === composer()).toBe(true);
+  await children({ promo: question("q-promo", "Both at once?") });
+  expect(document.activeElement === prompt()).toBe(true);
+  // The first key of a message begun at that very moment, then the rest of it.
+  for (const key of ["2", " ", "t"]) await press(key);
+  wait();
+  for (const key of ["o", " ", "2"]) await press(key);
+  expect(answers).toEqual([]);
+  await press("Tab");
+  await press("1");
+  expect(answers).toEqual([answer("promo", "Both at once?", "Yes")]);
+  await children({ fees: question("q-fees", "By country?") });
+  wait();
+  await press("1");
+  expect(answers[1]).toEqual(answer("fees", "By country?", "Yes"));
+});
+
+domTest("a question in the place of another whose answer was being typed waits as well", file, async ({ render, fill }) => {
+  const { answers, children, click, press, prompt } = await conversation(render);
+  await children({ promo: question("q-promo", "Both at once?"), "the-fees": question("q-the-fees", "By country?") });
+  wait();
+  await click([...(prompt()?.querySelectorAll("span") ?? [])].find((span) => span.textContent === "Type something…"));
+  await fill('[data-testid="question-other"]', "Only on orders over ");
+  // The first one is withdrawn.
+  await children({ "the-fees": question("q-the-fees", "By country?") });
+  expect(prompt()?.textContent).toContain("By country?");
+  wait();
+  for (const key of ["2", "Enter"]) await press(key);
+  expect(answers).toEqual([]);
+  await click(prompt()?.querySelector('[data-option="No"]'));
+  expect(answers).toEqual([answer("the-fees", "By country?", "No")]);
+});
+
+domTest("a double press on a child's Allow, in its parent's chat, does not reach the next child's", file, async ({ render }) => {
+  const { answers, children, click } = await conversation(render);
+  const allow = () => [...document.querySelectorAll('[data-testid="child-requests"] button')].find((button) => button.textContent === "Allow");
+  await children({ promo: permission("p1", "make seed"), "the-fees": permission("p2", "rm -rf build") });
+  wait();
+  await click(allow());
+  await children({ "the-fees": permission("p2", "rm -rf build") });
+  await click(allow());
+  expect(answers).toEqual([{ chat: "promo-chat", request_id: "p1", response: { type: "allow", always: false } }]);
+  wait();
+  await click(allow());
+  expect(answers).toHaveLength(2);
+});
+
+domTest("a double press at the foot of the chat does not reach the request of the thread that comes down in its place", file, async ({ render }) => {
+  const { act } = await import("react");
+  const { answers, ask, children, click, prompt, sent, type } = await conversation(render);
+  const allow = (n: number) => [...document.querySelectorAll<HTMLElement>('[data-testid="virtuoso-item-list"] button')].filter((button) => button.textContent === "Allow")[n];
+  const allowed = (request_id: string) => ({ chat: "main", request_id, response: { type: "allow", always: false } });
+  await type("Fix it");
+  await ask(permission("p1", "rm -rf build"), permission("p2", "make deploy"));
+  await children({ promo: question("q-promo", "Both at once?") });
+  wait();
+  await click(prompt()?.querySelector('[data-option="Yes"]'), [300, 700]);
+  await children({});
+  expect([answers.length, !!prompt(), !!allow(1)]).toEqual([1, false, true]);
+  await click(allow(0), [304, 697]);
+  expect(answers).toHaveLength(1);
+  // Elsewhere it was aimed at, and the keyboard is where its focus is.
+  await click(allow(0), [300, 500]);
+  await act(async () => allow(1).click());
+  expect(answers.slice(1)).toEqual([allowed("p1"), allowed("p2")]);
+  // From one request of the thread to the next it is held alike, the composer never; nor is what takes its place let through.
+  await click(allow(1), [300, 502]);
+  await click(document.querySelector('[title^="Steer"]'), [300, 502]);
+  await click(allow(0), [300, 502]);
+  expect([answers.length, sent]).toEqual([3, ["Fix it"]]);
+  wait();
+  // Seen there it is answered, and a second press on it is its own.
+  for (const _ of ["first", "second"]) await click(allow(1), [300, 502]);
+  expect(answers).toHaveLength(5);
+});
+
+domTest("what comes above the composer waits to be seen before it takes a press, not the composer that it moves", file, async ({ render }) => {
+  const { answers, children, click, sent, type } = await conversation(render);
+  await type("Fix it");
+  wait();
+  await children({ promo: permission("p1", "make seed") });
+  await click([...document.querySelectorAll('[data-testid="child-requests"] button')].find((button) => button.textContent === "Allow"));
+  await click(document.querySelector('[title="Send (↵)"]'));
+  expect([answers, sent]).toEqual([[], ["Fix it"]]);
+});
+
+domTest("a press meant for the composer does not answer the question that takes its place", file, async ({ render }) => {
+  const { answers, ask, click, prompt } = await conversation(render);
+  wait();
+  await ask(question("q-main", "Which page?"));
+  await click(prompt()?.querySelector('[data-option="No"]'));
+  expect(answers).toEqual([]);
+  wait();
+  await click(prompt()?.querySelector('[data-option="No"]'));
+  expect(answers).toHaveLength(1);
+});
+
+domTest("beside the Tasks view, which shows them, the children's requests leave the chat its composer; that view gone, they are back", file, async ({ render }) => {
+  const { answers, beside, children, composer, press, prompt, type } = await conversation(render);
+  await beside(true);
+  await type("Fix the ");
+  const box = composer();
+  await children({ promo: question("q-promo", "Both at once?"), "the-fees": permission("p2", "rm -rf build") });
+  wait();
+  await press("2");
+  expect([!!prompt(), !!document.querySelector('[data-testid="child-requests"]'), answers]).toEqual([false, false, []]);
+  expect([composer() === box, document.activeElement === box]).toEqual([true, true]);
+  await beside(false);
+  expect(prompt()?.textContent).toContain("Both at once?");
+  expect(document.querySelector('[data-testid="child-requests"]')?.textContent).toContain("rm -rf build");
+});
+
+domTest("the Tasks view that a child's question opens by itself leaves the composer as it was, the user writing in it", file, async ({ render }) => {
+  const { children, composer, drafts, type, useApp } = await conversation(render);
+  const { boardDaemon } = await import("@/test/boardDaemon");
+  const { TasksOpener, TasksProvider } = await import("../tasks/TasksProvider");
+  const { ChatConversation } = await import("./ChatPanel");
+  const { session } = await boardDaemon(async () => ({ steps: [], note: { text: "", version: 0 } }), undefined, (method, params) =>
+    method === "workspace.wait" ? { workspace: child(params.workspace as string), chats: [], open_requests: [{ chat_id: "promo-chat", request: question("q-promo", "Both at once?") }] } : method === "chat.list" ? { chats: [] } : undefined);
+  function Views() {
+    const tasksBeside = useApp((s) => s.split.ws?.side === "tasks");
+    return <><TasksOpener workspaceId="ws" room /><ChatConversation chat={chat} view={emptyChatView} readOnly={false} archived={false} tasksBeside={tasksBeside} /></>;
+  }
+  await render(<TasksProvider workspace={workspace("ws")} session={session}><Views /></TasksProvider>);
+  await type("Fix the ");
+  const box = composer();
+  await children({ promo: question("q-promo", "Both at once?") });
+  expect(useApp.getState().split.ws?.side).toBe("tasks");
+  expect([composer() === box, document.activeElement === box, drafts.text("main")]).toEqual([true, true, "Fix the "]);
+});
+
+domTest("the tasks above the composer fold by the height of the chat, not of its foot", file, async ({ render }) => {
+  await conversation(render);
+  const { ChatConversation } = await import("./ChatPanel");
+  const lines = window.Element.prototype.getBoundingClientRect;
+  let height = 900;
+  window.Element.prototype.getBoundingClientRect = function (this: never) {
+    const box = lines.call(this) as DOMRect;
+    return ((this as Element).hasAttribute("data-chat-column") ? { ...box, height } : box) as never;
+  };
+  const task = { taskId: "t1", kind: "subagent" as const, toolUseId: null, description: "Error messages", subagentType: null, background: true, parentTaskId: null, startedAt: at, lastTool: null, activity: null, summary: null, toolUses: null };
+  const show = (key: string) => render(<ChatConversation key={key} chat={chat} view={{ ...emptyChatView, tasks: [task] }} readOnly={false} archived={false} />);
+  const compact = () => document.querySelector('[data-testid="tasks"]')?.hasAttribute("data-compact");
+  await show("tall");
+  expect(compact()).toBe(false);
+  height = 200;
+  await show("short");
+  expect(compact()).toBe(true);
+});

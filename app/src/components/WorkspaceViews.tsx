@@ -1,4 +1,4 @@
-// The workspace's views (Chat, Board, Diff, Files, Terminal, Processes): the tab bar and the view area,
+// The workspace's views (Chat, Tasks, Diff, Files, Terminal, Processes): the tab bar and the view area,
 // split as in VS Code into the main pane and at most one side pane, on the right or at the bottom.
 // A tab goes to the side from its right-click menu, by dragging it to the area's right or bottom
 // edge, or with ⌘\ (the last side view, Terminal at first). Every view keeps one place in the React
@@ -11,7 +11,6 @@
 import type { WorkspaceInfo } from "@chauffeur/protocol";
 import { Columns2, PanelBottom, PanelRight, PanelTop, Rows2, X } from "lucide-react";
 import { type CSSProperties, lazy, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { boardCount, boardProgress } from "@/lib/board";
 import { chatsIndicator, openChats } from "@/lib/chatTabs";
 import { hasMod, kbd } from "@/lib/keys";
 import { setMenuKeys } from "@/lib/native";
@@ -30,16 +29,18 @@ import {
 } from "@/lib/splitLayout";
 import { terminalsIndicator } from "@/lib/terminalActivity";
 import { type ViewBadge, viewBadge } from "@/lib/viewBadge";
+import { taskCounts } from "@/lib/workspaceTasks";
 import { chatsOf, designChatShown, loadChats, mainView, setTab, splitOf, toast, toggleDesignChat, useApp } from "@/state/app";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import { closeSplit, moveToMainArea, openOnSide, placeSplit, resizeSplit, setSplitNarrow, toggleSplit } from "@/state/split";
-import { BoardPanel } from "./BoardPanel";
 import { ChatPanel } from "./chat/ChatPanel";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { DiffPanel } from "./DiffPanel";
 import { FilesPanel } from "./FilesPanel";
 import { ProcessesPanel } from "./ProcessesPanel";
 import { SecurityAuditCard } from "./SecurityAuditCard";
+import { TasksOpener, useTasks } from "./tasks/TasksProvider";
+import { TasksView } from "./tasks/TasksView";
 import { cx, IconButton, Spinner } from "./ui";
 
 import { WORKSPACE_EXTENSION_VIEWS, WorkspaceExtensionViews } from "@/extensions";
@@ -50,7 +51,7 @@ const TerminalPanel = lazy(() => import("./TerminalPanel").then((module) => ({ d
 
 const TABS: Array<{ id: ViewId; label: string }> = [
   { id: "chat", label: "Chat" },
-  { id: "board", label: "Board" },
+  { id: "tasks", label: "Tasks" },
   { id: "diff", label: "Diff" },
   { id: "files", label: "Files" },
   { id: "terminal", label: "Terminal" },
@@ -104,8 +105,6 @@ export function WorkspaceViews({
   const chatActivity = useApp((s) => chatsIndicator(openChats(chatsOf(s.chats, id))));
   const terminals = useWorkspaceSelector(session, (s) => s.terminals);
   const processes = useWorkspaceSelector(session, (s) => Object.values(s.processes).filter((p) => p.running).length);
-  const board = useWorkspaceSelector(session, (s) => s.board);
-  const boardText = board.status === "ready" ? (boardCount(boardProgress(board.board))?.text ?? null) : null;
   const badges: Partial<Record<ViewId, { badge: ViewBadge; title: string }>> = {
     chat: { badge: viewBadge(chats, chatActivity), title: plural(chats, "chat", "open") },
     terminal: {
@@ -113,10 +112,9 @@ export function WorkspaceViews({
       title: plural(Object.keys(terminals).length, "terminal", "open"),
     },
     processes: { badge: viewBadge(processes), title: plural(processes, "process", "running") },
-    board: { badge: { text: boardText, dot: null }, title: "Steps done, out of all the board's steps" },
   };
   // The Chat tab counts the open chats before the Chat view first shows (it lists them too).
-  useEffect(() => loadChats(id), [id]);
+  useEffect(() => void loadChats(id), [id]);
   const area = useRef<HTMLDivElement>(null);
   const tabBar = useRef<HTMLDivElement>(null);
 
@@ -377,6 +375,7 @@ export function WorkspaceViews({
             >
               {t.label}
               {badge && <ViewTabBadge view={t.id} {...badge} />}
+              {t.id === "tasks" && <TasksTabBadge />}
               {onSide &&
                 (layout.position === "right" ? (
                   <Columns2 size={11} className="text-faint" aria-label="on the right" />
@@ -396,13 +395,21 @@ export function WorkspaceViews({
       {workspace.worktrees.length > 0 && workspace.state !== "creating" && (
         <SecurityAuditCard key={id} workspace={id} />
       )}
+      <TasksOpener workspaceId={id} room={size && !designShown && !tooSmall("right", size.width, size.height)} />
       <div ref={area} className="relative min-h-0 flex-1" data-testid="view-area" data-split={side ? layout.position : undefined}>
         {shown("chat") &&
           slot(
             "chat",
-            <ChatPanel workspace={workspace} session={session} setup={setup} inUse={inUse === "chat"} terminalInUse={terminalInUse} />,
+            <ChatPanel
+              workspace={workspace}
+              session={session}
+              setup={setup}
+              inUse={inUse === "chat"}
+              terminalInUse={terminalInUse}
+              tasksBeside={shown("tasks")}
+            />,
           )}
-        {shown("board") && slot("board", <BoardPanel workspace={workspace} session={session} />)}
+        {shown("tasks") && slot("tasks", <TasksView workspace={workspace} session={session} />)}
         {shown("diff") && slot("diff", <DiffPanel workspace={workspace} session={session} />)}
         <WorkspaceExtensionViews extensions={extensions} workspace={workspace} main={main} side={side} slot={slot} />
         {shown("processes") && slot("processes", <ProcessesPanel workspace={workspace} session={session} />)}
@@ -528,10 +535,22 @@ function ViewTabBadge({ view, badge, title }: { view: ViewId; badge: ViewBadge; 
         </span>
       )}
       {badge.dot === "attention" && (
-        <span title="A chat needs input" className="h-1.5 w-1.5 rounded-full bg-attention" data-testid="chat-attention" />
+        <span title={view === "chat" ? "A chat needs input" : title} className="h-1.5 w-1.5 rounded-full bg-attention" data-testid={`${view}-attention`} />
       )}
     </span>
   );
+}
+
+/** After the Tasks tab's label: how many tasks wait for the user, else how many are open. */
+function TasksTabBadge() {
+  const { waiting, open } = taskCounts(useTasks());
+  const badge: ViewBadge = { text: open > 0 ? String(waiting || open) : null, dot: waiting > 0 ? "attention" : null };
+  return <ViewTabBadge view="tasks" badge={badge} title={waiting > 0 ? `${waiting} waiting for you` : `${open} open`} />;
+}
+
+function OpenTasks() {
+  const { open } = taskCounts(useTasks());
+  return open > 0 && <span className="text-[11.5px] text-faint">{open} open</span>;
 }
 
 function SideHeader({
@@ -574,6 +593,7 @@ function SideHeader({
     >
       {focused && <span className="pointer-events-none absolute inset-x-0 top-0 h-px bg-accent" />}
       <span className={cx("text-[12px] font-medium", focused ? "text-fg" : "text-muted")}>{LABEL[view]}</span>
+      {view === "tasks" && <OpenTasks />}
       <div className="ml-auto flex items-center">
         <IconButton
           title={position === "right" ? "Move below" : "Move to the right"}

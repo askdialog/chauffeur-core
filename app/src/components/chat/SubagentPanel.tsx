@@ -26,6 +26,7 @@ import {
 import { client, toast } from "@/state/app";
 import { Markdown } from "../Markdown";
 import { Badge, Button, cx, IconButton, Spinner } from "../ui";
+import { useNow } from "../useNow";
 import { ActivityContext, ChatRowView, type Respond, SubagentOpenContext } from "./ChatItems";
 import { useFollowEnd } from "./useFollowEnd";
 
@@ -72,7 +73,7 @@ export function SubagentPanel({
   const toolUseId = targetToolUse(view, target);
   const live = useMemo(() => liveItems(view, toolUseId), [view, toolUseId]);
   const [transcript, setTranscript] = useState<Transcript>({ state: "loading" });
-  const now = useNow(true);
+  const now = useNow(1000);
   const provisional = subagentSummary(view, target, live, now);
   const running = provisional.status === "running";
 
@@ -268,15 +269,4 @@ function Prompt({ text }: { text: string }) {
 function crumbLabel(view: ChatView, target: SubagentTarget): string {
   const summary = subagentSummary(view, target, [], Date.now());
   return summary.description ?? summary.type ?? "Subagent";
-}
-
-/** The time now, every second while `live`. */
-function useNow(live: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!live) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [live]);
-  return now;
 }

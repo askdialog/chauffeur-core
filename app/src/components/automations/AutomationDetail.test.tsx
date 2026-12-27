@@ -3,6 +3,7 @@ import type { Board, BoardStep, BoardUpdateParams, ChatEvent, RoutineHistory, Ro
 import { act } from "react";
 import { automationDaemon, chatOf, routineOf, workspaceOf } from "@/test/automationDaemon";
 import { deferred, domTest } from "@/test/dom";
+import { SETTLE_MS } from "../useSteadyPresses";
 
 const routine = routineOf("Review");
 const history: RoutineHistory = {
@@ -224,6 +225,8 @@ domTest("a permission a run asks for is allowed there too", import.meta.path, as
 
 domTest("a question set aside to be answered in the chat opens it", import.meta.path, async ({ render }) => {
   const { useApp, asked } = await waiting(render, question);
+  // A key pressed before it could be read answers nothing.
+  await act(async () => Bun.sleep(SETTLE_MS + 20));
   await press('[data-testid="question-prompt"]', "Escape");
   expect(asked("chat.respond")).toMatchObject([{ response: { type: "deny" } }]);
   expect(useApp.getState()).toMatchObject({ page: null, selectedId: routine.workspace_id, selectedChat: { [routine.workspace_id]: "run" }, tab: { [routine.workspace_id]: "chat" } });
@@ -531,7 +534,7 @@ domTest("one that could not start says why, and an archived one is run again onc
 domTest("the header of its workspace leads back to it, and no tab does", import.meta.path, async ({ render, click }) => {
   const own = workspaceOf(routine.workspace_id);
   const other = workspaceOf("shop");
-  const { useApp } = await automationDaemon({ routines: [routine], workspaces: [own, other], state: { page: null, selectedId: own.id, tab: { [own.id]: "board", shop: "board" } } });
+  const { useApp } = await automationDaemon({ routines: [routine], workspaces: [own, other], state: { page: null, selectedId: own.id, tab: { [own.id]: "tasks", shop: "tasks" } } });
   const { WorkspaceView } = await import("../WorkspaceView");
   await render(<WorkspaceView workspace={own} />);
   expect([...document.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent).join()).not.toMatch(/routine|automation/i);

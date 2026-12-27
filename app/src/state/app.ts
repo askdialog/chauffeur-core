@@ -81,7 +81,8 @@ import type { DesignOption } from "@/lib/designs";
 import type { LinkedTicket, RepoChoice } from "@/lib/newWorkspace";
 import type { SectionChoice } from "@/lib/newWorkspaceSection";
 import { mergeRepos } from "@/lib/repoPicker";
-import { DEFAULT_LAYOUT, defaultMain, LAYOUTS_KEY, panes, parseLayouts, showView, type SplitLayout, type ViewId } from "@/lib/splitLayout";
+import { DEFAULT_LAYOUT, defaultMain, LAYOUTS_KEY, panes, parseLayouts, serializeLayouts, showView, type SplitLayout, type ViewId } from "@/lib/splitLayout";
+import { turnStart } from "@/lib/workspaceTasks";
 
 export { neighbourOf, orderedWorkspaces };
 import { type ConnectionState, DaemonClient, errorMessage, hasCode } from "@/lib/rpc";
@@ -129,6 +130,8 @@ export type AppState = {
   newRoutineShown: boolean;
   newRoutinePrefill: string;
   chats: Record<string, ChatInfo>;
+  /** When each chat at work began its turn, for those seen starting it (`turnStart`). */
+  turnsStarted: Record<string, string>;
   selectedId: string | null;
   /** The workspace selected, marked unread by the user: it stays so until it is chosen again. */
   keptUnread: string | null;
@@ -300,6 +303,7 @@ export const useApp = create<AppState>(() => ({
   newRoutineShown: false,
   newRoutinePrefill: "",
   chats: {},
+  turnsStarted: {},
   selectedId: localStorage.getItem(SELECTED_KEY),
   keptUnread: null,
   nav: EMPTY_NAV,
@@ -650,7 +654,7 @@ export function mainView(s: AppState, workspaceId: string): Tab {
 
 /** Whether a workspace's Chat view is on screen, in either pane: the side one waits while there is no room for it. */
 function chatViewShown(s: AppState, workspaceId: string): boolean {
-  const { main, side } = panes(splitOf(s, workspaceId), mainView(s, workspaceId), s.splitNarrow[workspaceId] ?? false);
+  const { main, side } = panes(availableLayout(s.extensions, splitOf(s, workspaceId)), mainView(s, workspaceId), s.splitNarrow[workspaceId] ?? false);
   return main === "chat" || side === "chat";
 }
 
@@ -1061,7 +1065,7 @@ export function applyExtensions(all: ExtensionInfo[]) {
     const linearMap = state.linearMapShown && viewAvailable(extensions, "linear_map");
     return { extensions, split, tab, officeEnabled, linearMapShown: linearMap, ...(officeEnabled ? {} : { officeShown: false, officeChat: null }) };
   });
-  try { localStorage.setItem(LAYOUTS_KEY, JSON.stringify(get().split)); }
+  try { localStorage.setItem(LAYOUTS_KEY, serializeLayouts(get().split)); }
   catch { /* The in-memory layout still holds when storage is unavailable. */ }
   void loadOffice();
 }
@@ -1445,26 +1449,47 @@ function leaveWhenArchiving(before: Record<string, WorkspaceInfo>, workspace: Wo
   set(selection(next));
 }
 
-export function upsertChats(chats: ChatInfo[]) {
+export function upsertChats(chats: ChatInfo[], at = new Date().toISOString()) {
   if (chats.length === 0) return;
   set((s) => {
     const next = { ...s.chats };
-    for (const chat of chats) next[chat.id] = chat;
-    return { chats: next };
+    const turnsStarted = { ...s.turnsStarted };
+    for (const chat of chats) {
+      const started = turnStart(s.chats[chat.id]?.status, chat.status, turnsStarted[chat.id], at);
+      if (started) turnsStarted[chat.id] = started;
+      else delete turnsStarted[chat.id];
+      next[chat.id] = chat;
+    }
+    return { chats: next, turnsStarted };
   });
 }
 
-/** Every chat of a workspace, closed ones too, into the store: its views count and show them. */
-export function loadChats(workspaceId: string) {
-  client
-    .call("chat.list", { workspace: workspaceId, all: true })
-    .then((result) => upsertChats(result.chats))
-    .catch(() => {});
+/** The lists of chats on their way, by workspace. */
+const listing = new Map<string, Promise<void>>();
+
+/**
+ * Every chat of a workspace, closed ones too, into the store: its views count and show them. Asked for by
+ * several at once, it is read once; what the registry told of a chat meanwhile is newer.
+ */
+export function loadChats(workspaceId: string): Promise<void> {
+  const known = get().chats;
+  const read =
+    listing.get(workspaceId) ??
+    client
+      .call("chat.list", { workspace: workspaceId, all: true })
+      .then((result) => upsertChats(result.chats.filter((chat) => get().chats[chat.id] === known[chat.id])))
+      .catch(() => {})
+      .finally(() => listing.delete(workspaceId));
+  listing.set(workspaceId, read);
+  return read;
 }
 
 /** A chat deleted (here or elsewhere): out of the store, its draft forgotten. */
 export function removeChat(chatId: string) {
-  set((s) => withoutChat(s, chatId));
+  set((s) => {
+    const { [chatId]: _, ...turnsStarted } = s.turnsStarted;
+    return { ...withoutChat(s, chatId), turnsStarted };
+  });
   drafts.setText(chatId, "");
   drafts.setFiles(chatId, []);
 }
@@ -1658,7 +1683,7 @@ export async function refreshWorkspaces() {
     set({ workspaces, sections: result.sections ?? [], workspacesLoaded: true });
     // The registry lists workspaces, but the Inbox and the Dock count individual conversations.
     for (const w of result.workspaces) {
-      if (w.state === "ready" && (w.activity === "needs_input" || (w.unread && !w.daily_review_date))) loadChats(w.id);
+      if (w.state === "ready" && (w.activity === "needs_input" || (w.unread && !w.daily_review_date))) void loadChats(w.id);
     }
   } catch (error) {
     toast(`Could not list workspaces: ${errorMessage(error)}`, "error");
@@ -1790,13 +1815,13 @@ function lookingAtChat(id: string) {
   return windowFocused() && !!workspace && shownChatOf(s, workspace)?.id === id;
 }
 
-function onChatUpserted(chat: ChatInfo) {
+function onChatUpserted(chat: ChatInfo, at: string) {
   const state = get();
   const workspace = state.workspaces[chat.workspace_id];
   const ended = chatAttention(state.chats[chat.id]?.status, chat.status, workspace?.activity);
   // A turn that failed leaves its chat idle, as one that ended well.
   const attention = ended === "finished" && chat.last_turn_error != null ? "failed" : ended;
-  set((s) => ({ chats: { ...s.chats, [chat.id]: chat } }));
+  upsertChats([chat], at);
   announceSettled(chat);
   // A server the agent needed while it was broken: said once, while the app is not in front
   // (in front, the chat's composer shows it).
@@ -1856,7 +1881,7 @@ function onRegistry(envelope: EventEnvelope) {
     // the workspace is no row meanwhile: that is after its first news as ready, and before the next.
     if (workspace.state === "ready" && filedAsRoutine(workspace, get().sections) && !routineOfWorkspace(get().routines, workspace.id)) lookForItsRoutine(workspace.id);
   } else if (event.event.type === "chat_upserted") {
-    onChatUpserted(event.event.chat);
+    onChatUpserted(event.event.chat, envelope.ts);
   } else if (event.event.type === "extensions_changed") {
     applyExtensions(event.event.extensions);
   } else if (event.event.type === "models_changed") {
@@ -2092,6 +2117,11 @@ export function startApp() {
 /** The chat tab a workspace shows (whether or not its Chat view is the one on screen). */
 export function shownChatOf(s: AppState, workspaceId: string): ChatInfo | null {
   return shownChat(openChats(chatsOf(s.chats, workspaceId)), s.selectedChat[workspaceId]);
+}
+
+/** The chat a workspace's view has on screen, in either pane; null while other views hide its Chat view. */
+export function chatOnScreen(s: AppState, workspaceId: string): string | null {
+  return chatViewShown(s, workspaceId) ? (shownChatOf(s, workspaceId)?.id ?? null) : null;
 }
 
 /** The design chat a workspace's main pane shows (its Chat view, on a design chat's tab), if any. */

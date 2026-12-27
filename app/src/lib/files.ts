@@ -177,6 +177,13 @@ export function besideFileRef(text: string, document: string | null): FileRef | 
   return path ? { path, line: parsed.line } : null;
 }
 
+/** `text` with the files under `folder` named from it, for the reader; as it is without a folder. */
+export function relativeTo(folder: string | null, text: string): string {
+  if (!folder) return text;
+  const prefix = `${withoutPrivate(folder.replace(/\/$/, ""))}/`;
+  return text.split(`/private${prefix}`).join("").split(prefix).join("");
+}
+
 /**
  * The path a piece of chat text spells, relative to the workspace folder when it is absolute, with
  * its line. Null for a URL, a text with a space or a path outside the workspace.

@@ -1,13 +1,12 @@
-// What a view's tab (Chat, Board, Terminal, Processes) shows after its label: that something is
-// open in it, and how many once there are several, or the board's steps done out of all of them
-// (`boardCount`). The text stays faint; an activity mark (a command running or finished in a
-// terminal, an agent working or waiting for the user) keeps its colour and takes the place of the
-// faint dot, beside it.
+// What a view's tab (Chat, Tasks, Terminal, Processes) shows after its label: that something is
+// open in it, and how many once there are several (Tasks says it from the first). The text stays
+// faint; an activity mark (a command running or finished in a terminal, an agent working or waiting
+// for the user) keeps its colour and takes the place of the faint dot, beside it.
 
 export type ViewActivity = "running" | "unseen" | "working" | "attention";
 
 export type ViewBadge = {
-  /** A count, shown when more than one thing is open, or a board's progress ("3/7"). */
+  /** A count, shown when more than one thing is open. */
   text: string | null;
   dot: "faint" | ViewActivity | null;
 };
