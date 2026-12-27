@@ -351,8 +351,8 @@ async fn archive_read_dailies(d: &Daemon, week: NaiveDate, now: DateTime<Utc>) -
 }
 
 /// Whether archiving a daily review takes nothing from the user: they are done with its
-/// conversation, nothing of theirs runs or is shared there, and its checkouts, which an
-/// exploration's archive deletes without a snapshot, hold no file of theirs.
+/// conversation, nothing of theirs runs or is shared there, and its folder, which an
+/// exploration's archive deletes without a snapshot, holds nothing of theirs.
 pub(crate) async fn can_leave(d: &Daemon, id: &str, now: DateTime<Utc>) -> Result<bool> {
     let quiet =
         (now - chrono::Duration::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -1022,22 +1022,23 @@ mod tests {
             assert_eq!(state(id), WorkspaceState::Ready, "{id}");
         }
 
-        // Answered since, they go with a later weekly review; not while the reviews are off.
+        // Answered since, they go with the next weekly review; not while the reviews are off.
         d.store
             .with(|c| c.execute("UPDATE chats SET status = 'idle' WHERE id = ?1", [&asks]))
             .unwrap();
-        let later = now + chrono::Duration::days(7);
+        review(ReviewKind::Weekly, "2026-12-27", "idle", Some("success"));
+        let (week, now) = (week + Days::new(7), now + chrono::Duration::days(7));
         let enable = |on: bool| {
             d.settings
                 .update(|doc| doc["daily_review"]["enabled"] = toml_edit::value(on))
                 .unwrap()
         };
         enable(false);
-        archive_read_dailies(&d, week, later).await.unwrap();
+        archive_read_dailies(&d, week, now).await.unwrap();
         assert_eq!(state(&asks), WorkspaceState::Ready);
         enable(true);
-        archive_read_dailies(&d, week, later).await.unwrap();
-        for id in [&asks, &answered] {
+        archive_read_dailies(&d, week, now).await.unwrap();
+        for id in [&asks, &answered, &next_week] {
             assert_eq!(state(id), WorkspaceState::Archived, "{id}");
         }
         assert_eq!(state(&continued), WorkspaceState::Ready);

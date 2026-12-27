@@ -632,11 +632,43 @@ async fn a_daily_review_holding_something_of_the_users_is_not_archived() {
     };
     assert!(can_leave().await);
 
-    // A file written in its checkout, which an exploration's archive deletes without a snapshot.
-    let file = std::path::Path::new(&review.worktrees[0].path).join("notes.txt");
-    std::fs::write(&file, "mine").unwrap();
+    // A file of theirs, in a checkout or beside it; not what the Finder leaves behind.
+    let checkout = std::path::Path::new(&review.worktrees[0].path);
+    let root = std::path::Path::new(&review.path);
+    for file in [checkout.join("notes.txt"), root.join("analysis.csv")] {
+        std::fs::write(&file, "mine").unwrap();
+        assert!(!can_leave().await, "{}", file.display());
+        std::fs::remove_file(&file).unwrap();
+    }
+    std::fs::write(checkout.join(".DS_Store"), "").unwrap();
+    std::fs::write(root.join(".DS_Store"), "").unwrap();
+    assert!(can_leave().await);
+
+    // A commit of theirs, which no branch holds.
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(checkout)
+            .args(["-c", "user.name=Me", "-c", "user.email=me@example.invalid"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    };
+    git(&["commit", "-q", "--allow-empty", "-m", "mine"]);
     assert!(!can_leave().await);
-    std::fs::remove_file(&file).unwrap();
+    git(&["reset", "-q", "--soft", "HEAD~1"]);
+    assert!(can_leave().await);
+
+    // A command that outlived the terminal it came from.
+    let mut command = std::process::Command::new("sleep")
+        .arg("60")
+        .current_dir(checkout)
+        .spawn()
+        .unwrap();
+    assert!(!can_leave().await);
+    command.kill().unwrap();
+    command.wait().unwrap();
     assert!(can_leave().await);
 
     // A terminal left open.
