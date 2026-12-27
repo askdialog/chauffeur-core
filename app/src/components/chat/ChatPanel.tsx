@@ -30,7 +30,7 @@ import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { useShallow } from "zustand/react/shallow";
 import { remountLocation, firstItemKey, type ListLocation } from "@/lib/chatList";
 import { type ChatRow, type ChatView, delegatedAnswers, emptyChatView, groupActivity, interruptedMessage, openRequests, type QuestionItem, type UserItem } from "@/lib/chat";
-import { formatCost, relativeTime } from "@/lib/format";
+import { formatCost, formatElapsed, relativeTime } from "@/lib/format";
 import {
   agentBusy,
   chatLabel,
@@ -1683,7 +1683,7 @@ const listComponents = {
     ) : null,
 };
 
-function WorkingFooter({
+export function WorkingFooter({
   working,
   status,
   since,
@@ -1711,12 +1711,11 @@ function WorkingFooter({
     );
   }
   const started = since ? Date.parse(since) : NaN;
-  const seconds = Number.isNaN(started) ? null : Math.max(0, Math.round((Date.now() - started) / 1000));
   return (
     <div className="mx-auto flex w-full max-w-[860px] items-center gap-2 px-5 py-3 text-[12px] text-faint">
       <Spinner size={12} className="text-working" />
       {status === "needs_input" ? "Waiting for you" : status === "starting" ? "Starting the agent" : "Working"}
-      {seconds != null && <span>· {seconds}s</span>}
+      {!Number.isNaN(started) && <span className="tabular-nums">· {formatElapsed(Date.now() - started)}</span>}
       <span className="ml-1">
         <Kbd>esc</Kbd> to interrupt{spared && " (background tasks keep running)"}
       </span>

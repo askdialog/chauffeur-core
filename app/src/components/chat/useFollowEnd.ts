@@ -3,9 +3,10 @@ import { afterChatScroll, type ChatScrollPosition } from "@/lib/chatScroll";
 
 /**
  * Shows a scroller on the end of its content and keeps it there as it grows, until the reader
- * scrolls up; back at the end, it follows again. Another `subject` starts on its end.
+ * scrolls up; back at the end, it follows again. Another `subject` starts on its end, by identity:
+ * what was opened anew is another one.
  */
-export function useFollowEnd(scroller: RefObject<HTMLElement | null>, content: RefObject<HTMLElement | null>, subject: string) {
+export function useFollowEnd(scroller: RefObject<HTMLElement | null>, content: RefObject<HTMLElement | null>, subject: unknown) {
   useLayoutEffect(() => {
     const view = scroller.current;
     const inner = content.current;

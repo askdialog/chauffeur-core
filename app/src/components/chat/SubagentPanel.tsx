@@ -104,7 +104,8 @@ export function SubagentPanel({
 
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  useFollowEnd(scroller, content, `${target.toolUseId}/${target.agentId}`);
+  // Each click on a subagent makes another stack: on the one shown too, it leads back to the end.
+  useFollowEnd(scroller, content, stack);
 
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => new Set());
   const activity = useMemo(

@@ -43,6 +43,10 @@ domTest("a subagent opens on the end of its conversation and follows it, until t
     await scrollTo(200);
     await render(panel("second"));
     expect(view().scrollTop).toBe(1300);
+    // So does the one shown when it is clicked again.
+    await scrollTo(200);
+    await render(panel("second"));
+    expect(view().scrollTop).toBe(1300);
   } finally {
     call.mockRestore();
   }

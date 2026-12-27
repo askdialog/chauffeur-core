@@ -162,6 +162,30 @@ describe("the transcript", () => {
     // Without a transcript (not found), the live view alone.
     expect(mergeConversation(null, liveItems(view, "toolu_a"))).toHaveLength(4);
   });
+
+  test("a compacted subagent's older steps stay above: its transcript starts at the compaction", () => {
+    const step = (id: string): ChatEvent => ({ type: "tool_call", tool_use_id: id, name: "Bash", input: { command: id }, parent_tool_use_id: "toolu_long" });
+    const says = (id: string, parent: string | null): ChatEvent => ({ type: "assistant_text", message_id: id, text: id, parent_tool_use_id: parent });
+    const view = buildChatView([
+      p({ type: "tool_call", tool_use_id: "toolu_long", name: "Agent", input: { description: "Long", prompt: "Go", run_in_background: true }, parent_tool_use_id: null }),
+      p({ type: "task_started", task_id: "long", kind: "subagent", description: "Long", subagent_type: null, tool_use_id: "toolu_long", background: true, parent_task_id: null }),
+      p(step("old-1")),
+      e(says("old text", "toolu_long")),
+      p(step("old-2")),
+      p(step("kept")),
+      e(says("kept text", "toolu_long")),
+      p(step("since read")),
+      p({ type: "task_ended", task_id: "long", status: "completed", summary: null }),
+    ]);
+    const { parent_tool_use_id: _, ...kept } = step("kept") as Extract<ChatEvent, { type: "tool_call" }>;
+    const read = transcriptItems([{ ...kept, parent_tool_use_id: null }, says("kept text", null)]);
+    const name = (item: ChatItem) => (item.kind === "tool" ? item.toolUseId : (item as { messageId: string }).messageId);
+    const merged = mergeConversation(read, liveItems(view, "toolu_long"));
+    expect(merged.map(name)).toEqual(["old-1", "old text", "old-2", "kept", "kept text", "since read"]);
+    // What it said last is its report, not something it said an hour earlier.
+    const done = mergeConversation(read, liveItems(view, "toolu_long").slice(0, -1));
+    expect(subagentSummary(view, { toolUseId: "toolu_long", agentId: null }, done, Date.now()).report).toBe("kept text");
+  });
 });
 
 describe("an Agent call's result", () => {
