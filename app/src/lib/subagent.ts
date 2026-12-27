@@ -126,29 +126,37 @@ export function transcriptItems(events: ChatEvent[]): ChatItem[] {
 }
 
 /**
- * The transcript, then what came live since it was read. A tool call already in the transcript
- * takes the live result it may lack; text and thinking match by message id.
+ * The transcript, and around it what only came live: before it what a compaction took out of it
+ * (it starts at the last one), after it what came since it was read, at `readAt`. A tool call
+ * already in the transcript takes the live result it may lack; text and thinking match by message
+ * id.
  */
-export function mergeConversation(transcript: ChatItem[] | null, live: ChatItem[]): ChatItem[] {
+export function mergeConversation(transcript: ChatItem[] | null, live: ChatItem[], readAt: number): ChatItem[] {
   if (!transcript) return live;
-  const merged = transcript.slice();
-  const tools = new Map<string, number>();
-  const texts = new Set<string>();
-  merged.forEach((item, index) => {
-    if (item.kind === "tool") tools.set(item.toolUseId, index);
-    if (item.kind === "assistant" || item.kind === "thinking") texts.add(`${item.kind}:${item.messageId}`);
+  const read = transcript.slice();
+  const places = new Map<string, number>();
+  read.forEach((item, index) => {
+    const id = itemId(item);
+    if (id) places.set(id, index);
   });
-  for (const item of live) {
-    if (item.kind === "tool") {
-      const at = tools.get(item.toolUseId);
-      if (at === undefined) merged.push(item);
-      else if ((merged[at] as ToolItem).result == null && item.result) merged[at] = { ...(merged[at] as ToolItem), result: item.result };
-      continue;
-    }
-    if ((item.kind === "assistant" || item.kind === "thinking") && texts.has(`${item.kind}:${item.messageId}`)) continue;
-    merged.push(item);
-  }
-  return merged;
+  const place = (item: ChatItem) => places.get(itemId(item) ?? "");
+  const shared = live.findIndex((item) => place(item) !== undefined);
+  // With no step in common, their dates tell the older ones from the newer.
+  const from = shared >= 0 ? shared : live.filter((item) => Date.parse(item.ts) < readAt).length;
+  const since: ChatItem[] = [];
+  live.slice(from).forEach((item) => {
+    const at = place(item);
+    if (at === undefined) return since.push(item);
+    const known = read[at]!;
+    if (item.kind === "tool" && known.kind === "tool" && known.result == null && item.result) read[at] = { ...known, result: item.result };
+  });
+  return [...live.slice(0, from), ...read, ...since];
+}
+
+/** What a step is known by, live as in the transcript. */
+function itemId(item: ChatItem): string | null {
+  if (item.kind === "tool") return `tool:${item.toolUseId}`;
+  return item.kind === "assistant" || item.kind === "thinking" ? `${item.kind}:${item.messageId}` : null;
 }
 
 /** The header and framing of the subagent's view; `now` dates a running one. */
