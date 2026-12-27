@@ -3,6 +3,7 @@ import { Check, ChevronDown, Loader2, Lock, PenTool, X } from "lucide-react";
 import { type ComponentPropsWithRef, type ReactNode, useEffect, useLayoutEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { dialogControls } from "@/lib/dialogFocus";
+import { coverWindow } from "@/lib/windowCover";
 import { shownActivity } from "@/lib/workspaceActivity";
 
 export function cx(...classes: Array<string | false | null | undefined>): string {
@@ -215,6 +216,7 @@ export function Modal({
     ).map((element) => ({ element, inert: element.inert }));
     background.forEach(({ element }) => { element.inert = true; });
     openModals.push(self);
+    const uncover = coverWindow();
     const focusFirst = () => (dialogControls(dialog)[0] ?? dialog).focus();
     if (!dialog.contains(document.activeElement)) focusFirst();
     const onFocus = (event: FocusEvent) => {
@@ -244,6 +246,7 @@ export function Modal({
     window.addEventListener("focusin", onFocus, true);
     return () => {
       openModals.splice(openModals.indexOf(self), 1);
+      uncover();
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("focusin", onFocus, true);
       background.forEach(({ element, inert }) => { element.inert = inert; });

@@ -142,11 +142,12 @@ export function WorkspaceViews({
     };
   }, []);
 
-  const narrow = size != null && tooSmall(layout.position, size.width, size.height);
+  // Not measured yet, too: what the side pane would show is not on screen, nor to be read (`state/reading.ts`).
+  const narrow = size == null || tooSmall(layout.position, size.width, size.height);
   // The split waits on a design chat as in a small window: its view, asked for, shows in the main pane.
   const waiting = narrow || designShown;
   useEffect(() => setSplitNarrow(id, waiting), [id, waiting]);
-  const side = panes(layout, main, waiting || size == null).side;
+  const side = panes(layout, main, waiting).side;
   const boxes = side && size ? splitBoxes(layout.position, layout.size[layout.position], size.width, size.height) : null;
   const place = (view: ViewId): Pane => (view === main ? "main" : view === side ? "side" : "hidden");
 
@@ -177,7 +178,7 @@ export function WorkspaceViews({
   // ⌘\ opens or closes the side pane. Outside macOS, Ctrl+\ in the terminal stays the shell's.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!pressed(event, "view.split")) return;
+      if (!pressed(event, "view.split") || document.querySelector("[role=dialog]")) return;
       event.preventDefault();
       if (designChatShown(useApp.getState(), id)) toggleDesignChat();
       else if (toggleSplit(id) && useApp.getState().splitNarrow[id]) toast(TOO_SMALL);

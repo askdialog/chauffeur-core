@@ -3,19 +3,18 @@
 // the one step (Update now, or When idle) is offered from the menu too.
 
 import { errorMessage } from "./rpc";
-import { DISMISSED_KEY, UPDATE_REVEAL_EVENT, upToDate } from "./update";
-import { client, showOffice, toast, toggleSidebar, useApp } from "@/state/app";
+import { DISMISSED_KEY, upToDate } from "./update";
+import { client, showSidebarCard, toast } from "@/state/app";
+import { useUpdate } from "@/state/update";
 
 export async function checkForUpdates(): Promise<void> {
   try {
     const status = await client.call("update.check", {});
     const message = upToDate(status);
     if (message) return void toast(message);
-    // The card lives in the sidebar: bring it back before it is told to show again.
     localStorage.removeItem(DISMISSED_KEY);
-    if (useApp.getState().officeShown) showOffice(false);
-    if (useApp.getState().sidebarHidden) toggleSidebar(false);
-    window.dispatchEvent(new Event(UPDATE_REVEAL_EVENT));
+    useUpdate.setState({ status, dismissed: null });
+    showSidebarCard("update-card");
   } catch (error) {
     toast(`Could not check for updates: ${errorMessage(error)}`, "error");
   }

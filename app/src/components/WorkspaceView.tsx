@@ -32,7 +32,6 @@ import { OpenButton } from "./OpenButton";
 import { PrRow, type PrStatus } from "./PrChips";
 import { PromoteDialog } from "./PromoteDialog";
 import { HistoryButtons } from "./HistoryButtons";
-import { ShowSidebarButton } from "./ShowSidebarButton";
 import { ArchiveDialog, archiveWorkspace } from "./ArchiveDialog";
 import { TransferBanner } from "./TransferBanner";
 import { CreatePrDialog, MergeDialog } from "./PrDialogs";
@@ -116,7 +115,6 @@ function Header({ workspace, session }: { workspace: WorkspaceInfo; session: Wor
   return (
     <header className="shrink-0 border-b border-line px-4 pb-2 pt-2.5" data-tauri-drag-region>
       <div className="flex items-center gap-2.5">
-        <ShowSidebarButton className="-ml-1.5" />
         <HistoryButtons />
         <StatusDot workspace={workspace} />
         <WorkspaceTitle workspace={workspace} />

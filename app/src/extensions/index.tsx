@@ -8,7 +8,7 @@ import type { ViewId } from "@/lib/splitLayout";
 import { EXTENSION_VIEWS, extensionEnabled } from "@/lib/extensions";
 import { errorMessage } from "@/lib/rpc";
 import { applyExtensions, client, openSettings, useApp } from "@/state/app";
-import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { ErrorBoundary, StandIn } from "@/components/ErrorBoundary";
 import { Button, EmptyState, Spinner } from "@/components/ui";
 import { holdLease, loadExtensionUi, retryLeases, useExtensionUi, useLease, type ExtensionContribution } from "./registry";
 
@@ -122,14 +122,15 @@ function useLeasedContribution(id: ExtensionId): { contribution: ExtensionContri
   };
 }
 
-function LeasedView<P extends object>({ id, pick, props }: { id: ExtensionId; pick: (contribution: ExtensionContribution) => ComponentType<P> | undefined; props: P }) {
+/** `pane`: one of a workspace's, rather than the whole window. */
+function LeasedView<P extends object>({ id, pick, props, pane = false }: { id: ExtensionId; pick: (contribution: ExtensionContribution) => ComponentType<P> | undefined; props: P; pane?: boolean }) {
   const result = useLeasedContribution(id);
-  if ("waiting" in result) return <>{result.waiting}</>;
+  if ("waiting" in result) return <StandIn pane={pane}>{result.waiting}</StandIn>;
   const Component = pick(result.contribution);
-  if (!Component) return <EmptyState title={`${LABELS[id]} has no view here`} />;
+  if (!Component) return <StandIn pane={pane}><EmptyState title={`${LABELS[id]} has no view here`} /></StandIn>;
   // Another revision is another component: it mounts afresh rather than reusing the old state.
   return (
-    <ErrorBoundary key={result.revision}>
+    <ErrorBoundary key={result.revision} pane={pane}>
       <Component {...props} />
     </ErrorBoundary>
   );
@@ -152,7 +153,7 @@ export function WorkspaceExtensionViews({ extensions, workspace, main, side, slo
   return WORKSPACE_EXTENSION_VIEWS.map((view) => {
     if (!extensionEnabled(extensions, view.extension) || !mounted.has(view.id)) return null;
     return <div key={view.id} className="contents">{slot(view.id,
-      <LeasedView id={view.extension} pick={pickWorkspace} props={{ workspace }} />,
+      <LeasedView id={view.extension} pick={pickWorkspace} props={{ workspace }} pane />,
     )}</div>;
   });
 }

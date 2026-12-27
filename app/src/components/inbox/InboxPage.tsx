@@ -18,7 +18,6 @@ import {
 import { labelOf, pressed } from "@/lib/shortcuts";
 import { loadReviews, markMentionSeen, setUnread, useApp } from "@/state/app";
 import { answerPermission, decideProposal, openItem, putOff, useInbox, useReadItems } from "@/state/inbox";
-import { ShowSidebarButton } from "../ShowSidebarButton";
 import { cx, EmptyState, Kbd } from "../ui";
 import { useAtLeast } from "../useAtLeast";
 import { InboxDetail } from "./InboxDetail";
@@ -164,6 +163,8 @@ export function InboxPage() {
       }
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
       if (target?.closest?.("input, textarea, select, [contenteditable=''], [contenteditable='true']")) return;
+      // The sidebar's own way through its workspaces (`moveFocus`).
+      if (event.key.startsWith("Arrow") && target?.closest?.("[data-arrow-keys]")) return;
       // Esc interrupts the agent of the conversation shown: only from within it.
       if (event.key === "Escape" ? detail.current : keys.current(event)) event.preventDefault();
     };
@@ -175,7 +176,6 @@ export function InboxPage() {
   return (
     <section ref={page} className="flex min-h-0 flex-1 flex-col" data-testid="inbox-page">
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-4" data-tauri-drag-region>
-        <ShowSidebarButton className="-ml-1.5" />
         <Inbox size={14} className="shrink-0 text-muted" />
         <h1 className="text-[13px] font-medium" data-tauri-drag-region>
           Inbox

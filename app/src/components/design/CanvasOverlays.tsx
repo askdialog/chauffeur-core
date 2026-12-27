@@ -6,10 +6,11 @@
 
 import type { CanvasScreen } from "@chauffeur/protocol";
 import { ChevronLeft, ChevronRight, ExternalLink, Maximize2, MessageSquarePlus, Play, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { fitScale, type PresentStep, type ShownSection, type Size, stepPresent } from "@/lib/canvas";
 import { openExternal } from "@/lib/native";
+import { coverWindow } from "@/lib/windowCover";
 import { Button, cx, IconButton, Kbd } from "../ui";
 import { type ScreenCommenting, ScreenComments } from "./ScreenComments";
 import { DesignFollowControls, type DesignFollow } from "./DesignFollow";
@@ -108,6 +109,7 @@ function OverlayScreen({ screen, scale, commenting, className }: { screen: Canva
 }
 
 export function FullScreenSection({ section, onClose, commenting, follow }: { section: ShownSection; onClose: () => void; commenting?: ScreenCommenting; follow?: DesignFollow }) {
+  useLayoutEffect(coverWindow, []);
   useOverlayKeys((event) => {
     if (commentKey(event, commenting)) return true;
     if (event.key !== "Escape") return false;
@@ -192,6 +194,7 @@ export function PresentScreens({
   onClose: () => void;
   commenting?: ScreenCommenting;
 }) {
+  useLayoutEffect(coverWindow, []);
   const [index, setIndex] = useState(start);
   const current = Math.min(onStep ? start : index, steps.length - 1);
   const step = steps[current];

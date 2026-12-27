@@ -1,7 +1,7 @@
 # Linear Map: an official extension that shows Linear projects and their agents as trees
 
 - **Date:** 2026-12-16
-- **Status:** proposed (asked by Benjamin 2026-12-16; awaiting Justin)
+- **Status:** proposed (asked by Benjamin 2026-12-16; awaiting Justin); how the sidebar comes back superseded by [sidebar-rail](sidebar-rail.md)
 
 ## Context
 

@@ -5,7 +5,6 @@ import { client, toast } from "@/state/app";
 import { openExternal } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
 import { Button, EmptyState } from "./ui";
-import { ShowSidebarButton } from "./ShowSidebarButton";
 
 export function SharingPage() {
   const [shares, setShares] = useState<OutgoingShare[] | null>(null);
@@ -74,7 +73,6 @@ export function SharingPage() {
 
   return <section className="flex min-h-0 flex-1 flex-col" data-testid="sharing-page">
     <header className="flex items-center gap-3 border-b border-line px-6 py-4">
-      <ShowSidebarButton />
       <Link size={18} className="text-muted" />
       <div className="flex-1"><h1 className="text-base font-medium">Sharing</h1>
         <p className="mt-1 text-xs text-muted">Your active links. Archiving keeps design and file links active; it stops a workspace's link, and deleting a design stops its link.</p>

@@ -1,7 +1,7 @@
 # Check for Updates… in the app menu brings the update card back
 
 - **Date:** 2026-11-17
-- **Status:** accepted
+- **Status:** accepted; showing the hidden sidebar superseded by [sidebar-rail](sidebar-rail.md)
 
 ## Context
 

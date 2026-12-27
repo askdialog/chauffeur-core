@@ -12,7 +12,6 @@ import { loadChats, pinWorkspace, selectWorkspace, useApp } from "@/state/app";
 import { correctInstructions, openConversation, runNow, setActive, useAnswerable } from "@/state/automations";
 import { useWorkspaceSession } from "@/state/session";
 import { Proposal } from "../Proposal";
-import { ShowSidebarButton } from "../ShowSidebarButton";
 import { Badge, Button, cx, IconButton, Spinner } from "../ui";
 import { useAtLeast } from "../useAtLeast";
 import { AutomationRuns, type ShownRun } from "./AutomationRuns";
@@ -87,7 +86,6 @@ export function AutomationDetail({ routine: told }: { routine: RoutineInfo }) {
   return (
     <section ref={page} className="flex min-h-0 flex-1 flex-col" data-testid="automation-detail">
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-4" data-tauri-drag-region>
-        <ShowSidebarButton className="-ml-1.5" />
         <BackToAutomations />
         <h1 className="min-w-0 truncate text-[13px] font-semibold" data-tauri-drag-region>
           {spec.name}

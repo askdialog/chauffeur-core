@@ -6,12 +6,13 @@
 
 import type { ChatInfo, DeckExportFormat, DeckResult, DeckSlide, DeliverableVersion, Mention, PinElement } from "@chauffeur/protocol";
 import { Copy, Download, Ellipsis, Eye, EyeOff, History, Maximize2, MessageSquare, Minimize2, MonitorPlay, Palette, Play, RefreshCw, Trash2, Type, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { threadsOf } from "@/lib/comments";
 import { fitScale, moved, parseReaderMessage, slidePath, step } from "@/lib/deck";
 import { deliverableDownloadUrl, type Deliverable } from "@/lib/deliverables";
 import { openExternal } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
+import { coverWindow } from "@/lib/windowCover";
 import { client, sendNow, toast, useApp } from "@/state/app";
 import { ContextMenu } from "../ContextMenu";
 import { CommentComposer, ThreadView } from "../design/CommentsPanel";
@@ -412,6 +413,7 @@ function Presenting({ deck, at, frameRef, onNext, onClose }: {
   deck: DeckResult; at: number; frameRef: (frame: HTMLIFrameElement | null) => void; onNext: () => void; onClose: () => void;
 }) {
   const [box, size] = useSize<HTMLDivElement>();
+  useLayoutEffect(coverWindow, []);
   useEffect(() => {
     void window.document.documentElement.requestFullscreen?.().catch(() => {});
     return () => { if (window.document.fullscreenElement) void window.document.exitFullscreen().catch(() => {}); };

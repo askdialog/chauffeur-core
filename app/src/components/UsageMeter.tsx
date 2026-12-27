@@ -1,14 +1,14 @@
 // What is left of Claude Code's and Codex's plan limits, at the foot of the sidebar: a bar per
 // window, coloured by pace (orange ahead of the time gone by, red far ahead or past 90%). Hovering
 // it (or focusing it with the keyboard) opens a panel with every window, its pace and reset, a
-// projection when a window would run out before it resets, extra usage and a failed read. Read
-// every two minutes; the daemon asks the agents at most every five, and again after a turn.
-// An agent signed out takes a red row of its own with a Sign in button; one whose chats lost an
-// MCP server shows how many, the panel naming them and the chat each one is in.
+// projection when a window would run out before it resets, extra usage and a failed read (read in
+// `state/usage.ts`). An agent signed out takes a red row of its own with a Sign in button; one whose
+// chats lost an MCP server shows how many, the panel naming them and the chat each one is in. On the
+// folded sidebar's rail, only an agent signed out shows.
 
 import type { AgentKind, AgentUsage, ChatInfo, UsageWindow } from "@chauffeur/protocol";
 import { AlertTriangle, Plug, RefreshCw } from "lucide-react";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import { type BrokenConnector, brokenConnectors, isBroken, lacksEnv, mcpStatusText } from "@/lib/connectors";
@@ -26,11 +26,12 @@ import {
 } from "@/lib/usage";
 import { loadUsage, selectChat, selectWorkspace, setTab, signIn, useApp } from "@/state/app";
 import { AgentIcon } from "./AgentIcon";
+import { OnRail } from "./FootCard";
 import { MissingEnvHelp } from "./MissingEnvHelp";
 import { McpConnectButton } from "./McpConnectButton";
+import { RailDot, RailIcon } from "./rail/RailButton";
 import { Button, cx } from "./ui";
 
-const POLL_MS = 120_000;
 /**
  * The windows shown in the row, one column each (the first label a plan has); the others are in
  * the panel. Vibe's monthly budget (`month`, `month (pay-as-you-go)`) takes the long column.
@@ -42,7 +43,27 @@ const CLOSE_DELAY_MS = 200;
 const PANEL_WIDTH = 360;
 
 export function UsageMeter() {
-  const connected = useApp((s) => s.connection.status === "open");
+  const openSidebar = useContext(OnRail);
+  return openSidebar ? <SignedOutIcons onOpen={openSidebar} /> : <Meter />;
+}
+
+function SignedOutIcons({ onOpen }: { onOpen: (card: string, icon: HTMLElement) => void }) {
+  const agents = useApp(useShallow((s) => (s.usage ?? []).filter((usage) => usage.account === "signed_out").map((usage) => usage.agent)));
+  return agents.map((agent) => (
+    <RailIcon
+      key={agent}
+      name={`${AGENT_NAMES[agent]} is signed out`}
+      says={{ text: "Its chats cannot run until you sign in again", tone: "danger" }}
+      onClick={(event) => onOpen(`signed-out-${agent}`, event.currentTarget)}
+      data-testid={`rail-signed-out-${agent}`}
+    >
+      <AgentIcon agent={agent} size={17} />
+      <RailDot />
+    </RailIcon>
+  ));
+}
+
+function Meter() {
   const agents = useApp((s) => s.usage);
   // Recovery attempts stay visible while pending; unrelated chats do not move the meter.
   const broken = useApp(useShallow((s) => Object.values(s.chats).filter((c) => !c.closed && (c.mcp_servers.some(isBroken) || (s.connectingMcp[c.id]?.length ?? 0) > 0))));
@@ -56,26 +77,12 @@ export function UsageMeter() {
   );
   useEffect(() => setNow(Date.now()), [agents]);
 
-  const load = useCallback((refresh = false) => {
-    if (refresh) setReading(true);
-    loadUsage(refresh)
+  const refresh = () => {
+    setReading(true);
+    loadUsage(true)
       .catch(() => {})
-      .finally(() => {
-        if (refresh) setReading(false);
-      });
-  }, []);
-
-  useEffect(() => {
-    if (!connected) return;
-    load();
-    const timer = setInterval(() => load(), POLL_MS);
-    const onFocus = () => load();
-    window.addEventListener("focus", onFocus);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [connected, load]);
+      .finally(() => setReading(false));
+  };
 
   return (
     <UsageMeterView
@@ -84,7 +91,7 @@ export function UsageMeter() {
       signingIn={signingIn}
       now={now}
       reading={reading}
-      onRefresh={() => load(true)}
+      onRefresh={refresh}
       onSignIn={(agent) => void signIn(agent)}
       onOpenChat={openChat}
     />
@@ -99,7 +106,7 @@ function openChat(chat: ChatInfo) {
 
 const NO_CONNECTORS: Record<AgentKind, BrokenConnector[]> = { claude: [], codex: [], vibe: [] };
 
-/** The row and its panel, fed by `UsageMeter` (or a dev fixture). */
+/** The row and its panel, fed by `Meter` (or a dev fixture). */
 export function UsageMeterView({
   agents,
   connectors = NO_CONNECTORS,
@@ -219,6 +226,7 @@ function SignedOutRow({ usage, waiting, onSignIn }: { usage: AgentUsage; waiting
       title={usage.account_error ?? undefined}
       data-testid="usage-signed-out"
       data-agent={usage.agent}
+      data-card={`signed-out-${usage.agent}`}
     >
       <AgentIcon agent={usage.agent} size={12} className="shrink-0" />
       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-danger" />

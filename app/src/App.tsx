@@ -10,9 +10,9 @@ import { SpotlightGuide, SpotlightOnboarding, SpotlightSuggestion } from "./comp
 import { FindRoutinesDialog } from "./components/FindRoutinesDialog";
 import { NewRoutineDialog } from "./components/NewRoutineDialog";
 import { TransferBatch } from "./components/TransferBatch";
-import { ShowSidebarButton } from "./components/ShowSidebarButton";
 import { AutomationsPage } from "./components/automations/AutomationsPage";
 import { InboxPage } from "./components/inbox/InboxPage";
+import { Rail } from "./components/rail/Rail";
 import { ReviewsPage } from "./components/ReviewsPage";
 import { SharingPage } from "./components/SharingPage";
 import { Sidebar } from "./components/Sidebar";
@@ -50,6 +50,9 @@ import { GlobalExtensionView } from "./extensions";
 import { BrandEditor } from "./components/BrandEditor";
 import { useSidebarPrOverview } from "./state/workspacePrs";
 import { refreshGitlab } from "./state/gitlab";
+import { useReadInFront } from "./state/reading";
+import { useFollowUpdate } from "./state/update";
+import { useFollowUsage } from "./state/usage";
 
 export function App() {
   useEffect(() => {
@@ -57,17 +60,21 @@ export function App() {
     void refreshGitlab();
   }, []);
   useShortcuts();
+  useReadInFront();
+  // A restart planned onto an update happens from the Office and the Linear Map too, which have no sidebar.
+  useFollowUpdate();
 
   const workspace = useApp((s) => (s.selectedId ? s.workspaces[s.selectedId] : undefined));
   const connected = useApp((s) => s.connection.status === "open");
   const loaded = useApp((s) => s.workspacesLoaded);
   const firstRun = useApp((s) => s.workspacesLoaded && Object.keys(s.workspaces).length === 0);
-  const sidebarHidden = useApp((s) => s.sidebarHidden);
+  const sidebarOver = useApp((s) => s.sidebarOver !== null);
+  const rowsShown = useApp((s) => !s.officeShown && (!s.sidebarFolded || s.sidebarOver !== null));
   const page = useApp((s) => s.page);
   const officeShown = useApp((s) => s.officeShown);
   const linearMapShown = useApp((s) => s.linearMapShown);
   const showPrs = useApp((s) => !!s.appearance?.sidebar_pr_status);
-  useSidebarPrOverview(!sidebarHidden && !officeShown && showPrs);
+  useSidebarPrOverview(rowsShown && showPrs);
   const brandEditor = useApp((s) => s.brandEditor);
   // The Office is there only while it shows: closed, it lets go of its scene, models and textures,
   // so that it costs nothing to whoever does not look at it.
@@ -75,8 +82,9 @@ export function App() {
   return (
     <div className="flex h-full">
       {/* The 3D view has its own bar of workspaces, at its top. */}
-      {!sidebarHidden && !officeShown && !linearMapShown && <Sidebar />}
-      <main className="relative flex min-w-0 flex-1 flex-col">
+      {!officeShown && !linearMapShown && <FoldingSidebar />}
+      {/* Behind the sidebar opened over it, the page is out of reach. */}
+      <main className="relative flex min-w-0 flex-1 flex-col" inert={sidebarOver}>
         <ConnectionBanner />
         {officeShown && (
           <div className="relative min-h-0 flex-1" data-testid="office-view">
@@ -97,8 +105,6 @@ export function App() {
             <WorkspaceView workspace={workspace} />
           </ErrorBoundary>
         ) : (
-          <>
-          <ShowSidebarButton className="absolute top-2.5 left-2.5" />
           <EmptyState title={!loaded ? (connected ? "Loading workspaces…" : "Workspaces unavailable while disconnected") : firstRun ? "Welcome to Chauffeur" : "No workspace selected"}>
             {loaded && (
               <div className="flex flex-col items-center gap-3">
@@ -121,7 +127,6 @@ export function App() {
               </div>
             )}
           </EmptyState>
-          </>
         )}
       </main>
       <CreateWorkspaceDialog />
@@ -134,6 +139,18 @@ export function App() {
       <Toasts />
     </div>
   );
+}
+
+/** The sidebar, open or folded to its rail. The agents' logins it tells of are followed in both. */
+function FoldingSidebar() {
+  const folded = useApp((s) => s.sidebarFolded);
+  useFollowUsage();
+  // Read before the one shown goes, and the keyboard's place with it: it goes to the button that undoes it.
+  const focused = !!document.activeElement?.closest("[data-sidebar]");
+  useLayoutEffect(() => {
+    if (focused) document.querySelector<HTMLElement>("[data-folds-sidebar]")?.focus();
+  }, [folded]);
+  return folded ? <Rail /> : <Sidebar />;
 }
 
 function MainPage({ page }: { page: Page }) {
@@ -160,7 +177,8 @@ function useShortcuts() {
         const id = useApp.getState().selectedId;
         if (id) {
           event.preventDefault();
-          requestFiles(id, { kind: on("files.goto") ? "goto" : "search" });
+          // The workspace behind a dialog, or the sidebar opened over it, is not the one meant.
+          if (!document.querySelector("[role=dialog]")) requestFiles(id, { kind: on("files.goto") ? "goto" : "search" });
         }
       } else if (on("settings.open")) {
         event.preventDefault();
@@ -178,11 +196,7 @@ function useShortcuts() {
         showLinearMap();
       } else if (on("sidebar.toggle")) {
         event.preventDefault();
-        // The Linear Map folds the sidebar: ⌘B there brings the workspaces back and leaves the map.
-        if (useApp.getState().linearMapShown) {
-          showLinearMap(false);
-          if (useApp.getState().sidebarHidden) toggleSidebar();
-        } else toggleSidebar();
+        toggleSidebar();
       } else if (on("zoom.in") || on("zoom.out") || on("zoom.reset")) {
         // A full-screen image takes + − 0 for itself before this.
         event.preventDefault();

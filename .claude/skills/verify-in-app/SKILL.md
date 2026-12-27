@@ -60,7 +60,7 @@ $B $T/browser run 'return await page.locator("[data-testid=promote]").isEnabled(
 
 Selectors are Playwright's (CSS, `text=…`, `role=button[name="Merge"]`). It uses Google Chrome, or Playwright's Chromium if installed; set `CHROME` to another binary. Useful handles:
 
-- a sidebar row: `[data-workspace="<slug>"]` (right-click it for its menu);
+- a sidebar row: `[data-workspace="<slug>"]` (right-click it for its menu), or its tile while the sidebar is folded (⌘B): `[data-tile="<slug>"]`;
 - `data-testid`: `model-picker`, `merge`, `confirm-merge`, `promote`, `usage-meter`, `composer`, `archive`, `open-menu`, `workspace-title`, `rename-field`… (`grep -rhoE 'data-testid="[a-z-]+"' app/src`).
 
 Look at every screenshot you take, and test the interaction, not only the first render: click, type, press Escape, reorder, check that what changed persisted (`$C --json show <slug>`).

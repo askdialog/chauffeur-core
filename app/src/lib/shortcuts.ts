@@ -64,7 +64,7 @@ export const SHORTCUTS: Record<Id, Shortcut> = {
   "workspace.back": { label: "The previous workspace shown", where: "Anywhere", mac: ["⌘["], terminal: "shell", fixed: true },
   "workspace.forward": { label: "The next workspace shown", where: "Anywhere", mac: ["⌘]"], terminal: "shell", fixed: true },
   "inbox.show": { label: "The Inbox, and back", where: "Anywhere", mac: ["⌘I"], terminal: "shell" },
-  "sidebar.toggle": { label: "Hide or show the sidebar", where: "Anywhere", mac: ["⌘B"], terminal: "shell" },
+  "sidebar.toggle": { label: "Fold or unfold the sidebar", where: "Anywhere", mac: ["⌘B"], terminal: "shell" },
   "settings.open": { label: "Settings", where: "Anywhere", mac: ["⌘,"], terminal: "shell" },
   // The macOS menu's (File › Close Window); Linux has no menu.
   "window.close": { label: "Close the window", where: "Anywhere", mac: ["⇧⌘W"], other: [], fixed: true },
@@ -317,7 +317,7 @@ export function reservedAs(keys: string): string | null {
   return (written && RESERVED[written]) ?? null;
 }
 
-const MODIFIER_KEYS = ["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "OS"];
+export const MODIFIER_KEYS = ["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "OS"];
 
 /** The keys held, as this platform names them, ending in "…" while only modifiers are: "⇧⌘…", "Ctrl+K". */
 function typedLabel(event: Press, key: string | null, mac: boolean): string {
