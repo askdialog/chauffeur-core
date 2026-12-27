@@ -18,7 +18,7 @@ export class ApiRetries {
   constructor(private readonly now: () => number = Date.now) {}
 
   /**
-   * A compaction ended. One that keeps the messages, as Jev's does, keeps the retries among them,
+   * A compaction ended. One that keeps the messages, as Jev's did up to 0.54.1, keeps the retries among them,
    * and Claude Code sends each again within milliseconds, days later, as if it had just failed.
    */
   compacted(): void {

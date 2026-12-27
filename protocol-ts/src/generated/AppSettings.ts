@@ -3,7 +3,6 @@ import type { Appearance } from "./Appearance";
 import type { ChildModelSettings } from "./ChildModelSettings";
 import type { DailyReviewSettings } from "./DailyReviewSettings";
 import type { ErrorReports } from "./ErrorReports";
-import type { JevSettings } from "./JevSettings";
 import type { KeyboardSettings } from "./KeyboardSettings";
 import type { LinearSettings } from "./LinearSettings";
 import type { LoadoutEntry } from "./LoadoutEntry";
@@ -17,7 +16,7 @@ import type { WorkspaceDefaults } from "./WorkspaceDefaults";
 /**
  * What the app's settings window shows and changes; the rest is in `settings.toml`.
  */
-export type AppSettings = { child_models?: ChildModelSettings, daily_review: DailyReviewSettings, daily_review_error: string | null, workspaces: WorkspaceDefaults, linear: LinearSettings, jev: JevSettings, appearance: Appearance, notifications: NotificationSettings, keyboard: KeyboardSettings, power: PowerSettings, search: SearchSettings, 
+export type AppSettings = { child_models?: ChildModelSettings, daily_review: DailyReviewSettings, daily_review_error: string | null, workspaces: WorkspaceDefaults, linear: LinearSettings, appearance: Appearance, notifications: NotificationSettings, keyboard: KeyboardSettings, power: PowerSettings, search: SearchSettings, 
 /**
  * The agent and the model of a chat started without one (`chauffeur new`), when set: they
  * win over the first favorite of the model picker.

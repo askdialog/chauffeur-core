@@ -59,6 +59,16 @@ async fn run(paths: Paths, extensions: Vec<crate::extensions::Registration>) -> 
     crate::transfer_controller::spawn(daemon.clone());
     daemon.chats.recover_after_restart();
     daemon.workspaces.recover_after_restart();
+    {
+        // The key may be in the Keychain, which answers through a process.
+        let daemon = daemon.clone();
+        tokio::task::spawn_blocking(move || {
+            let secrets = crate::secrets::Secrets::for_paths(&daemon.paths);
+            if let Err(error) = crate::preferences::forget_jev(&daemon.store, &secrets) {
+                tracing::warn!(%error, "could not remove the key saved for Jev; the next start tries again");
+            }
+        });
+    }
     crate::daily_review::spawn(daemon.clone());
     crate::memory_pass::spawn(daemon.clone());
     crate::routines::spawn(daemon.clone());

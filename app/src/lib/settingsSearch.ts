@@ -2,7 +2,7 @@ import type { Forge } from "@chauffeur/protocol";
 import { MEMBERS_ONLY_SECTIONS } from "./members";
 
 export const sectionNames = {
-  llms: "Models", agents: "Agents", "local-models": "Local models", compaction: "Compaction",
+  llms: "Models", agents: "Agents", "local-models": "Local models",
   workspaces: "Workspaces", repositories: "Repositories", github: "GitHub / GitLab", brands: "Brands",
   "daily-review": "Daily review", weekly: "Weekly synthesis",
   prompts: "Prompts", "global-instructions": "Global instructions",
@@ -14,7 +14,7 @@ export const sectionNames = {
 export type SettingsSection = keyof typeof sectionNames;
 
 export const settingsGroups = [
-  { label: "Agents & models", sections: ["llms", "agents", "local-models", "compaction"] },
+  { label: "Agents & models", sections: ["llms", "agents", "local-models"] },
   { label: "Workspaces", sections: ["workspaces", "repositories", "github", "brands"] },
   { label: "Daily review", sections: ["daily-review", "weekly"] },
   { label: "Instructions", sections: ["prompts", "global-instructions"] },
@@ -95,9 +95,6 @@ export const SETTINGS_OPTIONS: readonly SettingsOption[] = [
   { section: "linear", label: "Linear API key", target: "linear-key", keywords: "integration token"  },
   { section: "linear", label: "Use Linear", target: "linear-enabled", keywords: "integration"  },
   { section: "linear", label: "Move tickets to In Progress", target: "linear-start-tickets", keywords: "issues status"  },
-  { section: "compaction", label: "Compact with Jev", target: "jev-switch", keywords: "context typesafe"  },
-  { section: "compaction", label: "TypeSafe API key", target: "jev-key", keywords: "jev token"  },
-  { section: "compaction", label: "Compaction threshold", target: "jev-threshold", keywords: "context percentage compact from"  },
   { section: "search", label: "Search by meaning", target: "search-semantic", keywords: "semantic ollama"  },
   { section: "search", label: "Embedding model", target: "search-embedding-model", keywords: "ollama embeddinggemma"  },
   { section: "prompts", label: "Saved prompts", target: "prompt-new", keywords: "snippets saved replies"  },

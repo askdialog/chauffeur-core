@@ -27,7 +27,6 @@ import { ModelSettings } from "./ModelSettings";
 import { errorMessage } from "@/lib/rpc";
 import { setErrorReports } from "@/state/errorReports";
 import { debugModeLabel } from "@/lib/debugMode";
-import { secretStore } from "@/lib/secretStore";
 import { daemonMismatch, updateNote } from "@/lib/about";
 import { pullLabel } from "@/lib/localModels";
 import { semanticLine } from "@/lib/search";
@@ -252,7 +251,6 @@ export function SettingsDialog() {
                   {section === "search" && <SearchSection settings={settings} update={update} busy={busy} />}
                   {section === "sleep" && <Sleep onReview={() => navigate("daily-review")} settings={settings} update={update} busy={busy} />}
                   {section === "linear" && <Linear settings={settings} update={update} busy={busy} />}
-                  {section === "compaction" && <Compaction settings={settings} update={update} busy={busy} />}
                   {section === "brands" && <BrandsSettings />}
                   {section === "prompts" && <PromptsSettings />}
                   {section === "global-instructions" && <GlobalInstructionsSettings />}
@@ -906,65 +904,6 @@ function Linear({ settings, update, busy }: SectionProps) {
         onChange={(on) => void update({ linear: { start_tickets: on } })}
         testId="linear-start-tickets"
       />
-    </>
-  );
-}
-
-function Compaction({ settings, update, busy }: SectionProps) {
-  const jev = settings.jev;
-  const [threshold, setThreshold] = useState(String(jev.threshold_percent));
-  useEffect(() => setThreshold(String(jev.threshold_percent)), [jev.threshold_percent]);
-  const saveThreshold = () => {
-    const percent = Number(threshold);
-    if (percent === jev.threshold_percent) return;
-    if (!Number.isInteger(percent) || percent < 1 || percent > 95) {
-      setThreshold(String(jev.threshold_percent));
-      return;
-    }
-    void update({ jev: { threshold_percent: percent } });
-  };
-  return (
-    <>
-      <Heading title="Compaction of chats">
-        When a chat's context fills up, Claude Code replaces the conversation with a summary, and Codex keeps only your
-        messages and a summary. Jev (TypeSafe) instead keeps the conversation word for word and drops only the tool
-        calls and outputs no longer needed. Type /compact to compact a chat now.
-      </Heading>
-      <Switch
-        label="Compact with Jev"
-        hint={jev.key_saved ? "Applies from each chat's next message." : "Save a TypeSafe API key first."}
-        on={jev.enabled}
-        disabled={busy || (!jev.enabled && !jev.key_saved)}
-        onChange={(on) => void update({ jev: { enabled: on } })}
-        testId="jev-switch"
-      />
-      <Field label="TypeSafe API key" hint={`kept in ${secretStore(false)}`}>
-        <KeyField saved={jev.key_saved} busy={busy} onSave={(key) => update({ jev: { api_key: key } })} testId="jev-key" />
-      </Field>
-      <Field label="Compact from" hint="as the context meter counts it">
-        <div className="flex items-center gap-2">
-          <span className="w-16 shrink-0">
-            <input
-              type="number"
-              min={1}
-              max={95}
-              value={threshold}
-              onChange={(event) => setThreshold(event.target.value)}
-              onBlur={saveThreshold}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") saveThreshold();
-              }}
-              className={inputClass}
-              data-testid="jev-threshold"
-            />
-          </span>
-          <span className="text-[12.5px] text-muted">% of the context, checked after each turn; never twice in a row</span>
-        </div>
-      </Field>
-      <p className="text-[11.5px] leading-relaxed text-faint">
-        While Jev is on, compacting sends the conversation (tool outputs abridged) to TypeSafe. If Jev fails or would
-        remove too little, the agent compacts its own way. A Codex chat compacted by Jev goes on in a new Codex thread.
-      </p>
     </>
   );
 }

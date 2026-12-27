@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { captureCodexContext, restoreCodexContext, restoreCodexContexts, type CodexContextBundle } from "../src/agents/codex/context-bundle.ts";
-import { readThreadHistory } from "../src/agents/codex/history.ts";
+import { readThreadHistory } from "./support/codex-history.ts";
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;

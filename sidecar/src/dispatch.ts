@@ -7,7 +7,6 @@ import {
   type AgentBriefParams,
   type AgentKind,
   type ContextDetail,
-  type JevParams,
   type JsonValue,
   type Attachment,
   type PermissionMode,
@@ -291,7 +290,6 @@ export function parseStartParams(params: unknown): SessionStartParams {
     const value = optionalString(p, key);
     if (value !== undefined) start[key] = value;
   }
-  if (p.jev !== undefined && p.jev !== null) start.jev = jevParams(p.jev);
   const always = strings(p.always_allow, "always_allow");
   if (always.length > 0) start.always_allow = always;
   const clones = strings(p.memory_clones, "memory_clones");
@@ -324,15 +322,6 @@ function sourceClones(value: unknown): SourceClone[] {
       ...(defaultBranch ? { default_branch: defaultBranch } : {}),
     };
   });
-}
-
-function jevParams(value: unknown): JevParams {
-  const j = object(value, "jev");
-  const threshold = j.threshold_percent;
-  if (typeof threshold !== "number" || !Number.isInteger(threshold) || threshold < 1 || threshold > 100) {
-    throw invalid("jev.threshold_percent must be a whole percentage");
-  }
-  return { api_key: string(j, "api_key"), threshold_percent: threshold };
 }
 
 function parseResponse(value: unknown): RequestResponse {

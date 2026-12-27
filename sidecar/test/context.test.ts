@@ -62,10 +62,6 @@ describe("a /context reading as a ContextUsage", () => {
     expect(usage.details).toBeUndefined();
   });
 
-  test("Jev's threshold when Jev compacts the chat", () => {
-    expect(contextUsageOf(READING, { jevThreshold: 60 }).compaction).toEqual({ by: "jev", threshold_percent: 60 });
-  });
-
   test("without a threshold, the buffer says where autocompact starts; none when it is off", () => {
     expect(contextUsageOf({ ...READING, autoCompactThreshold: undefined }).compaction).toEqual({ by: "claude_code", threshold_percent: 96.7 });
     expect(contextUsageOf({ ...READING, isAutoCompactEnabled: false }).compaction).toBeNull();
@@ -120,7 +116,6 @@ async function started(params: Partial<SessionStartParams> = {}) {
     initTimeoutMs: 200,
     stopTimeoutMs: 200,
     contextTimeoutMs: 50,
-    jevPluginDir: () => "/tmp/jev-plugin",
   });
   await session.start();
   if (!query) throw new Error("no query");
@@ -130,9 +125,9 @@ async function started(params: Partial<SessionStartParams> = {}) {
 
 describe("the session's context readings", () => {
   test("on demand, in the detail asked, with the lists in a full one", async () => {
-    const { session, query } = await started({ jev: { api_key: "k", threshold_percent: 60 } });
+    const { session, query } = await started();
     const summary = await session.contextUsage("summary");
-    expect(summary).toMatchObject({ percent: 30, used_tokens: 60_000, max_tokens: 200_000, compaction: { by: "jev", threshold_percent: 60 } });
+    expect(summary).toMatchObject({ percent: 30, used_tokens: 60_000, max_tokens: 200_000 });
     expect(summary.details).toBeUndefined();
     const full = await session.contextUsage("full");
     expect(full.details?.mcp_tools.map((t) => t.server)).toEqual(["linear", "linear"]);

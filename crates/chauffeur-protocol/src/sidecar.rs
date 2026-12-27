@@ -884,9 +884,6 @@ pub struct SessionStartParams {
     /// Images sent with the first message.
     #[serde(default)]
     pub prompt_attachments: Vec<Attachment>,
-    /// Compact the conversation through Jev, when the user turned it on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jev: Option<JevParams>,
     /// Ask the agent for a suggested next message after each turn (Claude's prompt suggestions;
     /// `prompt_suggestions` in settings.toml).
     #[serde(default)]
@@ -944,19 +941,6 @@ pub struct UnattendedGuard {
     /// The base branches of the workspace's worktrees and the branches shared by everyone
     /// (`main`, `master`…).
     pub protected_branches: Vec<String>,
-}
-
-/// Compaction through Jev (TypeSafe): what Jev keeps of the conversation replaces the agent's own
-/// compaction (for Claude, Chauffeur's copy of the fast-jev-compaction plugin; for Codex, a new
-/// thread holding it), after a turn that fills the context past the threshold.
-#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
-#[ts(export)]
-pub struct JevParams {
-    /// The user's TypeSafe API key.
-    pub api_key: String,
-    /// Share of the context in use, in percent as Claude Code's `/context` counts it, from which
-    /// the chat is compacted.
-    pub threshold_percent: u8,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

@@ -1,7 +1,7 @@
 # 0008. Compaction through Jev
 
 - **Date:** 2026-10-15 (also 2026-10-21)
-- **Status:** accepted
+- **Status:** superseded by [agents-compact-their-own-way](agents-compact-their-own-way.md)
 
 ## Context
 

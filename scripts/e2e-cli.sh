@@ -469,17 +469,6 @@ c restore e2e-one
 test -f "$CHAUFFEUR_WORKSPACES_DIR/e2e-one/alpha/README.md"
 c archive e2e-one --force
 
-# Jev: off until a key is saved and it is turned on; the key stays in this daemon's secrets.
-c jev | has "off, from 60% of the context, no TypeSafe key"
-refuses "save a TypeSafe API key before turning Jev on" c jev on
-echo "ts_e2e-key" | c jev key >/dev/null
-test "$(cat "$CHAUFFEUR_HOME/secrets/jev-api-key")" = "ts_e2e-key"
-c jev on >/dev/null
-c jev threshold 40 | has "on, from 40% of the context, TypeSafe key saved"
-refuses "the threshold is a percentage between 1 and 95" c jev threshold 0
-c jev key --remove | has "off, from 40% of the context, no TypeSafe key"
-test ! -e "$CHAUFFEUR_HOME/secrets/jev-api-key"
-
 # The Linear key goes through the daemon too, into this daemon's own secrets.
 echo "lin_api_e2e" | c linear login >/dev/null
 test "$(cat "$CHAUFFEUR_HOME/secrets/linear-api-key")" = "lin_api_e2e"

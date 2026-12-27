@@ -37,7 +37,6 @@ import { claudeDeclaration, type Declaration, referencedVariables, unsetReferenc
 import { contextUsageOf } from "./context.ts";
 import { ClaudeEventMapper, notice } from "./events.ts";
 import { buildHooks, type Confinement, type WriteFolder, writeRefusal } from "./hooks.ts";
-import { jevPluginDir } from "./jev.ts";
 import { type CloneMemory, memoriesGiven, readCloneMemories } from "../clone-memory.ts";
 import { buildClaudeOptions, effortLevel, PERMISSION_MODES } from "./options.ts";
 import { claudeDesignBrowser, claudeRepoTools } from "./repo-tools.ts";
@@ -85,13 +84,10 @@ export interface ClaudeSessionDeps {
   newRequestId?: () => string;
   /** Receives every raw SDK message (CHAUFFEUR_SIDECAR_TRACE). */
   trace?: (chatId: string, message: SDKMessage) => void;
-  /** Where Chauffeur's Jev plugin is (written to the temp dir by default). */
-  jevPluginDir?: () => string;
   /** How long the reading of the context after a turn may hold the turn's end. */
   contextTimeoutMs?: number;
 }
 
-type TurnEnded = Extract<ChatEvent, { type: "turn_ended" }>;
 
 const AUTO_UNAVAILABLE = "Auto mode is unavailable for this chat";
 const AUTO_FALLBACK = 'Claude asks before acting instead, as in "Ask for permissions"';
@@ -111,9 +107,6 @@ const OUR_PERMISSION_MODES = new Map<SdkPermissionMode, PermissionMode>(
 
 /** Said in the chat once a `/clear` started Claude Code on an empty conversation. */
 export const CLEARED = "Conversation cleared: the agent starts again from an empty context. The messages above stay here, but it no longer sees them";
-
-/** Points of context a chat must gain after a compaction before Jev compacts it again. */
-const RECOMPACT_GROWTH = 10;
 
 type State = "new" | "starting" | "running" | "stopping" | "ended";
 
@@ -144,18 +137,6 @@ export class ClaudeSession implements AgentSession {
   private foldPoint = false;
   private interruptRequested = false;
   private failStart: ((error: unknown) => void) | undefined;
-  /**
-   * The `/compact` the session sent after a turn that filled the context past the Jev threshold:
-   * that turn ends once the compaction has (`ended`), with the context it left (`after`).
-   */
-  private compaction: { ended: TurnEnded; after: number | null } | undefined;
-  /** A compaction happened in the current turn: ours, Claude Code's own, or a `/compact` typed. */
-  private compactedInTurn = false;
-  /**
-   * The context used (%, as `/context` counts it) at the end of the last turn that compacted: a
-   * compaction that left it past the threshold is not redone until it grows again.
-   */
-  private compactedAt: number | undefined;
   /**
    * A `/clear` was sent: Claude Code starts another session, which the chat then follows, while
    * the conversation above stays on screen. The new session's init says so in the chat.
@@ -246,7 +227,6 @@ export class ClaudeSession implements AgentSession {
         ),
         abortController: this.abortController,
         stderr: (data) => this.host.log.debug(`claude: ${data.trimEnd()}`),
-        jevPluginDir: this.deps.jevPluginDir ?? (() => jevPluginDir()),
         // An exploration's agent has no CLI: `session_ensure` is its `chauffeur session ensure`.
         repoTools: design
           ? undefined
@@ -425,7 +405,6 @@ export class ClaudeSession implements AgentSession {
     return [
       this.state !== "running" && `session ${this.state}`,
       this.busy && "turn running",
-      this.compaction && "compacting",
       this.input.size > 0 && "messages queued",
       this.backgroundTasks > 0 && `${this.backgroundTasks} background task(s)`,
       this.requests.waiting() && "waiting for an answer",
@@ -620,21 +599,9 @@ export class ClaudeSession implements AgentSession {
       if (queuedTurns === 0) this.markDelivered();
       else this.foldPoint = true;
       let events = this.mapper.map(message, { interrupted });
-      // One reading of the context per turn: the app's meter shows it, Jev's threshold uses it.
+      // One reading of the context per turn, for the app's meter.
       const reading = await this.readContext();
-      const used = reading?.percentage;
-      if (reading) events = withReading(events, contextUsageOf(reading, { jevThreshold: this.params.jev?.threshold_percent }));
-      if (this.compaction) {
-        events = this.compactionEnded(this.compaction, events);
-        this.compaction = undefined;
-        this.noteCompaction(used);
-      } else if (this.compactedInTurn) {
-        // Claude Code compacted on its own, or a /compact was typed: not twice in a row.
-        this.noteCompaction(used);
-      } else if (queuedTurns === 0 && this.compactAfter(events, used)) {
-        // The turn goes on, compacting: still busy, so that messages sent meanwhile wait.
-        return;
-      }
+      if (reading) events = withReading(events, contextUsageOf(reading));
       this.busy = false;
       for (const event of events) this.emit(event);
       // A turn may have used, or lost, a server: read them again.
@@ -656,10 +623,6 @@ export class ClaudeSession implements AgentSession {
     if (message.type === "system" && message.subtype === "background_tasks_changed") {
       this.backgroundTasks = message.tasks.filter((task) => !task.ambient).length;
     }
-    if (message.type === "system" && message.subtype === "compact_boundary") {
-      this.compactedInTurn = true;
-      if (this.compaction) this.compaction.after = message.compact_metadata.post_tokens ?? null;
-    }
     this.trackDelivery(message);
     // Only the agent itself opens a turn: a background subagent goes on after the turn that
     // started it ended, and the chat stays idle meanwhile (its task shows as running). When the
@@ -673,36 +636,6 @@ export class ClaudeSession implements AgentSession {
       }
       this.sessionSeen = message.session_id;
     }
-  }
-
-  /**
-   * After a turn that left the context past the Jev threshold, as Claude Code's `/context` counts
-   * it, sends `/compact` (Jev replaces the summary) and holds the turn's end until it is done.
-   * True when it did.
-   */
-  private compactAfter(events: ChatEvent[], used: number | undefined): boolean {
-    const jev = this.params.jev;
-    const ended = events.at(-1);
-    if (!jev || ended?.type !== "turn_ended" || ended.outcome !== "success") return false;
-    if (used === undefined || used < jev.threshold_percent) return false;
-    if (this.compactedAt !== undefined && used < this.compactedAt + RECOMPACT_GROWTH) return false;
-    if (this.state !== "running") return false;
-    for (const event of events.slice(0, -1)) this.emit(event);
-    this.emit(notice("info", `Compacting the conversation with Jev: ${used}% of the context is used`));
-    this.compaction = { ended, after: null };
-    this.input.push({
-      type: "user",
-      message: { role: "user", content: "/compact" },
-      parent_tool_use_id: null,
-      uuid: randomUUID(),
-    });
-    return true;
-  }
-
-  /** After a turn that compacted: where the context stands now. */
-  private noteCompaction(used: number | undefined): void {
-    this.compactedInTurn = false;
-    if (this.params.jev) this.compactedAt = used;
   }
 
   /**
@@ -736,21 +669,10 @@ export class ClaudeSession implements AgentSession {
     if (this.state !== "running" || !this.query) throw new RpcError(ErrorCode.NOT_FOUND, "the session is not running");
     try {
       const reading = await this.query.getContextUsage({ detail });
-      return contextUsageOf(reading, { jevThreshold: this.params.jev?.threshold_percent, details: detail === "full" });
+      return contextUsageOf(reading, { details: detail === "full" });
     } catch (error) {
       throw new RpcError(ErrorCode.INTERNAL, `reading the context failed: ${errorMessage(error)}`);
     }
-  }
-
-  /** The end of the turn a compaction followed, with the context the compaction left. */
-  private compactionEnded(compaction: { ended: TurnEnded; after: number | null }, events: ChatEvent[]): ChatEvent[] {
-    const result = events.find((event): event is TurnEnded => event.type === "turn_ended");
-    const failed = result && result.outcome !== "success" ? [notice("warning", `The compaction did not finish: ${result.error ?? result.outcome}`)] : [];
-    return [
-      ...events.filter((event) => event.type !== "turn_ended"),
-      ...failed,
-      { ...compaction.ended, context_tokens: compaction.after ?? compaction.ended.context_tokens },
-    ];
   }
 
   private trackDelivery(message: SDKMessage): void {

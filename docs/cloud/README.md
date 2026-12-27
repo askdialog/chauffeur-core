@@ -98,7 +98,7 @@ This is not yet general filesystem, credential or full-session portability.
 Compaction follow-up: seed a source conversation, invoke native manual compaction,
 then verify its exact compacted state and subsequent messages across Linux and
 Mac resumes. Reject deliberately incomplete compaction snapshots before inference.
-The fixture does not evaluate summary quality or Jev hooks. A separate explicitly
+The fixture does not evaluate summary quality. A separate explicitly
 opted-in hosted Codex proof uses native ChatGPT external auth in memory, verifies
 a real encrypted compaction item and continuation across Mac→Linux→Mac, and
 deletes all generated state. It does not establish durable login refresh/revocation

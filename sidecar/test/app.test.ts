@@ -303,17 +303,6 @@ describe("the sidecar over JSON-RPC", () => {
     expect((await call("agent.brief", { conversation: "x", model: 3 }))?.error).toMatchObject({ code: -32602 });
   });
 
-  test("passes Jev's key and threshold on, and checks them", async () => {
-    const { call, agent } = sidecar();
-    const jev = { api_key: "ts_key", threshold_percent: 60 };
-    expect((await call("session.start", { ...START, jev }))?.error).toBeUndefined();
-    expect(agent.sessions[0]?.params.jev).toEqual(jev);
-    expect((await call("session.start", { ...START, chat_id: "c2", jev: { api_key: "k", threshold_percent: 0 } }))?.error).toMatchObject({
-      code: -32602,
-    });
-    expect((await call("session.start", { ...START, chat_id: "c3", jev: { threshold_percent: 50 } }))?.error).toMatchObject({ code: -32602 });
-  });
-
   test("routes session calls to the chat's session", async () => {
     const { call, agent } = sidecar();
     await call("session.start", START);

@@ -7,11 +7,8 @@
 // turn's end) fall back to a local queue, flushed into the turn once it has an id or into the
 // next `turn/start`.
 //
-// With Jev on, a turn that leaves the context past the threshold is followed by a compaction
-// (jev.ts): the thread's history, minus what Jev drops, goes into a new thread that the chat goes
-// on in. The turn ends once it is done, messages sent meanwhile wait. `/compact` does the same on
-// demand, through Codex's own compaction when Jev is off or fails. The context the new thread holds
-// is estimated until Codex's first response in it measures it.
+// Codex compacts a thread on its own as it fills up; `/compact` has it do so on demand, in a turn of
+// its own, and messages sent meanwhile wait for its end.
 
 import { settlesWithin } from "../../util/settles-within.ts";
 import { basename } from "node:path";
@@ -20,7 +17,6 @@ import {
   ErrorCode,
   type Attachment,
   type ChatEvent,
-  type JevParams,
   type JsonValue,
   type McpConnectResult,
   type McpServer,
@@ -47,8 +43,7 @@ import type { AppServer, SpawnAppServer } from "./app-server.ts";
 import { FAST_SERVICE_TIER, readCodexModels } from "./models.ts";
 import { CODEX_TOOLS, CodexEventMapper, shellScript } from "./events.ts";
 import type { HookSetup } from "./hook.ts";
-import { readSessionMeta, readThreadHistory } from "./history.ts";
-import { compactCodexHistory, compactionSummary, type JevAsker, jevAsker, removedTokens } from "./jev.ts";
+import { readSessionMeta } from "./history.ts";
 import { mergeRepoLayers, readRepoLayers, type RepoLayer, threadOverrides, withRepoLayers } from "./repo-config.ts";
 import { DELEGATE } from "../delegate-tool.ts";
 import { codexChauffeurTools, codexDesignBrowserTools, codexToolCall, type FinishedToolCall, hasBoardTools, hasBrowserTools, heldBackDelegate } from "./repo-tools.ts";
@@ -103,8 +98,6 @@ export interface CodexSessionDeps {
   newRequestId?: () => string;
   /** Receives every notification and request from the app-server (CHAUFFEUR_SIDECAR_TRACE). */
   trace?: (chatId: string, message: unknown) => void;
-  /** Asks Jev, for compactions (TypeSafe's API by default). */
-  jevAsker?: (apiKey: string, signal: AbortSignal) => JevAsker;
 }
 
 type State = "new" | "starting" | "running" | "stopping" | "ended";
@@ -114,8 +107,6 @@ type Message = { text: string; attachments: Attachment[]; id?: string | undefine
 
 type TurnEnded = Extract<ChatEvent, { type: "turn_ended" }>;
 
-/** Points of context a chat must gain after a compaction before Jev compacts it again. */
-const RECOMPACT_GROWTH = 10;
 const MODEL_CATALOG_WAIT_MS = 2_000;
 
 function isCompactCommand(message: Message): boolean {
@@ -178,22 +169,15 @@ export class CodexSession implements AgentSession {
   private repoLayers: RepoLayer[] = [];
   /** Told the daemon once that Codex refused its credentials. */
   private accountLost = false;
-  /** How the thread was opened, for the thread a compaction moves the chat to. */
+  /** How the thread was opened, to open it again. */
   private threadSettings: ThreadStartWithToolsParams | undefined;
   /** The thread runs at fast speed (the chat's setting, as last sent). */
   private fast: boolean;
   /**
-   * The compaction running: `abort` cancels Jev's requests; `nativeEnded` takes the end of Codex's
-   * own compaction turn, which belongs to the compaction rather than the chat.
+   * The compaction running: `abort` gives it up before it started; `nativeEnded` takes the end of
+   * its turn, which belongs to the compaction rather than the chat.
    */
   private compaction: { abort: AbortController; nativeEnded?: (event: TurnEnded) => void } | undefined;
-  /** Codex compacted on its own in the current turn. */
-  private compactedInTurn = false;
-  /**
-   * The context used (%) where the last compaction left it, below which Jev does not compact again
-   * until it grows; `next` while unknown (the next turn's reading tells).
-   */
-  private compactedAt: number | "next" | undefined;
 
   constructor(
     private readonly params: SessionStartParams,
@@ -206,7 +190,6 @@ export class CodexSession implements AgentSession {
     this.effort = params.effort;
     this.fast = params.fast;
     this.mapper.fast = params.fast;
-    this.mapper.jevThreshold = params.jev?.threshold_percent;
     this.mapper.local = localModelName(params.model) !== undefined;
     this.mcp = new McpTracker({
       emit: (event) => this.emit(event),
@@ -780,59 +763,20 @@ export class CodexSession implements AgentSession {
     const [command] = this.queue.splice(0, 1);
     this.beginTurn();
     if (command) this.delivered([command]);
-    void this.compact(undefined);
+    void this.compact();
   }
 
   /**
-   * After a turn that left the context past the Jev threshold, starts compacting and holds the
-   * turn's end until it is done. True when it did.
+   * Has Codex compact the thread (`/compact`), then ends the turn it runs in.
    */
-  private compactAfter(ended: TurnEnded, used: number | undefined): boolean {
-    const jev = this.params.jev;
-    const compactedInTurn = this.compactedInTurn;
-    this.compactedInTurn = false;
-    if (!jev || used === undefined) return false;
-    if (compactedInTurn || this.compactedAt === "next") {
-      // Codex compacted on its own, or the reading after Jev's compaction: not twice in a row.
-      this.compactedAt = used;
-      return false;
-    }
-    if (ended.outcome !== "success" || this.state !== "running" || this.queue.length > 0) return false;
-    if (used < jev.threshold_percent) return false;
-    if (this.compactedAt !== undefined && used < this.compactedAt + RECOMPACT_GROWTH) return false;
-    this.emit(notice("info", `Compacting the conversation with Jev: ${used}% of the context is used`));
-    void this.compact(ended);
-    return true;
-  }
-
-  /**
-   * Compacts the thread: through Jev when it is on, else (or when Jev fails) Codex's own way. Ends
-   * the turn it runs in: `ended`, the turn that filled the context, or one of its own (`/compact`).
-   */
-  private async compact(ended: TurnEnded | undefined): Promise<void> {
+  private async compact(): Promise<void> {
     const abort = new AbortController();
     this.compaction = { abort };
     const startedAt = Date.now();
     let failure: string | undefined;
     let after: number | null = null;
     try {
-      let jevFailed: string | undefined;
-      if (this.params.jev) {
-        try {
-          await this.compactWithJev(this.params.jev, abort.signal);
-          this.compactedAt = "next";
-        } catch (error) {
-          if (abort.signal.aborted) throw error;
-          jevFailed = errorMessage(error);
-          this.host.log.warn(`Jev did not compact the Codex thread: ${jevFailed}`);
-        }
-      }
-      if (!this.params.jev || jevFailed !== undefined) {
-        if (jevFailed !== undefined) this.emit(notice("warning", `Jev did not compact the conversation (${jevFailed}): Codex compacts it instead`));
-        after = await this.compactNatively(abort.signal);
-        this.compactedInTurn = false;
-        if (this.params.jev) this.compactedAt = "next";
-      }
+      after = await this.compactNatively(abort.signal);
     } catch (error) {
       failure = abort.signal.aborted ? "interrupted" : errorMessage(error);
     } finally {
@@ -843,47 +787,15 @@ export class CodexSession implements AgentSession {
     if (this.state !== "running") return;
     if (failure) this.emit(notice("warning", `The compaction did not finish: ${failure}`));
     this.busy = false;
-    this.emit(
-      ended
-        ? { ...ended, context_tokens: after ?? ended.context_tokens }
-        : {
-            type: "turn_ended",
-            outcome: failure === "interrupted" ? "interrupted" : failure ? "error" : "success",
-            duration_ms: Date.now() - startedAt,
-            cost_usd: null,
-            context_tokens: after,
-            error: failure && failure !== "interrupted" ? failure : null,
-          },
-    );
+    this.emit({
+      type: "turn_ended",
+      outcome: failure === "interrupted" ? "interrupted" : failure ? "error" : "success",
+      duration_ms: Date.now() - startedAt,
+      cost_usd: null,
+      context_tokens: after,
+      error: failure && failure !== "interrupted" ? failure : null,
+    });
     this.flushQueue();
-  }
-
-  /** Moves the chat to a new thread holding what Jev keeps of this one's history. */
-  private async compactWithJev(jev: JevParams, signal: AbortSignal): Promise<void> {
-    const server = this.server;
-    if (!server || !this.threadSettings) throw new Error("the session is not running");
-    const { thread: current } = await untilAborted(server.request("thread/read", { threadId: this.threadId, includeTurns: false }), signal);
-    if (!current.path) throw new Error("Codex did not say where the thread is kept");
-    const history = await untilAborted(readThreadHistory(current.path), signal);
-    const { items, result } = await untilAborted(compactCodexHistory(history, (this.deps.jevAsker ?? jevAsker)(jev.api_key, signal)), signal);
-    const model = this.mapper.model ?? this.params.model;
-    const { thread } = await untilAborted(
-      server.request("thread/start", {
-        ...this.threadSettings,
-        ...threadModel(model),
-        serviceTier: this.fast ? FAST_SERVICE_TIER : null,
-      }),
-      signal,
-    );
-    await untilAborted(server.request("thread/inject_items", { threadId: thread.id, items }), signal);
-    if (this.state !== "running") return;
-    this.threadId = thread.id;
-    // The new thread begins in the sandbox it was opened with: its first turn sets the mode's.
-    this.modeChanged = true;
-    this.emit({ type: "session_started", agent_session_id: thread.id, model: this.mapper.model });
-    this.emit(notice("info", compactionSummary(result)));
-    for (const event of this.mapper.estimateAfterCompaction(removedTokens(result))) this.emit(event);
-    void this.mcp.refresh();
   }
 
   /**
@@ -1017,27 +929,21 @@ export class CodexSession implements AgentSession {
         // Requests of the turn resolve before its `turn_ended`, which leaves the chat idle.
         this.cancelRequests("detach");
         break;
-      case "item/started":
-        if (message.params.item.type === "contextCompaction") this.compactedInTurn = true;
-        break;
       default:
         break;
     }
-    let used: number | undefined;
     for (const event of this.mapper.map(message)) {
       const nativeEnded = this.compaction?.nativeEnded;
       if (event.type === "turn_started") {
         if (!nativeEnded) this.beginTurn();
         continue;
       }
-      if (event.type === "context_usage") used = event.usage.percent;
       if (event.type === "turn_ended") {
         if (nativeEnded) {
           nativeEnded(event);
           continue;
         }
         this.beginTurn();
-        if (this.compactAfter(event, used)) continue;
         this.busy = false;
       }
       this.emit(event);

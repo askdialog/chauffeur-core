@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use chauffeur_protocol::board::{Board, BoardStepStatus};
 use chauffeur_protocol::client::{
     ContextUsageResult, EnvReloadResult, GithubConnecting, GithubStatus, GitlabConnecting,
-    GitlabStatus, JevSettings, MemoryTakeUp, OllamaInstalling, OllamaPull, OllamaRunning,
-    OllamaStatus, OpenRequest, ProcessInfo, SubagentMessagesResult,
+    GitlabStatus, MemoryTakeUp, OllamaInstalling, OllamaPull, OllamaRunning, OllamaStatus,
+    OpenRequest, ProcessInfo, SubagentMessagesResult,
 };
 use chauffeur_protocol::events::{
     ChatEvent, CompactionBy, ContextCategoryKind, Event, EventEnvelope, RegistryEvent, TaskKind,
@@ -101,7 +101,6 @@ pub fn board(board: &Board) -> String {
     lines.join("\n")
 }
 
-/// `Jev compaction: on, from 60% of the context, key saved`.
 /// The line of `chauffeur usage` saying how far the memory took up what was learned before its
 /// night's pass first ran, as of the last night.
 pub fn memory_take_up(m: &MemoryTakeUp) -> String {
@@ -123,19 +122,6 @@ pub fn memory_take_up(m: &MemoryTakeUp) -> String {
         line.push_str(&format!(" (last night it stopped early: {why})"));
     }
     line
-}
-
-pub fn jev(settings: &JevSettings) -> String {
-    format!(
-        "Jev compaction of Claude and Codex chats: {}, from {}% of the context, {}",
-        if settings.enabled { "on" } else { "off" },
-        settings.threshold_percent,
-        if settings.key_saved {
-            "TypeSafe key saved"
-        } else {
-            "no TypeSafe key (chauffeur jev key)"
-        }
-    )
 }
 
 /// `chauffeur subagent`: the subagent's conversation as `chauffeur attach` prints a chat's, its
@@ -165,8 +151,7 @@ pub fn context_usage(result: &ContextUsageResult) -> String {
         return "No reading yet: the chat's context is read after each turn".to_string();
     };
     let mut out = format!(
-        "{}{}% used · {} / {} tokens{}{}{}",
-        if usage.estimated { "≈" } else { "" },
+        "{}% used · {} / {} tokens{}{}",
         usage.percent.round(),
         tokens(usage.used_tokens),
         tokens(usage.max_tokens),
@@ -180,11 +165,6 @@ pub fn context_usage(result: &ContextUsageResult) -> String {
         } else {
             ""
         },
-        if usage.estimated {
-            ", estimated after a compaction until the agent's next response"
-        } else {
-            ""
-        }
     );
     for category in usage.categories.iter().filter(|c| c.tokens > 0) {
         let share = match category.kind {
@@ -207,7 +187,6 @@ pub fn context_usage(result: &ContextUsageResult) -> String {
             "\nCompacts at {:.0}% ({})",
             compaction.threshold_percent,
             match compaction.by {
-                CompactionBy::Jev => "Jev",
                 CompactionBy::ClaudeCode => "Claude Code's autocompact",
             }
         ));
@@ -1558,10 +1537,9 @@ mod tests {
                     ),
                 ],
                 compaction: Some(ContextCompaction {
-                    by: CompactionBy::Jev,
+                    by: CompactionBy::ClaudeCode,
                     threshold_percent: 60.0,
                 }),
-                estimated: false,
                 details: None,
             }),
             read_at: Some("2026-10-18T10:31:00Z".into()),
@@ -1572,19 +1550,8 @@ mod tests {
         assert!(text.contains("Messages") && text.contains("120.0k") && text.contains("12.0%"));
         assert!(!text.contains("Skills"), "zero rows are hidden: {text}");
         assert!(text.contains("40.0k      —"), "{text}");
-        assert!(text.contains("Compacts at 60% (Jev)"));
+        assert!(text.contains("Compacts at 60% (Claude Code's autocompact)"));
         assert!(text.contains("Last reading, at 2026-10-18T10:31:00Z"));
-        let mut estimate = result.clone();
-        if let Some(usage) = estimate.usage.as_mut() {
-            usage.estimated = true;
-        }
-        let text = context_usage(&estimate);
-        assert!(
-            text.starts_with(
-                "≈15% used · 154.2k / 1M tokens (claude-opus-5-5), estimated after a compaction"
-            ),
-            "{text}"
-        );
         assert_eq!(
             context_usage(&ContextUsageResult {
                 usage: None,

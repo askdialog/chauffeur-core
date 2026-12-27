@@ -2,7 +2,6 @@
 import type { AgentBrowser } from "./AgentBrowser";
 import type { AgentKind } from "./AgentKind";
 import type { Attachment } from "./Attachment";
-import type { JevParams } from "./JevParams";
 import type { PermissionMode } from "./PermissionMode";
 import type { SourceClone } from "./SourceClone";
 import type { UnattendedGuard } from "./UnattendedGuard";
@@ -103,10 +102,6 @@ prompt?: string,
  * Images sent with the first message.
  */
 prompt_attachments: Array<Attachment>, 
-/**
- * Compact the conversation through Jev, when the user turned it on.
- */
-jev?: JevParams, 
 /**
  * Ask the agent for a suggested next message after each turn (Claude's prompt suggestions;
  * `prompt_suggestions` in settings.toml).

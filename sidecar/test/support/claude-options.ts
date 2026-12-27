@@ -11,7 +11,6 @@ export const optionDeps: OptionDeps = {
   hooks: {},
   abortController: new AbortController(),
   stderr: () => {},
-  jevPluginDir: () => "/jev",
 };
 
 /** A Claude chat's start in `/w`, with `extra` over it. */

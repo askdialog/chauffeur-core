@@ -6336,7 +6336,6 @@ done
             by: CompactionBy::ClaudeCode,
             threshold_percent: 96.7,
         }),
-        estimated: false,
         details: None,
     };
     d.chats.on_event(

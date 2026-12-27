@@ -79,7 +79,6 @@ describe("a subagent's text, live", () => {
         hooks: {},
         abortController: new AbortController(),
         stderr: () => {},
-        jevPluginDir: () => "/jev",
       },
     );
     expect(options.forwardSubagentText).toBe(true);

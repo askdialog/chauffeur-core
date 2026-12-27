@@ -33,15 +33,9 @@ over_limit: boolean,
  */
 categories: Array<ContextCategory>, 
 /**
- * Where the chat compacts; none when unknown (Codex without Jev compacts where it does not
- * say).
+ * Where the chat compacts; none when unknown (Codex does not say).
  */
 compaction: ContextCompaction | null, 
-/**
- * Chauffeur's estimate rather than the agent's count: the context a Jev compaction of a Codex
- * thread left, until Codex's first response in the new thread measures it.
- */
-estimated?: boolean, 
 /**
  * The items behind the categories: only in a full reading, never in the log.
  */

@@ -4355,7 +4355,6 @@ pub struct AppSettings {
     pub daily_review_error: Option<String>,
     pub workspaces: WorkspaceDefaults,
     pub linear: LinearSettings,
-    pub jev: JevSettings,
     pub appearance: Appearance,
     pub notifications: NotificationSettings,
     pub keyboard: KeyboardSettings,
@@ -4741,18 +4740,6 @@ pub struct AppearanceUpdate {
     pub sidebar_pr_status: Option<bool>,
 }
 
-/// Compaction of Claude and Codex chats through Jev (TypeSafe), off until the user turns it on.
-#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
-#[ts(export)]
-pub struct JevSettings {
-    pub enabled: bool,
-    /// Share of the context in use, in percent (as Claude Code's `/context` counts it, for Codex
-    /// the last response's tokens against the window), from which a chat is compacted.
-    pub threshold_percent: u8,
-    /// A TypeSafe API key is saved (it is never sent back).
-    pub key_saved: bool,
-}
-
 /// What changes; anything left out stays.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, Default)]
 #[ts(export)]
@@ -4768,8 +4755,6 @@ pub struct SettingsUpdate {
     pub workspaces: Option<WorkspaceDefaultsUpdate>,
     #[serde(default)]
     pub linear: Option<LinearUpdate>,
-    #[serde(default)]
-    pub jev: Option<JevUpdate>,
     #[serde(default)]
     pub appearance: Option<AppearanceUpdate>,
     #[serde(default)]
@@ -4970,20 +4955,6 @@ pub struct LinearUpdate {
     #[serde(default)]
     pub start_tickets: Option<bool>,
     /// A new Linear API key; empty forgets the saved one.
-    #[serde(default)]
-    pub api_key: Option<String>,
-}
-
-/// What changes; anything left out stays.
-#[derive(Serialize, Deserialize, TS, Clone, Debug, Default)]
-#[ts(export)]
-#[ts(optional_fields)]
-pub struct JevUpdate {
-    #[serde(default)]
-    pub enabled: Option<bool>,
-    #[serde(default)]
-    pub threshold_percent: Option<u8>,
-    /// A new TypeSafe API key; empty forgets the saved one (and turns Jev off).
     #[serde(default)]
     pub api_key: Option<String>,
 }
