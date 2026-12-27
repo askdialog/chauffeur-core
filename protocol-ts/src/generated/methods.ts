@@ -192,6 +192,8 @@ import type { HistoryResult } from "./HistoryResult";
 import type { IdentityState } from "./IdentityState";
 import type { InboxLaterResult } from "./InboxLaterResult";
 import type { InboxSetLaterParams } from "./InboxSetLaterParams";
+import type { InboxToldParams } from "./InboxToldParams";
+import type { InboxToldResult } from "./InboxToldResult";
 import type { InstructionChangeParams } from "./InstructionChangeParams";
 import type { JsonValue } from "./serde_json/JsonValue";
 import type { JukeboxCommand } from "./JukeboxCommand";
@@ -632,6 +634,7 @@ export type ClientMethods = {
   "mentions.seen": [MentionSeenParams, MentionsResult];
   "inbox.later": [EmptyParams, InboxLaterResult];
   "inbox.set_later": [InboxSetLaterParams, InboxLaterResult];
+  "inbox.told": [InboxToldParams, InboxToldResult];
   "workspace.share_state": [WorkspaceParams, WorkspaceShareState];
   "workspace.share_start": [WorkspaceShareStartParams, WorkspaceShareState];
   "workspace.share_update": [WorkspaceShareStartParams, WorkspaceShareState];
@@ -1090,6 +1093,7 @@ export const METHOD_NAMES = [
   "mentions.seen",
   "inbox.later",
   "inbox.set_later",
+  "inbox.told",
   "workspace.share_state",
   "workspace.share_start",
   "workspace.share_update",

@@ -11,7 +11,7 @@ import { AGENT_NAMES } from "@/lib/models";
 import { isOpen } from "@/lib/reviewSubjects";
 import { useApp } from "@/state/app";
 import { CatalogContext, useWorkspaceCatalog } from "@/state/catalog";
-import { itemName, openItem, putOff } from "@/state/inbox";
+import { itemName, openItem } from "@/state/inbox";
 import { useWorkspaceSelector, useWorkspaceSession } from "@/state/session";
 import { AgentIcon } from "../AgentIcon";
 import { AutoFocusContext } from "../chat/autoFocus";
@@ -26,9 +26,11 @@ type Shown = {
   autoFocus: boolean;
   /** The permission the conversation shows and waits for alone, null when there is none such. */
   onAsked: (request: string | null) => void;
+  /** Asks when the item comes back, under the button pressed. */
+  onLater: (button: HTMLElement) => void;
 };
 
-export function InboxDetail({ item, ready, autoFocus, onAsked }: { item: InboxItem } & Shown) {
+export function InboxDetail({ item, ready, autoFocus, onAsked, onLater }: { item: InboxItem } & Shown) {
   return (
     <>
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line pr-2 pl-4">
@@ -44,7 +46,7 @@ export function InboxDetail({ item, ready, autoFocus, onAsked }: { item: InboxIt
       ) : (
         <AutoFocusContext.Provider value={autoFocus}>
           {item.kind === "proposal" ? (
-            <Proposed key={item.key} item={item} ready={ready} onAsked={onAsked} />
+            <Proposed key={item.key} item={item} ready={ready} onAsked={onAsked} onLater={onLater} />
           ) : (
             ready && <Conversation known={item.workspace} chatId={item.chat} onAsked={onAsked} />
           )}
@@ -58,6 +60,7 @@ const OPENS: Record<InboxItem["kind"], string> = {
   request: "Open workspace",
   failed: "Open workspace",
   finished: "Open workspace",
+  reminder: "Open workspace",
   routine: "Open automation",
   proposal: "Open automation",
   review: "Open the review",
@@ -65,14 +68,14 @@ const OPENS: Record<InboxItem["kind"], string> = {
 };
 
 /** What a run proposes, and its conversation under it, to ask it why. */
-function Proposed({ item, ready, onAsked }: { item: ProposalItem; ready: boolean; onAsked: Shown["onAsked"] }) {
+function Proposed({ item, ready, onAsked, onLater }: { item: ProposalItem } & Omit<Shown, "autoFocus">) {
   const workspace = useApp((s) => s.workspaces[item.routine.workspace_id]);
   // The user may have closed its tab: the proposal is still theirs to answer.
   const talks = useApp((s) => s.chats[item.proposal.chat_id]?.closed === false);
   return (
     <>
       <div className={cx("overflow-y-auto p-4", ready && workspace && talks ? "max-h-[62%] shrink-0 border-b border-line" : "min-h-0 flex-1")}>
-        <Proposal routine={item.routine} proposal={item.proposal} onLater={() => void putOff(item)} />
+        <Proposal routine={item.routine} proposal={item.proposal} onLater={onLater} />
       </div>
       {ready && workspace && talks && <Conversation known={workspace} chatId={item.proposal.chat_id} onAsked={onAsked} />}
     </>

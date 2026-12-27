@@ -113,7 +113,7 @@ function Row({
   children: ReactNode;
 }) {
   return (
-    <div role="row" className={cx(COLUMNS, "relative min-h-[55px] border-t border-line py-1.5 hover:bg-hover")} data-automation={name}>
+    <div role="row" className={cx(COLUMNS, "group/row relative min-h-[55px] border-t border-line py-1.5 last:rounded-b-[7px] hover:bg-hover")} data-automation={name}>
       <span aria-hidden className={cx("flex h-7 w-7 items-center justify-center rounded-md", (result && TONES[result.state]) ?? "bg-raised text-muted")}>
         {icon}
       </span>
@@ -123,7 +123,7 @@ function Row({
           <button
             type="button"
             onClick={onOpen}
-            className="min-w-0 truncate text-[13px] font-semibold text-fg after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline focus-visible:after:-outline-offset-1 focus-visible:after:outline-accent"
+            className="min-w-0 truncate text-[13px] font-semibold text-fg after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline focus-visible:after:-outline-offset-1 focus-visible:after:outline-accent group-last/row:after:rounded-b-[7px]"
           >
             {name}
           </button>

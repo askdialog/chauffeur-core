@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, mock, spyOn } from "bun:test";
-import type { ChatInfo, OpenRequest, RoutineInfo, WorkspaceInfo } from "@chauffeur/protocol";
+import type { ChatInfo, InboxLater, InboxSetLaterParams, OpenRequest, RoutineInfo, WorkspaceInfo } from "@chauffeur/protocol";
 import { act, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { InboxItem } from "@/lib/inbox";
-import { domTest } from "@/test/dom";
+import { cornersOf, domTest } from "@/test/dom";
 
 /** The permission each conversation shows, as its session would tell it. */
 const shows = new Map<string, string>();
@@ -75,7 +75,7 @@ const state = () => ({
   inboxLater: [],
 });
 
-type Call = (method: string, params: { workspace?: string; key?: string; at?: string; until?: string }) => Promise<unknown>;
+type Call = (method: string, params: { workspace?: string } & Partial<InboxSetLaterParams>) => Promise<unknown>;
 function daemon(sent: Array<[string, unknown]>, other?: Call): Call {
   return async (method, params) => {
     sent.push([method, params]);
@@ -140,6 +140,13 @@ domTest("the list says what each one asks, why it stopped or its last words", im
   // Another request of the same conversation is read in its turn.
   await act(async () => useApp.setState((s) => ({ chats: { ...s.chats, p: asking(["ask-p", "ask-q"]) } })));
   expect(asked("workspace.wait")).toHaveLength(3);
+});
+
+domTest("the outline of the item picked follows the corners of its group's card", import.meta.path, async ({ render }) => {
+  await open(render);
+  // Two wait, one is to look at.
+  expect([...document.querySelectorAll("[data-inbox-item]")].map(cornersOf)).toEqual([["top"], ["bottom"], ["top", "bottom"]]);
+  expect([...document.querySelectorAll("[data-inbox-row]")].every((row) => row.classList.contains("rounded-[inherit]"))).toBe(true);
 });
 
 domTest("three conversations are read at a time, and one that could not be is read again", import.meta.path, async ({ render, until }) => {
@@ -309,6 +316,113 @@ domTest("replying goes to the conversation, which stays while the user writes in
   expect(focused()).toBe("finished:hooks");
 });
 
+domTest("Esc goes back a step: from the conversation to the list, from the list to what showed before", import.meta.path, async ({ render, until }) => {
+  const { showPage } = await import("@/state/app");
+  const { drafts } = await import("@/lib/drafts");
+  const { useApp, asked } = await open(render, { given: { ...state(), page: null } });
+  await until(() => composer() !== null);
+  const page = () => useApp.getState().page;
+  const enter = (from: "automations" | null) =>
+    act(async () => {
+      if (from) showPage(from, "hunt");
+      else useApp.setState({ page: null });
+      showPage("inbox");
+    });
+  const esc = async () => {
+    await press("Escape");
+    await act(async () => void (await Bun.sleep(5)));
+  };
+  const hints = () => document.querySelector('[data-testid="inbox-keys"]')!.textContent!;
+
+  // From the list, to the page it was opened from; ⌘I does the same.
+  await enter("automations");
+  expect(hints()).toContain("EscBack");
+  await esc();
+  expect(useApp.getState()).toMatchObject({ page: "automations", automation: "hunt" });
+  await settle();
+
+  // From the conversation to the list, and no further with one typed right after.
+  await enter(null);
+  await press("r");
+  await esc();
+  expect([page(), focused(), current()]).toEqual(["inbox", "request:p", "request:p"]);
+  await esc();
+  await press("Escape", { repeat: true });
+  expect([page(), focused()]).toEqual(["inbox", "request:p"]);
+  await settle();
+  await esc();
+  expect(useApp.getState()).toMatchObject({ page: null, selectedId: "other" });
+  // None of it dealt with an item.
+  expect([asked("workspace.seen"), asked("chat.respond"), asked("inbox.set_later")]).toEqual([[], [], []]);
+
+  // What the conversation does with it comes first: its agent interrupted, what is written there kept or emptied.
+  await enter(null);
+  await settle();
+  await press("r");
+  const interrupts = (event: Event) => (event as KeyboardEvent).key === "Escape" && event.preventDefault();
+  composer()!.addEventListener("keydown", interrupts);
+  await esc();
+  composer()!.removeEventListener("keydown", interrupts);
+  // Nor does one more in its wake go to the list.
+  await esc();
+  expect(document.activeElement).toBe(composer());
+  await settle();
+  drafts.setText("p", "wait");
+  await esc();
+  expect(document.activeElement).toBe(composer());
+  await settle();
+  drafts.setText("p", "");
+  await esc();
+  expect(focused()).toBe("request:p");
+});
+
+domTest("an Esc that closes something else, or leads nowhere, stays in the Inbox", import.meta.path, async ({ render, until }) => {
+  const { showPage } = await import("@/state/app");
+  const { useTransfers } = await import("@/state/transfers");
+  const sidebar = (
+    <div data-sidebar>
+      <button type="button" data-testid="row" />
+      <input data-testid="name" />
+    </div>
+  );
+  const { useApp } = await open(render, { given: { ...state(), page: null }, beside: sidebar });
+  await until(() => composer() !== null);
+  await act(async () => showPage("inbox"));
+  const page = () => useApp.getState().page;
+  // A menu's, and one typed right after it closed.
+  const menu = document.createElement("div");
+  menu.setAttribute("role", "menu");
+  document.body.append(menu);
+  await press("Escape");
+  menu.remove();
+  await press("Escape");
+  expect(page()).toBe("inbox");
+  await settle();
+  // In the sidebar, a name being typed and the workspaces picked go first.
+  const row = document.activeElement as HTMLElement;
+  for (const [place, picked] of [
+    ["name", []],
+    ["row", ["react"]],
+  ] as const) {
+    await act(async () => useTransfers.setState({ picked: [...picked] }));
+    document.querySelector<HTMLElement>(`[data-testid="${place}"]`)!.focus();
+    await press("Escape");
+    expect(page()).toBe("inbox");
+    await settle();
+  }
+  await act(async () => useTransfers.setState({ picked: [] }));
+  await press("Escape");
+  expect(page()).toBeNull();
+  await settle();
+
+  // Nothing showed before it.
+  row.focus();
+  await act(async () => useApp.setState({ page: "inbox", selectedId: null, beforeInbox: null }));
+  expect(document.querySelector('[data-testid="inbox-keys"]')!.textContent).not.toContain("Esc");
+  await press("Escape");
+  expect([page(), current()]).toEqual(["inbox", "request:p"]);
+});
+
 domTest("a question answered leads to the next item, the keyboard back in the list", import.meta.path, async ({ render, until }) => {
   const { useApp } = await open(render);
   await until(() => composer() !== null);
@@ -343,37 +457,156 @@ domTest("without room beside the list, an item opens where it lives and no key a
   expect(useApp.getState()).toMatchObject({ page: null, selectedId: "price" });
 });
 
-domTest("Later takes an item out at once, and Undo brings it back", import.meta.path, async ({ render, until }) => {
-  const { useToasts } = await import("@/state/toasts");
-  let refuse = false;
-  const kept: Array<{ key: string; at: string | null; until: string }> = [];
-  const { asked } = await open(render, {
-    other: async (method, params) => {
+/** The daemon's side of Later: it keeps what it is told and names it, until it refuses. */
+function laterDaemon() {
+  let kept: InboxLater[] = [];
+  let named = 0;
+  const daemon = {
+    refuses: false,
+    other: (async (method, params) => {
       if (method === "inbox.later") return { later: kept };
       if (method !== "inbox.set_later") return;
-      if (refuse) throw new Error("the daemon is away");
-      return { later: params.until ? [{ key: params.key!, at: params.at ?? null, until: params.until }] : [] };
-    },
-  });
+      if (daemon.refuses) throw new Error("the daemon is away");
+      const came = params.to_tell && { came_at: new Date().toISOString(), to_tell: params.to_tell };
+      kept = [...kept.filter((entry) => entry.key !== params.key), ...(params.until ? [{ key: params.key!, at: params.at ?? null, until: params.until, id: `#${++named}`, ...came }] : [])];
+      return { later: kept };
+    }) as Call,
+  };
+  return daemon;
+}
+const moments = () => [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')];
+/** Enter, on what has the keyboard: the browser clicks it. */
+const enter = () => act(async () => (document.activeElement as HTMLElement).click());
+
+domTest("L asks when an item comes back: Enter takes tomorrow at nine, then the last choice, and Undo undoes", import.meta.path, async ({ render, until }) => {
+  const { useToasts } = await import("@/state/toasts");
+  const daemon = laterDaemon();
+  const { asked } = await open(render, { other: daemon.other });
   const told = () => useToasts.getState().toasts.map((toast) => toast.message);
+  const sent = () => asked("inbox.set_later") as Array<{ key: string; at?: string; until?: string }>;
   await until(() => rows().length === 3);
   await settle();
   await press("l");
+  expect(moments().map((one) => one.textContent!.replace(/\d+:\d+(\s?[AP]M)?/, "…")).filter((one) => !one.startsWith("Monday"))).toEqual([
+    "In 30 minutes · …",
+    "In 1 hour · …",
+    "In 3 hours · …",
+    "Tomorrow at …",
+    "Pick a time…",
+  ]);
+  expect(document.activeElement!.textContent).toStartWith("Tomorrow at");
+  // Closed, nothing was asked, and the keyboard is back on the item.
+  await press("Escape");
+  expect([moments().length, sent().length, focused()]).toEqual([0, 0, "request:p"]);
+
+  await settle();
+  await press("l");
+  await enter();
   expect(rows()).toEqual(["failed:r", "finished:hooks"]);
-  const params = asked("inbox.set_later")[0] as { key: string; at: string; until: string };
-  expect(params).toMatchObject({ key: "request:p", at: "2026-12-27T14:10:00Z" });
-  expect(new Date(params.until).getHours()).toBe(9);
-  expect(told().at(-1)).toContain("price comes back tomorrow at");
+  expect(focused()).toBe("failed:r");
+  expect(sent()).toMatchObject([{ key: "request:p", at: "2026-12-27T14:10:00Z" }]);
+  expect(new Date(sent()[0]!.until!).getHours()).toBe(9);
+  expect(told().at(-1)).toStartWith("price comes back tomorrow at");
   await act(async () => useToasts.getState().toasts.at(-1)!.action!.run());
   expect(rows()).toEqual(["request:p", "failed:r", "finished:hooks"]);
 
+  // Another moment, taken with the arrows or the mouse: the next one starts there.
+  await settle();
+  await press("l");
+  await act(async () => moments().find((one) => one.textContent!.startsWith("In 3 hours"))!.click());
+  expect(Math.round((Date.parse(sent().at(-1)!.until!) - Date.now()) / 60_000)).toBe(180);
+  await settle();
+  await press("l");
+  expect(document.activeElement!.textContent).toStartWith("In 3 hours");
+  await press("Escape");
+
   // Refused, it stays and says why, and nothing else.
-  refuse = true;
+  daemon.refuses = true;
   await settle();
   await act(async () => useToasts.setState({ toasts: [] }));
   await press("l");
-  await until(() => rows().length === 3);
+  await enter();
+  await until(() => rows().length === 2);
   expect(told()).toEqual(["Could not put it off: the daemon is away"]);
+});
+
+domTest("a moment of the user's own is picked in a dialog, within what the daemon keeps", import.meta.path, async ({ render, until, fill }) => {
+  const { fieldValue } = await import("@/lib/later");
+  const { PickTime } = await import("../PickTime");
+  const { asked } = await open(render, { other: laterDaemon().other, beside: <PickTime /> });
+  await until(() => rows().length === 3);
+  await settle();
+  await press("l");
+  await act(async () => moments().at(-1)!.click());
+  const field = () => document.querySelector<HTMLInputElement>('[data-testid="reminder-time"]');
+  expect(document.querySelector("[role=dialog]")!.textContent).toContain("Remind me of price");
+  expect(document.activeElement).toBe(field());
+  const day = (days: number) => fieldValue(new Date(Date.now() + days * 86_400_000)).slice(0, 10);
+  expect([field()!.type, field()!.min.slice(0, 10), field()!.max.slice(0, 10)]).toEqual(["datetime-local", day(0), day(31)]);
+  // Past, too far or unfinished, it says what to choose and asks nothing.
+  const submit = () => {
+    field()!.focus();
+    return press("Enter");
+  };
+  for (const value of ["2026-01-01T09:00", `${day(40)}T09:00`, ""]) {
+    await fill('[data-testid="reminder-time"]', value);
+    await submit();
+    expect(document.querySelector("[role=alert]")!.textContent).toStartWith("Choose a moment to come, on ");
+  }
+  expect(asked("inbox.set_later")).toEqual([]);
+  await fill('[data-testid="reminder-time"]', `${day(3)}T17:45`);
+  expect(document.querySelector("[role=alert]")).toBeNull();
+  // Said in words too: the field alone may read as another day, by the order it writes them in.
+  expect(document.querySelector("[role=dialog]")!.textContent).toMatch(/It comes back on \w+day at \d+:45/);
+  await submit();
+  expect(asked("inbox.set_later")).toMatchObject([{ key: "request:p", until: new Date(`${day(3)}T17:45`).toISOString() }]);
+  expect(field()).toBeNull();
+  // The next item takes the keyboard, as after any other answer.
+  expect([rows(), focused()]).toEqual([["failed:r", "finished:hooks"], "failed:r"]);
+});
+
+domTest("what comes back says it is a reminder, and one of a conversation goes once marked as seen", import.meta.path, async ({ render, until }) => {
+  const past = (key: string, at: string | null = null): InboxLater => ({ key, at, until: "2026-12-27T14:30:00Z" });
+  const { asked, useApp } = await open(render, {
+    other: laterDaemon().other,
+    given: { ...state(), inboxLater: [past("finished:hooks", "2026-12-27T13:00:00Z"), past("reminder:other"), past("reminder:react:r"), past("reminder:react")], chats: { ...state().chats, o: chat("o", "other") } },
+  });
+  await until(() => document.body.textContent!.includes("Failed webhooks are retried."));
+  const lines = () => [...document.querySelectorAll("[data-inbox-item]")].map((row) => [row.getAttribute("data-inbox-item"), row.textContent!.includes("Reminder")]);
+  // On top of its group; a conversation where nothing waits has a line of its own.
+  expect(lines()).toEqual([
+    ["failed:r", true],
+    ["request:p", false],
+    ["finished:hooks", true],
+    ["reminder:other", false],
+  ]);
+  expect(document.querySelector('[data-inbox-item="reminder:other"]')!.textContent).toContain("You asked to be reminded");
+  const mark = (key: string) => act(async () => [...document.querySelectorAll<HTMLElement>(`[data-inbox-item="${key}"] button`)].at(-1)!.click());
+  await mark("reminder:other");
+  expect(asked("inbox.set_later")).toEqual([{ key: "reminder:other" }]);
+  expect(rows()).not.toContain("reminder:other");
+  // Seen, what failed takes every reminder of its conversation with it.
+  expect(current()).toBe("failed:r");
+  await settle();
+  await press("a");
+  expect(asked("workspace.seen")).toEqual([{ workspace: "react" }]);
+  expect(asked("inbox.set_later")).toEqual([{ key: "reminder:other" }, { key: "reminder:react:r" }, { key: "reminder:react" }]);
+  await act(async () => useApp.setState((s) => ({ workspaces: { ...s.workspaces, react: ws("react") } })));
+  expect(rows()).toEqual(["request:p", "finished:hooks"]);
+});
+
+domTest("put off again, one that came back is undone as it was: told already", import.meta.path, async ({ render }) => {
+  const { useToasts } = await import("@/state/toasts");
+  const back: InboxLater = { key: "finished:hooks", at: "2026-12-27T13:00:00Z", until: "2026-12-27T14:30:00Z", id: "first", came_at: "2026-12-27T14:30:00.004Z", to_tell: ["phone"] };
+  const { asked, useApp } = await open(render, { other: laterDaemon().other, given: { ...state(), inboxLater: [back] } });
+  await act(async () => document.querySelector<HTMLElement>('[data-inbox-item="finished:hooks"] button[title^="Later"]')!.click());
+  await act(async () => moments()[1]!.click());
+  expect(rows()).toEqual(["request:p", "failed:r"]);
+  await act(async () => useToasts.getState().toasts.at(-1)!.action!.run());
+  expect(rows()).toEqual(["request:p", "failed:r", "finished:hooks"]);
+  const { key, at, until, to_tell } = back;
+  expect(asked("inbox.set_later").at(-1)).toEqual({ key, at, until, to_tell });
+  expect(useApp.getState().inboxLater).toMatchObject([{ key, at, until, to_tell, came_at: expect.any(String) }]);
 });
 
 /** An automation, and the change its run `run` proposes. */
@@ -418,6 +651,34 @@ domTest("a change an automation proposes is accepted or declined once it shows b
   ]);
   // Answered, what its run did is to look at.
   expect(rows()).toEqual(["finished:w"]);
+});
+
+domTest("a reminder marks the change its conversation proposes, and goes with the answer", import.meta.path, async ({ render }) => {
+  const { asked } = await open(render, {
+    given: { ...proposing(), inboxLater: [{ key: "reminder:w:run", at: null, until: "2026-12-27T14:30:00Z" }] },
+    other: async (method) => (method === "routine.decide" ? hunt(null) : undefined),
+  });
+  const line = () => [rows(), document.querySelector("[data-inbox-item]")!.textContent!.includes("Reminder")];
+  expect(line()).toEqual([["proposal:p1"], true]);
+  await settle();
+  await press("d");
+  expect(asked("inbox.set_later")).toEqual([{ key: "reminder:w:run" }]);
+  // What its run did is to look at, as if there had been none.
+  expect(line()).toEqual([["finished:w"], false]);
+});
+
+domTest("a line reads as plain text, whatever its agent wrote it in", import.meta.path, async ({ render, until }) => {
+  const asks: OpenRequest = { chat_id: "p", request: { type: "question", request_id: "ask-p", questions: [{ question: "In src/price.js, `filterByPrice` compares **listPrice**: keep it?" }] } as never };
+  const proposal = { id: "p1", chat_id: "run", created_at: "2026-12-27T09:04:00Z", what: { ...FOUND, title: "`GET /orders/:id` opens **without** a session." } };
+  await open(render, {
+    given: { ...state(), workspaces: { price: ws("price", { activity: "needs_input" }), w: ws("w") }, chats: { p: asking(["ask-p"]) }, routines: { hunt: { ...hunt(null), proposal } } },
+    other: async (method) => (method === "workspace.wait" ? { last_text: null, open_requests: [asks] } : undefined),
+  });
+  await until(() => document.body.textContent!.includes("filterByPrice"));
+  expect([...document.querySelectorAll('[data-testid="inbox-text"]')].map((line) => line.textContent)).toEqual([
+    "In src/price.js, filterByPrice compares listPrice: keep it?",
+    "GET /orders/:id opens without a session.",
+  ]);
 });
 
 domTest("a change an automation proposes opens on that automation's page", import.meta.path, async ({ render }) => {

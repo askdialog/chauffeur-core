@@ -86,6 +86,16 @@ export async function setDockLabel(label?: string) {
   await getCurrentWindow().setBadgeLabel(label);
 }
 
+/** Whether the Mac writes 23:10 rather than 11:10 PM; null elsewhere, and when it could not say. */
+export async function twentyFourHourClock(): Promise<boolean | null> {
+  if (!macDesktop) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<boolean>("twenty_four_hour_clock").catch((error: unknown) => {
+    console.warn("could not read how this Mac writes hours", error);
+    return null;
+  });
+}
+
 /** Listen before draining a click that launched the app. */
 export async function listenForBanners(open: (target: BannerTarget) => Promise<void>) {
   if (!macDesktop) return;

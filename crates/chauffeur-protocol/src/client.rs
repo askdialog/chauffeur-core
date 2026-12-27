@@ -948,16 +948,22 @@ methods! {
         #[access(Any)]
         #[relay(Local)]
         MentionsSeen(MentionSeenParams) -> MentionsResult,
-        /// The Inbox items the user put off, still to come back (docs/adr/inbox.md).
+        /// The Inbox items the user put off and their reminders, still to come or come lately
+        /// (docs/adr/inbox.md).
         #[serde(rename = "inbox.later")]
         #[access(User, phone)]
         #[relay(Local)]
         InboxLater(EmptyParams) -> crate::inbox::InboxLaterResult,
-        /// Puts an Inbox item off until a moment, or brings it back now.
+        /// Puts an Inbox item off until a moment or sets a reminder, or brings it back now.
         #[serde(rename = "inbox.set_later")]
         #[access(User, phone)]
         #[relay(Local)]
         InboxSetLater(crate::inbox::InboxSetLaterParams) -> crate::inbox::InboxLaterResult,
+        /// Takes one that came as told to the user on one of their screens: each is told once there.
+        #[serde(rename = "inbox.told")]
+        #[access(User)]
+        #[relay(Local)]
+        InboxTold(crate::inbox::InboxToldParams) -> crate::inbox::InboxToldResult,
         /// A workspace's share (story 53): its state, as the Share workspace dialog shows it.
         #[serde(rename = "workspace.share_state")]
         #[access(Any)]

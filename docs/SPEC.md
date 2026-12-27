@@ -37,9 +37,16 @@ asking for an answer or a permission, agents stopped by an error and automations
 ("Waiting for you"); a change an automation proposes, and the weekly review's open proposals as one item
 ("To decide"); work finished and not seen, and mentions not read ("To look at"). The item picked shows beside the list, its conversation live, and
 is answered there; it leaves once dealt with and the next one takes its place, except while I write in it.
-J/K move, ↵ opens, A allows once or marks as seen, D denies, R replies, L puts it off until nine the next
-morning or until something new happens to it. A and D answer only a permission its conversation shows, alone.
-Empty, it says how many workspaces are at work.
+J/K move, ↵ opens, A allows once or marks as seen, D denies, R replies, L puts it off until a moment I pick
+(in 30 minutes, 1 hour or 3 hours, tomorrow or Monday at nine, or my own) or until something new happens to
+it. A and D answer only a permission its conversation shows, alone. At its moment it is back, marked
+`Reminder`, and I am notified as I was of it the first time, on the Mac and on my phone, unless I dealt with it
+meanwhile. "Remind me…", in the menu of a workspace or of a chat's tab, offers the same moments for a
+conversation where nothing waits: it then comes to look at; a reminder to come shows there, and is cancelled there.
+One that came leaves once I open its conversation, mark it as seen or answer the change it proposes.
+Esc goes back a step: from the conversation to the list, then to what showed before the Inbox.
+Empty, it says how many workspaces are at work. It is what the app shows while no workspace is selected, but at
+the very first launch.
 
 **Automations (mockups validated by Justin 2026-12-27, see [Automations](adr/automations-page.md)).** Under the
 Inbox, with a red dot while one could not start, Automations lists what Chauffeur does by itself: the weekly

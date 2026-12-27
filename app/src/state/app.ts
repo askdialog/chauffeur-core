@@ -59,19 +59,20 @@ import { hourly, stillOn, workerCopy } from "@/lib/workers";
 import { appendDraft, type PageScreen } from "@/lib/designHandoff";
 import { AGENT_SHORT_NAMES, AGENT_NAMES, effectiveLoadout, initialChoice, type ModelChoice } from "@/lib/models";
 import { bannerText } from "@/lib/bannerText";
-import { dockLabel, groupOf, inboxOf, nextReturn } from "@/lib/inbox";
+import { dockLabel, groupOf, inboxOf, isBack, remindedOf } from "@/lib/inbox";
 import { bannerEnabled, useDesktopNotifications, type BannerTarget } from "@/lib/desktopNotifications";
 import { listenForBanners, macDesktop, setDockLabel, notify, openExternal, resolveConnection, setAppZoom, setMenuKeys, setTrayAttention, windowFocused } from "@/lib/native";
 import { stepZoom, storedZoom, ZOOM_KEY } from "@/lib/appZoom";
 import { storedWorkspaceColors, withWorkspaceColor, type WorkspaceColor, type WorkspaceColors } from "@/lib/workspaceColors";
 import { clampSidebarWidth, SIDEBAR_WIDTH_KEY, storedSidebarWidth } from "@/lib/sidebarWidth";
 import { inBrowserOffice } from "@/lib/browserOffice";
+import { readClock } from "@/lib/clock";
 import { applyFonts } from "@/lib/fonts";
 import { setOverrides } from "@/lib/shortcuts";
 import { applyPalette } from "@/lib/palette";
 import { forgetSoundFile, playSound, unlockAudio } from "@/lib/sounds";
 import { endedNotification, stillIdle, transferCopy } from "@/lib/transfer";
-import { digestText, excerpt as mentionExcerpt } from "@/lib/mentions";
+import { digestText, mentionText } from "@/lib/mentions";
 import { canStep, EMPTY_NAV, step, visit, type NavHistory } from "@/lib/navHistory";
 import { filedAsRoutine, routineOfWorkspace } from "@/lib/routines";
 import { followWindowCover } from "@/lib/windowCover";
@@ -179,6 +180,8 @@ export type AppState = {
   page: Page | null;
   /** The automation the Automations page shows, by its routine's id; null for their list. */
   automation: string | null;
+  /** What the main area showed as the Inbox opened, for ⌘I and Esc to go back to it. */
+  beforeInbox: Pick<AppState, "page" | "automation" | "brandEditor" | "officeShown" | "linearMapShown"> | null;
   /** The brand editor (docs/adr/brands.md) fills the main area: the brand, and the chat that makes it. */
   brandEditor: { brand: string; name: string; chat: string; workspace: string } | null;
   /** The 3D Office (docs/office.md) fills the main area instead of the selected workspace. */
@@ -255,7 +258,7 @@ export type AppState = {
   reviews: ReviewsInfo | null;
   /** Settings › Daily review, which switches the weekly review too; null until read from the daemon. */
   dailyReview: DailyReviewSettings | null;
-  /** The items of the Inbox the user put off, until when. */
+  /** The items of the Inbox the user put off and their reminders, until when; those that came lately too. */
   inboxLater: InboxLater[];
   /** The desktop's Slack session expired or was revoked: « Ouvrir dans Chauffeur » no longer reaches it. */
   slackSignedOut: boolean;
@@ -331,6 +334,7 @@ export const useApp = create<AppState>(() => ({
   sidebarWidth: storedSidebarWidth(localStorage.getItem(SIDEBAR_WIDTH_KEY)),
   page: null,
   automation: null,
+  beforeInbox: null,
   brandEditor: null,
   officeShown: false,
   linearMapShown: false,
@@ -405,6 +409,7 @@ export function leaveOfficeFor(id: string) {
 /** Shows a workspace in the main area, whatever was over it, in one change: nothing shows in between. */
 function select(id: string | null, more: Partial<AppState> = {}) {
   set({ page: null, brandEditor: null, switcherOpen: false, sidebarOver: null, linearMapShown: false, ...selection(id), ...more });
+  if (id) dropReminders(id, mainView(get(), id) === "chat" ? shownChatOf(get(), id)?.id : null).catch(() => {});
 }
 
 /** What changes with the workspace selected, kept for the next launch. It does not show it: something may stay over it. */
@@ -634,11 +639,13 @@ export function clearSearchMatch() {
 
 export function selectChat(workspaceId: string, chatId: string) {
   set((s) => ({ selectedChat: { ...s.selectedChat, [workspaceId]: chatId } }));
+  dropReminders(workspaceId, chatId).catch(() => {});
 }
 
 export function setTab(workspaceId: string, tab: Tab) {
   if (!viewAvailable(get().extensions, tab)) return;
   set((s) => viewShown(s, workspaceId, tab));
+  if (tab === "chat") dropReminders(workspaceId, shownChatOf(get(), workspaceId)?.id).catch(() => {});
 }
 
 /** The split of a workspace's view: its side pane, where, how big. */
@@ -1234,13 +1241,45 @@ export async function loadInboxLater() {
   }
 }
 
+/**
+ * Has the daemon keep until when an item is put off or a reminder is for; null takes it out. Gives it as the
+ * daemon keeps it. Throws when refused, the list then as the daemon has it.
+ */
+export async function setInboxLater(key: string, kept: Omit<InboxLater, "key"> | null): Promise<InboxLater | null> {
+  // Shown at once; the daemon then tells every client, this one too.
+  const shown = kept && { ...kept, key };
+  set((s) => ({ inboxLater: [...s.inboxLater.filter((entry) => entry.key !== key), ...(shown ? [shown] : [])] }));
+  try {
+    // One that had come, put back: told where it was told already.
+    const to_tell = kept?.came_at ? (kept.to_tell ?? []) : undefined;
+    const { later } = await client.call("inbox.set_later", { key, at: kept?.at ?? undefined, until: kept?.until, to_tell });
+    const made = later.find((entry) => entry.key === key) ?? null;
+    if (made) set((s) => ({ inboxLater: s.inboxLater.map((entry) => (entry === shown ? made : entry)) }));
+    return made;
+  } catch (error) {
+    set((s) => ({ inboxLater: s.inboxLater.filter((entry) => entry.key !== key) }));
+    await loadInboxLater();
+    throw error;
+  }
+}
+
+/** Takes out the reminders that came of a workspace and of its conversation `chat`: the user is there, or dealt with it. */
+export async function dropReminders(workspace: string, chat: string | null | undefined): Promise<void> {
+  const now = new Date();
+  const came = get().inboxLater.filter((entry) => {
+    const about = remindedOf(entry.key);
+    return about?.workspace === workspace && (!about.chat || about.chat === chat) && isBack(entry, now);
+  });
+  await Promise.all(came.map(({ key }) => setInboxLater(key, null)));
+}
+
 /** The mentions changed: the new ones are told, as a toast, or a notification when the window is not in front. */
 function mentionsChanged(mentions: Mentioned[], fresh: readonly string[]) {
   set({ mentions });
   for (const id of fresh) {
     const mention = mentions.find((m) => m.id === id);
     if (!mention || mention.seen) continue;
-    const what = `${mention.author.name} mentioned you on ${mention.share_title}: ${mentionExcerpt(mention.text)}`;
+    const what = mentionText(mention);
     if (windowFocused() && (!macDesktop || !bannerEnabled("comments") || (mention.chat && lookingAtChat(mention.chat)))) toast(what);
     else if (bannerEnabled("comments")) {
       void notify("Chauffeur", what, { mention: id }, "comments");
@@ -1809,7 +1848,7 @@ export async function setSuggestion(suggestion: RoutineSuggestion, state: "later
 
 // --- registry: workspaces and chats, unread markers, notifications ---
 
-function lookingAtChat(id: string) {
+export function lookingAtChat(id: string) {
   const s = get();
   const workspace = conversationInFront(s);
   return windowFocused() && !!workspace && shownChatOf(s, workspace)?.id === id;
@@ -1822,6 +1861,9 @@ function onChatUpserted(chat: ChatInfo, at: string) {
   // A turn that failed leaves its chat idle, as one that ended well.
   const attention = ended === "finished" && chat.last_turn_error != null ? "failed" : ended;
   upsertChats([chat], at);
+  // Answered or written to, its agent goes on: what it ends on comes to the Inbox by itself.
+  const before = state.chats[chat.id]?.status;
+  if (before && !isAtWork(before) && isAtWork(chat.status)) dropReminders(chat.workspace_id, chat.id).catch(() => {});
   announceSettled(chat);
   // A server the agent needed while it was broken: said once, while the app is not in front
   // (in front, the chat's composer shows it).
@@ -1839,15 +1881,27 @@ function onChatUpserted(chat: ChatInfo, at: string) {
   void notifyAttention(chat, workspace ? workspaceName(workspace) : "Chauffeur", alert);
 }
 
+const isAtWork = (status: ChatInfo["status"]) => status === "working" || status === "starting";
+
 async function notifyAttention(chat: ChatInfo, title: string, attention: Attention) {
+  const banner = await chatBanner(chat, attention);
+  if (!banner) return;
+  void notify(title, banner.body, { workspace: chat.workspace_id, chat: chat.id }, attention, banner.subtitle);
+  playNotificationSound().catch(() => {});
+}
+
+/** What a banner says of a chat, `what` became of it on a line of its own; null when the user is not told of what it waits for. */
+export async function chatBanner(
+  chat: ChatInfo,
+  attention: Attention,
+  what = attentionText(attention, AGENT_SHORT_NAMES[chat.agent], chat.running_tasks),
+): Promise<{ body: string; subtitle?: string } | null> {
   // What the chat last said and asks. The banner still goes, with the chat's title, when it cannot be read.
   const said = await client.call("workspace.wait", { workspace: chat.id, timeout_secs: 0 }).catch(() => null);
   // A chat that only waits on a declared session's login notifies when the user turned it on.
-  if (attention === "needs_input" && !get().notifySessions && said && onlySessionRequests(said.open_requests, chat.id)) return;
-  const what = attentionText(attention, AGENT_SHORT_NAMES[chat.agent], chat.running_tasks);
+  if (attention === "needs_input" && !get().notifySessions && said && onlySessionRequests(said.open_requests, chat.id)) return null;
   const text = (said && bannerText(attention, chat.id, said)) ?? chat.title;
-  void notify(title, text ?? what, { workspace: chat.workspace_id, chat: chat.id }, attention, text ? what : undefined);
-  playNotificationSound().catch(() => {});
+  return text ? { body: text, subtitle: what } : { body: what };
 }
 
 function onRegistry(envelope: EventEnvelope) {
@@ -2035,7 +2089,9 @@ export function startApp() {
   started = true;
   if (get().zoom !== 1) void setAppZoom(get().zoom);
   unlockAudio();
+  void readClock();
   window.addEventListener("focus", () => {
+    void readClock();
     if (get().connection.status === "open") {
       void loadAppearance();
       void loadExtensions().catch((error) => toast(`Could not load extensions: ${errorMessage(error)}`, "error"));
@@ -2076,18 +2132,6 @@ export function startApp() {
     onRegistry,
   );
   client.start();
-  // An item put off comes back at its moment. Looked at each minute until then: a timer set for the
-  // morning would be late by as long as the Mac slept.
-  let returning: ReturnType<typeof setTimeout> | undefined;
-  const comeBack = (at: number) => {
-    returning = setTimeout(() => (Date.now() < at ? comeBack(at) : set({ inboxLater: [...get().inboxLater] })), Math.min(at - Date.now(), 60_000));
-  };
-  useApp.subscribe((s, prev) => {
-    if (s.inboxLater === prev.inboxLater) return;
-    clearTimeout(returning);
-    const next = nextReturn(s.inboxLater, new Date());
-    if (next) comeBack(next.getTime());
-  });
   if (macDesktop) {
     let last: string | null | undefined = null;
     const sync = () => {
@@ -2140,7 +2184,31 @@ export function chatsOf(chats: Record<string, ChatInfo>, workspaceId: string): C
 
 /** Shows a page in the main area; the workspace selected stays selected behind it. */
 export function showPage(page: Page, automation: string | null = null) {
-  set({ page, automation, brandEditor: null, officeShown: false, linearMapShown: false, switcherOpen: false, sidebarOver: null });
+  const s = get();
+  const { brandEditor, officeShown, linearMapShown } = s;
+  const beforeInbox = page === "inbox" && s.page !== "inbox" ? { page: s.page, automation: s.automation, brandEditor, officeShown, linearMapShown } : s.beforeInbox;
+  set({ page, automation, beforeInbox, brandEditor: null, officeShown: false, linearMapShown: false, switcherOpen: false, sidebarOver: null });
+}
+
+/** What the Inbox was opened from, when it is something else than the workspace selected. */
+const openedFrom = ({ beforeInbox: from }: AppState) => (from && (from.page || from.brandEditor || from.officeShown || from.linearMapShown) ? from : null);
+
+/** Whether something showed before the Inbox, to go back to. */
+export const canLeaveInbox = (s: AppState): boolean => s.page === "inbox" && (openedFrom(s) !== null || !!s.workspaces[s.selectedId ?? ""]);
+
+/** Back from the Inbox to where the user was (⌘I, Esc); nothing happens when that was nowhere. */
+export function leaveInbox() {
+  const s = get();
+  if (!canLeaveInbox(s)) return;
+  const from = openedFrom(s);
+  if (from) set(from);
+  else closePage();
+}
+
+/** The page the main area shows: the one opened, else the Inbox while no workspace is there to show, but at the very first launch. */
+export function shownPage(s: AppState): Page | null {
+  if (s.page || s.brandEditor || !s.workspacesLoaded) return s.page;
+  return Object.keys(s.workspaces).length === 0 || (s.selectedId && s.workspaces[s.selectedId]) ? null : "inbox";
 }
 
 /** Shows an automation, by its routine's id. */
@@ -2149,7 +2217,7 @@ export function openAutomation(id: string) {
 }
 
 /** Back to the workspace selected, which counts as looked at again. */
-export function closePage() {
+function closePage() {
   select(get().selectedId);
 }
 

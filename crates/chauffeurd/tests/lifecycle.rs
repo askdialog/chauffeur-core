@@ -16088,6 +16088,80 @@ async fn a_mention_is_told_once_and_what_the_app_opened_goes_back_to_the_service
     assert!(new.is_empty(), "told once, across a restart: {new:?}");
 }
 
+/// The Inbox's reminders on the real clock, through a stop of the daemon: each is told once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reminder_is_told_once_at_its_moment_even_one_that_came_while_the_daemon_was_stopped() {
+    use serde_json::{Value, json};
+    let f = fixture(49565);
+    let look = Duration::from_millis(50);
+    let open = || {
+        let [home, workspaces, repos] =
+            ["home", "workspaces", "repos"].map(|folder| f.root.join(folder));
+        Daemon::open(Paths::new(home, workspaces, repos)).unwrap()
+    };
+    async fn app(d: &Arc<Daemon>, method: &str, params: Value) -> Value {
+        let call = serde_json::from_value(json!({ "method": method, "params": params })).unwrap();
+        let access = chauffeur_protocol::access::Access::Token;
+        Box::pin(chauffeurd::rpc::handle_from(d, access, call))
+            .await
+            .unwrap()
+    }
+    let remind = async |d: &Arc<Daemon>, key: &str, millis: i64| {
+        let until = chrono::Utc::now() + chrono::Duration::milliseconds(millis);
+        let params = json!({ "key": key, "until": until.to_rfc3339() });
+        app(d, "inbox.set_later", params).await
+    };
+    /// What the app tells the user of during `secs`: it takes each that is left to tell here.
+    async fn told(d: &Arc<Daemon>, secs: f32) -> Vec<String> {
+        let mut told = Vec::new();
+        let end = tokio::time::Instant::now() + Duration::from_secs_f32(secs);
+        while tokio::time::Instant::now() < end {
+            let kept = app(d, "inbox.later", json!({})).await;
+            for entry in kept["later"].as_array().unwrap() {
+                let left = entry["to_tell"].as_array();
+                if !left.is_some_and(|screens| screens.contains(&json!("desktop"))) {
+                    continue;
+                }
+                let params = json!({ "id": entry["id"], "on": "desktop" });
+                if app(d, "inbox.told", params).await["first"] == true {
+                    told.push(entry["key"].as_str().unwrap().to_owned());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        told
+    }
+
+    let d = open();
+    remind(&d, "request:c", 3_600_000).await;
+    remind(&d, "finished:w", 700).await;
+    tokio::spawn(chauffeurd::inbox::watch(d.clone(), look));
+    assert_eq!(told(&d, 2.0).await, ["finished:w"]);
+
+    remind(&d, "reminder:w:c", 300).await;
+    d.shutdown.cancel();
+    assert!(told(&d, 0.6).await.is_empty(), "nobody looks any more");
+
+    let next = open();
+    tokio::spawn(chauffeurd::inbox::watch(next.clone(), look));
+    assert_eq!(told(&next, 1.0).await, ["reminder:w:c"]);
+    // What came is kept, for the Inbox to say it is a reminder.
+    let kept = chauffeurd::inbox::later(&next, chrono::Utc::now()).unwrap();
+    let came: Vec<(&str, bool)> = kept
+        .later
+        .iter()
+        .map(|entry| (entry.key.as_str(), entry.came_at.is_some()))
+        .collect();
+    assert_eq!(
+        came,
+        [
+            ("request:c", false),
+            ("finished:w", true),
+            ("reminder:w:c", true)
+        ]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shared_markdown_file_reaches_the_service_alone_and_a_reviewer_s_comment_comes_back() {
     use chauffeur_design_share::{Auth, Config, Service, data_paths, store::Store};

@@ -16,25 +16,31 @@ export function bannerText(attention: Attention, chat: string, result: Pick<Wait
   return (open && shorten(requestText(open.request))) || null;
 }
 
-/** The command itself comes before the agent's own sentence about it, which may leave something out. */
+/**
+ * The command itself, exactly as it runs, comes before the agent's own sentence about it, which may
+ * leave something out. What an agent writes reads as plain text.
+ */
 function requestText(request: OpenRequest["request"]): string {
   switch (request.type) {
     case "question": {
       const more = request.questions.length - 1;
-      return `${request.questions[0]?.question ?? ""}${more > 0 ? ` (+${more})` : ""}`;
+      return `${plainText(request.questions[0]?.question ?? "")}${more > 0 ? ` (+${more})` : ""}`;
     }
     case "permission_request": {
-      const about = toolSummary(request.tool_name, request.input) || request.title;
+      const about = toolSummary(request.tool_name, request.input) || plainText(request.title ?? "");
       return about ? `${shortToolName(request.tool_name)}: ${about}` : shortToolName(request.tool_name);
     }
     case "mcp_elicitation":
-      return request.message;
+      return plainText(request.message);
     case "session_request":
       return `Log in to ${request.label}`;
     default:
       return "";
   }
 }
+
+/** A sentence in Markdown as plain text; as it is when nothing of it is prose. */
+export const plainText = (markdown: string): string => opening(markdown) || markdown;
 
 /** The start of a Markdown message as plain text: its prose and list items, without headings, code blocks, tables and images. */
 export function opening(markdown: string): string {

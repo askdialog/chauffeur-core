@@ -75,6 +75,7 @@ import {
   moveSection,
   openCreate,
   openSettings,
+  shownPage,
   showPage,
   openSwitcher,
   renameSection,
@@ -100,6 +101,7 @@ import { colorChoices, palette } from "@/lib/workspaceColors";
 import { shownWorkspace } from "@/lib/workspaceInFront";
 import { ArchiveDialog, archiveWorkspace } from "./ArchiveDialog";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
+import { reminderItem } from "./LaterMenu";
 import { AppIcon } from "./OpenButton";
 import { MentionsButton } from "./MentionsButton";
 import { PowerIndicator } from "./PowerIndicator";
@@ -163,7 +165,7 @@ function isBelowMiddle(event: React.DragEvent<HTMLElement>) {
 }
 
 export function Sidebar() {
-  const page = useApp((s) => s.page);
+  const page = useApp(shownPage);
   const workspaces = useApp(useShallow((s) => s.workspaces));
   const sections = useApp((s) => s.sections);
   const loaded = useApp((s) => s.workspacesLoaded);
@@ -193,6 +195,7 @@ export function Sidebar() {
       if (event.key !== "Escape" || document.querySelector("[role=dialog], [role=menu]")) return;
       const focus = document.activeElement;
       if (focus && focus !== document.body && (!focus.closest("[data-sidebar]") || focus.matches("input, textarea, select"))) return;
+      event.preventDefault();
       event.stopPropagation();
       clearPicked();
     };
@@ -1318,6 +1321,7 @@ function rowMenu(
     workspace.unread
       ? { label: "Mark as read", icon: <MailOpen size={13} />, shortcut: "r", onSelect: () => void setUnread(workspace.id, false) }
       : { label: "Mark as unread", icon: <Mail size={13} />, shortcut: "r", onSelect: () => void setUnread(workspace.id, true) },
+    ...(ready ? [reminderItem({ workspace })] : []),
     workspace.pinned
       ? { label: "Unpin", icon: <PinOff size={13} />, shortcut: "p", onSelect: () => void pinWorkspace(workspace.id, false) }
       : { label: "Pin", icon: <Pin size={13} />, shortcut: "p", onSelect: () => void pinWorkspace(workspace.id, true) },

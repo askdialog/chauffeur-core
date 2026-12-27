@@ -28,7 +28,7 @@ domTest("a permission can be answered from the list once its conversation shows 
       useApp.setState({ workspaces: { a: workspace }, chats: { p: chat(open) } });
       useSession.setState({ chats: { p: buildChatView(events.map(envelope)) }, live });
     });
-  const detail = (ready: boolean) => <InboxDetail item={item} ready={ready} autoFocus={false} onAsked={(request) => (heard.asked = request)} />;
+  const detail = (ready: boolean) => <InboxDetail item={item} ready={ready} autoFocus={false} onAsked={(request) => (heard.asked = request)} onLater={() => {}} />;
 
   // The selection only passes by: nothing of the conversation is read.
   await show([asks("ask-1")], true, ["ask-1"]);

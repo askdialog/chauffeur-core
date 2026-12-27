@@ -7,8 +7,8 @@ import { decideProposal, useProposalAnswer, useProposalNote } from "@/state/inbo
 import { Markdown } from "./Markdown";
 import { Button } from "./ui";
 
-/** `onLater` puts it off, where that means something. */
-export function Proposal({ routine, proposal, onLater }: { routine: RoutineInfo; proposal: RoutineProposal; onLater?: () => void }) {
+/** `onLater` asks when it comes back, under the button pressed, where that means something. */
+export function Proposal({ routine, proposal, onLater }: { routine: RoutineInfo; proposal: RoutineProposal; onLater?: (button: HTMLElement) => void }) {
   const { what } = proposal;
   const note = useProposalNote((s) => s[proposal.id] ?? "");
   const answering = useProposalAnswer((s) => s[proposal.id]);
@@ -41,7 +41,7 @@ export function Proposal({ routine, proposal, onLater }: { routine: RoutineInfo;
             {what.no ?? "No"}
           </Button>
           {onLater && (
-            <Button size="sm" variant="ghost" disabled={sending} onClick={onLater}>
+            <Button size="sm" variant="ghost" disabled={sending} aria-haspopup="menu" onClick={(event) => onLater(event.currentTarget)}>
               Later
             </Button>
           )}

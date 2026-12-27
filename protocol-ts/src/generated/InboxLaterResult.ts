@@ -3,6 +3,6 @@ import type { InboxLater } from "./InboxLater";
 
 export type InboxLaterResult = { 
 /**
- * Those still to come back.
+ * Those still to come back, and those that did lately, in the order they were asked for.
  */
 later: Array<InboxLater>, };

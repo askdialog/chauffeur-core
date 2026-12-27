@@ -1,8 +1,8 @@
-import { expect,test } from "bun:test";
+import { expect,spyOn,test } from "bun:test";
 import { notificationPayload, fcmSender, type PushMessage } from "../src/fcm";
 import { pushKind, PushObserver } from "../src/push-observer";
 import { startRelay } from "../src/server";
-import type { EventEnvelope, RemoteDevice, PushPreferences } from "@chauffeur/protocol";
+import type { ChatInfo, EventEnvelope, InboxLater, RemoteDevice, PushPreferences, WorkspaceInfo } from "@chauffeur/protocol";
 import type { DaemonConnection } from "../src/daemon";
 const preferences:PushPreferences={enabled:true,approvals:true,completed:true,errors:true,idle_reminders:true,sessions:false,weekly_review:false,show_workspace:false,language:"fr"};
 function event(type:string,extra:object={}):EventEnvelope{return {seq:1,ts:new Date().toISOString(),event:{scope:"chat",workspace_id:"w",chat_id:"c",event:{type,...extra} as never}};}
@@ -196,3 +196,202 @@ test("the weekly review pushes a fixed sentence once a week, only to a phone tha
  expect(payload.message.android.notification.channel_id).toBe("activity");
  expect(notificationPayload({token:"fcm_token_123456789",kind:"review",language:"fr"}).message.notification.body).toBe("Votre revue hebdomadaire est prête.");
 });
+
+/** A Mac with an Inbox, for its host: what the daemon holds, and what it is asked. */
+function inbox({ workspaces = [] as Partial<WorkspaceInfo>[], chats = [] as Partial<ChatInfo>[], routines = [] as object[], reviews = null as object | null, asks = "permission_request" } = {}) {
+  const calls: string[] = [];
+  let later: InboxLater[] = [];
+  let named = 0;
+  const chatsOf = (id: string) => chats.filter((one) => one.workspace_id === id).map((one) => ({ status: "idle", closed: false, last_activity_at: "2026-12-27T14:00:00Z", ...one }));
+  const daemon: DaemonConnection = {
+    onEvent() {}, onClose() {}, close() {},
+    async call(method, params: any) {
+      calls.push(method);
+      switch (method) {
+        case "events.subscribe": return { subscription: "s" };
+        case "workspace.list": return { workspaces: workspaces.map((one) => ({ state: "ready", activity: "idle", unread: false, running_tasks: 0, ...one })), sections: [] };
+        case "routine.list": return { routines };
+        case "reviews.info": return reviews;
+        case "mentions.list": return { mentions: [{ id: "m", seen: false, at: 0 }] };
+        case "inbox.later": return { later };
+        case "inbox.told": {
+          const entry = later.find(({ id }) => id === params.id);
+          const first = !!entry?.to_tell?.includes(params.on);
+          later = later.map((one) => (one === entry ? { ...one, to_tell: one.to_tell!.filter((screen) => screen !== params.on) } : one));
+          return { first };
+        }
+        case "chat.list": return { chats: chatsOf(params.workspace) };
+        case "workspace.wait": {
+          const chat = chats.find((one) => one.id === params.workspace);
+          return { workspace: { id: chat!.workspace_id }, chats: [chat], open_requests: [{ chat_id: chat!.id, request: { type: asks } }] };
+        }
+        case "workspace.get": return { title: `The ${params.workspace}` };
+        default: return {};
+      }
+    },
+  };
+  return {
+    daemon, calls,
+    /** The keys of those the phone is still to be told of. */
+    left: () => later.filter((entry) => entry.to_tell?.includes("phone")).map(({ key }) => key),
+    /** The daemon says that these came. */
+    comes(keys: string[], came_at = "2026-12-27T14:30:00Z") {
+      later = [...later.filter((entry) => !keys.includes(entry.key)), ...keys.map((key): InboxLater => ({ key, at: null, until: "2026-12-27T14:30:00Z", id: `#${++named}`, came_at, to_tell: ["desktop", "phone"] }))];
+      daemon.onEvent({ params: { envelope: { seq: null, ts: "now", event: { scope: "registry", event: { type: "inbox_later_changed", later } } } } });
+    },
+  };
+}
+/** A relay that answers what `status` says, and keeps what it took. */
+const sending = (sends: any[], status: (url: string) => number = () => 200) => (async (url: unknown, options?: RequestInit) => {
+  const answer = status(String(url));
+  if (answer === 200) sends.push(JSON.parse(String(options?.body)));
+  return new Response(null, { status: answer });
+}) as unknown as typeof fetch;
+
+test("what comes back to the Inbox pushes by the kind it had, once, and not when it was dealt with", async () => {
+  const mac = inbox({
+    workspaces: [{ id: "asks", activity: "needs_input", unread: true }, { id: "done", unread: true }, { id: "seen" }, { id: "quiet" }, { id: "away", state: "archived", unread: true }, { id: "stopped", unread: true }],
+    chats: [{ id: "a", workspace_id: "asks", status: "needs_input", open_requests: ["r"] }, { id: "d", workspace_id: "done" }, { id: "s", workspace_id: "seen" }, { id: "q", workspace_id: "quiet" }, { id: "x", workspace_id: "stopped", last_turn_error: "529" }],
+    routines: [{ id: "digest", workspace_id: "w", error: "Log in", spec: { name: "Digest" } }],
+    reviews: { counted_week: "2026-12-20", subjects: [{ id: "s", state: "open", weight: { value: 30 } }] },
+  });
+  const phone = device();
+  phone.push!.preferences.weekly_review = true;
+  const sends: any[] = [];
+  const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends));
+  await observer.start();
+  await Bun.sleep(20);
+  // While nothing came, only the list of what is put off is read.
+  expect(mac.calls).toEqual(["events.subscribe", "inbox.later"]);
+  mac.comes(["request:a", "finished:done", "finished:seen", "finished:away", "reminder:away", "reminder:quiet:q", "reminder:gone", "failed:x", "review", "mention:m"]);
+  await Bun.sleep(50);
+  const about = sends.map(({ kind, workspace_id, chat_id }) => [kind, workspace_id, chat_id]);
+  expect(about).toHaveLength(5);
+  expect(about).toEqual(expect.arrayContaining([["approval", "asks", "a"], ["completed", "done", "d"], ["completed", "quiet", "q"], ["error", "stopped", "x"], ["review", undefined, undefined]]));
+  expect(mac.left()).toEqual([]);
+  // Another change of the same list tells nothing again; what stays on the Mac is not in the push.
+  mac.comes([]);
+  await Bun.sleep(50);
+  expect(sends).toHaveLength(5);
+  expect(JSON.stringify(sends)).not.toMatch(/reminder|529|Log in/);
+  observer.stop();
+});
+
+test("what came while no host was there is pushed once one is, and what was before it restarts is not again", async () => {
+  const mac = inbox({ workspaces: [{ id: "w" }], chats: [{ id: "c", workspace_id: "w" }] });
+  mac.comes(["reminder:w"]);
+  const phone = device();
+  const sends: any[] = [];
+  for (const run of ["first", "restarted"]) {
+    const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends));
+    await observer.start();
+    await Bun.sleep(30);
+    expect([run, sends.map(({ kind, chat_id }) => [kind, chat_id])]).toEqual([run, [["completed", "c"]]]);
+    observer.stop();
+  }
+});
+
+test("a clock set back after one was pushed keeps no other from the phone", async () => {
+  const mac = inbox({ workspaces: [{ id: "a" }, { id: "b" }], chats: [{ id: "x", workspace_id: "a" }, { id: "y", workspace_id: "b" }] });
+  const phone = device();
+  const sends: any[] = [];
+  const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends));
+  await observer.start();
+  mac.comes(["reminder:a"], "2026-12-27T15:30:00Z");
+  await Bun.sleep(30);
+  mac.comes(["reminder:b"], "2026-12-27T14:30:00Z");
+  await Bun.sleep(30);
+  expect(sends.map(({ chat_id }) => chat_id)).toEqual(["x", "y"]);
+  observer.stop();
+});
+
+test("one that a relay cannot take is pushed later, to the phones it did not reach", async () => {
+  const mac = inbox({ workspaces: [{ id: "w" }], chats: [{ id: "c", workspace_id: "w" }] });
+  const phones = [device(), device()];
+  phones[1]!.info.id = "other";
+  const sends: any[] = [];
+  // Off for the night, the relay forgot the second phone, until its host has it registered again.
+  let known = false;
+  const reached: string[] = [];
+  const observer = new PushObserver(mac.daemon, () => phones, () => false, sending(sends, (url) => {
+    const answer = url.includes("/other/") && !known ? 401 : 200;
+    if (answer === 200) reached.push(url.includes("/other/") ? "second" : "first");
+    return answer;
+  }), 15);
+  await observer.start();
+  mac.comes(["reminder:w"]);
+  await Bun.sleep(5);
+  expect([reached, mac.left()]).toEqual([["first"], ["reminder:w"]]);
+  // A minute later, when a push like it would no longer be taken for the same.
+  const minuteLater = performance.now() + 60_000;
+  const clock = spyOn(performance, "now").mockImplementation(() => minuteLater);
+  known = true;
+  await Bun.sleep(60);
+  clock.mockRestore();
+  expect([reached, mac.left()]).toEqual([["first", "second"], []]);
+  observer.stop();
+});
+
+test("what the phone turned off is not pushed, now or once it is turned on", async () => {
+  const mac = inbox({ workspaces: [{ id: "w" }], chats: [{ id: "c", workspace_id: "w" }] });
+  const phone = device();
+  phone.push!.preferences.completed = false;
+  const sends: any[] = [];
+  const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends));
+  await observer.start();
+  mac.comes(["reminder:w"]);
+  await Bun.sleep(30);
+  phone.push!.preferences.completed = true;
+  mac.comes([]);
+  await Bun.sleep(30);
+  expect(sends).toEqual([]);
+  mac.comes(["reminder:w"]);
+  await Bun.sleep(30);
+  expect(sends).toMatchObject([{ kind: "completed", workspace_id: "w", chat_id: "c" }]);
+  observer.stop();
+});
+
+test("a login put off comes back as a login, which a phone gets only when it asked for them", async () => {
+  const mac = inbox({ workspaces: [{ id: "w", activity: "needs_input" }], chats: [{ id: "c", workspace_id: "w", status: "needs_input", open_requests: ["r"] }], asks: "session_request" });
+  const phone = device();
+  const sends: any[] = [];
+  const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends));
+  await observer.start();
+  mac.comes(["request:c"]);
+  await Bun.sleep(30);
+  expect(sends).toEqual([]);
+  phone.push!.preferences.sessions = true;
+  mac.comes(["request:c"]);
+  await Bun.sleep(30);
+  expect(sends).toMatchObject([{ kind: "session", chat_id: "c" }]);
+  observer.stop();
+});
+
+test("twenty that come back at nine all reach the phone, though the relay takes one a second and the daemon sixteen calls at once", async () => {
+  const pushed: PushMessage[] = [];
+  const relay = startRelay({ adminToken: "a".repeat(64), port: 0, push: async (message) => { pushed.push(message); return "ok"; } });
+  const phone = device();
+  phone.info.relay = `ws://127.0.0.1:${relay.server.port}`;
+  const ids = ["01a2a1c1-ac06-707f-a0a1-6bd757a0ea01", "01a2a1c1-ac06-707f-a0a1-6bd757a0ea02", "01a2a1c1-ac06-707f-a0a1-6bd757a0ea03"];
+  const quiet = Array.from({ length: 17 }, (_, i) => `seen-${i}`);
+  const mac = inbox({ workspaces: [...quiet.map((id) => ({ id })), ...ids.map((id) => ({ id, unread: true }))] });
+  let busy = 0;
+  const { call } = mac.daemon;
+  mac.daemon.call = async (method, params) => {
+    if (busy >= 16) throw new Error("Daemon unavailable or busy");
+    busy++;
+    try { await Bun.sleep(1); return await call(method, params); } finally { busy--; }
+  };
+  const observer = new PushObserver(mac.daemon, () => [phone], () => false);
+  try {
+    await fetch(`http://127.0.0.1:${relay.server.port}/v1/devices`, { method: "POST", headers: { Authorization: `Bearer ${"a".repeat(64)}` }, body: JSON.stringify({ deviceId: phone.info.id, hostToken: phone.host_token, phoneToken: phone.phone_token }) });
+    await observer.start();
+    mac.comes([...quiet, ...ids].map((id) => `finished:${id}`));
+    for (let i = 0; i < 100 && mac.left().length > 0; i++) await Bun.sleep(50);
+    expect(pushed.map((message) => message.workspace_id).sort()).toEqual(ids);
+    expect(mac.left()).toEqual([]);
+  } finally {
+    observer.stop();
+    relay.stop();
+  }
+}, 15_000);
