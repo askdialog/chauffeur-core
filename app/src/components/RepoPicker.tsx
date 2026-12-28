@@ -195,6 +195,7 @@ export function RepoPopover({
                     {!section.owner && showsOwner(repo, repos) && <span className="text-faint">{repo.owner}/</span>}
                     <Highlight text={repo.name} query={query} />
                   </span>
+                  {repo.former_names && <span className="shrink-0 text-[10.5px] text-faint">formerly <Highlight text={repo.former_names.join(", ")} query={query} /></span>}
                   {repo.private && (
                     <span title="Private" className="-ml-[3px] shrink-0 text-faint">
                       <Lock size={11} />

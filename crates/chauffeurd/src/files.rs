@@ -44,7 +44,8 @@ pub fn roots(row: &WorkspaceRow, worktrees: &[WorktreeRow]) -> Vec<Root> {
         .iter()
         .filter(|w| !w.removed && w.origin == WorktreeOrigin::Workspace)
         .map(|w| Root {
-            name: w.repo.clone(),
+            // Its folder, which the paths of its files start with.
+            name: crate::repos::repo_folder(&w.path).to_string(),
             repo: Some(w.repo.clone()),
             dir: PathBuf::from(&w.path),
         })

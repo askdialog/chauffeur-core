@@ -69,6 +69,8 @@ domTest("restored repo choices keep ticket ownership until the user takes over a
   await act(async () => { choice.removeTicket("T-1"); });
   expect(choice.selection).toEqual(["inherited", "ticket-only"]);
   expect(choice.sources).toEqual(new Map());
+  await act(async () => { rememberRepos([{ ...repo("renamed"), former_names: ["inherited"] }]); });
+  expect(choice.selection).toEqual(["renamed", "ticket-only"]);
 });
 
 domTest("a failed initial catalog settles the workspace repo choice without waiting forever", import.meta.path, async ({ render, until }) => {

@@ -18892,6 +18892,10 @@ async fn a_published_package_restores_into_linked_worktrees_with_its_chats_quara
         .await
         .unwrap()
         .workspace;
+    // Renamed on GitHub since: its folder has the name it had.
+    let sql = rusqlite::Connection::open(&d.paths.db).unwrap();
+    let renamed = "UPDATE worktrees SET repo = 'renamed-b'";
+    sql.execute(renamed, []).unwrap();
     let resumed = new_chat(d, &workspace.id).await;
     let blocked = new_chat(d, &workspace.id).await;
     for (chat, id) in [

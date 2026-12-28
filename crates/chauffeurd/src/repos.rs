@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use anyhow::Context;
 use chauffeur_protocol::client::{CreateRepoParams, Forge};
@@ -19,10 +19,14 @@ use crate::paths::Paths;
 use crate::settings::{LiveSettings, UserSettings, expand_home};
 use crate::shellenv::ShellEnv;
 use crate::store::{CachedRepo, Store};
-use crate::{Error, Result};
+use crate::{Daemon, Error, Result};
 
 mod gitlab;
 mod picker;
+mod renames;
+
+pub use renames::Renames;
+use renames::{Asked, Rename};
 
 const REFRESHED_AT: &str = "repos_refreshed_at";
 /// What the cache was listed for (the main organization, every owner or not): another setting
@@ -33,6 +37,8 @@ const LISTED_FOR: &str = "repos_listed_for";
 const LISTED_IN_PART: &str = "repos_listed_in_part";
 
 pub struct RepoRegistry {
+    /// Told of the repos renamed.
+    daemon: Weak<Daemon>,
     paths: Paths,
     settings: Arc<LiveSettings>,
     store: Store,
@@ -41,6 +47,7 @@ pub struct RepoRegistry {
     locks: std::sync::Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     /// Why GitHub last failed to list the repos, until a listing succeeds.
     github_error: std::sync::Mutex<Option<String>>,
+    asked: Mutex<Asked>,
     picker: picker::Picker,
 }
 
@@ -66,13 +73,24 @@ pub struct ResolvedRepo {
 }
 
 impl RepoRegistry {
-    pub fn new(paths: Paths, settings: Arc<LiveSettings>, store: Store) -> RepoRegistry {
+    pub fn new(
+        daemon: Weak<Daemon>,
+        paths: Paths,
+        settings: Arc<LiveSettings>,
+        store: Store,
+    ) -> RepoRegistry {
+        match store.renames() {
+            Ok(renames) => settings.rename_repos(renames),
+            Err(error) => tracing::warn!(%error, "could not read the repos renamed"),
+        }
         RepoRegistry {
+            daemon,
             paths,
             settings,
             store,
             locks: Default::default(),
             github_error: Default::default(),
+            asked: Default::default(),
             picker: Default::default(),
         }
     }
@@ -145,6 +163,7 @@ impl RepoRegistry {
                     }
                     self.picker.clear();
                     *self.github_error.lock().unwrap() = None;
+                    self.follow_renames(&repos, &[], env).await;
                 }
                 Err(error) => {
                     tracing::warn!(%error, "could not list the forge's repos");
@@ -188,7 +207,8 @@ impl RepoRegistry {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
-                let name = entry.file_name().to_string_lossy().into_owned();
+                let folder = entry.file_name().to_string_lossy().into_owned();
+                let name = settings.current_repo(&folder);
                 if path.join(".git").is_dir()
                     && validate_repo_name(&name).is_ok()
                     && !cloned.contains(&display(path.clone()))
@@ -209,13 +229,15 @@ impl RepoRegistry {
                             pushed_at: None,
                             last_used: None,
                             is_default: settings.default_repos.contains(&name),
+                            former_names: Vec::from_iter((folder != name).then_some(folder)),
                             name,
                         },
                     );
                 }
             }
         }
-        for (name, over) in &settings.repos {
+        let its_own = |(name, _): &(&String, _)| settings.current_repo(name) == **name;
+        for (name, over) in settings.repos.iter().filter(its_own) {
             let entry = by_key.entry(name.clone()).or_insert_with(|| RepoInfo {
                 name: name.clone(),
                 key: name.clone(),
@@ -230,9 +252,10 @@ impl RepoRegistry {
                 pushed_at: None,
                 last_used: None,
                 is_default: settings.default_repos.contains(name),
+                former_names: Vec::new(),
             });
-            if let Some(path) = &over.path {
-                entry.clone_path = Some(display(expand_home(path)));
+            if over.path.is_some() {
+                entry.clone_path = self.find_clone(name).map(display);
                 entry.local = false;
             }
             if over.default_branch.is_some() {
@@ -292,6 +315,13 @@ impl RepoRegistry {
             .map(|repo| (repo.full_name.to_lowercase(), repo))
             .collect();
         repos.extend(self.picker.known(settings));
+        // One listed before it was renamed.
+        for Rename { was, now, .. } in settings.renames.active() {
+            if let Some(mut repo) = repos.remove(&was.to_lowercase()) {
+                (repo.name, repo.full_name) = (repo_folder(now).to_string(), now.clone());
+                repos.entry(now.to_lowercase()).or_insert(repo);
+            }
+        }
         Ok(repos
             .into_values()
             .filter(|repo| is_main(settings, repo.owner()) || settings.github_sources)
@@ -306,6 +336,9 @@ impl RepoRegistry {
         } else {
             repo.full_name.clone()
         };
+        let former = settings.renames.former(&repo.full_name).into_iter();
+        let before = key.strip_suffix(&repo.name).unwrap_or_default();
+        let former_names = former.map(|was| format!("{before}{was}")).collect();
         let clone_path = if main_owned || owner.is_empty() {
             self.find_clone(&repo.name)
         } else {
@@ -316,6 +349,7 @@ impl RepoRegistry {
                 || settings.default_repos.contains(&repo.full_name),
             key,
             clone_path: clone_path.map(display),
+            former_names,
             owner,
             owner_is_org: repo.owner_is_org,
             private: repo.private,
@@ -393,7 +427,7 @@ impl RepoRegistry {
             .repos_cache()?
             .into_iter()
             .filter(|repo| is_main(&settings, repo.owner()))
-            .map(|repo| repo.name)
+            .map(|repo| settings.current_repo(&repo.name))
             .collect();
         names.extend(settings.repos.keys().cloned());
         Ok(names)
@@ -419,26 +453,32 @@ impl RepoRegistry {
         // Joined into paths below: a name like `../../x` must never get that far.
         validate_repo_name(name).ok()?;
         let settings = self.settings.get();
-        if let Some(path) = settings.repos.get(name).and_then(|o| o.path.as_ref()) {
-            return Some(expand_home(path));
-        }
-        let roots = settings
-            .clone_roots
-            .iter()
-            .map(|root| expand_home(root))
-            .chain(std::iter::once(self.paths.repos_dir.clone()));
-        for root in roots {
-            let candidate = root.join(name);
-            if candidate.join(".git").is_dir() {
-                return Some(candidate);
-            }
-        }
-        None
+        let repo = format!("{}/{name}", main_owner(&settings));
+        settings
+            .renames
+            .folders(&repo)
+            .into_iter()
+            .find_map(|name| {
+                let declared = settings.repos.get(name).and_then(|o| o.path.as_deref());
+                let declared = declared.map(expand_home).into_iter();
+                let mut clones = declared.chain(self.clones_in(&settings, name));
+                clones.find(|clone| settings.is_clone_of(clone, name, &repo))
+            })
+    }
+
+    /// The clones in a folder of that name, in the clone folders and Chauffeur's own.
+    fn clones_in(&self, settings: &UserSettings, name: &str) -> Vec<PathBuf> {
+        let roots = settings.clone_roots.iter().map(|root| expand_home(root));
+        let clones = roots
+            .chain([self.paths.repos_dir.clone()])
+            .map(|root| root.join(name));
+        clones.filter(|clone| clone.join(".git").is_dir()).collect()
     }
 
     /// An existing local clone of a repo as a request names it (`name` or `owner/name`).
     pub fn existing_clone(&self, reference: &str) -> Option<PathBuf> {
         let settings = self.settings.get();
+        let reference = &settings.current_repo(reference);
         let (owner, name) = parse_repo_ref(settings.forge, reference).ok()?;
         match owner.filter(|owner| !is_main(&settings, owner)) {
             Some(owner) => self.find_owned_clone(owner, name),
@@ -525,19 +565,24 @@ impl RepoRegistry {
         let settings = self.settings.get();
         validate_owner(settings.forge, owner).ok()?;
         validate_repo_name(name).ok()?;
-        let own = self.paths.repos_dir.join(owner).join(name);
-        if own.join(".git").is_dir() {
-            return Some(own);
-        }
         let full_name = format!("{owner}/{name}");
-        let host = forge_host(&settings);
-        settings
-            .clone_roots
+        let folders = settings.renames.folders(&full_name);
+        for folder in &folders {
+            let own = self.paths.repos_dir.join(owner).join(folder);
+            if own.join(".git").is_dir() && settings.is_clone_of(&own, folder, &full_name) {
+                return Some(own);
+            }
+        }
+        let clones = folders
             .iter()
-            .map(|root| expand_home(root))
-            .chain(std::iter::once(self.paths.repos_dir.clone()))
-            .map(|root| root.join(name))
-            .find(|clone| clone.join(".git").is_dir() && origin_is(clone, host, &full_name))
+            .flat_map(|name| self.clones_in(&settings, name));
+        clones.into_iter().find(|clone| {
+            let origin = origin_repo(&settings, clone).unwrap_or_default();
+            settings
+                .renames
+                .now(&origin)
+                .eq_ignore_ascii_case(&full_name)
+        })
     }
 
     /// Resolves a repo (`name`, or `owner/name` outside the main organization) to a local clone,
@@ -550,6 +595,9 @@ impl RepoRegistry {
         git: &Git,
         env: &ShellEnv,
     ) -> Result<ResolvedRepo> {
+        let mut named = [reference.to_string()];
+        self.before_cloning(&mut named, env).await;
+        let [reference] = &named;
         let settings = self.settings.get();
         let (owner, name) = parse_repo_ref(settings.forge, reference)?;
         let default_in_main = !main_owner(&settings).is_empty()
@@ -720,6 +768,12 @@ impl RepoRegistry {
                     gitlab::clone_repo(&settings.gitlab_host, full_name, target, env).await?
                 }
             }
+        } else if !(self.settings.get()).is_clone_of(target, repo_folder(full_name), full_name) {
+            return Err(Error::Conflict(format!(
+                "{} is the clone of {}: clone {full_name} yourself in one of your clone folders",
+                target.display(),
+                origin_url(target).unwrap_or_default()
+            )));
         }
         Ok(())
     }
@@ -929,6 +983,12 @@ pub(crate) fn forge_repo(settings: &UserSettings, url: &str) -> Option<(String, 
     remote_repo(url, forge_host(settings), settings.forge)
 }
 
+/// The repo a clone's `origin` is on the user's forge, `owner/name`.
+fn origin_repo(settings: &UserSettings, clone: &Path) -> Option<String> {
+    let (owner, name) = forge_repo(settings, &origin_url(clone)?)?;
+    Some(format!("{owner}/{name}"))
+}
+
 /// The repo a remote URL names on `host`, read as `forge` names repos.
 pub(crate) fn remote_repo(url: &str, host: &str, forge: Forge) -> Option<(String, String)> {
     let path = remote_path(url, host)?;
@@ -954,6 +1014,8 @@ pub(crate) fn forge_remote(settings: &UserSettings) -> String {
 /// The name the repo picker gives `owner/name`: short in the main organization or group, the
 /// whole path otherwise.
 pub(crate) fn repo_reference(settings: &UserSettings, owner: &str, name: &str) -> String {
+    let full_name = format!("{owner}/{name}");
+    let name = repo_folder(settings.renames.now(&full_name));
     if is_main(settings, owner) {
         name.to_string()
     } else {
@@ -1256,7 +1318,8 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         store.replace_repos_cache(repos).unwrap();
         store.kv_set(REFRESHED_AT, &crate::store::now()).unwrap();
-        (RepoRegistry::new(paths, settings.clone(), store), settings)
+        let registry = RepoRegistry::new(Weak::new(), paths, settings.clone(), store);
+        (registry, settings)
     }
 
     fn git_repo(path: &Path, origin: &str) {
@@ -1769,7 +1832,8 @@ mod tests {
             let store = Store::open_in_memory().unwrap();
             // As after a restart each time: what is known of the last list is what was kept.
             let resolve = |reference: &'static str, env: ShellEnv| {
-                let registry = RepoRegistry::new(paths.clone(), settings.clone(), store.clone());
+                let registry =
+                    RepoRegistry::new(Weak::new(), paths.clone(), settings.clone(), store.clone());
                 async move {
                     let git = Git::new(env.clone());
                     registry.resolve(reference, &git, &env).await.unwrap_err()

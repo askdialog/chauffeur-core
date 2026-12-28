@@ -151,6 +151,7 @@ pub(crate) fn phone_reviews(mut value: Value) -> Result<Value> {
 }
 
 pub async fn handle(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
+    let call = daemon.repos.under_current_names(call);
     refuse_internal(daemon, &call)?;
     if let Some(extension) = crate::extensions::owner(call.method()) {
         return daemon.extensions.dispatch(daemon, extension, call).await;
@@ -1794,6 +1795,9 @@ async fn keep_known_repos(daemon: &Arc<Daemon>, repos: &mut Vec<String>) -> Resu
         return Ok(());
     }
     let known = daemon.repos.known_names_loaded(&daemon.shell_env).await?;
+    for repo in repos.iter_mut() {
+        *repo = daemon.settings.get().current_repo(repo);
+    }
     if !known.is_empty() {
         repos.retain(|repo| known.contains(repo));
     }

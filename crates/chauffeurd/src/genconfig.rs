@@ -25,6 +25,13 @@ pub struct RepoEntry {
     pub base_branch: String,
 }
 
+impl RepoEntry {
+    /// Its folder in the workspace, which has the name the repo had when the worktree was made.
+    fn folder(&self) -> std::borrow::Cow<'_, str> {
+        self.path.file_name().unwrap_or_default().to_string_lossy()
+    }
+}
+
 pub struct WorkspaceConfig<'a> {
     pub slug: &'a str,
     pub branch: &'a str,
@@ -113,7 +120,9 @@ fn header(config: &WorkspaceConfig) -> String {
     for repo in config.repos {
         out.push_str(&format!(
             "| {} | `{}/` | `{}` |\n",
-            repo.repo, repo.repo, repo.base_branch
+            repo.repo,
+            repo.folder(),
+            repo.base_branch
         ));
     }
     out.push('\n');
@@ -183,7 +192,7 @@ fn claude_md(config: &WorkspaceConfig) -> String {
             ["CLAUDE.md", "AGENTS.md"]
                 .into_iter()
                 .find(|file| repo.path.join(file).exists())
-                .map(|file| format!("@{}/{file}", repo.repo))
+                .map(|file| format!("@{}/{file}", repo.folder()))
         })
         .collect();
     if !imports.is_empty() {
@@ -208,7 +217,7 @@ fn agents_md(config: &WorkspaceConfig) -> String {
         out.push_str(&format!(
             "\n## Instructions of `{}` (from `{}/{}`)\n\n",
             repo.repo,
-            repo.repo,
+            repo.folder(),
             file.file_name().unwrap().to_string_lossy()
         ));
         out.push_str(&text);

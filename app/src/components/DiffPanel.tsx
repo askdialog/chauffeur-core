@@ -97,7 +97,7 @@ export function DiffPanel({ workspace, session }: { workspace: WorkspaceInfo; se
                   key={file.path}
                   onClick={() =>
                     scroller.current
-                      ?.querySelector(`[data-file="${CSS.escape(`${repo.repo}/${file.path}`)}"]`)
+                      ?.querySelector(`[data-file="${CSS.escape(`${basename(repo.path)}/${file.path}`)}"]`)
                       ?.scrollIntoView({ block: "start" })
                   }
                   className="flex w-full items-center gap-1.5 px-3 py-0.5 text-left text-[12px] hover:bg-hover"
@@ -168,7 +168,7 @@ const RepoSection = memo(function RepoSection({ repo, workspaceId }: { repo: Rep
           <FileSection
             key={file.path}
             workspaceId={workspaceId}
-            repo={repo.repo}
+            folder={basename(repo.path)}
             file={file}
             patch={files.find((p) => p.path === file.path)}
           />
@@ -182,12 +182,13 @@ const COLLAPSE_LINES = 600;
 
 const FileSection = memo(function FileSection({
   workspaceId,
-  repo,
+  folder,
   file,
   patch,
 }: {
   workspaceId: string;
-  repo: string;
+  /** The repo's in the workspace, which keeps its name when the repo is renamed. */
+  folder: string;
   file: FileDiff;
   patch: PatchFile | undefined;
 }) {
@@ -195,7 +196,7 @@ const FileSection = memo(function FileSection({
   const [open, setOpen] = useState(lineCount <= COLLAPSE_LINES && file.status !== "deleted");
   const language = languageOf(file.path);
   return (
-    <div className="overflow-hidden rounded-md border border-line" data-file={`${repo}/${file.path}`}>
+    <div className="overflow-hidden rounded-md border border-line" data-file={`${folder}/${file.path}`}>
       <div className="sticky top-0 z-[1] flex items-center border-b border-line bg-raised pr-1.5">
         <button
           onClick={() => setOpen((v) => !v)}
@@ -213,7 +214,7 @@ const FileSection = memo(function FileSection({
         {file.status !== "deleted" && !file.binary && (
           <IconButton
             title="Open in Files, to read or edit it"
-            onClick={() => openFile(workspaceId, `${repo}/${file.path}`, firstChangedLine(patch))}
+            onClick={() => openFile(workspaceId, `${folder}/${file.path}`, firstChangedLine(patch))}
             data-testid="diff-open-file"
           >
             <Pencil size={12} />

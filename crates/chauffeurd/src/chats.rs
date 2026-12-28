@@ -4692,18 +4692,11 @@ impl ChatManager {
         if chat.kind == ChatKind::Design {
             return Err(Error::Conflict("a design chat adds no repo".into()));
         }
-        let (workspace, setup) = d.workspaces.add_repo_to(&chat.workspace_id, repo).await?;
-        let worktree = workspace
-            .worktrees
-            .iter()
-            .find(|w| !w.removed && w.origin == WorktreeOrigin::Workspace && w.repo == repo)
-            .ok_or_else(|| {
-                Error::Internal(anyhow::anyhow!("{repo} was added but has no worktree"))
-            })?;
+        let added = d.workspaces.add_repo_to(&chat.workspace_id, repo);
+        let (workspace, worktree, setup) = added.await?;
         Ok(ToolAddRepoResult {
-            path: worktree.path.clone(),
-            branch: (!workspace.explore && !worktree.branch.is_empty())
-                .then(|| worktree.branch.clone()),
+            path: worktree.path,
+            branch: Some(worktree.branch).filter(|b| !workspace.explore && !b.is_empty()),
             setup,
         })
     }
@@ -6071,7 +6064,13 @@ fn repos_for_agent(
             path: path_of(&repo.name),
             // `owner/name` outside the main organization: what add_repo takes back.
             name: repo.key,
-            description: repo.description.filter(|d| !d.trim().is_empty()),
+            // Scripts and notes may still use the name it had.
+            description: (repo
+                .former_names
+                .iter()
+                .map(|was| format!("formerly {was}")))
+            .chain(repo.description.filter(|d| !d.trim().is_empty()))
+            .reduce(|all, next| format!("{all}. {next}")),
         })
         .collect();
     for worktree in &workspace.worktrees {

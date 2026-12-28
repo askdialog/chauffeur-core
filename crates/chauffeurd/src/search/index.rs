@@ -437,6 +437,25 @@ impl Index {
         tx.commit()
     }
 
+    /// A repo was renamed: its pull requests are found under its new name. One read under it since
+    /// stands as it was read.
+    pub fn repo_renamed(&self, was: &str, now: &str) -> rusqlite::Result<()> {
+        let of_it = "kind = 'pull_request' AND instr(body, ?1 || '#') = 1";
+        let renamed = format!(
+            "UPDATE OR IGNORE documents SET body = ?2 || substr(body, length(?1) + 1),
+               key = 'p:' || workspace_id || ':' || ?2 || ':' || substr(body, length(?1) + 2)
+             WHERE {of_it}"
+        );
+        self.conn.execute(&renamed, [was, now])?;
+        let left = format!("DELETE FROM documents WHERE {of_it}");
+        self.conn.execute(&left, [was])?;
+        let renamed = "UPDATE OR IGNORE pull_requests SET repo = ?2 WHERE repo = ?1";
+        self.conn.execute(renamed, [was, now])?;
+        let left = "DELETE FROM pull_requests WHERE repo = ?1";
+        self.conn.execute(left, [was])?;
+        Ok(())
+    }
+
     /// A workspace whose pull requests were never looked for, if any.
     pub fn workspace_without_pull_request_lookup(&self) -> rusqlite::Result<Option<String>> {
         self.conn
@@ -1319,6 +1338,39 @@ mod tests {
         f.index.sync_workspaces().unwrap();
         assert_eq!(keywords(&f.index, "hybride", &all()).len(), 1);
         assert!(keywords(&f.index, "facettes", &all()).is_empty());
+    }
+
+    #[test]
+    fn the_pull_requests_of_a_renamed_repo_are_found_once_under_its_new_name() {
+        let mut f = fixture();
+        // Read before the renaming, but the third, read under the new name before the index follows.
+        for (repo, number, title) in [
+            ("shop-api", 7, "Old"),
+            ("shop-api", 8, "Orders"),
+            ("shop-data", 7, "Read"),
+            ("shop-api-v2", 7, "Another"),
+        ] {
+            let pr = PullRequest {
+                repo: repo.into(),
+                number,
+                url: String::new(),
+                title: title.into(),
+                state: "OPEN".into(),
+            };
+            f.index
+                .record_pull_requests("a", &[pr], "2026-12-27")
+                .unwrap();
+        }
+        for _ in 0..2 {
+            f.index.repo_renamed("shop-api", "shop-data").unwrap();
+            let found = |words| {
+                keywords(&f.index, words, &all())
+                    .into_iter()
+                    .map(|(title, _)| title)
+            };
+            assert_eq!(found("data").count(), 2, "the old one gave way");
+            assert!(found("read").eq(["p:Read"]) && found("api").eq(["p:Another"]));
+        }
     }
 
     #[test]

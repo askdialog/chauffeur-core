@@ -897,21 +897,23 @@ impl WorkspaceManager {
         } else if params.repos.is_empty() {
             // The default set, plus the repos the tickets name in their `## Repo` section.
             let known = d.repos.known_names_loaded(&d.shell_env).await?;
-            let mut names = d.settings.get().default_repos.clone();
+            let settings = d.settings.get();
+            let mut names = settings.default_repos.clone();
             for issue in &issues {
                 names.extend(
                     issue
                         .issue
                         .repos
                         .iter()
-                        .filter(|repo| known.is_empty() || known.contains(*repo))
-                        .cloned(),
+                        .map(|repo| settings.current_repo(repo))
+                        .filter(|repo| known.is_empty() || known.contains(repo)),
                 );
             }
             names
         } else {
             params.repos.clone()
         };
+        d.repos.before_cloning(&mut repo_names, &d.shell_env).await;
         dedup(&mut repo_names);
         if repo_names.is_empty() && !params.no_repos {
             return Err(Error::BadRequest(
@@ -2477,6 +2479,20 @@ impl WorkspaceManager {
             .unwrap_or_default()
     }
 
+    /// Where each of `worktrees` is, by the names its repo had, then by the one it has, which wins.
+    fn repo_paths(&self, worktrees: &[WorktreeRow]) -> BTreeMap<String, String> {
+        let settings = self.d().settings.get();
+        let mut paths = BTreeMap::new();
+        for w in worktrees {
+            for was in settings.renames.former(&w.repo) {
+                paths.insert(repo_path_var(was), w.path.clone());
+            }
+        }
+        let has = |w: &WorktreeRow| (repo_path_var(&w.repo), w.path.clone());
+        paths.extend(worktrees.iter().map(has));
+        paths
+    }
+
     /// Variables of a script running in `worktree`. Conductor's names are set too, so that
     /// repos still configured for Conductor keep working.
     pub fn script_env(
@@ -2496,9 +2512,7 @@ impl WorkspaceManager {
             .worktrees_of(&row.id)?
             .into_iter()
             .filter(|w| !w.removed && w.group == worktree.group);
-        for sibling in siblings {
-            env.insert(repo_path_var(&sibling.repo), sibling.path.clone());
-        }
+        env.extend(self.repo_paths(&siblings.collect::<Vec<_>>()));
         env.insert("CHAUFFEUR_PORT".into(), port.clone());
         env.insert("CHAUFFEUR_REPO".into(), worktree.repo.clone());
         env.insert("CHAUFFEUR_REPO_PATH".into(), worktree.path.clone());
@@ -2557,11 +2571,9 @@ impl WorkspaceManager {
             env.insert("CHAUFFEUR_PORT".into(), block.base.to_string());
             env.insert("CHAUFFEUR_PORT_COUNT".into(), block.size.to_string());
         }
-        for worktree in d.store.worktrees_of(&row.id)? {
-            if !worktree.removed && worktree.origin == WorktreeOrigin::Workspace {
-                env.insert(repo_path_var(&worktree.repo), worktree.path);
-            }
-        }
+        let mut own = d.store.worktrees_of(&row.id)?;
+        own.retain(|w| !w.removed && w.origin == WorktreeOrigin::Workspace);
+        env.extend(self.repo_paths(&own));
         let base_path = d.shell_env.vars().get("PATH").cloned().unwrap_or_default();
         if without_cli {
             env.insert("PATH".into(), base_path);
@@ -2775,9 +2787,13 @@ impl WorkspaceManager {
     }
 
     /// Adds a repo to a workspace, on the workspace's branch (a detached checkout in an
-    /// exploration), and says whether its setup script was started. The workspace's agents take
-    /// it in from their next message.
-    pub async fn add_repo_to(&self, key: &str, reference: &str) -> Result<(WorkspaceInfo, bool)> {
+    /// exploration), and gives its worktree and whether its setup script was started. The
+    /// workspace's agents take it in from their next message.
+    pub async fn add_repo_to(
+        &self,
+        key: &str,
+        reference: &str,
+    ) -> Result<(WorkspaceInfo, WorktreeRow, bool)> {
         let d = self.d();
         parse_repo_ref(d.settings.get().forge, reference)?;
         // `owner/name` takes the folder `name`, as one of the main organization's would.
@@ -2803,7 +2819,7 @@ impl WorkspaceManager {
             )));
         }
         let path = PathBuf::from(&row.path).join(repo);
-        self.add_worktree(
+        let added = self.add_worktree(
             &row,
             reference,
             &path,
@@ -2811,16 +2827,11 @@ impl WorkspaceManager {
             None,
             WorktreeOrigin::Workspace,
             None,
-        )
-        .await?;
+        );
+        let worktree = added.await?;
+        let repo = &worktree.repo;
         self.regenerate_config(&row.id)?;
         // Setup of the new repo only.
-        let worktree = d
-            .store
-            .worktrees_of(&row.id)?
-            .into_iter()
-            .find(|w| !w.removed && w.origin == WorktreeOrigin::Workspace && w.repo == repo)
-            .expect("just added");
         let setup = self
             .repo_settings(&worktree.repo, Path::new(&worktree.clone_path), &path)?
             .setup
@@ -2842,7 +2853,7 @@ impl WorkspaceManager {
         // (the agent's `add_repo` tool waits for this answer).
         let (daemon, workspace_id, added) = (d.clone(), row.id.clone(), repo.to_string());
         tokio::spawn(async move { daemon.chats.repo_added(&workspace_id, &added).await });
-        Ok((self.get(&row.id)?, started))
+        Ok((self.get(&row.id)?, worktree, started))
     }
 
     /// Creates a group of worktrees for an agent, in `<workspace>/.worktrees/<name>/<repo>`, each

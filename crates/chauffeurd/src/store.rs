@@ -93,6 +93,13 @@ CREATE TABLE IF NOT EXISTS github_repos (
     description TEXT,
     pushed_at TEXT
 );
+-- The repos renamed on GitHub that are followed (`repos::renames`), `owner/name` each; `taken` once
+-- another repo has the old name.
+CREATE TABLE IF NOT EXISTS repo_renames (
+    was TEXT PRIMARY KEY COLLATE NOCASE,
+    now TEXT NOT NULL COLLATE NOCASE,
+    taken INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS chat_queue (
     id TEXT PRIMARY KEY,
     chat_id TEXT NOT NULL,
@@ -535,6 +542,8 @@ pub(crate) enum Place {
 pub struct WorktreeRow {
     pub id: String,
     pub workspace_id: String,
+    /// The repo's short name now. Its folder keeps the one of when it was made: a path is built from
+    /// `path`.
     pub repo: String,
     pub clone_path: String,
     pub path: String,

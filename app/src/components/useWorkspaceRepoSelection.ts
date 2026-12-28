@@ -2,6 +2,7 @@ import type { SectionInfo } from "@chauffeur/protocol";
 import { useEffect, useState } from "react";
 import { type RepoChoice, ticketOf, toggledRepo, withoutReposFrom, withReposFrom } from "@/lib/newWorkspace";
 import { withExactRepos, withSection } from "@/lib/newWorkspaceSection";
+import { repoKey } from "@/lib/repoPicker";
 import { useRepoCatalog } from "@/state/repos";
 
 /** `selection` null: the default repos. */
@@ -28,6 +29,8 @@ export function useWorkspaceRepoSelection(initial: InitialChoice) {
   const known = choice.selection === null ? NONE : choice;
   return {
     ...known,
+    // One chosen before the catalog says that it was renamed shows its new name.
+    selection: known.selection.map((repo) => repoKey(repo, catalog)),
     repos,
     pending,
     empty: !pending && known.selection.length === 0,

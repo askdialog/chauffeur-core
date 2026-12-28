@@ -41,4 +41,8 @@ last_used: string | null,
 /**
  * Part of the user's default selection for new workspaces.
  */
-is_default: boolean, };
+is_default: boolean, 
+/**
+ * The names it had before it was renamed on GitHub, written as `key` is: it is found by them.
+ */
+former_names?: Array<string>, };

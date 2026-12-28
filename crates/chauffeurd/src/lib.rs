@@ -281,7 +281,12 @@ impl Daemon {
             sessions: Default::default(),
             backups: cloud_workspace_backup::Backups::new(secrets::Secrets::for_paths(&paths)),
             transfer_captures: Default::default(),
-            repos: repos::RepoRegistry::new(paths.clone(), settings.clone(), store.clone()),
+            repos: repos::RepoRegistry::new(
+                weak.clone(),
+                paths.clone(),
+                settings.clone(),
+                store.clone(),
+            ),
             procs: procs::ProcessManager::new(events.clone(), shell_env.clone(), execution.clone()),
             workspaces: workspaces::WorkspaceManager::new(weak.clone()),
             chats: chats::ChatManager::new(weak.clone()),
