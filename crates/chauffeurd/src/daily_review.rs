@@ -21,6 +21,9 @@ use history::export_history;
 
 const CURSOR: &str = "daily_review.next_day";
 const WEEKLY_CURSOR: &str = "weekly_review.next_day";
+const PENDING: &str = "weekly_review.pending_analysis";
+const FAILED_ANALYSIS: &str = "weekly_review.failed_analysis";
+const FINISHED: &str = "weekly_review.finished_analysis";
 const FAILED_START: &str = "daily_review.failed_start";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -270,13 +273,131 @@ pub(crate) fn not_started(d: &Daemon) -> Result<Option<ReviewNotStarted>> {
     }))
 }
 
-/// Wakes the scheduler: the user asks for the review that did not start.
+/// Wakes the scheduler after an analysis or when the user asks for another start.
 static ASKED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// `reviews.start`: tries that review again now, as if for the first time.
 pub fn start_again(d: &Daemon) -> Result<()> {
     FailedStart::keep(d, None)?;
     ASKED.notify_one();
+    Ok(())
+}
+
+pub(crate) fn analysis_finished() {
+    ASKED.notify_one();
+}
+
+fn analysis_failure(d: &Daemon, week: NaiveDate) -> Result<Option<FailedStart>> {
+    let kept = d.store.kv_get(FAILED_ANALYSIS)?;
+    Ok(kept
+        .map(|json| serde_json::from_str::<FailedStart>(&json))
+        .transpose()?
+        .filter(|f| f.due == week.to_string()))
+}
+
+fn forget_analysis(d: &Daemon) -> Result<()> {
+    d.store.kv_delete(PENDING)?;
+    d.store.kv_delete(FAILED_ANALYSIS)?;
+    if d.store.kv_get(FINISHED)?.is_none() {
+        d.store.kv_set(FINISHED, "none")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn analysis_failed(d: &Daemon, week: NaiveDate, error: &Error) -> Result<()> {
+    if d.store.kv_get(PENDING)? != Some(week.to_string()) {
+        return Ok(());
+    }
+    let failed = FailedStart {
+        due: week.to_string(),
+        tries: analysis_failure(d, week)?.map_or(1, |f| f.tries + 1),
+        at: Utc::now().to_rfc3339(),
+        error: error.to_string(),
+    };
+    d.store
+        .kv_set(FAILED_ANALYSIS, &serde_json::to_string(&failed)?)
+}
+
+/// A separate cursor lets the daily reviews proceed while the model answers or rests.
+/// The scheduler wakes at the end of the call and also resumes this work after a restart.
+async fn finish_week(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
+    use crate::reviews;
+    let guard = d.review_settings_lock.lock().await;
+    if !d.settings.get().daily_review.enabled {
+        return Ok(());
+    }
+    let Some(week) = d
+        .store
+        .kv_get(PENDING)?
+        .and_then(|w| w.parse::<NaiveDate>().ok())
+    else {
+        return Ok(());
+    };
+    let due = latest_due(&now);
+    let catching_up = d
+        .store
+        .kv_get(WEEKLY_CURSOR)?
+        .and_then(|s| s.parse::<NaiveDate>().ok())
+        .is_some_and(|next| next <= due);
+    if (catching_up && week + Days::new(7) <= due)
+        || d.store.kv_get(FINISHED)? == Some(week.to_string())
+        || week < now.date_naive() - Days::new(27)
+    {
+        return d.store.kv_delete(PENDING);
+    }
+    if reviews::refreshing(d) || d.shutdown.is_cancelled() {
+        return Ok(());
+    }
+    if reviews::analysed(d, week)? {
+        d.store.kv_delete("reviews.error")?;
+    } else if reviews::weekly_reported(d, week)? {
+        let failed = analysis_failure(d, week)?;
+        if let Some(at) = failed.as_ref().and_then(FailedStart::again_at)
+            && at > now
+        {
+            return Ok(());
+        }
+        if failed.is_none_or(|f| f.again_at().is_some()) {
+            if let Err(error) = reviews::start_refresh(d, Some(week)) {
+                d.store.kv_set("reviews.error", &error.to_string())?;
+                analysis_failed(d, week, &error)?;
+            }
+            return Ok(());
+        }
+    }
+    drop(guard);
+    if let Err(error) = reviews::weekly_count(d, week) {
+        tracing::warn!(%error, %week, "could not count the review subjects' measures");
+    }
+    if let Err(error) = Box::pin(reviews::prepare_fixes(d)).await {
+        tracing::warn!(%error, %week, "could not prepare the review's code fixes");
+    }
+    if let Err(error) = reviews::reconcile_fixes(d).await {
+        tracing::warn!(%error, %week, "could not update review fixes from GitHub");
+    }
+    d.store.kv_set(FINISHED, &week.to_string())?;
+    d.store.kv_delete(PENDING)?;
+    d.events.registry(RegistryEvent::ReviewsChanged);
+    reviews::announce_weekly(d, week)?;
+    Ok(())
+}
+
+/// The previous scheduler advanced its cursor without asking for an analysis.
+fn recover_week(d: &Daemon, next: NaiveDate, now: DateTime<Local>) -> Result<()> {
+    if d.store.kv_get(FINISHED)?.is_some() || d.store.kv_get(PENDING)?.is_some() {
+        return Ok(());
+    }
+    let due = latest_due(&now);
+    if next <= due {
+        return Ok(());
+    }
+    if let Some(week) = crate::reviews::latest_reported(d, now.date_naive() - Days::new(27), due)?
+        && !crate::reviews::analysed(d, week)?
+    {
+        d.store.kv_set(PENDING, &week.to_string())?;
+    } else {
+        d.store.kv_set(FINISHED, "none")?;
+    }
     Ok(())
 }
 
@@ -305,6 +426,9 @@ pub fn spawn(d: Arc<Daemon>) {
 
 /// Checks the local calendar and starts each due review at most once.
 pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
+    if d.paths.home.join("worker").exists() {
+        return Ok(());
+    }
     let guard = d.review_settings_lock.lock().await;
     let settings = d.settings.get().daily_review.clone();
     if let Err(error) = crate::review_wake::sync(d, &settings, now).await {
@@ -314,10 +438,10 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
     } else {
         d.store.kv_delete("daily_review.wake_error")?;
     }
-    drop(guard);
     file_earlier_reviews(d)?;
     let today = now.date_naive();
     if !settings.enabled {
+        forget_analysis(d)?;
         FailedStart::keep(d, None)?;
         d.store.kv_set(CURSOR, &today.to_string())?;
         d.store
@@ -337,6 +461,13 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
     d.store.kv_set(WEEKLY_CURSOR, &week.to_string())?;
     // Persist before 18:00 too, so sleeping through midnight does not lose today's review.
     d.store.kv_set(CURSOR, &day.to_string())?;
+    if let Err(error) = recover_week(d, week, now) {
+        tracing::warn!(%error, "could not recover the last weekly review");
+    }
+    drop(guard);
+    if let Err(error) = Box::pin(finish_week(d, now)).await {
+        tracing::warn!(%error, "could not finish the weekly review");
+    }
     let due = latest_due(&now).to_string();
     let failed = FailedStart::kept(d)?.filter(|failed| failed.due == due);
     if let Some(failed) = &failed
@@ -372,7 +503,7 @@ async fn start_due(
         if !d.settings.get().daily_review.enabled || d.shutdown.is_cancelled() {
             break;
         }
-        if !run_weekly_due(d, &mut week, day - Days::new(1), settings).await?
+        if !run_weekly_due(d, &mut week, day - Days::new(1), settings, now).await?
             || !run(d, day, settings, ReviewKind::Daily).await?
         {
             return Ok(());
@@ -380,7 +511,7 @@ async fn start_due(
         day = day + Days::new(1);
         d.store.kv_set(CURSOR, &day.to_string())?;
     }
-    run_weekly_due(d, &mut week, latest_due(&now), settings).await?;
+    run_weekly_due(d, &mut week, latest_due(&now), settings, now).await?;
     Ok(())
 }
 
@@ -389,6 +520,7 @@ async fn run_weekly_due(
     week: &mut NaiveDate,
     until: NaiveDate,
     settings: &DailyReviewSettings,
+    now: DateTime<Local>,
 ) -> Result<bool> {
     while *week <= until {
         if !d.settings.get().daily_review.enabled || d.shutdown.is_cancelled() {
@@ -399,24 +531,22 @@ async fn run_weekly_due(
         {
             return Ok(false);
         }
-        // A failed count is not retried: the next one counts every week again, and what a
-        // subject's state depends on is read from the whole series.
-        if let Err(error) = crate::reviews::weekly_count(d, *week) {
+        let latest = *week + Days::new(7) > latest_due(&now);
+        if latest {
+            let _guard = d.review_settings_lock.lock().await;
+            if !d.settings.get().daily_review.enabled {
+                return Ok(false);
+            }
+            d.store.kv_set(PENDING, &week.to_string())?;
+        } else if let Err(error) = crate::reviews::weekly_count(d, *week) {
             tracing::warn!(%error, week = %week, "could not count the review subjects' measures");
-        }
-        // After the count: a subject postponed is back, and prepared, at this review.
-        if let Err(error) = Box::pin(crate::reviews::prepare_fixes(d)).await {
-            tracing::warn!(%error, week = %week, "could not prepare the review's code fixes");
-        }
-        // Once per weekly review, the latest only: a catch-up of several Sundays tells it once.
-        if *week + Days::new(7) > latest_due(&Local::now())
-            && let Err(error) = crate::reviews::announce_weekly(d, *week)
-        {
-            tracing::warn!(%error, week = %week, "could not tell the phone the weekly review is ready");
         }
         let read = *week;
         *week = *week + Days::new(7);
         d.store.kv_set(WEEKLY_CURSOR, &week.to_string())?;
+        if latest && let Err(error) = Box::pin(finish_week(d, now)).await {
+            tracing::warn!(%error, "could not finish the weekly review");
+        }
         // Apart: archiving weeks of them must not hold back the next reviews.
         let d = d.clone();
         tokio::spawn(async move {
@@ -928,6 +1058,9 @@ pub async fn set_settings(d: &Arc<Daemon>, review: DailyReviewSettings) -> Resul
             }
         })
         .map_err(|error| Error::BadRequest(error.to_string()))?;
+    if enabled_changed && !d.settings.get().daily_review.enabled {
+        forget_analysis(d)?;
+    }
     if enabled_changed {
         d.store
             .kv_set(CURSOR, &Local::now().date_naive().to_string())?;
@@ -942,6 +1075,116 @@ pub async fn set_settings(d: &Arc<Daemon>, review: DailyReviewSettings) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    async fn reported(root: &Path) -> (Arc<Daemon>, NaiveDate) {
+        let d = crate::reviews::tests::seed(root).await;
+        let sunday = next_sunday(latest_due(&Local::now()) - Days::new(6));
+        d.store.with(|c| {
+            c.execute("UPDATE weekly_reviews SET day=?1", [sunday.to_string()])?;
+            c.execute("UPDATE chats SET agent_session_id='finished' WHERE workspace_id IN (SELECT workspace_id FROM weekly_reviews)", [])
+        }).unwrap();
+        set_settings(&d, DailyReviewSettings::default())
+            .await
+            .unwrap();
+        (d, sunday)
+    }
+
+    #[tokio::test]
+    async fn a_weekly_report_asks_for_analysis_but_a_daily_report_does_not() {
+        let root = tempfile::tempdir().unwrap();
+        let (d, sunday) = reported(root.path()).await;
+        let settings = d.settings.get().daily_review.clone();
+        let daily = Local::now().date_naive() - Days::new(1);
+        assert!(run(&d, daily, &settings, ReviewKind::Daily).await.unwrap());
+        assert!(!crate::reviews::refreshing(&d));
+        assert!(!crate::reviews::info(&d).unwrap().auto_refresh_enabled);
+        let mut week = sunday;
+        assert!(
+            run_weekly_due(&d, &mut week, sunday, &settings, Local::now())
+                .await
+                .unwrap()
+        );
+        assert_eq!(week, sunday + Days::new(7));
+        assert!(d.store.kv_get("reviews.counted_week").unwrap().is_none());
+        let info = crate::reviews::tests::wait(&d).await;
+        assert!(info.projection.is_some(), "{:?}", info.last_error);
+        d.store.kv_set("reviews.error", "old failure").unwrap();
+        finish_week(&d, Local::now()).await.unwrap();
+        assert_eq!(
+            crate::reviews::info(&d).unwrap().counted_week,
+            Some(sunday.to_string())
+        );
+        assert!(crate::reviews::info(&d).unwrap().last_error.is_none());
+        recover_week(&d, week, Local::now()).unwrap();
+        assert!(d.store.kv_get(PENDING).unwrap().is_none());
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("analysis-calls")).unwrap(),
+            "asked\n"
+        );
+        d.chats.sidecar.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn disabling_reviews_forgets_pending_retries() {
+        let root = tempfile::tempdir().unwrap();
+        let (d, sunday) = reported(root.path()).await;
+        let next = sunday + Days::new(7);
+        recover_week(&d, next, Local::now()).unwrap();
+        analysis_failed(&d, sunday, &Error::Unavailable("offline".into())).unwrap();
+        assert!(analysis_failure(&d, sunday).unwrap().is_some());
+        set_settings(
+            &d,
+            DailyReviewSettings {
+                enabled: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        set_settings(&d, DailyReviewSettings::default())
+            .await
+            .unwrap();
+        recover_week(&d, next, Local::now()).unwrap();
+        assert!(analysis_failure(&d, sunday).unwrap().is_none());
+        assert!(d.store.kv_get(PENDING).unwrap().is_none());
+        d.chats.sidecar.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_unanalysed_report_is_recovered_and_retried_then_the_week_goes_on_with_the_error() {
+        let root = tempfile::tempdir().unwrap();
+        let (d, sunday) = reported(root.path()).await;
+        std::fs::write(root.path().join("bad-answer"), "").unwrap();
+        let next = sunday + Days::new(7);
+        recover_week(&d, next, Local::now()).unwrap();
+        let now = Local::now();
+        for tries in 1..=AGAIN_AFTER.len() + 1 {
+            finish_week(&d, now).await.unwrap();
+            let info = crate::reviews::tests::wait(&d).await;
+            assert!(info.last_error.is_some());
+            let mut failed = analysis_failure(&d, sunday).unwrap().unwrap();
+            assert_eq!(failed.tries, tries);
+            if failed.again_at().is_some() {
+                finish_week(&d, now).await.unwrap();
+                assert!(!crate::reviews::refreshing(&d));
+                failed.at = (now.with_timezone(&Utc)
+                    - chrono::Duration::minutes(AGAIN_AFTER[tries - 1])
+                    - chrono::Duration::seconds(1))
+                .to_rfc3339();
+                d.store
+                    .kv_set(FAILED_ANALYSIS, &serde_json::to_string(&failed).unwrap())
+                    .unwrap();
+            }
+        }
+        finish_week(&d, now).await.unwrap();
+        recover_week(&d, next, now).unwrap();
+        assert!(d.store.kv_get(PENDING).unwrap().is_none());
+        let info = crate::reviews::info(&d).unwrap();
+        assert!(info.last_error.is_some());
+        assert_eq!(info.counted_week, Some(sunday.to_string()));
+        assert!(not_started(&d).unwrap().is_none());
+        d.chats.sidecar.shutdown().await;
+    }
+
     #[test]
     fn reviews_become_due_at_eighteen_in_the_local_timezone() {
         for (now, expected) in [

@@ -57,7 +57,7 @@ export function allowedRequest(method: string, params: unknown): boolean {
   // The weekly review: read it, decide, undo, prepare a code fix. The daemon knows this host's
   // calls for the phone's and refuses there to apply a permission (docs/mobile.md).
   if (method === "reviews.info") return Object.keys(p).length === 0;
-  if (method === "reviews.decide") return Object.keys(p).every(key => ["subject_ids", "action", "note", "idempotency_key"].includes(key)) &&
+  if (method === "reviews.decide") return Object.keys(p).every(key => ["subject_ids", "fix", "action", "note", "idempotency_key"].includes(key)) &&
     names(p.subject_ids, 100) && (p.subject_ids as unknown[]).length > 0 && ["apply", "decline", "later", "done"].includes(p.action as string) &&
     (p.note === undefined || p.note === null || (typeof p.note === "string" && p.note.length <= 2000)) && text(p.idempotency_key, 100);
   if (method === "reviews.undo") return Object.keys(p).length === 1 && text(p.decision_id, 200);
@@ -138,7 +138,7 @@ async function clonedRepos(connection: DaemonConnection, params: unknown) {
 export const REPLY_BYTES = 900 * 1024;
 export const REPLY_TOO_LARGE = "This is too large to show on the phone: open it on your Mac.";
 /** The daemon already leaves out of a phone's answers what the phone does not show. */
-export const REVIEW_TOO_LARGE = "The weekly review is too large to show on the phone: open Reviews on your Mac. A decision sent was recorded there.";
+export const REVIEW_TOO_LARGE = "The weekly review is too large to show on the phone: open the Inbox on your Mac. A decision sent was recorded there.";
 
 /** A phone needs screen availability, never the Mac server's filesystem capability URLs. */
 export function phoneCanvas(canvas: CanvasResult): CanvasResult {

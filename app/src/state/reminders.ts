@@ -75,7 +75,7 @@ function categoryOf(item: InboxItem): BannerCategory | undefined {
       return "finished";
     case "mention":
       return "comments";
-    case "review":
+    case "subject":
     case "reminder":
       return undefined;
   }

@@ -9,11 +9,12 @@ import { goWithout } from "@/lib/awaitedLogins";
 import { bannerText, plainText } from "@/lib/bannerText";
 import { PROPOSE_RUN_COMMAND_TOOL } from "@/lib/chat";
 import { workspaceName } from "@/lib/format";
-import { canPutOff, type ChatInboxItem, conversationOf, eventOf, inboxCount, type InboxItem, inboxListsOf, isBack, minutesText, type ProposalItem, remindedOf, reminderKey, runOf } from "@/lib/inbox";
+import { canPutOff, type ChatInboxItem, conversationOf, eventOf, inboxCount, type InboxItem, inboxListsOf, isBack, type ProposalItem, remindedOf, reminderKey, runOf } from "@/lib/inbox";
 import { momentText } from "@/lib/later";
 import { excerpt } from "@/lib/mentions";
 import { errorMessage } from "@/lib/rpc";
 import {
+  changeReviews,
   client,
   dropReminders,
   loadChats,
@@ -99,8 +100,8 @@ export function lineOf(item: InboxItem, said: string | null): string {
       return item.error;
     case "proposal":
       return plainText(item.proposal.what.title);
-    case "review":
-      return `${item.open} ${item.open === 1 ? "proposal" : "proposals"}, about ${minutesText(item.minutes)} a week to gain`;
+    case "subject":
+      return plainText(item.subject.summary);
     case "finished": {
       const run = runOf(item);
       return run?.state ? runText(run, run.state, said) : (said ?? "Finished");
@@ -129,7 +130,7 @@ export function useProposesRun(item: InboxItem): boolean {
 /** Opens the item where it lives. */
 export function openItem(item: InboxItem) {
   if (item.kind === "mention") return openMention(item.mention);
-  if (item.kind === "review" || item.kind === "review_start") return showPage("reviews");
+  if (item.kind === "subject" || item.kind === "review_start") return showPage("reviews");
   // Several wait for it: the page lists them.
   if (item.kind === "login") return item.routines.length > 1 ? showPage("automations") : openAutomation(item.routines[0]!.id);
   if (item.kind === "routine" || item.kind === "proposal") return openAutomation(item.routine.id);
@@ -147,7 +148,7 @@ export function openItem(item: InboxItem) {
 /** Has the review that could not start tried again now. */
 export async function startReview() {
   try {
-    useApp.setState({ reviews: await client.call("reviews.start", {}) });
+    await changeReviews(() => client.call("reviews.start", {}));
   } catch (error) {
     toast(`Could not start the review: ${errorMessage(error)}`, "error");
   }
@@ -272,10 +273,10 @@ export function itemName(item: InboxItem): string {
   switch (item.kind) {
     case "mention":
       return item.mention.author.name || item.mention.author.email;
-    case "review":
-      return "Weekly review";
+    case "subject":
+      return plainText(item.subject.title);
     case "review_start":
-      return "Reviews";
+      return "Weekly review";
     case "login":
       return item.login.label;
     case "routine":

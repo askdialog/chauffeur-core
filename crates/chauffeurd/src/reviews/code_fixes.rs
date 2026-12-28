@@ -11,12 +11,13 @@
 use super::subjects::{self, Stored};
 use super::*;
 use crate::store::{Claim, WorktreeRow};
-use chauffeur_protocol::client::{CreateChatParams, CreateWorkspaceParams, Forge};
+use chauffeur_protocol::client::{CreateChatParams, CreateWorkspaceParams, Forge, PrInfo};
 use chauffeur_protocol::model::{AgentKind, ChatStatus, WorkspaceState};
 use chauffeur_protocol::sidecar::UnattendedGuard;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::Instant;
 
 /// Fixes change one at a time: a pass, a request, a decision and the end of an agent's turn
 /// never write over each other, nor start a subject's agent twice.
@@ -437,7 +438,7 @@ pub(crate) async fn prepare_due(d: &Arc<Daemon>) -> Result<()> {
             tracing::warn!(%error, subject = %listed.id, "could not read a review fix's pull requests");
         }
         if listed.fix.kind() != ReviewSubjectKind::Code
-            || listed.state != ReviewSubjectState::Open
+            || !subjects::is_open(&listed)
             || !startable(listed.code_fix.as_ref())
             || d.shutdown.is_cancelled()
         {
@@ -459,7 +460,7 @@ pub(super) async fn request(d: &Arc<Daemon>, subject: &str) -> Result<()> {
         .find(|s| s.id == subject)
         .ok_or_else(|| {
             Error::NotFound(format!(
-                "The subject {subject} is no longer in Reviews; refresh Reviews"
+                "The subject {subject} is no longer available. Reopen the Inbox"
             ))
         })?;
     if s.fix.kind() != ReviewSubjectKind::Code {
@@ -587,6 +588,7 @@ async fn settle(
         }
         return save(&d.store, subject, &fix);
     }
+    let began = Instant::now();
     let login = login(d).await;
     let mut prs = Vec::new();
     for (tree, found) in found(d, &workspace, "all", Trees::Present).await {
@@ -626,7 +628,7 @@ async fn settle(
         let i = match fix
             .pull_requests
             .iter()
-            .position(|p| p.repo == tree.repo && p.number == number)
+            .position(|p| is_recorded(p, &tree, number, &pr))
         {
             Some(i) => i,
             None => {
@@ -635,16 +637,8 @@ async fn settle(
             }
         };
         let known = &mut fix.pull_requests[i];
-        known.draft = draft;
-        // As it is now: reopened, closed or merged by someone since.
-        match pr["state"].as_str() {
-            Some("CLOSED") => {
-                known.closed_at.get_or_insert_with(now);
-            }
-            Some("MERGED") => {
-                known.merged_at.get_or_insert_with(now);
-            }
-            _ => known.closed_at = None,
+        if let Some(state) = pr["state"].as_str() {
+            observe(d, known, state, draft, began);
         }
     }
     fix.finished_at.get_or_insert_with(now);
@@ -796,6 +790,147 @@ fn is_recorded(
         && pr["url"].as_str().is_some_and(|url| url == recorded.url)
 }
 
+// An explicit change also supersedes any observation already in flight.
+fn changed_pr(d: &Daemon, pr: &ReviewFixPullRequest) {
+    d.review_insights
+        .pr_reads
+        .lock()
+        .unwrap()
+        .insert(pr.url.clone(), Instant::now());
+}
+
+fn observe(
+    d: &Daemon,
+    pr: &mut ReviewFixPullRequest,
+    state: &str,
+    draft: bool,
+    began: Instant,
+) -> bool {
+    let mut latest = d.review_insights.pr_reads.lock().unwrap();
+    if latest.get(&pr.url).is_some_and(|at| *at > began) {
+        return false;
+    }
+    let before = pr.clone();
+    match state {
+        "MERGED" => {
+            pr.closed_at = None;
+            pr.merged_at.get_or_insert_with(now);
+        }
+        "CLOSED" => {
+            pr.closed_at.get_or_insert_with(now);
+            pr.merged_at = None;
+        }
+        "OPEN" => {
+            pr.closed_at = None;
+            pr.merged_at = None;
+        }
+        _ => return false,
+    }
+    pr.draft = draft;
+    latest.insert(pr.url.clone(), began);
+    *pr != before
+}
+
+struct Observation {
+    repo: String,
+    number: u64,
+    url: String,
+    state: String,
+    draft: bool,
+    began: Instant,
+}
+
+async fn update_prs(d: &Daemon, subject: &str, reads: Vec<Observation>) -> Result<()> {
+    if reads.is_empty() {
+        return Ok(());
+    }
+    let _fixes = lock().await;
+    let Some(mut fix) = load(&d.store, subject)? else {
+        return Ok(());
+    };
+    let mut changed = false;
+    for read in reads {
+        let Some(pr) = fix
+            .pull_requests
+            .iter_mut()
+            .find(|p| p.repo == read.repo && p.number == read.number && p.url == read.url)
+        else {
+            continue;
+        };
+        changed |= observe(d, pr, &read.state, read.draft, read.began);
+    }
+    if changed {
+        save(&d.store, subject, &fix)?;
+        d.events
+            .registry(chauffeur_protocol::events::RegistryEvent::ReviewsChanged);
+    }
+    Ok(())
+}
+
+pub(crate) async fn reconcile_fixes(d: &Arc<Daemon>) -> Result<()> {
+    if d.settings.get().forge != Forge::Github {
+        return Ok(());
+    }
+    for (subject, fix) in all(&d.store)? {
+        let mut reads = Vec::new();
+        for pr in fix.pull_requests {
+            let began = Instant::now();
+            let Some(value) = view(d, Forge::Github, &d.paths.home, &pr).await else {
+                continue;
+            };
+            let (Some(state), Some(draft)) = (value["state"].as_str(), value["isDraft"].as_bool())
+            else {
+                continue;
+            };
+            reads.push(Observation {
+                repo: pr.repo,
+                number: pr.number,
+                url: pr.url,
+                state: state.into(),
+                draft,
+                began,
+            });
+        }
+        update_prs(d, &subject, reads).await?;
+    }
+    Ok(())
+}
+
+pub(crate) fn prs_read(d: &Arc<Daemon>, workspace: &str, prs: &[PrInfo], began: Instant) {
+    if d.settings.get().forge != Forge::Github || d.paths.home.join("worker").exists() {
+        return;
+    }
+    let subject = d.store.with(|c| {
+        c.query_row(
+            "SELECT subject_id FROM review_fixes WHERE workspace_id=?1",
+            [workspace],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+    });
+    let Ok(Some(subject)) = subject else { return };
+    let reads = prs
+        .iter()
+        .filter(|p| p.read_failure.is_none())
+        .filter_map(|p| {
+            Some(Observation {
+                repo: p.repo.clone(),
+                number: p.number?,
+                url: p.url.clone()?,
+                state: p.state.clone()?,
+                draft: p.is_draft,
+                began,
+            })
+        })
+        .collect();
+    let d = d.clone();
+    tokio::spawn(async move {
+        if let Err(error) = update_prs(&d, &subject, reads).await {
+            tracing::warn!(%error, subject, "could not update review pull requests");
+        }
+    });
+}
+
 /// Marks the fix's pull requests ready for review, or back to draft, each only while it is the
 /// open pull request of one of its workspace's branches, as recorded; one merged since is noted
 /// so, and left. What could not be done.
@@ -823,6 +958,7 @@ async fn mark(d: &Arc<Daemon>, fix: &mut ReviewCodeFix, ready: bool) -> Vec<Stri
             (Some((tree, Ok(Some((_, found))))), _) => match found["state"].as_str() {
                 Some("OPEN") => tree,
                 Some("MERGED") => {
+                    changed_pr(d, pr);
                     pr.merged_at.get_or_insert_with(now);
                     continue;
                 }
@@ -853,6 +989,7 @@ async fn mark(d: &Arc<Daemon>, fix: &mut ReviewCodeFix, ready: bool) -> Vec<Stri
         let args = forge_args(forge, verb, pr.number, &pr.url);
         match crate::prs::forge_cli(d, forge, std::path::Path::new(&tree.clone_path), &args).await {
             Ok(()) => {
+                changed_pr(d, pr);
                 pr.ready_at = ready.then(now);
                 pr.draft = !ready;
             }
@@ -1190,7 +1327,10 @@ async fn close(
         }
         let args = forge_args(forge, &["close"], pr.number, &pr.url);
         match crate::prs::forge_cli(d, forge, clone, &args).await {
-            Ok(()) => pr.closed_at = Some(now()),
+            Ok(()) => {
+                changed_pr(d, pr);
+                pr.closed_at = Some(now());
+            }
             Err(error) => left.push(format!("{} was not closed: {error}", pr.url)),
         }
     }
@@ -1226,6 +1366,7 @@ async fn close(
         match crate::prs::forge_cli(d, forge, std::path::Path::new(&tree.clone_path), &args).await {
             Ok(()) => {
                 let mut closed = recorded(&tree, number, &pr);
+                changed_pr(d, &closed);
                 closed.closed_at = Some(now());
                 fix.pull_requests.push(closed);
             }
@@ -1244,10 +1385,30 @@ async fn state_of(
     clone: &std::path::Path,
     pr: &ReviewFixPullRequest,
 ) -> Option<String> {
+    let read = view(d, forge, clone, pr).await?;
+    match read["state"].as_str()? {
+        "opened" | "OPEN" => Some("OPEN".into()),
+        "merged" | "MERGED" => Some("MERGED".into()),
+        "closed" | "CLOSED" => Some("CLOSED".into()),
+        _ => None,
+    }
+}
+
+async fn view(
+    d: &Daemon,
+    forge: Forge,
+    clone: &std::path::Path,
+    pr: &ReviewFixPullRequest,
+) -> Option<Value> {
     let (cli, args) = match forge {
         Forge::Github => (
             "gh",
-            forge_args(forge, &["view", "--json", "state"], pr.number, &pr.url),
+            forge_args(
+                forge,
+                &["view", "--json", "state,isDraft"],
+                pr.number,
+                &pr.url,
+            ),
         ),
         Forge::Gitlab => (
             "glab",
@@ -1264,12 +1425,7 @@ async fn state_of(
     .await
     .ok()
     .filter(|output| output.status.success())?;
-    let read: Value = serde_json::from_slice(&output.stdout).ok()?;
-    Some(match read["state"].as_str()? {
-        "opened" | "OPEN" => "OPEN".into(),
-        "merged" | "MERGED" => "MERGED".into(),
-        _ => "CLOSED".into(),
-    })
+    serde_json::from_slice(&output.stdout).ok()
 }
 
 /// Before undoing a decision on code subjects: an Apply puts its pull requests back to draft (the

@@ -74,7 +74,7 @@ fn a_projection_cannot_create_sources_or_claim_an_agent_proposal_was_adopted() {
     assert_eq!(p2.experiments[0].origin_date, "2026-11-08");
 }
 
-pub(super) async fn seed(root: &std::path::Path) -> Arc<Daemon> {
+pub(crate) async fn seed(root: &std::path::Path) -> Arc<Daemon> {
     use chauffeur_protocol::client::{CreateChatParams, CreateWorkspaceParams};
     use chauffeur_protocol::events::ChatEvent;
     let repo = root.join("seed");
@@ -122,6 +122,7 @@ for line in sys.stdin:
   if q['method']=='agent.models': result={'models':[]}
   elif q['method']=='agent.ask':
    data=json.loads(q['params']['request']); root=pathlib.Path(__file__).parent
+   with open(root/'analysis-calls','a') as calls: calls.write('asked\n')
    time.sleep(.15)
    if (root/'bad-answer').exists(): answer='invalid JSON'
    else:
@@ -209,7 +210,7 @@ for line in sys.stdin:
     d
 }
 
-async fn wait(d: &Daemon) -> ReviewsInfo {
+pub(crate) async fn wait(d: &Daemon) -> ReviewsInfo {
     for _ in 0..100 {
         let result = info(d).unwrap();
         if !result.running {

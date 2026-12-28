@@ -1,7 +1,7 @@
 # The Inbox: what waits for the user, in one place
 
 - **Date:** 2026-12-27
-- **Status:** accepted
+- **Status:** single weekly line superseded by [review-proposals-in-the-inbox](review-proposals-in-the-inbox.md)
 
 ## Context
 

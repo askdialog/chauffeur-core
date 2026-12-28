@@ -263,7 +263,7 @@ test("what comes back to the Inbox pushes by the kind it had, once, and not when
     workspaces,
     chats: [{ id: "a", workspace_id: "asks", status: "needs_input", open_requests: ["r"] }, { id: "d", workspace_id: "done" }, { id: "s", workspace_id: "seen" }, { id: "q", workspace_id: "quiet" }, { id: "x", workspace_id: "stopped", last_turn_error: "529" }],
     routines: [{ id: "digest", workspace_id: "w", error: "Log in", spec: { name: "Digest" } }],
-    reviews: { counted_week: "2026-12-20", subjects: [{ id: "s", state: "open", weight: { value: 30 } }] },
+    reviews: { counted_week: "2026-12-20", subjects: [{ id: "s", first_proposed: "2026-12-20T17:00:00Z", state: "open", weight: { value: 30 } }] },
   });
   const phone = device();
   phone.push!.preferences.weekly_review = true;
@@ -273,7 +273,7 @@ test("what comes back to the Inbox pushes by the kind it had, once, and not when
   await Bun.sleep(20);
   // While nothing came, only the list of what is put off is read.
   expect(mac.calls).toEqual(["events.subscribe", "inbox.later"]);
-  mac.comes(["request:a", "finished:done", "finished:seen", "finished:away", "reminder:away", "reminder:quiet:q", "reminder:gone", "failed:x", bare!.key, "review", "mention:m"]);
+  mac.comes(["request:a", "finished:done", "finished:seen", "finished:away", "reminder:away", "reminder:quiet:q", "reminder:gone", "failed:x", bare!.key, "subject:s", "mention:m"]);
   await Bun.sleep(50);
   const about = sends.map(({ kind, workspace_id, chat_id }) => [kind, workspace_id, chat_id]);
   expect(about).toHaveLength(6);

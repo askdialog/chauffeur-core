@@ -20,16 +20,16 @@ mod data;
 mod fixes;
 mod subjects;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[derive(Default)]
 pub(crate) struct ReviewInsights {
     running: Mutex<bool>,
+    pr_reads: Mutex<HashMap<String, std::time::Instant>>,
 }
 
 pub fn info(d: &Daemon) -> Result<ReviewsInfo> {
     let today = Local::now().date_naive();
-    // The present screen reads none of the subjects: an error reading them must not hide it.
     let (subjects, counted_week, moved) = subjects::list(&d.store, Local::now())
         .and_then(|subjects| {
             let (week, moved) = subjects::moved(&d.store, &subjects)?;
@@ -43,12 +43,7 @@ pub fn info(d: &Daemon) -> Result<ReviewsInfo> {
     let seq = data::source_seq(&d.store)?;
     let reports = data::reports(&d.store)?;
     let eligible = data::has_completed_text(&d.store)?;
-    let revision = format!("{seq}:{today}");
-    let last_error = if d.store.kv_get("reviews.error_seq")?.as_deref() == Some(revision.as_str()) {
-        d.store.kv_get("reviews.error")?
-    } else {
-        None
-    };
+    let last_error = d.store.kv_get("reviews.error")?;
     let mut sunday = today + Days::new(u64::from(6 - today.weekday().num_days_from_monday()));
     if sunday == today && chrono::Timelike::hour(&Local::now()) >= 18 {
         sunday = sunday + Days::new(7);
@@ -57,7 +52,7 @@ pub fn info(d: &Daemon) -> Result<ReviewsInfo> {
         .and_hms_opt(18, 0, 0)
         .and_then(|t| Local.from_local_datetime(&t).earliest());
     Ok(ReviewsInfo {
-        auto_refresh_enabled: d.settings.get().daily_review.enabled && eligible,
+        auto_refresh_enabled: false,
         source_seq: seq,
         stale: projection.as_ref().map_or(eligible, |p| {
             p.source_seq != seq
@@ -154,10 +149,13 @@ pub(crate) async fn prepare_fixes(d: &Arc<Daemon>) -> Result<()> {
 
 /// At start, carries each code fix on from where a stopped daemon left it.
 pub(crate) async fn resume_fixes(d: &Arc<Daemon>) -> Result<()> {
-    code_fixes::resume(d).await
+    code_fixes::resume(d).await?;
+    reconcile_fixes(d).await
 }
 
-pub(crate) use code_fixes::{protected_branches, turn_ended as fix_turn_ended, unattended};
+pub(crate) use code_fixes::{
+    protected_branches, prs_read, reconcile_fixes, turn_ended as fix_turn_ended, unattended,
+};
 
 /// Counts the subjects' measures again for the weekly review of `sunday`, and withdraws applied
 /// fixes without effect.
@@ -177,12 +175,24 @@ pub(crate) fn weekly_reported(d: &Daemon, sunday: NaiveDate) -> Result<bool> {
         .any(|report| report.id == id && report.status == ReviewReportStatus::Complete))
 }
 
+pub(crate) fn latest_reported(
+    d: &Daemon,
+    since: NaiveDate,
+    until: NaiveDate,
+) -> Result<Option<NaiveDate>> {
+    Ok(data::reports(&d.store)?
+        .into_iter()
+        .filter(|r| r.kind == ReviewCadence::Weekly && r.status == ReviewReportStatus::Complete)
+        .filter_map(|r| r.date.parse::<NaiveDate>().ok())
+        .find(|day| (since..=until).contains(day)))
+}
+
 /// Tells the phone the weekly review of `sunday` is ready (`RegistryEvent::WeeklyReviewReady`),
 /// once its subjects are counted and their fixes started, when one is open to decide.
 pub(crate) fn announce_weekly(d: &Daemon, sunday: NaiveDate) -> Result<bool> {
     let open = subjects::list(&d.store, Local::now())?
         .iter()
-        .any(|s| s.state == ReviewSubjectState::Open);
+        .any(subjects::is_open);
     if open {
         d.events.registry(
             chauffeur_protocol::events::RegistryEvent::WeeklyReviewReady {
@@ -197,10 +207,36 @@ pub(crate) fn subject_decisions(store: &Store) -> Result<Vec<ReviewDecision>> {
     subjects::decisions(store)
 }
 
+/// A projection made while the report was streaming can list it without having
+/// read its final turn.
+pub(crate) fn analysed(d: &Daemon, week: NaiveDate) -> Result<bool> {
+    let Some(projection) = data::projection(&d.store)? else {
+        return Ok(false);
+    };
+    if !projection.report_ids.contains(&format!("weekly:{week}")) {
+        return Ok(false);
+    }
+    let ended = d.store.with(|c| c.query_row(&format!(
+        "SELECT MAX(seq) FROM events WHERE chat_id=(
+           SELECT id FROM chats WHERE workspace_id=(SELECT workspace_id FROM weekly_reviews WHERE day=?1)
+           ORDER BY created_at,id LIMIT 1) AND {}='turn_ended'", crate::store::EVENT_TYPE),
+        [week.to_string()], |r| r.get::<_,Option<i64>>(0)))?;
+    Ok(ended.is_some_and(|seq| seq <= projection.source_seq))
+}
+
 pub fn refresh(d: &Arc<Daemon>) -> Result<ReviewsInfo> {
+    start_refresh(d, None)?;
+    info(d)
+}
+
+pub(crate) fn refreshing(d: &Daemon) -> bool {
+    *d.review_insights.running.lock().unwrap()
+}
+
+pub(crate) fn start_refresh(d: &Arc<Daemon>, week: Option<NaiveDate>) -> Result<()> {
     if d.paths.home.join("worker").exists() {
         return Err(Error::Unavailable(
-            "Review insights run on your desktop; open Reviews there".into(),
+            "Review insights run on your desktop".into(),
         ));
     }
     if !data::has_completed_text(&d.store)? {
@@ -208,62 +244,81 @@ pub fn refresh(d: &Arc<Daemon>) -> Result<ReviewsInfo> {
             "No review text has finished in the last 28 days; wait for a review to finish".into(),
         ));
     }
+    let mut running = d.review_insights.running.lock().unwrap();
+    if *running {
+        return Ok(());
+    }
+    *running = true;
+    let d = d.clone();
+    tokio::spawn(async move {
+        let result = analyse(&d, week).await;
+        if let Err(error) = result {
+            let _ = d.store.kv_set("reviews.error", &error.to_string());
+            if let Some(week) = week {
+                let _guard = d.review_settings_lock.lock().await;
+                if let Err(error) = crate::daily_review::analysis_failed(&d, week, &error) {
+                    tracing::warn!(%error, "could not schedule another review analysis");
+                }
+            }
+            tracing::warn!(%error, "could not refresh review insights");
+        } else {
+            let _ = d.store.kv_delete("reviews.error");
+        }
+        *d.review_insights.running.lock().unwrap() = false;
+        d.events
+            .registry(chauffeur_protocol::events::RegistryEvent::ReviewsChanged);
+        crate::daily_review::analysis_finished();
+    });
+    Ok(())
+}
+
+async fn analyse(d: &Arc<Daemon>, week: Option<NaiveDate>) -> Result<()> {
     let settings = d.settings.get();
     let default = if let Some(agent) = settings.daily_review.agent {
         crate::chats::agent_choice(d, agent)?
     } else {
         crate::chats::default_choice(d)?
     };
-    let agent = default.agent;
     let model = settings
         .daily_review
         .model
         .clone()
         .or_else(|| (!default.model.is_empty()).then_some(default.model));
-    let initial_seq = data::source_seq(&d.store)?;
-    let mut running = d.review_insights.running.lock().unwrap();
-    if *running {
-        drop(running);
-        return info(d);
+    let read = d.clone();
+    let mut input = tokio::task::spawn_blocking(move || data::input(&read))
+        .await
+        .map_err(|e| Error::Internal(e.into()))??;
+    if let Some(week) = week
+        && !input.reports.iter().any(|r| {
+            r.kind == ReviewCadence::Weekly
+                && r.date == week.to_string()
+                && r.status == ReviewReportStatus::Complete
+        })
+    {
+        return Err(Error::Unavailable(format!(
+            "The weekly report for {week} is unavailable; retry when it is complete"
+        )));
     }
-    d.store.kv_delete("reviews.error")?;
-    *running = true;
-    drop(running);
-    let task = d.clone();
-    tokio::spawn(async move {
-        let d = task;
-        let mut revision = format!("{initial_seq}:{}", Local::now().date_naive());
-        let result=async {
-            let read=d.clone();
-            let mut input=tokio::task::spawn_blocking(move ||data::input(&read)).await.map_err(|e|Error::Internal(e.into()))??;
-            revision=format!("{}:{}",input.seq,input.source_coverage.last().map(|c|c.date.as_str()).unwrap_or(""));
-            let request=std::mem::take(&mut input.request);
-            let answer=tokio::select! {
-                _=d.shutdown.cancelled()=>return Err(Error::Unavailable("Review insights were interrupted; refresh to retry".into())),
-                result=tokio::time::timeout(Duration::from_secs(630),d.chats.sidecar.call(SidecarCall::AgentAsk(AgentAskParams{
-                    agent,model,effort:default.effort,instructions:analysis::INSTRUCTIONS.into(),request,timeout_ms:600_000,
-                })))=>result.map_err(|_|Error::Unavailable("Review insights timed out; refresh to retry".into()))??,
-            };
-            let answer:AgentAskResult=serde_json::from_value(answer)?;
-            let projection=analysis::parse(&answer.text,&input,data::projection(&d.store)?.as_ref())?;
-            d.store.kv_set("reviews.projection",&serde_json::to_string(&projection)?)?;
-            // The subjects are not shown yet: failing to keep them must not fail the projection.
-            let kept=subjects::stored(&d.store)
-                .and_then(|previous|analysis::subjects(&answer.text,&input,&previous))
-                .and_then(|proposed|subjects::merge(&d.store,proposed,Local::now()));
-            if let Err(error)=kept {
-                tracing::warn!(%error,"could not keep the review subjects");
-            }
-            Ok::<_,Error>(())
-        }.await;
-        if let Err(error) = result {
-            let _ = d.store.kv_set("reviews.error", &error.to_string());
-            let _ = d.store.kv_set("reviews.error_seq", &revision);
-            tracing::warn!(%error,"could not refresh review insights");
-        }
-        *d.review_insights.running.lock().unwrap() = false;
+    let request = SidecarCall::AgentAsk(AgentAskParams {
+        agent: default.agent,
+        model,
+        effort: default.effort,
+        instructions: analysis::INSTRUCTIONS.into(),
+        request: std::mem::take(&mut input.request),
+        timeout_ms: 600_000,
     });
-    info(d)
+    let answer = tokio::select! {
+        _ = d.shutdown.cancelled() => return Err(Error::Unavailable("Review insights were interrupted; refresh to retry".into())),
+        result = tokio::time::timeout(Duration::from_secs(630), d.chats.sidecar.call(request)) =>
+            result.map_err(|_|Error::Unavailable("Review insights timed out; refresh to retry".into()))??,
+    };
+    let answer: AgentAskResult = serde_json::from_value(answer)?;
+    let projection = analysis::parse(&answer.text, &input, data::projection(&d.store)?.as_ref())?;
+    // First: an analysis whose proposals are lost is one to make again.
+    let proposed = analysis::subjects(&answer.text, &input, &subjects::stored(&d.store)?)?;
+    subjects::merge(&d.store, proposed, Local::now())?;
+    d.store
+        .kv_set("reviews.projection", &serde_json::to_string(&projection)?)
 }
 
 pub fn follow_up(d: &Daemon, params: ReviewFollowUpParams) -> Result<ReviewsInfo> {
@@ -275,7 +330,8 @@ pub fn follow_up(d: &Daemon, params: ReviewFollowUpParams) -> Result<ReviewsInfo
     }
     if uuid::Uuid::parse_str(&params.idempotency_key).is_err() {
         return Err(Error::BadRequest(
-            "The follow-up request ID is invalid; reload Reviews and try again".into(),
+            "The follow-up request ID is invalid; open Automations › Weekly review and try again"
+                .into(),
         ));
     }
     // A committed retry still succeeds after its original evidence or projection was deleted.
@@ -302,7 +358,9 @@ pub fn follow_up(d: &Daemon, params: ReviewFollowUpParams) -> Result<ReviewsInfo
         ));
     }
     let projection = data::projection(&d.store)?.ok_or_else(|| {
-        Error::NotFound("Review insights are not available; refresh Reviews first".into())
+        Error::NotFound(
+            "Review insights are not available; open Automations › Weekly review".into(),
+        )
     })?;
     if !projection
         .experiments
@@ -310,7 +368,7 @@ pub fn follow_up(d: &Daemon, params: ReviewFollowUpParams) -> Result<ReviewsInfo
         .any(|e| e.id == params.experiment_id)
     {
         return Err(Error::NotFound(
-            "This recommendation is no longer available; refresh Reviews first".into(),
+            "This recommendation is no longer available; open Automations › Weekly review".into(),
         ));
     }
     let source = params

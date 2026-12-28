@@ -1,7 +1,7 @@
 # Reviews starts a fix in a new workspace and records the decision
 
 - **Date:** 2026-11-15
-- **Status:** accepted
+- **Status:** superseded by [review-proposals-in-the-inbox](review-proposals-in-the-inbox.md)
 
 ## Context
 

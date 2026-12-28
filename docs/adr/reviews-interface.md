@@ -1,7 +1,7 @@
 # Reviews has an overview, evidence and dated recommendation follow-up
 
 - **Date:** 2026-11-14
-- **Status:** accepted
+- **Status:** superseded by [review-proposals-in-the-inbox](review-proposals-in-the-inbox.md)
 
 ## Context
 

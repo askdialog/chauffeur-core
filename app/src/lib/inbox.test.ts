@@ -9,7 +9,7 @@ const chat = (id: string, workspace_id: string, more: Partial<ChatInfo> = {}) =>
   ({ id, workspace_id, status: "idle", closed: false, last_activity_at: "2026-12-27T14:00:00Z", ...more }) as ChatInfo;
 const routine = (id: string, workspace_id: string, more: Partial<RoutineInfo> = {}) => ({ id, workspace_id, error: null, ...more }) as RoutineInfo;
 const mention = (id: string, more: Partial<Mentioned> = {}) => ({ id, seen: false, at: Date.parse("2026-12-27T13:00:00Z"), ...more }) as Mentioned;
-const subject = (id: string, more: Partial<ReviewSubject> = {}) => ({ id, state: "open", weight: { value: 30 }, ...more }) as ReviewSubject;
+const subject = (id: string, more: Partial<ReviewSubject> = {}) => ({ id, first_proposed: "2026-12-19T13:00:00Z", state: "open", weight: { value: 30 }, ...more }) as ReviewSubject;
 
 const byId = <T extends { id: string }>(all: T[]) => Object.fromEntries(all.map((one) => [one.id, one]));
 type Given = Partial<Omit<InboxSource, "workspaces" | "chats" | "routines">> & { workspaces?: WorkspaceInfo[]; chats?: ChatInfo[]; routines?: RoutineInfo[] };
@@ -228,7 +228,7 @@ describe("what is done and not looked at", () => {
       workspaces: [ws("daily", { unread: true, daily_review_date: "2026-12-26" }), ws("failed", { unread: true, activity: "error", daily_review_date: "2026-12-25" }), ws("fix", { unread: true })],
       reviews,
     });
-    expect(keys(list)).toEqual(["review"]);
+    expect(keys(list)).toEqual(["subject:s"]);
     // Decided, its workspace is an ordinary one again.
     const decided = { ...reviews, subjects: [{ ...reviews.subjects[0]!, state: "applied" as const }] };
     expect(keys(items({ workspaces: [ws("fix", { unread: true })], reviews: decided }))).toEqual(["finished:fix"]);
@@ -248,11 +248,17 @@ describe("what is done and not looked at", () => {
   });
 });
 
-test("the weekly review is one item, with what there is to gain", () => {
-  const [item, ...rest] = items({ reviews: { counted_week: "2026-12-20", subjects: [subject("a"), subject("b", { weight: { value: 80 } as never }), subject("c", { state: "declined" })] } });
-  expect(item).toMatchObject({ kind: "review", open: 2, minutes: 110 });
-  expect(item!.at).toBe(new Date("2026-12-20T18:00:00").toISOString());
-  expect(rest).toEqual([]);
+test("each open proposal gets its own line at its first proposal time", () => {
+  const subjects = [
+    subject("a", { first_proposed: "2026-12-20T13:00:00Z" }), subject("b", { weight: { value: 80 } as never }), subject("c", { state: "declined" }),
+    subject("d"), subject("e"), subject("f", { state: "later" }),
+  ];
+  const [item, ...rest] = items({ reviews: { counted_week: "2026-12-20", subjects } });
+  expect(item).toMatchObject({ kind: "subject", key: "subject:b" });
+  expect(item!.at).toBe("2026-12-19T13:00:00Z");
+  expect(items({ reviews: { counted_week: "2026-12-27", subjects: [subject("b")] },
+    inboxLater: [{ key: "subject:b", at: item!.at, until: "2027-01-03T13:00:00Z" }] })).toEqual([]);
+  expect(keys(rest)).toEqual(["subject:a", "subject:d", "subject:e"]);
   expect(items({ reviews: { counted_week: "2026-12-20", subjects: [subject("c", { state: "applied" })] } })).toEqual([]);
 });
 
@@ -263,7 +269,7 @@ test("the groups in order, the newest first in each", () => {
     reviews: { counted_week: "2026-12-20", subjects: [subject("s")] },
     mentions: [mention("m")],
   });
-  expect(keys(list)).toEqual(["request:1", "request:0", "review", "finished:done", "mention:m"]);
+  expect(keys(list)).toEqual(["request:1", "request:0", "subject:s", "finished:done", "mention:m"]);
 });
 
 describe("Later", () => {
@@ -510,8 +516,8 @@ describe("the Dock", () => {
       mentions: [mention("m", place), mention("n", { ...place, chat: "1" })],
       inboxLater: [{ key: "reminder:quiet", at: null, until: "2026-12-27T14:30:00Z" }],
     };
-    expect(items(given)).toHaveLength(7);
-    expect(dock(given)).toBe("7");
+    expect(items(given)).toHaveLength(8);
+    expect(dock(given)).toBe("8");
   });
 
   test("nothing for what the Inbox does not show: a review's report, what was put off", () => {

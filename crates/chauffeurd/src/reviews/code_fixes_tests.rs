@@ -17,7 +17,7 @@ if a[:2]==['api','user']:
   print((root/'gh-user').read_text() if (root/'gh-user').exists() else 'octocat'); sys.exit(0)
 if a[:2]==['pr','view']:
   p=next(p for p in prs if str(p['number'])==a[2].rsplit('/',1)[-1])
-  print(json.dumps({'state':p['state']})); sys.exit(0)
+  print(json.dumps(p)); sys.exit(0)
 if a[:2]==['pr','list']:
   head=a[a.index('--head')+1]; state=a[a.index('--state')+1]
   print(json.dumps([dict(p,isCrossRepository=False) for p in prs if p['headRefName']==head and (state=='all' or p['state'].lower()==state)]))
@@ -169,6 +169,7 @@ impl Fixture {
         super::super::decide(
             &self.d,
             ReviewDecideParams {
+                fix: None,
                 subject_ids: vec![id.into()],
                 action,
                 note: None,
@@ -603,6 +604,7 @@ async fn a_daemon_stopped_between_two_steps_is_carried_on_without_a_second_works
         &f.d.store,
         &|| unreachable!("a code subject writes no file"),
         ReviewDecideParams {
+            fix: None,
             subject_ids: vec!["unrecorded".into()],
             action: ReviewDecisionAction::Decline,
             note: None,
@@ -815,6 +817,7 @@ async fn a_decline_cut_short_after_its_archive_closes_the_draft_at_the_next_star
         &f.d.store,
         &|| unreachable!("a code subject writes no file"),
         ReviewDecideParams {
+            fix: None,
             subject_ids: vec!["schema".into()],
             action: ReviewDecisionAction::Decline,
             note: None,
@@ -1087,6 +1090,7 @@ async fn a_grouped_decline_closes_each_draft_a_retry_turn_included() {
     super::super::decide(
         &f.d,
         ReviewDecideParams {
+            fix: None,
             subject_ids: vec!["first".into(), "retried".into()],
             action: ReviewDecisionAction::Decline,
             note: None,
@@ -1174,5 +1178,128 @@ async fn decline_says_when_a_reopened_draft_could_not_be_closed() {
             .iter()
             .any(|l| l.contains("pull/5 was not closed"))
     );
+    f.d.chats.sidecar.shutdown().await;
+}
+
+async fn with_draft(root: &Path) -> Fixture {
+    let f = Fixture::new(root).await;
+    f.subject("schema", code());
+    prepare_due(&f.d).await.unwrap();
+    f.open_pr("schema", 7);
+    f.turn_ends("schema", None).await;
+    f
+}
+
+#[tokio::test]
+async fn an_unmentioned_fix_still_preparing_waits_for_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path()).await;
+    f.subject("schema", code());
+    prepare_due(&f.d).await.unwrap();
+    f.d.store
+        .kv_set("reviews.subjects_at", "new analysis")
+        .unwrap();
+    assert_eq!(f.fix("schema").state, ReviewCodeFixState::Preparing);
+    assert!(super::super::announce_weekly(&f.d, Local::now().date_naive()).unwrap());
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_current_matching_reads_change_a_draft_and_reopening_brings_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = with_draft(dir.path()).await;
+    let pr = f.fix("schema").pull_requests.remove(0);
+    let read = |state: &str| Observation {
+        repo: pr.repo.clone(),
+        number: pr.number,
+        url: pr.url.clone(),
+        state: state.into(),
+        draft: false,
+        began: Instant::now(),
+    };
+    let stale = read("CLOSED");
+    let list =
+        |days| subjects::list(&f.d.store, Local::now() + chrono::Duration::days(days)).unwrap();
+    f.d.store
+        .kv_set("reviews.subjects_at", "new analysis")
+        .unwrap();
+    assert!(subjects::is_open(&list(0)[0]));
+    update_prs(&f.d, "schema", vec![read("MERGED")])
+        .await
+        .unwrap();
+    assert!(!subjects::is_open(&list(27)[0]));
+    assert!(!super::super::announce_weekly(&f.d, Local::now().date_naive()).unwrap());
+    assert!(list(29).is_empty());
+    update_prs(&f.d, "schema", vec![read("OPEN")])
+        .await
+        .unwrap();
+    update_prs(
+        &f.d,
+        "schema",
+        vec![
+            stale,
+            Observation {
+                repo: "other".into(),
+                ..read("CLOSED")
+            },
+            Observation {
+                url: "other".into(),
+                ..read("CLOSED")
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(subjects::is_open(&list(29)[0]));
+    assert!(subjects::decisions(&f.d.store).unwrap().is_empty());
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn startup_updates_closed_drafts_without_deciding_or_archiving() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = with_draft(dir.path()).await;
+    let file = f.gh.join("gh-prs.json");
+    let mut prs: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    prs[0]["state"] = "CLOSED".into();
+    std::fs::write(file, serde_json::to_vec(&prs).unwrap()).unwrap();
+    let f = f.restart().await;
+    super::super::resume_fixes(&f.d).await.unwrap();
+    let fix = f.fix("schema");
+    assert_eq!(f.state("schema"), ReviewSubjectState::Open);
+    assert!(fix.closed_by.is_none() && fix.pull_requests[0].closed_at.is_some());
+    assert_eq!(
+        f.d.workspaces
+            .row(&fix.workspace_id.unwrap())
+            .unwrap()
+            .state,
+        WorkspaceState::Ready
+    );
+    assert!(!f.calls().contains("pr close"));
+    f.d.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test]
+async fn partial_reads_update_only_seen_requests_even_after_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = with_draft(dir.path()).await;
+    f.decide("schema", ReviewDecisionAction::Apply)
+        .await
+        .unwrap();
+    let mut fix = f.fix("schema");
+    let mut second = fix.pull_requests[0].clone();
+    second.number = 8;
+    second.url = "https://github.com/acme/repo/pull/8".into();
+    fix.pull_requests.push(second.clone());
+    save(&f.d.store, "schema", &fix).unwrap();
+    let file = f.gh.join("gh-prs.json");
+    let mut prs: Vec<Value> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    prs[0]["state"] = "MERGED".into();
+    std::fs::write(&file, serde_json::to_vec(&prs).unwrap()).unwrap();
+    reconcile_fixes(&f.d).await.unwrap();
+    let fix = f.fix("schema");
+    assert!(fix.pull_requests[0].merged_at.is_some());
+    assert_eq!(fix.pull_requests[1], second);
+    assert_eq!(f.state("schema"), ReviewSubjectState::Applied);
     f.d.chats.sidecar.shutdown().await;
 }

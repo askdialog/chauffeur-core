@@ -514,6 +514,10 @@ pub struct ReviewDecideParams {
     pub note: Option<String>,
     /// Retrying the same user action records it once.
     pub idempotency_key: String,
+    // The proposal shown to the user for a single decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fix: Option<ReviewFix>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

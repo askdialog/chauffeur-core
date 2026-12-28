@@ -362,6 +362,7 @@ pub async fn status(daemon: &Arc<Daemon>, workspace: &str) -> Result<Vec<PrInfo>
         .map(|w| repo_status(daemon, forge, &git, w));
     let prs: Vec<PrInfo> = futures_util::future::join_all(futures).await;
     daemon.pr_reads.keep(&row.id, &prs, began);
+    crate::reviews::prs_read(daemon, &row.id, &prs, began);
     // Only a whole read is reported: what stands in for an answer that did not come is no news.
     if !unread(&prs) {
         daemon.pr_reads.report(&row.id, began, || {

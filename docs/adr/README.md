@@ -155,11 +155,11 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Brands give decks and documents one look, shared by link](brands.md) | 2026-11-14 | accepted |
 | [A child workspace's requests reach its parent, where the user or the parent's agent answers them](child-questions-reach-the-parent.md) | 2026-11-14 | accepted; where they show while the Tasks view is beside the parent's chat superseded by [tasks-replace-the-board-tab](tasks-replace-the-board-tab.md) |
 | [Deliverables keep their versions](deliverable-versions.md) | 2026-11-14 | accepted |
-| [Reviews has an overview, evidence and dated recommendation follow-up](reviews-interface.md) | 2026-11-14 | accepted |
+| [Reviews has an overview, evidence and dated recommendation follow-up](reviews-interface.md) | 2026-11-14 | superseded by [review-proposals-in-the-inbox](review-proposals-in-the-inbox.md) |
 | [Reviews learn across days and follow their recommendations](reviews-learn-across-days.md) | 2026-11-14 | accepted; "one to three experiments" as what the screen shows, and "analysis only" (no code changes or agent delegation), superseded by [reviews-subjects-and-decisions](reviews-subjects-and-decisions.md) |
 | [Slide decks are chat deliverables with a reader, presenting and text editing](slide-decks.md) | 2026-11-14 | accepted |
 | [The phone creates a workspace on the Mac](mobile-workspace-creation.md) | 2026-11-15 | accepted |
-| [Reviews starts a fix in a new workspace and records the decision](reviews-fix-with-an-agent.md) | 2026-11-15 | accepted |
+| [Reviews starts a fix in a new workspace and records the decision](reviews-fix-with-an-agent.md) | 2026-11-15 | superseded by [review-proposals-in-the-inbox](review-proposals-in-the-inbox.md) |
 | [Review conversations are read from Reviews, not listed in the sidebar](reviews-without-sidebar-conversations.md) | 2026-11-15 | accepted; the Reviews entry in the sidebar superseded by [automations-page](automations-page.md) |
 | [Chats read the Claude memory of their repo](claude-memory-per-repo.md) | 2026-11-16 | accepted; its limits on writing and on the first repo alone are superseded by [memory-in-the-agents-own-files](memory-in-the-agents-own-files.md) |
 | [Reconnect MCP servers directly from their warning](direct-mcp-reconnection.md) | 2026-11-16 | accepted |
@@ -203,7 +203,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Codex is updated from Chauffeur, in Settings › Agents and beside the error it causes](update-codex-from-chauffeur.md) | 2026-11-26 | accepted |
 | [A design share's link shows a preview of the design to anyone who has it](design-link-previews.md) | 2026-11-27 | accepted |
 | [Memory and global instructions stay in the agents' own files](memory-in-the-agents-own-files.md) | 2026-11-27 | accepted |
-| [Reviews are subjects to decide, each arriving with its fix prepared](reviews-subjects-and-decisions.md) | 2026-11-27 | accepted |
+| [Reviews are subjects to decide, each arriving with its fix prepared](reviews-subjects-and-decisions.md) | 2026-11-27 | Mac interface and answers in part superseded by [review-proposals-in-the-inbox](review-proposals-in-the-inbox.md) |
 | [Each workspace has a board its agent keeps: steps and a note](workspace-board.md) | 2026-11-28 | accepted; the Board tab and the count on the sidebar row superseded by [tasks-replace-the-board-tab](tasks-replace-the-board-tab.md) |
 | [A Claude exploration's sandbox reaches macOS's trustd, so that `gh` verifies GitHub's certificate](exploration-sandbox-reaches-trustd.md) | 2026-11-30 | accepted |
 | [Debug mode for 24 hours, and a scrubbed export of the logs](debug-mode-and-logs-export.md) | 2026-12-02 | accepted |
@@ -235,7 +235,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [An automation proposes a change; the pull request exists only after a yes](automations-propose.md) | 2026-12-27 | accepted |
 | [Choose the sidebar section of a new workspace when creating it](choose-a-section-for-a-new-workspace.md) | 2026-12-27 | accepted |
 | [Daily reviews are archived once the weekly review has read them](daily-reviews-archived-once-read.md) | 2026-12-27 | accepted |
-| [The Inbox: what waits for the user, in one place](inbox.md) | 2026-12-27 | accepted |
+| [The Inbox: what waits for the user, in one place](inbox.md) | 2026-12-27 | single weekly line superseded by [review-proposals-in-the-inbox](review-proposals-in-the-inbox.md) |
 | [The phone answers what waits, and merges a pull request that is ready](mobile-inbox-and-merging.md) | 2026-12-27 | accepted |
 | [A repository renamed on GitHub is followed when its names are nobody else's here](renamed-repositories.md) | 2026-12-27 | accepted |
 | [The models an automation falls back on](routine-fallback-models.md) | 2026-12-27 | accepted |
@@ -250,6 +250,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [The first launch takes three steps, and ends on a first answer](first-launch-in-three-steps.md) | 2026-12-28 | accepted |
 | [What an agent did not get goes with the next message, or on "Try again", never by itself](messages-an-agent-did-not-get.md) | 2026-12-28 | accepted |
 | [The phone is for everyone](phone-for-everyone.md) | 2026-12-28 | accepted |
+| [Each weekly review proposal gets an answer in the Inbox](review-proposals-in-the-inbox.md) | 2026-12-28 | accepted |
 | [A Run button takes the place of the Processes tab](run-button-replaces-processes.md) | 2026-12-28 | accepted |
 | [Search by meaning is turned on in one click](search-by-meaning-in-one-click.md) | 2026-12-28 | accepted |
 | [Settings in nine pages without tabs, what few people change folded](settings-in-nine-pages.md) | 2026-12-28 | accepted |

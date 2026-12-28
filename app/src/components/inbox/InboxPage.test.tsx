@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, mock, setSystemTime, spyOn } from "bun:t
 import type { ChatInfo, InboxLater, InboxSetLaterParams, OpenRequest, RoutineInfo, WorkspaceInfo } from "@chauffeur/protocol";
 import { act, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { InboxItem } from "@/lib/inbox";
-import { cornersOf, domTest } from "@/test/dom";
+import { cornersOf, deferred, domTest } from "@/test/dom";
 
 /** The permission each conversation shows, as its session would tell it. */
 const shows = new Map<string, string>();
@@ -177,7 +177,7 @@ domTest("what a run, a login or a review needs is said in a line, with the one t
   expect(shown).toEqual([
     ["Triage", "Blocked: The tickets cannot be read.", "Run again"],
     ["AWS (staging)", "Expired: Costs and Audit go without it", "Log in"],
-    ["Reviews", "The daily review for 2026-12-26 could not start: agent unavailable", "Try again"],
+    ["Weekly review", "The daily review for 2026-12-26 could not start: agent unavailable", "Try again"],
     ["Costs", "Partly done: Two services of three.", "Mark as seen"],
     ["Digest", "Result not declared: I read the night's errors.", "Mark as seen"],
   ]);
@@ -912,4 +912,102 @@ domTest("Later reads the missing chats of a quiet workspace to show its reminder
   expect(asked("chat.list")).toEqual([{ workspace: "other", all: true }]);
   await click(fold);
   expect(rows().slice(-2)).toEqual(["reminder:other", "reminder:other:o"]);
+});
+
+const weekly = { first_proposed: "2026-12-22T10:00:00Z", id: "brief", state: "open", title: "Shorter replies", summary: "You ask for fewer words", fix: { kind: "instruction", line: "Be brief.", agents: ["codex"] } };
+const week = { subjects: [weekly], counted_week: "2026-12-27", stale: true, auto_refresh_enabled: true };
+const reviewing = { ...state(), workspaces: {}, chats: {}, reviews: week };
+
+domTest("a weekly answer leaves at once, comes back on refusal and can be retried and undone", import.meta.path, async ({ render }) => {
+  const { useToasts } = await import("@/state/toasts");
+  const { useProposalNote } = await import("@/state/inbox");
+  const slow = deferred<void>();
+  let refuse = true;
+  const { asked } = await open(render, {
+    given: reviewing,
+    other: async (method) => {
+      if (method === "reviews.info" || method === "reviews.undo") return week;
+      if (method !== "reviews.decide") return;
+      if (refuse) {
+        await slow.promise;
+        throw new Error("The file changed");
+      }
+      const decision = { id: "answer", undone_at: null };
+      return { ...week, subjects: [{ ...weekly, state: "applied", decisions: [decision] }] };
+    },
+  });
+  const last = () => useToasts.getState().toasts.at(-1)!;
+  expect(rows()).toEqual(["subject:brief"]);
+  const row = document.querySelector("[data-inbox-item]")!;
+  for (const word of [weekly.title, weekly.summary, "Decide"]) expect(row.textContent).toContain(word);
+  useProposalNote.setState({ "subject:brief": "  All chats  " });
+  await settle();
+  await press("a");
+  expect(rows()).toEqual([]);
+  await act(async () => slow.resolve());
+  expect(last().message).toContain("The file changed");
+  expect(rows()).toEqual(["subject:brief"]);
+  refuse = false;
+  await settle();
+  await press("a");
+  const answers = asked("reviews.decide");
+  expect(answers).toHaveLength(2);
+  expect(answers[0]).toMatchObject({ action: "apply", fix: weekly.fix, subject_ids: ["brief"], note: "All chats", idempotency_key: expect.any(String) });
+  expect(answers[1]).toEqual(answers[0]);
+  expect(rows()).toEqual([]);
+  expect(last().action?.label).toBe("Undo");
+  await act(async () => last().action!.run());
+  expect(asked("reviews.undo")).toEqual([{ decision_id: "answer" }]);
+  expect(rows()).toEqual(["subject:brief"]);
+  expect(asked("reviews.refresh")).toEqual([]);
+});
+
+domTest("D declines just the weekly proposal shown beside the list", import.meta.path, async ({ render }) => {
+  const { asked } = await open(render, { given: reviewing, other: async (method) => method === "reviews.info" ? week : { subjects: [] } });
+  await settle();
+  await press("d");
+  expect(asked("reviews.decide")).toMatchObject([{ action: "decline", subject_ids: ["brief"] }]);
+  expect(rows()).toEqual([]);
+});
+
+domTest("L puts off a weekly proposal with the Inbox menu without recording an answer", import.meta.path, async ({ render }) => {
+  const daemon = laterDaemon();
+  const { asked } = await open(render, { given: reviewing, other: async (method, params) => method === "reviews.info" ? week : daemon.other(method, params) });
+  await settle();
+  await press("l");
+  expect(moments().length).toBeGreaterThan(1);
+  await enter();
+  expect(asked("inbox.set_later")).toMatchObject([{ key: "subject:brief", at: weekly.first_proposed }]);
+  expect(asked("reviews.decide")).toEqual([]);
+  expect(rows()).toEqual([]);
+});
+
+domTest("a missing draft hides A and still allows D", import.meta.path, async ({ render }) => {
+  const reviews = { ...week, subjects: [{ ...weekly, fix: { kind: "code", brief: "Fix it", repos: ["repo"] } }] };
+  const { asked } = await open(render, { given: { ...reviewing, reviews }, other: async (method) => method === "reviews.info" ? reviews : { subjects: [] } });
+  await settle();
+  expect(document.body.textContent).not.toContain("Accept");
+  await press("a");
+  expect(asked("reviews.decide")).toEqual([]);
+  await press("d");
+  expect(asked("reviews.decide")).toMatchObject([{ action: "decline" }]);
+});
+
+domTest("undo after a lost reply lets the same answer use a fresh key", import.meta.path, async ({ render }) => {
+  const { undoReview } = await import("@/state/reviews");
+  const keys: string[] = [];
+  await open(render, { given: reviewing, other: async (method, params) => {
+    if (method === "reviews.decide" && "idempotency_key" in params) {
+      keys.push(String(params.idempotency_key));
+      throw new Error("Disconnected");
+    }
+    return week;
+  } });
+  await settle();
+  await press("a");
+  expect(keys).toHaveLength(1);
+  await act(async () => undoReview(keys[0]!));
+  await settle();
+  await press("a");
+  expect(new Set(keys).size).toBe(2);
 });

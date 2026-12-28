@@ -18,22 +18,15 @@ async function reviewsPage({ render, until }: DomTest, settings: Partial<AppSett
   const luna = { id: "luna", name: "luna", efforts: [], default_effort: null, resolved: null, description: "", supports_fast: false, is_default: true };
   useApp.setState({ models: [{ agent: "codex", models: [luna], error: null }], loadout: [{ agent: "codex", model: "luna", fast: false }], settingsOpen: true });
   await act(async () => openSettings(true, "daily-review"));
-  await render(<ReviewsPage onOpenSource={async () => {}} />);
+  await render(<ReviewsPage />);
   await until(() => !!document.querySelector('[data-testid="review-settings"]'));
   return { daemon, useApp };
 }
 
-domTest("the settings of the reviews are a tab of their page, where the Settings window leads", file, async (dom) => {
+domTest("the Settings window opens the weekly review with its settings in view", file, async (dom) => {
   const { useApp } = await reviewsPage(dom);
-  expect(useApp.getState()).toMatchObject({ settingsOpen: false, page: "reviews", reviewsTab: null });
-  expect(document.querySelector('[data-testid="reviews-tab-settings"]')?.getAttribute("aria-current")).toBe("page");
+  expect(useApp.getState()).toMatchObject({ settingsOpen: false, page: "reviews" });
   expect([...document.querySelectorAll("[data-setting]")].map((line) => line.getAttribute("data-setting"))).toEqual(["daily-review-enabled", "daily-review-model-override", "daily-review-wake"]);
-  await dom.click('[data-testid="reviews-tab-history"]');
-  expect(document.querySelector('[data-testid="review-settings"]')).toBeNull();
-  // The same link again, from the page itself.
-  const { showReviewSettings } = await import("@/state/app");
-  await act(async () => showReviewSettings());
-  expect(document.querySelector('[data-testid="review-settings"]')).not.toBeNull();
 });
 
 domTest("a model of their own keeps the reviews' schedule and wake, and goes back to that of new chats", file, async (dom) => {
@@ -76,4 +69,35 @@ domTest("two of the reviews' settings changed at once are both kept", file, asyn
   resolve();
   await dom.until(() => document.querySelector('button[data-testid="daily-review-wake"]')?.getAttribute("aria-checked") === "true");
   expect(daemon.settings.daily_review).toMatchObject({ enabled: false, wake: true });
+});
+
+domTest("the weekly review puts settings, answers and past reviews on one page and only retries a failed analysis on request", file, async ({ render }) => {
+  const { client } = await import("@/state/app");
+  const { ReviewsPage } = await import("../ReviewsPage");
+  const decision = { id: "d", action: "apply", subject_ids: ["a"], recorded_at: "2026-12-26", undone_at: null, writes: [{ subject_id: "a", path: "AGENTS.md", text: "Check first" }] };
+  const info = {
+    stale: true, auto_refresh_enabled: true, reports: [{ id: "r", date: "2026-12-27", title: "Last Sunday", archived: true, chat_id: "chat", workspace_id: "w" }],
+    subjects: [
+      { id: "a", state: "applied", title: "Checks", decisions: [decision] },
+      { id: "b", state: "open", decisions: [] },
+      { id: "c", state: "withdrawn", title: "Logs", decisions: [{ ...decision, id: "c", subject_ids: ["c"] }], withdrawal: { at: "2026-12-27" } },
+    ],
+  };
+  const daemon = settingsDaemon(appSettings(), { "reviews.info": info, "reviews.refresh": info });
+  const calls = spyOn(client, "call").mockImplementation(daemon.call as never);
+  const refreshes = () => calls.mock.calls.filter(([method]) => method === "reviews.refresh");
+  await render(<ReviewsPage />);
+  expect([...document.querySelectorAll("h2")].map((h) => h.textContent)).toEqual(["Settings", "Your answers", "Past reviews"]);
+  const text = document.body.textContent!;
+  for (const word of ["Open Inbox", "Last Sunday", "Archived", "Undo", "AGENTS.md", "Check first", "Taken back"]) expect(text).toContain(word);
+  expect(text.indexOf("Logs")).toBeLessThan(text.indexOf("Checks"));
+  expect(refreshes()).toEqual([]);
+  daemon.answers["reviews.info"] = { ...info, last_error: "No connection" };
+  const { loadReviews } = await import("@/state/app");
+  await act(async () => loadReviews());
+  expect(document.body.textContent).toContain("The analysis failed. No connection");
+  expect(refreshes()).toEqual([]);
+  const retry = [...document.querySelectorAll("button")].find((button) => button.textContent === "Try again");
+  await act(async () => retry!.click());
+  expect(refreshes()).toHaveLength(1);
 });
