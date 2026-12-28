@@ -1,11 +1,12 @@
-// The views of the installed extensions. A view takes its extension's lease first, then loads
+// The views and pages of the installed extensions. Each takes its extension's lease first, then loads
 // the revision the daemon keeps for it, and only then renders the extension's component; it
 // keeps the lease until it unmounts (a hidden but retained Database tab included).
 
+import { Database, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 import type { ExtensionId, ExtensionInfo, WorkspaceInfo } from "@chauffeur/protocol";
 import type { ViewId } from "@/lib/splitLayout";
-import { EXTENSION_VIEWS, extensionEnabled } from "@/lib/extensions";
+import { EXTENSION_PAGES, EXTENSION_VIEWS, extensionEnabled, type ExtensionPage, viewAvailable } from "@/lib/extensions";
 import { errorMessage } from "@/lib/rpc";
 import { applyExtensions, client, openSettings, useApp } from "@/state/app";
 import { ErrorBoundary, StandIn } from "@/components/ErrorBoundary";
@@ -138,6 +139,7 @@ function LeasedView<P extends object>({ id, pick, props, pane = false }: { id: E
 
 const pickWorkspace = (contribution: ExtensionContribution) => contribution.workspace;
 const pickGlobal = (contribution: ExtensionContribution) => contribution.global;
+const pickPage = (contribution: ExtensionContribution) => contribution.page;
 
 export function WorkspaceExtensionViews({ extensions, workspace, main, side, slot }: {
   extensions: ExtensionInfo[] | null;
@@ -151,7 +153,7 @@ export function WorkspaceExtensionViews({ extensions, workspace, main, side, slo
     setMounted((previous) => new Set([...previous, main, ...(side ? [side] : [])]));
   }, [main, side]);
   return WORKSPACE_EXTENSION_VIEWS.map((view) => {
-    if (!extensionEnabled(extensions, view.extension) || !mounted.has(view.id)) return null;
+    if (!viewAvailable(extensions, view.id) || !mounted.has(view.id)) return null;
     return <div key={view.id} className="contents">{slot(view.id,
       <LeasedView id={view.extension} pick={pickWorkspace} props={{ workspace }} pane />,
     )}</div>;
@@ -162,6 +164,21 @@ export function GlobalExtensionView({ id }: { id: Extract<(typeof EXTENSION_VIEW
   const extensions = useApp((state) => state.extensions);
   if (!extensionEnabled(extensions, id)) return null;
   return <LeasedView id={id} pick={pickGlobal} props={{}} />;
+}
+
+const PAGE_ICONS: Record<ExtensionPage, LucideIcon> = { databases: Database };
+
+/** The pages the user's extensions add, for their entries in the sidebar. */
+export function useExtensionPages() {
+  const extensions = useApp((state) => state.extensions);
+  return EXTENSION_PAGES.filter(({ id }) => viewAvailable(extensions, id)).map((page) => ({ ...page, icon: PAGE_ICONS[page.id] }));
+}
+
+/** The page an extension adds to the main area; the app shows it only while the extension has it (`applyExtensions`). */
+export function ExtensionPageView({ page }: { page: ExtensionPage }) {
+  const opened = useApp((state) => state.opened);
+  const { extension } = EXTENSION_PAGES.find((view) => view.id === page)!;
+  return <LeasedView id={extension} pick={pickPage} props={{ opened }} />;
 }
 
 /** Names of the loaded Office UI for the quick switcher, while its view is open. */

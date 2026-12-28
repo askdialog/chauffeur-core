@@ -43,7 +43,7 @@ import { TasksView } from "./tasks/TasksView";
 import { cx, IconButton, Spinner } from "./ui";
 
 import { WORKSPACE_EXTENSION_VIEWS, WorkspaceExtensionViews } from "@/extensions";
-import { availableLayout, extensionEnabled } from "@/lib/extensions";
+import { availableLayout, viewAvailable } from "@/lib/extensions";
 
 // xterm.js loads with the first terminal shown, not with the app.
 const TerminalPanel = lazy(() => import("./TerminalPanel").then((module) => ({ default: module.TerminalPanel })));
@@ -305,7 +305,7 @@ export function WorkspaceViews({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const view = viewKey(event, viewInUse.current);
-      if (!view || document.querySelector("[role=dialog]")) return;
+      if (!view || !viewAvailable(useApp.getState().extensions, view) || document.querySelector("[role=dialog]")) return;
       event.preventDefault();
       event.stopPropagation();
       // Never left typing into a view now hidden (its terminal).
@@ -339,10 +339,7 @@ export function WorkspaceViews({
         )}
         role="tablist"
       >
-        {TABS.filter((tab) => {
-          const contribution = WORKSPACE_EXTENSION_VIEWS.find((view) => view.id === tab.id);
-          return !contribution || extensionEnabled(extensions, contribution.extension);
-        }).map((t) => {
+        {TABS.filter((tab) => viewAvailable(extensions, tab.id)).map((t) => {
           const onSide = t.id === side;
           const badge = badges[t.id];
           return (

@@ -14,8 +14,9 @@ The public socket cannot issue a privileged engine callback. Process separation 
 failure boundary for trusted official code, not a sandbox for arbitrary third-party extensions.
 
 Database's SQL, cancellation, read-only rules and Touch ID stay in its engine. Core keeps a
-workspace admission lease until a native operation returns or its process has been stopped and
-reaped, even if its client disconnects. Disabling or removing a busy extension is refused.
+workspace admission lease until a native operation made in one returns or its process has been
+stopped and reaped, even if its client disconnects; the Databases page is in no workspace, and
+its operations need none. Disabling or removing a busy extension is refused.
 Connections and history migrate once from Core's old tables without changing credential IDs.
 The engine's private SQLite is brokered by Core; the engine never opens Core's store or Keychain.
 
@@ -49,10 +50,10 @@ without one, it stays stopped and the extensions' window says why
 ([the decision](adr/extensions-after-a-chauffeur-update.md)). Removing an extension keeps its cached
 package and data; a cached version can be installed again offline.
 
-A downloaded update waits for admitted operations and mounted views to finish. Database views
-retain their lease while hidden, preserving SQL drafts; close the view/workspace or restart the
-app to release it. Office views and browser subscriptions also pin their engine. Nothing pins an
-engine that does not run, refused by this Core or stopped by a failed start. Core's journal
+A downloaded update waits for admitted operations and mounted views to finish. A page holds its
+lease while it shows. A workspace tab retains it while hidden, preserving SQL drafts; close the
+workspace or restart the app to release it. Office views and browser subscriptions also pin their
+engine. Nothing pins an engine that does not run, refused by this Core or stopped by a failed start. Core's journal
 records the pending/current/previous revisions and a switch in progress. Before starting a
 candidate, Core snapshots extension SQLite and Office preferences. A failed or interrupted switch
 restores state and the last working engine. `state_format = 1` requires backward-readable schema
@@ -69,6 +70,7 @@ The method declarations live in `chauffeur-protocol`; generated TypeScript is in
 | `extensions.configure` | Persist `auto_update` for one extension |
 | `extensions.manage` | Check, install, update, remove or restore |
 | `extensions.call` | User-only opaque request to that engine's namespace |
+| `extensions.ask` | One question to the user's default agent, in one turn and without tools, for an extension Core lets ask |
 | `extensions.watch` | Mounted-view lease and that extension's opaque events |
 
 These lifecycle and generic calls are user-only. Older typed Database and Office methods remain
@@ -81,6 +83,14 @@ CodeMirror and explicit Core exports; the extension calls `registerExtension(id,
 receives an engine client and asset resolver. Core loads the installed revision transactionally,
 retaining the previous contribution if the new script or stylesheet fails. A view renders only
 after acquiring its lease. Contribution IDs remain stable for saved layouts and shortcuts.
+
+A setup contributes a `page` of the main area, a `workspace` tab or a `global` view over the window;
+`EXTENSION_VIEWS` (`app/src/lib/extensions.ts`) places each and says which versions of the extension
+have it, so that an extension moves from a tab to a page without either showing twice. Its host also
+gives it `agent.ask`, and `chats.add` and `chats.keep` for a result: a table of values with the query
+it comes from, which goes to a chat as an attachment of its own type and shows there as a card
+(`app/src/lib/resultCard.ts`; [extension-pages](adr/extension-pages.md)). An extension that also runs
+in an older Core checks nothing: that Core ignores the page and never calls it.
 
 Only verified UI files are served under a random read-only revision capability, never Core's RPC
 token. HTTP checks the Host, allowed origin, canonical path and recorded digest; the engine and

@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { EventEnvelope, ExtensionId, ExtensionUi } from "@chauffeur/protocol";
+import type { ResultCard } from "@/lib/resultCard";
 import type { LeaseState } from "@/lib/rpc";
 import {
   assetUrl,
@@ -12,6 +13,7 @@ import {
   setUiLoader,
   type ExtensionContribution,
   type ExtensionHost,
+  type RegistryClient,
 } from "./registry";
 
 afterEach(resetRegistry);
@@ -24,6 +26,17 @@ const ui = (revision: string, stylesheet: string | null = "ui/extension.css"): E
   stylesheet,
   assets: "ui/assets",
 });
+
+/** The app as an extension that uses nothing of it finds it. */
+const app: RegistryClient = {
+  call: async () => null,
+  watch: () => ({ state: { held: false, error: null }, retry() {}, close() {} }),
+  useAgentName: () => "Claude",
+  ask: async () => ({ text: "", agent: "Claude" }),
+  addToChat() {},
+  keepResult() {},
+  forgetResults() {},
+};
 
 /** A page in memory: which tags are in it, and what each revision's script registers. */
 function page(scripts: Record<string, (host: ExtensionHost) => ExtensionContribution>, failStylesheet = false) {
@@ -106,10 +119,7 @@ test("loading the loaded revision again runs nothing", async () => {
 
 test("the host gives the revision's assets and calls the extension's engine", async () => {
   const calls: unknown[] = [];
-  setRegistryClient({
-    call: async (method, params, workspace, id) => (calls.push({ method, params, workspace, id }), "ok"),
-    watch: () => ({ state: { held: false, error: null }, retry() {}, close() {} }),
-  });
+  setRegistryClient({ ...app, call: async (method, params, workspace, id) => (calls.push({ method, params, workspace, id }), "ok") });
   let host: ExtensionHost | null = null;
   page({ r1: (given) => ((host = given), {}) });
   await loadExtensionUi("office" as ExtensionId, { ...ui("r1"), base_url: "http://127.0.0.1:4100/extension-assets/office/r1/n/" });
@@ -118,10 +128,32 @@ test("the host gives the revision's assets and calls the extension's engine", as
   expect(calls).toEqual([{ method: "office.state", params: {}, workspace: null, id: "office" }]);
 });
 
+test("the host asks the user's agent in the extension's name, and hands results to the chats", async () => {
+  const asked: unknown[] = [];
+  const handed: unknown[] = [];
+  setRegistryClient({
+    ...app,
+    ask: async (id, question) => (asked.push([id, question]), { text: "42", agent: "Codex" }),
+    addToChat: (card) => void handed.push(["add", card]),
+    keepResult: (card) => void handed.push(["keep", card]),
+  });
+  let host: ExtensionHost | null = null;
+  page({ r1: (given) => ((host = given), {}) });
+  await loadExtensionUi("database", ui("r1"));
+  const question = { instructions: "Answer in one number", request: "6 × 7" };
+  expect(await host!.agent.ask(question)).toEqual({ text: "42", agent: "Codex" });
+  expect(host!.agent.useName()).toBe("Claude");
+  expect(asked).toEqual([["database", question]]);
+  const card = { title: "Orders" } as ResultCard;
+  host!.chats.keep(card);
+  host!.chats.add(card);
+  expect(handed).toEqual([["keep", card], ["add", card]]);
+});
+
 test("views share one lease per extension, given back when the last one unmounts", () => {
   const opened: Array<{ id: ExtensionId; closed: boolean; onEvent: (envelope: EventEnvelope) => void; onState: (state: LeaseState) => void }> = [];
   setRegistryClient({
-    call: async () => null,
+    ...app,
     watch: (id, onEvent, onState) => {
       const lease = { id, closed: false, onEvent, onState };
       opened.push(lease);
@@ -143,7 +175,7 @@ test("views share one lease per extension, given back when the last one unmounts
 test("an extension's events reach its handlers while its lease is held", async () => {
   let deliver: ((envelope: EventEnvelope) => void) | null = null;
   setRegistryClient({
-    call: async () => null,
+    ...app,
     watch: (_id, onEvent) => ((deliver = onEvent), { state: { held: true }, retry() {}, close() {} }),
   });
   let host: ExtensionHost | null = null;

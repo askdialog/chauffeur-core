@@ -52,7 +52,7 @@ async function app(
   // The pages and the dialogs are not the matter here. Each domTest runs in a process of its own, the
   // only one these mocks reach.
   const extensions = await import("@/extensions");
-  void mock.module("@/extensions", () => ({ ...extensions, GlobalExtensionView: () => null }));
+  void mock.module("@/extensions", () => ({ ...extensions, GlobalExtensionView: () => null, ExtensionPageView: ({ page }: { page: string }) => <p>The {page} page</p> }));
   if (!realView) void mock.module("@/components/WorkspaceView", () => ({ WorkspaceView: view }));
   void mock.module("@/components/SharingPage", () => ({ SharingPage: () => null }));
   void mock.module("@/components/ReviewsPage", () => ({ ReviewsPage: () => null }));
@@ -165,6 +165,36 @@ domTest("folded or unfolded from the keyboard, the sidebar keeps it, on the butt
   await focus(find(byId("composer")));
   await press("b", { mod: true });
   expect(focused()).toBe("composer");
+});
+
+domTest("an extension's page has its entry under Automations, open or folded, and its keys open it from anywhere; one without a page has none", import.meta.path, async ({ render, click }) => {
+  const database = (version: string) => ({ extensions: [{ id: "database", name: "Database", version, enabled: true, package: { desired_installed: true } }] }) as unknown as Partial<AppState>;
+  const { useApp } = await app(render, { sidebarFolded: false, selectedId: "react", page: null, ...database("0.33.0") });
+  const entries = () => [...document.querySelectorAll('[data-testid$="-entry"]')].map((one) => one.getAttribute("data-testid"));
+  const current = () => [...document.querySelectorAll('[aria-current="page"]')].map((one) => one.getAttribute("data-testid"));
+  const keys = async () => {
+    const { isMac } = await import("@/lib/keys");
+    await send(keydown({ key: "6", code: "Digit6", altKey: true, metaKey: isMac }));
+  };
+  expect(entries()).toEqual(["inbox-entry", "automations-entry", "databases-entry"]);
+  await click(byId("databases-entry"));
+  expect([page().textContent, current()]).toEqual(["The databases page", ["databases-entry"]]);
+  // From a workspace, whose views it is no more one of.
+  await act(async () => useApp.setState({ page: null }));
+  await focus(find(byId("composer")));
+  await keys();
+  expect(page().textContent).toBe("The databases page");
+  await press("b", { mod: true });
+  expect(names().slice(2, 4)).toEqual(["Automations", "Databases"]);
+  expect(current()).toEqual(["rail-databases"]);
+  await act(async () => useApp.setState({ page: "sharing" }));
+  await click(byId("rail-databases"));
+  expect(page().textContent).toBe("The databases page");
+
+  await act(async () => useApp.setState({ page: "sharing", ...database("0.32.2") }));
+  expect(names()).not.toContain("Databases");
+  await keys();
+  expect(useApp.getState().page).toBe("sharing");
 });
 
 domTest("whoever had the sidebar hidden finds its rail", import.meta.path, async ({ render }) => {

@@ -105,6 +105,25 @@ pub struct ExtensionCallParams {
     pub workspace: Option<String>,
 }
 
+/// A question an extension puts to the user's default agent. The two texts are all the agent reads:
+/// what it must not see, the extension leaves out of them.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ExtensionAskParams {
+    pub id: ExtensionId,
+    /// How to answer.
+    pub instructions: String,
+    pub request: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ExtensionAskResult {
+    pub text: String,
+    /// Who answered.
+    pub agent: crate::model::AgentKind,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ExtensionRelease {

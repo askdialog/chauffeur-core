@@ -3,12 +3,17 @@
 use crate::{Daemon, Error, Result, paths::Paths, store::Store};
 use chauffeur_protocol::client::{ClientCall, ClientMethod};
 use chauffeur_protocol::events::RegistryEvent;
-use chauffeur_protocol::extensions::{ExtensionId, ExtensionInfo, ExtensionSetParams};
+use chauffeur_protocol::extensions::{
+    ExtensionAskParams, ExtensionAskResult, ExtensionId, ExtensionInfo, ExtensionSetParams,
+};
+use chauffeur_protocol::model::AgentKind;
+use chauffeur_protocol::sidecar::{AgentAskParams, AgentAskResult, SidecarCall};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::{
     any::Any,
     sync::{Arc, Weak},
+    time::Duration,
 };
 use tokio::sync::RwLock;
 
@@ -82,6 +87,17 @@ pub fn validate(registrations: &[Registration]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How long the user's agent has to answer an extension, the user waiting.
+const ASK_TIMEOUT: Duration = Duration::from_secs(120);
+/// What an extension may have it read at most, about 100,000 tokens.
+const MAX_ASK_BYTES: usize = 400_000;
+
+/// Whether an extension may put questions to the user's agent, on their plan: said to the user in
+/// its `capabilities`, and given by Core, never by the package.
+fn may_ask(id: ExtensionId) -> bool {
+    id == ExtensionId::Database
+}
+
 fn key(id: ExtensionId) -> &'static str {
     match id {
         ExtensionId::Database => "extension_database_enabled",
@@ -102,6 +118,16 @@ fn name(id: ExtensionId) -> &'static str {
 pub fn enabled(daemon: &Daemon, id: ExtensionId) -> Result<bool> {
     Ok(daemon.extensions.entry(id).is_some()
         && daemon.store.kv_get(key(id))?.as_deref() != Some("false"))
+}
+
+fn require_enabled(daemon: &Daemon, id: ExtensionId) -> Result<()> {
+    if enabled(daemon, id)? {
+        return Ok(());
+    }
+    Err(Error::Unavailable(format!(
+        "{} is disabled; enable it from Extensions, at the foot of the sidebar",
+        name(id)
+    )))
 }
 
 pub fn list(daemon: &Daemon) -> Result<Vec<ExtensionInfo>> {
@@ -181,6 +207,48 @@ impl Extensions {
             .call(params.method, params.params, params.workspace)
             .await
     }
+
+    /// One question to the user's default agent, in one turn and without tools, or to Claude when that
+    /// agent answers none so (Vibe). What the extension gives here is all the agent reads.
+    pub async fn ask(
+        &self,
+        daemon: &Arc<Daemon>,
+        params: ExtensionAskParams,
+    ) -> Result<ExtensionAskResult> {
+        if !may_ask(params.id) {
+            return Err(Error::BadRequest(format!(
+                "{} may not ask your agent; only an extension that says so among its abilities may",
+                name(params.id)
+            )));
+        }
+        require_enabled(daemon, params.id)?;
+        if params.instructions.len() + params.request.len() > MAX_ASK_BYTES {
+            return Err(Error::BadRequest(
+                "This question is too long for the agent to read at once; ask about less".into(),
+            ));
+        }
+        let choice = match crate::chats::default_choice(daemon)? {
+            vibe if vibe.agent == AgentKind::Vibe => {
+                crate::chats::agent_choice(daemon, AgentKind::Claude)?
+            }
+            choice => choice,
+        };
+        let call = SidecarCall::AgentAsk(AgentAskParams {
+            agent: choice.agent,
+            instructions: params.instructions,
+            request: params.request,
+            model: Some(choice.model).filter(|model| !model.is_empty()),
+            effort: choice.effort,
+            timeout_ms: ASK_TIMEOUT.as_millis() as u64,
+        });
+        let answer: AgentAskResult =
+            serde_json::from_value(daemon.chats.sidecar.call(call).await?)?;
+        Ok(ExtensionAskResult {
+            text: answer.text,
+            agent: choice.agent,
+        })
+    }
+
     pub fn new(
         registrations: Vec<Registration>,
         daemon: Weak<Daemon>,
@@ -273,11 +341,8 @@ impl Extensions {
             Error::Unavailable(format!("{} is not included in this build", name(id)))
         })?;
         let _lease = entry.gate.read().await;
-        if !matches!(call, ClientCall::OfficeState(_)) && !enabled(daemon, id)? {
-            return Err(Error::Unavailable(format!(
-                "{} is disabled; enable it from Extensions, at the foot of the sidebar",
-                name(id)
-            )));
+        if !matches!(call, ClientCall::OfficeState(_)) {
+            require_enabled(daemon, id)?;
         }
         entry.runtime.dispatch(daemon, call).await
     }
@@ -345,8 +410,7 @@ mod tests {
             build: Arc::new(|_, _, _| Arc::new(Pending)),
         }
     }
-    #[tokio::test]
-    async fn an_operation_in_progress_prevents_disabling_until_it_finishes() {
+    fn daemon(settings: &str) -> (tempfile::TempDir, Arc<Daemon>) {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(
             dir.path().join("home"),
@@ -354,8 +418,106 @@ mod tests {
             dir.path().join("repos"),
         );
         paths.ensure().unwrap();
-        std::fs::write(&paths.settings, "linear_enabled = false\n").unwrap();
+        std::fs::write(
+            &paths.settings,
+            format!("linear_enabled = false\n{settings}"),
+        )
+        .unwrap();
         let daemon = Daemon::open_with_extensions(paths, vec![registration()]).unwrap();
+        (dir, daemon)
+    }
+
+    /// A daemon whose agents answer with what they were asked.
+    fn asked_daemon(settings: &str) -> (tempfile::TempDir, Arc<Daemon>) {
+        let (dir, daemon) = daemon(settings);
+        let script = dir.path().join("sidecar");
+        std::fs::write(
+            &script,
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    call = json.loads(line)
+    text = json.dumps(call["params"]) if call["method"] == "agent.ask" else ""
+    print(json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": {"text": text}}), flush=True)
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        daemon.chats.sidecar.use_binary(script);
+        (dir, daemon)
+    }
+
+    fn question(id: ExtensionId, request: &str) -> ExtensionAskParams {
+        ExtensionAskParams {
+            id,
+            instructions: "Reply with JSON only.".into(),
+            request: request.into(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_extension_that_may_ask_gets_the_default_agents_answer_to_these_words_alone() {
+        let (_dir, daemon) =
+            asked_daemon("default_agent = \"codex\"\ndefault_model = \"gpt-5.6\"\n");
+        let ask = |params| daemon.extensions.ask(&daemon, params);
+
+        let answer = ask(question(ExtensionId::Database, "How many orders?"))
+            .await
+            .unwrap();
+        assert_eq!(answer.agent, AgentKind::Codex);
+        assert_eq!(
+            serde_json::from_str::<Value>(&answer.text).unwrap(),
+            serde_json::json!({
+                "agent": "codex", "model": "gpt-5.6", "timeout_ms": 120_000,
+                "instructions": "Reply with JSON only.", "request": "How many orders?",
+            })
+        );
+
+        for id in [ExtensionId::Office, ExtensionId::LinearMap] {
+            let refused = ask(question(id, "Hello")).await.unwrap_err();
+            assert!(refused.to_string().contains("may not ask"), "{refused}");
+        }
+        let long = "x".repeat(MAX_ASK_BYTES);
+        assert!(matches!(
+            ask(question(ExtensionId::Database, &long)).await,
+            Err(Error::BadRequest(_))
+        ));
+        daemon
+            .extensions
+            .set(
+                &daemon,
+                ExtensionSetParams {
+                    id: ExtensionId::Database,
+                    enabled: false,
+                },
+            )
+            .unwrap();
+        let refused = ask(question(ExtensionId::Database, "How many orders?"))
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("is disabled"), "{refused}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn claude_answers_an_extension_when_the_default_agent_cannot_without_tools() {
+        let (_dir, daemon) =
+            asked_daemon("default_agent = \"vibe\"\ndefault_model = \"mistral-large\"\n");
+        let answer = daemon
+            .extensions
+            .ask(&daemon, question(ExtensionId::Database, "How many?"))
+            .await
+            .unwrap();
+        let asked: Value = serde_json::from_str(&answer.text).unwrap();
+        assert_eq!(
+            (answer.agent, &asked["agent"], &asked["model"]),
+            (AgentKind::Claude, &"claude".into(), &Value::Null)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_operation_in_progress_prevents_disabling_until_it_finishes() {
+        let (_dir, daemon) = daemon("");
         let operation = daemon
             .extensions
             .entry(ExtensionId::Database)

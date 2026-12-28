@@ -118,7 +118,8 @@ export const SHORTCUTS: Record<Id, Shortcut> = {
   "view.diff": { label: "The Diff view", where: "A workspace", mac: ["⌥⌘2"], other: ["⌥2"], terminal: "app" },
   "view.files": { label: "The Files view", where: "A workspace", mac: ["⌥⌘3"], other: ["⌥3"], terminal: "app" },
   "view.terminal": { label: "The Terminal view", where: "A workspace", mac: ["⌥⌘4"], other: ["⌥4"], terminal: "app" },
-  "view.database": { label: "The Database view", where: "A workspace", mac: ["⌥⌘6"], other: ["⌥6"], terminal: "app" },
+  // Named after the workspace view that the Databases page replaced: the id is part of `settings.toml`.
+  "view.database": { label: "Your databases", where: "Anywhere", mac: ["⌥⌘6"], other: ["⌥6"], terminal: "app" },
   // Named after the Board, which the Tasks view replaced: the id is part of `settings.toml`.
   "view.board": { label: "The Tasks view", where: "A workspace", mac: ["⌥⌘7"], other: ["⌥7"], terminal: "app" },
   "view.agent_context": { label: "The Agent context view", where: "A workspace", mac: ["⌥⌘8"], other: ["⌥8"], terminal: "app" },

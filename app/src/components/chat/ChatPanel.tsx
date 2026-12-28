@@ -117,7 +117,7 @@ import type { ChildRequest } from "@/lib/childRequests";
 import { drafts } from "@/lib/drafts";
 import { inShellMode, messageText, shellCommand } from "@/lib/shell";
 import { type BriefBanner, briefBanner, briefFill, briefMemos } from "@/lib/designBrief";
-import { AttachButton, DropOverlay, ImageStrip, useImageAttachments } from "./ImageAttachments";
+import { DropOverlay, ImageStrip, useImageAttachments } from "./ImageAttachments";
 import { ComposerAddMenu } from "./ComposerAddMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ContextMeter } from "./ContextMeter";
@@ -1996,16 +1996,16 @@ export const ComposerBox = memo(function ComposerBox({
           placeholder={ghost ? ghost.text : placeholder}
         />
         <div className="flex flex-wrap items-center gap-1.5 px-2 pb-2">
-          {connectorSetup ? (
-            <ComposerAddMenu
-              workspaceId={commandsFor.workspaceId}
-              agent={commandsFor.agent}
-              slackSuggested={hasSlackMessageLink(text)}
-              sessionStarted={sessionStarted}
-              disabled={disabled}
-              onFiles={(files) => void attachments.addFiles(files)}
-            />
-          ) : <AttachButton onFiles={(files) => void attachments.addFiles(files)} disabled={disabled} />}
+          <ComposerAddMenu
+            workspaceId={commandsFor.workspaceId}
+            agent={commandsFor.agent}
+            connectors={connectorSetup}
+            slackSuggested={hasSlackMessageLink(text)}
+            sessionStarted={sessionStarted}
+            disabled={disabled}
+            onFiles={(files) => void attachments.addFiles(files)}
+            onResult={(card) => void attachments.addResult(card)}
+          />
           {controls}
           <div className="ml-auto flex items-center gap-1.5">
             {ghost && (

@@ -15,6 +15,7 @@ import { TransferBatch } from "./components/TransferBatch";
 import { AutomationsPage } from "./components/automations/AutomationsPage";
 import { InboxPage } from "./components/inbox/InboxPage";
 import { Rail } from "./components/rail/Rail";
+import { AddToChatDialog } from "./components/results/AddToChatDialog";
 import { ReviewsPage } from "./components/ReviewsPage";
 import { SharingPage } from "./components/SharingPage";
 import { Sidebar } from "./components/Sidebar";
@@ -22,6 +23,7 @@ import { Button, cx, EmptyState, Kbd } from "./components/ui";
 import { useToastPlace } from "./components/useToastPlace";
 import { WorkspaceView } from "./components/WorkspaceView";
 import { checkForUpdates } from "./lib/checkForUpdates";
+import { EXTENSION_PAGES, viewAvailable } from "./lib/extensions";
 import { onMenuAction, openMobileConnection } from "./lib/native";
 import {
   client,
@@ -51,7 +53,7 @@ import { useSpotlight } from "./state/spotlight";
 import { sendToastReport, type Toast, useToasts } from "./state/toasts";
 import { sidebarGroups, visibleRows } from "./lib/workspaceOrder";
 
-import { GlobalExtensionView } from "./extensions";
+import { ExtensionPageView, GlobalExtensionView } from "./extensions";
 import { BrandEditor } from "./components/BrandEditor";
 import { useSidebarPrOverview } from "./state/workspacePrs";
 import { setFirstRun, useFirstRun, useFollowFirstRun } from "./state/firstRun";
@@ -142,6 +144,7 @@ export function App() {
       <FindRoutinesDialog />
       <NewRoutineDialog />
       <PickTime />
+      <AddToChatDialog />
       <TransferBatch />
       <Toasts />
     </div>
@@ -170,6 +173,8 @@ function MainPage({ page }: { page: Page }) {
       return <ReviewsPage onOpenSource={openReviewConversation} />;
     case "sharing":
       return <SharingPage />;
+    default:
+      return <ExtensionPageView page={page} />;
   }
 }
 
@@ -177,7 +182,11 @@ function useShortcuts() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const on = (id: Id) => pressed(event, id);
-      if (on("workspace.new") || on("exploration.new")) {
+      const extensionPage = EXTENSION_PAGES.find(({ id, shortcut }) => on(shortcut) && viewAvailable(useApp.getState().extensions, id));
+      if (extensionPage) {
+        event.preventDefault();
+        showPage(extensionPage.id);
+      } else if (on("workspace.new") || on("exploration.new")) {
         event.preventDefault();
         openCreate(true, on("exploration.new"));
       } else if (on("files.goto") || on("files.search")) {

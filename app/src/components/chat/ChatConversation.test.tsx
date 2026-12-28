@@ -2,6 +2,7 @@ import { expect, spyOn } from "bun:test";
 import type { ChatEvent, ChatInfo, OpenRequest, SendParams, WorkspaceInfo } from "@chauffeur/protocol";
 import { EditorView } from "@codemirror/view";
 import { type ChatView, emptyChatView, reduceChat } from "@/lib/chat";
+import { RESULT_TYPE, type ResultCard } from "@/lib/resultCard";
 import { domTest, pressTab } from "@/test/dom";
 import { stackLines } from "@/test/layout";
 
@@ -21,6 +22,10 @@ const chat: ChatInfo = {
 const question = (request_id: string, text: string): ChatEvent => ({
   type: "question", request_id, questions: [{ question: text, header: "", multi_select: false, options: [{ label: "Yes", description: "" }, { label: "No", description: "" }] }],
 });
+const result: ResultCard = {
+  title: "Free shipping yesterday", source: "shop", environment: "Production", tone: "danger", query: "select country, count(*) from orders", columns: ["country", "orders"],
+  rows: [["France", "86"], ["Belgium", "19"], ["Spain", null], ["Germany", "6"]], truncated: false, read_at: at, page: "databases", origin: { connection: "c" },
+};
 const permission = (request_id: string, command: string): ChatEvent => ({ type: "permission_request", request_id, tool_name: "Bash", input: { command }, title: null });
 
 let later = 0;
@@ -364,4 +369,81 @@ domTest("the tasks above the composer fold by the height of the chat, not of its
   height = 200;
   await show("short");
   expect(compact()).toBe(true);
+});
+
+/** The extension that has the Databases page, as the catalogue tells it. */
+const database = [{ id: "database", name: "Database", version: "0.33.0", enabled: true, package: { desired_installed: true } }] as never;
+
+domTest("“+” offers the last results of a database: one picked waits with the message as itself, and goes with it", file, async ({ render, click }) => {
+  const { useApp } = await conversation(render);
+  const { client } = await import("@/state/app");
+  const { keepResult } = await import("@/state/results");
+  const items = () => [...document.querySelectorAll<HTMLElement>("[data-popover] button")];
+  const pick = async (label: string) => {
+    const { act } = await import("react");
+    await act(async () => items().find((one) => one.textContent!.includes(label))!.click());
+  };
+  const open = () => click('button[title="Add to chat"]');
+  const labels = () => items().map((one) => one.textContent!.trim());
+  await open();
+  expect(labels()).toEqual(["Attach files…", "Add connector…"]);
+  await open();
+  const { act } = await import("react");
+  await act(async () => useApp.setState({ extensions: database }));
+  await open();
+  await pick("Database result");
+  expect(document.querySelector("[data-popover]")!.textContent).toContain("None yet");
+  await pick("Ask a database");
+  expect(useApp.getState().page).toBe("databases");
+
+  await act(async () => { useApp.setState({ page: null }); keepResult({ ...result, title: "Orders without an address", tone: "attention", environment: "Staging", query: "select 2" }); keepResult(result); });
+  await open();
+  await pick("Database result");
+  expect(labels()).toEqual([expect.stringContaining("Free shipping yesterdayProduction"), expect.stringContaining("Orders without an addressStaging"), "Ask a database…"]);
+  await pick("Free shipping yesterday");
+  const strip = () => document.querySelector('[data-testid="composer-images"]');
+  expect(document.querySelector("[data-popover]")).toBeNull();
+  expect(strip()!.textContent).toBe("Free shipping yesterdayProduction · 4 rows");
+  await act(async () => [...document.querySelectorAll("button")].find((one) => one.textContent!.trim() === "Send")!.click());
+  const [, sent] = (client.call as unknown as { mock: { calls: [string, { images: { name: string; media_type: string; data: string }[] }][] } }).mock.calls.find(([method]) => method === "chat.send")!;
+  expect(sent.images.map(({ name, media_type }) => [name, media_type])).toEqual([["Free shipping yesterday.result", RESULT_TYPE]]);
+  expect(JSON.parse(atob(sent.images[0].data)).rows).toEqual(result.rows);
+  expect(strip()).toBeNull();
+});
+
+domTest("a message sent with a result shows its card: the first rows, the query on demand, and the page it came from", file, async ({ render, click, until }) => {
+  const { ask, useApp } = await conversation(render);
+  const { client } = await import("@/state/app");
+  const { act } = await import("react");
+  const reads: string[] = [];
+  let content: unknown = { kind: "text", text: JSON.stringify(result) };
+  spyOn(client, "call").mockImplementation((async (method: string, params: { path: string }) => {
+    if (method !== "files.read") return method === "chat.list" ? { chats: [] } : method === "commands.list" ? { commands: [] } : [];
+    reads.push(params.path);
+    return content;
+  }) as never);
+  await act(async () => useApp.setState({ extensions: database }));
+  const attached = (name: string, media_type: string) => ({ file: `0199-${name}`, name, media_type, size: 300, path: `/tmp/ws/.chauffeur/attachments/0199-${name}` });
+  const message = (text: string, ...attachments: ReturnType<typeof attached>[]): ChatEvent => ({ type: "user_message", text, queued: false, attachments });
+  const cards = () => [...document.querySelectorAll('[data-testid="result-card"]')];
+  await ask(message("Start with France.", attached("free.result", RESULT_TYPE), attached("notes.txt", "text/plain")));
+  await until(() => cards().length === 1);
+  const [shown] = cards();
+  expect(reads).toEqual([".chauffeur/attachments/0199-free.result"]);
+  expect([...shown.querySelectorAll("tr")].map((row) => [...row.children].map((cell) => cell.textContent))).toEqual([["country", "orders"], ["France", "86"], ["Belgium", "19"], ["Spain", "NULL"]]);
+  for (const said of ["Free shipping yesterday", "Production", "shop", "1 more row. The agent reads all 4."]) expect(shown.textContent).toContain(said);
+  expect(shown.textContent).not.toContain("select country");
+  await click('[data-testid="result-card"] button[aria-expanded="false"]');
+  expect(shown.textContent).toContain("select country, count(*) from orders");
+  // The other files and the text stay in the message's bubble.
+  expect(document.body.textContent).toContain("notes.txt");
+  expect(document.body.textContent).toContain("Start with France.");
+  await click('[data-testid="open-result"]');
+  expect(useApp.getState()).toMatchObject({ page: "databases", opened: { title: "Free shipping yesterday", origin: { connection: "c" } } });
+
+  // What is no result is a file like another, and so is one that cannot be read.
+  content = { kind: "text", text: "hello" };
+  await ask(message("", attached("broken.result", RESULT_TYPE)));
+  await until(() => document.body.textContent!.includes("broken.result"));
+  expect(cards()).toHaveLength(0);
 });

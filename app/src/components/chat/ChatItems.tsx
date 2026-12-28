@@ -74,6 +74,8 @@ import { useFileLinker, useFileMenu } from "../FileLinks";
 import { Lightbox } from "../Lightbox";
 import { FileIcon } from "./FileIcon";
 import { formatBytes } from "@/lib/images";
+import { RESULT_TYPE, type ResultCard } from "@/lib/resultCard";
+import { ResultCardView } from "../results/ResultCard";
 import { Markdown } from "../Markdown";
 import { CopyMessageButton } from "../CopyMessageButton";
 import { ContextMenu } from "../ContextMenu";
@@ -330,8 +332,26 @@ function ActivityGroupView({
   );
 }
 
-/** The user's own messages: a bubble on the right, apart from the agent's work on the left. */
+const isResult = (attachment: Attachment) => attachment.media_type === RESULT_TYPE;
+
+/** The user's own messages, on the right, apart from the agent's work on the left: the results attached to one are cards above its bubble. */
 function UserMessage({ item }: { item: UserItem }) {
+  const results = item.attachments.filter(isResult);
+  if (results.length === 0) return <UserBubble item={item} />;
+  const rest = { ...item, attachments: item.attachments.filter((attachment) => !isResult(attachment)) };
+  return (
+    <>
+      {results.map((attachment) => (
+        <div key={attachment.file} className="mt-4 flex justify-end">
+          <AttachedResult attachment={attachment} />
+        </div>
+      ))}
+      {(rest.text || rest.attachments.length > 0 || rest.queued) && <UserBubble item={rest} />}
+    </>
+  );
+}
+
+function UserBubble({ item }: { item: UserItem }) {
   const highlighted = useContext(HighlightContext) === item.key;
   const sendNow = useContext(SendNowContext);
   const withdraw = useContext(WithdrawContext);
@@ -467,6 +487,33 @@ function ShellCommand({ item }: { item: ShellItem }) {
       </div>
     </div>
   );
+}
+
+/** Read once each: a row of the thread comes and goes as it scrolls. */
+const readResults = new Map<string, ResultCard | null>();
+
+/** A result an extension handed to the chat, as a card; what holds none shows as the file it is. */
+function AttachedResult({ attachment }: { attachment: Attachment }) {
+  const workspaceId = useContext(WorkspaceIdContext);
+  const host = useContext(ChatHostContext);
+  /** Undefined while it is read. */
+  const [card, setCard] = useState(() => (workspaceId ? readResults.get(attachment.file) : null));
+  useEffect(() => {
+    if (!workspaceId || readResults.has(attachment.file)) return;
+    let live = true;
+    const show = (read: ResultCard | null) => live && setCard(read);
+    host.readResult(workspaceId, attachment).then(
+      (read) => {
+        readResults.set(attachment.file, read);
+        show(read);
+      },
+      // Not kept: the host changes at the next connection, and it is read again.
+      () => show(null),
+    );
+    return () => void (live = false);
+  }, [workspaceId, host, attachment]);
+  if (card) return <ResultCardView card={card} onOpen={host.openResult && (() => host.openResult?.(card))} />;
+  return card === null ? <AttachedFile attachment={attachment} /> : <div className="h-12" />;
 }
 
 /** An attachment's URL where the chat is shown; null where none is served. */

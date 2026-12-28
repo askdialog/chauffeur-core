@@ -269,6 +269,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::ExtensionsCall(p) => {
             apart(move || async move { daemon.extensions.call(p).await }).await
         }
+        ClientCall::ExtensionsAsk(p) => answer(|| daemon.extensions.ask(daemon, p)).await,
         ClientCall::ExtensionsWatch(_) => Err(Error::BadRequest(
             "Extension views require a persistent connection; subscribe through the WebSocket"
                 .into(),

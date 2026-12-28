@@ -15,12 +15,12 @@ const installed: ExtensionPackageInfo = {
   busy: false,
 };
 
-const extension = (id: "database" | "office", enabled: boolean, pkg: Partial<ExtensionPackageInfo> | null = {}): ExtensionInfo => ({
+const extension = (id: "database" | "office", enabled: boolean, pkg: Partial<ExtensionPackageInfo> | null = {}, version = "1.0.0"): ExtensionInfo => ({
   id,
   name: id === "database" ? "Database" : "Office",
   description: "",
   publisher: "Chauffeur",
-  version: "1.0.0",
+  version,
   enabled,
   capabilities: [],
   package: pkg === null ? null : { ...installed, ...pkg },
@@ -31,39 +31,52 @@ const extensions: ExtensionInfo[] = [extension("database", false), extension("of
 test("Core views remain available before the extension catalogue arrives", () => {
   expect(viewAvailable(null, "chat")).toBe(true);
   expect(viewAvailable(null, "terminal")).toBe(true);
-  expect(viewAvailable(null, "database")).toBe(false);
+  expect(viewAvailable(null, "databases")).toBe(false);
 });
 
 test("only enabled extension contributions can be opened", () => {
   expect(extensionEnabled(extensions, "office")).toBe(true);
   expect(viewAvailable(extensions, "office")).toBe(true);
-  expect(viewAvailable(extensions, "database")).toBe(false);
+  expect(viewAvailable(extensions, "databases")).toBe(false);
 });
 
 test("a removed extension's views cannot be opened, even enabled", () => {
-  expect(viewAvailable([extension("database", true, { desired_installed: false, installed: false, ui: null })], "database")).toBe(false);
-  expect(viewAvailable([extension("database", true, null)], "database")).toBe(false);
+  expect(viewAvailable([extension("database", true, { desired_installed: false, installed: false, ui: null })], "databases")).toBe(false);
+  expect(viewAvailable([extension("database", true, null)], "databases")).toBe(false);
 });
 
 test("an extension starting, downloading, missing its files or failed keeps its views", () => {
   for (const phase of ["starting", "downloading", "missing", "failed", "waiting"] as const) {
-    expect(viewAvailable([extension("database", true, { phase, installed: phase !== "missing", ui: null })], "database")).toBe(true);
+    expect(viewAvailable([extension("database", true, { phase, installed: phase !== "missing", ui: null })], "databases")).toBe(true);
   }
 });
 
-test("disabling an extension removes its saved side pane and reopen target", () => {
+test("an extension that has a page has no tab in the workspaces, and one older than its page keeps its tab", () => {
+  const shows = (version: string) => ["databases", "database"].filter((view) => viewAvailable([extension("database", true, {}, version)], view));
+  expect(shows("0.32.2")).toEqual(["database"]);
+  expect(shows("0.4.0")).toEqual(["database"]);
+  expect(shows("0.33.0")).toEqual(["databases"]);
+  expect(shows("1.2.0")).toEqual(["databases"]);
+  // Not installed yet, its version is not known: the one on its way is the latest.
+  expect(shows("—")).toEqual(["databases"]);
+});
+
+test("disabling an extension, or updating it to one that has a page, removes its saved side pane and reopen target", () => {
   const layout = { ...DEFAULT_LAYOUT, side: "database", last: "database" } as const;
-  const next = availableLayout(extensions, layout);
-  expect(next.side).toBeNull();
-  expect(next.last).toBe("terminal");
-  expect(next.size).toEqual(layout.size);
-  expect(availableLayout(extensions.map((entry) => ({ ...entry, enabled: true })), layout)).toBe(layout);
+  const tab = (enabled: boolean, version: string) => [extension("database", enabled, {}, version)];
+  for (const left of [tab(false, "0.32.2"), tab(true, "0.33.0")]) {
+    const next = availableLayout(left, layout);
+    expect(next.side).toBeNull();
+    expect(next.last).toBe("terminal");
+    expect(next.size).toEqual(layout.size);
+  }
+  expect(availableLayout(tab(true, "0.32.2"), layout)).toBe(layout);
 });
 
 test("a saved layout survives until the catalogue arrives and through an update", () => {
   const layout = { ...DEFAULT_LAYOUT, side: "database", last: "database" } as const;
   expect(availableLayout(null, layout)).toBe(layout);
-  expect(availableLayout([extension("database", true, { phase: "starting", ui: null })], layout)).toBe(layout);
+  expect(availableLayout([extension("database", true, { phase: "starting", ui: null }, "0.32.2")], layout)).toBe(layout);
 });
 
 test("the Marketplace says what each package is doing", () => {

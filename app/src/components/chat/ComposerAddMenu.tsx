@@ -1,29 +1,42 @@
 import type { AgentKind } from "@chauffeur/protocol";
-import { Paperclip, Plug, Plus } from "lucide-react";
+import { ChevronRight, Paperclip, Plug, Plus, Sparkles, Table2 } from "lucide-react";
 import { useId, useRef, useState } from "react";
+import { useExtensionPages } from "@/extensions";
+import { moveFocus } from "@/lib/arrowKeys";
 import { mcpSetupCommand, SLACK_MCP_URL } from "@/lib/connectors";
+import { relativeTime } from "@/lib/format";
 import { AGENT_NAMES } from "@/lib/models";
-import { requestTerminal } from "@/state/app";
-import { Button, IconButton, inputClass, Modal, Popover } from "../ui";
-import { AttachmentPicker } from "./ImageAttachments";
+import type { ResultCard } from "@/lib/resultCard";
+import { requestTerminal, showPage } from "@/state/app";
+import { useResults } from "@/state/results";
+import { Badge, Button, IconButton, inputClass, Modal, Popover } from "../ui";
+import { AttachButton, AttachmentPicker } from "./ImageAttachments";
 
-const itemClass = "flex h-7 items-center gap-2 rounded-md px-2 text-left text-fg hover:bg-hover focus-visible:bg-hover";
+const itemClass = "flex h-7 shrink-0 items-center gap-2 rounded-md px-2 text-left text-fg hover:bg-hover focus-visible:bg-hover";
 
-export function ComposerAddMenu({ workspaceId, agent, slackSuggested, sessionStarted, disabled, onFiles }: {
+type Page = ReturnType<typeof useExtensionPages>[number];
+
+export function ComposerAddMenu({ workspaceId, agent, connectors, slackSuggested, sessionStarted, disabled, onFiles, onResult }: {
   workspaceId: string;
   agent: AgentKind;
+  /** This chat can be given a connector. */
+  connectors: boolean;
   slackSuggested: boolean;
   sessionStarted: boolean;
   disabled?: boolean;
   onFiles: (files: File[]) => void;
+  onResult: (card: ResultCard) => void;
 }) {
   const anchor = useRef<HTMLButtonElement>(null);
-  const [menu, setMenu] = useState(false);
+  /** The menu, or the last results of a page of it. */
+  const [menu, setMenu] = useState<"open" | Page | null>(null);
   const [setup, setSetup] = useState(false);
+  const pages = useExtensionPages();
   const closeMenu = () => {
-    setMenu(false);
+    setMenu(null);
     anchor.current?.focus();
   };
+  if (!connectors && pages.length === 0) return <AttachButton onFiles={onFiles} disabled={disabled} />;
 
   return (
     <AttachmentPicker onFiles={onFiles}>
@@ -33,22 +46,32 @@ export function ComposerAddMenu({ workspaceId, agent, slackSuggested, sessionSta
             ref={anchor}
             type="button"
             title="Add to chat"
-            aria-expanded={menu}
+            aria-expanded={menu !== null}
             disabled={disabled}
-            onClick={() => setMenu(!menu)}
+            onClick={() => setMenu(menu ? null : "open")}
           >
             <Plus size={14} />
           </IconButton>
-          {menu && (
-            <Popover anchor={anchor} width={182} height={68} onClose={closeMenu} className="p-1">
-              <button type="button" data-autofocus className={itemClass} onClick={() => { closeMenu(); openPicker(); }}>
-                <Paperclip size={14} /> Attach files…
-              </button>
-              <button type="button" className={itemClass} onClick={() => { closeMenu(); setSetup(true); }}>
-                <Plug size={14} /> Add connector…
-              </button>
+          {menu === "open" && (
+            <Popover anchor={anchor} width={182} height={12 + 28 * (1 + Number(connectors) + pages.length)} onClose={closeMenu} className="p-1">
+              <div className="flex flex-col" onKeyDown={(event) => moveFocus(event, "button")}>
+                <button type="button" data-autofocus className={itemClass} onClick={() => { closeMenu(); openPicker(); }}>
+                  <Paperclip size={14} /> Attach files…
+                </button>
+                {connectors && (
+                  <button type="button" className={itemClass} onClick={() => { closeMenu(); setSetup(true); }}>
+                    <Plug size={14} /> Add connector…
+                  </button>
+                )}
+                {pages.map((page) => (
+                  <button key={page.id} type="button" className={itemClass} onClick={() => setMenu(page)}>
+                    <page.icon size={14} /> <span className="flex-1">{page.result}</span> <ChevronRight size={12} className="text-faint" />
+                  </button>
+                ))}
+              </div>
             </Popover>
           )}
+          {menu && menu !== "open" && <RecentResults anchor={anchor} page={menu} onClose={closeMenu} onPick={onResult} />}
           {setup && (
             <ConnectorSetup
               key={agent}
@@ -65,6 +88,37 @@ export function ComposerAddMenu({ workspaceId, agent, slackSuggested, sessionSta
         </>
       )}
     </AttachmentPicker>
+  );
+}
+
+/** The last results of an extension's page, to attach one; and the page itself, to get one. */
+function RecentResults({ anchor, page, onClose, onPick }: {
+  anchor: React.RefObject<HTMLButtonElement | null>;
+  page: Page;
+  onClose: () => void;
+  onPick: (card: ResultCard) => void;
+}) {
+  const all = useResults((s) => s.recent);
+  const recent = all.filter((card) => card.page === page.id);
+  return (
+    <Popover anchor={anchor} width={400} height={76 + 28 * Math.max(1, recent.length)} onClose={onClose} className="p-1">
+      <div className="flex flex-col" onKeyDown={(event) => moveFocus(event, "button")}>
+        <h3 className="px-2 py-1.5 text-[11.5px] text-muted">Your latest results</h3>
+        {recent.length === 0 && <p className="px-2 pb-1.5 text-faint">None yet since Chauffeur started.</p>}
+        {recent.map((card, index) => (
+          <button key={`${card.source}:${card.query}`} type="button" data-autofocus={index === 0 || undefined} className={itemClass} title={card.query} onClick={() => { onClose(); onPick(card); }}>
+            <Table2 size={14} className="shrink-0 text-muted" />
+            <span className="min-w-0 flex-1 truncate">{card.title}</span>
+            <Badge tone={card.tone}>{card.environment}</Badge>
+            <span className="shrink-0 text-[11.5px] text-faint">{relativeTime(card.read_at)}</span>
+          </button>
+        ))}
+        <hr className="my-1 border-line" />
+        <button type="button" data-autofocus={recent.length === 0 || undefined} className={itemClass} onClick={() => { onClose(); showPage(page.id); }}>
+          <Sparkles size={14} className="text-accent" /> {page.ask}
+        </button>
+      </div>
+    </Popover>
   );
 }
 

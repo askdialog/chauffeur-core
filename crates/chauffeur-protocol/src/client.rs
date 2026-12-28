@@ -47,6 +47,12 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         ExtensionsCall(crate::extensions::ExtensionCallParams) -> serde_json::Value,
+        /// One question to the user's default agent, in one turn and without tools, for an extension
+        /// that may ask it.
+        #[serde(rename = "extensions.ask")]
+        #[access(User)]
+        #[relay(Local)]
+        ExtensionsAsk(crate::extensions::ExtensionAskParams) -> crate::extensions::ExtensionAskResult,
         /// A mounted view pins its version until the connection unsubscribes or disconnects.
         #[serde(rename = "extensions.watch")]
         #[access(User)]
