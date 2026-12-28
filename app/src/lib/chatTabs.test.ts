@@ -70,6 +70,19 @@ describe("chat tabs", () => {
     expect(shownChat(openChats([chat("a"), chat("bb", { tab_position: 0 })]), undefined)?.id).toBe("bb");
   });
 
+  test("with nothing selected, a chat an agent delegated does not show for being the newest, unless alone", () => {
+    const delegated = chat("bb", { parent_chat: "a" });
+    expect(shownChat([chat("a"), delegated], undefined)?.id).toBe("a");
+    expect(shownChat([chat("a"), delegated], "bb")?.id).toBe("bb");
+    expect(shownChat([delegated], undefined)?.id).toBe("bb");
+  });
+
+  test("a closed chat the user still looks at is among the tabs, not the closed ones", () => {
+    const all = [chat("a"), chat("bb", { closed: true }), chat("ccc", { closed: true })];
+    expect(openChats(all, "bb").map((c) => c.id)).toEqual(["a", "bb"]);
+    expect(closedChats(all, "bb").map((c) => c.id)).toEqual(["ccc"]);
+  });
+
   test("a moved tab numbers every chat of the workspace again, closed ones too", () => {
     const all = [chat("a"), chat("bb", { closed: true }), chat("ccc")];
     const placed = placedChats(all, "ccc", "a");

@@ -76,6 +76,7 @@ export function claudeRepoTools(
       agent: z.enum(DELEGATE_AGENTS).optional().describe(DELEGATE_INPUT.agent),
       model: z.string().optional().describe(DELEGATE_INPUT.model),
       chat: z.string().optional().describe(DELEGATE_INPUT.chat),
+      background: z.boolean().optional().describe(DELEGATE_INPUT.background),
     },
     async (args, extra) => {
       const toolUseId = toolUseIdOf(extra);

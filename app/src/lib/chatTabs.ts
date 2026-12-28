@@ -16,10 +16,11 @@ export function chatLabel(chat: ChatInfo, all: ChatInfo[]): string {
 
 /**
  * The chats shown as tabs, in the order the user dragged them to (`tab_position`); those never
- * placed (new ones) after, oldest first, as `all` comes.
+ * placed (new ones) after, oldest first, as `all` comes. `held` is a closed one that keeps its tab
+ * (`AppState.heldTab`).
  */
-export function openChats(all: ChatInfo[]): ChatInfo[] {
-  return tabOrder(all.filter((c) => !c.closed));
+export function openChats(all: ChatInfo[], held: string | null = null): ChatInfo[] {
+  return tabOrder(all.filter((c) => !c.closed || c.id === held));
 }
 
 function tabOrder(chats: ChatInfo[]): ChatInfo[] {
@@ -36,16 +37,19 @@ export function placedChats(all: ChatInfo[], id: string, before: string | undefi
   return all.map((c) => ({ ...c, tab_position: order.indexOf(c.id) }));
 }
 
-/** The tab a workspace shows: the one selected while open, else the newest open one. */
+/**
+ * The tab a workspace shows: the one selected while open, else the newest open one. A chat an agent
+ * delegated a task to does not take the place of the one the user reads for being newer.
+ */
 export function shownChat(open: ChatInfo[], selected: string | undefined): ChatInfo | null {
-  const newest = open.reduce<ChatInfo | null>((last, c) => (last && last.created_at > c.created_at ? last : c), null);
-  return open.find((c) => c.id === selected) ?? newest;
+  const newest = (chats: ChatInfo[]) => chats.reduce<ChatInfo | null>((last, c) => (last && last.created_at > c.created_at ? last : c), null);
+  return open.find((c) => c.id === selected) ?? newest(open.filter((c) => !c.parent_chat)) ?? newest(open);
 }
 
-/** The chats the user closed, the most recently active first. */
-export function closedChats(all: ChatInfo[]): ChatInfo[] {
+/** The closed chats, the most recently active first; not the one that keeps its tab (`held`). */
+export function closedChats(all: ChatInfo[], held: string | null = null): ChatInfo[] {
   const at = (c: ChatInfo) => c.last_activity_at ?? c.created_at;
-  return all.filter((c) => c.closed).sort((a, b) => at(b).localeCompare(at(a)));
+  return all.filter((c) => c.closed && c.id !== held).sort((a, b) => at(b).localeCompare(at(a)));
 }
 
 /**

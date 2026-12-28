@@ -101,7 +101,7 @@ export function WorkspaceViews({
   const main = useApp((s) => mainView(s, id));
   const focusRequest = useApp((s) => s.splitFocus[id] ?? 0);
   const designShown = useApp((s) => designChatShown(s, id) != null);
-  const chats = useApp((s) => openChats(chatsOf(s.chats, id)).length);
+  const chats = useApp((s) => openChats(chatsOf(s.chats, id), s.heldTab).length);
   const chatActivity = useApp((s) => chatsIndicator(openChats(chatsOf(s.chats, id))));
   const terminals = useWorkspaceSelector(session, (s) => s.terminals);
   const processes = useWorkspaceSelector(session, (s) => Object.values(s.processes).filter((p) => p.running).length);

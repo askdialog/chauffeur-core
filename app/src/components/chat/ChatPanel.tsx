@@ -29,7 +29,7 @@ import { type CSSProperties, memo, type ReactNode, type RefObject, useCallback, 
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { useShallow } from "zustand/react/shallow";
 import { remountLocation, firstItemKey, type ListLocation } from "@/lib/chatList";
-import { type ChatRow, type ChatView, delegatedAnswers, emptyChatView, groupActivity, interruptedMessage, isWrittenByUser, openRequests, type QuestionItem, type UserItem, withOpenRequests } from "@/lib/chat";
+import { type ChatRow, type ChatView, emptyChatView, groupActivity, interruptedMessage, isWrittenByUser, lateAnswers, openRequests, type QuestionItem, type UserItem, withOpenRequests } from "@/lib/chat";
 import { formatCost, formatElapsed, relativeTime } from "@/lib/format";
 import {
   agentBusy,
@@ -96,7 +96,7 @@ import {
   ForkTurnContext,
   ChatRowView,
   HighlightContext,
-  DelegatedAnswersContext,
+  LateAnswersContext,
   PermissionChecksContext,
   type SendNow,
   SendNowContext,
@@ -165,8 +165,9 @@ export function ChatPanel(props: ChatPanelProps) {
 function WorkspaceChats({ workspace, session, setup = null, onCloseShortcut, inUse = true, terminalInUse = false, tasksBeside = false }: ChatPanelProps) {
   // The same list while chats of other workspaces change.
   const all = useApp(useShallow((s) => chatsOf(s.chats, workspace.id)));
-  const open = useMemo(() => workspace.state === "archived" ? all : openChats(all), [all, workspace.state]);
-  const closed = useMemo(() => workspace.state === "archived" ? [] : closedChats(all), [all, workspace.state]);
+  const held = useApp((s) => s.heldTab);
+  const open = useMemo(() => workspace.state === "archived" ? all : openChats(all, held), [all, held, workspace.state]);
+  const closed = useMemo(() => workspace.state === "archived" ? [] : closedChats(all, held), [all, held, workspace.state]);
   const selected = useApp((s) => s.selectedChat[workspace.id]);
   const chatViews = useWorkspaceSelector(session, (s) => s.chats);
   const replayed = useWorkspaceSelector(session, (s) => s.live);
@@ -201,11 +202,6 @@ function WorkspaceChats({ workspace, session, setup = null, onCloseShortcut, inU
   useEffect(() => {
     if (shownId) strip.current?.querySelector(`[data-chat="${shownId}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [shownId, open.length]);
-  // A delegated chat looked at while it works stays open once it has answered (story 49).
-  const watchedDelegate = chat?.parent_chat && (chat.status === "working" || chat.status === "needs_input") ? chat.id : null;
-  useEffect(() => {
-    if (watchedDelegate) client.call("chat.seen", { chat: watchedDelegate }).catch(() => {});
-  }, [watchedDelegate]);
   // A workspace being created takes messages already: they wait for its agent.
   // Moved to another machine, its chats run there, piloted through this daemon while it answers.
   const relay = useWorkspaceSelector(session, (s) => s.relay);
@@ -1208,7 +1204,7 @@ export function ChatConversation({
   const openSubagent = chat.agent === "claude" ? subagents.open : null;
 
   const checking = useMemo(() => new Set(view.checking), [view.checking]);
-  const answers = useMemo(() => delegatedAnswers(view.items), [view.items]);
+  const answers = useMemo(() => lateAnswers(view.items), [view.items]);
   // A finished turn forks even while the agent runs a later one.
   const forkTurn = useMemo(
     // Turns are counted from the first: not before it is all here.
@@ -1273,7 +1269,7 @@ export function ChatConversation({
     <HighlightContext.Provider value={highlight}>
     <SubagentOpenContext.Provider value={openSubagent}>
     <PermissionChecksContext.Provider value={checking}>
-    <DelegatedAnswersContext.Provider value={answers}>
+    <LateAnswersContext.Provider value={answers}>
     <ForkTurnContext.Provider value={forkTurn}>
     <SendNowContext.Provider value={sendNow}>
     <WithdrawContext.Provider value={withdrawMessage}>
@@ -1543,7 +1539,7 @@ export function ChatConversation({
     </WithdrawContext.Provider>
     </SendNowContext.Provider>
     </ForkTurnContext.Provider>
-    </DelegatedAnswersContext.Provider>
+    </LateAnswersContext.Provider>
     </PermissionChecksContext.Provider>
     </SubagentOpenContext.Provider>
     </HighlightContext.Provider>

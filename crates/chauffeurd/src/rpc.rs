@@ -21,14 +21,42 @@ use chauffeur_protocol::client::{
 use chauffeur_protocol::events::RegistryEvent;
 
 use crate::access::Access;
+use crate::chats::AgentCall;
 use crate::git::Git;
 use crate::store::EventFilter;
 use crate::terminals::OpenSpec;
 use crate::{Daemon, Error, Result, diff, files, inbox, models, open, prs, sections};
 
+/// Who makes a call.
+#[derive(Clone, Debug)]
+pub struct Caller {
+    pub access: Access,
+    /// The chat its command says it runs in (`CHAUFFEUR_CHAT_ID`), believed of an agent's only.
+    pub chat: Option<String>,
+}
+
+impl From<Access> for Caller {
+    fn from(access: Access) -> Caller {
+        Caller { access, chat: None }
+    }
+}
+
 /// A call as the connection that made it. The phone's decisions on Reviews are checked as the
 /// phone's (`reviews::PERMISSIONS_STAY_ON_THE_MAC`), and its answers carry what it shows.
-pub async fn handle_from(daemon: &Arc<Daemon>, access: Access, call: ClientCall) -> Result<Value> {
+/// An agent's calls on the chats it delegates are its own, never taken for the user's.
+pub async fn handle_from(
+    daemon: &Arc<Daemon>,
+    caller: impl Into<Caller>,
+    mut call: ClientCall,
+) -> Result<Value> {
+    let Caller { access, chat } = caller.into();
+    if let Some(chat) = chat.filter(|_| access == Access::Agent) {
+        refuse_internal(daemon, &call)?;
+        call = match apart(|| daemon.chats.agent_call(&chat, call)).await? {
+            AgentCall::Answered(value) => return Ok(value),
+            AgentCall::Other(call) => *call,
+        };
+    }
     let wrote = match access {
         Access::Agent => None,
         _ => crate::proposals::written_by(&call),
@@ -554,7 +582,6 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ),
         call @ (ClientCall::ChatClose(_)
         | ClientCall::ChatReopen(_)
-        | ClientCall::ChatSeen(_)
         | ClientCall::ChatDelete(_)
         | ClientCall::ChatFork(_)
         | ClientCall::ChatSendConfirmed(_)
@@ -1574,10 +1601,6 @@ fn handle_chat_actions(
                 answer(|| daemon.chats.close(&params.chat, params.force)).await
             }
             ClientCall::ChatReopen(params) => to_value(daemon.chats.reopen(&params.chat)?),
-            ClientCall::ChatSeen(params) => {
-                daemon.chats.seen(&params.chat)?;
-                to_value(EmptyParams {})
-            }
             ClientCall::ChatDelete(params) => {
                 answer(|| daemon.chats.delete(&params.chat, params.force)).await
             }

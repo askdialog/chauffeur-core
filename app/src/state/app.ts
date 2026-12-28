@@ -76,7 +76,7 @@ import { digestText, mentionText } from "@/lib/mentions";
 import { canStep, EMPTY_NAV, step, visit, type NavHistory } from "@/lib/navHistory";
 import { filedAsRoutine, routineOfWorkspace } from "@/lib/routines";
 import { followWindowCover } from "@/lib/windowCover";
-import { workspaceInFront } from "@/lib/workspaceInFront";
+import { shownWorkspace, workspaceInFront } from "@/lib/workspaceInFront";
 import { isReviewConversation, neighbourOf, orderedWorkspaces } from "@/lib/workspaceOrder";
 import type { DesignOption } from "@/lib/designs";
 import type { LinkedTicket, RepoChoice } from "@/lib/newWorkspace";
@@ -140,6 +140,11 @@ export type AppState = {
   nav: NavHistory;
   /** Selected chat per workspace. */
   selectedChat: Record<string, string>;
+  /**
+   * A delegated chat that Chauffeur closed, its task answered, while the user was on it: it keeps
+   * its tab until they look at something else.
+   */
+  heldTab: string | null;
   /** The main pane's view per workspace. */
   tab: Record<string, Tab>;
   /** The workspace view's split per workspace (kept across restarts). */
@@ -311,6 +316,7 @@ export const useApp = create<AppState>(() => ({
   keptUnread: null,
   nav: EMPTY_NAV,
   selectedChat: {},
+  heldTab: null,
   tab: {},
   split: parseLayouts(localStorage.getItem(LAYOUTS_KEY)),
   splitNarrow: {},
@@ -1488,6 +1494,23 @@ function leaveWhenArchiving(before: Record<string, WorkspaceInfo>, workspace: Wo
   set(selection(next));
 }
 
+/** The tab the window is on: the chat shown in the workspace it shows, whatever is over them. */
+function tabInFront(s: AppState): string | null {
+  const workspace = shownWorkspace(s);
+  return workspace ? (shownChatOf(s, workspace)?.id ?? null) : null;
+}
+
+/** Chats this window is closing: none keeps its tab. */
+const closing = new Set<string>();
+
+function closesInFront(s: AppState, chat: ChatInfo): boolean {
+  return chat.closed && !!chat.parent_chat && s.chats[chat.id]?.closed === false && !closing.has(chat.id) && tabInFront(s) === chat.id;
+}
+
+useApp.subscribe((s) => {
+  if (s.heldTab && tabInFront(s) !== s.heldTab) set({ heldTab: null });
+});
+
 export function upsertChats(chats: ChatInfo[], at = new Date().toISOString()) {
   if (chats.length === 0) return;
   set((s) => {
@@ -1499,7 +1522,7 @@ export function upsertChats(chats: ChatInfo[], at = new Date().toISOString()) {
       else delete turnsStarted[chat.id];
       next[chat.id] = chat;
     }
-    return { chats: next, turnsStarted };
+    return { chats: next, turnsStarted, heldTab: chats.find((chat) => closesInFront(s, chat))?.id ?? s.heldTab };
   });
 }
 
@@ -1547,6 +1570,7 @@ export async function renameChat(chatId: string, title: string): Promise<void> {
 
 /** Closes a chat (its conversation kept); `force` stops its agent first. Whether it closed. */
 export async function closeChat(chatId: string, force: boolean): Promise<boolean> {
+  closing.add(chatId);
   try {
     upsertChats([await client.call("chat.close", { chat: chatId, force })]);
     closedHere.push(chatId);
@@ -1554,6 +1578,8 @@ export async function closeChat(chatId: string, force: boolean): Promise<boolean
   } catch (error) {
     toast(`Could not close the chat: ${errorMessage(error)}`, "error");
     return false;
+  } finally {
+    closing.delete(chatId);
   }
 }
 
@@ -2160,7 +2186,7 @@ export function startApp() {
 
 /** The chat tab a workspace shows (whether or not its Chat view is the one on screen). */
 export function shownChatOf(s: AppState, workspaceId: string): ChatInfo | null {
-  return shownChat(openChats(chatsOf(s.chats, workspaceId)), s.selectedChat[workspaceId]);
+  return shownChat(openChats(chatsOf(s.chats, workspaceId), s.heldTab), s.selectedChat[workspaceId]);
 }
 
 /** The chat a workspace's view has on screen, in either pane; null while other views hide its Chat view. */

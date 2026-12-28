@@ -140,12 +140,12 @@ test("a message sent while Codex compacts waits for it, then runs as the next tu
   };
   session.send("/compact");
   await flush(20);
-  session.send("and now?");
+  session.send("and now?", [], "m2");
   await flush(20);
   expect(server.sent("turn/steer")).toHaveLength(0);
   expect(server.sent("turn/start")).toHaveLength(0);
   server.push(codex.turnCompleted("compact-1"));
   await flush(20);
-  expect(host.events.filter((e) => e.type === "turn_ended")).toHaveLength(1);
+  expect(host.events.filter((e) => e.type === "turn_ended")).toEqual([expect.objectContaining({ waiting: ["m2"] })]);
   expect(server.sent("turn/start").at(-1)).toMatchObject({ input: [{ type: "text", text: "and now?" }] });
 });

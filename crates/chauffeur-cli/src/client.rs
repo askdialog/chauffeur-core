@@ -23,6 +23,19 @@ pub struct Client {
     notifications: VecDeque<EventNotification>,
 }
 
+/// The daemon's address on its socket. Run by an agent, a command says which `chat` it runs in:
+/// what it does with the chats that one delegates counts as the agent's own.
+fn daemon_url(chat: Option<&str>) -> String {
+    let is_id = |chat: &&str| {
+        let id = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        !chat.is_empty() && chat.chars().all(id)
+    };
+    match chat.filter(is_id) {
+        Some(chat) => format!("ws://localhost/ws?chat={chat}"),
+        None => "ws://localhost/ws".to_string(),
+    }
+}
+
 /// Mirrors the daemon's `Paths` for the files the CLI needs.
 pub struct Home {
     pub home: PathBuf,
@@ -87,7 +100,8 @@ impl Client {
     }
 
     async fn handshake(stream: UnixStream) -> anyhow::Result<(Client, HelloResult)> {
-        let (socket, _) = tokio_tungstenite::client_async("ws://localhost/ws", stream)
+        let url = daemon_url(std::env::var("CHAUFFEUR_CHAT_ID").ok().as_deref());
+        let (socket, _) = tokio_tungstenite::client_async(url, stream)
             .await
             .context("connecting to the daemon")?;
         let mut client = Client {
@@ -292,6 +306,19 @@ mod tests {
             "workspaces_dir": "/w",
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_command_an_agent_runs_says_which_chat_it_runs_in() {
+        let own = "ws://localhost/ws?chat=01a2b97c-3f41-75ee-bcb7-23e6c522d259";
+        assert_eq!(
+            daemon_url(Some("01a2b97c-3f41-75ee-bcb7-23e6c522d259")),
+            own
+        );
+        // The user's terminal has none; what is no id goes nowhere.
+        for none in [None, Some(""), Some("a&client=phone"), Some("a b")] {
+            assert_eq!(daemon_url(none), "ws://localhost/ws");
+        }
     }
 
     #[test]

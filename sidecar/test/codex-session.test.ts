@@ -638,10 +638,10 @@ describe("turns and messages", () => {
     session.send("first");
     await flush();
     server.push(codex.turnStarted("turn-1"));
-    session.send("late");
+    session.send("late", [], "m2");
     await flush();
     server.push(codex.turnCompleted("turn-1"));
-    expect(host.types().slice(-2)).toEqual(["turn_ended", "turn_started"]);
+    expect(host.events.slice(-2)).toEqual([expect.objectContaining({ type: "turn_ended", waiting: ["m2"] }), { type: "turn_started" }]);
   });
 
   test("turn notifications become turn_started and turn_ended", async () => {
@@ -724,14 +724,19 @@ describe("turns and messages", () => {
   });
 
   test("a steer that loses the race with the end of the turn runs as the next turn", async () => {
-    const { session, server } = await started({}, { prepare: (s) => (s.handlers["turn/steer"] = () => Promise.reject(new Error("no active turn"))) });
+    const { session, server, host } = await started({}, { prepare: (s) => (s.handlers["turn/steer"] = () => Promise.reject(new Error("no active turn"))) });
     session.send("first");
     await flush();
     server.push(codex.turnStarted("turn-1"));
-    session.send("late");
+    session.send("late", [], "m2");
     server.push(codex.turnCompleted("turn-1"));
+    // Codex has not answered the steer yet: the message may start a turn.
+    expect(host.events.at(-1)).toMatchObject({ type: "turn_ended", waiting: ["m2"] });
     await flush();
     expect(server.sent("turn/start").map((p) => p.input[0].text)).toEqual(["first", "late"]);
+    server.push(codex.turnStarted("turn-2"), codex.turnCompleted("turn-2"));
+    expect(host.events.at(-1)).toMatchObject({ type: "turn_ended" });
+    expect(host.events.at(-1)).not.toHaveProperty("waiting");
   });
 
   test("plan mode adds its note to every message", async () => {

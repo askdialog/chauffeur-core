@@ -1,5 +1,6 @@
 // The agent's `delegate` tool (story 49), the same for every agent: a delegated chat gets a task in
-// the chat's workspace, and the call returns its answer once its turn is over. The daemon picks its
+// the chat's workspace, and the call returns its answer once its turn is over; in the background, it
+// returns at once and the daemon sends the answer as a new message. The daemon picks its
 // agent (the caller's own, the other for a review) and its model (from the tier). The delegated
 // chat is a chat of the workspace that the user sees as a tab, where its questions are answered;
 // given its id again (`chat`), it gets more work with its context. The agent's interrupt
@@ -25,7 +26,9 @@ export const DELEGATE_TIERS = ["fast", "default", "strongest"] as const satisfie
 
 export const DELEGATE_DESCRIPTION =
   "Have another chat do a task in this Chauffeur workspace, in the same folders, in a tab the user sees (they may " +
-  "answer its questions or talk to it there); the call waits until it has finished and returns its last message. " +
+  "answer its questions or talk to it there); the call waits until it has finished and returns its last message. With " +
+  "`background: true` it returns at once and you go on, the answer coming to you as a new message: for a review or a " +
+  "long piece of work while you have something else to do. " +
   "Delegate only what needs such a chat: a review or a second opinion (`review: true`), or a long or parallel piece " +
   "of work the user may want to follow; for a quick search or a small sub-task, use your own subagents when you have " +
   "them. It runs on your own agent, except a review: that goes to another agent (Codex from Claude, Claude from " +
@@ -48,6 +51,7 @@ export const DELEGATE_INPUT = {
   agent: "codex, claude or vibe, only when the user asked for that agent. Default: yours, or another one for a review.",
   model: "A model id, only when the user asked for that model by name; it replaces `tier`.",
   chat: "The id of a delegated chat a previous call returned, to give it more work.",
+  background: "Return at once instead of waiting: the answer comes to you as a new message, which starts your turn if it is over.",
 } as const;
 
 /** The tool's input as a JSON schema (Codex's dynamic tools). */
@@ -61,6 +65,7 @@ export const DELEGATE_SCHEMA: JsonValue = {
     agent: { type: "string", enum: [...DELEGATE_AGENTS], description: DELEGATE_INPUT.agent },
     model: { type: "string", description: DELEGATE_INPUT.model },
     chat: { type: "string", description: DELEGATE_INPUT.chat },
+    background: { type: "boolean", description: DELEGATE_INPUT.background },
   },
   required: ["prompt"],
   additionalProperties: false,
@@ -133,7 +138,7 @@ export async function delegate(host: DelegateHost, input: unknown, options: Dele
   /** What Chauffeur chose otherwise than asked comes first in what the agent reads. */
   const withNotice = (said: ToolText): ToolText => (started.notice ? { ...said, text: `${started.notice}\n\n${said.text}` } : said);
   if (options.signal?.aborted) return stop();
-  if (options.detach?.aborted) return withNotice(await detach());
+  if (fields.background === true || options.detach?.aborted) return withNotice(await detach());
   const listeners: [AbortSignal | undefined, () => void][] = [];
   const ended = (signal: AbortSignal | undefined, value: "aborted" | "detached") =>
     new Promise<typeof value>((resolve) => {

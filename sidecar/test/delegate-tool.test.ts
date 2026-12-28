@@ -98,6 +98,29 @@ describe("delegate", () => {
     expect(host.stopped).toEqual([]);
   });
 
+  test("in the background, the call returns once the task is given, and the answer is to come as a message", async () => {
+    const host = new FakeHost();
+    host.delegateNotice = "Claude is signed out: the task went to Codex instead.";
+    const result = await delegate(host, { prompt: "Review the diff", review: true, background: true }, { toolUseId: "toolu_1" });
+    // The daemon does not need to know: it is a call that waits no longer.
+    expect(host.delegated).toEqual([{ prompt: "Review the diff", review: true, tool_use_id: "toolu_1" }]);
+    expect(host.detached).toEqual(["sub-1"]);
+    expect(result).toEqual({
+      text: "Claude is signed out: the task went to Codex instead.\n\nThe delegated chat sub-1 works on: its answer will come to you as a new message.",
+      error: false,
+    });
+  });
+
+  test("more work can be given in the background too, and a refusal is read at once", async () => {
+    const host = new FakeHost();
+    expect((await delegate(host, { prompt: "Fix it", chat: "sub-7", background: true })).error).toBe(false);
+    expect(host.delegated).toEqual([{ prompt: "Fix it", chat: "sub-7" }]);
+    expect(host.detached).toEqual(["sub-7"]);
+    host.delegateError = new Error("the delegated chat sub-7 is still working");
+    expect((await delegate(host, { prompt: "And this", chat: "sub-7", background: true })).error).toBe(true);
+    expect(host.detached).toEqual(["sub-7"]);
+  });
+
   test("a delegated chat that did not finish says how it ended", () => {
     const base = { chat: "sub-1", agent: "claude", title: null, status: "idle", error: null, text: null } as const;
     expect(answer({ ...base, outcome: "interrupted", text: "Half done" })).toEqual({
@@ -110,6 +133,20 @@ describe("delegate", () => {
       error: true,
     });
   });
+});
+
+test("every agent is offered to give a task in the background", async () => {
+  const { DELEGATE_SCHEMA } = await import("../src/agents/delegate-tool.ts");
+  expect(DELEGATE_SCHEMA).toMatchObject({ properties: { background: { type: "boolean" } } });
+  const server = claudeRepoTools(new FakeHost(), new PendingRequests(() => {}, () => "req"), { delegate: true });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await server.instance.connect(serverSide);
+  const client = new Client({ name: "test", version: "1" });
+  await client.connect(clientSide);
+  const tool = (await client.listTools()).tools.find(({ name }) => name === "delegate");
+  // The same input, whatever the agent.
+  const codex = DELEGATE_SCHEMA as { properties: Record<string, unknown> };
+  expect(Object.keys(tool?.inputSchema.properties ?? {}).sort()).toEqual(Object.keys(codex.properties).sort());
 });
 
 describe("Claude's delegate tool", () => {

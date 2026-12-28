@@ -53,6 +53,7 @@ import { AlwaysAllowed } from "./always.ts";
 import { claudeCanUseTool } from "./requests.ts";
 import { userContent } from "./content.ts";
 import { TurnCalls } from "./turn-calls.ts";
+import { endLeaving } from "../turn-end.ts";
 
 /** The part of the SDK's Query the session uses (tests provide a fake). */
 export type QueryLike = AsyncIterable<SDKMessage> &
@@ -104,8 +105,6 @@ export interface ClaudeSessionDeps {
   /** How long after "Send now" a message may still be unread before the turn is interrupted. */
   sendNowGraceMs?: number;
 }
-
-type TurnEnded = Extract<ChatEvent, { type: "turn_ended" }>;
 
 const AUTO_UNAVAILABLE = "Auto mode is unavailable for this chat";
 const AUTO_FALLBACK = 'Claude asks before acting instead, as in "Ask for permissions"';
@@ -827,15 +826,9 @@ export class ClaudeSession implements AgentSession {
     }
     if (reading) events = withReading(events, contextUsageOf(reading));
     this.turn = undefined;
-    for (const event of events) this.emit(event.type === "turn_ended" ? this.withWaiting(event) : event);
+    for (const event of events) this.emit(event.type === "turn_ended" ? endLeaving(event, this.steering()) : event);
     // A turn may have used, or lost, a server: read them again.
     void this.mcp.refresh();
-  }
-
-  /** The turn's end, saying which messages wait for the next one: they are not read yet. */
-  private withWaiting(ended: TurnEnded): TurnEnded {
-    const waiting = this.steering().flatMap(({ id }) => id ?? []);
-    return waiting.length > 0 ? { ...ended, waiting } : ended;
   }
 
   /**

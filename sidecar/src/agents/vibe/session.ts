@@ -21,6 +21,7 @@ import { notice } from "../claude/events.ts";
 import { PLAN_NOTE } from "../codex/options.ts";
 import { DESIGN_BROWSER, designBrowserCommand } from "../design-browser.ts";
 import { PendingRequests, type Outcome } from "../pending.ts";
+import { endLeaving } from "../turn-end.ts";
 import { CHAUFFEUR_TOOLS, TOOLS_DESCRIPTION } from "../repo-tools.ts";
 import type { AcpConnection, SpawnAcp } from "../acp/connection.ts";
 import { AcpEventMapper, describe, type AcpToolCall } from "../acp/events.ts";
@@ -669,7 +670,8 @@ export class VibeSession implements AgentSession {
 
   private emit(event: ChatEvent): void {
     if (this.state === "ended" || this.state === "new") return;
-    this.host.emit(event);
+    // One that stops runs no other turn: nothing waits for it.
+    this.host.emit(event.type === "turn_ended" && this.state === "running" ? endLeaving(event, this.queue) : event);
   }
 }
 
