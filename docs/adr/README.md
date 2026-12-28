@@ -128,7 +128,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Design and workspace shares on hosts of their own, one sign-in for both](share-hosts-per-kind.md) | 2026-11-06 | accepted |
 | [Shares open to any e-mail address, with Google or a sign-in link](share-with-any-email.md) | 2026-11-06 | accepted |
 | [Use Apple's system cryptography in the iOS companion](ios-system-cryptography.md) | 2026-11-07 | accepted |
-| [Search every workspace on the machine, by keywords and by meaning](local-hybrid-search.md) | 2026-11-08 | accepted |
+| [Search every workspace on the machine, by keywords and by meaning](local-hybrid-search.md) | 2026-11-08 | accepted; how it is set up, and what ⌘K and the settings say of it, superseded by [search-by-meaning-in-one-click](search-by-meaning-in-one-click.md) |
 | [Mentioning people in the comments of a shared design or workspace](mentions-in-share-comments.md) | 2026-11-08 | accepted |
 | [Mobile appearance follows the system or an explicit preference](mobile-appearance.md) | 2026-11-08 | accepted |
 | [Focused mobile navigation and separate preferences](mobile-focused-navigation.md) | 2026-11-08 | accepted; leaving out a global inbox and the management of GitHub superseded by [mobile-inbox-and-merging](mobile-inbox-and-merging.md) |
@@ -247,4 +247,5 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [The first launch takes three steps, and ends on a first answer](first-launch-in-three-steps.md) | 2026-12-28 | accepted |
 | [What an agent did not get goes with the next message, or on "Try again", never by itself](messages-an-agent-did-not-get.md) | 2026-12-28 | accepted |
 | [The phone is for everyone](phone-for-everyone.md) | 2026-12-28 | accepted |
+| [Search by meaning is turned on in one click](search-by-meaning-in-one-click.md) | 2026-12-28 | accepted |
 | [Settings in nine pages without tabs, what few people change folded](settings-in-nine-pages.md) | 2026-12-28 | accepted |

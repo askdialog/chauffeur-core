@@ -351,12 +351,8 @@ pub async fn set(d: &Arc<Daemon>, update: SettingsUpdate) -> Result<AppSettings>
     get(d).await
 }
 
-/// `keep_awake` and its battery threshold. Choosing `lid_closed` installs the sudoers rule that
-/// lets the daemon run `pmset -a disablesleep 1|0`, and leaving it removes the rule once sleep is
-/// back on, each behind one administrator password prompt, which the daemon asks macOS to show
-/// (`osascript`, in the user's session: the daemon owns every write, and the app waits on this
-/// call meanwhile). A prompt cancelled or failed leaves the setting as it was, and says why.
-fn set_search(d: &Arc<Daemon>, update: SearchUpdate) -> Result<()> {
+/// `[search]`, by the settings window and by turning search by meaning on or off in one click.
+pub(crate) fn set_search(d: &Arc<Daemon>, update: SearchUpdate) -> Result<()> {
     let model = update.embedding_model.map(|model| model.trim().to_string());
     if let Some(model) = model.as_deref().filter(|model| !model.is_empty()) {
         crate::ollama::check_name(model)?;
@@ -384,6 +380,11 @@ fn set_search(d: &Arc<Daemon>, update: SearchUpdate) -> Result<()> {
     Ok(())
 }
 
+/// `keep_awake` and its battery threshold. Choosing `lid_closed` installs the sudoers rule that
+/// lets the daemon run `pmset -a disablesleep 1|0`, and leaving it removes the rule once sleep is
+/// back on, each behind one administrator password prompt, which the daemon asks macOS to show
+/// (`osascript`, in the user's session: the daemon owns every write, and the app waits on this
+/// call meanwhile). A prompt cancelled or failed leaves the setting as it was, and says why.
 async fn set_power(d: &Arc<Daemon>, update: PowerUpdate) -> Result<()> {
     let min_battery = update
         .min_battery_percent

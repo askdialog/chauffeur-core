@@ -91,6 +91,7 @@ test("everyday words find a setting as well as its technical ones, the one they 
     ["start automatically", "start-at-login"], ["iphone", "mobile-settings"], ["tickets", "linear-start-tickets"], ["dark", "terminal-theme"],
     ["how do I turn off the sound", "sound-choice"], ["notifications", "notify-banners"], ["Keyboard", "shortcuts-list"], ["offline", "local-models"],
     ["code", "clone-roots"], ["codex", "codex-auto-update"], ["claude.md", "instruction-new"], ["snippets", "prompt-new"], ["embeddinggemma", "search-embedding-model"], ["pmset", null],
+    ["find words history", "search-semantic"], ["embedding", "search-embedding-model"], ["search model", "search-embedding-model"],
     ["  TERMINAL font ", "font-terminal"], ["reasoning effort", "chat-default"], ["wake", "daily-review"], ["plugins", "extensions"],
   ];
   for (const [query, first] of asked) expect<unknown>({ query, first: found(query)[0] ?? null }).toEqual({ query, first });

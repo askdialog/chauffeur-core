@@ -377,6 +377,19 @@ methods! {
         #[access(Any)]
         #[relay(Local)]
         SearchStatus(EmptyParams) -> SearchStatus,
+        /// Turns search by meaning on: downloads what is missing for it, then reads the history, in
+        /// the background and over a restart of the daemon; returns at once, `search.status` follows
+        /// it. After a failure, takes up at the step that failed.
+        #[serde(rename = "search.turn_on")]
+        #[access(User)]
+        #[relay(Local)]
+        SearchTurnOn(EmptyParams) -> SearchStatus,
+        /// Turns search by meaning off, a download or a reading under way included; with `free`,
+        /// also deletes what it keeps on the disk.
+        #[serde(rename = "search.turn_off")]
+        #[access(User)]
+        #[relay(Local)]
+        SearchTurnOff(SearchTurnOffParams) -> SearchStatus,
         #[serde(rename = "workspace.get")]
         #[access(Any, phone)]
         #[relay(Local)]
@@ -2207,6 +2220,14 @@ pub struct SearchResult {
     pub status: SearchStatus,
 }
 
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct SearchTurnOffParams {
+    /// Deletes what it keeps on the disk (`SearchStatus::kept`) too.
+    #[serde(default)]
+    pub free: bool,
+}
+
 /// Search by meaning (`search.status`): keywords always work.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 #[ts(export)]
@@ -2219,6 +2240,47 @@ pub struct SearchStatus {
     pub embedded: u64,
     #[ts(type = "number")]
     pub total: u64,
+    /// The chats' messages whose every piece has its meaning, and all of them.
+    #[ts(type = "number")]
+    pub messages_read: u64,
+    #[ts(type = "number")]
+    pub messages: u64,
+    /// What `search.turn_on` has to download here, in bytes, what is there left out; none when the
+    /// size of the model is not known.
+    #[ts(type = "number | null")]
+    pub download_size: Option<u64>,
+    /// While it is off, what it still takes on the disk, in bytes: `search.turn_off` with `free`
+    /// deletes it. 0 while it is on.
+    #[ts(type = "number")]
+    pub kept: u64,
+    /// `search.turn_on` at work, until the history is read once, or what stopped it.
+    pub setup: Option<SearchSetup>,
+}
+
+/// Search by meaning being turned on (`search.turn_on`).
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct SearchSetup {
+    pub step: SearchSetupStep,
+    /// Bytes downloaded and to download, the program that runs the model and the model together;
+    /// 0 to download while its size is not known.
+    #[ts(type = "number")]
+    pub completed: u64,
+    #[ts(type = "number")]
+    pub total: u64,
+    /// What stopped it, and what to do about it, in a sentence for the user.
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSetupStep {
+    Downloading,
+    /// What was downloaded is checked, unpacked or started.
+    Preparing,
+    /// The history is being read; it waits for the charger when `semantic` is `on_battery`.
+    Reading,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]

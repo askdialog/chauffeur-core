@@ -24780,72 +24780,10 @@ esac"#,
     );
 }
 
-/// A fake `ollama serve`: Ollama's API at `$OLLAMA_HOST`, its models' manifests in
-/// `$OLLAMA_MODELS`. Pulling `missing` fails as Ollama does for an unknown model.
+/// A fake `ollama serve` (fixtures/ollama.py).
 fn fake_ollama(root: &Path) -> PathBuf {
     let server = root.join("fake-ollama.py");
-    std::fs::write(
-        &server,
-        r#"
-import json, os, socketserver, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-host, port = os.environ["OLLAMA_HOST"].rsplit(":", 1)
-print("fake ollama: python", sys.version.split()[0], "binding", host, port, file=sys.stderr, flush=True)
-models = os.environ["OLLAMA_MODELS"]
-def manifest(name):
-    return os.path.join(models, "manifests", "registry.ollama.ai", "library", name, "latest")
-# Search's embeddings: one dimension per topic, the words that speak of it in either language.
-TOPICS = [("fan", "ventilateur", "chauffe", "hot", "bruit", "loud"), ("invoice", "facture", "vat", "tva")]
-def vector(text):
-    words = [word.strip(".,:;") for word in text.lower().split()]
-    return [float(sum(word in topic for word in words)) for topic in TOPICS] + [0.01]
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, format, *args):
-        print("fake ollama:", format % args, file=sys.stderr, flush=True)
-    def body(self):
-        return json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-    def answer(self, code, raw):
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(raw)
-    def do_GET(self):
-        if self.path == "/api/version":
-            self.answer(200, b'{"version":"0.0.0-fake"}')
-        elif self.path == "/api/ps":
-            self.answer(200, b'{"models":[]}')
-        else:
-            self.answer(404, b"{}")
-    def do_POST(self):
-        body = self.body()
-        if self.path == "/api/embed":
-            print("fake ollama: embed", json.dumps(body, ensure_ascii=False), file=sys.stderr, flush=True)
-            return self.answer(200, json.dumps({"embeddings": [vector(text) for text in body["input"]]}).encode())
-        name = body["model"]
-        if name == "missing":
-            return self.answer(200, b'{"status":"pulling manifest"}\n{"error":"pull model manifest: file does not exist"}\n')
-        os.makedirs(os.path.dirname(manifest(name)), exist_ok=True)
-        with open(manifest(name), "w") as f:
-            json.dump({"layers": [{"size": 40}, {"size": 2}]}, f)
-        self.answer(200, b'{"status":"pulling manifest"}\n{"status":"pulling abc","completed":21,"total":42}\n{"status":"success"}\n')
-    def do_DELETE(self):
-        name = self.body()["model"]
-        if not os.path.exists(manifest(name)):
-            return self.answer(404, b'{"error":"model not found"}')
-        os.remove(manifest(name))
-        self.answer(200, b"{}")
-class Server(HTTPServer):
-    # HTTPServer's own bind looks the address up in DNS (socket.getfqdn), which can hang for
-    # minutes on CI's macOS machines: bind without it.
-    def server_bind(self):
-        socketserver.TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address[:2]
-server = Server((host, int(port)), Handler)
-print("fake ollama: listening", file=sys.stderr, flush=True)
-server.serve_forever()
-"#,
-    )
-    .unwrap();
+    std::fs::write(&server, include_str!("fixtures/ollama.py")).unwrap();
     // The daemon runs it with the login shell's PATH, which may not reach the python3 the tests
     // run with (CI installs its own): name that one.
     let python = Command::new("python3")

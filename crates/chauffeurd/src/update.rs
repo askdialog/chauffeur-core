@@ -379,7 +379,7 @@ fn download(env: &Env, repo: &str, version: &str, dir: &Path) -> anyhow::Result<
     Ok(path)
 }
 
-fn sha256_of(path: &Path) -> anyhow::Result<String> {
+pub(crate) fn sha256_of(path: &Path) -> anyhow::Result<String> {
     let mut file =
         std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut hasher = Sha256::new();

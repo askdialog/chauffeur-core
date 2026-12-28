@@ -47,6 +47,16 @@ impl<'a> Embedding<'a> {
         }
     }
 
+    /// What downloading it takes, in bytes, for the models we measured: what Ollama's registry
+    /// gives on 2026-12-28.
+    pub fn download_size(&self) -> Option<u64> {
+        match self.model.strip_suffix(":latest").unwrap_or(self.model) {
+            "embeddinggemma" | "embeddinggemma:300m" => Some(621_875_917),
+            "qwen3-embedding:0.6b" => Some(639_150_592),
+            _ => None,
+        }
+    }
+
     /// The largest cosine distance (1 − similarity) of a match by meaning: farther is noise.
     pub fn max_distance(&self) -> f32 {
         match self.family() {

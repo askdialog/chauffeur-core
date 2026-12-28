@@ -1,7 +1,7 @@
 # Search every workspace on the machine, by keywords and by meaning
 
 - **Date:** 2026-11-08
-- **Status:** accepted
+- **Status:** accepted; how it is set up, and what ⌘K and the settings say of it, superseded by [search-by-meaning-in-one-click](search-by-meaning-in-one-click.md)
 
 ## Context
 
@@ -26,7 +26,7 @@ Proposed to Justin the same day, without objection:
 
 - The daemon owns the index, `search.db` in its state folder (0600): it reads the store attached read-only and never writes it, so the filters read workspaces as they are now, and deleting the file rebuilds everything. The full-text table the store kept by triggers on every event for archived search is dropped.
 - The index follows the event log as events are logged, with the titles and the active workspaces' notes; archived workspaces' notes and deletions are read again every ten minutes. A background task gives the history its vectors, newest first, sixteen pieces at a time, resting as long as each batch took. On battery it never starts Ollama for that, and gives one batch at most to an Ollama already running; a search may start it, since the user asked. Requests keep the model loaded one minute (five after a search), so that the Ollama the daemon started still stops once unused, as before. The battery is read on macOS only (`pmset`): elsewhere the machine counts as on the charger.
-- The embedding model is never downloaded on its own: ⌘K and Settings › Search offer it, with its size. Changing the model gives everything its vectors again. Embedding models are left out of the chat model picker.
+- The embedding model is never downloaded on its own: ⌘K and Settings › This Mac offer it, with its size. Changing the model gives everything its vectors again. Embedding models are left out of the chat model picker.
 - Pull requests are kept as the daemon reads them (a workspace's PR status); those of the workspaces before this index are looked for once on GitHub through `gh`, a few workspaces a pass, waiting half an hour after `gh` fails.
 - `workspace.search_archived` stays for older clients, answered by the new index. Since [search-one-ranking](search-one-ranking.md), results are ranked by relevance in every scope.
 - sqlite-vec scans every vector of the filtered workspaces: an index of its own is for when a history outgrows that. A `chauffeur search` command is left for later.

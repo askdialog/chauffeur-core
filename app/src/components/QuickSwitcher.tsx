@@ -1,13 +1,15 @@
-import type { SearchHit, SearchResult, SearchStatus } from "@chauffeur/protocol";
+import type { SearchHit, SearchResult } from "@chauffeur/protocol";
 import { FileText, Folder, GitPullRequest, MapPin, MessageSquare, Search } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { filterOptions, NO_CHOICES, SEARCH_HINT, type SearchChoices, searchExcerpt, searchFilters, semanticLine, workspaceKept } from "@/lib/search";
+import { filterOptions, NO_CHOICES, type SearchChoices, searchExcerpt, searchFilters, searchHint, workspaceKept } from "@/lib/search";
+import { setupRow } from "@/lib/searchSetup";
 import { errorMessage } from "@/lib/rpc";
 import { relativeTime, workspaceName, workspaceRepoNames } from "@/lib/format";
 import { coverWindow } from "@/lib/windowCover";
 import { useExtensionMembers } from "@/extensions";
-import { client, goToMember, goToWorkspace, openFile, openSearchMatch, openSettings, openSwitcher, orderedWorkspaces, toast, useApp } from "@/state/app";
-import { Button, cx, StatusDot } from "./ui";
+import { client, goToMember, goToWorkspace, openFile, openSearchMatch, openSwitcher, orderedWorkspaces, useApp } from "@/state/app";
+import { SearchByMeaningRow, useSearchStatus } from "./SearchByMeaning";
+import { cx, StatusDot } from "./ui";
 
 /** While search by meaning starts, the search is asked again this often, this many times. */
 const STARTING_RETRY_MS = 1200;
@@ -39,6 +41,12 @@ function SwitcherPanel() {
   const result = searching && found?.key === key ? found.result : null;
   const loading = searching && found?.key !== key;
   const error = searching && found?.key === key ? found.error : null;
+  const [status, setStatus] = useSearchStatus();
+  // While the history is read, a search that found nothing is asked again as more of it is; any
+  // other once, at the end.
+  const [more, setMore] = useState(0);
+  const read = status?.setup?.step === "reading" ? status.messages_read : null;
+  useEffect(() => { if (read === null || result?.hits.length === 0) setMore((n) => n + 1); }, [read]);
   useEffect(() => setRetry(0), [key]);
   useEffect(() => {
     if (!searching) return;
@@ -49,6 +57,7 @@ function SwitcherPanel() {
         (result) => {
           if (cancelled) return;
           setFound({ key, result, error: null });
+          setStatus(result.status);
           // Search by meaning is starting: ask again, its results come once it runs.
           if (result.status.semantic === "starting" && retry < STARTING_RETRIES) again = setTimeout(() => setRetry((n) => n + 1), STARTING_RETRY_MS);
         },
@@ -57,7 +66,7 @@ function SwitcherPanel() {
     }, 180);
     return () => { cancelled = true; clearTimeout(timer); clearTimeout(again); };
     // `key` stands for the query and the choices.
-  }, [searching, key, retry]);
+  }, [searching, key, retry, more]);
 
   const all = useMemo(
     () =>
@@ -103,22 +112,7 @@ function SwitcherPanel() {
       if (hit) pickHit(hit);
     }
   };
-  // Before anything is typed: what the search can do, and what search by meaning still needs.
-  const [status, setStatus] = useState<SearchStatus | null>(null);
-  useEffect(() => {
-    client.call("search.status", {}).then(setStatus, (error) => console.warn("the search's status", errorMessage(error)));
-  }, []);
-  const known = result?.status ?? status;
-  const line = known && (searching ? result : true) ? semanticLine(known) : null;
-  const download = async () => {
-    if (!known) return;
-    try {
-      await client.call("ollama.pull", { model: known.model });
-      toast(`Downloading ${known.model}: search by meaning starts once it is there (Settings › This Mac shows its progress).`);
-    } catch (err) {
-      toast(`Could not download ${known.model}: ${errorMessage(err)}`, "error");
-    }
-  };
+  const hint = searching || !inOffice ? searchHint(searching, status?.semantic) : null;
 
   useEffect(() => input.current?.focus(), []);
   useEffect(() => setIndex(0), [query, choices]);
@@ -133,8 +127,9 @@ function SwitcherPanel() {
       <div
         role="dialog"
         aria-label="Search everything"
-        className="w-[680px] max-w-[calc(100vw-32px)] overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl"
+        className="flex max-h-[calc(86vh-12px)] w-[680px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl"
         onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => { if (e.key === "Escape") openSwitcher(false); }}
       >
         <div className="flex items-center gap-2 border-b border-line px-3">
           <Search size={14} className="text-faint" />
@@ -143,8 +138,7 @@ function SwitcherPanel() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") openSwitcher(false);
-              else if (e.key === "ArrowDown") {
+              if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setIndex((i) => Math.min(i + 1, rows - 1));
               } else if (e.key === "ArrowUp") {
@@ -166,10 +160,12 @@ function SwitcherPanel() {
             <Choice label="Pull request" value={choices.pr} onChange={(v) => choose("pr", v)} options={[["any", "With or without PR"], ["with", "With a PR"], ["merged", "PR merged"]]} />
           </div>
         )}
+        {/* One stop for Tab: the arrows go through it from the field. */}
         <div className="max-h-[400px] overflow-y-auto py-1">
           {members.map((name, i) => (
             <button
               key={name}
+              tabIndex={i === index ? 0 : -1}
               data-switcher-selected={i === index}
               onMouseEnter={() => setIndex(i)}
               onClick={() => goToMember(name)}
@@ -190,6 +186,7 @@ function SwitcherPanel() {
           {results.map((w, i) => (
             <button
               key={w.id}
+              tabIndex={members.length + i === index ? 0 : -1}
               data-switcher-selected={members.length + i === index}
               onMouseEnter={() => setIndex(members.length + i)}
               onClick={() => goToWorkspace(w.id)}
@@ -221,13 +218,9 @@ function SwitcherPanel() {
             </>
           )}
         </div>
-        {(line || (!searching && !inOffice)) && (
-          <div className="flex items-center gap-2 border-t border-line px-3 py-1.5 text-[11.5px] text-muted" data-testid="semantic-status">
-            <span className="flex-1">{line?.text ?? SEARCH_HINT}</span>
-            {line?.action === "download" && <Button size="sm" onClick={() => void download()}>Download</Button>}
-            {line?.action === "settings" && <Button size="sm" onClick={() => openSettings(true, known?.semantic === "no_ollama" ? "local-models" : "search")}>Settings</Button>}
-          </div>
-        )}
+        {status && setupRow(status)
+          ? <SearchByMeaningRow status={status} onStatus={setStatus} onDone={() => input.current?.focus()} />
+          : hint && <div className="border-t border-line px-3 py-1.5 text-[11.5px] text-muted" data-testid="search-hint">{hint}</div>}
       </div>
     </div>
   );
@@ -241,6 +234,7 @@ function HitRow({ hit, workspace, selected, onHover, onPick }: { hit: SearchHit;
   return (
     <button
       data-testid="search-hit"
+      tabIndex={selected ? 0 : -1}
       data-switcher-selected={selected}
       onMouseEnter={onHover}
       onClick={onPick}

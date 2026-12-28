@@ -350,6 +350,7 @@ import type { SearchArchivedParams } from "./SearchArchivedParams";
 import type { SearchParams } from "./SearchParams";
 import type { SearchResult } from "./SearchResult";
 import type { SearchStatus } from "./SearchStatus";
+import type { SearchTurnOffParams } from "./SearchTurnOffParams";
 import type { SectionInfo } from "./SectionInfo";
 import type { SectionParams } from "./SectionParams";
 import type { SectionsResult } from "./SectionsResult";
@@ -537,6 +538,8 @@ export type ClientMethods = {
   "workspace.search_archived": [SearchArchivedParams, ArchivedSearchResult];
   "search.query": [SearchParams, SearchResult];
   "search.status": [EmptyParams, SearchStatus];
+  "search.turn_on": [EmptyParams, SearchStatus];
+  "search.turn_off": [SearchTurnOffParams, SearchStatus];
   "workspace.get": [WorkspaceParams, WorkspaceInfo];
   "workspace.add_repo": [AddRepoParams, WorkspaceInfo];
   "workspace.archive": [ArchiveParams, WorkspaceInfo];
@@ -1003,6 +1006,8 @@ export const METHOD_NAMES = [
   "workspace.search_archived",
   "search.query",
   "search.status",
+  "search.turn_on",
+  "search.turn_off",
   "workspace.get",
   "workspace.add_repo",
   "workspace.archive",

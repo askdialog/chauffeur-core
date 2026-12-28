@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { SearchStatus, WorkspaceInfo } from "@chauffeur/protocol";
-import { filterOptions, NO_CHOICES, searchExcerpt, searchFilters, semanticLine, workspaceKept } from "./search";
+import type { WorkspaceInfo } from "@chauffeur/protocol";
+import { filterOptions, NO_CHOICES, searchExcerpt, searchFilters, searchHint, workspaceKept } from "./search";
 
 test("an excerpt highlights several matched words while keeping markup as text", () => {
   expect(searchExcerpt('…la \u0001connexion\u0002 <script> à \u0001Shopify\u0002…')).toEqual([
@@ -68,14 +68,9 @@ test("the filters offer the workspaces' repos and tickets once each, sorted", ()
   });
 });
 
-test("the footer says why search is by keywords only, and how far the history is indexed", () => {
-  const status = (semantic: SearchStatus["semantic"], embedded = 10, total = 10): SearchStatus => ({ semantic, model: "embeddinggemma", embedded, total });
-  expect(semanticLine(status("ready"))).toBeNull();
-  expect(semanticLine(status("ready", 0, 0))).toBeNull();
-  expect(semanticLine(status("ready", 1, 3))).toEqual({ text: "Indexing by meaning: 33% done.", action: null });
-  expect(semanticLine(status("no_model"))).toEqual({ text: "Keywords only: search by meaning needs embeddinggemma (621 MB).", action: "download" });
-  expect(semanticLine(status("no_ollama"))?.action).toBe("settings");
-  expect(semanticLine(status("disabled"))?.action).toBe("settings");
-  expect(semanticLine(status("on_battery", 5, 10))?.text).toContain("50%");
-  expect(semanticLine(status("starting"))?.action).toBeNull();
+test("the bottom of ⌘K says what to type, then what is still to come, and claims no more than it finds", () => {
+  expect(searchHint(false, "ready")).toStartWith("Describe it in your own words: messages, notes, pull requests");
+  expect(searchHint(false, "disabled")).toStartWith("Type words you remember: messages, notes, pull requests");
+  expect(searchHint(true, "starting")).toBe("Results by meaning in a moment…");
+  expect(searchHint(true, "ready")).toBeNull();
 });

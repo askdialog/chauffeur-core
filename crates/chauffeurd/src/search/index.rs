@@ -504,13 +504,46 @@ impl Index {
 
     // --- vectors ---
 
-    /// Pieces of text in all, and those given a vector.
+    /// Pieces of text in all, and those given a vector. Read from the indexes: every search asks.
     pub fn counts(&self) -> rusqlite::Result<(u64, u64)> {
-        self.conn.query_row(
-            "SELECT count(*), coalesce(sum(embedded), 0) FROM chunks",
-            [],
-            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+        self.all_but(
+            "SELECT count(*) FROM chunks",
+            "SELECT count(*) FROM chunks WHERE embedded = 0",
         )
+    }
+
+    /// The chats' messages in all, and those whose every piece was given a vector.
+    pub fn messages(&self) -> rusqlite::Result<(u64, u64)> {
+        // From the pieces waiting, usually none, to their documents: never through every message.
+        self.all_but(
+            "SELECT count(*) FROM documents WHERE seq IS NOT NULL",
+            "SELECT count(DISTINCT d.id) FROM chunks c CROSS JOIN documents d ON d.id = c.document_id
+             WHERE c.embedded = 0 AND d.seq IS NOT NULL",
+        )
+    }
+
+    fn all_but(&self, all: &str, waiting: &str) -> rusqlite::Result<(u64, u64)> {
+        let count = |sql: &str| self.conn.query_row(sql, [], |r| r.get::<_, i64>(0));
+        let (all, waiting) = (count(all)?, count(waiting)?);
+        Ok((all as u64, (all - waiting) as u64))
+    }
+
+    /// What the vectors take on the disk, in bytes.
+    pub fn vectors_size(&self) -> rusqlite::Result<u64> {
+        let dimensions = self.meta("dimensions")?.and_then(|d| d.parse::<u64>().ok());
+        Ok(self.counts()?.1 * dimensions.unwrap_or(0) * size_of::<f32>() as u64)
+    }
+
+    /// Forgets every vector and gives their room back to the disk.
+    pub fn forget_vectors(&self) -> rusqlite::Result<()> {
+        self.drop_vectors()?;
+        // Of this file alone: the store is attached read-only.
+        let shrink = "VACUUM main; PRAGMA main.wal_checkpoint(TRUNCATE);";
+        if let Err(error) = self.conn.execute_batch(shrink) {
+            // A full disk has no room for the copy it takes: the index grows into its own.
+            tracing::warn!(%error, "could not shrink the search index");
+        }
+        Ok(())
     }
 
     /// Drops the vectors of another model than `model`: they do not compare with its own.
@@ -518,6 +551,11 @@ impl Index {
         if self.meta("model")?.as_deref() == Some(model) {
             return Ok(());
         }
+        self.drop_vectors()?;
+        self.set_meta("model", model)
+    }
+
+    fn drop_vectors(&self) -> rusqlite::Result<()> {
         self.conn.execute_batch(
             "BEGIN;
              DROP TRIGGER IF EXISTS chunks_delete;
@@ -525,8 +563,7 @@ impl Index {
              UPDATE chunks SET embedded = 0 WHERE embedded = 1;
              DELETE FROM meta WHERE key = 'dimensions';
              COMMIT;",
-        )?;
-        self.set_meta("model", model)
+        )
     }
 
     /// The newest pieces of text without a vector, the history after them.
@@ -1552,6 +1589,49 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn a_message_is_read_once_every_piece_of_it_is_and_vectors_forgotten_give_their_room_back() {
+        let mut f = fixture();
+        message(&f.store, "c", "user_message", "short", None);
+        let long = "a long one, in several pieces. ".repeat(100);
+        message(&f.store, "c", "assistant_text", &long, None);
+        f.index.sync_messages(100).unwrap();
+        // The workspaces' titles are pieces of text too, not messages.
+        f.index.sync_workspaces().unwrap();
+        f.index.use_model("fake").unwrap();
+        let (pieces, _) = f.index.counts().unwrap();
+        assert!(pieces > 4, "{pieces}");
+        assert_eq!(f.index.messages().unwrap(), (2, 0));
+        // The newest first: the titles, then all of the long message but its first piece.
+        let read = |index: &mut Index, limit: usize| {
+            let pending = index.pending(limit).unwrap();
+            let vectors = vec![vec![0.5; 256]; pending.len()];
+            index.store_vectors(&pending, &vectors).unwrap();
+        };
+        read(&mut f.index, pieces as usize - 2);
+        assert_eq!(f.index.messages().unwrap(), (2, 0));
+        read(&mut f.index, 1);
+        assert_eq!(f.index.messages().unwrap(), (2, 1));
+        read(&mut f.index, 1);
+        assert_eq!(f.index.messages().unwrap(), (2, 2));
+        assert_eq!(f.index.counts().unwrap(), (pieces, pieces));
+        assert_eq!(f.index.vectors_size().unwrap(), pieces * 256 * 4);
+
+        let file = f.dir.path().join("search.db");
+        let size = || std::fs::metadata(&file).unwrap().len();
+        let settle = "PRAGMA main.wal_checkpoint(TRUNCATE)";
+        f.index.conn.execute_batch(settle).unwrap();
+        let before = size();
+        f.index.forget_vectors().unwrap();
+        assert!(size() < before, "{} < {before}", size());
+        assert_eq!(f.index.vectors_size().unwrap(), 0);
+        assert_eq!(f.index.messages().unwrap(), (2, 0));
+        assert_eq!(keywords(&f.index, "short", &all()).len(), 1);
+        // Read again with the same model as with another.
+        read(&mut f.index, 100);
+        assert_eq!(f.index.messages().unwrap(), (2, 2));
     }
 
     #[test]

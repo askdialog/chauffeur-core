@@ -1,9 +1,11 @@
 //! Ollama, which serves the local models (story 52). The daemon finds it, starts `ollama serve`
 //! when a local chat, a pull or a delete needs it, and stops the one it started once no model has
 //! been loaded for a while. An Ollama someone else started is used as is and never stopped.
-//! The models are read from Ollama's manifests on disk, so listing them starts nothing.
+//! The models are read from Ollama's manifests on disk, so listing them starts nothing; search goes
+//! by what the Ollama that answers says it has (`look`). A download runs in the background
+//! (`install`, `pull`), or to its end for `search::setup`, which gives it up by dropping it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Mutex, Weak};
@@ -14,7 +16,7 @@ use chauffeur_protocol::client::{
     OllamaInstalling, OllamaModel, OllamaPull, OllamaRunning, OllamaStatus,
 };
 use chauffeur_protocol::model::AgentModel;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 
 use crate::{Daemon, Error, Result};
@@ -28,6 +30,11 @@ pub const CONTEXT_LENGTH: u32 = 65_536;
 const ADDRESS: &str = "127.0.0.1:11434";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 const PING_TIMEOUT: Duration = Duration::from_secs(2);
+const ONLINE_TIMEOUT: Duration = Duration::from_secs(5);
+/// A download that gives nothing new for this long has lost its connection.
+const STALLED: Duration = Duration::from_secs(30);
+/// Checking a model of many gigabytes, Ollama says nothing until it is done.
+const CHECKING: Duration = Duration::from_secs(600);
 const DEFAULT_REGISTRY: &str = "registry.ollama.ai";
 /// The Ollama Chauffeur installs: an upgrade changes it and the checksums of `release_for` together.
 pub const VERSION: &str = "0.40.11";
@@ -67,6 +74,24 @@ pub fn codex_env(
     }
     Ok(())
 }
+
+/// What was downloaded for someone who may want its room back: `removable` and `remove` look at
+/// nothing else, for the models' folder is also that of the user's own Ollama.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Downloads {
+    /// Chauffeur's own Ollama.
+    pub program: bool,
+    /// Only a successful pull gives permission to delete the installed model.
+    #[serde(default)]
+    pub installed: BTreeSet<String>,
+    #[serde(alias = "models")]
+    pub partial: BTreeMap<String, Vec<String>>,
+}
+
+/// A download whose connection was lost: silent for too long, or closed before the end.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Cut(String);
 
 /// One of Ollama's release archives for `VERSION`, as GitHub publishes it.
 #[derive(Clone, Debug)]
@@ -136,6 +161,10 @@ pub struct Ollama {
     /// The `ollama serve` the daemon started.
     child: tokio::sync::Mutex<Option<Child>>,
     pulls: Mutex<BTreeMap<String, OllamaPull>>,
+    /// What the Ollama that answers said it has, wherever it keeps it; none when none answered.
+    served: Mutex<Option<Vec<OllamaModel>>>,
+    /// How long a download may give nothing new.
+    patience: Mutex<Duration>,
     installing: Mutex<Option<OllamaInstalling>>,
     /// Where releases are downloaded from, and the archive to take; tests serve their own.
     releases: Mutex<(String, Option<Release>)>,
@@ -153,6 +182,8 @@ impl Ollama {
             models: Mutex::new(None),
             child: tokio::sync::Mutex::new(None),
             pulls: Mutex::new(BTreeMap::new()),
+            served: Mutex::new(None),
+            patience: Mutex::new(STALLED),
             installing: Mutex::new(None),
             releases: Mutex::new((
                 RELEASES.into(),
@@ -162,7 +193,8 @@ impl Ollama {
         }
     }
 
-    /// Tests run a fake Ollama at another address, with its models in a folder of theirs.
+    /// Tests run a fake Ollama at another address, with its models in a folder of theirs, instead of
+    /// the one of the machine; none is installed while `binary` is not there.
     pub fn use_binary(&self, binary: PathBuf, address: &str, models: PathBuf) {
         *self.binary.lock().unwrap() = Some(binary);
         *self.address.lock().unwrap() = address.into();
@@ -174,6 +206,11 @@ impl Ollama {
         *self.releases.lock().unwrap() = (base.into(), Some(release));
     }
 
+    /// Tests wait less for a download that stops coming.
+    pub fn assume_stalled_after(&self, patience: Duration) {
+        *self.patience.lock().unwrap() = patience;
+    }
+
     fn d(&self) -> std::sync::Arc<Daemon> {
         self.daemon.upgrade().expect("daemon alive")
     }
@@ -183,23 +220,21 @@ impl Ollama {
     }
 
     fn executable(&self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
-        if let Some(binary) = self.binary.lock().unwrap().clone() {
-            return Some(binary);
-        }
-        own_executable(&self.d().paths.home).or_else(|| find(env))
+        own_executable(&self.d().paths.home).or_else(|| match &*self.binary.lock().unwrap() {
+            Some(binary) => is_executable(binary).then(|| binary.clone()),
+            None => find(env),
+        })
     }
 
-    fn models_dir(&self, env: &BTreeMap<String, String>) -> PathBuf {
-        if let Some(dir) = self.models.lock().unwrap().clone() {
-            return dir;
-        }
-        models_dir(env)
+    /// Where an Ollama the daemon starts keeps its models.
+    pub fn models_folder(&self) -> PathBuf {
+        let tests = self.models.lock().unwrap().clone();
+        tests.unwrap_or_else(|| models_dir(&self.d().shell_env.vars()))
     }
 
     /// The models on disk, as Codex's catalog lists them.
     pub fn agent_models(&self) -> Vec<AgentModel> {
-        let env = self.d().shell_env.vars();
-        models_on_disk(&self.models_dir(&env))
+        models_on_disk(&self.models_folder())
             .into_iter()
             // Search's embedding models give vectors, not answers.
             .filter(|model| !model.name.contains("embed"))
@@ -234,27 +269,74 @@ impl Ollama {
             executable: executable.map(|path| path.display().to_string()),
             own,
             version: VERSION.into(),
-            download_size: self.releases.lock().unwrap().1.as_ref().map(|r| r.size),
+            download_size: self.download_size(),
             install: install_command().into(),
             installing: self.installing.lock().unwrap().clone(),
             running,
-            models: models_on_disk(&self.models_dir(&env)),
+            models: models_on_disk(&self.models_folder()),
             pulls: self.pulls.lock().unwrap().values().cloned().collect(),
         }
     }
 
-    /// Whether `model` is on disk (`name` and `name:latest` are the same).
+    /// Whether `model` is there for the Ollama in use, as of the last `look`.
     pub fn has_model(&self, model: &str) -> bool {
-        let env = self.d().shell_env.vars();
-        let model = model.strip_suffix(":latest").unwrap_or(model);
-        models_on_disk(&self.models_dir(&env))
-            .iter()
-            .any(|known| known.name == model)
+        self.models().iter().any(|known| is_named(known, model))
+    }
+
+    /// The models of the Ollama that answered the last `look`, else those on disk.
+    fn models(&self) -> Vec<OllamaModel> {
+        let served = self.served.lock().unwrap().clone();
+        served.unwrap_or_else(|| models_on_disk(&self.models_folder()))
+    }
+
+    /// Asks the Ollama that answers, if any, for its models. The user's own may keep them where
+    /// nothing here looks: the service of a Linux machine has a folder under its own account.
+    pub async fn look(&self) {
+        #[derive(Deserialize)]
+        struct Tags {
+            #[serde(default)]
+            models: Option<Vec<OllamaModel>>,
+        }
+        let asked = self.http.get(self.url("/api/tags")).timeout(PING_TIMEOUT);
+        let served = match asked.send().await {
+            Ok(answer) if answer.status().is_success() => answer.json::<Tags>().await.ok(),
+            // Busy, it still has what it had.
+            Err(error) if error.is_timeout() => return,
+            _ => None,
+        };
+        let served = served.map(|tags| {
+            let mut models = tags.models.unwrap_or_default();
+            for model in &mut models {
+                if let Some(name) = model.name.strip_suffix(":latest") {
+                    model.name = name.into();
+                }
+            }
+            models
+        });
+        *self.served.lock().unwrap() = served;
     }
 
     /// Whether an Ollama can be run: found, or Chauffeur's own.
     pub fn installed(&self) -> bool {
         self.executable(&self.d().shell_env.vars()).is_some()
+    }
+
+    /// Whether the one that runs is Chauffeur's own.
+    pub fn own(&self) -> bool {
+        own_executable(&self.d().paths.home).is_some()
+    }
+
+    /// The size of the download of Chauffeur's own; none where it cannot install it.
+    pub fn download_size(&self) -> Option<u64> {
+        let releases = self.releases.lock().unwrap();
+        releases.1.as_ref().map(|release| release.size)
+    }
+
+    /// Whether the internet is there: whatever the releases' site answers will do.
+    pub async fn online(&self) -> bool {
+        let site = self.releases.lock().unwrap().0.clone();
+        let asked = self.http.head(site).timeout(ONLINE_TIMEOUT);
+        asked.send().await.is_ok()
     }
 
     /// The vectors of `inputs` from an embedding model, through an Ollama that answers already
@@ -374,7 +456,7 @@ impl Ollama {
         })?;
         let log = crate::paths::open_private_log(&daemon.paths.logs_dir.join("ollama.log"))?;
         let address = self.address.lock().unwrap().clone();
-        let models = self.models_dir(&env);
+        let models = self.models_folder();
         let child = Command::new(&binary)
             .arg("serve")
             .current_dir(&daemon.paths.home)
@@ -405,13 +487,7 @@ impl Ollama {
         if !self.ours_alive().await {
             return;
         }
-        let pulling = self
-            .pulls
-            .lock()
-            .unwrap()
-            .values()
-            .any(|pull| pull.error.is_none());
-        if pulling || self.models_loaded().await {
+        if self.pulls_run() || self.models_loaded().await {
             *self.unused_since.lock().unwrap() = None;
             return;
         }
@@ -457,46 +533,90 @@ impl Ollama {
 
     /// Starts pulling `model` in the background; `status` follows it.
     pub fn pull(&self, model: &str) -> Result<()> {
-        check_name(model)?;
-        {
-            let mut pulls = self.pulls.lock().unwrap();
-            if pulls.get(model).is_some_and(|pull| pull.error.is_none()) {
-                return Err(Error::Conflict(format!(
-                    "{model} is already being downloaded"
-                )));
-            }
-            pulls.insert(
-                model.into(),
-                OllamaPull {
-                    model: model.into(),
-                    status: "starting Ollama".into(),
-                    completed: 0,
-                    total: 0,
-                    error: None,
-                },
-            );
-        }
-        let daemon = self.d();
-        let model = model.to_string();
-        tokio::spawn(async move {
-            let result = daemon.ollama.run_pull(&model).await;
-            let mut pulls = daemon.ollama.pulls.lock().unwrap();
-            match result {
-                Ok(()) => {
-                    pulls.remove(&model);
-                }
-                Err(error) => {
-                    tracing::warn!(%error, model, "could not pull the model");
-                    if let Some(pull) = pulls.get_mut(&model) {
-                        pull.error = Some(format!("{error:#}"));
-                    }
-                }
-            }
-        });
+        self.begin_pull(model)?;
+        let (daemon, model) = (self.d(), model.to_string());
+        tokio::spawn(async move { daemon.ollama.finish_pull(&model, |_| {}).await });
         Ok(())
     }
 
-    async fn run_pull(&self, model: &str) -> anyhow::Result<()> {
+    /// As `pull`, until the model is there, or `Cut` once nothing new comes: whoever asked takes it
+    /// up again. `file` is told the digest of each of its files, again and again.
+    pub async fn pull_now(&self, model: &str, file: impl FnMut(&str)) -> Result<()> {
+        self.begin_pull(model)?;
+        tokio::select! {
+            pulled = self.finish_pull(model, file) => pulled,
+            () = self.stalls(model) => {
+                Err(anyhow::Error::from(Cut(format!("nothing more came of {model}"))).into())
+            }
+        }
+    }
+
+    /// Returns once the download of `model` has said nothing new for too long.
+    async fn stalls(&self, model: &str) {
+        let patience = *self.patience.lock().unwrap();
+        let mut last = (self.pulling(model), Instant::now());
+        loop {
+            tokio::time::sleep(patience / 10).await;
+            let now = self.pulling(model);
+            if now != last.0 {
+                last = (now, Instant::now());
+                continue;
+            }
+            let checking = now.is_some_and(|pull| pull.status.starts_with("verifying"));
+            if last.1.elapsed() >= if checking { CHECKING } else { patience } {
+                return;
+            }
+        }
+    }
+
+    fn begin_pull(&self, model: &str) -> Result<()> {
+        check_name(model)?;
+        let mut pulls = self.pulls.lock().unwrap();
+        if pulls.get(model).is_some_and(|pull| pull.error.is_none()) {
+            return Err(Error::Conflict(format!(
+                "{model} is already being downloaded"
+            )));
+        }
+        pulls.insert(
+            model.into(),
+            OllamaPull {
+                model: model.into(),
+                status: "starting Ollama".into(),
+                completed: 0,
+                total: 0,
+                error: None,
+            },
+        );
+        Ok(())
+    }
+
+    async fn finish_pull(&self, model: &str, file: impl FnMut(&str)) -> Result<()> {
+        // Done or given up, it goes; failed, it stays with its error.
+        let _over = OnDrop(|| {
+            let mut pulls = self.pulls.lock().unwrap();
+            pulls.retain(|name, pull| name != model || pull.error.is_some());
+        });
+        let result = self.run_pull(model, file).await;
+        self.look().await;
+        if let Err(error) = &result {
+            tracing::warn!(%error, model, "could not pull the model");
+            if let Some(pull) = self.pulls.lock().unwrap().get_mut(model) {
+                pull.error = Some(format!("{error:#}"));
+            }
+        }
+        Ok(result?)
+    }
+
+    /// The download of `model` under way, if any.
+    pub fn pulling(&self, model: &str) -> Option<OllamaPull> {
+        let pulls = self.pulls.lock().unwrap();
+        pulls
+            .get(model)
+            .filter(|pull| pull.error.is_none())
+            .cloned()
+    }
+
+    async fn run_pull(&self, model: &str, mut file: impl FnMut(&str)) -> anyhow::Result<()> {
         self.ensure().await?;
         let mut response = self
             .http
@@ -511,18 +631,27 @@ impl Ollama {
             pending.extend_from_slice(&chunk);
             while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = pending.drain(..=end).collect();
-                self.progress(model, &line)?;
+                if let Some(digest) = self.progress(model, &line)? {
+                    file(&digest);
+                }
             }
         }
-        self.progress(model, &pending)
+        self.progress(model, &pending)?;
+        let last = self.pulling(model).map(|pull| pull.status);
+        if last.as_deref() != Some("success") {
+            anyhow::bail!(Cut(format!("Ollama stopped before the end of {model}")));
+        }
+        Ok(())
     }
 
-    /// One line of `/api/pull`'s answer: progress, or the error that ends it.
-    fn progress(&self, model: &str, line: &[u8]) -> anyhow::Result<()> {
+    /// One line of `/api/pull`'s answer: progress, with the digest of the file it is on if any, or
+    /// the error that ends it.
+    fn progress(&self, model: &str, line: &[u8]) -> anyhow::Result<Option<String>> {
         #[derive(Deserialize)]
         struct Progress {
             #[serde(default)]
             status: String,
+            digest: Option<String>,
             #[serde(default)]
             completed: u64,
             #[serde(default)]
@@ -530,7 +659,7 @@ impl Ollama {
             error: Option<String>,
         }
         if line.trim_ascii().is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let progress: Progress =
             serde_json::from_slice(line).context("reading Ollama's progress")?;
@@ -542,44 +671,63 @@ impl Ollama {
             pull.completed = progress.completed;
             pull.total = progress.total;
         }
-        Ok(())
+        Ok(progress.digest)
     }
 
     /// Starts installing Chauffeur's own Ollama in the background; `status` follows it.
     pub fn install(&self) -> Result<()> {
+        let release = self.begin_install()?;
+        let daemon = self.d();
+        tokio::spawn(async move { daemon.ollama.finish_install(&release).await });
+        Ok(())
+    }
+
+    /// As `install`, until it is there.
+    pub async fn install_now(&self) -> Result<()> {
+        let release = self.begin_install()?;
+        self.finish_install(&release).await
+    }
+
+    fn begin_install(&self) -> Result<Release> {
         let release = self.releases.lock().unwrap().1.clone().ok_or_else(|| {
             Error::BadRequest(format!(
                 "Chauffeur installs Ollama on macOS and on Linux (x86_64, arm64) only: install it with `{}`",
                 install_command()
             ))
         })?;
-        {
-            let mut installing = self.installing.lock().unwrap();
-            if installing.as_ref().is_some_and(|step| step.error.is_none()) {
-                return Err(Error::Conflict("Ollama is already being installed".into()));
-            }
-            *installing = Some(OllamaInstalling {
-                phase: "downloading".into(),
-                completed: 0,
-                total: release.size,
-                error: None,
-            });
+        let mut installing = self.installing.lock().unwrap();
+        if installing.as_ref().is_some_and(|step| step.error.is_none()) {
+            return Err(Error::Conflict("Ollama is already being installed".into()));
         }
-        let daemon = self.d();
-        tokio::spawn(async move {
-            let result = daemon.ollama.run_install(&release).await;
-            let mut installing = daemon.ollama.installing.lock().unwrap();
-            match result {
-                Ok(()) => *installing = None,
-                Err(error) => {
-                    tracing::warn!(%error, "could not install ollama");
-                    if let Some(step) = installing.as_mut() {
-                        step.error = Some(format!("{error:#}"));
-                    }
-                }
-            }
+        *installing = Some(OllamaInstalling {
+            phase: "downloading".into(),
+            completed: 0,
+            total: release.size,
+            error: None,
         });
-        Ok(())
+        Ok(release)
+    }
+
+    async fn finish_install(&self, release: &Release) -> Result<()> {
+        // Done or given up, it goes; failed, it stays with its error.
+        let _over = OnDrop(|| {
+            let mut installing = self.installing.lock().unwrap();
+            installing.take_if(|step| step.error.is_none());
+        });
+        let result = self.run_install(release).await;
+        if let Err(error) = &result {
+            tracing::warn!(%error, "could not install ollama");
+            if let Some(step) = self.installing.lock().unwrap().as_mut() {
+                step.error = Some(format!("{error:#}"));
+            }
+        }
+        Ok(result?)
+    }
+
+    /// Chauffeur's own Ollama being installed, if it is.
+    pub fn being_installed(&self) -> Option<OllamaInstalling> {
+        let installing = self.installing.lock().unwrap();
+        installing.clone().filter(|step| step.error.is_none())
     }
 
     fn installing(&self, phase: &str, completed: u64, total: u64) {
@@ -591,37 +739,54 @@ impl Ollama {
     }
 
     async fn run_install(&self, release: &Release) -> anyhow::Result<()> {
-        use sha2::Digest;
         use tokio::io::AsyncWriteExt;
-        let root = self.d().paths.home.join("ollama");
+        let root = self.own_dir();
         std::fs::create_dir_all(&root)?;
-        let download = root.join(format!(".download-{}", release.name));
+        let download = root.join(format!(".download-{VERSION}-{}", release.name));
         let url = format!(
             "{}/v{VERSION}/{}",
             self.releases.lock().unwrap().0,
             release.name
         );
-        let mut response = self
-            .http
-            .get(&url)
-            .send()
-            .await
-            .with_context(|| format!("downloading {url}"))?
-            .error_for_status()?;
-        let total = response.content_length().unwrap_or(release.size);
-        let mut file = tokio::fs::File::create(&download).await?;
-        let mut hasher = sha2::Sha256::new();
-        let mut completed = 0;
-        while let Some(chunk) = response.chunk().await? {
-            hasher.update(&chunk);
-            file.write_all(&chunk).await?;
-            completed += chunk.len() as u64;
+        let total = release.size;
+        // A download cut short goes on from where it stopped.
+        let mut completed = std::fs::metadata(&download).map_or(0, |kept| kept.len());
+        if completed < total {
+            let lost = |_| Cut(format!("nothing more came from {url}"));
+            let rest = format!("bytes={completed}-");
+            let asked = self.http.get(&url).header("range", rest).send();
+            let mut response = tokio::time::timeout(STALLED, asked)
+                .await
+                .map_err(lost)?
+                .with_context(|| format!("downloading {url}"))?
+                .error_for_status()?;
+            if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                // The server gives it whole again.
+                completed = 0;
+            }
+            let mut file = if completed > 0 {
+                let mut kept = tokio::fs::OpenOptions::new();
+                kept.append(true).open(&download).await?
+            } else {
+                tokio::fs::File::create(&download).await?
+            };
             self.installing("downloading", completed, total);
+            while let Some(chunk) = tokio::time::timeout(STALLED, response.chunk())
+                .await
+                .map_err(lost)??
+            {
+                file.write_all(&chunk).await?;
+                completed += chunk.len() as u64;
+                self.installing("downloading", completed, total);
+            }
+            file.flush().await?;
         }
-        file.flush().await?;
-        drop(file);
         self.installing("checking", completed, total);
-        if hex::encode(hasher.finalize()) != release.sha256 {
+        let checksum = {
+            let download = download.clone();
+            tokio::task::spawn_blocking(move || crate::update::sha256_of(&download)).await??
+        };
+        if checksum != release.sha256 {
             let _ = std::fs::remove_file(&download);
             anyhow::bail!(
                 "the download of {} does not match its published checksum: try again",
@@ -641,9 +806,11 @@ impl Ollama {
             std::fs::remove_dir_all(&dir)?;
         }
         std::fs::rename(&unpacked, &dir)?;
-        for (name, path) in entries(&root, true) {
-            if name != VERSION {
-                let _ = std::fs::remove_dir_all(path);
+        // Another version, or what a daemon stopped halfway left.
+        for entry in std::fs::read_dir(&root)?.flatten() {
+            if entry.file_name() != VERSION {
+                let path = entry.path();
+                let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
             }
         }
         tracing::info!(version = VERSION, dir = %dir.display(), "ollama installed");
@@ -660,6 +827,7 @@ impl Ollama {
             .send()
             .await
             .context("asking Ollama to delete the model")?;
+        self.look().await;
         match response.status() {
             status if status.is_success() => Ok(()),
             reqwest::StatusCode::NOT_FOUND => {
@@ -668,6 +836,103 @@ impl Ollama {
             status => Err(anyhow::anyhow!("Ollama answered {status} to deleting {model}").into()),
         }
     }
+
+    /// What `remove` gives back, in bytes, as of the last `look`.
+    pub fn removable(&self, downloads: &Downloads) -> u64 {
+        let models = self.models();
+        let (theirs, others): (Vec<_>, Vec<_>) = models
+            .iter()
+            .partition(|known| downloads.installed.iter().any(|name| is_named(known, name)));
+        // Ollama itself deletes a model.
+        let mut size = match self.installed() {
+            true => theirs.iter().map(|model| model.size).sum(),
+            false => 0,
+        };
+        let unfinished = self.unfinished(downloads);
+        size += unfinished.iter().map(|path| disk_usage(path)).sum::<u64>();
+        if downloads.program && others.is_empty() {
+            size += disk_usage(&self.own_dir());
+        }
+        size
+    }
+
+    /// Deletes what is left of `downloads`, and gives what has to stay: Chauffeur's own Ollama while
+    /// another model needs it, a model without an Ollama to delete it.
+    pub async fn remove(&self, mut downloads: Downloads) -> Result<Downloads> {
+        self.look().await;
+        let unfinished = self.unfinished(&downloads);
+        downloads.partial.clear();
+        for model in std::mem::take(&mut downloads.installed) {
+            if self.has_model(&model) {
+                if self.installed() {
+                    self.delete(&model).await?;
+                } else {
+                    downloads.installed.insert(model);
+                }
+            }
+        }
+        let busy = self.being_installed().is_some() || self.pulls_run();
+        let program_goes = downloads.program && !busy && self.models().is_empty();
+        if program_goes {
+            self.shutdown().await;
+        }
+        for path in unfinished {
+            std::fs::remove_file(path)?;
+        }
+        if program_goes && self.own_dir().exists() {
+            std::fs::remove_dir_all(self.own_dir())?;
+        }
+        downloads.program &= !program_goes;
+        Ok(downloads)
+    }
+
+    fn own_dir(&self) -> PathBuf {
+        self.d().paths.home.join("ollama")
+    }
+
+    /// The files Ollama keeps of the models of `downloads` cut short, to go on with them; not those
+    /// of a model being downloaded again, from Settings › Agents & models.
+    fn unfinished(&self, downloads: &Downloads) -> Vec<PathBuf> {
+        let still = downloads.partial.iter();
+        let still = still.filter(|(model, _)| self.pulling(model).is_none());
+        let kept: Vec<String> = still
+            .flat_map(|(_, digests)| digests)
+            .map(|digest| format!("{}-partial", digest.replace(':', "-")))
+            .collect();
+        entries(&self.models_folder().join("blobs"), false)
+            .into_iter()
+            .filter(|(name, _)| kept.iter().any(|file| name.starts_with(file)))
+            .map(|(_, path)| path)
+            .collect()
+    }
+
+    fn pulls_run(&self) -> bool {
+        let pulls = self.pulls.lock().unwrap();
+        pulls.values().any(|pull| pull.error.is_none())
+    }
+}
+
+/// Does `0` once dropped, at the end or halfway.
+struct OnDrop<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+/// `name` and `name:latest` are the same.
+fn is_named(known: &OllamaModel, model: &str) -> bool {
+    known.name == model.strip_suffix(":latest").unwrap_or(model)
+}
+
+/// What a file, or all of a folder, takes on the disk: an unfinished download has its whole length
+/// from the start.
+fn disk_usage(path: &Path) -> u64 {
+    use walkdir::os::unix::MetadataExt;
+    let entries = walkdir::WalkDir::new(path).into_iter().flatten();
+    let sizes = entries.filter_map(|entry| Some(entry.metadata().ok()?.blocks() * 512));
+    sizes.sum()
 }
 
 /// Stops an `ollama serve` and what it started (its runners), giving it a moment to unload.
@@ -827,7 +1092,7 @@ fn model_name(registry: &str, namespace: &str, name: &str, tag: &str) -> String 
     model
 }
 
-fn size_label(bytes: u64) -> String {
+pub(crate) fn size_label(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1e9)
 }
 
