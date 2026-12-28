@@ -3999,6 +3999,46 @@ async fn a_restart_keeps_what_the_agent_did_not_get_and_asks_about_what_it_may_h
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_message_stays_unsent_when_its_delivery_cannot_be_recorded() {
+    let f = fixture(64380);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("unsent".into()),
+            explore: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_chat(d, &ws.id).await.id;
+    d.chats.send(&chat, "first").await.unwrap();
+    reads(d, &chat, "first");
+    d.store
+        .with(|c| {
+            c.execute_batch(
+                "CREATE TRIGGER refuse_doubt BEFORE UPDATE OF undelivered ON chats
+         WHEN json_extract(NEW.undelivered, '$[0].in_doubt') = 1
+         BEGIN SELECT RAISE(ABORT, 'write refused'); END;",
+            )
+        })
+        .unwrap();
+
+    let error = d.chats.send(&chat, "hello").await.unwrap_err();
+    assert!(error.to_string().contains("write refused"), "{error}");
+    assert!(
+        notices(d, &chat)
+            .iter()
+            .any(|notice| notice.contains("write refused"))
+    );
+    assert_eq!(given_to(d, &f.root, &chat), ["first"]);
+    assert_eq!(not_received(d, &chat), [("hello".into(), false)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_message_given_to_agents_that_go_without_a_word_is_in_doubt_and_given_to_no_other() {
     let f = fixture(64280);
     let d = &f.daemon;

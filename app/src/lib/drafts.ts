@@ -15,10 +15,12 @@ type Store = Pick<Storage, "getItem" | "setItem">;
 /** A message the daemon was asked to send, and how: asked for again under its `id`, it goes once. */
 export type Send = { id: string; mode: SendMode };
 
+type SavedDraft = string | { text: string; send: Send };
+
 const idsOf = (files: PendingImage[]) => files.map((file) => file.id).join();
 
 export class Drafts {
-  private texts: Record<string, string>;
+  private texts: Record<string, string> = {};
   private attached = new Map<string, PendingImage[]>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Map<string, Set<(text: string) => void>>();
@@ -27,9 +29,17 @@ export class Drafts {
 
   constructor(private storage: Store | null) {
     try {
-      this.texts = JSON.parse(storage?.getItem(KEY) ?? "{}") ?? {};
+      const saved: Record<string, SavedDraft> = JSON.parse(storage?.getItem(KEY) ?? "{}") ?? {};
+      for (const [key, draft] of Object.entries(saved)) {
+        if (typeof draft === "string") this.texts[key] = draft;
+        else {
+          this.texts[key] = draft.text;
+          this.lost.set(key, { ...draft.send, text: draft.text, files: "" });
+        }
+      }
     } catch {
       this.texts = {};
+      this.lost.clear();
     }
   }
 
@@ -91,7 +101,12 @@ export class Drafts {
   flush() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    this.storage?.setItem(KEY, JSON.stringify(this.texts));
+    const saved: Record<string, SavedDraft> = { ...this.texts };
+    for (const [key, { text, files, id, mode }] of this.lost) {
+      // Attachments do not survive a restart, so the restored payload would differ.
+      if (!files && saved[key] === text) saved[key] = { text, send: { id, mode } };
+    }
+    this.storage?.setItem(KEY, JSON.stringify(saved));
   }
 }
 

@@ -1027,7 +1027,7 @@ impl ChatManager {
         self.ensure_ollama(&chat).await?;
         let mut sent = false;
         if self.is_live(&chat.id) {
-            self.asked(&chat.id, message_id);
+            self.asked(&chat, message_id)?;
             let given = self
                 .sidecar
                 .call(SidecarCall::SessionSend(SessionSendParams {
@@ -1325,7 +1325,7 @@ impl ChatManager {
         if self.is_live(&chat.id) {
             if let Some(text) = prompt {
                 if let Some(message_id) = &message_id {
-                    self.asked(&chat.id, message_id);
+                    self.asked(chat, message_id)?;
                 }
                 self.sidecar
                     .call(SidecarCall::SessionSend(SessionSendParams {
@@ -1514,7 +1514,7 @@ impl ChatManager {
         self.effective_modes.lock().unwrap().remove(&chat.id);
         self.mcp_servers.lock().unwrap().remove(&chat.id);
         if let Some(message_id) = message_id {
-            self.asked(&chat.id, &message_id);
+            self.asked(chat, &message_id)?;
         }
         let started = self
             .sidecar

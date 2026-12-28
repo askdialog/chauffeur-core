@@ -78,20 +78,28 @@ impl ChatManager {
 
     /// Before the agents' process is asked to give the message: in doubt from then on, whatever
     /// stops, until it says what became of it or refuses it.
-    pub(super) fn asked(&self, chat_id: &str, message_id: &str) {
-        if let Some(messages) = self.underway.lock().unwrap().get_mut(chat_id)
-            && let Some(message) = messages.get_mut(message_id)
-        {
-            message.asked = true;
-        }
-        let recorded = self.d().store.change_undelivered(chat_id, |messages| {
+    pub(super) fn asked(&self, chat: &ChatInfo, message_id: &str) -> Result<()> {
+        let recorded = self.d().store.change_undelivered(&chat.id, |messages| {
             for message in messages.iter_mut().filter(|m| m.message_id == message_id) {
                 message.in_doubt = true;
             }
         });
         if let Err(error) = recorded {
-            tracing::warn!(%error, chat = chat_id, "could not record that an agent is given a message");
+            let reason = format!(
+                "Could not save the message's delivery status, try sending again: {error:#}"
+            );
+            // A failed session start already reports its error in the chat.
+            if self.is_live(&chat.id) {
+                self.notice(chat, NoticeLevel::Error, reason.clone());
+            }
+            return Err(Error::Unavailable(reason));
         }
+        if let Some(messages) = self.underway.lock().unwrap().get_mut(&chat.id)
+            && let Some(message) = messages.get_mut(message_id)
+        {
+            message.asked = true;
+        }
+        Ok(())
     }
 
     /// The agent has the message, or the user took it back.
