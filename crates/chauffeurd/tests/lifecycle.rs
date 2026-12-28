@@ -18373,22 +18373,32 @@ async fn a_shared_workspace_reaches_its_guests_and_a_suggestion_is_sent_as_the_o
         Some(vec![chat.id.clone(), later.id.clone()])
     );
     guests_see(&[&chat.id, &later.id]).await;
-    let later_history: Vec<chauffeur_protocol::events::EventEnvelope> = http
-        .get(format!(
-            "{base}/v1/workspace-shares/{}/chats/{}/events",
-            share.id, later.id
-        ))
-        .header("cookie", &bob)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(later_history.iter().any(|e| matches!(
-        &e.event,
-        Event::Chat { event: ChatEvent::UserMessage { text, .. }, .. } if text == "NEW PRIVATE CHAT"
-    )), "a chat added comes with its history");
+    // Its history follows its name: guests looking are told when it is there.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let later_history: Vec<chauffeur_protocol::events::EventEnvelope> = http
+                .get(format!(
+                    "{base}/v1/workspace-shares/{}/chats/{}/events",
+                    share.id, later.id
+                ))
+                .header("cookie", &bob)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if later_history.iter().any(|e| matches!(
+                &e.event,
+                Event::Chat { event: ChatEvent::UserMessage { text, .. }, .. } if text == "NEW PRIVATE CHAT"
+            )) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("a chat added comes with its history");
     let all = d
         .workspace_shares
         .update(&reshare(None, Some(true)))

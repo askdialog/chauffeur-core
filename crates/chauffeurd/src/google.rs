@@ -118,6 +118,44 @@ pub fn redirect_params(request: &str) -> (Option<String>, Option<String>, Option
     (code, state, error)
 }
 
+/// The page the browser is left on once Google sent the user back. It loads nothing: the server that
+/// gives it is gone right after.
+fn left_in_the_browser(signed_in: bool) -> String {
+    let (title, text, tone, sign) = if signed_in {
+        (
+            "You are signed in",
+            "You can close this tab and go back to Chauffeur.",
+            "#4cc38a",
+            "M5 12.5l4.5 4.5L19 7.5",
+        )
+    } else {
+        (
+            "The sign-in did not go through",
+            "Go back to Chauffeur and try again.",
+            "#f0b545",
+            "M12 6.5v7M12 17.5v.01",
+        )
+    };
+    let mark = include_str!("../../../app/src-tauri/icons/source.svg");
+    // Given here: the browser would ask for it once the server is gone.
+    let icon = base64::engine::general_purpose::STANDARD.encode(mark);
+    format!(
+        r##"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Chauffeur</title><link rel="icon" href="data:image/svg+xml;base64,{icon}">
+<style>
+:root{{color-scheme:dark}}
+body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f0f11;color:#e4e4e7;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}}
+main{{padding:24px 24px 12vh;text-align:center}}
+.mark{{position:relative;width:88px;height:88px;margin:0 auto 20px}}
+.mark>svg:first-child{{width:88px;height:88px}}
+.sign{{position:absolute;right:2px;bottom:2px;width:16px;height:16px;padding:5px;border-radius:50%;background:{tone};border:3px solid #0f0f11;fill:none;stroke:#0f0f11;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}}
+h1{{margin:0 0 6px;font-size:22px;font-weight:600;line-height:1.3;letter-spacing:-.3px}}
+p{{margin:0;color:#a0a0a8}}
+</style></head>
+<body><main><div class="mark" aria-hidden="true">{mark}<svg class="sign" viewBox="0 0 24 24"><path d="{sign}"/></svg></div><h1>{title}</h1><p>{text}</p></main></body></html>"##
+    )
+}
+
 /// An ID token's claims. Not a check of the token: the servers it is sent to verify it.
 fn claims_of(id_token: &str) -> Option<serde_json::Value> {
     let payload = id_token.split('.').nth(1)?;
@@ -215,13 +253,9 @@ impl Client {
                     continue;
                 }
                 let ok = error.is_none() && got_state.as_deref() == Some(state.as_str());
-                let page = if ok {
-                    "Signed in to Chauffeur. You can close this tab."
-                } else {
-                    "The sign-in did not go through. Go back to Chauffeur and try again."
-                };
+                let page = left_in_the_browser(ok);
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
                     page.len()
                 );
                 let _ = stream.write_all(response.as_bytes()).await;
@@ -299,6 +333,19 @@ mod tests {
             redirect_params("GET /favicon.ico HTTP/1.1"),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn the_page_left_in_the_browser_says_how_it_went_and_loads_nothing() {
+        let (signed_in, failed) = (left_in_the_browser(true), left_in_the_browser(false));
+        assert!(signed_in.contains("<h1>You are signed in</h1>"));
+        assert!(failed.contains("<h1>The sign-in did not go through</h1>"));
+        for page in [signed_in, failed] {
+            assert!(page.starts_with("<!doctype html>"));
+            for loads in ["<script", "src=", "@import", "href=\"http", "url(http"] {
+                assert!(!page.contains(loads), "{loads}");
+            }
+        }
     }
 
     #[test]
