@@ -26781,6 +26781,78 @@ async fn activity_lists_what_the_user_wrote_in_the_window_and_where_each_chat_st
     assert!(unreadable.to_string().contains("RFC 3339"), "{unreadable}");
 }
 
+/// The user closed the page of a login, which waits for it still.
+#[tokio::test]
+async fn a_second_log_in_starts_the_login_again() {
+    let marker = tempfile::tempdir().unwrap();
+    let on = marker.path().join("svc-on");
+    let pids = marker.path().join("pids");
+    let f = fixture_with(
+        64040,
+        &format!(
+            r#"
+[repos.repo-a.sessions.svc]
+label = "Service (staging)"
+check = "test -f {on}"
+login = "echo $$ >> {pids}; n=$(($(wc -l < {pids}))); echo Open https://login.example/$n; [ $n = 3 ] || sleep 600; sleep 4; touch {on}"
+"#,
+            on = on.display(),
+            pids = pids.display()
+        ),
+    );
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams::default())
+        .await
+        .unwrap()
+        .workspace;
+    let login = async || d.sessions.login(d, &ws.id, "svc", false, None).await;
+
+    let closed = login().await.unwrap();
+    assert_eq!(closed.url.as_deref(), Some("https://login.example/1"));
+    // From two places at once: the page of the one stopped is not to be opened.
+    let started = || std::fs::read_to_string(&pids).unwrap();
+    let (stopped, again) = tokio::join!(login(), async {
+        while started().lines().count() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        login().await
+    });
+    let stopped = stopped.expect("no error to show");
+    assert_eq!((stopped.url, stopped.output.as_str()), (None, ""));
+    let again = again.expect("the user may log in again");
+    assert_eq!(again.url.as_deref(), Some("https://login.example/3"));
+    let runs = |pid: &str| {
+        // SAFETY: signal 0 only asks whether the process exists.
+        (unsafe { libc::kill(pid.parse().unwrap(), 0) }) == 0
+    };
+    let running: Vec<bool> = started().lines().map(runs).collect();
+    assert_eq!(
+        running,
+        [false, false, true],
+        "each made place for the next"
+    );
+    assert!(again.session.logging_in);
+
+    // What Chauffeur starts by itself leaves the one the user started alone.
+    let by_itself = d
+        .sessions
+        .login(d, &ws.id, "svc", false, Some("a request"))
+        .await
+        .unwrap();
+    assert_eq!((by_itself.url, by_itself.output.as_str()), (None, ""));
+
+    for _ in 0..100 {
+        let session = d.sessions.check(d, &ws.id, "svc").await.unwrap();
+        if session.state == LoginSessionState::Holds && !session.logging_in {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the session holds once the last login ended");
+}
+
 #[tokio::test]
 async fn declared_sessions_are_checked_and_a_login_gives_its_link_then_holds() {
     let marker = tempfile::tempdir().unwrap();
@@ -26840,12 +26912,6 @@ login_remote = "echo 'Open https://phone.example/device'; echo 'Code: PH0N'"
     assert_eq!(login.url.as_deref(), Some("https://login.example/device"));
     assert!(login.output.contains("Code: AB12"), "{}", login.output);
     assert!(login.session.logging_in);
-    let again = d
-        .sessions
-        .login(d, &ws.id, "svc", false, None)
-        .await
-        .unwrap_err();
-    assert!(again.to_string().contains("already running"), "{again}");
 
     let mut held = None;
     for _ in 0..50 {

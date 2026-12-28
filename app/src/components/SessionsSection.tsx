@@ -62,9 +62,9 @@ export function SessionsSection({ workspace, session }: { workspace: WorkspaceIn
                 {sessionStateText(item)}
               </span>
             </span>
-            {item.state !== "holds" && !item.logging_in && (
+            {item.state !== "holds" && (
               <Button size="sm" onClick={() => void login(item.name)} busy={loggingIn === item.name}>
-                Log in
+                {item.logging_in ? "Log in again" : "Log in"}
               </Button>
             )}
           </div>

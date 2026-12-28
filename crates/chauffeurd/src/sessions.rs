@@ -2,7 +2,7 @@
 //! (docs/adr/declared-sessions.md). Chauffeur runs the declared commands and reads only a check's
 //! exit status and `expires_at=` line, and what a login prints: it never reads a credential.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -14,6 +14,7 @@ use chauffeur_protocol::client::{
 use chauffeur_protocol::events::{ChatEvent, WorkspaceEvent};
 use chauffeur_protocol::model::{ChatInfo, ChatKind, ChatStatus};
 use tokio::io::AsyncBufReadExt;
+use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
 use crate::settings::{SessionDecl, SessionSpec, merge_sessions};
@@ -33,17 +34,26 @@ const AFTER_LINK: Duration = Duration::from_secs(2);
 const LOGIN_OUTPUT_LINES: usize = 20;
 /// How long a request to log in waits for the user.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// How long another login waits for the one it stops.
+const LOGIN_STOPS: Duration = Duration::from_secs(5);
 
 type Key = (String, String);
 
 #[derive(Default)]
 pub struct Sessions {
     checked: Mutex<HashMap<Key, Checked>>,
-    logging_in: Mutex<HashSet<Key>>,
+    logging_in: Mutex<HashMap<Key, Arc<Running>>>,
     /// The open request of each session that does not hold.
     requests: Mutex<HashMap<Key, Arc<Request>>>,
     /// Woken at each check, for the requests waiting on one.
     checked_again: tokio::sync::Notify,
+}
+
+/// A login under way: stopped to make place for another one, and what waits for its end.
+#[derive(Default)]
+struct Running {
+    stop: CancellationToken,
+    ended: CancellationToken,
 }
 
 /// A request asking the user to log in to a session: open until the session holds, the user
@@ -108,7 +118,9 @@ impl Sessions {
     }
 
     /// Starts the login and answers once it printed a link, or ended. It keeps running up to
-    /// `LOGIN_TIMEOUT`, then the session is checked again.
+    /// `LOGIN_TIMEOUT`, then the session is checked again. The user who asks again may have closed
+    /// its page: the one under way makes place for another. Chauffeur, which starts one by itself
+    /// for a request, leaves it alone.
     pub async fn login(
         self: &Arc<Self>,
         d: &Arc<Daemon>,
@@ -130,6 +142,11 @@ impl Sessions {
             }
         };
         let key = (row.id.clone(), session.name.clone());
+        let none_started = || LoginSessionLogin {
+            session: self.info(&row.id, &session),
+            url: None,
+            output: String::new(),
+        };
         if let Some(id) = automatic_request {
             let requests = self.requests.lock().unwrap();
             let pending = requests.get(&key).filter(|request| request.id == id);
@@ -141,35 +158,50 @@ impl Sessions {
                         .swap(true, std::sync::atomic::Ordering::Relaxed)
                 })
             {
-                return Ok(LoginSessionLogin {
-                    session: self.info(&row.id, &session),
-                    url: None,
-                    output: String::new(),
-                });
+                return Ok(none_started());
             }
         }
-        if !self.logging_in.lock().unwrap().insert(key.clone()) {
-            return Err(Error::Conflict(format!(
-                "a login of {} is already running",
-                session.spec.label
-            )));
+        let own = Arc::new(Running::default());
+        let before = {
+            let mut running = self.logging_in.lock().unwrap();
+            if automatic_request.is_some() && running.contains_key(&key) {
+                drop(running);
+                return Ok(none_started());
+            }
+            running
+                .insert(key.clone(), own.clone())
+                .inspect(|before| before.stop.cancel())
+        };
+        if let Some(before) = before {
+            // It may hold the port its page answers to.
+            let _ = tokio::time::timeout(LOGIN_STOPS, before.ended.cancelled()).await;
+        }
+        if own.stop.is_cancelled() {
+            self.ended(&key, &own);
+            return Ok(none_started());
         }
         let started = match Login::start(&command, &session.cwd, &session.env) {
             Ok(started) => started,
             Err(error) => {
-                self.logging_in.lock().unwrap().remove(&key);
+                self.ended(&key, &own);
                 return Err(Error::Internal(error.context("starting the login")));
             }
         };
         self.publish(d, &row.id, &session);
-        let (printed, finished) = started.first_words().await;
+        let (mut printed, finished) = started.first_words(own.stop.clone()).await;
+        if own.stop.is_cancelled() {
+            // Another one took its place: nobody is to open its page.
+            printed = Printed::default();
+        }
         let info = self.info(&row.id, &session);
         let sessions = self.clone();
         let daemon = d.clone();
         tokio::spawn(async move {
             finished.await;
-            sessions.logging_in.lock().unwrap().remove(&key);
-            sessions.run_check(&daemon, &row, &session).await;
+            // Another one took its place otherwise, whose end tells.
+            if sessions.ended(&key, &own) {
+                sessions.run_check(&daemon, &row, &session).await;
+            }
         });
         Ok(LoginSessionLogin {
             session: info,
@@ -344,6 +376,17 @@ impl Sessions {
         true
     }
 
+    /// A login ended, whatever stopped it; false when another one took its place.
+    fn ended(&self, key: &Key, own: &Arc<Running>) -> bool {
+        own.ended.cancel();
+        let mut running = self.logging_in.lock().unwrap();
+        let last = running.get(key).is_some_and(|it| Arc::ptr_eq(it, own));
+        if last {
+            running.remove(key);
+        }
+        last
+    }
+
     fn checked(&self, workspace_id: &str, name: &str) -> Option<Checked> {
         self.checked
             .lock()
@@ -358,7 +401,7 @@ impl Sessions {
             .logging_in
             .lock()
             .unwrap()
-            .contains(&(workspace_id.to_string(), session.name.clone()));
+            .contains_key(&(workspace_id.to_string(), session.name.clone()));
         LoginSessionInfo {
             name: session.name.clone(),
             label: session.spec.label.clone(),
@@ -564,9 +607,12 @@ impl Login {
     }
 
     /// What it printed until its link and a moment after, or until it ended; then a future that
-    /// ends with it, stopping it past `LOGIN_TIMEOUT`. Its output is never logged: a device code
-    /// is a secret until used.
-    async fn first_words(mut self) -> (Printed, impl Future<Output = ()> + Send + 'static) {
+    /// ends with it, stopping it at `stop` or past `LOGIN_TIMEOUT`. Its output is never logged: a
+    /// device code is a secret until used.
+    async fn first_words(
+        mut self,
+        stop: CancellationToken,
+    ) -> (Printed, impl Future<Output = ()> + Send + 'static) {
         let deadline = tokio::time::Instant::now() + LOGIN_TIMEOUT;
         let mut printed = Printed::default();
         let mut until = deadline;
@@ -574,6 +620,7 @@ impl Login {
             let line = tokio::select! {
                 line = self.lines.recv() => line,
                 _ = tokio::time::sleep_until(until) => break,
+                _ = stop.cancelled() => break,
             };
             let Some(line) = line else { break };
             if printed.url.is_none()
@@ -589,9 +636,11 @@ impl Login {
         let mut child = self.child;
         let finished = async move {
             let pgid = child.id().map(|pid| pid as i32);
-            let ended = tokio::time::timeout_at(deadline, child.wait())
-                .await
-                .is_ok();
+            let ended = tokio::select! {
+                _ = child.wait() => true,
+                _ = tokio::time::sleep_until(deadline) => false,
+                _ = stop.cancelled() => false,
+            };
             if let Some(pgid) = pgid {
                 // SAFETY: killpg only sends a signal, to the login's own group.
                 unsafe {
@@ -643,7 +692,7 @@ mod tests {
         )
         .unwrap();
         let started = Instant::now();
-        let (printed, finished) = login.first_words().await;
+        let (printed, finished) = login.first_words(CancellationToken::new()).await;
         assert_eq!(printed.url.as_deref(), Some("https://sso.example/device"));
         assert_eq!(
             printed.lines,
