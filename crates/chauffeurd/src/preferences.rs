@@ -351,6 +351,7 @@ pub async fn set(d: &Arc<Daemon>, update: SettingsUpdate) -> Result<AppSettings>
 
 /// `[search]`, by the settings window and by turning search by meaning on or off in one click.
 pub(crate) fn set_search(d: &Arc<Daemon>, update: SearchUpdate) -> Result<()> {
+    let previous = d.settings.get().search.embedding_model.clone();
     let model = update.embedding_model.map(|model| model.trim().to_string());
     if let Some(model) = model.as_deref().filter(|model| !model.is_empty()) {
         crate::ollama::check_name(model)?;
@@ -374,6 +375,9 @@ pub(crate) fn set_search(d: &Arc<Daemon>, update: SearchUpdate) -> Result<()> {
             }
         })
         .map_err(refused)?;
+    if previous != d.settings.get().search.embedding_model {
+        d.search.end_setup(d);
+    }
     d.search.wake();
     Ok(())
 }

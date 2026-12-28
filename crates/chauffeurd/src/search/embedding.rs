@@ -50,7 +50,8 @@ impl<'a> Embedding<'a> {
     /// What downloading it takes, in bytes, for the models we measured: what Ollama's registry
     /// gives on 2026-12-28.
     pub fn download_size(&self) -> Option<u64> {
-        match self.model.strip_suffix(":latest").unwrap_or(self.model) {
+        let name = self.model.rsplit('/').next().unwrap_or(self.model);
+        match name.strip_suffix(":latest").unwrap_or(name) {
             "embeddinggemma" | "embeddinggemma:300m" => Some(621_875_917),
             "qwen3-embedding:0.6b" => Some(639_150_592),
             _ => None,
@@ -91,6 +92,18 @@ enum Family {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qualified_models_keep_their_download_size() {
+        assert_eq!(
+            Embedding::new("library/embeddinggemma:latest").download_size(),
+            Some(621_875_917)
+        );
+        assert_eq!(
+            Embedding::new("library/qwen3-embedding:0.6b").download_size(),
+            Some(639_150_592)
+        );
+    }
 
     #[test]
     fn embeddinggemma_gets_its_task_prompts_and_others_plain_text() {

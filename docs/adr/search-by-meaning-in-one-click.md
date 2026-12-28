@@ -15,7 +15,7 @@ Asked by Justin 2026-12-27, decided with him 2026-12-28: a single button turns i
 - **One click does everything, in order**: turn the setting on if it was off, install Ollama if there is none, start it, download the model, read the history. In everyday words ("Downloading, 45%", "Reading your history, 12,000 of 60,000 messages"): neither Ollama nor the model is named, unless the user's own Ollama is what fails.
 - **The daemon does it, not the app.** Closing ⌘K or the app stops nothing, and a restarted daemon goes on. Words are found meanwhile, and what is already read is found by meaning.
 - **A failure says what to do**, and Try again takes up at the step that failed: what is there is not downloaded again. The room on the disk is checked before anything is downloaded.
-- On battery the history still waits for the charger, and the row says so.
+- On battery, at most one batch per pass goes to an already running Ollama. The row says when the rest waits for the charger.
 - **Settings › This Mac has the same row**, with Turn off, which offers to give the room back. Someone who turned it off is not offered it again in ⌘K.
 
 ## Consequences

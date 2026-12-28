@@ -4,7 +4,7 @@
 
 import type { SearchStatus } from "@chauffeur/protocol";
 import { X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { pageName } from "@/lib/settings";
 import { errorMessage } from "@/lib/rpc";
 import { type SetupRow, setupRow } from "@/lib/searchSetup";
@@ -14,17 +14,26 @@ import { Button, IconButton } from "./ui";
 /** The daemon's word on search by meaning, read again while it is on screen. */
 export function useSearchStatus() {
   const [status, setStatus] = useState<SearchStatus | null>(null);
-  useEffect(() => {
-    let stopped = false;
-    const read = () => client.call("search.status", {}).then(
-      (next) => { if (!stopped) setStatus(next); },
-      (error) => console.warn("the search's status", errorMessage(error)),
-    );
-    void read();
-    const timer = setInterval(() => void read(), 1500);
-    return () => { stopped = true; clearInterval(timer); };
+  const [error, setError] = useState<string | null>(null);
+  const revision = useRef(0);
+  const accept = useCallback((next: SearchStatus) => {
+    revision.current++;
+    setError(null);
+    setStatus(next);
   }, []);
-  return [status, setStatus] as const;
+  const read = useCallback(() => {
+    const started = revision.current;
+    void client.call("search.status", {}).then(
+      (next) => { if (started === revision.current) accept(next); },
+      (failure) => { if (started === revision.current) setError(errorMessage(failure)); },
+    );
+  }, [accept]);
+  useEffect(() => {
+    read();
+    const timer = setInterval(read, 1500);
+    return () => { revision.current++; clearInterval(timer); };
+  }, [read]);
+  return [status, accept, error, read] as const;
 }
 
 /** One of the row's actions at a time; its failure is said, and its answer is the new status. */

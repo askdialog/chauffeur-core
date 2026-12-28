@@ -185,7 +185,7 @@ function SettingsWindow() {
                 </>
               ) : (
                 <SettingsContext value={{
-                  now, busy, update, apart: modified, found: shown.found ?? null,
+                  now, busy, update, read, apart: modified, found: shown.found ?? null,
                   open: (id) => show({ ...settingPlace(settingOf(id)), panel: id }),
                   show: (id) => show({ ...settingPlace(settingOf(id)), found: { id, focus: true, lit: true } }),
                 }}>

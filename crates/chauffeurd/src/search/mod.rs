@@ -330,6 +330,8 @@ impl Search {
                 && let Err(error) = self.sync(false).await
             {
                 tracing::warn!(%error, "could not index what was written while the history is read");
+                self.unread(self.why_unread(d, &error));
+                return;
             }
             let pending = match self.blocking(true, |index| Ok(index.pending(BATCH)?)).await {
                 Ok(pending) => pending,

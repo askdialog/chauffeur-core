@@ -4,8 +4,17 @@ import { Button } from "../ui";
 import { Row, TextControl, useSettings } from "./Row";
 
 function SearchByMeaning() {
-  const [status, setStatus] = useSearchStatus();
-  const { busy, turnOn, turnOff, free } = useSearchSwitch(setStatus);
+  const { read } = useSettings();
+  const [status, setStatus, error, retry] = useSearchStatus();
+  const { busy, turnOn, turnOff, free } = useSearchSwitch((next) => {
+    setStatus(next);
+    read();
+  });
+  if (error) return (
+    <Row id="search-semantic" below={<p role="alert" className="text-[12px] text-danger selectable">Could not check search by meaning: {error}</p>}>
+      <Button size="sm" onClick={retry} data-testid="search-semantic">Try again</Button>
+    </Row>
+  );
   const row = status ? setupRow(status) ?? settledRow(status) : UNREAD_ROW;
   const kept = status && keptSize(status);
   const action = row.action ? turnOn : turnOff;

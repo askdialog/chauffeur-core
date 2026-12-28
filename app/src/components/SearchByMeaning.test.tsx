@@ -13,14 +13,21 @@ const buttons = () => [...document.querySelectorAll('[data-setting="search-seman
 const press = (name: string) => act(async () => { [...document.querySelectorAll("button")].find((button) => button.textContent === name)!.click(); });
 
 /** Settings › This Mac over a daemon that says `now`. */
-async function open(render: (node: React.ReactNode) => Promise<void>, now: SearchStatus) {
+async function open(render: (node: React.ReactNode) => Promise<void>, now: SearchStatus, unreadable = "") {
   const { client, useApp } = await import("@/state/app");
   const { SettingsDialog } = await import("./SettingsDialog");
-  const daemon = { now, calls: [] as string[], refuses: "" };
+  const daemon = { now, calls: [] as string[], refuses: "", unreadable };
   spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
   spyOn(client, "call").mockImplementation(async (method, params) => {
-    if (method === "settings.get") return appSettings();
-    if (method === "search.status") return daemon.now;
+    if (method === "settings.get") {
+      const settings = appSettings();
+      settings.search = { ...settings.search, semantic: daemon.now.semantic !== "disabled" };
+      return settings;
+    }
+    if (method === "search.status") {
+      if (daemon.unreadable) throw new Error(daemon.unreadable);
+      return daemon.now;
+    }
     if (!method.startsWith("search.")) return new Promise(() => {});
     daemon.calls.push(`${method} ${JSON.stringify(params)}`);
     if (daemon.refuses) throw new Error(daemon.refuses);
@@ -72,4 +79,41 @@ domTest("the settings' own search finds the row, and unfolds what holds its mode
   await fill('[aria-label="Search settings"]', "by meaning");
   await click('[data-testid="settings-result-search-semantic"]');
   await until(() => document.querySelector('[data-setting="search-semantic"]')!.hasAttribute("data-found"));
+});
+
+domTest("a failed check says why, among the modified settings too, and retries without turning search on", file, async ({ render }) => {
+  const daemon = await open(render, status({ semantic: "disabled" }), "Index unavailable");
+  expect(row()).toContain("Index unavailable");
+  await act(async () => { document.querySelector<HTMLElement>('[data-testid="settings-modified"]')!.click(); });
+  expect(row()).toContain("Index unavailable");
+  Object.assign(daemon, { now: status({}), unreadable: "" });
+  await press("Try again");
+  expect(buttons()).toEqual(["Turn off"]);
+  expect(daemon.calls).toEqual([]);
+});
+
+domTest("switching search updates Modified and the reset button immediately", file, async ({ render }) => {
+  await open(render, status({}));
+  await press("Turn off");
+  const modified = () => document.querySelector('[data-testid="settings-modified"]')?.textContent;
+  expect(modified()).toBe("Modified · 1");
+  expect(row()).toContain("Back to");
+  await press("Turn on");
+  expect(modified()).toBe("Modified · 0");
+  expect(row()).not.toContain("Back to");
+});
+
+domTest("a late status check cannot undo a switch", file, async ({ render }) => {
+  const { client } = await import("@/state/app");
+  const { useSearchStatus } = await import("./SearchByMeaning");
+  const pending = Promise.withResolvers<SearchStatus>();
+  spyOn(client, "call").mockImplementation(() => pending.promise);
+  function Probe() {
+    const [current, setStatus] = useSearchStatus();
+    return <button onClick={() => setStatus(status({ semantic: "disabled" }))}>{current?.semantic ?? "Switch"}</button>;
+  }
+  await render(<Probe />);
+  await press("Switch");
+  await act(async () => pending.resolve(status({})));
+  expect(document.body.textContent).toBe("disabled");
 });
