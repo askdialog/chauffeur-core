@@ -38,7 +38,7 @@ test("a result too large for a chat keeps its first rows, and says that there we
 });
 
 test("a file that is no result shows no card", () => {
-  for (const text of ["", "hello", "{}", "[]", "null", JSON.stringify({ ...card([]), rows: "none" }), JSON.stringify({ ...card([]), columns: [1] }), JSON.stringify({ ...card([]), title: undefined })]) {
+  for (const text of ["", "hello", "{}", "[]", "null", JSON.stringify({ ...card([]), rows: "none" }), JSON.stringify({ ...card([]), rows: [[{}]] }), JSON.stringify({ ...card([]), columns: [1] }), JSON.stringify({ ...card([]), title: undefined })]) {
     expect(parseResult(text)).toBeNull();
   }
 });

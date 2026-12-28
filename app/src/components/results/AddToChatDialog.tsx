@@ -19,14 +19,14 @@ function ChatChoice({ card }: { card: ResultCard }) {
   const behind = useApp((s) => (s.selectedId ? (shownChatOf(s, s.selectedId)?.id ?? null) : null));
   /** The workspaces whose conversations were read: before that, one would look as if it had none. */
   const [read, setRead] = useState<ReadonlySet<string>>(new Set());
+  const requested = useRef(new Set<string>());
   useEffect(() => {
-    let live = true;
     for (const { id, state } of Object.values(workspaces)) {
-      if (state === "ready") void loadChats(id).then(() => live && setRead((all) => new Set(all).add(id)));
+      if (state !== "ready" || requested.current.has(id)) continue;
+      requested.current.add(id);
+      void loadChats(id).then(() => setRead((all) => new Set(all).add(id)));
     }
-    return () => void (live = false);
-    // As the dialog opens: the registry tells what comes after.
-  }, []);
+  }, [workspaces]);
 
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);

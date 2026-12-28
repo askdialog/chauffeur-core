@@ -192,7 +192,7 @@ export type AppState = {
   /** The result an extension's page was opened on, from its card in a chat; null when opened by itself. */
   opened: ResultCard | null;
   /** What the main area showed as the Inbox opened, for ⌘I and Esc to go back to it. */
-  beforeInbox: Pick<AppState, "page" | "automation" | "brandEditor" | "officeShown" | "linearMapShown"> | null;
+  beforeInbox: Pick<AppState, "page" | "automation" | "opened" | "brandEditor" | "officeShown" | "linearMapShown"> | null;
   /** The brand editor (docs/adr/brands.md) fills the main area: the brand, and the chat that makes it. */
   brandEditor: { brand: string; name: string; chat: string; workspace: string } | null;
   /** The 3D Office (docs/office.md) fills the main area instead of the selected workspace. */
@@ -241,6 +241,7 @@ export type AppState = {
   models: AgentModels[] | null;
   modelsLoading: boolean;
   chatDefault?: LoadoutEntry;
+  agentOverride?: AgentKind;
   /** The saved loadout; empty means the default one (see effectiveLoadout). */
   loadout: LoadoutEntry[] | null;
   /** What `/` offers, by `commandsKey`; absent until asked for. */
@@ -1082,7 +1083,10 @@ export function applySettings(settings: AppSettings) {
   setErrorReports(settings);
   setAppearance(settings.appearance);
   setNotificationSound(settings.notifications.sound);
-  set({ chatDefault: settings.chat_default, notifySessions: settings.notifications.sessions ?? false, dailyReview: settings.daily_review });
+  // chats::default_choice falls back to Claude even for a model-only override.
+  const { default_agent: agent, default_model: model } = settings;
+  const agentOverride = agent == null && model == null ? undefined : agent === "codex" || agent === "vibe" ? agent : "claude";
+  set({ agentOverride, chatDefault: settings.chat_default, notifySessions: settings.notifications.sessions ?? false, dailyReview: settings.daily_review });
   setKeyboard(settings.keyboard);
 }
 
@@ -2275,7 +2279,7 @@ export function chatsOf(chats: Record<string, ChatInfo>, workspaceId: string): C
 export function showPage(page: Page, automation: string | null = null, opened: ResultCard | null = null) {
   const s = get();
   const { brandEditor, officeShown, linearMapShown } = s;
-  const beforeInbox = page === "inbox" && s.page !== "inbox" ? { page: s.page, automation: s.automation, brandEditor, officeShown, linearMapShown } : s.beforeInbox;
+  const beforeInbox = page === "inbox" && s.page !== "inbox" ? { page: s.page, automation: s.automation, opened: s.opened, brandEditor, officeShown, linearMapShown } : s.beforeInbox;
   set({ page, automation, opened, beforeInbox, brandEditor: null, officeShown: false, linearMapShown: false, switcherOpen: false, sidebarOver: null });
 }
 

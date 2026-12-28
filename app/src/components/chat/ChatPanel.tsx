@@ -1835,10 +1835,10 @@ export const ComposerBox = memo(function ComposerBox({
     () => area.current?.focus(),
     () => drafts.files(draftKey),
   );
-  const { images, reading } = attachments;
+  const { images, reading, setImages } = attachments;
   // Kept for when the user comes back to this chat; taken when written from elsewhere meanwhile.
   useEffect(() => drafts.setText(draftKey, text), [draftKey, text]);
-  useEffect(() => drafts.subscribe(draftKey, setText), [draftKey]);
+  useEffect(() => drafts.subscribe(draftKey, setText, setImages), [draftKey, setImages]);
   useEffect(() => drafts.setFiles(draftKey, images), [draftKey, images]);
   // Sent from this composer since it was shown: the chat's own messages (`past`) come after a reload.
   const [sentHere, setSentHere] = useState<string[]>([]);
@@ -1898,7 +1898,6 @@ export const ComposerBox = memo(function ComposerBox({
       // The caller showed the error: the text and the files come back, here or, should the user look
       // elsewhere, for when they are back.
       drafts.putBack(draftKey, value, sent, isUnanswered(error) ? asked : undefined);
-      attachments.restore(sent);
     } finally {
       setSending(false);
       area.current?.focus();

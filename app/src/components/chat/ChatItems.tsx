@@ -336,17 +336,19 @@ const isResult = (attachment: Attachment) => attachment.media_type === RESULT_TY
 
 /** The user's own messages, on the right, apart from the agent's work on the left: the results attached to one are cards above its bubble. */
 function UserMessage({ item }: { item: UserItem }) {
+  const workspaceId = useContext(WorkspaceIdContext);
+  const undelivered = useContext(UndeliveredContext).messages.has(item.messageId ?? "");
   const results = item.attachments.filter(isResult);
   if (results.length === 0) return <UserBubble item={item} />;
   const rest = { ...item, attachments: item.attachments.filter((attachment) => !isResult(attachment)) };
   return (
     <>
       {results.map((attachment) => (
-        <div key={attachment.file} className="mt-4 flex justify-end">
+        <div key={JSON.stringify([workspaceId, attachment.file])} className="mt-4 flex justify-end">
           <AttachedResult attachment={attachment} />
         </div>
       ))}
-      {(rest.text || rest.attachments.length > 0 || rest.queued) && <UserBubble item={rest} />}
+      {(rest.text || rest.attachments.length > 0 || rest.queued || undelivered) && <UserBubble item={rest} />}
     </>
   );
 }
@@ -496,22 +498,23 @@ const readResults = new Map<string, ResultCard | null>();
 function AttachedResult({ attachment }: { attachment: Attachment }) {
   const workspaceId = useContext(WorkspaceIdContext);
   const host = useContext(ChatHostContext);
+  const key = JSON.stringify([workspaceId, attachment.file]);
   /** Undefined while it is read. */
-  const [card, setCard] = useState(() => (workspaceId ? readResults.get(attachment.file) : null));
+  const [card, setCard] = useState(() => (workspaceId ? readResults.get(key) : null));
   useEffect(() => {
-    if (!workspaceId || readResults.has(attachment.file)) return;
+    if (!workspaceId || readResults.has(key)) return;
     let live = true;
     const show = (read: ResultCard | null) => live && setCard(read);
     host.readResult(workspaceId, attachment).then(
       (read) => {
-        readResults.set(attachment.file, read);
+        readResults.set(key, read);
         show(read);
       },
       // Not kept: the host changes at the next connection, and it is read again.
       () => show(null),
     );
     return () => void (live = false);
-  }, [workspaceId, host, attachment]);
+  }, [workspaceId, host, attachment, key]);
   if (card) return <ResultCardView card={card} onOpen={host.openResult && (() => host.openResult?.(card))} />;
   return card === null ? <AttachedFile attachment={attachment} /> : <div className="h-12" />;
 }

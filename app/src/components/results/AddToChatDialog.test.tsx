@@ -69,8 +69,9 @@ domTest("a result goes to the conversation the user picks: the one behind the pa
   await act(async () => useApp.setState({ workspaces: { old: { ...workspaces.search, id: "old", state: "archived" } } }));
   await act(async () => addToChat(card));
   expect(dialog()!.textContent).toContain("No workspace to add it to: create one first.");
-  await press("Escape");
   await act(async () => useApp.setState({ workspaces }));
+  expect(options().length).toBeGreaterThan(0);
+  await press("Escape");
 
   // Put away, it goes nowhere.
   await act(async () => addToChat(card));

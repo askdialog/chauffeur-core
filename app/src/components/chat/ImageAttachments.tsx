@@ -72,8 +72,6 @@ export function useImageAttachments(onAdded?: () => void, initial: () => Pending
     setImages([]);
     return taken;
   };
-  /** Puts back attachments whose message could not be sent, before any added since. */
-  const restore = (taken: PendingImage[]) => setImages((current) => [...taken, ...current]);
   /** Once their message is sent: the previews' object URLs are released. */
   const release = (taken: PendingImage[]) => {
     for (const image of taken) if (image.previewUrl) URL.revokeObjectURL(image.previewUrl);
@@ -112,7 +110,7 @@ export function useImageAttachments(onAdded?: () => void, initial: () => Pending
     void addFiles(files);
   };
 
-  return { images, reading, dropping, addFiles, addResult, remove, clear, detach, restore, release, dropTarget, onPaste };
+  return { images, reading, dropping, addFiles, addResult, remove, clear, detach, setImages, release, dropTarget, onPaste };
 }
 
 export function DropOverlay() {

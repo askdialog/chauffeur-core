@@ -57,7 +57,7 @@ export function parseResult(text: string): ResultCard | null {
     [card?.title, card?.source, card?.environment, card?.query].every(isText) &&
     EXTENSION_PAGES.some(({ id }) => id === card?.page) &&
     Array.isArray(card?.columns) && card.columns.every(isText) &&
-    Array.isArray(card.rows) && card.rows.every(Array.isArray);
+    Array.isArray(card.rows) && card.rows.every((row) => Array.isArray(row) && row.every((cell) => cell === null || isText(cell)));
   return whole ? (card as ResultCard) : null;
 }
 

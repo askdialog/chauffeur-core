@@ -81,7 +81,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [0039. Changing a chat's provider with confirmation](0039-changing-a-chats-provider.md) | 2026-10-29 | accepted |
 | [0040. Render code review comments in chat](0040-code-comments.md) | 2026-10-29 | accepted |
 | [0041. Archived search uses the archive date](0041-archive-search-order.md) | 2026-10-29 | superseded by [search-one-ranking](search-one-ranking.md) for searches; the archived list with nothing typed keeps this order |
-| [0042. PostgreSQL inside Chauffeur](0042-postgresql-client.md) | 2026-10-29 | where connections are available superseded by [database-connections-for-every-workspace](database-connections-for-every-workspace.md) |
+| [0042. PostgreSQL inside Chauffeur](0042-postgresql-client.md) | 2026-10-29 | where connections are available superseded by [database-connections-for-every-workspace](database-connections-for-every-workspace.md), production write access superseded by [extension-pages](extension-pages.md) |
 | [0043. Touch ID before non-SELECT SQL](0043-database-touch-id.md) | 2026-10-29 | accepted |
 | [0044. Fall back to Codex for workspace titles](0044-title-provider-fallback.md) | 2026-10-29 | accepted |
 | [0047. A chat started by `delegate` is a delegated chat](0047-delegated-chats.md) | 2026-10-29 | accepted |

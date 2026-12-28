@@ -23,7 +23,7 @@ export class Drafts {
   private texts: Record<string, string> = {};
   private attached = new Map<string, PendingImage[]>();
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private listeners = new Map<string, Set<(text: string) => void>>();
+  private listeners = new Map<string, Set<{ text: (value: string) => void; files?: (value: PendingImage[]) => void }>>();
   /** The drafts that are a message sent without an answer, as it was. */
   private lost = new Map<string, Send & { text: string; files: string }>();
 
@@ -52,7 +52,7 @@ export class Drafts {
     if (this.lost.get(key)?.text !== text) this.lost.delete(key);
     delete this.texts[key];
     if (text) this.texts[key] = text;
-    for (const listener of this.listeners.get(key) ?? []) listener(text);
+    for (const listener of this.listeners.get(key) ?? []) listener.text(text);
     const keys = Object.keys(this.texts);
     for (const old of keys.slice(0, Math.max(0, keys.length - MAX))) delete this.texts[old];
     // Written a moment after the last keystroke, not on every one.
@@ -60,8 +60,9 @@ export class Drafts {
     this.timer = setTimeout(() => this.flush(), 300);
   }
 
-  /** Called with a chat's new text each time it changes; returns what stops the calls. */
-  subscribe(key: string, listener: (text: string) => void): () => void {
+  /** Returns what stops the calls when the composer closes. */
+  subscribe(key: string, text: (value: string) => void, files?: (value: PendingImage[]) => void): () => void {
+    const listener = { text, files };
     const set = this.listeners.get(key) ?? new Set();
     set.add(listener);
     this.listeners.set(key, set);
@@ -79,6 +80,7 @@ export class Drafts {
     if (this.lost.get(key)?.files !== idsOf(files)) this.lost.delete(key);
     if (files.length) this.attached.set(key, files);
     else this.attached.delete(key);
+    for (const listener of this.listeners.get(key) ?? []) listener.files?.(files);
   }
 
   /**
