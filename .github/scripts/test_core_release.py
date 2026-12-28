@@ -162,7 +162,8 @@ class CoreReleaseTests(unittest.TestCase):
             valid = ('[mobile]\nrelay = "wss://relay.example"\ngoogle_access = true\n'
                      '[office]\ngoogle_client_id = "test"\ngoogle_client_secret = "test"')
             self.assertEqual(load(valid).stdout, valid)
-            for value in ('[office\ngoogle_client_secret = "private"', '[mobile]\ngoogle_access = "private"'):
+            for value in ('[office\ngoogle_client_secret = "private"', '[mobile]\ngoogle_access = "private"',
+                          '[mobile]\nrelay = "https://private.example"'):
                 result = load(value)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn('private', result.stdout + result.stderr)

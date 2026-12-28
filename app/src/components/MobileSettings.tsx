@@ -72,7 +72,7 @@ export function MobileSettings() {
       <p className="text-muted">Follow and answer your agents from your phone. Sign in with Google to connect it.</p>
       {signInButton("Sign in with Google")}
     </>}
-    {!signedOut && !relaySetupMissing(status) && <Lines>
+    {!signedOut && (enabled || !relaySetupMissing(status)) && <Lines>
       <Line id="phone-access" title="Mobile access" hint="Keep agents reachable when you close the Chauffeur window.">
         <Switch id="phone-access" on={enabled} disabled={busy} onChange={(on) => void save(on, status.relay)} />
       </Line>

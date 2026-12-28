@@ -44,6 +44,12 @@ domTest("without a build relay the personal setup opens even signed out", file, 
   expect(call).toHaveBeenCalledWith("mobile.configure", { enabled: true, relay: "wss://own.example", operator_token: "test" });
 });
 
+domTest("access left on without its relay's key can still be turned off", file, async (dom) => {
+  const call = await show(dom, { managed: false, relay: "wss://own.example", enabled: true, phase: "error" });
+  await dom.click('[role="switch"]');
+  expect(call).toHaveBeenCalledWith("mobile.configure", { enabled: false, relay: "wss://own.example", operator_token: null });
+});
+
 domTest("returning to the offered relay never sends a personal key", file, async (dom) => {
   const call = await show(dom, { managed: false, relay: "wss://own.example", key_saved: true, enabled: true });
   await dom.fill('[aria-label="Replace relay credential"]', "test");

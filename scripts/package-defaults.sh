@@ -28,13 +28,15 @@ try:
                 raise ValueError
     mobile = settings.get("mobile", {})
     office = settings.get("office", {})
-    if mobile.get("google_access"):
+    if mobile.get("relay") or mobile.get("google_access"):
         url = urlsplit(mobile.get("relay", ""))
         if (url.scheme != "wss" or not url.hostname or url.username is not None
-                or url.path not in ("", "/") or url.query or url.fragment or url.port == 0
-                or not office.get("google_client_id", "").strip()
-                or not office.get("google_client_secret", "").strip() or office.get("google_hosted_domain")):
+                or url.path not in ("", "/") or url.query or url.fragment or url.port == 0):
             raise ValueError
+    if mobile.get("google_access") and (
+            not office.get("google_client_id", "").strip()
+            or not office.get("google_client_secret", "").strip() or office.get("google_hosted_domain")):
+        raise ValueError
 except ValueError:
     raise SystemExit("Invalid Core desktop defaults. Check the phone settings in docs/releases.md.")
 PY
