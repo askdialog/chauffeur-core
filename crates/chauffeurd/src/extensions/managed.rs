@@ -39,6 +39,9 @@ struct State {
     journal: Journal,
     available: Option<SignedRelease>,
     phase: ExtensionPackagePhase,
+    /// Why no version runs, from a start that failed until one works.
+    stopped: Option<String>,
+    /// What went wrong last beside it: a check, a download, an update.
     error: Option<String>,
 }
 
@@ -189,6 +192,7 @@ impl Managed {
                 journal,
                 available: None,
                 phase: ExtensionPackagePhase::Missing,
+                stopped: None,
                 error,
             }),
             process: Mutex::new(None),
@@ -212,9 +216,9 @@ impl Managed {
                 "This extension was removed; install it in Settings → Extensions".into(),
             ));
         }
-        // Nothing to pin before a first install: a view held then would hold that install back
-        // forever. The app retries until a version is current.
-        if state.phase == ExtensionPackagePhase::Starting || state.journal.current.is_none() {
+        // Nothing to pin before a first install, or while the installed version does not run: a view
+        // held then would hold back forever the version it waits for. The app retries until one runs.
+        if state.phase == ExtensionPackagePhase::Starting || !inner.views_hold(&state) {
             return Err(Error::Unavailable(
                 "The extension is changing versions; wait for it to finish loading".into(),
             ));
@@ -247,6 +251,7 @@ impl Managed {
                 journal.pending = None;
             })?;
             state.phase = ExtensionPackagePhase::Missing;
+            state.stopped = None;
             drop(state);
             inner.activity.lock().unwrap().clear();
             // Its background work ends now, not at the next lifecycle tick, which a running
@@ -418,6 +423,16 @@ impl Inner {
         state.journal = journal;
         Ok(())
     }
+    /// Whether there is a version and this Chauffeur can run it: an update of Chauffeur can leave
+    /// one behind.
+    fn runs(&self, installed: Option<&Installed>) -> bool {
+        installed.is_some_and(|installed| installed.metadata(&self.catalogue).is_ok())
+    }
+    /// Whether an open view holds the installed version: not one this Chauffeur cannot run, nor
+    /// one that failed to start, whose fix would wait for that view forever.
+    fn views_hold(&self, state: &State) -> bool {
+        state.stopped.is_none() && self.runs(state.journal.current.as_ref())
+    }
     fn publish(&self) {
         if let Ok(daemon) = self.daemon()
             && let Ok(extensions) = super::list(&daemon)
@@ -453,7 +468,9 @@ impl Inner {
             (false, true) if state.journal.pending.is_some() => ExtensionPackagePhase::Waiting,
             (false, true) => ExtensionPackagePhase::Installed,
         };
-        state.error = Some(error.to_string());
+        let error = error.to_string();
+        // A start that failed is said once, as why no version runs.
+        state.error = (state.stopped.as_ref() != Some(&error)).then_some(error);
         drop(state);
         self.publish();
     }
@@ -508,7 +525,17 @@ impl Inner {
         }
     }
 
+    /// Starts `installed`. A failure is why no version runs, until one does: a later check, which
+    /// may fail too, does not take its place.
     async fn start(&self, installed: &Installed) -> Result<Arc<Process>> {
+        let started = self.launch(installed).await;
+        if let Err(error) = &started {
+            self.state.lock().unwrap().stopped = Some(error.to_string());
+        }
+        started
+    }
+
+    async fn launch(&self, installed: &Installed) -> Result<Arc<Process>> {
         let daemon = self.daemon()?;
         let root = installed.check_files(&self.catalogue, &self.packages())?;
         let (release, target) = installed.metadata(&self.catalogue)?;
@@ -531,6 +558,7 @@ impl Inner {
     }
 
     fn activate(&self, process: Arc<Process>) -> Result<()> {
+        self.state.lock().unwrap().stopped = None;
         // Held across the swap so that activity arriving meanwhile queues behind what is kept.
         let mut activity = self.activity.lock().unwrap();
         // Kept before it is told anything: one that dies right away is then restarted by
@@ -664,27 +692,60 @@ impl Inner {
         if journal.removed {
             return Ok(());
         }
+        if !self.runs(journal.current.as_ref()) {
+            match self.replacement(&journal) {
+                Ok(replacement) => {
+                    {
+                        let mut state = self.state.lock().unwrap();
+                        self.commit(&mut state, |journal| {
+                            journal.pending = Some(replacement);
+                            journal.manual = true;
+                        })?;
+                    }
+                    return self.apply().await;
+                }
+                Err(error) if journal.current.is_none() => return Err(error),
+                // Nothing here can take its place: starting it says why it cannot run.
+                Err(_) => {}
+            }
+        }
         if let Some(installed) = &journal.current {
             self.activate(self.start(installed).await?)?;
             self.phase(ExtensionPackagePhase::Installed);
-            return Ok(());
         }
-        let signed = SignedRelease::read(&self.bootstrap).map_err(|error| Error::Unavailable(format!("The bundled {} package is unavailable: {error}; install it from Settings → Extensions", packages::slug(self.catalogue.id))))?;
-        let target = packages::target(&signed.verify(&self.catalogue)?)?;
-        let installed = packages::expand(
+        Ok(())
+    }
+
+    /// What takes the place of a version that cannot run, or of none, whatever the choice for
+    /// automatic updates: the newest that runs of the one this Chauffeur brings and the one
+    /// already downloaded. One the user chose is kept, however old.
+    fn replacement(&self, journal: &Journal) -> Result<Installed> {
+        let version = |release: &ExtensionRelease| semver::Version::parse(&release.version).ok();
+        let bundled = SignedRelease::read(&self.bootstrap)
+            .map_err(|error| Error::Unavailable(format!("The bundled {} package is unavailable: {error}; install it from Settings → Extensions", packages::slug(self.catalogue.id))))
+            .and_then(|signed| Ok((signed.metadata(&self.catalogue)?, signed)));
+        // `None`, without one that runs, is below any version.
+        let brought = bundled
+            .as_ref()
+            .ok()
+            .and_then(|((release, _), _)| version(release));
+        // The files of the one downloaded may have gone or changed since: it would not start.
+        if let Some(downloaded) = &journal.pending
+            && let Ok((release, _)) = downloaded.metadata(&self.catalogue)
+            && (journal.manual || brought <= version(&release))
+            && downloaded
+                .check_files(&self.catalogue, &self.packages())
+                .is_ok()
+        {
+            return Ok(downloaded.clone());
+        }
+        let ((_, target), signed) = bundled?;
+        packages::expand(
             signed,
             &self.catalogue,
             &self.bootstrap.join(target.archive),
             &self.packages(),
-        )?;
-        {
-            let mut state = self.state.lock().unwrap();
-            self.commit(&mut state, |journal| {
-                journal.pending = Some(installed);
-                journal.manual = true;
-            })?;
-        }
-        self.apply().await
+        )
     }
 
     async fn check(&self) -> Result<()> {
@@ -783,21 +844,29 @@ impl Inner {
                 if let Some(signed) = signed {
                     self.download(signed, true, epoch).await?;
                 } else {
-                    {
+                    let runs = {
                         let mut state = self.state.lock().unwrap();
                         if state.journal.epoch != epoch {
                             return Ok(());
                         }
+                        let runs = self.runs(state.journal.current.as_ref());
                         self.commit(&mut state, |journal| {
                             journal.removed = false;
-                            journal.pending = journal.current.clone();
-                            journal.manual = true;
+                            // The installed version again, unless it cannot run.
+                            if runs {
+                                journal.pending = journal.current.clone();
+                                journal.manual = true;
+                            }
                         })?;
-                    }
-                    let missing = self.state.lock().unwrap().journal.current.is_none();
-                    if missing {
+                        runs
+                    };
+                    if !runs {
                         if !self.bootstrap.join(packages::MANIFEST).is_file() {
                             checked?;
+                            // Published versions exist, and the check said why none can run.
+                            if let Some(refused) = self.state.lock().unwrap().error.clone() {
+                                return Err(Error::Unavailable(refused));
+                            }
                         }
                         return self.bootstrap().await;
                     }
@@ -871,7 +940,10 @@ impl Inner {
             };
             self.finish().await;
             self.recover()?;
-            if let Some(current) = journal.current.filter(|_| !journal.removed) {
+            if let Some(current) = journal
+                .current
+                .filter(|current| !journal.removed && self.runs(Some(current)))
+            {
                 self.activate(self.start(&current).await?)?;
                 self.phase(ExtensionPackagePhase::Installed);
             }
@@ -894,11 +966,12 @@ impl Inner {
         };
         {
             let mut state = self.state.lock().unwrap();
-            // An Office page open before the first install (a browser subscribed at once) has
-            // no engine to keep: it gets the first one, told its viewer count on activation.
-            let viewing =
-                self.viewers.load(Ordering::SeqCst) > 0 && state.journal.current.is_some();
-            if self.views.load(Ordering::SeqCst) > 0 || viewing {
+            // An Office page open before the first install (a browser subscribed at once), or a
+            // view asked for while a version that fails was starting, has no engine to keep: it
+            // gets the next one, told its viewer count on activation.
+            let open =
+                self.views.load(Ordering::SeqCst) > 0 || self.viewers.load(Ordering::SeqCst) > 0;
+            if open && self.views_hold(&state) {
                 drop(state);
                 self.phase(ExtensionPackagePhase::Waiting);
                 return Ok(());
@@ -933,6 +1006,10 @@ impl Inner {
                     .metadata(&self.catalogue)
                     .ok()
                     .map(|(_, target)| target.sha256);
+                let offered = state
+                    .available
+                    .as_ref()
+                    .is_some_and(|release| release.json == candidate.release.json);
                 let committed = self.commit(&mut state, |journal| {
                     if !same {
                         journal.previous = journal.current.take();
@@ -954,6 +1031,9 @@ impl Inner {
                     return Err(error);
                 }
                 state.error = None;
+                if offered {
+                    state.available = None;
+                }
                 drop(state);
                 self.activate(process)?;
                 self.phase(ExtensionPackagePhase::Installed);
@@ -965,7 +1045,9 @@ impl Inner {
                     tracing::warn!(%restore, "could not restore an extension's state after a failed switch");
                     return Err(error);
                 }
-                if let Some(previous) = journal.current {
+                // One this Chauffeur cannot run would only hide why the candidate failed.
+                if let Some(previous) = journal.current.filter(|previous| self.runs(Some(previous)))
+                {
                     self.activate(self.start(&previous).await?)?;
                 }
                 Err(error)
@@ -1193,9 +1275,14 @@ impl Runtime for Managed {
                 .and_then(|signed| signed.verify(&inner.catalogue).ok())
                 .map(|release| release.version),
             phase: state.phase,
-            error: state.error.clone(),
+            error: match (&state.stopped, &state.error) {
+                (Some(stopped), Some(error)) => {
+                    Some(format!("{}. {error}", stopped.trim_end_matches('.')))
+                }
+                (stopped, error) => stopped.clone().or_else(|| error.clone()),
+            },
             ui: if state.journal.removed { None } else { ui },
-            can_restore: state.journal.previous.is_some(),
+            can_restore: inner.runs(state.journal.previous.as_ref()),
             busy: inner.running_job.load(Ordering::SeqCst),
         })
     }
@@ -1348,7 +1435,6 @@ mod tests {
         package_requiring(inner, version, fail, ">=0.30.0", "")
     }
 
-    /// `startup` runs in the engine before it says it is ready.
     fn package_requiring(
         inner: &Inner,
         version: &str,
@@ -1356,6 +1442,26 @@ mod tests {
         requires: &str,
         startup: &str,
     ) -> Installed {
+        let dir = tempfile::tempdir().unwrap();
+        let release = archive(dir.path(), version, fail, requires, startup);
+        std::fs::create_dir_all(&inner.home).unwrap();
+        packages::expand(
+            release,
+            &inner.catalogue,
+            &dir.path().join("package.tar.gz"),
+            &inner.packages(),
+        )
+        .unwrap()
+    }
+
+    /// Writes a package's archive in `dir`. `startup` runs in the engine before it says it is ready.
+    fn archive(
+        dir: &std::path::Path,
+        version: &str,
+        fail: bool,
+        requires: &str,
+        startup: &str,
+    ) -> SignedRelease {
         let script = r#"#!/usr/bin/python3
 import json,sys,time
 def send(value): print(json.dumps(value),flush=True)
@@ -1391,8 +1497,7 @@ for line in sys.stdin:
             time.sleep(0.5)
         send({"type":"result","id":frame["id"],"outcome":{"Ok":VERSION}})
 "#.replace("FAIL", if fail { "True" } else { "False" }).replace("STARTUP", startup).replace("VERSION", &serde_json::to_string(version).unwrap());
-        let dir = tempfile::tempdir().unwrap();
-        let archive = dir.path().join("package.tar.gz");
+        let archive = dir.join("package.tar.gz");
         let gzip = flate2::write::GzEncoder::new(
             std::fs::File::create(&archive).unwrap(),
             flate2::Compression::default(),
@@ -1432,19 +1537,103 @@ for line in sys.stdin:
                 assets: "ui".into(),
             }],
         };
-        let json = serde_json::to_string(&release).unwrap();
-        let signature = SigningKey::from_bytes(&[7; 32])
-            .sign(json.as_bytes())
-            .to_bytes()
-            .to_vec();
-        std::fs::create_dir_all(&inner.home).unwrap();
-        packages::expand(
-            SignedRelease { json, signature },
-            &inner.catalogue,
-            &archive,
-            &inner.packages(),
+        sign(&release)
+    }
+
+    fn sign(release: &ExtensionRelease) -> SignedRelease {
+        let json = serde_json::to_string(release).unwrap();
+        SignedRelease {
+            signature: SigningKey::from_bytes(&[7; 32])
+                .sign(json.as_bytes())
+                .to_bytes()
+                .to_vec(),
+            json,
+        }
+    }
+
+    /// `version`, made for the Chauffeur before this one.
+    fn outdated(inner: &Inner, version: &str) -> Installed {
+        let mut installed = package(inner, version, false);
+        let mut release = installed.release.verify(&inner.catalogue).unwrap();
+        release.requires_core = format!("<{}", env!("CARGO_PKG_VERSION"));
+        installed.release = sign(&release);
+        installed
+    }
+
+    /// What a Chauffeur update leaves: `version` installed, made for the Chauffeur before it.
+    fn left_behind<'a>(daemon: &'a Arc<Daemon>, version: &str) -> &'a Managed {
+        starting_with(daemon, |inner| outdated(inner, version))
+    }
+
+    /// The extension as the daemon finds it when it starts, with this version installed.
+    fn starting_with(daemon: &Arc<Daemon>, version: impl FnOnce(&Inner) -> Installed) -> &Managed {
+        let runtime = daemon
+            .extensions
+            .get::<Managed>(ExtensionId::Office)
+            .unwrap();
+        let installed = version(&runtime.0);
+        let mut state = runtime.0.state.lock().unwrap();
+        runtime
+            .0
+            .commit(&mut state, |journal| journal.current = Some(installed))
+            .unwrap();
+        drop(state);
+        runtime
+    }
+
+    /// Puts `version` among the packages this Chauffeur brings; `startup` as in `archive`.
+    fn bundle(inner: &Inner, version: &str, startup: &str) {
+        std::fs::create_dir_all(&inner.bootstrap).unwrap();
+        let release = archive(&inner.bootstrap, version, false, ">=0.30.0", startup);
+        std::fs::write(inner.bootstrap.join(packages::MANIFEST), release.json).unwrap();
+        std::fs::write(inner.bootstrap.join(packages::SIGNATURE), release.signature).unwrap();
+    }
+
+    /// A GitHub where these releases of the extension are published.
+    fn publish(dir: &std::path::Path, daemon: &Daemon, releases: &[SignedRelease]) {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = dir.join("published");
+        let mut tags = Vec::new();
+        for release in releases {
+            let version: ExtensionRelease = serde_json::from_str(&release.json).unwrap();
+            let tag = packages::tag(version.id, &version.version);
+            std::fs::create_dir_all(folder.join(&tag)).unwrap();
+            std::fs::write(folder.join(&tag).join(packages::MANIFEST), &release.json).unwrap();
+            std::fs::write(
+                folder.join(&tag).join(packages::SIGNATURE),
+                &release.signature,
+            )
+            .unwrap();
+            tags.push(json!({"tag_name": tag, "draft": false, "prerelease": false}));
+        }
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("tags.json"), json!([tags]).to_string()).unwrap();
+        // `gh api …` lists them; `gh release download <tag> … --pattern <file>` gives one file.
+        let gh = folder.join("gh");
+        std::fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\ncd '{}'\n[ \"$1\" = api ] && exec cat tags.json\nexec cat \"$3/$7\"\n",
+                folder.display()
+            ),
         )
-        .unwrap()
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        daemon
+            .shell_env
+            .set_vars(std::collections::BTreeMap::from([(
+                "PATH".into(),
+                format!("{}:/usr/bin:/bin", folder.display()),
+            )]));
+    }
+
+    fn without_github(daemon: &Daemon) {
+        daemon
+            .shell_env
+            .set_vars(std::collections::BTreeMap::from([(
+                "PATH".into(),
+                "/no-github-cli".into(),
+            )]));
     }
 
     fn stage(inner: &Inner, package: Installed, manual: bool) {
@@ -2368,6 +2557,280 @@ if "Err" in json.loads(sys.stdin.readline())["outcome"]: sys.exit(5)"#,
         drop(viewer);
         runtime.0.apply().await.unwrap();
         assert_eq!(runtime.version().as_deref(), Some("1.1.0"));
+        runtime.0.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_version_an_update_can_no_longer_run_gives_way_to_the_one_chauffeur_brings() {
+        let (_dir, daemon) = fixture();
+        without_github(&daemon);
+        let runtime = left_behind(&daemon, "1.0.0");
+        runtime.configure(false).unwrap();
+        bundle(&runtime.0, "1.1.0", "");
+        runtime.0.bootstrap().await.unwrap();
+        assert_eq!(version(runtime).await.unwrap(), json!("1.1.0"));
+        let info = runtime.package_info().unwrap();
+        assert_eq!(
+            (info.phase, info.error),
+            (ExtensionPackagePhase::Installed, None)
+        );
+        assert!(!info.auto_update);
+        // The version before it is there still, and could not start either.
+        assert!(!info.can_restore);
+        runtime.0.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_newest_version_that_runs_takes_the_place_unless_the_user_chose_another() {
+        for (downloaded, runs, chosen, expected) in [
+            ("1.2.0", true, false, "1.2.0"),
+            ("1.0.5", true, false, "1.1.0"),
+            ("1.0.5", true, true, "1.0.5"),
+            ("1.2.0", false, false, "1.1.0"),
+            ("1.2.0", false, true, "1.1.0"),
+        ] {
+            let (_dir, daemon) = fixture();
+            without_github(&daemon);
+            let runtime = left_behind(&daemon, "1.0.0");
+            let waiting = if runs {
+                package(&runtime.0, downloaded, false)
+            } else {
+                outdated(&runtime.0, downloaded)
+            };
+            stage(&runtime.0, waiting, chosen);
+            bundle(&runtime.0, "1.1.0", "");
+            runtime.0.bootstrap().await.unwrap();
+            assert_eq!(
+                version(runtime).await.unwrap(),
+                json!(expected),
+                "{downloaded}, runs: {runs}, chosen: {chosen}"
+            );
+            runtime.0.stop().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_downloaded_version_with_damaged_files_gives_way_to_the_one_chauffeur_brings() {
+        for (chosen, engine) in [(false, None), (true, Some("changed"))] {
+            let (_dir, daemon) = fixture();
+            without_github(&daemon);
+            let runtime = left_behind(&daemon, "1.0.0");
+            let downloaded = package(&runtime.0, "1.2.0", false);
+            let root = downloaded.root(&runtime.0.catalogue, &runtime.0.packages());
+            let file = root.unwrap().join("engine");
+            match engine {
+                Some(changed) => std::fs::write(file, changed).unwrap(),
+                None => std::fs::remove_file(file).unwrap(),
+            }
+            stage(&runtime.0, downloaded, chosen);
+            bundle(&runtime.0, "1.1.0", "");
+            runtime.0.bootstrap().await.unwrap();
+            assert_eq!(version(runtime).await.unwrap(), json!("1.1.0"));
+            runtime.0.stop().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_version_signed_with_a_key_this_chauffeur_does_not_know_gives_way_too() {
+        let (_dir, daemon) = fixture();
+        let runtime = installed(&daemon, "1.2.0");
+        runtime.0.apply().await.unwrap();
+        runtime.0.stop().await;
+        if let Some(installed) = &mut runtime.0.state.lock().unwrap().journal.current {
+            let other = SigningKey::from_bytes(&[8; 32]);
+            installed.release.signature = other
+                .sign(installed.release.json.as_bytes())
+                .to_bytes()
+                .to_vec();
+        }
+        bundle(&runtime.0, "1.1.0", "");
+        runtime.0.bootstrap().await.unwrap();
+        assert_eq!(version(runtime).await.unwrap(), json!("1.1.0"));
+        runtime.0.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_version_that_could_not_take_the_place_says_why_and_is_tried_again_at_the_next_start()
+    {
+        let (dir, daemon) = fixture();
+        publish(dir.path(), &daemon, &[]);
+        let runtime = left_behind(&daemon, "1.0.0");
+        let tried = dir.path().join("tried");
+        let fails_once = format!(
+            "import os\nif not os.path.exists({tried:?}): open({tried:?},'w').close(); sys.exit(5)"
+        );
+        bundle(&runtime.0, "1.1.0", &fails_once);
+        let error = runtime.0.bootstrap().await.unwrap_err();
+        assert!(error.to_string().contains("startup handshake"), "{error}");
+        let why = Some(error.to_string());
+        runtime.0.fail(error);
+        assert_eq!(runtime.package_info().unwrap().error, why);
+        runtime.0.check().await.unwrap();
+        let info = runtime.package_info().unwrap();
+        assert_eq!(
+            (info.phase, info.error),
+            (ExtensionPackagePhase::Failed, why)
+        );
+        runtime.0.bootstrap().await.unwrap();
+        assert_eq!(version(runtime).await.unwrap(), json!("1.1.0"));
+        assert_eq!(runtime.package_info().unwrap().error, None);
+        runtime.0.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_installed_version_that_runs_is_kept_over_the_one_chauffeur_brings() {
+        let (_dir, daemon) = fixture();
+        let runtime = installed(&daemon, "1.0.0");
+        runtime.0.apply().await.unwrap();
+        runtime.0.stop().await;
+        bundle(&runtime.0, "1.1.0", "");
+        runtime.0.bootstrap().await.unwrap();
+        assert_eq!(version(runtime).await.unwrap(), json!("1.0.0"));
+        runtime.0.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_view_of_a_version_that_no_longer_runs_cannot_hold_back_its_next_one() {
+        let (_dir, daemon) = fixture();
+        let runtime = left_behind(&daemon, "1.0.0");
+        assert!(matches!(runtime.watch(), Err(Error::Unavailable(_))));
+        let _page = runtime.viewer(&daemon).unwrap();
+        stage(&runtime.0, package(&runtime.0, "1.1.0", false), false);
+        runtime.0.apply().await.unwrap();
+        assert_eq!(version(runtime).await.unwrap(), json!("1.1.0"));
+        runtime.0.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_version_that_fails_to_start_is_held_by_no_view_and_its_fix_installs() {
+        let mut held_back = Vec::new();
+        for holder in [
+            "a view opened as it starts",
+            "a view opened after",
+            "an Office page",
+        ] {
+            let (_dir, daemon) = fixture();
+            let runtime = starting_with(&daemon, |inner| package(inner, "1.0.0", true));
+            // A view restored with the app may ask before the failure is known.
+            let early = runtime.watch().unwrap();
+            let early = (holder == "a view opened as it starts").then_some(early);
+            let error = runtime.0.bootstrap().await.unwrap_err();
+            runtime.0.fail(error);
+            let _held = match holder {
+                "a view opened after" => runtime.watch().ok(),
+                "an Office page" => runtime.viewer(&daemon),
+                _ => early,
+            };
+            stage(&runtime.0, package(&runtime.0, "1.1.0", false), false);
+            runtime.0.apply().await.unwrap();
+            if runtime.version().as_deref() != Some("1.1.0") {
+                held_back.push(holder);
+            }
+            runtime.0.stop().await;
+        }
+        assert!(held_back.is_empty(), "held back by {held_back:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_version_that_no_longer_runs_says_so_while_nothing_newer_is_published() {
+        let (dir, daemon) = fixture();
+        publish(dir.path(), &daemon, &[]);
+        let runtime = left_behind(&daemon, "1.0.0");
+        let error = runtime.0.bootstrap().await.unwrap_err();
+        runtime.0.fail(error);
+        let said = runtime.package_info().unwrap();
+        assert_eq!(said.phase, ExtensionPackagePhase::Failed);
+        assert!(
+            said.error
+                .as_ref()
+                .unwrap()
+                .contains("does not work with Chauffeur")
+        );
+        runtime.0.check().await.unwrap();
+        let info = runtime.package_info().unwrap();
+        assert_eq!((info.phase, info.error), (said.phase, said.error));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_version_that_no_longer_runs_still_says_so_when_github_does_not_answer() {
+        let (_dir, daemon) = fixture();
+        without_github(&daemon);
+        let runtime = left_behind(&daemon, "1.0.0");
+        let error = runtime.0.bootstrap().await.unwrap_err();
+        let why = error.to_string();
+        assert!(why.contains("does not work with Chauffeur"), "{why}");
+        runtime.0.fail(error);
+        let epoch = runtime.0.state.lock().unwrap().journal.epoch;
+        // The check the daemon makes by itself, then Reinstall.
+        for asked in [ExtensionCommand::Check, ExtensionCommand::Install] {
+            let failed = runtime.0.command(asked, epoch).await.unwrap_err();
+            let said = format!("{why}. {failed}");
+            runtime.0.fail(failed);
+            assert_eq!(runtime.package_info().unwrap().error, Some(said));
+        }
+        // A version that cannot run is not staged: nothing would come of it.
+        assert!(runtime.0.state.lock().unwrap().journal.pending.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_extension_removed_before_the_update_is_installed_from_what_chauffeur_brings() {
+        let (_dir, daemon) = fixture();
+        without_github(&daemon);
+        let runtime = left_behind(&daemon, "1.0.0");
+        runtime.manage(ExtensionCommand::Remove).unwrap();
+        bundle(&runtime.0, "1.1.0", "");
+        let epoch = runtime.0.state.lock().unwrap().journal.epoch;
+        runtime
+            .0
+            .command(ExtensionCommand::Install, epoch)
+            .await
+            .unwrap();
+        assert_eq!(version(runtime).await.unwrap(), json!("1.1.0"));
+        runtime.0.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn installing_an_extension_with_no_version_that_runs_here_says_so() {
+        let (dir, daemon) = fixture();
+        let runtime = daemon
+            .extensions
+            .get::<Managed>(ExtensionId::Office)
+            .unwrap();
+        publish(
+            dir.path(),
+            &daemon,
+            &[outdated(&runtime.0, "1.0.0").release],
+        );
+        let epoch = runtime.0.state.lock().unwrap().journal.epoch;
+        let error = runtime
+            .0
+            .command(ExtensionCommand::Install, epoch)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("Office 1.0.0 does not work with Chauffeur"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_version_just_installed_is_no_longer_offered_and_a_newer_one_still_is() {
+        let (_dir, daemon) = fixture();
+        let runtime = daemon
+            .extensions
+            .get::<Managed>(ExtensionId::Office)
+            .unwrap();
+        let newer = package(&runtime.0, "1.1.0", false);
+        runtime.0.state.lock().unwrap().available = Some(newer.release.clone());
+        let offered = || runtime.package_info().unwrap().available;
+        stage(&runtime.0, package(&runtime.0, "1.0.0", false), true);
+        runtime.0.apply().await.unwrap();
+        assert_eq!(offered().as_deref(), Some("1.1.0"));
+        stage(&runtime.0, newer, false);
+        runtime.0.apply().await.unwrap();
+        assert_eq!(offered(), None);
         runtime.0.stop().await;
     }
 }

@@ -9,6 +9,7 @@ import tomllib
 from pathlib import Path
 
 REPOSITORY = "askdialog/chauffeur-core"
+VERSION = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 
 
 def run(*args):
@@ -17,8 +18,8 @@ def run(*args):
 
 def version(root):
     value = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]["version"]
-    if not re.fullmatch(r"0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value):
-        raise ValueError("Core must declare a stable 0.MINOR.PATCH version.")
+    if not re.fullmatch(VERSION, value):
+        raise ValueError("Core must declare a stable MAJOR.MINOR.PATCH version.")
     for file in ("app/package.json", "sidecar/package.json", "app/src-tauri/tauri.conf.json"):
         if json.loads((root / file).read_text())["version"] != value:
             raise ValueError(f"Synchronize the version in {file} before releasing Core.")
@@ -39,7 +40,7 @@ def validate(root, expected=None):
 
 
 def assets(value):
-    if not re.fullmatch(r"0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value):
+    if not re.fullmatch(VERSION, value):
         raise ValueError("Invalid Core version.")
     packages = [Path(f"target/release/Chauffeur-Core-{value}.dmg"),
                 Path(f"dist/chauffeur-core-{value}-linux-x64.tar.gz"),
