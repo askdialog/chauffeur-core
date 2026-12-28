@@ -85,6 +85,22 @@ describe("composer drafts", () => {
     expect(refused.unanswered("chat")).toBeUndefined();
   });
 
+  test("after a restart only the unchanged draft retries the unanswered send", () => {
+    const storage = memory();
+    const drafts = new Drafts(storage);
+    const send = { id: "a", mode: "steer" as const };
+    drafts.putBack("chat", "yes", [], send);
+    drafts.flush();
+
+    const reopened = new Drafts(storage);
+    expect(reopened.text("chat")).toBe("yes");
+    expect(reopened.unanswered("chat")).toEqual(send);
+    reopened.setText("chat", "yes please");
+    expect(reopened.unanswered("chat")).toBeUndefined();
+    reopened.flush();
+    expect(new Drafts(storage).unanswered("chat")).toBeUndefined();
+  });
+
   test("a broken store starts empty", () => {
     const storage = memory();
     storage.setItem("chauffeur.drafts", "not json");
