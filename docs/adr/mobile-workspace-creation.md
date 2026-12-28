@@ -16,7 +16,7 @@ validated the principle on 2026-11-14 and asked for the screens designed in the 
 An approved phone creates a workspace on its Mac, which the Mac's daemon creates as the app
 does (`workspace.create`). The phone chooses repos among those already cloned on the Mac (the
 Mac's defaults ticked first), optionally Linear tickets found through the Mac (`linear.search`),
-a first prompt, which is required, the first chat's agent, model, effort and fast mode, and in
+a first message (text, files or both, see [Files from the phone](files-from-the-phone.md)), the first chat's agent, model, effort and fast mode, and in
 advanced options a name and a branch. Creation runs in the background; the phone follows its
 steps (fetching the repos, the worktrees, the setup scripts, the first chat) and opens the first
 chat once it exists. Closing the screen leaves the creation running on the Mac, shown as
@@ -24,7 +24,7 @@ creating in the workspace list. A failed creation keeps the phone's choices for 
 
 The mobile host forwards only that: `workspace.create` with `background` and the fields above,
 at least one repo, and every repo cloned on the Mac (checked against the Mac's list before the
-call), never a share, a parent, an exploration, a design, images or a permission mode;
+call), never a share, a parent, an exploration, a design or a permission mode;
 `repos.cached` without refreshing from GitHub, its clones' paths removed; `linear.search` for
 issues only. Of a workspace's events, a phone's one-workspace subscription receives its
 transfer, state, progress, warnings and added worktrees, and the output of its setup scripts,

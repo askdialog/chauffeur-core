@@ -208,11 +208,13 @@ async fn attachment_handler(
         let route = format!("/attachments/{}/{file}", row.id);
         return relayed(&state, &machine, &route, &[], &headers).await;
     }
-    let Ok(bytes) = tokio::fs::read(attachments::dir(&row.path).join(&file)).await else {
-        return (StatusCode::NOT_FOUND, "no such attachment").into_response();
-    };
-    match attachments::sniff(&bytes) {
-        Some(media_type) => (
+    let notes = state.daemon.workspaces.notes_dir(&row);
+    match tokio::task::spawn_blocking(move || {
+        attachments::image(&notes, &file, 0, attachments::MAX_BYTES)
+    })
+    .await
+    {
+        Ok(Ok((bytes, media_type, _))) => (
             [
                 (header::CONTENT_TYPE, media_type),
                 // Names are unique: an attachment never changes.
@@ -224,7 +226,7 @@ async fn attachment_handler(
             bytes,
         )
             .into_response(),
-        None => (StatusCode::NOT_FOUND, "not an image").into_response(),
+        _ => (StatusCode::NOT_FOUND, "no such image").into_response(),
     }
 }
 

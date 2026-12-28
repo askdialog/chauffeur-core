@@ -748,6 +748,14 @@ methods! {
         #[access(Any, phone, office)]
         #[relay(Read)]
         ChatList(ChatListParams) -> ChatsResult,
+        #[serde(rename = "attachment.read")]
+        #[access(User, phone)]
+        #[relay(Read)]
+        AttachmentRead(AttachmentReadParams) -> AttachmentReadResult,
+        #[serde(rename = "attachment.upload")]
+        #[access(User, phone)]
+        #[relay(Local)]
+        AttachmentUpload(AttachmentUploadParams) -> AttachmentUploadResult,
         #[serde(rename = "chat.send")]
         #[access(Any, phone)]
         #[relay(Act)]
@@ -3523,6 +3531,46 @@ pub struct ChatForkParams {
     /// The fork's agent; none: the chat's own.
     #[serde(default)]
     pub agent: Option<AgentKind>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentReadParams {
+    pub workspace: String,
+    pub file: String,
+    pub offset: u32,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct AttachmentReadResult {
+    pub mime: String,
+    pub base64: String,
+    pub total: u32,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentUploadParams {
+    /// A UUID chosen by the sender for this file.
+    pub upload: String,
+    /// Total file size in bytes.
+    #[ts(type = "number")]
+    pub size: u64,
+    #[ts(type = "number")]
+    pub offset: u64,
+    /// Up to 384 KiB, encoded as base64.
+    pub data: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct AttachmentUploadResult {
+    /// Start the next piece here, even after a retry or a gap.
+    #[ts(type = "number")]
+    pub received: u64,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

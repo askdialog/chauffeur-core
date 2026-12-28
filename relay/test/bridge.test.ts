@@ -338,3 +338,34 @@ test("a review answer too large for the session is refused without closing it", 
   expect((await large.request("reviews.info", {})).error).toBe(REVIEW_TOO_LARGE);
   expect((await large.request("workspace.list", {})).error).toBeUndefined();
 });
+
+test("the phone sends only bounded pieces and reads only named attachments", () => {
+  const upload = "12345678-1234-1234-1234-123456789abc";
+  const piece = { upload, size: 20 << 20, offset: 0, data: "a".repeat(512 * 1024) };
+  expect(allowedRequest("attachment.upload", piece)).toBe(true);
+  for (const change of [{ upload: "../x" }, { size: piece.size + 1 }, { size: -1 }, { offset: 1.5 },
+    { offset: piece.size + 1 }, { offset: -1 }, { data: piece.data + "aaaa" }, { data: "!!!!" },
+    { path: "x" }, { name: "x" }, { media_type: "x" }, { images: [] }, { workspace: "w" }]) {
+    expect(allowedRequest("attachment.upload", { ...piece, ...change })).toBe(false);
+  }
+  const read = { workspace: "w", file: "photo.jpg", offset: 0 };
+  expect(allowedRequest("attachment.read", read)).toBe(true);
+  for (const change of [{ file: "../x" }, { file: ".hidden" }, { file: "x".repeat(256) }, { workspace: "" },
+    { offset: -1 }, { offset: 1.2 }, { offset: (20 << 20) + 1 }, { upload }, { data: "a" }, { path: "x" }]) {
+    expect(allowedRequest("attachment.read", { ...read, ...change })).toBe(false);
+  }
+});
+
+test("only confirmed sends and first messages accept uploaded files without text", () => {
+  const file = { upload: "12345678-1234-1234-1234-123456789abc", name: "photo.png", media_type: "image/png" };
+  const chat = { chat: "c", client_id: "send", text: "" };
+  expect(allowedRequest("chat.send", { ...chat, text: "hello", images: [file] })).toBe(false);
+  for (const [method, params] of [["chat.send_confirmed", chat], ["workspace.create", { repos: ["r"], background: true }]] as const) {
+    expect(allowedRequest(method, { ...params, images: Array(20).fill(file) })).toBe(true);
+    for (const images of [[], Array(21).fill(file), [null], [{ name: "x" }], [{ ...file, upload: "x" }],
+      [{ ...file, path: "/x" }], [{ ...file, data: "" }], [{ ...file, extra: true }],
+      [{ ...file, name: "x".repeat(256) }], [{ ...file, media_type: 1 }]]) {
+      expect(allowedRequest(method, { ...params, images })).toBe(false);
+    }
+  }
+});
