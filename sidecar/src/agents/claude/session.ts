@@ -180,7 +180,7 @@ export class ClaudeSession implements AgentSession {
   private readonly input = new AsyncQueue<SDKUserMessage>();
   private readonly abortController = new AbortController();
   private readonly requests: PendingRequests;
-  private readonly mapper = new ClaudeEventMapper();
+  private readonly mapper = new ClaudeEventMapper((kind) => this.host.log.info(`Claude Code sent a "${kind}" message, unknown here: not shown`));
   private readonly ready: Promise<void>;
   private markReady!: () => void;
   private query: QueryLike | undefined;
