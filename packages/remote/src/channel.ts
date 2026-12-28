@@ -1,17 +1,42 @@
 import type { MessageStream } from "@libp2p/interface";
+import { inflateSync } from "fflate";
 
 const WINDOW_BYTES = 128 * 1024;
 const RECEIPT_INTERVAL = 32 * 1024;
 // Eight concurrent replies of up to 900 KiB, plus room for live events.
 const QUEUE_LIMIT = 10 * 1024 * 1024;
 
-function encodeFrame(message: unknown) {
+const MESSAGE_LIMIT = 1024 * 1024;
+/** Added to a frame's size when it holds the message's own size, then the message deflated. */
+const DEFLATED = 0x8000_0000;
+/** A shorter message is sent as it is: it fits in a packet or two anyway. */
+const DEFLATE_FROM = 1024;
+
+function encodeFrame(message: unknown, deflate?: (body: Uint8Array) => Uint8Array) {
   const body = new TextEncoder().encode(JSON.stringify(message));
-  if (!body.length || body.length > 1024 * 1024) throw new Error("Message exceeds session limit");
-  const frame = new Uint8Array(body.length + 4);
-  new DataView(frame.buffer).setUint32(0, body.length);
-  frame.set(body, 4);
+  if (!body.length || body.length > MESSAGE_LIMIT) throw new Error("Message exceeds session limit");
+  const small = deflate && body.length >= DEFLATE_FROM ? deflate(body) : null;
+  if (!small || small.length + 4 >= body.length) {
+    const frame = new Uint8Array(body.length + 4);
+    new DataView(frame.buffer).setUint32(0, body.length);
+    frame.set(body, 4);
+    return frame;
+  }
+  const frame = new Uint8Array(small.length + 8);
+  const sizes = new DataView(frame.buffer);
+  sizes.setUint32(0, DEFLATED + small.length + 4);
+  sizes.setUint32(4, body.length);
+  frame.set(small, 8);
   return frame;
+}
+
+function inflate(body: Uint8Array) {
+  const size = body.length > 4 ? new DataView(body.buffer, body.byteOffset, 4).getUint32(0) : 0;
+  if (!size || size > MESSAGE_LIMIT) throw new Error("Invalid message size");
+  // What does not fit is cut without a word: one byte of room more tells it.
+  const message = inflateSync(body.subarray(4), { out: new Uint8Array(size + 1) });
+  if (message.length !== size) throw new Error("Invalid message size");
+  return message;
 }
 
 // Noise exposes a byte stream, not application-message boundaries. Length prefix
@@ -32,6 +57,8 @@ export class JsonChannel {
   onclose: () => void = () => {};
   failure: string | null = null;
   closedByPhone = false;
+  /** Set once the other end said that it inflates. Only a phone does: a Mac inflates nothing a phone sends. */
+  deflate?: (body: Uint8Array) => Uint8Array;
   constructor(private stream: MessageStream, private role: "host" | "phone" = "phone") {
     stream.addEventListener("message", (event) => {
       if (this.closed) return;
@@ -43,11 +70,14 @@ export class JsonChannel {
         const next = new Uint8Array(this.buffer.length + chunk.length);
         next.set(this.buffer); next.set(chunk, this.buffer.length); this.buffer = next;
         while (this.buffer.length >= 4) {
-          const size = new DataView(this.buffer.buffer, this.buffer.byteOffset, 4).getUint32(0);
-          if (!size || size > 1024 * 1024) throw new Error("Invalid message size");
+          const header = new DataView(this.buffer.buffer, this.buffer.byteOffset, 4).getUint32(0);
+          const deflated = role === "phone" && header > DEFLATED;
+          const size = deflated ? header - DEFLATED : header;
+          if (!size || size > MESSAGE_LIMIT) throw new Error("Invalid message size");
           if (this.buffer.length < size + 4) break;
           stage = "json";
-          const message: unknown = JSON.parse(new TextDecoder().decode(this.buffer.subarray(4, size + 4)));
+          const body = this.buffer.subarray(4, size + 4);
+          const message: unknown = JSON.parse(new TextDecoder().decode(deflated ? inflate(body) : body));
           this.buffer = this.buffer.slice(size + 4);
           stage = "handler";
           if (!this.control(message)) this.onmessage(message);
@@ -116,7 +146,7 @@ export class JsonChannel {
 
   send(message: unknown) {
     if (this.closed) throw new Error("Connection closed");
-    const frame = encodeFrame(message);
+    const frame = encodeFrame(message, this.deflate);
     if (this.queuedBytes + frame.length > QUEUE_LIMIT) {
       this.failure = "channel_queue_full";
       this.close();

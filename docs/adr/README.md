@@ -249,6 +249,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Files from the phone](files-from-the-phone.md) | 2026-12-28 | accepted |
 | [The first launch takes three steps, and ends on a first answer](first-launch-in-three-steps.md) | 2026-12-28 | accepted |
 | [What an agent did not get goes with the next message, or on "Try again", never by itself](messages-an-agent-did-not-get.md) | 2026-12-28 | accepted |
+| [A conversation opens at its end on the phone](mobile-conversation-tail.md) | 2026-12-28 | accepted |
 | [Open the main chat on the phone](mobile-main-chat.md) | 2026-12-28 | accepted |
 | [The phone is for everyone](phone-for-everyone.md) | 2026-12-28 | accepted |
 | [Each weekly review proposal gets an answer in the Inbox](review-proposals-in-the-inbox.md) | 2026-12-28 | accepted |

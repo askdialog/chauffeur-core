@@ -8,3 +8,4 @@ export * from "./tunnel";
 export * from "./preview-proxy";
 export { SessionManager, type ConnectionState } from "./session";
 export { RemoteClient, RemoteError } from "./rpc";
+export { RecentReads, reusable } from "./reads";

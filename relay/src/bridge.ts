@@ -1,5 +1,8 @@
-import { JsonChannel, HISTORY_PAGE_EVENTS, HISTORY_PAGE_BYTES, HISTORY_PAGE_TOO_LARGE, Tunnels, type TunnelEnd, type TunnelHandle } from "@chauffeur/remote";
-import type { CanvasResult, ReposListResult } from "@chauffeur/protocol";
+import { createHash } from "node:crypto";
+import { deflateRawSync } from "node:zlib";
+import { lightEvent } from "./light";
+import { reusable, JsonChannel, HISTORY_PAGE_EVENTS, HISTORY_PAGE_BYTES, HISTORY_PAGE_TOO_LARGE, Tunnels, type TunnelEnd, type TunnelHandle } from "@chauffeur/remote";
+import type { EventEnvelope, HistoryResult, CanvasResult, ReposListResult } from "@chauffeur/protocol";
 import { MOBILE_HOST_METHODS, PHONE_METHODS } from "@chauffeur/protocol";
 import { connectPhone, daemonSocket, openPreview, type DaemonConnection } from "./daemon";
 
@@ -31,7 +34,7 @@ export function allowedRequest(method: string, params: unknown): boolean {
   if (method === "events.history") return typeof p.chat === "string" && Number.isInteger(p.limit) && Number(p.limit) >= 1 && Number(p.limit) <= HISTORY_PAGE_EVENTS;
   // One conversation, or one workspace to follow: never the registry nor the Office, whose events
   // carry what the phone's answers leave out.
-  if (method === "events.subscribe") return only(p, "all", "registry", "chats", "workspaces", "ephemeral", "after_seq") && !p.registry &&
+  if (method === "events.subscribe") return only(p, "all", "registry", "chats", "workspaces", "ephemeral", "after_seq", "light") && (p.light === undefined || typeof p.light === "boolean") && !p.registry &&
     p.all === false && Array.isArray(p.chats) && Array.isArray(p.workspaces) && (
     (p.chats.length <= 1 && p.workspaces.length === 0) || (transferSubscription(p) && p.after_seq === undefined));
   if (method === "cloud.transfer.start" || method === "cloud.transfer.cancel") return transferBetweenHereAndMachine(p);
@@ -200,6 +203,8 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
   let approving = false;
   const pending = new Set<number>();
   const subscriptions = new Set<string>();
+  const lightSubscriptions = new Set<string>();
+  const pendingLight = new Map<number, string>();
   const transferSubscriptions = new Set<string>();
   const setups = new Set<string>();
   let greeted = false;
@@ -212,10 +217,11 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
   channel.onclose = () => close(channel.failure ?? "transport_closed");
   channel.onmessage = (value) => {
     if (closed) return;
-    const message = value as { type?: string; id?: number; method?: string; params?: unknown; link?: unknown } | null;
+    const message = value as { type?: string; id?: number; method?: string; tag?: string; params?: unknown; link?: unknown; inflates?: unknown } | null;
     if (message?.type === "check") {
       if (!greeted) {
         greeted = true;
+        if (message.inflates === true) channel.deflate = (body) => deflateRawSync(body);
         if (options.onGreeting) void options.onGreeting(message.link).catch(() => close("authorization_failed"));
         else channel.send({ type: "approval_required" });
       }
@@ -233,12 +239,25 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
     const id = message.id!;
     const reply = (result: unknown, error?: string) => {
       if (closed) return;
-      try { channel.send(error ? { type: "result", id, error } : { type: "result", id, result }); }
-      catch { close(); }
+      try {
+        if (error) { channel.send({ type: "result", id, error }); return; }
+        if (message.method && reusable(message.method, message.params)) {
+          const content = JSON.stringify(result);
+          if (content && Buffer.byteLength(content) > 2048) {
+            const tag = createHash("sha256").update(content).digest("base64url");
+            channel.send(tag === message.tag ? { type: "result", id, tag, unchanged: true } : { type: "result", id, tag, result });
+            return;
+          }
+        }
+        channel.send({ type: "result", id, result });
+      } catch { close(); }
     };
     if (!daemon) { reply(null, "Approve access on your Mac first"); return; }
     if (!message.method || !(allowedRequest(message.method, message.params) || (options.hostCall && HOST_METHODS.has(message.method)))) { reply(null, "Method not available from mobile"); return; }
     if (pending.has(id) || pending.size >= 8 || (message.method === "events.subscribe" && subscriptions.size + pending.size >= 8)) { close(); return; }
+    const params = message.params as { light?: boolean; chats?: string[] };
+    const light = params?.light === true;
+    if (light && message.method === "events.subscribe" && params.chats?.length) pendingLight.set(id, params.chats[0]);
     pending.add(id);
     const connection = daemon;
     void (async () => {
@@ -251,11 +270,16 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
       if (message.method === "events.subscribe") {
         const { subscription } = result as { subscription: string };
         subscriptions.add(subscription);
+        if (pendingLight.has(id)) lightSubscriptions.add(subscription);
         if (transferSubscription(message.params as Record<string, unknown>)) transferSubscriptions.add(subscription);
       }
       if (message.method === "events.unsubscribe") {
         const { subscription } = message.params as { subscription: string };
-        subscriptions.delete(subscription); transferSubscriptions.delete(subscription);
+        subscriptions.delete(subscription); lightSubscriptions.delete(subscription); transferSubscriptions.delete(subscription);
+      }
+      if (light && message.method === "events.history") {
+        const page = result as HistoryResult;
+        if (page.tail) result = { ...page, light: true, events: page.events.map(lightEvent) };
       }
       const shown = message.method === "design.canvas" ? phoneCanvas(result as CanvasResult)
         : message.method === "repos.cached" ? phoneRepos(result as ReposListResult) : result;
@@ -264,7 +288,7 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
       // Closing the session would lose the answer the same way, and every read after it.
       else if (bytes > REPLY_BYTES) reply(null, message.method!.startsWith("reviews.") ? REVIEW_TOO_LARGE : REPLY_TOO_LARGE);
       else reply(shown);
-    }, (error: Error) => reply(null, error.message)).finally(() => pending.delete(id));
+    }, (error: Error) => reply(null, error.message)).finally(() => { pending.delete(id); pendingLight.delete(id); });
   };
   return {
     close,
@@ -278,6 +302,13 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
         daemon.onClose = () => close("daemon_closed");
         daemon.onEvent = (event) => {
           if (!forwarded(event, transferSubscriptions, setups)) return;
+          // Replay may arrive before the daemon returns the subscription id.
+          const notification = event as { params: { subscription: string; envelope: EventEnvelope } };
+          const { subscription, envelope } = notification?.params ?? {};
+          if (envelope?.event?.scope === "chat" && (lightSubscriptions.has(subscription) ||
+              (!subscriptions.has(subscription) && [...pendingLight.values()].includes(envelope.event.chat_id)))) {
+            event = { ...notification, params: { ...notification.params, envelope: lightEvent(envelope) } };
+          }
           try { channel.send({ type: "event", event }); } catch { close(); }
         };
         channel.send({ type: "authorized", ...authorization });

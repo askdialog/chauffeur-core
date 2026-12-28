@@ -27,9 +27,18 @@ async function fixture(adaptiveHistory = false, largeReview = false) {
     const results: Record<string, unknown> = { hello: { protocol_version: 1 }, "workspace.list": { workspaces: [{ id: "w", title: "Private workspace" }] }, "events.history": { events: [{ seq: 1, text: "🛠️".repeat(adaptiveHistory && request.params.limit > 25 ? 90_000 : 30_000) }] }, "events.subscribe": { subscription: "s", last_seq: 1 }, "chat.send": { id: "c" },
       "repos.cached": { repos: [{ name: "web", key: "web", full_name: "acme/web", clone_path: "/Users/me/src/web", is_default: true }, { name: "api", key: "api", full_name: "acme/api", clone_path: null, is_default: false }] },
       "workspace.create": { workspace: { id: "n", state: "creating" }, chat: null },
+      "chat.list": { chats: [{ id: "c", title: "x".repeat(3000) }] },
       "board.get": { note: { text: "z".repeat(1_100_000), version: 1 }, steps: [] },
       "reviews.info": { subjects: [{ id: "s", title: largeReview ? "x".repeat(1_000_000) : "Subject" }], moved: [], projection: null, reports: [], followups: [] } };
     const event = (subscription: string, event: unknown) => ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { subscription, envelope: { seq: null, event } } }));
+    if (request.params.light) {
+      const envelope = { seq: 200, event: { scope: "chat", chat_id: "c", workspace_id: "w",
+        event: { type: "tool_result", tool_use_id: "a", output: "x".repeat(600000), is_error: false } } };
+      if (request.method === "events.history") results[request.method] = { tail: true, events: [envelope] };
+      if (request.method === "events.subscribe") {
+        ws.send(JSON.stringify({ jsonrpc: "2.0", method: "event", params: { subscription: "s", envelope } }));
+      }
+    }
     if (request.method === "events.subscribe" && request.params.workspaces.length) {
       event("t", { scope: "workspace", workspace_id: "w", event: { type: "terminal_output", terminal_id: "x", data: "secret" } });
       ws.send(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { subscription: "t", last_seq: 1 } }));
@@ -401,5 +410,43 @@ test("only confirmed sends and first messages accept uploaded files without text
       [{ ...file, name: "x".repeat(256) }], [{ ...file, media_type: 1 }]]) {
       expect(allowedRequest(method, { ...params, images })).toBe(false);
     }
+  }
+});
+
+test("the tag replaces a large read only when the phone supplies the right one", async () => {
+  const f = await fixture();
+  await f.bridge.approve();
+  const list = await f.request("chat.list", { workspace: "w", all: false });
+  expect(list.tag).toBeString();
+  f.phoneChannel.send({ type: "rpc", id: 100, method: "chat.list", params: { workspace: "w", all: false }, tag: list.tag });
+  expect(await f.waitFor(message => message.id === 100)).toEqual({ type: "result", id: 100, unchanged: true, tag: list.tag });
+  f.phoneChannel.send({ type: "rpc", id: 101, method: "chat.list", params: { workspace: "w", all: false }, tag: "stale" });
+  expect((await f.waitFor(message => message.id === 101)).result).toEqual(list.result);
+});
+
+test("history and the first event before subscription confirmation both carry tool previews", async () => {
+  const f = await fixture();
+  await f.bridge.approve();
+  const page = await f.request("events.history", { chat: "c", limit: 200, tail: true, light: true });
+  expect(page.result.light).toBe(true);
+  expect(page.result.events[0]).toMatchObject({ seq: 200, shortened: true });
+  await f.request("events.subscribe", { all: false, registry: false, workspaces: [], chats: ["c"], ephemeral: true, light: true });
+  const first = await f.waitFor(message => message.type === "event");
+  expect(first.event.params.envelope).toEqual(page.result.events[0]);
+});
+
+test("only a phone that says it inflates is sent deflated replies", async () => {
+  for (const inflates of [undefined, true]) {
+    const f = await fixture();
+    f.phoneChannel.send({ type: "check", ...(inflates && { inflates }) });
+    await f.waitFor(message => message.type === "approval_required");
+    await f.bridge.approve();
+    let received = 0;
+    const receive = f.phoneStream.receive.bind(f.phoneStream);
+    f.phoneStream.receive = data => { received += (data as ArrayBuffer).byteLength; receive(data); };
+    const { result } = await f.request("chat.list", { workspace: "w", all: false });
+    expect(result.chats[0].title).toHaveLength(3000);
+    if (inflates) expect(received).toBeLessThan(1000);
+    else expect(received).toBeGreaterThan(3000);
   }
 });

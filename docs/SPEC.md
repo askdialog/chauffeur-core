@@ -725,6 +725,9 @@ The daemon automatically updates Codex by default. Settings › Agents & models 
 
 ## Mobile follow-up (2026-10-18)
 
+The phone opens the newest page of a conversation and loads older messages on demand
+([decision, 2026-12-28](adr/mobile-conversation-tail.md)).
+
 The iOS companion uses Apple's system CryptoKit for Noise primitives and Ed25519
 identities, with no JavaScript crypto fallback. The wire protocol, pinned identities,
 saved pairing keys and opaque relay remain compatible with the Mac and Android
