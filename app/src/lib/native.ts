@@ -257,6 +257,13 @@ export async function openExternal(url: string): Promise<void> {
   }
 }
 
+/** Closes the About window, from its own page. */
+export async function closeAboutWindow(): Promise<void> {
+  if (!isTauri) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("close_about_window");
+}
+
 /**
  * Quits the app and opens it again, to run the version an update put in its place. Returns false
  * in a plain browser, which cannot.
