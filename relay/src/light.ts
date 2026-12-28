@@ -1,4 +1,8 @@
 import type { EventEnvelope, JsonValue } from "@chauffeur/protocol";
+import { ASK_USER_QUESTION, parseAnswers, PROPOSE_RUN_COMMAND_TOOL } from "../../app/src/lib/chat";
+
+/** The conversation matches these calls with their card by what they say. */
+const WHOLE_CALLS = new Set([ASK_USER_QUESTION, PROPOSE_RUN_COMMAND_TOOL]);
 
 function shorten(value: string, limit: number) {
   if (value.length <= limit) return value;
@@ -21,11 +25,12 @@ export function lightEvent(envelope: EventEnvelope): EventEnvelope & { shortened
   const event = scoped.event;
   if (event.type === "tool_result") {
     const limit = event.is_error ? 1200 : 128;
-    if (event.output.length <= limit) return envelope;
+    // The user's answers are read from there, and shown nowhere else.
+    if (event.output.length <= limit || Object.keys(parseAnswers(event.output)).length) return envelope;
     const output = shorten(event.output, limit);
     return { ...envelope, shortened: true, event: { ...scoped, event: { ...event, output } } };
   }
-  if (event.type === "tool_call" && event.name !== "AskUserQuestion") {
+  if (event.type === "tool_call" && !WHOLE_CALLS.has(event.name)) {
     const input = preview(event.input);
     if (JSON.stringify(input) !== JSON.stringify(event.input)) {
       return { ...envelope, shortened: true, event: { ...scoped, event: { ...event, input } } };
