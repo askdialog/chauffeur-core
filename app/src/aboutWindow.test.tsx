@@ -10,17 +10,21 @@ domTest("the About window says which build this is, opens its two links and clos
   expect(document.querySelector("h1")!.textContent).toBe("Chauffeur");
   expect(document.body.textContent).toContain("Version 1.2.3 (0bcd7a5)");
 
-  const done = async (what: () => void) => {
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const done = async (what: () => void, asks = true) => {
     asked.length = 0;
     what();
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    // What calls the shell is loaded on demand, which takes a while on a busy machine.
+    for (let left = 400; asks && !asked.length && left > 0; left--) await pause();
+    await pause();
     return asked.map(([command, given]) => [command, (given as { url?: string } | undefined)?.url]);
   };
   const [news, support] = document.querySelectorAll("button");
   expect(await done(() => news.click())).toEqual([["open_url", notes]]);
   expect(await done(() => support.click())).toEqual([["open_url", "https://chauffeur.askdialog.com/support"]]);
-  const press = (key: string, more: KeyboardEventInit = {}) => done(() => void window.dispatchEvent(new window.KeyboardEvent("keydown", { key, ...more })));
-  expect(await press("w")).toEqual([]);
+  const press = (key: string, more: KeyboardEventInit = {}, asks = true) =>
+    done(() => void window.dispatchEvent(new window.KeyboardEvent("keydown", { key, ...more })), asks);
+  expect(await press("w", {}, false)).toEqual([]);
   expect(await press("w", { metaKey: true })).toEqual([["close_about_window", undefined]]);
   expect(await press("Escape")).toEqual([["close_about_window", undefined]]);
 });
