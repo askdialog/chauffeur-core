@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { formatContext, parseMessage, parseShortcut, type Message, type Shortcut } from "./context";
+import { page } from "./page";
 
 const TTL = 10 * 60 * 1000;
 const MAX_BODY = 256 * 1024;
@@ -203,7 +204,12 @@ export function createSlackHandler(options: Options) {
       return json(await draft.thread);
     }
     const link = `chauffeur://slack/${token}?scope=${scope}`;
-    return new Response(`<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Ouvrir dans Chauffeur</title><style>body{font:17px system-ui;max-width:36rem;margin:15vh auto;padding:24px;background:#141414;color:#eee}a{display:inline-block;padding:14px 20px;background:#eee;color:#141414;border-radius:8px;text-decoration:none}p{line-height:1.6;color:#bbb}</style><h1>Continuer dans Chauffeur</h1><p>Ouvre le formulaire de nouvelle session, avec le ${scope === "thread" ? "fil Slack" : "message Slack"} prérempli. Tu pourras le modifier avant de créer la session.</p><a href="${link}">Ouvrir Chauffeur</a><p>Chauffeur doit être installé sur cet ordinateur et à jour. Si ton navigateur demande d’ouvrir l’application, accepte pour continuer.</p></html>`, { headers: { ...headers, "content-type": "text/html; charset=utf-8" } });
+    return new Response(page({
+      title: "Continuer dans Chauffeur",
+      text: `Ouvre un nouveau workspace avec ce ${scope === "thread" ? "fil" : "message"} Slack. Tu pourras modifier le texte avant de le créer.`,
+      action: { href: link, label: "Ouvrir Chauffeur" },
+      note: "Chauffeur doit être installé et à jour sur cet ordinateur. Si ton navigateur demande d’ouvrir l’application, accepte.",
+    }), { headers: { ...headers, "content-type": "text/html; charset=utf-8" } });
   }
   return { handle, close: () => { clearInterval(cleanup); drafts.clear(); requests.clear(); desktops.clear(); } };
 }
