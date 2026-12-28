@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import type { ChatEvent, EventEnvelope } from "@chauffeur/protocol";
+import { emptyChatView, reduceChat } from "../../app/src/lib/chat";
 import { lightEvent } from "../src/light";
 
-function entry(event: ChatEvent): EventEnvelope {
-  return { seq: 500, ts: "2026-12-28T15:00:00Z", event: {
+function entry(event: ChatEvent, seq = 500): EventEnvelope {
+  return { seq, ts: "2026-12-28T15:00:00Z", event: {
     scope: "chat", workspace_id: "w".repeat(36), chat_id: "c".repeat(36), event,
   } };
 }
@@ -31,4 +32,25 @@ test("a path keeps its end and a command its first line, up to what a row can sa
   const file_path = `/home/me/${"folder/".repeat(20)}invoice.ts`;
   expect(input({ file_path, new_string: "const a = 1;\nconst b = 2;" })).toEqual({ file_path, new_string: "const a = 1;" });
   expect(input({ command: "y".repeat(500) })).toEqual({ command: "y".repeat(200) + "…" });
+});
+
+test("a light conversation still shows a long answer in its question, and a long command in its card alone", () => {
+  const question = "Which delivery address?";
+  const answer = "The second one, ".repeat(20);
+  const questions = [{ question, header: "Address", multi_select: false, options: [] }];
+  const proposal = { repo: "shop", command: "cp .env.example .env\nnpm run dev" };
+  const view = ([
+    { type: "tool_call", tool_use_id: "asks", name: "AskUserQuestion", input: { questions }, parent_tool_use_id: null },
+    { type: "question", request_id: "1", questions },
+    { type: "request_resolved", request_id: "1", outcome: "answered" },
+    { type: "tool_result", tool_use_id: "asks", output: `Your questions have been answered: "${question}"="${answer}".`, is_error: false },
+    { type: "permission_request", request_id: "2", tool_name: "mcp__chauffeur__propose_run_command", input: proposal, title: null },
+    { type: "tool_call", tool_use_id: "runs", name: "mcp__chauffeur__propose_run_command", input: proposal, parent_tool_use_id: null },
+  ] satisfies ChatEvent[]).map((event, index) => lightEvent(entry(event, index + 1))).reduce(reduceChat, emptyChatView);
+  expect(view.items).toMatchObject([
+    { kind: "tool", asked: true },
+    { kind: "question", answers: { [question]: answer } },
+    { kind: "permission", call: "runs" },
+    { kind: "tool", asked: true },
+  ]);
 });
