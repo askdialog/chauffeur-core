@@ -36,7 +36,7 @@ async function fixture(saveHook?: (value: ResumeConfig | null) => Promise<void>)
           const device = state.devices.find((device) => device.info.id === params.device_id);
           if (!device) throw new Error("Device is no longer authorized"); return device.info;
         }
-        if (method === "workspace.list") return { workspaces: [{ id: "w", title: "Mobile test" }] };
+        if (method === "workspace.list") return { workspaces: [{ id: "w", title: "Mobile test", description: "x".repeat(3000) }] };
         return {};
       },
     };
@@ -361,3 +361,15 @@ test("a relay that stops gets its Macs back spread out, not all at once", async 
   await until(() => joined.length === devices.length, "all are back");
   expect(joined.at(-1)! - joined[0]!).toBeGreaterThan(500);
 }, 15_000);
+
+test("a trusted host confirms an unchanged list without replacing its object", async () => {
+  const f = await fixture();
+  await f.pair();
+  await until(() => f.states.at(-1)?.status === "authorized", "phone paired");
+  await f.restartPhone();
+  await until(() => !!f.active, "phone rejoined the trusted host");
+  const read = () => f.active!.call("workspace.list", { include_archived: false });
+  const first = await read();
+  expect(await read()).toBe(first);
+  expect(f.methods.filter(method => method === "workspace.list")).toHaveLength(2);
+}, 15000);
