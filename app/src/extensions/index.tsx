@@ -177,7 +177,11 @@ export function useExtensionPages() {
 /** The page an extension adds to the main area; the app shows it only while the extension has it (`applyExtensions`). */
 export function ExtensionPageView({ page }: { page: ExtensionPage }) {
   const opened = useApp((state) => state.opened);
-  const { extension } = EXTENSION_PAGES.find((view) => view.id === page)!;
+  const available = useApp((state) => viewAvailable(state.extensions, page));
+  const { extension, label } = EXTENSION_PAGES.find((view) => view.id === page)!;
+  if (!available) {
+    return <p role="status" className="m-auto text-muted">{label} is unavailable. Enable or update it in Extensions to open this result.</p>;
+  }
   return <LeasedView id={extension} pick={pickPage} props={{ opened }} />;
 }
 

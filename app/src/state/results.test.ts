@@ -99,3 +99,34 @@ domTest("forgetting results never exposes another extension's origins", import.m
   forgetResults((origin) => !!seen.push(origin), "office");
   expect(seen).toEqual([]);
 });
+
+domTest("leaving the Inbox restores the result on its page", import.meta.path, async () => {
+  const { showPage, leaveInbox, useApp } = await import("./app");
+  const result = card("before");
+  showPage("databases", null, result);
+  showPage("inbox");
+  leaveInbox();
+  expect(useApp.getState().opened).toEqual(result);
+});
+
+domTest("an unavailable page explains why an old result cannot open", import.meta.path, async ({ render }) => {
+  const { useApp } = await import("./app");
+  const { openResult } = await import("./results");
+  const { ExtensionPageView } = await import("@/extensions");
+  const { createElement } = await import("react");
+  useApp.setState({ extensions: [] });
+  openResult(card("old"));
+  await render(createElement(ExtensionPageView, { page: "databases" }));
+  expect(document.body.textContent).toContain("unavailable");
+});
+
+domTest("extension questions follow the daemon's agent overrides", import.meta.path, async () => {
+  const { applySettings, useApp } = await import("./app");
+  const { appSettings } = await import("@/test/settings");
+  applySettings(appSettings({ default_agent: "codex" }));
+  expect(useApp.getState().agentOverride).toBe("codex");
+  applySettings(appSettings({ default_model: "custom", chat_default: { agent: "codex", model: "", fast: false } }));
+  expect(useApp.getState().agentOverride).toBe("claude");
+  applySettings(appSettings());
+  expect(useApp.getState().agentOverride).toBeUndefined();
+});

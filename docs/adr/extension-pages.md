@@ -12,6 +12,7 @@ The Database extension could only be a tab of each workspace, though a database 
 Asked by Justin 2026-12-28, who approved the direction and its screens:
 
 - **A page.** An extension may have a page in the main area, as the Inbox and Automations do, with its entry in the sidebar under Automations, open or folded. In a version of the extension that has a page, its workspace tab is gone.
+- **Production connections stay read-only.** The Database extension refuses SQL writes and grid edits in production, even for an existing connection saved with read-only turned off. This replaces the production opt-out in [ADR 0042](0042-postgresql-client.md).
 - **A question to the user's agent.** An extension may have the user's default agent answer one question, in one turn and without tools. What the extension writes in it is all the agent reads.
 - **A result in a chat.** "Add to chat" attaches a result to a chat the user picks, as a card with the query it comes from. That chat's agent reads it, because the user wanted it to; no agent does before that.
 
@@ -30,5 +31,5 @@ Chosen while building:
 - A question costs the user's plan one turn of their default agent. It cannot be cancelled once sent: its answer is dropped.
 - A file that is no valid result shows as the file it is, and so does one an older app receives.
 - A result added to a chat is a file in its workspace's notes folder, as any attachment: it is on the disk, and archived with the workspace.
-- A result over 1 MB keeps its first rows, and says so.
+- When the JSON exceeds 1 MiB, the app removes rows from the end and marks the result as truncated until it fits or no rows remain. Even the first row can be dropped. Other fields can still exceed 1 MiB on their own. An initially empty result keeps its original truncation flag.
 - Third-party extensions stay out of scope: these are abilities of the official ones.

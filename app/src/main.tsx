@@ -6,7 +6,7 @@ import { setRegistryClient } from "./extensions/registry";
 import "./index.css";
 import { inBrowserOffice } from "./lib/browserOffice";
 import { deliverFileDrop } from "./lib/fileDrops";
-import { AGENT_SHORT_NAMES, effectiveLoadout, initialChoice } from "./lib/models";
+import { AGENT_SHORT_NAMES } from "./lib/models";
 import { isTauri, nativeFileDrops, onFileDrop, openExternal, onWorkspaceShareLink } from "./lib/native";
 import { errorMessage } from "./lib/rpc";
 import { refuseStrayDrop } from "./lib/strayDrops";
@@ -21,7 +21,7 @@ setRegistryClient({
   call: (method, params, workspace, id) => client.call("extensions.call", { id, method, params, workspace }),
   watch: (id, onEvent, onState) => client.watchExtension(id, onEvent, onState),
   useAgentName: () => {
-    const agent = useApp((s) => initialChoice(effectiveLoadout(s.loadout, s.models), s.chatDefault).agent);
+    const agent = useApp((s) => s.agentOverride ?? s.chatDefault?.agent ?? s.loadout?.[0]?.agent ?? "claude");
     // As the daemon has it: Vibe answers no question without tools (`extensions.ask`).
     return AGENT_SHORT_NAMES[agent === "vibe" ? "claude" : agent];
   },

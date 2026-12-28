@@ -447,3 +447,53 @@ domTest("a message sent with a result shows its card: the first rows, the query 
   await until(() => document.body.textContent!.includes("broken.result"));
   expect(cards()).toHaveLength(0);
 });
+
+domTest("a result added to an open conversation appears and goes with the next message", file, async ({ render }) => {
+  const { sends } = await conversation(render);
+  const { act } = await import("react");
+  const { addToChat, resultTo } = await import("@/state/results");
+  await act(async () => {
+    addToChat(result);
+    await resultTo({ workspace: workspace("ws"), chat, at });
+  });
+  expect(document.querySelector('[data-testid="composer-images"]')?.textContent).toContain(result.title);
+  const send = () => act(async () => [...document.querySelectorAll("button")].find((one) => one.textContent!.trim() === "Send")!.click());
+  sends.fails = new Error("Send failed");
+  await send();
+  expect(sends.asked[0].images).toMatchObject([{ media_type: RESULT_TYPE }]);
+  sends.fails = null;
+  await send();
+  expect(sends.asked[1].images).toEqual(sends.asked[0].images);
+});
+
+async function resultRow(render: (children: React.ReactNode) => Promise<void>, workspace: string, retry?: () => Promise<void>) {
+  const { ChatHostContext, NO_HOST } = await import("./chatHost");
+  const { ChatRowView, WorkspaceIdContext } = await import("./ChatItems");
+  const { UndeliveredContext } = await import("./Undelivered");
+  const attachment = { file: "same.result", name: "same.result", path: "same.result", media_type: RESULT_TYPE, size: 12 };
+  await render(
+    <ChatHostContext.Provider value={{ ...NO_HOST, readResult: async (id) => ({ ...result, title: id }) }}>
+      <WorkspaceIdContext.Provider value={workspace}>
+        <UndeliveredContext.Provider value={{ messages: new Map([["m", true]]), retry: retry ?? null }}>
+          <ChatRowView last working={false} readOnly={false} respond={async () => {}}
+            row={{ kind: "user", key: "m", ts: at, depth: 0, text: "", queued: false, attachments: [attachment], messageId: "m" }} />
+        </UndeliveredContext.Provider>
+      </WorkspaceIdContext.Provider>
+    </ChatHostContext.Provider>,
+  );
+}
+
+domTest("result files of the same name stay in their own workspaces", file, async ({ render }) => {
+  await resultRow(render, "first workspace");
+  expect(document.body.textContent).toContain("first workspace");
+  await resultRow(render, "second workspace");
+  expect(document.body.textContent).toContain("second workspace");
+});
+
+domTest("a result alone can be sent again when delivery is uncertain", file, async ({ render, click }) => {
+  let retried = false;
+  await resultRow(render, "ws", async () => { retried = true; });
+  expect(document.body.textContent).toContain("maybe not received");
+  await click('[data-testid="retry"]');
+  expect(retried).toBe(true);
+});
