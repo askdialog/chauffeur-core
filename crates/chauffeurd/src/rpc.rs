@@ -334,8 +334,15 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::MobileStatus(_) => to_value(daemon.mobile.status(&daemon.store)?),
         ClientCall::MobileConfigure(params) => {
             apart(move || async move {
-                if params.enabled && daemon.mobile.managed(&params.relay) {
-                    daemon.mobile.verify_access(daemon, &params.relay).await?;
+                // Retry a first connection in the supervisor, but never replace a personal
+                // relay and its key until the offered relay has answered.
+                if params.enabled
+                    && daemon.mobile.managed(&params.relay)
+                    && let Err(error) = daemon.mobile.verify_access(daemon, &params.relay).await
+                    && (!matches!(error, Error::Unavailable(_))
+                        || !daemon.mobile.status(&daemon.store)?.managed)
+                {
+                    return Err(error);
                 }
                 to_value(daemon.mobile.configure(&daemon.store, params)?)
             })

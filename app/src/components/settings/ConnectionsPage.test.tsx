@@ -45,18 +45,12 @@ domTest("the phone's state that cannot be read is said and asked again, its sett
   await dom.until(() => line("mobile-settings")?.textContent?.endsWith("1 phone connected") === true);
 });
 
-domTest("the phone is told to come only once the daemon says it is not there for this account", file, async (dom) => {
+domTest("signed out without a sharing service, the account and phone both lead to phone setup", file, async (dom) => {
   const { useApp } = await import("@/state/app");
   const { act } = await import("react");
-  const daemon = await settingsWindow(dom, { link: "code" });
-  await act(async () => useApp.setState({ identity: { email: "nadia@acme.example", team_domain: "other.example", member: false, can_sign_in: true } }));
+  await settingsWindow(dom, { link: "code", answers: { "mobile.status": { ...phone, enabled: false } } });
+  await act(async () => useApp.setState({ identity: { email: null, team_domain: null, member: false, can_sign_in: true, can_share: false } }));
   await dom.click('[data-testid="settings-connections"]');
-  expect(line("mobile-settings")?.textContent).toMatch(/^PhoneFollow and answer away from your (Mac|computer)\.$/);
-  daemon.answers["mobile.status"] = new Error("timed out");
-  await dom.click('[data-testid="settings-code"]');
-  await dom.click('[data-testid="settings-connections"]');
-  await dom.until(() => line("mobile-settings")?.textContent === "PhoneIts state could not be read.Retry");
-  daemon.answers["mobile.status"] = phone;
-  await dom.click('[data-setting="mobile-settings"] [data-control] button');
-  await dom.until(() => line("mobile-settings")?.textContent === "PhoneComing soon.");
+  await dom.until(() => line("mobile-settings")?.textContent?.endsWith("Set up") === true);
+  expect(line("account-settings")?.textContent).toContain("To connect your phone.");
 });

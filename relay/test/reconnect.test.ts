@@ -196,3 +196,36 @@ test("the host comes back within seconds after the daemon restarts", async () =>
   await until(() => host.availabilityError() === null, "host reconnects to the restarted daemon");
   expect(daemon.connections.length).toBe(2);
 }, 10_000);
+
+test("host health reports a device refused by the relay until registration succeeds", async () => {
+  const { audience, fakeGoogle, person } = await import("./google");
+  const { everyone } = await import("../src/mobile-access");
+  const { EVERYONE } = await import("../src/accounts");
+  const google = await fakeGoogle();
+  const token = await google.sign(person("phone"));
+  const limits = { ...EVERYONE, devices: 0 };
+  const relay = startRelay({ adminToken: randomToken(), port: 0, requireGoogle: true,
+    mobileAccess: everyone(audience, google.keys), accounts: limits });
+  cleanup.push(() => relay.stop());
+  const origin = `ws://127.0.0.1:${relay.server.port}`;
+  const peer = peerIdFromPrivateKey(await generateIdentity("Ed25519")).toString();
+  const device = { info: { id: randomToken(16), peer_id: peer, name: "Phone", relay: origin, created_at: new Date().toISOString() },
+    host_token: randomToken(), phone_token: randomToken(), secret: randomToken() };
+  const state = { identity_seed: Array.from(crypto.getRandomValues(new Uint8Array(32))), devices: [device] };
+  const host = new TrustedHost({ relay: origin, credential: () => token, connect: async () => ({
+    onEvent() {}, onClose() {}, close() {}, async call(method) { return method === "remote.state" ? state : {}; },
+  }) });
+  cleanup.push(() => host.stop());
+  host.start();
+  await until(() => host.health().refused === "too_many_devices", "refused");
+  limits.devices = 1;
+  await until(() => host.health().refused === null, "accepted");
+});
+
+test("a normal wait for a phone ends without a failure", async () => {
+  const { waitForPhone } = await import("../src/trusted-host");
+  const signal = AbortSignal.timeout(5);
+  const waiting = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("closed"))));
+  expect(await waitForPhone(waiting, signal)).toBeNull();
+  await expect(waitForPhone(Promise.reject(new Error("offline")), new AbortController().signal)).rejects.toThrow("offline");
+});

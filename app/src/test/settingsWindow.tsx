@@ -14,7 +14,7 @@ export async function settingsWindow(
   const daemon = settingsDaemon(settings, answers);
   spyOn(client, "call").mockImplementation(daemon.call as never);
   spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
-  useApp.setState({ identity: { email: "nadia@acme.example", team_domain: "acme.example", member: true, can_sign_in: true } });
+  useApp.setState({ identity: { email: "user@team.example", team_domain: "team.example", member: true, can_sign_in: true, can_share: true } });
   await act(async () => openSettings(false));
   await render(<><SettingsDialog />{beside}</>);
   await act(async () => openSettings(true, link));

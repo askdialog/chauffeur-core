@@ -2,6 +2,7 @@
 
 import { ErrorCode, type LinearUser, type MobileHostStatus } from "@chauffeur/protocol";
 import { useState } from "react";
+import { signInPurpose } from "@/lib/members";
 import { hasCode } from "@/lib/rpc";
 import { plural } from "@/lib/reviews";
 import { client, openSettings, useApp } from "@/state/app";
@@ -28,10 +29,9 @@ export function useSlackStatus() {
   return useAsked(member ? () => client.call("slack.status", {}) : null);
 }
 
-/** The phone's access, of an account that may have one. */
 export function usePhoneStatus(): Asked<MobileHostStatus> {
   const email = useApp((s) => s.identity?.email);
-  return useAsked(email ? () => client.call("mobile.status", {}) : null);
+  return useAsked(() => client.call("mobile.status", {}), email ?? "");
 }
 
 function Account() {
@@ -45,7 +45,7 @@ function Account() {
     );
   }
   return (
-    <Row id="account-settings" hint={identity && !identity.can_sign_in ? "Signing in is not set up on this computer." : undefined}>
+    <Row id="account-settings" hint={identity && !identity.can_sign_in ? "Signing in is not set up on this computer." : `To ${signInPurpose(identity)}.`}>
       {identity?.can_sign_in && (
         <Button onClick={() => void signIn()} disabled={signingIn} data-testid="account-settings">
           {signingIn ? "Finish in your browser…" : "Sign in"}
@@ -147,13 +147,11 @@ const phoneText = ({ connected_devices, enabled }: MobileHostStatus) =>
   connected_devices ? `${plural(connected_devices, "phone")} connected` : enabled ? "Connect" : "Set up";
 
 function Phone() {
-  const identity = useApp((s) => s.identity);
   const { answer, waits, again } = usePhoneStatus();
-  const offered = !!identity?.email && (identity.member || answer?.managed);
   return (
-    <Row id="mobile-settings" hint={waits === "silent" ? "Its state could not be read." : identity && !offered && !waits ? "Coming soon." : undefined}>
+    <Row id="mobile-settings" hint={waits === "silent" ? "Its state could not be read." : undefined}>
       {waits === "silent" && <Button onClick={again}>Retry</Button>}
-      {offered && <OpenPanel id="mobile-settings">{answer ? phoneText(answer) : "Open"}</OpenPanel>}
+      <OpenPanel id="mobile-settings">{answer ? phoneText(answer) : "Open"}</OpenPanel>
     </Row>
   );
 }

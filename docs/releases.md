@@ -9,3 +9,17 @@ Core and the distribution with additional components have different update chann
 For packaging from source, use the public commit named by a Core release tag. The Ubuntu `.deb` targets Ubuntu 24.04; it is not an Arch Linux package. An AUR source recipe should build the public sources, while a binary recipe must select Core artifacts rather than the distribution downloads. Third-party tools retain their licenses as described in [the notices](../THIRD_PARTY_NOTICES.md).
 
 Core and Dialog currently install the same application/CLI paths. Install one edition at a time. Updating either edition preserves its channel; changing editions is an explicit installation.
+
+## Phone access
+
+For macOS and Ubuntu desktop packages, set `CHAUFFEUR_DEFAULTS_FILE` to a local
+`settings.toml` or pass its contents as the optional `CORE_DEFAULTS` workflow secret.
+The workflow withholds it from pull requests and Linux workers. Without defaults
+the desktop still accepts a personal relay.
+
+Use only `[mobile]` with a `wss://` relay origin in `relay` and `google_access = true`,
+and `[office]` with `google_client_id`, `google_client_secret` and an empty
+`google_hosted_domain`. Use a dedicated desktop OAuth client with a published consent
+screen. All these values ship in the binary. Never include operator credentials,
+a membership domain or an Office service URL. The packaging scripts check the
+file with Python 3.11 or later before compiling the daemon.

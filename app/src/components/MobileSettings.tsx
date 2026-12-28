@@ -2,72 +2,105 @@ import { useEffect, useState } from "react";
 import type { MobileHostStatus } from "@chauffeur/protocol";
 import { Smartphone } from "lucide-react";
 import { client, useApp } from "@/state/app";
+import { signIn, useIdentity } from "@/state/identity";
 import { mobileSetupHint, relaySetupMissing } from "@/lib/mobileSetup";
 import { openMobileConnection } from "@/lib/native";
-import { errorMessage } from "@/lib/rpc";
+import { errorMessage, RpcCallError } from "@/lib/rpc";
 import { secretStore } from "@/lib/secretStore";
-import { Button, Field, inputClass, Toggle } from "./ui";
+import { Line, Lines, Switch } from "./settings/Row";
+import { Button, Field, inputClass } from "./ui";
+import guide from "../../../relay/README.md?raw";
+import { Markdown } from "./Markdown";
 
 export function MobileSettings() {
   const identity = useApp((s) => s.identity);
-  return identity?.email ? <MobileAccess key={identity.email} member={identity.member} /> : <ComingSoon />;
-}
-
-function ComingSoon() {
-  return <p className="text-[12.5px] text-muted" data-testid="mobile-coming-soon">Phone access is coming soon.</p>;
-}
-
-function MobileAccess({ member }: { member: boolean }) {
+  const signingIn = useIdentity((s) => s.signingIn);
   const [status, setStatus] = useState<MobileHostStatus | null>(null);
-  const [relay, setRelay] = useState("");
+  const [draft, setRelay] = useState<string>();
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [showGuide, setShowGuide] = useState(false);
+  const [offline, setOffline] = useState(false);
   useEffect(() => {
+    if (busy) return;
     let disposed = false;
-    let initialized = false;
     const refresh = async () => {
       try {
         const value = await client.call("mobile.status", {});
         if (disposed) return;
+        setOffline(false);
         setStatus(value);
-        if (!initialized) { setRelay(value.relay); initialized = true; }
-      } catch (err) { if (!disposed) setError(errorMessage(err)); }
+      } catch { if (!disposed) setOffline(true); }
     };
     void refresh();
     const timer = setInterval(() => void refresh(), 2000);
     return () => { disposed = true; clearInterval(timer); };
-  }, []);
-  async function save(enabled: boolean) {
-    setBusy(true); setError(null);
+  }, [busy, identity?.email]);
+
+  async function save(enabled: boolean, address: string, credential: string | null = null) {
+    setBusy(true);
+    setError(null);
     try {
-      const value = await client.call("mobile.configure", { enabled, relay: enabled ? relay.trim() : status!.relay, operator_token: enabled && token ? token.trim() : null });
-      setToken(""); setStatus(value); setRelay(value.relay);
-    } catch (err) { setError(errorMessage(err)); }
+      const value = await client.call("mobile.configure", { enabled, relay: address, operator_token: credential });
+      setToken("");
+      setStatus(value);
+      setRelay(undefined);
+    } catch (err) { setError(err); }
     finally { setBusy(false); }
   }
-  if (!member && !status?.managed) return <ComingSoon />;
-  const hint = status && mobileSetupHint(status);
-  return <div className="space-y-4" data-testid="mobile-settings">
-    <p className="text-[12.5px] leading-relaxed text-muted">Connect your phone with a QR code and approve it on this computer. Conversations and commands stay encrypted from end to end.</p>
-    {error && <p role="alert" className="text-xs text-red">{error}</p>}
-    {status && <>
-      {hint && <p data-testid="mobile-setup-hint" className="text-xs text-fg">{hint}</p>}
-      <button type="button" role="switch" aria-checked={status.enabled} aria-label="Mobile access" disabled={busy || (!status.managed && !status.enabled && (!status.key_saved || relay.trim() !== status.relay) && !token.trim())} onClick={() => void save(!status.enabled)} className="flex w-full items-center justify-between gap-4 text-left disabled:opacity-50">
-        <span><span className="text-sm text-fg">Mobile access</span><span className="mt-1 block text-xs text-muted">Starts automatically with Chauffeur. Agents remain reachable when you close the Chauffeur window.</span></span><Toggle on={status.enabled} />
-      </button>
-      <div role="status" data-testid="mobile-host-status" className="text-xs text-muted">
-        {status.phase === "ready" ? status.connected_devices ? `${status.connected_devices} phone${status.connected_devices > 1 ? "s" : ""} connected` : "Ready to connect your phone" : status.phase === "disabled" ? "Mobile access is off" : status.phase === "error" ? "Mobile connection unavailable" : "Starting the mobile connection…"}
-        {status.error && <p className="mt-1">{status.error}</p>}
-      </div>
-      <Button disabled={busy || status.phase !== "ready"} onClick={() => void openMobileConnection().catch(err => setError(errorMessage(err)))}><Smartphone size={14} /> Connect phone</Button>
-      <p className="text-xs text-muted">The connection window lists paired phones and lets you revoke access. Turning mobile access off preserves existing pairings.</p>
-      {!status.managed && <details open={relaySetupMissing(status)} className="text-xs text-muted"><summary className="cursor-pointer">Relay configuration</summary><div className="mt-3 space-y-3">
-        <Field label="Relay address"><input aria-label="Relay address" className={inputClass} value={relay} onChange={e => setRelay(e.target.value)} spellCheck={false} disabled={busy} /></Field>
-        <Field label={status.key_saved ? "Replace relay credential" : "Relay credential"}><input aria-label="Relay credential" type="password" autoComplete="off" className={inputClass} value={token} onChange={e => setToken(e.target.value)} disabled={busy} placeholder={status.key_saved ? `Saved in ${secretStore(false)}` : "Enter the relay operator credential"} /></Field>
-        <p>The credential is kept by Chauffeur in {secretStore(false)}. It is never sent to your phone. Changing relay requires its own credential.</p>
-        <Button disabled={busy || !token.trim()} onClick={() => void save(true)}>Save and enable</Button>
-      </div></details>}
+
+  if (!status) return <p role="status" className="text-xs text-muted">{offline ? "Cannot read phone settings. Retrying…" : "Checking phone access…"}</p>;
+  const { offered, managed, enabled, phase } = status;
+  const relay = draft ?? (managed ? "" : status.relay);
+  const signedOut = managed && !identity?.email;
+  const refusal = error instanceof RpcCallError && error.data && typeof error.data === "object" && "refusal" in error.data
+    ? error.data.refusal : status.refusal;
+  const denied = refusal === "account_not_admitted" || refusal === "account_blocked";
+  const personal = !managed && status.key_saved;
+  const ready = phase === "ready";
+  const message = error ? errorMessage(error) : status.error;
+  const signInButton = (label: string) => (
+    <Button variant="primary" data-testid="phone-sign-in" disabled={signingIn || busy} onClick={() => { setError(null); void signIn(); }}>
+      {signingIn ? "Finish in your browser…" : label}
+    </Button>
+  );
+  return <div className="space-y-4 text-[12.5px]" data-testid="mobile-settings">
+    {offline && <p role="status" className="text-muted">Cannot read phone settings. Retrying…</p>}
+    {signedOut && identity && !identity.can_sign_in && <p>Google sign-in is unavailable. Use your own relay below.</p>}
+    {signedOut && identity?.can_sign_in && <>
+      <p className="text-muted">Follow and answer your agents from your phone. Sign in with Google to connect it.</p>
+      {signInButton("Sign in with Google")}
     </>}
+    {!signedOut && !relaySetupMissing(status) && <Lines>
+      <Line id="phone-access" title="Mobile access" hint="Keep agents reachable when you close the Chauffeur window.">
+        <Switch id="phone-access" on={enabled} disabled={busy} onChange={(on) => void save(on, status.relay)} />
+      </Line>
+      <Line id="phone-connection" title={mobileSetupHint(status)}
+        hint={enabled ? "Scan the QR code or revoke a paired phone." : "Turn on mobile access to get a QR code."}>
+        <Button disabled={busy || !ready} onClick={() => void openMobileConnection().catch(setError)}><Smartphone size={14} /> Connect phone</Button>
+      </Line>
+    </Lines>}
+    {message && (!signedOut || error != null) && <p role="alert" className="text-attention">{message}</p>}
+    {!signedOut && refusal === "account_not_admitted" && signInButton("Use another Google account")}
+    {personal && offered && <Button data-testid="phone-default" disabled={busy || signingIn}
+      onClick={async () => {
+        if (!identity?.email && !(await signIn())) return;
+        await save(enabled, offered);
+      }}>Use Chauffeur's relay</Button>}
+    <details open={!offered || denied || (signedOut && identity?.can_sign_in === false)} className="text-xs text-muted">
+      <summary className="cursor-pointer text-fg">Use your own relay</summary>
+      <div className="mt-3 space-y-3" data-keep-clear>
+        <a href="#relay-guide" aria-expanded={showGuide} className="text-accent hover:underline"
+          onClick={event => { event.preventDefault(); setShowGuide(!showGuide); }}>How to run a relay</a>
+        {showGuide && <div id="relay-guide" tabIndex={0} className="max-h-60 overflow-auto rounded-lg border border-line p-3 text-fg">
+          <Markdown text={guide} />
+        </div>}
+        <Field label="Relay address"><input aria-label="Relay address" className={inputClass} value={relay} onChange={e => setRelay(e.target.value)} spellCheck={false} disabled={busy} /></Field>
+        <Field label={personal ? "Replace relay credential" : "Relay credential"}><input aria-label={personal ? "Replace relay credential" : "Relay credential"} type="password" autoComplete="off" className={inputClass} value={token} onChange={e => setToken(e.target.value)} disabled={busy} placeholder={personal ? `Saved in ${secretStore(false)}` : "Enter the relay operator credential"} /></Field>
+        <p>Chauffeur keeps this key in {secretStore(false)}. Your phone never receives it.</p>
+        <Button data-testid="phone-save" disabled={busy || !relay.trim() || !token.trim() || relay.trim() === offered} onClick={() => void save(true, relay.trim(), token.trim())}>Save and enable</Button>
+      </div>
+    </details>
   </div>;
 }

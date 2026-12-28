@@ -3,6 +3,7 @@ import { identityFromSeed, peerIdFromPrivateKey, parseResume, relayUrl, joinRela
 import { connectDaemon, connectPhone, type DaemonConnection } from "./daemon";
 import { PushObserver } from "./push-observer";
 import { createBridge } from "./bridge";
+import { checkRelay, RelayError } from "./relay-response";
 import { macName } from "./mac-name";
 
 type Options = { relay: string; connect?: () => Promise<DaemonConnection> } &
@@ -24,6 +25,12 @@ function pause(ms: number, signal: AbortSignal) {
   });
 }
 
+/** An idle phone is expected: immediately start the next wait. */
+export async function waitForPhone<T>(joining: Promise<T>, signal: AbortSignal) {
+  try { return await joining; }
+  catch (error) { if (signal.aborted) return null; throw error; }
+}
+
 // Private local companion. Only chauffeurd persists identities and device grants.
 // This module must never be included in the deployed opaque relay entry point.
 export class TrustedHost {
@@ -34,6 +41,7 @@ export class TrustedHost {
   private seed?: string;
   private devices: RemoteDevice[] = [];
   private slots = new Map<string, Slot>();
+  private refused = new Map<string, RelayError>();
   private stopped = false;
   private timer?: ReturnType<typeof setTimeout>;
   private refreshing?: Promise<void>;
@@ -74,6 +82,11 @@ export class TrustedHost {
   publicDevices(): (RemoteDeviceInfo & { connected: boolean })[] {
     return this.devices.map((device) => ({ ...device.info, connected: this.slots.get(device.info.id)?.connected ?? false }));
   }
+  health() {
+    const error = [...this.refused.values()].at(-1);
+    return { daemonAvailable: !this.unavailable, connectedDevices: this.publicDevices().filter(d => d.connected).length,
+      refused: error?.refused ?? null, retryAt: error?.retryAt };
+  }
   availabilityError() { return this.unavailable; }
   async hostIdentity() { await this.refresh(); if (!this.identity) throw new Error("Update or start the Chauffeur daemon"); return this.identity; }
   async approve(peer: string, name: string): Promise<ResumeConfig> {
@@ -98,10 +111,19 @@ export class TrustedHost {
     const token = this.options.credential?.() ?? this.options.adminToken;
     if (!token) throw new Error("Mobile access is unavailable. Check your Google sign-in.");
     const response = await fetch(url, { method, redirect: "error", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(5000) });
-    if (!response.ok) throw new Error("Relay unavailable");
+    await checkRelay(response);
   }
-  private register(device: RemoteDevice) {
-    return this.registerRequest("/v1/devices", "POST", { deviceId: device.info.id, hostToken: device.host_token, phoneToken: device.phone_token });
+  private async register(device: RemoteDevice) {
+    const id = device.info.id;
+    try {
+      await this.registerRequest("/v1/devices", "POST", { deviceId: id, hostToken: device.host_token, phoneToken: device.phone_token });
+      this.refused.delete(id);
+    } catch (error) {
+      if (this.devices.some(d => d.info.id === id)) {
+        this.refused.set(id, error instanceof RelayError ? error : new RelayError("sign_in_unchecked"));
+      }
+      throw error;
+    }
   }
   // Resolves once a read that started after this call ended: a read already under way may
   // predate the change the caller just made (an approval), so the caller waits for the next one.
@@ -136,6 +158,7 @@ export class TrustedHost {
       this.identity = identity; this.seed = seed;
     }
     this.devices = state.devices;
+    for (const id of this.refused.keys()) if (!this.devices.some(d => d.info.id === id)) this.refused.delete(id);
     if (!this.pushStarted && this.push) {
       try { await this.push.start(() => this.wake()); this.pushStarted = true; }
       catch(error) { this.control?.close(); throw error; }
@@ -171,7 +194,8 @@ export class TrustedHost {
           try {
             await this.register(device);
             const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
-            const raw = await joinRelay(profile.relay, profile.deviceId, "host", device.host_token, undefined, signal, "devices");
+            const raw = await waitForPhone(joinRelay(profile.relay, profile.deviceId, "host", device.host_token, undefined, signal, "devices"), signal);
+            if (!raw) { failures = 0; continue; }
             close = () => { void raw.close(); };
             if (controller.signal.aborted) { close(); break; }
             const secured = await secureResume(raw, this.identity!, profile, "host", AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));

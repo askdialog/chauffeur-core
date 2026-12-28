@@ -157,7 +157,7 @@ impl UserSettings {
 pub struct DistributionSettings {
     /// The domain of the distribution's members: a user signed in with a Google account of it is
     /// a member and sees the features that rely on the distribution's hosted services (the
-    /// Office, Slack, the phone). Empty, the default: nobody is a member.
+    /// Office and Slack). Empty, the default: nobody is a member.
     pub member_domain: String,
 }
 
@@ -1565,5 +1565,27 @@ available_in = ["cloud"]
         assert_eq!(settings.setup.as_deref(), Some("local"));
         assert_eq!(settings.archive.as_deref(), Some("shared-archive"));
         assert_eq!(settings.files_to_copy, vec![".env", "config/*.pem"]);
+    }
+
+    #[test]
+    fn a_build_can_offer_a_google_relay_without_a_team_or_office() {
+        let defaults = toml::from_str(
+            r#"
+            [mobile]
+            relay = "wss://relay.example"
+            google_access = true
+            [office]
+            google_client_id = "test"
+            google_client_secret = "test"
+            google_hosted_domain = ""
+        "#,
+        )
+        .unwrap();
+        let settings = parse_with(Some(&defaults), "").unwrap();
+        assert_eq!(settings.mobile.relay, "wss://relay.example");
+        assert!(settings.mobile.google_access);
+        assert!(crate::google::Client::from_settings(&settings.office).is_some());
+        assert!(!settings.office.enabled());
+        assert!(settings.distribution.member_domain.is_empty());
     }
 }

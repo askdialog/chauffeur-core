@@ -1,0 +1,74 @@
+import { expect, spyOn } from "bun:test";
+import type { MobileHostStatus } from "@chauffeur/protocol";
+import { domTest, type DomTest } from "@/test/dom";
+
+const file = import.meta.path;
+const offered = "wss://relay.example";
+const managed = { offered, managed: true, relay: offered, key_saved: false, enabled: false,
+  phase: "disabled", refusal: null, error: null, connected_devices: 0 };
+async function show(dom: DomTest, change: Partial<MobileHostStatus> = {}, email: string | null = "user@example.test") {
+  const { client, useApp } = await import("@/state/app");
+  const { MobileSettings } = await import("./MobileSettings");
+  const identity = { email, team_domain: null, member: false, can_sign_in: true, can_share: false };
+  useApp.setState({ identity });
+  const call = spyOn(client, "call").mockImplementation((async (method: string) =>
+    method === "identity.sign_in" ? identity : { ...managed, ...change }) as never);
+  await dom.render(<MobileSettings />);
+  return call;
+}
+
+domTest("a signed-out user can sign in or choose a personal relay", file, async (dom) => {
+  const call = await show(dom, {}, null);
+  expect(document.body.textContent).toContain("Sign in with Google to connect it.");
+  expect(document.querySelector("details")?.open).toBe(false);
+  expect(document.querySelector('[role="switch"]')).toBeNull();
+  await dom.click('[data-testid="phone-sign-in"]');
+  expect(call).toHaveBeenCalledWith("identity.sign_in", {});
+});
+
+domTest("a signed-in non-member can turn on the offered relay without a key", file, async (dom) => {
+  const call = await show(dom);
+  await dom.click('[role="switch"]');
+  expect(call).toHaveBeenCalledWith("mobile.configure", { enabled: true, relay: offered, operator_token: null });
+});
+
+domTest("without a build relay the personal setup opens even signed out", file, async (dom) => {
+  const call = await show(dom, { offered: null, relay: "", managed: false }, null);
+  expect(document.querySelector("details")?.open).toBe(true);
+  expect(document.querySelector('[role="switch"]')).toBeNull();
+  await dom.click('[href="#relay-guide"]');
+  expect(document.querySelector("#relay-guide")?.textContent).toContain("Chauffeur relay and local mobile host");
+  await dom.fill('[aria-label="Relay address"]', "wss://own.example");
+  await dom.fill('[aria-label="Relay credential"]', "test");
+  await dom.click('[data-testid="phone-save"]');
+  expect(call).toHaveBeenCalledWith("mobile.configure", { enabled: true, relay: "wss://own.example", operator_token: "test" });
+});
+
+domTest("returning to the offered relay never sends a personal key", file, async (dom) => {
+  const call = await show(dom, { managed: false, relay: "wss://own.example", key_saved: true, enabled: true });
+  await dom.fill('[aria-label="Replace relay credential"]', "test");
+  await dom.click('[data-testid="phone-default"]');
+  expect(call).toHaveBeenCalledWith("mobile.configure", { enabled: true, relay: offered, operator_token: null });
+});
+
+for (const refusal of ["account_not_admitted", "account_blocked", "too_many_devices", "too_many_codes", "too_many_connections", "too_much_data", "relay_full", null]) {
+  domTest(`the phone explains ${refusal ?? "an outage"} and offers only relevant actions`, file, async (dom) => {
+    await show(dom, { enabled: true, phase: "ready", refusal, error: "Try again." });
+    expect(document.body.textContent).toContain("Try again.");
+    expect(!!document.querySelector('[data-testid="phone-sign-in"]')).toBe(refusal === "account_not_admitted");
+    expect(document.querySelector("details")?.open).toBe(refusal === "account_blocked" || refusal === "account_not_admitted");
+  });
+}
+
+domTest("a refusal while enabling offers another account before a host exists", file, async (dom) => {
+  const { RpcCallError } = await import("@/lib/rpc");
+  const call = await show(dom);
+  call.mockRejectedValueOnce(new RpcCallError("mobile.configure", {
+    code: 409, message: "Use another account.", data: { refusal: "account_not_admitted" },
+  }));
+  await dom.click('[role="switch"]');
+  expect(document.body.textContent).toContain("Use another account.");
+  expect(document.querySelector("details")?.open).toBe(true);
+  await dom.click('[data-testid="phone-sign-in"]');
+  expect(call).toHaveBeenCalledWith("identity.sign_in", {});
+});

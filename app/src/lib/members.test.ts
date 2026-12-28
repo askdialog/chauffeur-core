@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import type { ExtensionInfo, IdentityState } from "@chauffeur/protocol";
-import { signInBannerShown, visibleExtensions } from "./members";
+import { signInBannerShown, signInPurpose, visibleExtensions } from "./members";
 
 const extension = (id: "office" | "database"): ExtensionInfo => ({ id, name: id, description: "", publisher: "Chauffeur", version: "1", enabled: true, capabilities: [], package: null });
-const identity = (change: Partial<IdentityState>): IdentityState => ({ email: null, team_domain: null, member: false, can_sign_in: true, ...change });
+const identity = (change: Partial<IdentityState>): IdentityState => ({ email: null, team_domain: null, member: false, can_sign_in: true, can_share: true, ...change });
 
 test("outside members the Office is not offered, and members get every extension", () => {
   const all = [extension("database"), extension("office")];
@@ -18,4 +18,9 @@ test("the sign-in banner shows to a signed-out user who can sign in, until it is
   expect(signInBannerShown(identity({ can_sign_in: false }), false)).toBe(false);
   // Before the daemon answered, nothing is known yet.
   expect(signInBannerShown(null, false)).toBe(false);
+});
+
+test("the banner only promises sharing when a sharing service is configured", () => {
+  expect(signInPurpose(identity({ can_share: false }))).toBe("connect your phone");
+  expect(signInPurpose(identity({}))).toBe("share designs and workspaces");
 });

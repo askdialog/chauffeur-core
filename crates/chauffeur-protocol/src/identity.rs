@@ -17,4 +17,7 @@ pub struct IdentityState {
     /// Signing in can work here: a Google client is configured, or a development e-mail.
     #[serde(default)]
     pub can_sign_in: bool,
+    /// This installation has a sharing service.
+    #[serde(default)]
+    pub can_share: bool,
 }

@@ -1,32 +1,24 @@
 import { expect, test } from "bun:test";
 import { mobileSetupHint, relaySetupMissing } from "./mobileSetup";
 
-test("a managed relay can be enabled without an operator credential", () => {
-  const status = { enabled: false, relay: "wss://relay.example.com", key_saved: false, managed: true };
-  expect(relaySetupMissing(status)).toBe(false);
-  expect(mobileSetupHint(status)).toMatch(/^Turn mobile access on/);
-});
-
 const relay = "wss://relay.example";
 
-test("without a saved credential the hint asks for it and says where the QR code shows", () => {
-  const status = { enabled: false, relay, key_saved: false };
-  expect(relaySetupMissing(status)).toBe(true);
-  expect(mobileSetupHint(status)).toBe(
-    "To turn mobile access on, enter the operator credential your relay's operator gave you under Relay configuration, then choose Save and enable. The QR code then shows in the window Connect phone opens.",
-  );
+test("a managed relay can be enabled without an operator credential", () => {
+  expect(relaySetupMissing({ relay, key_saved: false, managed: true })).toBe(false);
 });
 
-test("without a relay either the hint asks for both", () => {
-  const status = { enabled: false, relay: "", key_saved: false };
-  expect(relaySetupMissing(status)).toBe(true);
-  expect(mobileSetupHint(status)).toStartWith("To turn mobile access on, enter the relay address and the operator credential ");
+test("personal setup needs both the relay and a saved key", () => {
+  expect(relaySetupMissing({ relay, key_saved: false, managed: false })).toBe(true);
+  expect(relaySetupMissing({ relay: "", key_saved: true, managed: false })).toBe(true);
+  expect(relaySetupMissing({ relay, key_saved: true, managed: false })).toBe(false);
 });
 
-test("a configured relay only needs mobile access turned on, and needs nothing once it is on", () => {
-  expect(relaySetupMissing({ enabled: false, relay, key_saved: true })).toBe(false);
-  expect(mobileSetupHint({ enabled: false, relay, key_saved: true })).toBe(
-    "Turn mobile access on. The QR code then shows in the window Connect phone opens.",
-  );
-  expect(mobileSetupHint({ enabled: true, relay, key_saved: true })).toBeNull();
+test("an idle host offers pairing while a connected one counts phones", () => {
+  expect(mobileSetupHint({ phase: "ready", connected_devices: 0 })).toBe("Ready to connect your phone");
+  expect(mobileSetupHint({ phase: "ready", connected_devices: 1 })).toBe("1 phone connected");
+  expect(mobileSetupHint({ phase: "ready", connected_devices: 2 })).toBe("2 phones connected");
+});
+
+test("an unavailable host never claims a phone is ready", () => {
+  expect(mobileSetupHint({ phase: "error", connected_devices: 0 })).toBe("Mobile connection unavailable");
 });

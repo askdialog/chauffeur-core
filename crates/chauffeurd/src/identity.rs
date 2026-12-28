@@ -30,6 +30,7 @@ pub fn state(daemon: &Daemon) -> Result<IdentityState> {
             .is_some_and(|email| settings.distribution.is_member(email)),
         team_domain,
         email,
+        can_share: !settings.design_share.url.trim().is_empty(),
         can_sign_in: !settings.office.dev_email.trim().is_empty()
             || google::Client::from_settings(&settings.office).is_some(),
     })

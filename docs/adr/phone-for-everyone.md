@@ -28,4 +28,4 @@ Chosen while building:
 - A deployment names its machine, and everything of its own after it. The scripts refuse another relay's secret, and an upgrade refuses a machine that is not the one described.
 - A public relay goes by a hostname: phones keep its address, and changing it has them all paired again.
 - What an attacker can still do, and what the machine costs, is in the [relay's README](../../relay/README.md#what-stays-possible).
-- The Mac app still shows the phone to members only, and Core's own build names no relay: the next change.
+- The site offers the public edition with its own Google client and relay. Everyone sees Connect Phone… and can use a personal relay instead, including in builds that offer none.

@@ -1,7 +1,7 @@
 # Features relying on a distribution's hosted services are for its members only
 
 - **Date:** 2026-11-06
-- **Status:** accepted
+- **Status:** accepted; the phone is for everyone since [phone-for-everyone](phone-for-everyone.md)
 
 ## Context
 

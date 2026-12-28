@@ -1,3 +1,4 @@
+import { checkRelay, RelayError } from "./relay-response";
 import { pairingHtml, pairingScript } from "./pairing-page";
 // Local host. --daemon enables durable trust owned by chauffeurd, with explicit
 // Mac approval after Noise authentication. This client never writes credentials.
@@ -39,10 +40,12 @@ let bridge: ReturnType<typeof createBridge> | undefined;
 let peer = "";
 let authorized = false;
 let paired = false;
+let pairingError: RelayError | undefined;
 
 async function invite() {
   if (Date.now() - lastIssued < 2000) throw new Error("Please wait before generating another code");
   lastIssued = Date.now();
+  pairingError = undefined;
   cancel();
   bridge = undefined; peer = ""; authorized = false; paired = false;
   const current = ++generation;
@@ -57,9 +60,9 @@ async function invite() {
   if (!token) throw new Error("Mobile access is unavailable. Check your Google sign-in.");
   const response = await fetch(`${relayHttpOrigin}/v1/rooms`, {
     method: "POST", headers: { Authorization: `Bearer ${token}` },
-    redirect: "error", signal: controller.signal,
-  });
-  if (!response.ok) throw new Error("Could not create invitation");
+    redirect: "error", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+  }).catch(() => { throw new RelayError("sign_in_unchecked"); });
+  await checkRelay(response);
   const room = await response.json() as { room: string; hostToken: string; phoneToken: string; expiresAt: number };
   expiresAt = room.expiresAt;
   const invitation: Invitation = {
@@ -139,9 +142,16 @@ const page = Bun.serve({
         const resume = trusted ? await trusted.approve(approvingPeer, "Phone") : undefined;
         if (bridge !== approvingSession || generation !== approvingGeneration) return new Response("Session changed", { status: 409, headers });
         await approvingSession.approve(resume ? { resume } : {});
+        pairingError = undefined;
         authorized = true; paired = Boolean(resume); status = "Phone approved. It can now reconnect automatically.";
         return new Response("ok", { headers });
-      } catch { if (generation === approvingGeneration) status = "Could not connect to the Chauffeur daemon. Generate a fresh code."; return new Response("Daemon unavailable", { status: 503, headers }); }
+      } catch (error) {
+        if (generation === approvingGeneration) {
+          pairingError = error instanceof RelayError ? error : undefined;
+          status = "Could not connect to the Chauffeur daemon. Generate a fresh code.";
+        }
+        return new Response("Approval failed", { status: 503, headers });
+      }
     }
     if (url.pathname === "/forget" && request.method === "POST" && trusted) {
       if (request.headers.get("origin") !== origin) return new Response("Forbidden", { status: 403, headers });
@@ -153,7 +163,11 @@ const page = Bun.serve({
     if (url.pathname === "/new" && request.method === "POST") {
       if (request.headers.get("origin") !== origin) return new Response("Forbidden", { status: 403, headers });
       try { await invite(); return new Response("ok", { headers }); }
-      catch { status = trusted ? "Start the updated Chauffeur daemon before pairing a phone." : "Could not create code. Try again."; return new Response("Could not create code", { status: 503, headers }); }
+      catch (error) {
+        if (error instanceof RelayError) pairingError = error;
+        status = "Could not create code. Try again.";
+        return new Response("Could not create code", { status: 503, headers });
+      }
     }
     if (request.method !== "GET") return new Response("Not found", { status: 404, headers });
     if (url.pathname === "/") return new Response(html, { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
@@ -161,9 +175,9 @@ const page = Bun.serve({
     if (url.pathname === "/health") {
       const control = process.env.CHAUFFEUR_HOST_CONTROL_TOKEN;
       if (!control || request.headers.get("x-chauffeur-host") !== control) return new Response("Forbidden", { status: 403, headers });
-      return Response.json({ daemonAvailable: Boolean(trusted && !trusted.availabilityError()), connectedDevices: trusted?.publicDevices().filter(device => device.connected).length ?? 0 }, { headers });
+      return Response.json(trusted?.health() ?? { daemonAvailable: false, connectedDevices: 0 }, { headers });
     }
-    if (url.pathname === "/status") return Response.json({ status: trusted?.availabilityError() ?? status, hasCode: Boolean(svg), generation, expiresAt, peer, awaitingApproval: Boolean(bridge && !authorized), authorized, devices: trusted?.publicDevices() ?? [] }, { headers });
+    if (url.pathname === "/status") return Response.json({ refused: pairingError?.refused, retryAt: pairingError?.retryAt, status: trusted?.availabilityError() ?? status, hasCode: Boolean(svg), generation, expiresAt, peer, awaitingApproval: Boolean(bridge && !authorized), authorized, devices: trusted?.publicDevices() ?? [] }, { headers });
     if (url.pathname === "/qr" && svg) return new Response(svg, { headers: { ...headers, "Content-Type": "image/svg+xml" } });
     return new Response("Not found", { status: 404, headers });
   },
