@@ -47,6 +47,7 @@ pub(super) struct Setup {
     failure: Option<Failure>,
     /// Gives the downloads up, search by meaning turned off meanwhile.
     off: CancellationToken,
+    finished: CancellationToken,
 }
 
 /// What stopped it.
@@ -92,7 +93,9 @@ impl Search {
     pub async fn turn_off(&self, free: bool) -> Result<SearchStatus> {
         let d = self.d();
         self.set_semantic(&d, false)?;
-        self.end_setup(&d);
+        if let Some(finished) = self.end_setup(&d) {
+            finished.cancelled().await;
+        }
         if free {
             let stays = d.ollama.remove(self.downloads(&d)).await?;
             keep(&d, DOWNLOADED, &stays)?;
@@ -164,10 +167,15 @@ impl Search {
 
     fn start_setup(&self, d: &Arc<Daemon>, accepted: Accepted) {
         let off = CancellationToken::new();
+        let finished = CancellationToken::new();
         {
             let mut setup = self.setup.lock().unwrap();
             let under_way = setup.as_ref().is_some_and(|setup| setup.failure.is_none());
-            if under_way || !d.settings.get().search.semantic {
+            let settings = d.settings.get();
+            if under_way
+                || !settings.search.semantic
+                || settings.search.embedding_model != accepted.model
+            {
                 return;
             }
             let (program, model) = self.missing(d);
@@ -178,10 +186,12 @@ impl Search {
                 reading: false,
                 failure: None,
                 off: off.clone(),
+                finished: finished.clone(),
             });
         }
         let d = d.clone();
         tokio::spawn(async move {
+            let _finished = finished.drop_guard();
             let failure = tokio::select! {
                 downloaded = d.search.download(&d, &accepted.model) => downloaded.err(),
                 () = off.cancelled() => return,
@@ -209,11 +219,11 @@ impl Search {
     }
 
     /// The history is read, or search by meaning was turned off: nothing is left to take up.
-    pub(super) fn end_setup(&self, d: &Daemon) {
-        if let Some(setup) = self.setup.lock().unwrap().take() {
-            setup.off.cancel();
-            forget(d);
-        }
+    pub(crate) fn end_setup(&self, d: &Daemon) -> Option<CancellationToken> {
+        let setup = self.setup.lock().unwrap().take()?;
+        setup.off.cancel();
+        forget(d);
+        Some(setup.finished)
     }
 
     /// The background task cannot read the history: turned off by hand, or the model deleted since,
@@ -296,10 +306,20 @@ impl Search {
             if d.ollama.has_model(model) {
                 return Ok(());
             }
-            if downloads.installed.remove(model) {
+            let folder = d.ollama.models_folder();
+            let local = d.ollama.ours_alive().await
+                && (downloads.folder.as_ref() == Some(&folder)
+                    || (downloads.installed.is_empty() && downloads.partial.is_empty()));
+            if local {
+                downloads.folder = Some(folder);
+            }
+            if local && downloads.installed.remove(model) {
                 note(&downloads);
             }
             let pulled = d.ollama.pull_now(model, |digest| {
+                if !local {
+                    return;
+                }
                 let files = downloads.partial.entry(model.into()).or_default();
                 if !files.iter().any(|known| known == digest) {
                     files.push(digest.into());
@@ -309,6 +329,7 @@ impl Search {
             match pulled.await {
                 Err(Error::Conflict(_)) => tokio::time::sleep(FOLLOW).await,
                 Err(error) => return Err(self.why(d, error).await),
+                Ok(()) if !local => return Ok(()),
                 Ok(()) => {
                     downloads.partial.remove(model);
                     downloads.installed.insert(model.into());
@@ -544,6 +565,24 @@ mod tests {
         d.search
             .assume_free_space(&d.ollama.models_folder(), 1_200_000_000);
         assert_eq!(d.search.no_room(&d), None);
+    }
+
+    #[tokio::test]
+    async fn a_changed_model_folder_keeps_matching_partial_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = machine(dir.path());
+        let blobs = d.ollama.models_folder().join("blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+        let file = blobs.join("sha256-abc-partial");
+        std::fs::write(&file, "keep").unwrap();
+        let downloads = Downloads {
+            folder: Some(dir.path().join("previous")),
+            partial: [("tiny".into(), vec!["sha256:abc".into()])].into(),
+            ..Default::default()
+        };
+        assert_eq!(d.ollama.removable(&downloads), 0);
+        assert!(d.ollama.remove(downloads).await.is_err());
+        assert!(file.exists());
     }
 
     #[tokio::test]

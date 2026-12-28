@@ -18,6 +18,7 @@ export interface SettingsWindow {
   /** A change is on its way to the daemon. */
   busy: boolean;
   update: Update;
+  read: () => void;
   /** Opens a setting's own panel, in place of its page. */
   open: (id: SettingId) => void;
   /** Shows a setting on its page. */

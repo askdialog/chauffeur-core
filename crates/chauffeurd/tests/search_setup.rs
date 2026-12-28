@@ -856,9 +856,12 @@ async fn an_ollama_that_keeps_its_models_elsewhere_is_asked_for_them() {
     assert_eq!(f.search("slow").await.hits.len(), 1);
     assert!(!f.model_on_disk("embeddinggemma").exists());
 
-    assert!(f.turn_off(false).await.kept > WEIGHTS);
+    assert!(f.turn_off(false).await.kept < WEIGHTS);
     let off = f.turn_off(true).await;
-    assert_eq!((off.kept, off.download_size), (0, Some(MODEL)));
+    assert_eq!((off.kept, off.download_size), (0, Some(0)));
+    let external = elsewhere.join("manifests/registry.ollama.ai/library/embeddinggemma/latest");
+    assert!(external.exists());
+    std::fs::remove_file(external).unwrap();
 
     // On this disk, but not where that Ollama looks: it has to download it.
     let here = f.model_on_disk("embeddinggemma");
@@ -924,6 +927,8 @@ async fn nothing_is_downloaded_again_without_another_yes() {
     })
     .await;
     f.call("settings.set", choose("tiny")).await;
+    assert_eq!(f.status().await.setup, None);
+    assert_eq!(f.status().await.model, "tiny");
     let f = f.restarted().await;
     assert_eq!(f.status().await.setup, None);
     assert_eq!(pulls(&f, "tiny"), 0);
@@ -965,4 +970,105 @@ async fn giving_the_room_back_keeps_a_model_the_user_finished_after_search_stopp
     assert!(model.exists());
     f.turn_off(true).await;
     assert!(model.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_model_does_not_need_the_search_program() {
+    let f = fixture(25900);
+    f.ready().await;
+    f.daemon.ollama.delete("embeddinggemma").await.unwrap();
+    f.daemon.ollama.shutdown().await;
+    f.install_theirs(&program(&f.root));
+    let _service = f.serve_theirs(&f.root.join("service")).await;
+    f.daemon.ollama.pull("tiny").unwrap();
+    f.settles("their model", |_| {
+        f.daemon.ollama.has_model("tiny").then_some(())
+    })
+    .await;
+    assert!(f.turn_off(false).await.kept > 0);
+    f.turn_off(true).await;
+    assert!(!f.root.join("home/ollama").exists());
+    assert!(f.daemon.ollama.has_model("tiny"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_sync_during_reading_stops_setup() {
+    let f = fixture(25910);
+    for n in 0..200 {
+        f.message(&format!("message {n} about latency"));
+    }
+    f.ollama_does("hold-embed", "");
+    f.turn_on().await;
+    f.downloaded().await;
+    let daemon = f.daemon.clone();
+    let reading = tokio::spawn(async move { daemon.search.pass(false).await });
+    f.settles("the first pieces", |_| {
+        f.ollama_log().contains("fake ollama: embed").then_some(())
+    })
+    .await;
+    let index = rusqlite::Connection::open(f.root.join("home/search.db")).unwrap();
+    index
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON documents
+        BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+        )
+        .unwrap();
+    f.message("a zebra crossing");
+    f.ollama_no_longer("hold-embed");
+    reading.await.unwrap().unwrap();
+    assert_eq!(
+        f.status().await.setup.and_then(|s| s.error).as_deref(),
+        Some("The reading stopped: database or disk is full")
+    );
+}
+
+#[tokio::test]
+async fn freeing_space_waits_for_the_cancelled_pull_to_release_its_files() {
+    let f = fixture(25920);
+    f.ollama_does("hold-pull", "");
+    f.turn_on().await;
+    f.settles("the model's download", |status| {
+        (status.setup.as_ref()?.completed > WEIGHTS / 2).then_some(())
+    })
+    .await;
+    // Keep the pull's executor busy while the other one handles Turn off.
+    let daemon = f.daemon.clone();
+    let (done, wait) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(daemon.search.turn_off(true)).unwrap();
+        let _ = done.send(());
+    });
+    let _ = wait.recv_timeout(Duration::from_millis(300));
+    tokio::task::spawn_blocking(move || worker.join().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_dir(f.root.join("models/blobs"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_with_the_same_model_cannot_lose_it_to_cleanup() {
+    let f = fixture(25930);
+    f.ready().await;
+    f.daemon.ollama.shutdown().await;
+    f.install_theirs(&program(&f.root));
+    let elsewhere = f.root.join("service");
+    let other = elsewhere.join("manifests/registry.ollama.ai/library/embeddinggemma/latest");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::copy(f.model_on_disk("embeddinggemma"), &other).unwrap();
+    let service = f.serve_theirs(&elsewhere).await;
+    let result = f.daemon.search.turn_off(true).await;
+    assert!(other.exists());
+    assert!(result.is_err());
+    drop(service);
+    f.turn_off(true).await;
+    assert!(!f.model_on_disk("embeddinggemma").exists());
 }

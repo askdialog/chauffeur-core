@@ -81,11 +81,21 @@ pub fn codex_env(
 pub struct Downloads {
     /// Chauffeur's own Ollama.
     pub program: bool,
+    pub folder: Option<PathBuf>,
     /// Only a successful pull gives permission to delete the installed model.
     #[serde(default)]
     pub installed: BTreeSet<String>,
     #[serde(alias = "models")]
     pub partial: BTreeMap<String, Vec<String>>,
+}
+
+impl Downloads {
+    /// Its models may have gone to another folder than `folder`, where files of the same name are
+    /// then someone else's.
+    fn elsewhere(&self, folder: &Path) -> bool {
+        let models = !self.installed.is_empty() || !self.partial.is_empty();
+        models && self.folder.as_deref() != Some(folder)
+    }
 }
 
 /// A download whose connection was lost: silent for too long, or closed before the end.
@@ -399,7 +409,7 @@ impl Ollama {
             .is_ok_and(|response| response.status().is_success())
     }
 
-    async fn ours_alive(&self) -> bool {
+    pub(crate) async fn ours_alive(&self) -> bool {
         let mut child = self.child.lock().await;
         match child.as_mut().map(|child| child.try_wait()) {
             Some(Ok(None)) => true,
@@ -837,9 +847,13 @@ impl Ollama {
         }
     }
 
-    /// What `remove` gives back, in bytes, as of the last `look`.
+    /// What `remove` gives back on this disk, in bytes.
     pub fn removable(&self, downloads: &Downloads) -> u64 {
-        let models = self.models();
+        let folder = self.models_folder();
+        if downloads.elsewhere(&folder) {
+            return 0;
+        }
+        let models = models_on_disk(&folder);
         let (theirs, others): (Vec<_>, Vec<_>) = models
             .iter()
             .partition(|known| downloads.installed.iter().any(|name| is_named(known, name)));
@@ -859,12 +873,30 @@ impl Ollama {
     /// Deletes what is left of `downloads`, and gives what has to stay: Chauffeur's own Ollama while
     /// another model needs it, a model without an Ollama to delete it.
     pub async fn remove(&self, mut downloads: Downloads) -> Result<Downloads> {
-        self.look().await;
+        let folder = self.models_folder();
+        let models = models_on_disk(&folder);
+        if downloads.elsewhere(&folder) {
+            return Err(Error::Unavailable(
+                "Files kept because the model folder is uncertain. Check it in Agents & models."
+                    .into(),
+            ));
+        }
+        if !downloads.partial.is_empty() && !self.ours_alive().await && self.answers().await {
+            return Err(Error::Unavailable(
+                "Another Ollama is running. Its files were kept. Quit it and try again.".into(),
+            ));
+        }
         let unfinished = self.unfinished(&downloads);
         downloads.partial.clear();
         for model in std::mem::take(&mut downloads.installed) {
-            if self.has_model(&model) {
+            if models.iter().any(|known| is_named(known, &model)) {
                 if self.installed() {
+                    self.ensure().await?;
+                    if !self.ours_alive().await {
+                        return Err(Error::Unavailable(
+                            "Quit the other Ollama and try again.".into(),
+                        ));
+                    }
                     self.delete(&model).await?;
                 } else {
                     downloads.installed.insert(model);
@@ -872,7 +904,7 @@ impl Ollama {
             }
         }
         let busy = self.being_installed().is_some() || self.pulls_run();
-        let program_goes = downloads.program && !busy && self.models().is_empty();
+        let program_goes = downloads.program && !busy && models_on_disk(&folder).is_empty();
         if program_goes {
             self.shutdown().await;
         }
