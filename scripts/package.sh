@@ -12,6 +12,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/release-channel.sh
+source scripts/package-defaults.sh
 DAEMON_PACKAGE=chauffeurd
 DAEMON_BINARY=chauffeurd
 if [[ -f distribution/build-env.sh ]]; then

@@ -39,6 +39,7 @@ struct Config {
 struct Runtime {
     phase: String,
     error: Option<String>,
+    refusal: Option<String>,
     connected: usize,
 }
 pub struct MobileHost {
@@ -116,18 +117,13 @@ impl MobileHost {
             .bearer_auth(&token)
             .send()
             .await
-            .map_err(|_| {
-                Error::Unavailable("Could not reach the mobile relay. Try again.".into())
-            })?;
-        match response.status().as_u16() {
-            204 => Ok(token),
-            403 => Err(Error::Conflict(
-                "This Google account does not have mobile beta access.".into(),
-            )),
-            _ => Err(Error::Unavailable(
-                "Mobile beta authorization is unavailable. Try again.".into(),
-            )),
+            .map_err(|_| access_error(0, ""))?;
+        let status = response.status().as_u16();
+        if status == 204 {
+            return Ok(token);
         }
+        let body = response.text().await.unwrap_or_default();
+        Err(access_error(status, body.trim()))
     }
     pub fn enabled(&self, store: &Store) -> Result<bool> {
         Ok(self.config(store)?.enabled)
@@ -137,7 +133,10 @@ impl MobileHost {
         let managed = self.managed(&config.relay);
         let key_saved = !managed && self.key().is_some();
         let state = self.runtime.lock().unwrap();
+        let offered = self.settings.get().mobile.relay.trim().to_owned();
         Ok(MobileHostStatus {
+            offered: self.managed(&offered).then_some(offered),
+            refusal: state.refusal.clone().filter(|_| config.enabled),
             enabled: config.enabled,
             managed,
             relay: config.relay,
@@ -216,7 +215,16 @@ impl MobileHost {
         *self.runtime.lock().unwrap() = Runtime {
             phase: phase.into(),
             error: error.map(str::to_string),
+            refusal: None,
             connected,
+        };
+    }
+    fn report_error(&self, error: &Error) {
+        *self.runtime.lock().unwrap() = Runtime {
+            phase: "error".into(),
+            error: Some(error.to_string()),
+            refusal: refusal(error).map(str::to_owned),
+            connected: 0,
         };
     }
     pub async fn serve(&self, daemon: Arc<Daemon>) {
@@ -290,7 +298,7 @@ impl MobileHost {
                             refresh_at = tokio::time::Instant::now() + REFRESH_AFTER;
                         }
                         Err(error) => {
-                            self.report("error", Some(&error.to_string()), 0);
+                            self.report_error(&error);
                             retry_at = tokio::time::Instant::now() + Duration::from_secs(30);
                         }
                     }
@@ -299,22 +307,19 @@ impl MobileHost {
                     && tokio::time::Instant::now() >= refresh_at
                 {
                     let updated = match self.verify_access(&daemon, &config.relay).await {
-                        Ok(token) => write_credential(input, &token).await.is_ok(),
-                        Err(_) => false,
+                        Ok(token) => write_credential(input, &token).await.map_err(Error::from),
+                        Err(error) => Err(error),
                     };
-                    if updated {
-                        refresh_at = tokio::time::Instant::now() + REFRESH_AFTER;
-                    } else {
-                        credentials = None;
-                        if let Some(mut process) = child.take() {
-                            let _ = process.kill().await;
+                    match renewal_delay(updated) {
+                        Ok(delay) => refresh_at = tokio::time::Instant::now() + delay,
+                        Err(error) => {
+                            credentials = None;
+                            if let Some(mut process) = child.take() {
+                                let _ = process.kill().await;
+                            }
+                            self.report_error(&error);
+                            retry_at = tokio::time::Instant::now() + Duration::from_secs(30);
                         }
-                        self.report(
-                            "error",
-                            Some("Could not renew mobile access. Check your Google sign-in."),
-                            0,
-                        );
-                        retry_at = tokio::time::Instant::now() + Duration::from_secs(30);
                     }
                 }
                 if child.is_some() {
@@ -328,11 +333,23 @@ impl MobileHost {
                         && let Ok(value) = response.json::<serde_json::Value>().await
                     {
                         if value["daemonAvailable"] == true {
-                            self.report(
-                                "ready",
-                                None,
-                                value["connectedDevices"].as_u64().unwrap_or(0) as usize,
-                            );
+                            let code = value["refused"].as_str();
+                            let time = value["retryAt"]
+                                .as_i64()
+                                .and_then(chrono::DateTime::from_timestamp_millis)
+                                .map(|date| {
+                                    date.with_timezone(&chrono::Local)
+                                        .format("%H:%M")
+                                        .to_string()
+                                });
+                            *self.runtime.lock().unwrap() = Runtime {
+                                phase: "ready".into(),
+                                error: code.map(|c| relay_message(c, time.as_deref())),
+                                refusal: code
+                                    .filter(|c| *c != "sign_in_unchecked")
+                                    .map(str::to_owned),
+                                connected: value["connectedDevices"].as_u64().unwrap_or(0) as usize,
+                            };
                         } else {
                             self.report(
                                 "connecting",
@@ -397,6 +414,54 @@ impl MobileHost {
         Ok((child, managed.then_some(input)))
     }
 }
+fn relay_message(code: &str, time: Option<&str>) -> String {
+    match code {
+        "account_not_admitted" => "This relay does not take your Google account. Sign in with another one, or use your own relay.",
+        "account_blocked" => "This relay no longer takes your Google account. Use your own relay.",
+        "too_many_devices" => "Your account has as many phones as this relay takes. Remove one you no longer use.",
+        "too_many_codes" => "Too many codes are waiting for your account. Try again in five minutes.",
+        "too_many_connections" => "Too many of your phones and computers are connected at once. Turn phone access off on one.",
+        "too_much_data" => return match time {
+            Some(time) => format!("Your phones used all the data this relay gives an account. They come back at {time}."),
+            None => "Your phones used all the data this relay gives an account. Try again later.".into(),
+        },
+        "relay_full" => "The relay is full for now. Chauffeur keeps trying.",
+        _ => "The phone's relay does not answer. Chauffeur tries again by itself.",
+    }.into()
+}
+
+fn access_error(status: u16, body: &str) -> Error {
+    if status == 403 && body != "sign_in_unchecked" {
+        let code = if body == "account_blocked" {
+            body
+        } else {
+            "account_not_admitted"
+        };
+        Error::ConflictWith(
+            relay_message(code, None),
+            serde_json::json!({"refusal": code}),
+        )
+    } else {
+        Error::Unavailable(relay_message(body, None))
+    }
+}
+
+fn refusal(error: &Error) -> Option<&str> {
+    match error {
+        Error::ConflictWith(_, data) => data["refusal"].as_str(),
+        _ => None,
+    }
+}
+
+// A missed refresh does not invalidate the credential already held by the host.
+fn renewal_delay(result: Result<()>) -> Result<Duration> {
+    match result {
+        Ok(()) => Ok(REFRESH_AFTER),
+        Err(error) if refusal(&error).is_some() => Err(error),
+        Err(_) => Ok(Duration::from_secs(60)),
+    }
+}
+
 async fn write_credential(input: &mut ChildStdin, line: &str) -> std::io::Result<()> {
     input.write_all(format!("{line}\n").as_bytes()).await
 }
@@ -572,5 +637,55 @@ mod tests {
         ] {
             assert!(validate_relay(value).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn the_relay_explains_what_to_do_without_echoing_its_body() {
+        for (code, action) in [
+            ("account_not_admitted", "another"),
+            ("account_blocked", "own relay"),
+            ("sign_in_unchecked", "tries again"),
+            ("too_many_devices", "remove"),
+            ("too_many_codes", "five minutes"),
+            ("too_many_connections", "turn phone access off"),
+            ("too_much_data", "14:30"),
+            ("relay_full", "keeps trying"),
+        ] {
+            assert!(
+                relay_message(code, Some("14:30"))
+                    .to_lowercase()
+                    .contains(action),
+                "{code}"
+            );
+        }
+        assert!(!relay_message("<html>", None).contains("html"));
+    }
+
+    #[test]
+    fn only_a_relay_denial_stops_renewal_even_on_an_older_relay() {
+        for (body, code) in [
+            ("", "account_not_admitted"),
+            ("account_blocked", "account_blocked"),
+        ] {
+            let error = access_error(403, body);
+            assert_eq!(refusal(&error), Some(code));
+            assert_eq!(
+                renewal_delay(Err(error)).unwrap_err().to_string(),
+                relay_message(code, None)
+            );
+        }
+    }
+
+    #[test]
+    fn an_interrupted_renewal_keeps_the_host_and_retries_in_a_minute() {
+        for error in [
+            access_error(503, "sign_in_unchecked"),
+            access_error(502, ""),
+            Error::Conflict("identity changed".into()),
+        ] {
+            assert_eq!(refusal(&error), None);
+            assert_eq!(renewal_delay(Err(error)).unwrap(), Duration::from_secs(60));
+        }
+        assert_eq!(renewal_delay(Ok(())).unwrap(), REFRESH_AFTER);
     }
 }

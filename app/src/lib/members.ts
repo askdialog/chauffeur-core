@@ -22,3 +22,7 @@ export const SIGN_IN_BANNER_KEY = "chauffeur.signInBannerDone";
 export function signInBannerShown(identity: IdentityState | null, done: boolean): boolean {
   return !done && identity !== null && identity.email === null && identity.can_sign_in;
 }
+
+export function signInPurpose(identity: IdentityState | null) {
+  return identity?.can_share === false ? "connect your phone" : "share designs and workspaces";
+}

@@ -11,6 +11,7 @@ source /etc/os-release
   echo 'This package targets Ubuntu 24.04; use scripts/install.sh on other distributions.' >&2; exit 1;
 }
 source scripts/release-channel.sh
+source scripts/package-defaults.sh
 DAEMON_PACKAGE=chauffeurd
 DAEMON_BINARY=chauffeurd
 if [[ -f distribution/build-env.sh ]]; then source distribution/build-env.sh; fi

@@ -2,7 +2,7 @@
 // Not now; never again after that (`SIGN_IN_BANNER_KEY`).
 
 import { LogIn } from "lucide-react";
-import { SIGN_IN_BANNER_KEY, signInBannerShown } from "@/lib/members";
+import { SIGN_IN_BANNER_KEY, signInBannerShown, signInPurpose } from "@/lib/members";
 import { useApp } from "@/state/app";
 import { signIn, useIdentity } from "@/state/identity";
 import { FootCard, useClosable } from "./FootCard";
@@ -24,7 +24,7 @@ export function SignInBanner() {
     close();
   };
   return (
-    <FootCard id="sign-in-banner" icon={LogIn} tone="accent" title="Sign in with Google to share designs and workspaces">
+    <FootCard id="sign-in-banner" icon={LogIn} tone="accent" title={`Sign in with Google to ${signInPurpose(identity)}`}>
       <div className="mt-2 flex gap-1.5">
         <Button size="sm" variant="primary" disabled={signingIn} onClick={() => void signIn()} data-testid="sign-in-banner-sign-in">
           {signingIn ? "Finish in your browser…" : "Sign in"}

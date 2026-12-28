@@ -9,7 +9,7 @@ const lines = () => [...document.querySelectorAll("[data-tip]")].map((line) => l
 const press = (label: string) => act(async () => { document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click(); });
 const TIPS = { state: { phase: "tips", step: "start", phone_paired: false } } as const;
 const workspaces = { w: { id: "w", slug: "w", title: null, state: "ready", worktrees: [], tickets: [] } as unknown as WorkspaceInfo };
-const member: IdentityState = { email: "me@acme.test", team_domain: null, member: true, can_sign_in: true };
+const member: IdentityState = { email: "me@acme.test", team_domain: null, member: true, can_sign_in: true, can_share: true };
 
 /** The views' width, which this DOM does not lay out. */
 async function wide(px: number) {

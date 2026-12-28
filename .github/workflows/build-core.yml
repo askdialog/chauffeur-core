@@ -19,6 +19,8 @@ on:
         type: string
         required: true
     secrets:
+      CORE_DEFAULTS:
+        required: false
       APPLE_DEVELOPER_ID_P12:
         required: false
       APPLE_DEVELOPER_ID_P12_PASSWORD:
@@ -82,6 +84,7 @@ jobs:
       - name: Build and verify the macOS image
         if: matrix.kind == 'mac'
         env:
+          CHAUFFEUR_DEFAULTS: ${{ github.event_name != 'pull_request' && secrets.CORE_DEFAULTS || '' }}
           APPLE_DEVELOPER_ID_P12: ${{ github.event_name != 'pull_request' && secrets.APPLE_DEVELOPER_ID_P12 || '' }}
           APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.APPLE_DEVELOPER_ID_P12_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ github.event_name != 'pull_request' && secrets.APPLE_TEAM_ID || '' }}
@@ -98,6 +101,8 @@ jobs:
           scripts/smoke-linux-bundle.sh
       - name: Build and verify the Ubuntu desktop
         if: matrix.kind == 'desktop'
+        env:
+          CHAUFFEUR_DEFAULTS: ${{ github.event_name != 'pull_request' && secrets.CORE_DEFAULTS || '' }}
         run: |
           scripts/package-linux-desktop.sh
           if dpkg-deb --contents dist/chauffeur-core_*.deb | grep -q '/extensions/'; then

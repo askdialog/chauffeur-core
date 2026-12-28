@@ -31633,3 +31633,61 @@ async fn the_memory_guard_closes_idle_sessions_only_warns_once_and_does_nothing_
     assert!(pressure().is_empty());
     assert_eq!(closes(&working), 0);
 }
+
+#[tokio::test]
+async fn phone_access_offers_the_build_relay_even_signed_out_and_after_a_personal_relay() {
+    use chauffeur_protocol::client::MobileConfigureParams;
+    let f = fixture_with(
+        47230,
+        r#"
+[mobile]
+relay = "wss://relay.example"
+google_access = true
+[office]
+google_client_id = "test"
+google_client_secret = "test"
+"#,
+    );
+    let d = &f.daemon;
+    let identity = chauffeurd::identity::state(d).unwrap();
+    assert!(identity.can_sign_in && !identity.can_share && !identity.member);
+    let offered = d.mobile.status(&d.store).unwrap().offered.unwrap();
+    assert_eq!(offered, "wss://relay.example");
+    let own = d
+        .mobile
+        .configure(
+            &d.store,
+            MobileConfigureParams {
+                enabled: true,
+                relay: "wss://own.example".into(),
+                operator_token: Some("a".repeat(64)),
+            },
+        )
+        .unwrap();
+    assert!(own.key_saved && !own.managed);
+    assert_eq!(own.offered.as_ref(), Some(&offered));
+    let back = d
+        .mobile
+        .configure(
+            &d.store,
+            MobileConfigureParams {
+                enabled: false,
+                relay: offered,
+                operator_token: None,
+            },
+        )
+        .unwrap();
+    assert!(back.managed && !back.key_saved);
+    assert!(
+        d.mobile
+            .configure(
+                &d.store,
+                MobileConfigureParams {
+                    enabled: true,
+                    relay: own.relay,
+                    operator_token: None,
+                }
+            )
+            .is_err()
+    );
+}

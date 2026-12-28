@@ -140,3 +140,29 @@ class CoreReleaseTests(unittest.TestCase):
         with patch.object(core, 'verify_assets', return_value=[]), patch.object(core, 'run', return_value='[workspace.package]\nversion="0.30.0"'):
             with self.assertRaisesRegex(ValueError, 'source'):
                 core.publish('0.37.0', 'a' * 40, Path('notes.md'))
+
+    def test_only_desktop_builds_outside_pull_requests_receive_defaults(self):
+        workflow = (ROOT / '.github/workflows/build-core.yml').read_text()
+        self.assertIn('CORE_DEFAULTS:\n        required: false', workflow)
+        guarded = "github.event_name != 'pull_request' && secrets.CORE_DEFAULTS || ''"
+        self.assertEqual(workflow.count(guarded), 2)
+        for name in ('package.sh', 'package-linux-desktop.sh'):
+            script = (ROOT / 'scripts' / name).read_text()
+            self.assertLess(script.index('source scripts/package-defaults.sh'), script.index('cargo build'))
+        self.assertNotIn('package-defaults', (ROOT / 'scripts/package-linux.sh').read_text())
+
+    def test_invalid_desktop_defaults_stop_packaging_without_printing_credentials(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'settings.toml'
+            def load(text):
+                path.write_text(text)
+                return subprocess.run(['bash', '-ec', 'source scripts/package-defaults.sh; printf %s "$CHAUFFEUR_DEFAULTS"'],
+                                      cwd=ROOT, env={**os.environ, 'CHAUFFEUR_DEFAULTS_FILE': str(path)},
+                                      capture_output=True, text=True)
+            valid = ('[mobile]\nrelay = "wss://relay.example"\ngoogle_access = true\n'
+                     '[office]\ngoogle_client_id = "test"\ngoogle_client_secret = "test"')
+            self.assertEqual(load(valid).stdout, valid)
+            for value in ('[office\ngoogle_client_secret = "private"', '[mobile]\ngoogle_access = "private"'):
+                result = load(value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('private', result.stdout + result.stderr)

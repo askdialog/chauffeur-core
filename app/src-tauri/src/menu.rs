@@ -12,8 +12,7 @@
 //! Terminal, Close Terminal, on the keys of `terminal.new` and `terminal.close`), and Reopen Closed
 //! Chat, which still reopens a chat, gives up its keys: the menu says what its keys do.
 //!
-//! The Office and Connect Phone… items are a member's only (docs/adr/members-only-features.md):
-//! outside members the menu has no trace of them.
+//! Only the Office needs membership (docs/adr/members-only-features.md).
 
 #[cfg(any(target_os = "macos", test))]
 use std::collections::BTreeMap;
@@ -117,9 +116,15 @@ fn item_keys(
         .collect()
 }
 
+#[cfg(any(target_os = "macos", test))]
+const SETTINGS_ITEMS: &[(&str, &str)] = &[
+    ("settings", "Settings…"),
+    ("mobile-connection", "Connect Phone…"),
+];
+
 /// What the menu is built with: the user's `bindings` over the defaults, none while Settings ›
 /// Keyboard is `recording` keys, the terminals' tab items while the Terminal view is the one in use
-/// (`terminal`), the Office and Connect Phone… items for a `member`.
+/// (`terminal`), the Office item for a `member`.
 #[cfg(target_os = "macos")]
 #[derive(Default, PartialEq)]
 pub struct MenuState {
@@ -197,18 +202,15 @@ pub fn build(
     let close_tab = item(close_id, close_label)?;
     let reopen_chat = item("reopen-chat", "Reopen Closed Chat")?;
     let close_window = item("close-window", "Close Window")?;
-    let settings = item("settings", "Settings…")?;
-    let mobile = MenuItemBuilder::with_id("mobile-connection", "Connect Phone…").build(app)?;
     let check_updates =
         MenuItemBuilder::with_id("check-for-updates", "Check for Updates…").build(app)?;
     let about = MenuItemBuilder::with_id("about", "About Chauffeur").build(app)?;
     let mut app_menu = SubmenuBuilder::new(app, "Chauffeur")
         .item(&about)
         .item(&check_updates)
-        .separator()
-        .item(&settings);
-    if member {
-        app_menu = app_menu.item(&mobile);
+        .separator();
+    for &(id, label) in SETTINGS_ITEMS {
+        app_menu = app_menu.item(&item(id, label)?);
     }
     let app_menu = app_menu
         .separator()
@@ -265,6 +267,11 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_phone_is_in_the_menu_even_outside_the_team() {
+        assert!(SETTINGS_ITEMS.contains(&("mobile-connection", "Connect Phone…")));
+    }
 
     #[test]
     fn every_menu_key_is_an_accelerator_muda_reads() {

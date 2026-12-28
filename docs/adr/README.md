@@ -123,7 +123,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Interface mockup requests use Chauffeur design chats](design-requests-use-design-chats.md) | 2026-11-06 | accepted |
 | [Create a design without repos](designs-without-repos.md) | 2026-11-06 | accepted |
 | [Import public Claude Design canvases](import-public-claude-designs.md) | 2026-11-06 | accepted |
-| [Features relying on a distribution's hosted services are for its members only](members-only-features.md) | 2026-11-06 | accepted |
+| [Features relying on a distribution's hosted services are for its members only](members-only-features.md) | 2026-11-06 | accepted; the phone is for everyone since [phone-for-everyone](phone-for-everyone.md) |
 | [Rename a workspace from recent messages](rename-from-recent-messages.md) | 2026-11-06 | accepted |
 | [Design and workspace shares on hosts of their own, one sign-in for both](share-hosts-per-kind.md) | 2026-11-06 | accepted |
 | [Shares open to any e-mail address, with Google or a sign-in link](share-with-any-email.md) | 2026-11-06 | accepted |

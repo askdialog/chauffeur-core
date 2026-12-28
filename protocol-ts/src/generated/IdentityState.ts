@@ -20,4 +20,8 @@ member: boolean,
 /**
  * Signing in can work here: a Google client is configured, or a development e-mail.
  */
-can_sign_in: boolean, };
+can_sign_in: boolean, 
+/**
+ * This installation has a sharing service.
+ */
+can_share: boolean, };

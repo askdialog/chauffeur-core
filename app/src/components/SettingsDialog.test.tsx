@@ -119,7 +119,7 @@ domTest("Slack's own panel is for members: its link leads the others to the acco
   const { client, openSettings, useApp } = await import("@/state/app");
   await settingsWindow({ render, until }, { link: "slack" });
   const title = () => document.querySelector('[data-testid="settings-content"] h2')?.textContent;
-  const member = (member: boolean) => act(async () => useApp.setState({ identity: { email: member ? "nadia@acme.example" : null, team_domain: "acme.example", member, can_sign_in: true } }));
+  const member = (member: boolean) => act(async () => useApp.setState({ identity: { email: member ? "user@team.example" : null, team_domain: "team.example", member, can_sign_in: true, can_share: true } }));
   expect(title()).toBe("Slack");
   await member(false);
   expect([title(), focused(), line("slack-settings")]).toEqual(["Connections", "account-settings", null]);

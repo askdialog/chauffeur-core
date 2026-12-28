@@ -5364,6 +5364,12 @@ pub struct MobileConfigureParams {
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
 #[ts(export)]
 pub struct MobileHostStatus {
+    /// The Google relay offered even when a personal relay is in use.
+    #[serde(default)]
+    pub offered: Option<String>,
+    /// The relay's reason for refusing access, if any. Network errors have none.
+    #[serde(default)]
+    pub refusal: Option<String>,
     pub enabled: bool,
     pub relay: String,
     #[serde(default)]
