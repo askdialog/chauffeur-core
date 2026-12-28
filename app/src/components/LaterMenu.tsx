@@ -12,7 +12,8 @@ import { pickTime } from "./PickTime";
 /** The last of the moments offered that the user took: the keyboard starts on it. */
 const CHOICE_KEY = "chauffeur.laterChoice";
 
-const ICONS: Partial<Record<LaterChoice, LucideIcon>> = { tomorrow: Sunrise, monday: CalendarDays };
+/** The choices that are a morning, whenever they are taken; the others count from the click. */
+const MORNINGS: Partial<Record<LaterChoice, LucideIcon>> = { tomorrow: Sunrise, monday: CalendarDays };
 
 /** The moments offered, each with its hour, then one of the user's own. */
 function moments(name: string, onPick: (until: Date) => void): MenuItem[] {
@@ -20,15 +21,16 @@ function moments(name: string, onPick: (until: Date) => void): MenuItem[] {
   const usual = usualChoice(localStorage.getItem(CHOICE_KEY), now);
   return [
     ...laterChoices(now).map((offered): MenuItem => {
-      const Icon = ICONS[offered.choice] ?? Clock;
+      const Icon = MORNINGS[offered.choice] ?? Clock;
       return {
-        label: choiceText(offered),
+        label: choiceText(offered, now),
         icon: <Icon size={13} />,
         preselected: offered.choice === usual,
         onSelect: () => {
           localStorage.setItem(CHOICE_KEY, offered.choice);
-          // The menu may have stayed open a while.
-          onPick(laterChoices(new Date()).find(({ choice }) => choice === offered.choice)?.at ?? offered.at);
+          // The menu may have stayed open a while: half an hour counts from now, a morning is the one it says.
+          const again = offered.choice in MORNINGS ? offered : laterChoices(new Date()).find(({ choice }) => choice === offered.choice);
+          onPick((again ?? offered).at);
         },
       };
     }),

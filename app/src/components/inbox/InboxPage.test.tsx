@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, spyOn } from "bun:test";
+import { afterEach, beforeEach, expect, mock, setSystemTime, spyOn } from "bun:test";
 import type { ChatInfo, InboxLater, InboxSetLaterParams, OpenRequest, RoutineInfo, WorkspaceInfo } from "@chauffeur/protocol";
 import { act, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { InboxItem } from "@/lib/inbox";
@@ -459,6 +459,8 @@ domTest("without room beside the list, an item opens where it lives and no key a
 
 /** The daemon's side of Later: it keeps what it is told and names it, until it refuses. */
 function laterDaemon() {
+  // By day: in the night, the morning to come is not tomorrow's.
+  setSystemTime(new Date(2026, 11, 29, 14, 0));
   let kept: InboxLater[] = [];
   let named = 0;
   const daemon = {

@@ -16,13 +16,15 @@ test("an hour is written as the Mac writes it, whatever the language of the web 
 });
 
 test("each choice says its exact hour", () => {
-  expect(laterChoices(new Date(2026, 11, 29, 20, 10)).map((one) => choiceText(one, (at) => hourText(at, true)))).toEqual([
+  const said = (now: Date) => laterChoices(now).map((one) => choiceText(one, now, (at) => hourText(at, true)));
+  expect(said(new Date(2026, 11, 29, 20, 10))).toEqual([
     "In 30 minutes · 20:40",
     "In 1 hour · 21:10",
     "In 3 hours · 23:10",
     "Tomorrow at 09:00",
     "Monday at 09:00",
   ]);
+  expect(said(new Date(2026, 11, 29, 2, 10)).slice(3)).toEqual(["This morning at 09:00", "Monday at 09:00"]);
 });
 
 test("a moment ends a sentence, with the day it needs", () => {
