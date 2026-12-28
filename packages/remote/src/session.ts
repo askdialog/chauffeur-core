@@ -195,7 +195,7 @@ export class SessionManager {
             }
           } else client?.receive(message);
         };
-        channel.send({ type: "check", link: { waitedMs: Date.now() - this.wanting.since, attempts: this.wanting.attempts } });
+        channel.send({ type: "check", inflates: true, link: { waitedMs: Date.now() - this.wanting.since, attempts: this.wanting.attempts } });
       } catch (error) { fail(error); }
     })();
   }

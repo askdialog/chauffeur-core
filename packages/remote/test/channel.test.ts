@@ -1,3 +1,4 @@
+import { deflateRawSync } from "node:zlib";
 import { expect, test } from "bun:test";
 import { AbstractMessageStream } from "@libp2p/utils";
 import type { Uint8ArrayList } from "uint8arraylist";
@@ -102,4 +103,52 @@ test("eight maximum replies fit while a continuous backlog still closes the chan
   expect(host.failure).toBeNull();
   expect(() => { for (let i = 0; i < 8; i++) host.send(reply); }).toThrow("too slow");
   expect(host.failure).toBe("channel_queue_full");
+});
+
+const list = { type: "result", id: 1, result: { workspaces: Array.from({ length: 200 }, (_, i) => ({ id: `workspace-${i}`, title: `Été ${i} 🛠️`, state: "ready" })) } };
+/** What `host` sends of these messages, once the phone it speaks to said that it inflates. */
+async function deflatedFrames(...messages: unknown[]) {
+  const stream = new Stream();
+  const host = new JsonChannel(stream, "host");
+  await Bun.sleep(0);
+  stream.frames = [];
+  host.deflate = (body) => deflateRawSync(body);
+  for (const message of messages) host.send(message);
+  await Bun.sleep(60);
+  host.close();
+  return Buffer.concat(stream.frames);
+}
+
+test("a large message goes deflated and a short one as it is, across every byte boundary", async () => {
+  const short = { type: "event", event: "text" };
+  const sent = await deflatedFrames(short, list, short);
+  expect(sent.length).toBeLessThan(frame(list).length / 5);
+  expect(sent.subarray(0, frame(short).length)).toEqual(Buffer.from(frame(short)));
+  const stream = new Stream();
+  const phone = new JsonChannel(stream);
+  const messages: unknown[] = [];
+  phone.onmessage = (message) => messages.push(message);
+  for (const byte of sent) stream.onData(Uint8Array.of(byte));
+  expect([messages, phone.failure]).toEqual([[short, list, short], null]);
+  phone.close();
+});
+
+test("a deflated message that is not what it says ends the session, and a Mac takes none", async () => {
+  const sent = await deflatedFrames(list);
+  const wrong = (size: number) => { const bytes = Buffer.from(sent); bytes.writeUInt32BE(size, 4); return bytes; };
+  const real = sent.readUInt32BE(4);
+  for (const [role, bytes, failure] of [
+    ["phone", sent, null],
+    ["phone", wrong(real - 1), "channel_json"],
+    ["phone", wrong(real + 1), "channel_json"],
+    ["phone", wrong(0), "channel_json"],
+    ["phone", wrong(1024 * 1024 + 1), "channel_json"],
+    ["host", sent, "channel_frame"],
+  ] as const) {
+    const stream = new Stream();
+    const channel = new JsonChannel(stream, role);
+    stream.onData(new Uint8Array(bytes));
+    expect(channel.failure).toBe(failure);
+    channel.close();
+  }
 });

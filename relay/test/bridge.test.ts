@@ -434,3 +434,19 @@ test("history and the first event before subscription confirmation both carry to
   const first = await f.waitFor(message => message.type === "event");
   expect(first.event.params.envelope).toEqual(page.result.events[0]);
 });
+
+test("only a phone that says it inflates is sent deflated replies", async () => {
+  for (const inflates of [undefined, true]) {
+    const f = await fixture();
+    f.phoneChannel.send({ type: "check", ...(inflates && { inflates }) });
+    await f.waitFor(message => message.type === "approval_required");
+    await f.bridge.approve();
+    let received = 0;
+    const receive = f.phoneStream.receive.bind(f.phoneStream);
+    f.phoneStream.receive = data => { received += (data as ArrayBuffer).byteLength; receive(data); };
+    const { result } = await f.request("chat.list", { workspace: "w", all: false });
+    expect(result.chats[0].title).toHaveLength(3000);
+    if (inflates) expect(received).toBeLessThan(1000);
+    else expect(received).toBeGreaterThan(3000);
+  }
+});

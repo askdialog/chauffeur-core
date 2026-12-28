@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { deflateRawSync } from "node:zlib";
 import { lightEvent } from "./light";
 import { reusable, JsonChannel, HISTORY_PAGE_EVENTS, HISTORY_PAGE_BYTES, HISTORY_PAGE_TOO_LARGE, Tunnels, type TunnelEnd, type TunnelHandle } from "@chauffeur/remote";
 import type { EventEnvelope, HistoryResult, CanvasResult, ReposListResult } from "@chauffeur/protocol";
@@ -216,10 +217,11 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
   channel.onclose = () => close(channel.failure ?? "transport_closed");
   channel.onmessage = (value) => {
     if (closed) return;
-    const message = value as { type?: string; id?: number; method?: string; tag?: string; params?: unknown; link?: unknown } | null;
+    const message = value as { type?: string; id?: number; method?: string; tag?: string; params?: unknown; link?: unknown; inflates?: unknown } | null;
     if (message?.type === "check") {
       if (!greeted) {
         greeted = true;
+        if (message.inflates === true) channel.deflate = (body) => deflateRawSync(body);
         if (options.onGreeting) void options.onGreeting(message.link).catch(() => close("authorization_failed"));
         else channel.send({ type: "approval_required" });
       }
