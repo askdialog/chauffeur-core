@@ -77,23 +77,32 @@ export type InboxSource = {
   inboxLater: InboxLater[];
 };
 
-let known: { source: InboxSource; items: InboxItem[] } | null = null;
+type Lists = { items: InboxItem[]; later: { item: InboxItem; entry: InboxLater }[] };
+
+let known: { source: InboxSource; lists: Lists } | null = null;
 
 /** What waits for the user in this state of the app: worked out once for all who show or count it. */
-export function inboxOf(source: InboxSource): InboxItem[] {
+export function inboxListsOf(source: InboxSource): Lists {
   const { workspaces, chats, routines, reviews, mentions, inboxLater } = source;
   const now = { workspaces, chats, routines, reviews, mentions, inboxLater };
   if (!known || (Object.keys(now) as (keyof InboxSource)[]).some((key) => known!.source[key] !== now[key])) {
-    known = { source: now, items: inboxItems(now, new Date()) };
+    known = { source: now, lists: inboxLists(now, new Date()) };
   }
-  return known.items;
+  return known.lists;
 }
+
+export const inboxOf = (source: InboxSource): InboxItem[] => inboxListsOf(source).items;
 
 /** How many items the Inbox has: the one number its entry, open or folded, and the Dock say. */
 export const inboxCount = (source: InboxSource): number => inboxOf(source).length;
 
 /** Everything that waits, by group then newest first; what the user put off left out. */
-export function inboxItems(source: InboxSource, now: Date): InboxItem[] {
+export const inboxItems = (source: InboxSource, now: Date): InboxItem[] => inboxLists(source, now).items;
+
+/** What will return, soonest first, including reminders of conversations that already wait. */
+export const laterItems = (source: InboxSource, now: Date) => inboxLists(source, now).later;
+
+function inboxLists(source: InboxSource, now: Date): Lists {
   const routines = new Map(Object.values(source.routines).map((routine) => [routine.workspace_id, routine]));
   const chats = new Map<string, ChatInfo[]>();
   for (const chat of Object.values(source.chats)) {
@@ -130,11 +139,17 @@ export function inboxItems(source: InboxSource, now: Date): InboxItem[] {
   // A conversation has one line: a reminder marks the one it has, and adds one when nothing waits there. Of
   // several, the line is for the one that came last.
   const reminders = new Map<InboxItem, InboxLater>();
-  const came = source.inboxLater.filter((entry) => isBack(entry, now)).sort((a, b) => Date.parse(a.until) - Date.parse(b.until));
-  for (const entry of came) {
+  const later: Lists["later"] = [];
+  const byKey = new Map<string, InboxLater>();
+  for (const entry of [...source.inboxLater].sort((a, b) => Date.parse(a.until) - Date.parse(b.until))) {
+    byKey.set(entry.key, entry);
     const about = remindedOf(entry.key);
     const item = about && remindedItem(entry.key, about, source, chats, routines);
     if (!item) continue;
+    if (!isBack(entry, now)) {
+      if (item.chat && source.chats[item.chat]) later.push({ item, entry });
+      continue;
+    }
     const line = items.find((one) => {
       const own = conversationOf(one);
       return own?.workspace === about.workspace && (!about.chat || !own.chat || own.chat === about.chat);
@@ -142,19 +157,23 @@ export function inboxItems(source: InboxSource, now: Date): InboxItem[] {
     if (!line) items.push(item);
     reminders.set(line ?? item, entry);
   }
-  const later = new Map(source.inboxLater.map((entry) => [entry.key, entry]));
-  return items
-    .flatMap((item) => {
-      const entry = item.kind === "reminder" ? undefined : later.get(item.key);
-      // Something new since then: it is no longer what was put off.
-      const putOff = entry && !(entry.at && isAfter(item.at, entry.at)) ? entry : undefined;
-      const reminder = reminders.get(item);
-      // Of Later and a reminder, the last one asked for holds: it keeps the item away, or brings it back.
-      const last = source.inboxLater.findLast((one) => one === putOff || one === reminder);
-      if (!last) return [item];
-      return isBack(last, now) ? [{ ...item, reminder: last }] : [];
-    })
-    .sort(byGroupThenNewest);
+  const waiting: InboxItem[] = [];
+  for (const item of items) {
+    const entry = item.kind === "reminder" ? undefined : byKey.get(item.key);
+    // Something new since then: it is no longer what was put off.
+    const putOff = entry && !(entry.at && isAfter(item.at, entry.at)) ? entry : undefined;
+    const reminder = reminders.get(item);
+    // Of Later and a reminder, the last one asked for holds: it keeps the item away, or brings it back.
+    const last = putOff && reminder ? source.inboxLater.findLast((one) => one === putOff || one === reminder) : putOff ?? reminder;
+    if (!last) waiting.push(item);
+    else if (isBack(last, now)) waiting.push({ ...item, reminder: last });
+    else if (canPutOff(item)) {
+      const about = conversationOf(item);
+      if (!about?.chat || !source.chats[about.chat]?.closed) later.push({ item, entry: last });
+    }
+  }
+  later.sort((a, b) => Date.parse(a.entry.until) - Date.parse(b.entry.until));
+  return { items: waiting.sort(byGroupThenNewest), later };
 }
 
 /** Whether its moment came. The daemon's word holds over a clock that is late, as a phone's may be. */
@@ -184,7 +203,7 @@ export function remindedOf(key: string): About | null {
   return kind === "reminder" && workspace ? { workspace, chat: chat ?? null } : null;
 }
 
-/** The line of a reminder that came; null once what it is about was put away: its workspace archived, its tab closed. */
+/** The line of a reminder; null once what it is about was put away: its workspace archived, its tab closed. */
 function remindedItem(key: string, about: About, source: InboxSource, chats: Map<string, ChatInfo[]>, routines: Map<string, RoutineInfo>): ChatInboxItem | null {
   const workspace = source.workspaces[about.workspace];
   if (workspace?.state !== "ready") return null;

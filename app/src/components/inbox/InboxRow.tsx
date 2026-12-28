@@ -2,6 +2,7 @@
 
 import {
   AlarmClock,
+  AlarmClockOff,
   AtSign,
   Check,
   CircleAlert,
@@ -15,17 +16,20 @@ import {
   ShieldQuestion,
   TriangleAlert,
   Unplug,
+  Undo2,
 } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 import { relativeTime } from "@/lib/format";
 import { canPutOff, type InboxItem, runOf } from "@/lib/inbox";
+import { momentText } from "@/lib/later";
 import { runNow } from "@/state/automations";
-import { itemName, lineOf, markItemSeen, startReview, useAsksPermission, useItemText } from "@/state/inbox";
+import { bringBack, itemName, lineOf, markItemSeen, startReview, useAsksPermission, useItemText } from "@/state/inbox";
 import { LogInButton } from "../automations/LoginExpired";
 import { Badge, Button, cx, IconButton } from "../ui";
 
 type Props = {
   item: InboxItem;
+  until?: string;
   selected: boolean;
   onPick: () => void;
   onOpen: () => void;
@@ -35,7 +39,7 @@ type Props = {
   onLater: () => void;
 };
 
-export function InboxRow({ item, selected, onPick, onOpen, onAnswer, onLater }: Props) {
+export function InboxRow({ item, until, selected, onPick, onOpen, onAnswer, onLater }: Props) {
   const text = useItemText(item);
   const { icon, tone, action } = lookOf(item, useAsksPermission(item));
   const automations = item.kind === "login" ? item.routines.length : "routine" in item && item.routine ? 1 : 0;
@@ -51,6 +55,8 @@ export function InboxRow({ item, selected, onPick, onOpen, onAnswer, onLater }: 
   };
   const seen = item.kind === "finished" || item.kind === "reminder";
   const line = useId();
+  const time = useId();
+  const reminder = item.kind === "reminder";
   // One stop for Tab in the whole list, the item selected; the arrows go from one to the next.
   const tabIndex = selected ? 0 : -1;
   return (
@@ -70,7 +76,7 @@ export function InboxRow({ item, selected, onPick, onOpen, onAnswer, onLater }: 
         onClick={onPick}
         aria-current={selected || undefined}
         aria-label={itemName(item)}
-        aria-describedby={line}
+        aria-describedby={until ? `${line} ${time}` : line}
         className="absolute inset-0 rounded-[inherit] focus-visible:-outline-offset-1"
       />
       <span className={cx("flex h-7 w-7 shrink-0 items-center justify-center rounded-md", tone)}>{icon}</span>
@@ -87,34 +93,44 @@ export function InboxRow({ item, selected, onPick, onOpen, onAnswer, onLater }: 
               <AlarmClock size={10} /> Reminder
             </Badge>
           )}
-          <span className="ml-auto shrink-0 text-[11.5px] text-muted">{relativeTime(item.at)}</span>
+          <span id={time} className="ml-auto shrink-0 text-[11.5px] text-muted">{until ? momentText(new Date(until), new Date()) : relativeTime(item.at)}</span>
         </span>
         <span id={line} className="block truncate text-[12.5px] text-muted" data-testid="inbox-text">
           {lineOf(item, text)}
         </span>
       </span>
-      {/* As wide whatever the action, so that the times line up. */}
-      <span className="relative flex w-[124px] shrink-0 items-center justify-end gap-1">
-        {canPutOff(item) && (
-          <IconButton
-            title="Later: back when you say, or as soon as something new happens (L)"
-            tabIndex={tabIndex}
-            aria-haspopup="menu"
-            onClick={onLater}
-            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-          >
+      {until ? (
+        <span className="relative flex shrink-0 items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+          <IconButton title={`Change time for ${itemName(item)}`} tabIndex={tabIndex} aria-haspopup="menu" onClick={onLater}>
             <Clock size={13} />
           </IconButton>
-        )}
-        {item.kind === "login" ? (
-          // What it prints, the code its page may ask for, shows beside the list or where the item lives.
-          <LogInButton login={item.login} workspace={item.routines[0]!.workspace_id} size="sm" tabIndex={tabIndex} onLogIn={onPick} />
-        ) : (
-          <Button size="sm" tabIndex={tabIndex} busy={busy} onClick={act} title={seen ? "Out of the Inbox, without opening it (A)" : undefined}>
-            {action}
-          </Button>
-        )}
-      </span>
+          <IconButton title={`${reminder ? "Cancel reminder for" : "Bring back"} ${itemName(item)}`} tabIndex={tabIndex} onClick={() => void bringBack(item)}>
+            {reminder ? <AlarmClockOff size={13} /> : <Undo2 size={13} />}
+          </IconButton>
+        </span>
+      ) : (
+        <span className="relative flex w-[124px] shrink-0 items-center justify-end gap-1">
+          {canPutOff(item) && (
+            <IconButton
+              title="Later: back when you say, or as soon as something new happens (L)"
+              tabIndex={tabIndex}
+              aria-haspopup="menu"
+              onClick={onLater}
+              className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+            >
+              <Clock size={13} />
+            </IconButton>
+          )}
+          {item.kind === "login" ? (
+            // What it prints, the code its page may ask for, shows beside the list or where the item lives.
+            <LogInButton login={item.login} workspace={item.routines[0]!.workspace_id} size="sm" tabIndex={tabIndex} onLogIn={onPick} />
+          ) : (
+            <Button size="sm" tabIndex={tabIndex} busy={busy} onClick={act} title={seen ? "Out of the Inbox, without opening it (A)" : undefined}>
+              {action}
+            </Button>
+          )}
+        </span>
+      )}
     </li>
   );
 }
