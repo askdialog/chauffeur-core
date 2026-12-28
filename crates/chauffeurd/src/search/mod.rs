@@ -187,6 +187,19 @@ impl Search {
         });
     }
 
+    /// A repo was renamed: its pull requests are found under its new name.
+    pub(crate) fn repo_renamed(&self, was: &str, now: &str) {
+        let (d, was, now) = (self.d(), was.to_string(), now.to_string());
+        tokio::spawn(async move {
+            let renamed = d
+                .search
+                .blocking(true, move |index| Ok(index.repo_renamed(&was, &now)?));
+            if let Err(error) = renamed.await {
+                tracing::warn!(%error, "could not rename a repo in the search index");
+            }
+        });
+    }
+
     async fn keep_pull_requests(&self, workspace: &str, prs: Vec<PullRequest>) -> Result<()> {
         let workspace = workspace.to_string();
         let now = crate::store::now();

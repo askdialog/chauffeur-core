@@ -295,8 +295,13 @@ impl RepoRegistry {
                 "GitHub sources changed: reopen the repo picker".into(),
             ));
         }
+        let opening = params.cursor.is_none() && params.query.is_empty() && params.owner.is_none();
+        if opening && !fresh && github_error.is_none() {
+            self.follow_renames(&page.repos, &[], env).await;
+        }
+        let settings = self.settings.get();
         let last_use = self.store.last_use_by_clone()?;
-        let repos = page
+        let mut repos: Vec<_> = page
             .repos
             .into_iter()
             .map(|repo| {
@@ -309,6 +314,12 @@ impl RepoRegistry {
                 info
             })
             .collect();
+        if opening {
+            // The client may still show the renamed ones as they were, whichever page lists them.
+            let mut renamed = self.cached_listing()?.repos;
+            renamed.retain(|r| !r.former_names.is_empty() && repos.iter().all(|o| o.key != r.key));
+            repos.extend(renamed);
+        }
         Ok(ReposPageResult {
             repos,
             next_cursor: page.next_cursor,

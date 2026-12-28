@@ -31,15 +31,18 @@ export function mainOwner(repos: RepoInfo[]): string | null {
 
 /**
  * What tells repos apart, as the daemon does (`section_repo_key`): one repo in any case, and with
- * the main organization or without; another owner's always with it.
+ * the main organization or without; another owner's always with it. One renamed on GitHub is the
+ * same under the names it had.
  */
 export function repoIdentity(repos: RepoInfo[]): (reference: string) => string {
   const main = mainOwner(repos)?.toLowerCase();
-  return (reference) => {
+  const named = (reference: string) => {
     const id = reference.toLowerCase();
     const slash = id.lastIndexOf("/");
     return slash > 0 && id.slice(0, slash) === main ? id.slice(slash + 1) : id;
   };
+  const renamed = new Map(repos.flatMap((repo) => (repo.former_names ?? []).map((name) => [named(name), named(repo.key)])));
+  return (reference) => renamed.get(named(reference)) ?? named(reference);
 }
 
 /** A repo as the catalog names it, which is how the defaults and the picker do; as given when it is not there. */
@@ -74,11 +77,7 @@ export function showsOwner(repo: RepoInfo, repos: RepoInfo[]): boolean {
 export function matchesQuery(repo: RepoInfo, query: string): boolean {
   const needle = query.trim().toLowerCase();
   if (!needle) return true;
-  return (
-    repo.key.toLowerCase().includes(needle) ||
-    repo.full_name.toLowerCase().includes(needle) ||
-    !!repo.description?.toLowerCase().includes(needle)
-  );
+  return [repo.key, repo.full_name, repo.description, ...(repo.former_names ?? [])].some((text) => text?.toLowerCase().includes(needle));
 }
 
 /** The sections the list shows, in order: the chosen repos first (Selected), then Recent only
@@ -146,7 +145,10 @@ export function githubRepoRef(text: string): string | null {
 export function mergeRepos(...lists: RepoInfo[][]): RepoInfo[] {
   const repos = new Map<string, RepoInfo>();
   for (const list of lists) {
-    for (const repo of list) repos.set(repo.key.toLowerCase(), repo);
+    for (const repo of list) {
+      for (const name of repo.former_names ?? []) repos.delete(name.toLowerCase());
+      repos.set(repo.key.toLowerCase(), repo);
+    }
   }
   return [...repos.values()];
 }

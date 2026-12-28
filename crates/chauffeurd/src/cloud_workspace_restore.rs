@@ -547,9 +547,12 @@ fn validate_layout(manifest: &Manifest) -> anyhow::Result<()> {
     for repo in &manifest.repos {
         valid_path(&repo.path)?;
         crate::repos::validate_repo_name(&repo.repo)?;
+        // Its folder has the name the repo had when the worktree was made.
+        let folder = crate::repos::repo_folder(&repo.path);
+        crate::repos::validate_repo_name(folder)?;
         match repo.origin {
             WorktreeOrigin::Workspace => ensure!(
-                repo.group.is_none() && repo.path == repo.repo,
+                repo.group.is_none() && repo.path == folder,
                 "Unexpected workspace worktree layout"
             ),
             WorktreeOrigin::Agent => {
@@ -559,8 +562,7 @@ fn validate_layout(manifest: &Manifest) -> anyhow::Result<()> {
                     .context("An agent worktree has no group")?;
                 valid_path(group)?;
                 ensure!(
-                    !group.contains('/')
-                        && repo.path == format!(".worktrees/{group}/{}", repo.repo),
+                    !group.contains('/') && repo.path == format!(".worktrees/{group}/{folder}"),
                     "Unexpected agent worktree layout"
                 );
             }

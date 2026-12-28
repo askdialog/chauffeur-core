@@ -77,8 +77,8 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
             snapshot_retention_days: settings.snapshot_retention_days.max(0) as u32,
             idle_session_minutes: settings.idle_session_minutes.min(u32::MAX.into()) as u32,
             memory_guard_percent: settings.memory_guard_percent.min(100) as u32,
-            repos: settings
-                .repos
+            // As the file names them: the window saves the whole table.
+            repos: (d.settings.as_written().repos)
                 .iter()
                 .map(|(name, repo)| RepoSetting {
                     name: name.clone(),

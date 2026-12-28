@@ -12,6 +12,7 @@ use chauffeur_protocol::model::{ErrorReports, KeepAwake};
 use serde::Deserialize;
 
 use crate::paths::Paths;
+use crate::repos::Renames;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -103,6 +104,9 @@ pub struct UserSettings {
     pub clone_claude_memory_writes: bool,
     /// Explicit clone paths and default branches, by repo name.
     pub repos: BTreeMap<String, RepoOverride>,
+    /// The repos GitHub renamed, under whose current names these settings are.
+    #[serde(skip)]
+    pub renames: Arc<Renames>,
     /// The app's fonts.
     pub appearance: AppearanceSettings,
     /// `[sessions.<name>]`: logins the user declares for every workspace, over the repos'
@@ -610,6 +614,7 @@ impl Default for UserSettings {
             clone_claude_memory: true,
             clone_claude_memory_writes: true,
             repos: BTreeMap::new(),
+            renames: Arc::default(),
             sessions: BTreeMap::new(),
             appearance: AppearanceSettings::default(),
             notifications: NotificationsSettings::default(),
@@ -644,7 +649,7 @@ pub fn set_distribution_defaults(text: &str) -> anyhow::Result<()> {
 }
 
 /// A `settings.toml`, over the distribution's defaults when there are some.
-fn parse(text: &str) -> anyhow::Result<UserSettings> {
+pub(crate) fn parse(text: &str) -> anyhow::Result<UserSettings> {
     let settings = parse_with(DISTRIBUTION_DEFAULTS.get(), text)?;
     let mut sources = std::collections::HashSet::new();
     let children = &settings.child_models;
@@ -691,7 +696,7 @@ fn parse_with(defaults: Option<&toml::Table>, text: &str) -> anyhow::Result<User
 }
 
 /// `over`'s keys over `base`'s, table by table: a key the user set, even to `""`, wins.
-fn overlay(mut base: toml::Table, over: toml::Table) -> toml::Table {
+pub(crate) fn overlay(mut base: toml::Table, over: toml::Table) -> toml::Table {
     for (key, value) in over {
         let merged = match (base.remove(&key), value) {
             (Some(toml::Value::Table(base)), toml::Value::Table(over)) => {
@@ -736,10 +741,29 @@ pub struct LiveSettings {
 }
 
 struct Live {
+    /// The file as last read, then with the repos renamed since under their current names.
+    written: Arc<UserSettings>,
     settings: Arc<UserSettings>,
+    renames: Arc<Renames>,
     modified: Option<SystemTime>,
     checked: Instant,
     error: Option<String>,
+}
+
+impl Live {
+    fn put(&mut self, path: &Path, written: UserSettings) {
+        self.written = Arc::new(written);
+        self.settings = self.written.clone();
+        if *self.renames != Renames::default()
+            && self.written.forge == chauffeur_protocol::client::Forge::Github
+        {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            match self.renames.applied_to(&text) {
+                Ok(settings) => self.settings = Arc::new(settings),
+                Err(error) => tracing::warn!(%error, "settings read under the old names of repos"),
+            }
+        }
+    }
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -749,11 +773,13 @@ fn modified(path: &Path) -> Option<SystemTime> {
 impl LiveSettings {
     /// Reads the file; one that does not parse stops the daemon from starting, as it always has.
     pub fn load(paths: &Paths) -> anyhow::Result<LiveSettings> {
-        let settings = UserSettings::load(paths)?;
+        let settings = Arc::new(UserSettings::load(paths)?);
         Ok(LiveSettings {
             path: paths.settings.clone(),
             state: Mutex::new(Live {
-                settings: Arc::new(settings),
+                written: settings.clone(),
+                settings,
+                renames: Arc::default(),
                 modified: modified(&paths.settings),
                 checked: Instant::now(),
                 error: None,
@@ -775,7 +801,7 @@ impl LiveSettings {
                 live.modified = now;
                 match UserSettings::read(&self.path) {
                     Ok(settings) => {
-                        live.settings = Arc::new(settings);
+                        live.put(&self.path, settings);
                         live.error = None;
                     }
                     Err(error) => {
@@ -786,6 +812,19 @@ impl LiveSettings {
             }
         }
         live.settings.clone()
+    }
+
+    /// The settings with each repo under the name the file has for it.
+    pub fn as_written(&self) -> Arc<UserSettings> {
+        self.get();
+        self.state.lock().unwrap().written.clone()
+    }
+
+    pub fn rename_repos(&self, renames: Arc<Renames>) {
+        let mut live = self.state.lock().unwrap();
+        live.renames = renames;
+        let written = UserSettings::clone(&live.written);
+        live.put(&self.path, written);
     }
 
     /// Why the file's current content is not in force, if it is not.
@@ -820,12 +859,10 @@ impl LiveSettings {
             .with_context(|| format!("writing {}", staging.display()))?;
         std::fs::rename(&staging, &self.path)
             .with_context(|| format!("writing {}", self.path.display()))?;
-        *live = Live {
-            settings: Arc::new(settings),
-            modified: modified(&self.path),
-            checked: Instant::now(),
-            error: None,
-        };
+        live.put(&self.path, settings);
+        live.modified = modified(&self.path);
+        live.checked = Instant::now();
+        live.error = None;
         Ok(())
     }
 }

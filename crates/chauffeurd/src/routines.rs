@@ -544,8 +544,17 @@ fn parse_instant(text: &str) -> Option<DateTime<Local>> {
 
 fn spec_of(d: &Daemon, row: &Row) -> Result<(String, RoutineSpec)> {
     let file = d.store.routine_file(&row.id, row.version)?;
-    let spec = parse(&file)?;
+    let spec = read(d, &file)?;
     Ok((file, spec))
+}
+
+/// A file as written, the repos it names under their current names.
+fn read(d: &Daemon, file: &str) -> Result<RoutineSpec> {
+    let mut spec = parse(file)?;
+    for repo in &mut spec.repos {
+        *repo = d.settings.get().current_repo(repo);
+    }
+    Ok(spec)
 }
 
 fn info(d: &Daemon, row: &Row) -> Result<RoutineInfo> {
@@ -1103,7 +1112,7 @@ async fn make(
 pub async fn edit(d: &Arc<Daemon>, params: RoutineEditParams) -> Result<RoutineInfo> {
     let _guard = LOCK.lock().await;
     let row = resolve(d, &params.routine)?;
-    let spec = parse(&params.file)?;
+    let spec = read(d, &params.file)?;
     check_name_free(d, &spec.name, Some(&row.id))?;
     let (current, previous) = spec_of(d, &row)?;
     if current == params.file {

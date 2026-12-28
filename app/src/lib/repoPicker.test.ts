@@ -75,6 +75,14 @@ test("a repo is one in any case and with the main organization or without; under
   expect(repoKey("acme/Unknown", all)).toBe("acme/Unknown");
 });
 
+test("a repo renamed on GitHub is one row, found and chosen by either name", () => {
+  const [before, after] = [repo("acme/shop-api"), repo("acme/shop-data", { former_names: ["shop-api"] })];
+  expect(mergeRepos([before, ecom], [after]).map((r) => r.key)).toEqual(["web", "shop-data"]);
+  const found = repoSections([after, ecom], { query: "shop-api" });
+  expect(found.flatMap((section) => section.repos)).toEqual([after]);
+  expect(["shop-api", "Acme/Shop-API", "shop-data"].map((name) => repoKey(name, [after, ecom]))).toEqual(["shop-data", "shop-data", "shop-data"]);
+});
+
 test("the owner shows outside the main organization or when two owners share a name", () => {
   expect(mainOwner(all)).toBe("acme");
   expect(showsOwner(ecom, all)).toBe(false);

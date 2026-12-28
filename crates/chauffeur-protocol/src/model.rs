@@ -35,6 +35,9 @@ pub struct RepoInfo {
     pub last_used: Option<String>,
     /// Part of the user's default selection for new workspaces.
     pub is_default: bool,
+    /// The names it had before it was renamed on GitHub, written as `key` is: it is found by them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub former_names: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
