@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::EVENT_TYPE;
 use rusqlite::{OptionalExtension, params};
 
 const EVIDENCE: &str = "SELECT e.seq,e.workspace_id,e.chat_id,COALESCE(w.title,w.slug),w.branch,e.ts,
@@ -54,24 +55,35 @@ pub(super) fn evidence(store: &Store, seq: i64) -> Result<Option<ReviewEvidence>
     })
 }
 
+/// The conversation of each review: the first of its workspace. What is asked of the history starts
+/// from these few, never from the events: a history can hold a million of them.
+const REVIEW_CHATS: &str =
+    "SELECT (SELECT id FROM chats WHERE workspace_id=r.workspace_id ORDER BY created_at,id LIMIT 1) AS chat
+        FROM (SELECT day,workspace_id FROM daily_reviews UNION ALL SELECT day,workspace_id FROM weekly_reviews) r";
+
+/// The first or last event of a type in the review conversation `c.chat`, read from the index alone.
+fn seq_of(which: &str, kind: &str) -> String {
+    format!("(SELECT {which}(seq) FROM events WHERE chat_id=c.chat AND {EVENT_TYPE}='{kind}')")
+}
+
+pub(super) fn source_seq_sql() -> String {
+    let ended = seq_of("MAX", "turn_ended");
+    format!("SELECT COALESCE(MAX({ended}),0) FROM ({REVIEW_CHATS}) c")
+}
+
+pub(super) fn completed_text_sql() -> String {
+    let (text, ended) = (seq_of("MIN", "assistant_text"), seq_of("MAX", "turn_ended"));
+    format!("SELECT EXISTS(SELECT 1 FROM ({REVIEW_CHATS} WHERE r.day>=?1) c WHERE {text}<={ended})")
+}
+
 // Only a finished turn changes the input revision: streaming text never starts another model call.
 pub(super) fn source_seq(store: &Store) -> Result<i64> {
-    store.with(|c| c.query_row("SELECT COALESCE(MAX(e.seq),0) FROM events e
-        JOIN (SELECT day,workspace_id FROM daily_reviews UNION ALL SELECT day,workspace_id FROM weekly_reviews) r
-        ON r.workspace_id=e.workspace_id
-        WHERE e.chat_id=(SELECT id FROM chats WHERE workspace_id=r.workspace_id ORDER BY created_at,id LIMIT 1)
-        AND json_extract(e.payload,'$.event.event.type')='turn_ended'", [], |r| r.get(0)))
+    store.with(|c| c.query_row(&source_seq_sql(), [], |r| r.get(0)))
 }
 
 pub(super) fn has_completed_text(store: &Store) -> Result<bool> {
     let since = (Local::now().date_naive() - Days::new(27)).to_string();
-    store.with(|c|c.query_row("SELECT EXISTS(SELECT 1 FROM events e JOIN
-        (SELECT day,workspace_id FROM daily_reviews UNION ALL SELECT day,workspace_id FROM weekly_reviews) r
-        ON r.workspace_id=e.workspace_id WHERE r.day>=?1
-        AND e.chat_id=(SELECT id FROM chats WHERE workspace_id=r.workspace_id ORDER BY created_at,id LIMIT 1)
-        AND json_extract(e.payload,'$.event.event.type')='assistant_text'
-        AND e.seq<=(SELECT MAX(seq) FROM events WHERE chat_id=e.chat_id AND json_extract(payload,'$.event.event.type')='turn_ended'))",
-        [since],|r|r.get(0)))
+    store.with(|c| c.query_row(&completed_text_sql(), [since], |r| r.get(0)))
 }
 
 struct ReportRow {
@@ -93,18 +105,32 @@ struct ReportFacts {
     latest: i64,
 }
 
-fn report_facts(store: &Store, chat: &str) -> Result<ReportFacts> {
-    store.with(|c|c.query_row("SELECT
-        (SELECT substr(json_extract(payload,'$.event.event.text'),1,220) FROM events WHERE chat_id=?1 AND json_extract(payload,'$.event.event.type')='assistant_text' ORDER BY seq DESC LIMIT 1),
+pub(super) fn report_facts_sql() -> String {
+    format!("SELECT
+        (SELECT substr(json_extract(payload,'$.event.event.text'),1,220) FROM events WHERE chat_id=?1 AND {EVENT_TYPE}='assistant_text' ORDER BY seq DESC LIMIT 1),
         COALESCE(SUM(length(json_extract(payload,'$.event.event.text'))),0),COUNT(*),
-        (SELECT json_extract(payload,'$.event.event.outcome') FROM events WHERE chat_id=?1 AND json_extract(payload,'$.event.event.type')='turn_ended' ORDER BY seq DESC LIMIT 1),
-        COALESCE(MAX(CASE WHEN json_extract(payload,'$.event.event.type')='turn_ended' THEN seq END),0),
-        COALESCE(MAX(CASE WHEN json_extract(payload,'$.event.event.type') IN ('user_message','assistant_text') THEN seq END),0)
-        FROM events WHERE chat_id=?1 AND json_extract(payload,'$.event.event.type') IN ('user_message','assistant_text','turn_ended')
-        AND NOT(json_extract(payload,'$.event.event.type')='user_message' AND
+        (SELECT json_extract(payload,'$.event.event.outcome') FROM events WHERE chat_id=?1 AND {EVENT_TYPE}='turn_ended' ORDER BY seq DESC LIMIT 1),
+        COALESCE(MAX(CASE WHEN {EVENT_TYPE}='turn_ended' THEN seq END),0),
+        COALESCE(MAX(CASE WHEN {EVENT_TYPE} IN ('user_message','assistant_text') THEN seq END),0)
+        FROM events WHERE chat_id=?1 AND {EVENT_TYPE} IN ('user_message','assistant_text','turn_ended')
+        AND NOT({EVENT_TYPE}='user_message' AND
           (COALESCE(json_extract(payload,'$.event.event.text'),'') LIKE 'Review my Chauffeur sessions%' OR
-           COALESCE(json_extract(payload,'$.event.event.text'),'') LIKE 'Write my weekly Chauffeur review%'))",
-        [chat],|r|Ok(ReportFacts{summary:r.get(0)?,chars:r.get(1)?,messages:r.get(2)?,outcome:r.get(3)?,ended:r.get(4)?,latest:r.get(5)?})))
+           COALESCE(json_extract(payload,'$.event.event.text'),'') LIKE 'Write my weekly Chauffeur review%'))")
+}
+
+fn report_facts(store: &Store, chat: &str) -> Result<ReportFacts> {
+    store.with(|c| {
+        c.query_row(&report_facts_sql(), [chat], |r| {
+            Ok(ReportFacts {
+                summary: r.get(0)?,
+                chars: r.get(1)?,
+                messages: r.get(2)?,
+                outcome: r.get(3)?,
+                ended: r.get(4)?,
+                latest: r.get(5)?,
+            })
+        })
+    })
 }
 
 pub(super) fn reports(store: &Store) -> Result<Vec<ReviewReport>> {

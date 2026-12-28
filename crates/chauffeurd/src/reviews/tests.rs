@@ -692,3 +692,53 @@ async fn a_daily_review_holding_something_of_the_users_is_not_archived() {
     assert!(can_leave().await);
     d.chats.sidecar.shutdown().await;
 }
+
+/// A history holds close to a million events, and the app asks for the reviews each time its
+/// Inbox opens: read whole, it held every other request for seconds.
+#[test]
+fn what_the_reviews_ask_of_the_history_never_reads_it_whole() {
+    let store = Store::open_in_memory().unwrap();
+    for sql in [
+        data::source_seq_sql(),
+        data::completed_text_sql(),
+        data::report_facts_sql(),
+    ] {
+        let plan: Vec<String> = store
+            .with(|c| {
+                let mut asked = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                let given = vec!["x"; asked.parameter_count()];
+                asked
+                    .query_map(rusqlite::params_from_iter(given), |r| r.get(3))?
+                    .collect()
+            })
+            .unwrap();
+        let of_events: Vec<&String> = plan
+            .iter()
+            .filter(|step| step.contains("events") || step.starts_with("SCAN e "))
+            .collect();
+        assert!(!of_events.is_empty(), "{sql}\n{plan:#?}");
+        for step in of_events {
+            assert!(
+                step.starts_with("SEARCH events USING") && step.contains("events_by_chat_type"),
+                "{sql}\n{plan:#?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_review_counts_once_a_turn_finished_after_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = seed(dir.path()).await;
+    assert!(data::has_completed_text(&d.store).unwrap());
+    d.store
+        .with(|c| {
+            c.execute(
+                "DELETE FROM events WHERE json_extract(payload,'$.event.event.type')='turn_ended'",
+                [],
+            )
+        })
+        .unwrap();
+    assert!(!data::has_completed_text(&d.store).unwrap());
+    d.chats.sidecar.shutdown().await;
+}
