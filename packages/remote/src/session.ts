@@ -1,9 +1,16 @@
 import { JsonChannel } from "./channel";
-import { joinRelay } from "./socket";
+import { joinRelay, RelayRefused } from "./socket";
 import { parseInvitation, type Invitation } from "./invitation";
 import { parseResume, type ResumeConfig } from "./resume";
 import { peerIdFromPrivateKey, securePairing, secureResume, type generateIdentity } from "./secure";
 import { RemoteClient } from "./rpc";
+
+/** Between two attempts: at once after a session that held, further apart as they fail. */
+const RETRY_MS = [0, 300, 1000, 2000, 3000];
+/** A session this long held: what ends it is no reason to wait before the next one. */
+const HELD_MS = 10_000;
+/** For each step of an attempt, waiting for the Mac left out: reaching the relay, proving who each is, being let in. */
+const STEP_MS = 10_000;
 
 export type ConnectionState = {
   status: "unpaired" | "paired" | "connecting" | "reconnecting" | "approval" | "verified" | "authorized";
@@ -11,6 +18,11 @@ export type ConnectionState = {
   phonePeer: string | null;
   paired: boolean;
   macPeer: string | null;
+  /**
+   * What the last attempt did not find: the Mac, when the relay answers without it, or the relay
+   * itself. Null while connected, and until an attempt has told.
+   */
+  missing: "mac" | "relay" | null;
 };
 type Options = {
   identity: () => Promise<Awaited<ReturnType<typeof generateIdentity>>>;
@@ -32,6 +44,9 @@ export class SessionManager {
   private cancel = () => {};
   private retry?: ReturnType<typeof setTimeout>;
   private attempts = 0;
+  private missing: ConnectionState["missing"] = null;
+  /** Since when the phone wants its Mac and does not have it, and how many attempts that took. */
+  private wanting = { since: Date.now(), attempts: 0 };
   private persistence: Promise<void> = Promise.resolve();
   constructor(private options: Options) {}
 
@@ -47,12 +62,12 @@ export class SessionManager {
   }
   shutdown() { this.stopped = true; this.enabled = false; this.stopAttempt(); }
   disconnect() { this.enabled = false; this.stopAttempt(); this.emit(this.saved ? "paired" : "unpaired"); }
-  reconnect() { this.enabled = true; this.attempts = 0; if (this.saved && this.foreground) this.begin(); }
+  reconnect() { this.enabled = true; if (this.saved && this.foreground) this.beginAnew(); }
   setForeground(active: boolean) {
     if (active === this.foreground) return;
     this.foreground = active;
     if (!active) { this.stopAttempt(); this.emit(this.saved ? "paired" : "unpaired"); }
-    else if (this.saved && this.enabled) this.begin();
+    else if (this.saved && this.enabled) this.beginAnew();
   }
   async forget(message?: string) {
     this.enabled = false; this.saved = null; this.stopAttempt();
@@ -70,7 +85,13 @@ export class SessionManager {
     return operation;
   }
   private emit(status: ConnectionState["status"], error: string | null = null, phonePeer: string | null = null) {
-    if (!this.stopped) this.options.onState({ status, error, phonePeer, paired: Boolean(this.saved), macPeer: this.saved?.hostPeerId ?? null });
+    if (!this.stopped) this.options.onState({ status, error, phonePeer, paired: Boolean(this.saved), macPeer: this.saved?.hostPeerId ?? null, missing: this.missing });
+  }
+  private beginAnew() {
+    this.attempts = 0;
+    this.missing = null;
+    this.wanting = { since: Date.now(), attempts: 0 };
+    this.begin();
   }
   private stopAttempt() {
     ++this.serial; clearTimeout(this.retry); this.retry = undefined;
@@ -88,22 +109,28 @@ export class SessionManager {
     let client: RemoteClient | undefined;
     let channel: JsonChannel | undefined;
     let phase = "identity";
-    let authorized = false;
-    const timer = setTimeout(() => controller.abort(), 30_000);
+    let authorized = 0;
+    ++this.wanting.attempts;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const allow = (ms: number) => { clearTimeout(timer); timer = setTimeout(() => controller.abort(), ms); };
+    allow(invitation ? 30_000 : STEP_MS);
     const current = () => !ended && !this.stopped && serial === this.serial;
     const cancel = () => { ended = true; clearTimeout(timer); controller.abort(); close(); client?.close(); };
     this.cancel = cancel;
-    const fail = () => {
+    const fail = (error?: unknown) => {
       if (!current()) return;
+      if (phase === "relay") this.missing = error instanceof RelayRefused ? "mac" : "relay";
       cancel(); this.options.onClient();
       if (!invitation && this.saved && this.enabled && this.foreground) {
+        if (authorized) this.wanting = { since: Date.now(), attempts: 0 };
+        if (authorized && Date.now() - authorized >= HELD_MS) this.attempts = 0;
         this.emit("reconnecting", "Connection lost. Reconnecting to your Mac…");
-        const delay = this.options.retryDelay?.(this.attempts) ?? Math.min(3000, 500 * 2 ** Math.min(this.attempts, 3)) + Math.floor(Math.random() * 200);
+        const delay = this.options.retryDelay?.(this.attempts) ?? RETRY_MS[Math.min(this.attempts, RETRY_MS.length - 1)] * (1 + Math.random() / 5);
         ++this.attempts;
         this.retry = setTimeout(() => { if (!this.stopped && serial === this.serial && this.enabled && this.foreground) this.begin(); }, delay);
       } else this.emit(this.saved ? "paired" : "unpaired", `Connection ended (${channel?.failure ?? phase}). Generate a fresh Mac code or reconnect.`);
     };
-    controller.signal.addEventListener("abort", fail, { once: true });
+    controller.signal.addEventListener("abort", () => fail(), { once: true });
     this.emit(invitation ? "connecting" : "reconnecting");
     void (async () => {
       try {
@@ -117,16 +144,24 @@ export class SessionManager {
         phase = "relay";
         const raw = invitation
           ? await joinRelay(invitation.relay, invitation.room, "phone", invitation.phoneToken, undefined, controller.signal)
-          : await joinRelay(profile!.relay, profile!.deviceId, "phone", profile!.phoneToken, undefined, controller.signal, "devices");
+          : await joinRelay(profile!.relay, profile!.deviceId, "phone", profile!.phoneToken, undefined, controller.signal, "devices", () => {
+              // The relay has this phone, and will join it to its Mac the moment it is there.
+              clearTimeout(timer);
+              if (this.missing === "mac") return;
+              this.missing = "mac";
+              this.emit("reconnecting");
+            });
         close = () => { void raw.close(); };
         if (!current()) { close(); return; }
+        if (!invitation) allow(STEP_MS);
         phase = "handshake";
         const secured = invitation ? await securePairing(raw, identity, invitation, "phone", controller.signal) : await secureResume(raw, identity, profile!, "phone", controller.signal);
         close = () => { void secured.connection.close(); };
         if (!current()) { close(); return; }
+        if (!invitation) allow(STEP_MS);
         phase = "approval";
         channel = new JsonChannel(secured.connection); close = () => channel?.close();
-        channel.onclose = fail;
+        channel.onclose = () => fail();
         channel.onmessage = (value) => {
           if (!current() || !value || typeof value !== "object") return;
           const message = value as { type?: string; resume?: unknown };
@@ -137,7 +172,7 @@ export class SessionManager {
           } else if (message.type === "revoked" && !invitation) {
             void this.forget("Your Mac revoked this phone's access. Pair again to request access.");
           } else if (message.type === "authorized" && !authorized) {
-            authorized = true; clearTimeout(timer);
+            authorized = Date.now(); clearTimeout(timer);
             if (invitation) {
               // Older local hosts still offer an explicitly approved disposable
               // session. They cannot create or overwrite a remembered Mac.
@@ -150,18 +185,18 @@ export class SessionManager {
                   if (resume.hostPeerId !== invitation.hostPeerId || resume.phonePeerId !== phonePeer || resume.relay !== invitation.relay) throw new Error("Invalid trusted connection");
                   await this.persist(resume);
                   if (!current()) return;
-                  this.saved = resume; this.enabled = true; this.attempts = 0;
-                  this.begin();
+                  this.saved = resume; this.enabled = true;
+                  this.beginAnew();
                 } catch { if (current()) { cancel(); this.emit("unpaired", "Could not securely save this Mac. Unlock your phone and pair again."); } }
               })();
             } else {
-              this.attempts = 0; client = new RemoteClient(channel!);
+              this.missing = null; client = new RemoteClient(channel!);
               this.options.onClient(client); this.emit("authorized", null, phonePeer);
             }
           } else client?.receive(message);
         };
-        channel.send({ type: "check" });
-      } catch { fail(); }
+        channel.send({ type: "check", link: { waitedMs: Date.now() - this.wanting.since, attempts: this.wanting.attempts } });
+      } catch (error) { fail(error); }
     })();
   }
 }

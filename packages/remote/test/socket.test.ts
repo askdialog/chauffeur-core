@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import {
   generateIdentity, joinRelay, JsonChannel, peerIdFromPrivateKey, randomToken,
-  RelayStream, securePairing, type Socket,
+  RelayRefused, RelayStream, securePairing, type Socket,
 } from "../src";
 
 class TestSocket implements Socket {
@@ -128,3 +128,72 @@ test("a pong queued during a four second pause beats an overdue timeout", async 
     expect(stream.status).toBe("open");
   } finally { socket.onclose?.(); }
 }, 8500);
+
+/** What `joinRelay` does with a socket that `connect` opens, once `leave` gave the attempt up. */
+function joining() {
+  const socket = new TestSocket();
+  socket.readyState = 0;
+  const sent: unknown[] = [];
+  let closed = 0;
+  socket.send = (data) => { sent.push(data); };
+  // React Native on Android ignores this while the socket connects.
+  socket.close = () => { closed++; };
+  const controller = new AbortController();
+  let waited = 0;
+  const joined = joinRelay("wss://relay.example", "room", "phone", "token", () => socket, controller.signal, "devices", () => { waited++; })
+    .then(() => null, (error: Error) => error);
+  return {
+    socket, sent, joined, get closed() { return closed; }, get waited() { return waited; },
+    connect: () => { socket.readyState = 1; socket.onopen?.(); },
+    leave: () => controller.abort(),
+  };
+}
+
+test("a socket that opens after it was given up is closed again, and never says who it is", async () => {
+  const attempt = joining();
+  attempt.leave();
+  expect(await attempt.joined).toBeInstanceOf(Error);
+  const { closed } = attempt;
+  attempt.connect();
+  expect(attempt.closed).toBe(closed + 1);
+  expect(attempt.sent).toEqual([]);
+});
+
+test("whoever waits hears that the relay answers, and leaves one that stopped", async () => {
+  const attempt = joining();
+  attempt.connect();
+  expect(attempt.sent).toEqual([JSON.stringify({ role: "phone", token: "token" }), '{"type":"ping"}']);
+  attempt.socket.onmessage?.({ data: '{"type":"pong"}' });
+  expect(attempt.waited).toBe(1);
+  // The next ping goes five seconds later, and its answer has five more.
+  expect(await Promise.race([attempt.joined, Bun.sleep(9_500)])).toBeUndefined();
+  expect(await attempt.joined).toBeInstanceOf(Error);
+}, 12_000);
+
+test("a computer that slept while it waited leaves the relay at once", async () => {
+  const clock = spyOn(Date, "now").mockReturnValue(1_000);
+  try {
+    const attempt = joining();
+    attempt.connect();
+    attempt.socket.onmessage?.({ data: '{"type":"pong"}' });
+    clock.mockReturnValue(60_000);
+    expect(await Promise.race([attempt.joined, Bun.sleep(5_500)])).toBeInstanceOf(Error);
+    expect(attempt.sent).toHaveLength(2);
+  } finally { clock.mockRestore(); }
+}, 8_000);
+
+test("a relay that turns an end away is told from one that does not answer", async () => {
+  for (const [event, refused] of [
+    [{ code: 1008 }, true],
+    [{ code: 1006, reason: "Expected HTTP 101 response but was '404 Not Found'" }, true],
+    [{ code: 1006, reason: "Received bad response code from server: 404." }, true],
+    [{ code: 1006, reason: "Unable to resolve host" }, false],
+    [{ code: 1006, reason: "Expected HTTP 101 response but was '502 Bad Gateway'" }, false],
+    [undefined, false],
+  ] as const) {
+    const attempt = joining();
+    attempt.socket.onerror?.();
+    attempt.socket.onclose?.(event);
+    expect(await attempt.joined instanceof RelayRefused).toBe(refused);
+  }
+});

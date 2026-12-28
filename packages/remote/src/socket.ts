@@ -11,12 +11,23 @@ export interface Socket {
   onopen: (() => void) | null;
   onmessage: ((event: { data: unknown }) => void) | null;
   onerror: (() => void) | null;
-  onclose: (() => void) | null;
+  onclose: ((event?: { code?: number; reason?: string }) => void) | null;
   send(data: string | Uint8Array): void;
   close(code?: number, reason?: string): void;
 }
 
 const BUFFER_LIMIT = 64 * 1024;
+/** Between two pings: with the other end there, and while waiting for it, which may take days. */
+const PING_MS = 2_000;
+const WAITING_PING_MS = 5_000;
+/** Pings this late mean that the computer slept: nothing it was connected to is left. */
+const ASLEEP_MS = 20_000;
+
+/** The relay answered, and did not take this end: it knows no such device, or another holds its place. */
+export class RelayRefused extends Error {}
+/** Closed for its role or its token, or turned away before: each platform has its own words for that. */
+const refusal = (event?: { code?: number; reason?: string }) =>
+  event?.code === 1008 || /\b4\d\d\b|Expected 101/.test(event?.reason ?? "");
 
 export class RelayStream extends AbstractMessageStream {
   bytesSent = 0;
@@ -83,6 +94,10 @@ export class RelayStream extends AbstractMessageStream {
   }
 }
 
+/**
+ * Resolves once both ends are there. Whoever waits may wait as long as the relay answers it:
+ * `onWaiting` tells each time it does.
+ */
 export function joinRelay(
   origin: string,
   room: string,
@@ -91,6 +106,7 @@ export function joinRelay(
   createSocket: (url: string) => Socket = (url) => new WebSocket(url) as unknown as Socket,
   signal: AbortSignal = AbortSignal.timeout(60_000),
   endpoint: "rooms" | "devices" | "channels" = "rooms",
+  onWaiting: () => void = () => {},
 ): Promise<RelayStream> {
   const url = relayUrl(origin);
   url.pathname = `/v1/${endpoint}/${encodeURIComponent(room)}`;
@@ -101,12 +117,13 @@ export function joinRelay(
     let ready = false;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
+    let pingedAt = 0;
     let sentAtLastMessage = 0;
     let failed = false;
-    const fail = (reason = "RelayDisconnected") => {
+    const fail = (reason = "RelayDisconnected", refused = false) => {
       if (failed) return;
       failed = true;
-      if (!ready) reject(new Error("Relay unavailable, invitation expired, or device already connected"));
+      if (!ready) reject(new (refused ? RelayRefused : Error)("Relay unavailable, invitation expired, or device already connected"));
       stream.onTransportClosed(Object.assign(new Error("Relay disconnected"), { name: reason }));
       socket.close();
       signal.removeEventListener("abort", disconnect);
@@ -118,36 +135,56 @@ export function joinRelay(
     }, { once: true });
     const ping = () => {
       try {
+        const started = Date.now();
+        if (pingedAt && started - pingedAt > ASLEEP_MS) { fail("Asleep"); return; }
+        pingedAt = started;
         socket.send('{"type":"ping"}');
         if (deadline !== undefined) return;
-        const started = Date.now();
+        const patience = ready ? 3_000 : 5_000;
         const check = () => {
           const allowance = (stream.bytesSent - sentAtLastMessage) * 1000 / (16 * 1024);
-          const remaining = started + 3000 + allowance - Date.now();
+          const remaining = started + patience + allowance - Date.now();
           // After a busy turn, read any queued messages before declaring a loss.
           deadline = remaining > 0 ? setTimeout(check, remaining) : setTimeout(() => fail("HeartbeatTimeout"), 0);
         };
         check();
       } catch { fail(); }
     };
+    const pingEvery = (ms: number) => {
+      clearInterval(heartbeat);
+      heartbeat = setInterval(ping, ms);
+    };
     if (signal.aborted) { fail(); return; }
     signal.addEventListener("abort", disconnect, { once: true });
-    socket.onopen = () => socket.send(JSON.stringify({ role, token }));
+    socket.onopen = () => {
+      // React Native on Android still opens a socket closed while it was connecting. Left there, it
+      // would hold this end's place at the relay, in silence, and the next attempt be refused.
+      if (failed) { socket.close(); return; }
+      socket.send(JSON.stringify({ role, token }));
+      if (endpoint === "rooms") return;
+      ping();
+      pingEvery(WAITING_PING_MS);
+    };
     socket.onmessage = (event) => {
-      if (!ready) {
-        if (event.data !== '{"type":"ready"}') { fail(); return; }
+      if (failed) return;
+      clearTimeout(deadline);
+      deadline = undefined;
+      sentAtLastMessage = stream.bytesSent;
+      if (event.data === '{"type":"pong"}') {
+        if (!ready) onWaiting();
+      } else if (ready) stream.receive(event.data);
+      else if (event.data !== '{"type":"ready"}') fail();
+      else {
         ready = true;
-        if (endpoint !== "rooms") heartbeat = setInterval(ping, 2_000);
+        if (endpoint !== "rooms") pingEvery(PING_MS);
         signal.removeEventListener("abort", disconnect);
         resolve(stream);
-      } else {
-        clearTimeout(deadline);
-        deadline = undefined;
-        sentAtLastMessage = stream.bytesSent;
-        if (event.data !== '{"type":"pong"}') stream.receive(event.data);
       }
     };
-    socket.onerror = disconnect;
-    socket.onclose = disconnect;
+    socket.onerror = () => {
+      // The close that follows says why; a platform that sends none has said it all.
+      setTimeout(disconnect, 0);
+    };
+    socket.onclose = (event) => fail(undefined, refusal(event));
   });
 }

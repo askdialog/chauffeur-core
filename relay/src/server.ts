@@ -12,12 +12,14 @@ const DEVICE_LEASE = 24 * 60 * 60_000;
 const MANAGED_LEASE = 20 * 60_000;
 /** Of one pairing at once: its phone and its Mac, and what a lost network leaves behind for a while. */
 const PAIRING_CONNECTIONS = 10;
+/** Of one end of a device in a minute. Past that, two that live share it, and would only throw each other out. */
+const TAKEOVERS = 20;
 /** What a message costs its account at least: the relay's work is by the message too. */
 const SMALLEST_MESSAGE = 512;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const MAC_TAG = /^[A-Za-z0-9_-]{16}$/;
 type Role = "host" | "phone";
-type SocketData = { trace: string; openedAt: number; forwardedBytes: number; lastReceivedAt: number; roomId: string; room: Room; account?: Account; role?: Role; timer?: ReturnType<typeof setTimeout> };
+type SocketData = { trace: string; openedAt: number; forwardedBytes: number; lastReceivedAt: number; roomId: string; room: Room; account?: Account; role?: Role; admittedAt?: number; pings?: boolean; timer?: ReturnType<typeof setTimeout> };
 type Socket = ServerWebSocket<SocketData>;
 type Room = {
   hostToken: string;
@@ -30,6 +32,7 @@ type Room = {
   /** Whose it is; none for the operator's. */
   account?: Account;
   connections: number;
+  takeovers?: Tally;
   pushedAt?: number;
   voice?: { minute: Tally; inflight: boolean };
 };
@@ -47,13 +50,16 @@ function matches(value: string, expected: string) { return timingSafeEqual(diges
 function token(bytes = 32) { return Buffer.from(crypto.getRandomValues(new Uint8Array(bytes))).toString("base64url"); }
 
 export type RelayLog = {
-  event: "connection_opened" | "role_authenticated" | "connection_closed" | "forwarding_stopped" | "push_sent" | "push_failed";
+  event: "connection_opened" | "role_authenticated" | "joined" | "connection_closed" | "forwarding_stopped" | "push_sent" | "push_failed";
   trace: string;
   role?: Role;
   code?: number;
   durationMs?: number;
   forwardedBytes?: number;
-  reason?: "invalid_frame" | "peer_unavailable" | "backpressure" | "send_failed" | "peer_timeout" | "account_data" | "push_unregistered" | "push_delivery_failed";
+  /** How long each end had waited for the other. */
+  hostWaitedMs?: number;
+  phoneWaitedMs?: number;
+  reason?: "invalid_frame" | "peer_unavailable" | "backpressure" | "send_failed" | "peer_timeout" | "taken_over" | "account_data" | "push_unregistered" | "push_delivery_failed";
 };
 
 export type RelayOptions = {
@@ -112,8 +118,11 @@ export function startRelay(options: RelayOptions) {
   if (!Number.isFinite(peerTimeout) || peerTimeout < 1) throw new Error("Invalid peer timeout");
   const watchdog = setInterval(() => {
     for (const room of rooms.values()) {
-      if (!room.persistent || !room.host || !room.phone) continue;
+      if (!room.persistent) continue;
+      const joined = room.host && room.phone;
       for (const socket of [room.host, room.phone]) {
+        // Older ends say nothing while they wait.
+        if (!socket || (!joined && !socket.data.pings)) continue;
         if (Date.now() - socket.data.lastReceivedAt > peerTimeout) {
           options.telemetry?.({ event: "forwarding_stopped", trace: socket.data.trace, role: socket.data.role, reason: "peer_timeout" });
           disconnectRoom(socket.data.roomId);
@@ -146,6 +155,32 @@ export function startRelay(options: RelayOptions) {
     const host = room.host; const phone = room.phone;
     room.host = undefined; room.phone = undefined;
     host?.close(1000, "session ended"); phone?.close(1000, "session ended");
+  }
+
+  /**
+   * Gives an end's place to the connection that just proved to be it. The one before was left by a
+   * network that changed or by an attempt given up, and what it had begun with the other end is over.
+   */
+  function takeOver(room: Room, role: Role, socket: Socket) {
+    const before = room[role];
+    room[role] = socket;
+    if (!before) return;
+    const other = role === "host" ? "phone" : "host";
+    const peer = room[other];
+    room[other] = undefined;
+    options.telemetry?.({ event: "forwarding_stopped", trace: before.data.trace, role, reason: "taken_over" });
+    before.close(1000, "taken over");
+    peer?.close(1000, "session ended");
+  }
+
+  /** Whether an end may have this place: a pairing code is for the first that shows it. */
+  function mayJoin(room: Room, role: Role) {
+    if (!room[role]) return true;
+    if (!room.persistent) return false;
+    const takeovers = room.takeovers ??= new Tally(MINUTE);
+    if (takeovers.used >= TAKEOVERS) return false;
+    takeovers.add();
+    return true;
   }
 
   function isAdmin(request: Request) {
@@ -377,17 +412,21 @@ export function startRelay(options: RelayOptions) {
             const auth = JSON.parse(data) as { role?: unknown; token?: unknown };
             const role = auth.role;
             if ((role !== "host" && role !== "phone") || typeof auth.token !== "string" ||
-                !matches(auth.token, role === "host" ? room.hostToken : room.phoneToken) || room[role]) {
+                !matches(auth.token, role === "host" ? room.hostToken : room.phoneToken) || !mayJoin(room, role)) {
               throw new Error();
             }
+            const now = Date.now();
             socket.data.role = role;
+            socket.data.admittedAt = now;
             options.telemetry?.({ event: "role_authenticated", trace: socket.data.trace, role });
-            room[role] = socket;
+            takeOver(room, role, socket);
             clearTimeout(socket.data.timer);
             pending.delete(socket);
             if (room.host && room.phone) {
-              room.host.data.lastReceivedAt = Date.now();
-              room.phone.data.lastReceivedAt = Date.now();
+              room.host.data.lastReceivedAt = now;
+              room.phone.data.lastReceivedAt = now;
+              options.telemetry?.({ event: "joined", trace: room.phone.data.trace,
+                hostWaitedMs: now - (room.host.data.admittedAt ?? now), phoneWaitedMs: now - (room.phone.data.admittedAt ?? now) });
               room.host.send('{"type":"ready"}');
               room.phone.send('{"type":"ready"}');
             }
@@ -404,7 +443,7 @@ export function startRelay(options: RelayOptions) {
             return;
           }
         }
-        if (data === '{"type":"ping"}') { socket.send('{"type":"pong"}'); return; }
+        if (data === '{"type":"ping"}') { socket.data.pings = true; socket.send('{"type":"pong"}'); return; }
         // From here on the relay accepts only opaque binary data. It does not
         // parse Noise or agent messages, persist payloads or log request URLs.
         const other = socket.data.role === "host" ? room.phone : room.host;

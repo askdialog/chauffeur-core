@@ -25,6 +25,20 @@ phone (Expo app) ── Noise XX over WSS ── relay (opaque) ── Mac mobil
 - The daemon supervises the bundled `chauffeur-mobile-host` once mobile access is on (Settings › Connections). The host forwards an allowlist of RPCs over the daemon's private Unix socket: no terminals, arbitrary filesystem access or settings, no workspace mutation but creating one and merging a pull request that is ready ([decision](adr/mobile-inbox-and-merging.md)), and the phone never receives the daemon's token.
 - Push (FCM on Android, APNs on iOS) is opt-in per category and carries no conversation content; workspace names only if the user allows it. It carries the identifiers of its conversation and workspace, so that a tap opens them ([decision](adr/phone-notifications-open-their-conversation.md)), and the tag the phone gave this Mac, so that it opens them on the right one ([several Macs](#several-macs)).
 
+### Staying connected
+
+What each end does so that a phone finds its Mac within a second, whatever happened to either of them:
+
+- **The Mac is always at the relay.** Its host waits there for as long as it takes, pings every five seconds, and comes back at once when a session ends or the connection is lost. Only a relay that cannot be reached, or refuses, spaces the attempts out (five seconds at most, fifteen when it refuses). A Mac that slept leaves its old connection as it wakes.
+- **The newest connection of an end takes its place.** A phone that changed network, or gave an attempt up, no longer waits for the relay to notice: the connection before is closed, and the other end starts again with the new one. Two that would keep throwing each other out (twenty times in a minute) stop there.
+- **A phone waits at the relay for a Mac that is away**, in one attempt, and is joined to it the moment it comes back. It tries again at once after a session that held, then further apart as attempts fail (three seconds at most).
+- **A phone knows what is missing**: the Mac when the relay answers without it, or the relay itself (`ConnectionState.missing`).
+- **An end that stops talking is dropped after ten seconds**, while waiting as well once it has shown that it pings. Older hosts and phones, which say nothing while they wait, are left to the thirty-second idle limit.
+
+React Native on Android opens a WebSocket that was closed while it connected. `joinRelay` closes it again, before it says who it is.
+
+The relay's log says how long each end had waited (`joined`) and what was replaced (`taken_over`); the daemon's says how long the phone wanted its Mac and in how many attempts (`phone connected`), and why a session ended.
+
 ## Delivery notes
 
 Moved from `docs/PLAN.md` on 2026-10-29.

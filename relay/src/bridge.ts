@@ -188,7 +188,8 @@ function forwarded(event: unknown, transferSubscriptions: Set<string>, setups: S
 }
 
 export function createBridge(channel: JsonChannel, connect: () => Promise<DaemonConnection> = connectPhone, onClose: (reason: string) => void = () => {}, options: {
-  onGreeting?: () => Promise<void>;
+  /** `link`: what the phone says of how it came to connect. */
+  onGreeting?: (link: unknown) => Promise<void>;
   authorization?: Record<string, unknown>;
   beforeCall?: () => Promise<void>;
   hostCall?: (method: string, params: unknown) => Promise<unknown>;
@@ -211,11 +212,11 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
   channel.onclose = () => close(channel.failure ?? "transport_closed");
   channel.onmessage = (value) => {
     if (closed) return;
-    const message = value as { type?: string; id?: number; method?: string; params?: unknown } | null;
+    const message = value as { type?: string; id?: number; method?: string; params?: unknown; link?: unknown } | null;
     if (message?.type === "check") {
       if (!greeted) {
         greeted = true;
-        if (options.onGreeting) void options.onGreeting().catch(() => close("authorization_failed"));
+        if (options.onGreeting) void options.onGreeting(message.link).catch(() => close("authorization_failed"));
         else channel.send({ type: "approval_required" });
       }
       return;
