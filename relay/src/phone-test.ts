@@ -64,15 +64,18 @@ async function invite() {
   }).catch(() => { throw new RelayError("sign_in_unchecked"); });
   await checkRelay(response);
   const room = await response.json() as { room: string; hostToken: string; phoneToken: string; expiresAt: number };
-  expiresAt = room.expiresAt;
   const invitation: Invitation = {
     version: 1, relay: relayOrigin, room: room.room,
     phoneToken: room.phoneToken, hostPeerId: peerIdFromPrivateKey(identity).toString(),
     pairingKey: randomToken(), expiresAt: room.expiresAt,
   };
-  svg = await QRCode.toString(JSON.stringify(invitation), {
+  const code = await QRCode.toString(JSON.stringify(invitation), {
     type: "svg", width: 480, margin: 4, errorCorrectionLevel: "M",
   });
+  // Another code was asked for meanwhile: the page shows that one.
+  if (current !== generation) return;
+  expiresAt = room.expiresAt;
+  svg = code;
   status = "Scan this code in Chauffeur on your Pixel. It expires in five minutes.";
   void (async () => {
     const timer = setTimeout(() => controller.abort(), 5 * 60_000);
@@ -162,10 +165,14 @@ const page = Bun.serve({
     }
     if (url.pathname === "/new" && request.method === "POST") {
       if (request.headers.get("origin") !== origin) return new Response("Forbidden", { status: 403, headers });
+      const before = generation;
       try { await invite(); return new Response("ok", { headers }); }
       catch (error) {
-        if (error instanceof RelayError) pairingError = error;
-        status = "Could not create code. Try again.";
+        // Nor does its failure say anything of a code asked for since.
+        if (generation <= before + 1) {
+          if (error instanceof RelayError) pairingError = error;
+          status = "Could not create code. Try again.";
+        }
         return new Response("Could not create code", { status: 503, headers });
       }
     }
