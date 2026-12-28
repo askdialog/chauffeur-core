@@ -1,7 +1,7 @@
 // The Inbox (docs/adr/inbox.md): what waits for the user, every workspace together. The list, the
 // item shown beside it to be answered on the spot, and the keys to go through them.
 
-import { Check, Inbox } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Inbox } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { drafts } from "@/lib/drafts";
 import {
@@ -28,6 +28,7 @@ import { InboxDetail } from "./InboxDetail";
 import { InboxRow } from "./InboxRow";
 import { SetupBrief } from "./SetupBrief";
 
+const LATER_OPEN = "chauffeur.inboxLaterOpen";
 const GROUPS: Record<InboxGroup, string> = { waiting: "Waiting for you", decide: "To decide", look: "To look at" };
 const FILTERS: Record<InboxFilter, string> = { agents: "Agents", automations: "Automations", team: "Team" };
 const STEPS: Record<string, number> = { j: 1, arrowdown: 1, k: -1, arrowup: -1 };
@@ -43,14 +44,21 @@ const BESIDE_PX = 860;
 const ANSWER = '[data-testid="question-prompt"], [data-testid="composer"]';
 
 export function InboxPage() {
-  const items = useInbox();
-  useReadItems(items);
+  const { items, later: deferredItems } = useInbox();
+  const [expanded, setExpanded] = useState(() => localStorage.getItem(LATER_OPEN) === "1");
+  const toggle = () => {
+    localStorage.setItem(LATER_OPEN, expanded ? "0" : "1");
+    setExpanded(!expanded);
+  };
   // Read again as the page opens: it may have changed while the app was disconnected.
   useEffect(() => void loadReviews(), []);
   const [filter, setFilter] = useState<InboxFilter | null>(null);
   const filters = filtersOf(items);
   const active = filter && filters.includes(filter) ? filter : null;
-  const shown = useMemo(() => (active ? items.filter((item) => filterOf(item) === active) : items), [items, active]);
+  const waiting = useMemo(() => (active ? items.filter((item) => filterOf(item) === active) : items), [items, active]);
+  const upcoming = useMemo(() => (active ? deferredItems.filter(({ item }) => filterOf(item) === active) : deferredItems), [deferredItems, active]);
+  const shown = useMemo(() => (expanded ? [...waiting, ...upcoming.map(({ item }) => item)] : waiting), [waiting, expanded, upcoming]);
+  useReadItems(shown);
 
   const canLeave = useApp(canLeaveInbox);
   const page = useRef<HTMLElement>(null);
@@ -63,6 +71,7 @@ export function InboxPage() {
   const place = useRef(0);
   const [inside, setInside] = useState(false);
   const item = shownItem(shown, last, place.current, inside);
+  const deferred = upcoming.some((one) => one.item === item);
   const key = item && shownKey(item);
   const rested = useRested(key, REST_MS);
   useEffect(() => {
@@ -79,14 +88,14 @@ export function InboxPage() {
   useLayoutEffect(() => {
     const at = document.activeElement;
     if (item && (!opened.current || !at || at === document.body || list.current?.contains(at))) rowOf(item)?.focus({ preventScroll: true });
-  }, [item?.key]);
+  }, [item?.key, deferred]);
   useEffect(() => {
     opened.current = true;
   }, []);
 
   /** A setup lives nowhere but here: without room beside the list, it opens over it. */
   const [alone, setAlone] = useState<string | null>(null);
-  const setup = items.find((one) => one.kind === "setup" && one.key === alone);
+  const setup = shown.find((one) => one.kind === "setup" && one.key === alone);
   const open = (one: InboxItem) => (one.kind === "setup" && !beside ? setAlone(one.key) : openItem(one));
 
   const [replying, setReplying] = useState<string | null>(null);
@@ -112,7 +121,7 @@ export function InboxPage() {
   const sent = useRef<string | null>(null);
   useLayoutEffect(() => {
     since.current = performance.now();
-  }, [item?.key, key, permission]);
+  }, [item?.key, key, permission, deferred]);
   const answer = async (yes: boolean) => {
     if (item?.kind === "request") {
       if (!permission || sent.current === permission) return;
@@ -142,9 +151,12 @@ export function InboxPage() {
     if (pressedKey === "enter") {
       const control = target?.closest?.("button, a");
       if (control && !control.hasAttribute("data-inbox-row")) return false;
-      open(item);
+      if (deferred && beside) pick(item);
+      else open(item);
       return true;
     }
+    if (deferred && pressedKey !== "l") return false;
+    if (list.current?.contains(target) && target?.closest?.("[data-inbox-item]") !== rowOf(item)?.parentElement) return false;
     if (pressedKey === "r" && answersIn(item)) {
       reply(item);
       return true;
@@ -209,6 +221,19 @@ export function InboxPage() {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
 
+  const row = (one: InboxItem, until?: string) => (
+    <InboxRow
+      key={one.key}
+      item={one}
+      until={until}
+      selected={one === item}
+      onPick={() => (beside ? pick(one) : open(one))}
+      onOpen={() => open(one)}
+      onAnswer={() => reply(one)}
+      onLater={() => askWhen(one)}
+    />
+  );
+
   return (
     <section ref={page} className="flex min-h-0 flex-1 flex-col" data-testid="inbox-page">
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line px-4" data-tauri-drag-region>
@@ -233,37 +258,43 @@ export function InboxPage() {
           </div>
         )}
       </header>
-      {item ? (
+      {item || upcoming.length > 0 ? (
         <div className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
             <div ref={list} className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
+              {items.length === 0 && <div><NothingWaits /></div>}
               {INBOX_GROUPS.map((group) => {
-                const own = shown.filter((one) => groupOf(one) === group);
+                const own = waiting.filter((one) => groupOf(one) === group);
                 return own.length === 0 ? null : (
                   <section key={group} aria-label={GROUPS[group]}>
                     <h2 className="flex items-baseline gap-1.5 pt-4 pb-2 text-[12px] font-medium text-muted">
                       {GROUPS[group]} <span className="font-normal">{own.length}</span>
                     </h2>
                     <ul className="overflow-hidden rounded-lg border border-line bg-panel">
-                      {own.map((one) => (
-                        <InboxRow
-                          key={one.key}
-                          item={one}
-                          selected={one === item}
-                          onPick={() => (beside ? pick(one) : open(one))}
-                          onOpen={() => open(one)}
-                          onAnswer={() => reply(one)}
-                          onLater={() => askWhen(one)}
-                        />
-                      ))}
+                      {own.map((one) => row(one))}
                     </ul>
                   </section>
                 );
               })}
+              {upcoming.length > 0 && (
+                <section aria-label="Later">
+                  <h2 className="pt-4 pb-2">
+                    <button type="button" aria-expanded={expanded} onClick={toggle} className="flex items-center gap-1.5 rounded text-[12px] font-medium text-muted hover:text-fg">
+                      {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      Later <span className="font-normal">{upcoming.length}</span>
+                    </button>
+                  </h2>
+                  {expanded && (
+                    <ul className="overflow-hidden rounded-lg border border-line bg-panel">
+                      {upcoming.map(({ item, entry }) => row(item, entry.until))}
+                    </ul>
+                  )}
+                </section>
+              )}
             </div>
-            <KeyHints item={item} permission={permission !== null} proposal={beside && item.kind === "proposal"} inside={inside} back={canLeave} />
+            {item && <KeyHints item={item} deferred={deferred} permission={permission !== null} proposal={beside && item.kind === "proposal"} inside={inside} back={canLeave} />}
           </div>
-          {beside && (
+          {beside && item && (
             <div
               ref={detail}
               onFocusCapture={() => {
@@ -311,20 +342,20 @@ function isWriting(item: InboxItem): boolean {
 }
 
 /** `permission` and `proposal`: whether a key may answer the one shown. `back`: whether something showed before the Inbox. */
-function KeyHints({ item, permission, proposal, inside, back }: { item: InboxItem; permission: boolean; proposal: boolean; inside: boolean; back: boolean }) {
+function KeyHints({ item, deferred, permission, proposal, inside, back }: { item: InboxItem; deferred: boolean; permission: boolean; proposal: boolean; inside: boolean; back: boolean }) {
   const runs = useProposesRun(item);
   const hints: Array<[string[], string] | false> = inside
     ? [[[labelOf("inbox.show")], "Back to the list"]]
     : [
         [["J", "K"], "Move"],
         [["↵"], "Open"],
-        permission && [["A"], runs ? "Save and run" : "Allow once"],
-        permission && [["D"], runs ? "Not now" : "Deny"],
-        proposal && [["A"], "Accept"],
-        proposal && [["D"], "Decline"],
-        answersIn(item) && [["R"], "Reply"],
-        ["finished", "failed", "setup", "mention", "reminder"].includes(item.kind) && [["A"], "Mark as seen"],
-        canPutOff(item) && [["L"], "Later"],
+        !deferred && permission && [["A"], runs ? "Save and run" : "Allow once"],
+        !deferred && permission && [["D"], runs ? "Not now" : "Deny"],
+        !deferred && proposal && [["A"], "Accept"],
+        !deferred && proposal && [["D"], "Decline"],
+        !deferred && answersIn(item) && [["R"], "Reply"],
+        !deferred && ["finished", "failed", "setup", "mention", "reminder"].includes(item.kind) && [["A"], "Mark as seen"],
+        canPutOff(item) && [["L"], deferred ? "Change time" : "Later"],
         back && [["Esc"], "Back"],
       ];
   return (

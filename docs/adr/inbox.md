@@ -46,3 +46,7 @@ Asked by Justin 2026-12-27: as Slack did, put something off for 30 minutes or un
 - Each looks for what is left on its own, by the same rules (`app/src/lib/comeBack.ts`): on a machine that does not answer, what is known to wait is told without its last words; what is not known stays to be told, and holds back no other. The app takes a reminder, then says it: opened twice, it says it once. The phone's host sends it, then has it kept: when the relay is away, or forgot the phone overnight, it is sent later.
 - The app tells as it opens what came while it was closed. Banners are the app's: meanwhile only the phone is told in time.
 - The host sends nothing of what it reads. The relay says a fixed sentence for each kind of push, and a new kind would need it deployed again: a reminder of a conversation at rest goes as `completed`, whose sentence says that the agent has finished. The relay takes one push a second for a phone, and several things come back at nine: they go one after the other.
+
+## What was put off stays in sight (2026-12-28)
+
+Justin asked on 2026-12-28 to find what he put off as he could in Slack. At the foot of the Mac's Inbox, even when nothing waits, **Later** lists postponed items and upcoming reminders in the order they will return. It starts folded and remembers the choice on this Mac. Reading a conversation there leaves its time alone. The user can change the time, bring an item back or cancel a reminder. Only the group counts these rows. They add nothing to the Inbox, Dock or menu bar counts.

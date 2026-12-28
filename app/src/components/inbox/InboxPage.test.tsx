@@ -823,3 +823,93 @@ domTest("without room beside the list, a setup that failed opens over it, and go
   await act(async () => useApp.setState({ workspaces: { other: ws("other") } }));
   expect(document.querySelector("[role=dialog]") === null).toBe(true);
 });
+
+const fold = "button[aria-expanded]";
+const future = (key: string, at: string | null = null): InboxLater => ({ key, at, until: new Date(Date.now() + 3_600_000).toISOString() });
+
+domTest("Later stays folded until opened, remembers it and disappears on Bring back", import.meta.path, async ({ render, click }) => {
+  const given = { ...state(), inboxLater: [future("request:p", "2026-12-27T14:10:00Z")] };
+  await open(render, { given });
+  expect(document.querySelector(fold)?.textContent).toBe("Later 1");
+  expect(document.querySelector(fold)?.getAttribute("aria-expanded")).toBe("false");
+  expect(rows()).toEqual(["failed:r", "finished:hooks"]);
+  await click(fold);
+  await render(null);
+  const { asked } = await open(render, { given });
+  expect(document.querySelector(fold)?.getAttribute("aria-expanded")).toBe("true");
+  expect(rows()).toEqual(["failed:r", "finished:hooks", "request:p"]);
+  await click('[data-inbox-item="request:p"] [data-inbox-row]');
+  await click('[aria-label="Bring back price"]');
+  expect(focused()).toBe("request:p");
+  expect(asked("inbox.set_later")).toEqual([{ key: "request:p" }]);
+  expect(rows()).toEqual(["request:p", "failed:r", "finished:hooks"]);
+  expect(document.querySelector(fold)).toBeNull();
+});
+
+domTest("Later shows below an empty Inbox and changes or cancels a workspace reminder on a narrow page", import.meta.path, async ({ render, click }) => {
+  width = 700;
+  const other = laterDaemon().other;
+  const given = { ...state(), workspaces: { other: ws("other") }, chats: { o: chat("o", "other") }, inboxLater: [future("reminder:other")] };
+  const { asked } = await open(render, { given, other });
+  expect(document.body.textContent).toContain("Nothing waits for you");
+  await click(fold);
+  expect(rows()).toEqual(["reminder:other"]);
+  await click('[aria-label="Change time for other"]');
+  await enter();
+  expect(asked("inbox.set_later")).toMatchObject([{ key: "reminder:other", until: expect.any(String), at: undefined }]);
+  expect(document.querySelector("[data-inbox-item]")?.textContent).toContain("tomorrow at");
+  await click('[aria-label="Cancel reminder for other"]');
+  expect(asked("inbox.set_later").at(-1)).toEqual({ key: "reminder:other" });
+  expect(document.querySelector(fold)).toBeNull();
+});
+
+domTest("Later previews a conversation without answering it and only L changes it", import.meta.path, async ({ render, click, until }) => {
+  const other = laterDaemon().other;
+  const given = { ...state(), inboxLater: [future("request:p", "2026-12-27T14:10:00Z")] };
+  const { asked, useApp } = await open(render, { given, other });
+  await press("j");
+  await press("j");
+  expect(current()).toBe("finished:hooks");
+  await click(fold);
+  await press("ArrowDown");
+  expect(current()).toBe("request:p");
+  await press("k");
+  expect(current()).toBe("finished:hooks");
+  await click('[data-inbox-item="request:p"] [data-inbox-row]');
+  await until(() => composer()?.dataset.chat === "p");
+  await press("Enter");
+  await settle();
+  for (const key of ["a", "d", "r"]) await press(key);
+  expect(focused()).toBe("request:p");
+  expect(useApp.getState().page).toBe("inbox");
+  expect(asked("chat.respond")).toEqual([]);
+  expect(asked("inbox.set_later")).toEqual([]);
+  await press("l");
+  await enter();
+  expect(asked("inbox.set_later")).toMatchObject([{ key: "request:p", until: expect.any(String) }]);
+  await act(async () => useApp.setState((s) => ({ workspaces: { ...s.workspaces, price: ws("price", { activity: "working" }) } })));
+  expect(document.querySelector(fold)).toBeNull();
+});
+
+domTest("a refused Bring back restores the line in Later and explains why", import.meta.path, async ({ render, click }) => {
+  const { useToasts } = await import("@/state/toasts");
+  const inboxLater = [future("finished:hooks", "2026-12-27T13:00:00Z")];
+  const other: Call = async (method) => {
+    if (method === "inbox.set_later") throw new Error("the daemon is away");
+    if (method === "inbox.later") return { later: inboxLater };
+  };
+  await open(render, { given: { ...state(), inboxLater }, other });
+  await click(fold);
+  await click('[aria-label="Bring back hooks"]');
+  expect(document.querySelector('[aria-label="Bring back hooks"]')).not.toBeNull();
+  expect(useToasts.getState().toasts.at(-1)?.message).toBe("Could not bring it back: the daemon is away");
+});
+
+domTest("Later reads the missing chats of a quiet workspace to show its reminders", import.meta.path, async ({ render, click }) => {
+  const given = { ...state(), inboxLater: [future("reminder:other"), future("reminder:other:o")] };
+  const other: Call = async (method) => method === "chat.list" ? { chats: [chat("o", "other")] } : undefined;
+  const { asked } = await open(render, { given, other });
+  expect(asked("chat.list")).toEqual([{ workspace: "other", all: true }]);
+  await click(fold);
+  expect(rows().slice(-2)).toEqual(["reminder:other", "reminder:other:o"]);
+});

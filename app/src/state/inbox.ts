@@ -2,20 +2,21 @@
 // what the user does with an item. What waits is worked out in `lib/inbox.ts`.
 
 import type { InboxLater, RequestResponse, WorkspaceInfo } from "@chauffeur/protocol";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { runText } from "@/lib/automations";
 import { goWithout } from "@/lib/awaitedLogins";
 import { bannerText, plainText } from "@/lib/bannerText";
 import { PROPOSE_RUN_COMMAND_TOOL } from "@/lib/chat";
 import { workspaceName } from "@/lib/format";
-import { canPutOff, type ChatInboxItem, conversationOf, eventOf, inboxCount, type InboxItem, inboxOf, isBack, minutesText, type ProposalItem, remindedOf, reminderKey, runOf } from "@/lib/inbox";
+import { canPutOff, type ChatInboxItem, conversationOf, eventOf, inboxCount, type InboxItem, inboxListsOf, isBack, minutesText, type ProposalItem, remindedOf, reminderKey, runOf } from "@/lib/inbox";
 import { momentText } from "@/lib/later";
 import { excerpt } from "@/lib/mentions";
 import { errorMessage } from "@/lib/rpc";
 import {
   client,
   dropReminders,
+  loadChats,
   markMentionSeen,
   openAutomation,
   openMention,
@@ -34,7 +35,26 @@ import { setupSeen } from "./run";
 import { useRunCommandDraft } from "./runCommandDraft";
 import { type Listed, useReadListed, useSaid } from "./said";
 
-export const useInbox = () => useApp(inboxOf);
+export function useInbox() {
+  const entries = useApp((s) => s.inboxLater);
+  const loaded = useApp((s) => s.workspacesLoaded);
+  // A quiet workspace's chats need not have been read for the Inbox count.
+  useEffect(() => {
+    if (!loaded || !entries.length) return;
+    const { workspaces, chats } = useApp.getState();
+    const known = new Set(Object.values(chats).map((chat) => chat.workspace_id));
+    const missing = new Set<string>();
+    const now = new Date();
+    for (const entry of entries) {
+      const about = remindedOf(entry.key);
+      if (!about || isBack(entry, now) || workspaces[about.workspace]?.state !== "ready") continue;
+      if (about.chat ? !chats[about.chat] : !known.has(about.workspace)) missing.add(about.workspace);
+    }
+    for (const id of missing) void loadChats(id);
+  }, [entries, loaded]);
+  return useApp(inboxListsOf);
+}
+
 export const useInboxCount = () => useApp(inboxCount);
 
 // --- what an item says ---
@@ -186,6 +206,8 @@ const remindersDone = (workspace: string, chat: string | null) =>
 
 /** Takes an item out of the list until a moment, or until something new happens to it. */
 export async function putOff(item: InboxItem, until: Date) {
+  const about = reminderTarget(item);
+  if (about) return remindOf(about, until);
   if (canPutOff(item)) await keep(item.key, { at: eventOf(item), until: until.toISOString() }, `${itemName(item)} comes back ${momentText(until, new Date())}`);
 }
 
@@ -205,6 +227,17 @@ export function reminderToCome(about: Reminded): Date | null {
 }
 
 export const cancelReminder = (about: Reminded) => keep(keyOf(about), null, `No reminder of ${workspaceName(about.workspace)} any more`);
+
+// A workspace reminder shows its latest chat, but still belongs to the workspace.
+function reminderTarget(item: InboxItem): Reminded | null {
+  if (item.kind !== "reminder") return null;
+  return { workspace: item.workspace, chat: remindedOf(item.key)?.chat ?? undefined };
+}
+
+export function bringBack(item: InboxItem) {
+  const about = reminderTarget(item);
+  return about ? cancelReminder(about) : keep(item.key, null, `${itemName(item)} is back in the Inbox`);
+}
 
 type Kept = Omit<InboxLater, "key"> | null;
 

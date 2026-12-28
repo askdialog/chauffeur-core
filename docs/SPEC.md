@@ -40,7 +40,8 @@ setups that fail, one line per repo (story 27) ("Waiting for you"); a change an 
 is answered there; it leaves once dealt with and the next one takes its place, except while I write in it.
 J/K move, ↵ opens, A allows once or marks as seen, D denies, R replies, L puts it off until a moment I pick
 (in 30 minutes, 1 hour or 3 hours, tomorrow at nine (this morning, before five) or Monday at nine, or my own) or until something new happens to
-it. A and D answer only a permission its conversation shows, alone. At its moment it is back, marked
+it. On the Mac, the foldable Later group below the list shows postponed items and upcoming reminders in
+order of return without adding to the Inbox count. A and D answer only a permission its conversation shows, alone. At its moment it is back, marked
 `Reminder`, and I am notified as I was of it the first time, on the Mac and on my phone, unless I dealt with it
 meanwhile. "Remind me…", in the menu of a workspace or of a chat's tab, offers the same moments for a
 conversation where nothing waits: it then comes to look at; a reminder to come shows there, and is cancelled there.

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatInfo, FailedSetup, InboxLater, Mentioned, ReviewSubject, RoutineInfo, RoutineProposal, RoutineRun, RoutineRunState, WorkspaceInfo } from "@chauffeur/protocol";
-import { canPutOff, dockLabel, eventOf, filtersOf, groupOf, inboxCount, type InboxItem, inboxItems, type InboxSource, laterChoices, laterUntil, minutesText, remindedOf, reminderKey, runOf, shownItem } from "./inbox";
+import { canPutOff, dockLabel, eventOf, filtersOf, groupOf, inboxCount, type InboxItem, inboxItems, type InboxSource, laterChoices, laterItems, laterUntil, minutesText, remindedOf, reminderKey, runOf, shownItem } from "./inbox";
 
 const NOW = new Date("2026-12-27T15:00:00Z");
 const ws = (id: string, more: Partial<WorkspaceInfo> = {}) =>
@@ -269,6 +269,45 @@ test("the groups in order, the newest first in each", () => {
 describe("Later", () => {
   const given: Given = { workspaces: [ws("a", { unread: true })], chats: [chat("one", "a")] };
   const later = (more: Partial<InboxLater> = {}): InboxLater => ({ key: "finished:a", at: "2026-12-27T14:00:00Z", until: "2026-12-28T08:00:00Z", ...more });
+
+  test("Later keeps an item out of the count until it returns or changes", () => {
+    const entry = later({ until: new Date(Date.now() + 60_000).toISOString() });
+    const data = source({ ...given, inboxLater: [entry] });
+    const before = new Date(Date.parse(entry.until) - 1);
+    expect(laterItems(data, before)).toMatchObject([{ item: { key: entry.key }, entry }]);
+    expect(inboxItems(data, before)).toEqual([]);
+    expect(inboxCount(data)).toBe(0);
+    const due = new Date(entry.until);
+    expect(laterItems(data, due)).toEqual([]);
+    expect(keys(inboxItems(data, due))).toEqual([entry.key]);
+    const changed = source({ ...given, inboxLater: [later({ at: "2026-12-27T13:00:00Z" })] });
+    expect(laterItems(changed, NOW)).toEqual([]);
+    expect(keys(inboxItems(changed, NOW))).toEqual([entry.key]);
+  });
+
+  test("Later waits for the chats and leaves out what was settled, closed or archived", () => {
+    const inboxLater = [later(), later({ key: "reminder:a:one", at: null })];
+    expect(laterItems(source({ workspaces: given.workspaces, inboxLater }), NOW)).toEqual([]);
+    expect(laterItems(source({ ...given, inboxLater }), NOW)).toHaveLength(2);
+    for (const data of [
+      source({ ...given, workspaces: [ws("a")], inboxLater: [later()] }),
+      source({ ...given, chats: [chat("one", "a", { closed: true })], inboxLater }),
+      source({ ...given, workspaces: [ws("a", { state: "archived" })], inboxLater }),
+    ]) {
+      expect(laterItems(data, NOW)).toEqual([]);
+      expect(inboxItems(data, NOW)).toEqual([]);
+    }
+  });
+
+  test("Later orders reminders and postponed items together even when the conversation already waits", () => {
+    const data = source({
+      workspaces: [ws("a", { unread: true }), ws("b"), ws("c", { unread: true })],
+      chats: [chat("one", "a"), chat("two", "b"), chat("three", "c")],
+      inboxLater: [later(), later({ key: "reminder:b", at: null, until: "2026-12-27T18:00:00Z" }), later({ key: "reminder:c:three", at: null, until: "2026-12-27T16:00:00Z" })],
+    });
+    expect(laterItems(data, NOW).map(({ item }) => item.key)).toEqual(["reminder:c:three", "reminder:b", "finished:a"]);
+    expect(keys(inboxItems(data, NOW))).toEqual(["finished:c"]);
+  });
 
   test("leaves the list until its moment", () => {
     expect(items({ ...given, inboxLater: [later()] })).toEqual([]);
