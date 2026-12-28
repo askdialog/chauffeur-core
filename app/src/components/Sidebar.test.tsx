@@ -125,7 +125,7 @@ domTest("the automations and the reviews are behind one entry, which says when o
   expect(current()).toEqual(["automations-entry"]);
   await show({ officeShown: false, officeChat: null });
   await show({ routines: { triage: routine("triage", { error: "Log in to Linear" }) } });
-  expect(entry().querySelector("[aria-label]")!.getAttribute("aria-label")).toBe("An automation could not start");
+  expect(entry().querySelector("[aria-label]")!.getAttribute("aria-label")).toBe("An automation needs attention");
 });
 
 domTest("a workspace is moved only to a section the sidebar shows, and told which one it is in", import.meta.path, async ({ render }) => {

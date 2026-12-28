@@ -1730,7 +1730,7 @@ function AutomationsEntry() {
   const { selected, failing } = useAutomationsEntry();
   return (
     <PageEntry page="automations" icon={Repeat} label="Automations" title="What Chauffeur does by itself: your automations, and the weekly review" selected={selected}>
-      {failing && <span role="img" aria-label="An automation could not start" title="An automation could not start" className="mr-1 h-2 w-2 rounded-full bg-danger" />}
+      {failing && <span role="img" aria-label="An automation needs attention" title="An automation needs attention" className="mr-1 h-2 w-2 rounded-full bg-danger" />}
     </PageEntry>
   );
 }

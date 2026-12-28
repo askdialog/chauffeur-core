@@ -234,7 +234,7 @@ domTest("the weekly review says what is left to decide, and its switch is the on
   await render(<Page />);
   await until(() => result("Weekly review")!.includes("5 proposals to decide"));
   expect(row("Weekly review").textContent).toContain("Built in");
-  expect(row("Weekly review").textContent).toContain("next: None");
+  expect(row("Weekly review").textContent).toContain("next: none");
   // Changed in another window, which this one has not heard of.
   setting = { ...setting, model: "another", wake: false };
   await tap(toggle("Weekly review"));
@@ -247,7 +247,7 @@ domTest("the weekly review says what is left to decide, and its switch is the on
   // Changed in Settings, it follows.
   await act(async () => useApp.setState({ dailyReview: { ...review, enabled: false } }));
   expect(toggle("Weekly review").getAttribute("aria-checked")).toBe("false");
-  expect(row("Weekly review").textContent).toContain("next: None");
+  expect(row("Weekly review").textContent).toContain("next: none");
 });
 
 domTest("a review that waits for the user or works says so on the weekly review's line", import.meta.path, async ({ render }) => {

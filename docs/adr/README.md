@@ -175,7 +175,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Check for Updates… in the app menu brings the update card back](update-from-the-menu.md) | 2026-11-17 | accepted; showing the hidden sidebar superseded by [sidebar-rail](sidebar-rail.md) |
 | [Agents recap the user's work from their Chauffeur activity](activity-for-recaps.md) | 2026-11-18 | accepted |
 | [Database connections belong to Chauffeur, not to a workspace](database-connections-for-every-workspace.md) | 2026-11-18 | accepted |
-| [A repo declares the logins its work needs; Chauffeur checks them and renews one on approval](declared-sessions.md) | 2026-11-18 | accepted; a login that a routine's run needs no longer holds it back nor asks in its chat, superseded by [a-run-says-what-it-did](a-run-says-what-it-did.md) |
+| [A repo declares the logins its work needs; Chauffeur checks them and renews one on approval](declared-sessions.md) | 2026-11-18 | accepted; an unattended run goes without a missing login and asks outside its chat, superseded by [a-run-says-what-it-did](a-run-says-what-it-did.md) |
 | [GitHub by default, a self-hosted GitLab when the installation is set to it](gitlab-as-the-forge.md) | 2026-11-18 | accepted |
 | [Mistral Vibe is a third agent, driven through ACP, on the user's Mistral plan](mistral-vibe-third-agent.md) | 2026-11-18 | accepted |
 | [A Mistral Vibe conversation coming back replaces the copy it left](vibe-sessions-replaced-on-return.md) | 2026-11-18 | accepted |
@@ -213,7 +213,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [HTML documents take passage comments in the app's reader](comment-html-documents-in-the-app.md) | 2026-12-08 | accepted |
 | [Routine GitHub pull request reads in Vibe](vibe-routine-github-reads.md) | 2026-12-08 | accepted |
 | [⌘K ranks a search in one list](search-one-ranking.md) | 2026-12-09 | accepted |
-| [Editing a routine's schedule and run notifications](routine-run-notifications.md) | 2026-12-11 | accepted; a run that is blocked is told whatever its routine notifies, by [a-run-says-what-it-did](a-run-says-what-it-did.md) |
+| [Editing a routine's schedule and run notifications](routine-run-notifications.md) | 2026-12-11 | accepted; blocked runs always notify regardless of the routine's settings, once per missing login for runs waiting on it, by [a-run-says-what-it-did](a-run-says-what-it-did.md) |
 | [One shared Chrome for every chat's browser, with a context per chat](shared-browser-for-agents.md) | 2026-12-11 | accepted |
 | [Automatically update the Codex CLI by default](automatic-codex-updates.md) | 2026-12-12 | accepted |
 | [A memory guard frees idle agents and names who uses the memory](memory-guard.md) | 2026-12-12 | measurement and late connections superseded by [memory-guard-footprint-and-standing-warning](memory-guard-footprint-and-standing-warning.md) |

@@ -21,7 +21,7 @@ import { isAfter } from "./inbox";
 import { AGENT_SHORT_NAMES, effortLabel, modelName } from "./models";
 import { plural } from "./reviews";
 import { isOpen } from "./reviewSubjects";
-import { dayText } from "./routines";
+import { afterWords, dayText } from "./routines";
 
 /**
  * The models of an automation in the order they are tried, named as in the menu that chooses them:
@@ -102,14 +102,14 @@ export function runText(run: RoutineRun, state: RoutineRunState, said?: string |
 const because = (what: string, why: string | null | undefined): string => (why ? `${what}: ${why}` : what);
 
 /** When a run whose agent did not start is started again; null for any other. */
-export const nextTry = (run: RoutineRun, now: Date): string | null => (run.state === "retries" && run.again_at ? `Next try: ${dayText(run.again_at, now)}` : null);
+export const nextTry = (run: RoutineRun, now: Date): string | null => (run.state === "retries" && run.again_at ? `Next try: ${afterWords(dayText(run.again_at, now))}` : null);
 
 /** A line's last result: the state its icon shows, what came of it, and when. */
 export type Result = { state: RoutineRunState | "draft" | "never" | "decide"; text: string; when: string | null };
 
 export function lastResult(routine: RoutineInfo, chat: ChatInfo | undefined, said: string | null, now: Date): Result {
   const { proposal, last_run: run } = routine;
-  if (proposal) return { state: "decide", text: proposal.what.title, when: `Proposed ${dayText(proposal.created_at, now)}` };
+  if (proposal) return { state: "decide", text: proposal.what.title, when: `Proposed ${afterWords(dayText(proposal.created_at, now))}` };
   const when = run && dayText(run.started_at, now);
   if (routine.error) return { state: "failed", text: "Could not start", when: when && `Last ran ${when}` };
   if (!run) return routine.state === "draft" ? { state: "draft", text: "Never run", when: "Try it by hand first" } : { state: "never", text: "Never run", when: null };
@@ -172,7 +172,7 @@ export function reviewResult(
 ): Result | null {
   if (!reviews) return null;
   if (reviewing.needsInput) return { state: "waits", text: "Waits for your answer", when: null };
-  if (reviews.not_started) return { state: "failed", text: "Could not start", when: `Last tried ${dayText(reviews.not_started.at, now)}` };
+  if (reviews.not_started) return { state: "failed", text: "Could not start", when: `Last tried ${afterWords(dayText(reviews.not_started.at, now))}` };
   const open = reviews.subjects.filter(isOpen).length;
   // The weekly count is as of its Sunday at 18:00, local time.
   const counted = reviews.counted_week && dayText(new Date(`${reviews.counted_week}T18:00:00`).toISOString(), now);

@@ -5,7 +5,7 @@ import type { RoutineInfo } from "@chauffeur/protocol";
 import { ClipboardCheck, Repeat } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { firstWords, nextRun, type Result, reviewResult } from "@/lib/automations";
-import { dayText, scheduleText } from "@/lib/routines";
+import { afterWords, dayText, scheduleText } from "@/lib/routines";
 import { reviewIndicator } from "@/lib/workspaceOrder";
 import { loadReviews, openAutomation, showPage, useApp } from "@/state/app";
 import { setActive, setReviewsOn, useAnswerable, useLastResult } from "@/state/automations";
@@ -132,7 +132,7 @@ function Row({
         </span>
         <span className="hidden truncate text-[12px] text-muted @4xl:block">{about}</span>
         <span className="block truncate text-[12px] text-muted @4xl:hidden">
-          {when} · next: {next}
+          {when} · next: {afterWords(next)}
         </span>
       </div>
       <div role="cell" className="hidden text-[12px] text-muted @4xl:block">

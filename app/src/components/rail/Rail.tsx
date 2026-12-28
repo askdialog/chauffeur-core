@@ -156,7 +156,7 @@ function AutomationsIcon() {
   return (
     <RailIcon
       name="Automations"
-      says={failing ? { text: "An automation could not start", tone: "danger" } : null}
+      says={failing ? { text: "An automation needs attention", tone: "danger" } : null}
       selected={selected}
       onClick={() => showPage("automations")}
       data-testid="rail-automations"

@@ -3,8 +3,7 @@
 //!
 //! A run that was held up is taken up again by itself: one whose agent did not start, a little
 //! later each time; one that went without a login, once the user has logged in. In its own
-//! conversation, while it changed nothing in the repos, three times at most in all, and never once
-//! the next run has started.
+//! conversation, while it changed nothing in the repos and before the next run starts.
 
 use std::sync::{Arc, Mutex};
 
@@ -42,13 +41,13 @@ pub(super) struct RunResult {
     said: Option<Said>,
     /// What the repos held as it started (`fallbacks::Work`); none when it could not be read.
     pub(super) before: Option<String>,
-    /// How many times it was taken up by itself.
+    /// How many failed starts it retried.
     tries: usize,
     /// It is taken up no more: its automation was paused, or it had changed something.
     let_go: bool,
     /// The last event there was as its agent was last started: what it did since comes after.
     since: i64,
-    /// What its agent was last sent on with; none: its first message.
+    /// The login follow-up, if already sent. Startup retries reuse the same prompt.
     prompt: Option<String>,
     /// When its agent, which did not start, is started again.
     again_at: Option<String>,
@@ -200,6 +199,7 @@ fn state(
         ChatStatus::Starting | ChatStatus::Working => return Ok(RoutineRunState::Works),
         _ if !rests => return Ok(RoutineRunState::Works),
         _ if last && result.again_at.is_some() => return Ok(RoutineRunState::Retries),
+        _ if result.again_at.is_some() => return Ok(RoutineRunState::Blocked),
         _ => {}
     }
     Ok(match result.said.as_ref().map(|said| said.outcome) {
@@ -226,7 +226,7 @@ fn waits_for_logins(state: RoutineRunState, result: &RunResult) -> bool {
     use RoutineRunState::{Deleted, Done, Failed};
     !(result.logins.is_empty() && result.renewed.is_empty())
         && !result.let_go
-        && result.tries < AGAIN_AFTER.len()
+        && result.prompt.is_none()
         && !matches!(state, Done | Failed | Deleted)
 }
 
@@ -574,7 +574,9 @@ pub(super) async fn take_up(
         }
         match goes_on {
             true => {
-                kept.tries += 1;
+                if state == RoutineRunState::Retries {
+                    kept.tries += 1;
+                }
                 kept.since = since;
                 kept.prompt = prompt.clone();
             }

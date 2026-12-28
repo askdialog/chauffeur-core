@@ -259,6 +259,7 @@ impl Store {
             tx.execute("DELETE FROM routine_runs WHERE routine_id = ?1", [id])?;
             tx.execute("DELETE FROM routine_versions WHERE routine_id = ?1", [id])?;
             tx.execute("DELETE FROM routine_proposals WHERE routine_id = ?1", [id])?;
+            tx.execute("DELETE FROM kv WHERE key = 'routines.retry:' || ?1", [id])?;
             tx.execute("DELETE FROM routines WHERE id = ?1", [id])?;
             tx.commit()
         })
@@ -532,11 +533,13 @@ fn read(d: &Daemon, file: &str) -> Result<RoutineSpec> {
     Ok(spec)
 }
 
-/// Whether an occurrence of an active routine is due since it last ran.
-fn is_due(row: &Row, spec: &RoutineSpec, now: &DateTime<Local>) -> bool {
-    let after = row.checked_until.as_deref().and_then(parse_instant);
-    row.state == RoutineState::Active
-        && after.is_some_and(|after| latest_occurrence(&spec.schedule, &after, now).is_some())
+/// The latest occurrence still due for an active routine.
+fn due(row: &Row, spec: &RoutineSpec, now: &DateTime<Local>) -> Option<DateTime<Local>> {
+    if row.state != RoutineState::Active {
+        return None;
+    }
+    let after = parse_instant(row.checked_until.as_deref()?)?;
+    latest_occurrence(&spec.schedule, &after, now)
 }
 
 fn info(d: &Daemon, row: &Row) -> Result<RoutineInfo> {
@@ -550,7 +553,7 @@ fn info_with_file(d: &Daemon, row: &Row, file: String, spec: RoutineSpec) -> Res
     let next_run_at = next_occurrence(&spec.schedule, &now)
         .filter(|_| active)
         .map(|t| rfc3339(t.with_timezone(&Utc)));
-    let pending = is_due(row, &spec, &now);
+    let pending = due(row, &spec, &now).is_some();
     Ok(RoutineInfo {
         id: row.id.clone(),
         workspace_id: row.workspace_id.clone(),
@@ -1315,7 +1318,7 @@ pub async fn run_now(d: &Arc<Daemon>, key: &str) -> Result<RoutineRun> {
     )
     .await;
     if let Err(error) = &result {
-        record_start_failure(d, &row, &spec, &error.to_string())?;
+        record_start_failure(d, &row, &spec, None, &error.to_string())?;
     } else if row.error.is_some() {
         d.store
             .set_routine(&row.id, row.state, row.checked_until.as_deref(), None)?;
@@ -1652,19 +1655,28 @@ pub fn spawn(d: Arc<Daemon>) {
     });
 }
 
-fn record_start_failure(d: &Daemon, row: &Row, spec: &RoutineSpec, error: &str) -> Result<()> {
-    // Restore the due occurrence so the scheduler can retry, without repeating its alert.
-    d.store.set_routine(
-        &row.id,
-        row.state,
-        row.checked_until.as_deref(),
-        Some(error),
-    )?;
-    if row.error.as_deref() != Some(error) {
-        tracing::warn!(error, routine = row.id, "a routine could not start its run");
-        let notify = spec.notifications == RoutineNotifications::EveryRun || spec.notify_on_failure;
-        publish_routine(d, &row.id, notify.then_some(RoutineNotification::Failed))?;
+/// Keeps why a routine did not start, and says it once however many times it is tried. `over`: the
+/// stamp that ends its occurrence, which is still due without it.
+fn record_start_failure(
+    d: &Daemon,
+    row: &Row,
+    spec: &RoutineSpec,
+    over: Option<&str>,
+    error: &str,
+) -> Result<()> {
+    let until = over.or(row.checked_until.as_deref());
+    d.store
+        .set_routine(&row.id, row.state, until, Some(error))?;
+    let told = row.error.as_deref() == Some(error);
+    if told && over.is_none() {
+        return Ok(());
     }
+    if !told {
+        tracing::warn!(error, routine = row.id, "a routine could not start its run");
+    }
+    let notify = spec.notifications == RoutineNotifications::EveryRun || spec.notify_on_failure;
+    let notification = (notify && !told).then_some(RoutineNotification::Failed);
+    publish_routine(d, &row.id, notification)?;
     Ok(())
 }
 
@@ -1687,11 +1699,20 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
         let Ok((_, spec)) = spec_of(d, &row) else {
             continue;
         };
-        if !is_due(&row, &spec, &now) {
+        let Some(due) = due(&row, &spec, &now) else {
             let taken_up = results::take_up(d, &row, now, renewed, &mut services).await;
             if let Err(error) = taken_up {
                 tracing::warn!(%error, routine = row.id, "could not take up a routine's last run");
             }
+            continue;
+        };
+        // Before a chat exists, keep the retry with the scheduled occurrence instead.
+        let key = format!("routines.retry:{}", row.id);
+        let retry = d.store.kv_get(&key)?;
+        let retry: Option<(i64, usize, i64)> =
+            retry.as_deref().map(serde_json::from_str).transpose()?;
+        let retry = retry.filter(|(when, _, _)| *when == due.timestamp() && row.error.is_some());
+        if retry.is_some_and(|(_, _, at)| now.timestamp() < at) {
             continue;
         }
         // Still busy, or with no way to its model: the occurrence waits, and is caught up then.
@@ -1708,7 +1729,21 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
                 .store
                 .set_routine(&row.id, row.state, Some(&stamp), None)?,
             Err(error) => {
-                record_start_failure(d, &row, &spec, &error.to_string())?;
+                let mut over = None;
+                if matches!(error, Error::Unavailable(_)) {
+                    let tries = retry.map_or(0, |(_, count, _)| count);
+                    let next = next_occurrence(&spec.schedule, &now);
+                    let again = AGAIN_AFTER
+                        .get(tries)
+                        .map(|m| now + chrono::Duration::minutes(*m));
+                    if let Some(at) = again.filter(|at| next.is_none_or(|next| *at < next)) {
+                        let saved = (due.timestamp(), tries + 1, at.timestamp());
+                        d.store.kv_set(&key, &serde_json::to_string(&saved)?)?;
+                    } else {
+                        over = Some(stamp.as_str());
+                    }
+                }
+                record_start_failure(d, &row, &spec, over, &error.to_string())?;
                 continue;
             }
         }
