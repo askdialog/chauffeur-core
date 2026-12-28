@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Database } from "bun:sqlite";
 import * as oidc from "openid-client";
+import { PAGE_POLICY, page } from "./page";
 
 const TTL = 10 * 60_000;
 const SESSION_TTL = 30 * 24 * 60 * 60_000;
@@ -34,10 +35,10 @@ export function createSlackAuth(options: Options) {
   const timer = setInterval(prune, 30_000); timer.unref();
   const json = (value: unknown, status = 200) => Response.json(value, { status, headers });
   const error = (status: number) => json({ error: "Connexion Slack impossible ; relance Se connecter avec Slack dans Chauffeur." }, status);
-  const page = (ok: boolean) => new Response(ok
-    ? "<!doctype html><html lang=fr><meta charset=utf-8><title>Slack connecté</title><h1>Slack est connecté</h1><p>Retourne dans Chauffeur. Tu peux fermer cet onglet.</p></html>"
-    : "<!doctype html><html lang=fr><meta charset=utf-8><title>Connexion Slack interrompue</title><h1>Connexion Slack interrompue</h1><p>Relance Se connecter avec Slack dans Chauffeur et utilise ton compte du workspace Slack de ton équipe.</p></html>",
-  { status: ok ? 200 : 400, headers: { ...headers, "content-type": "text/html; charset=utf-8" } });
+  const ended = (ok: boolean) => new Response(page(ok
+    ? { sign: "done", title: "Slack est connecté", text: "Tu peux fermer cet onglet et retourner dans Chauffeur." }
+    : { sign: "failed", title: "La connexion à Slack n’a pas abouti", text: "Retourne dans Chauffeur et relance « Se connecter avec Slack », avec ton compte du workspace Slack de ton équipe." }),
+  { status: ok ? 200 : 400, headers: { ...headers, "content-type": "text/html; charset=utf-8", "content-security-policy": PAGE_POLICY } });
   function identity(request: Request): Identity | null {
     const credential = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
     if (!valid(credential)) return null;
@@ -50,7 +51,7 @@ export function createSlackAuth(options: Options) {
       const params = request.method === "POST" ? new URLSearchParams(await request.clone().text()) : url.searchParams;
       const state = params.get("state") ?? "";
       const flow = flows.get(state);
-      if (!flow || flow.exchanging || flow.identity || flow.failed) return page(false);
+      if (!flow || flow.exchanging || flow.identity || flow.failed) return ended(false);
       flow.exchanging = true;
       try {
         // Reconstruct the public URL: reverse proxies forward a loopback Host.
@@ -61,10 +62,10 @@ export function createSlackAuth(options: Options) {
         const claims = result.claims();
         const user = claims?.["https://slack.com/user_id"];
         if (claims?.["https://slack.com/team_id"] !== options.teamId || typeof user !== "string" || claims.sub !== user || !/^[UW][A-Z0-9]+$/.test(user)) throw new Error("Invalid workspace identity");
-        if (flows.get(state) !== flow || flow.expires <= now()) return page(false);
+        if (flows.get(state) !== flow || flow.expires <= now()) return ended(false);
         flow.identity = { user_id: user, team_id: options.teamId, name: typeof claims.name === "string" ? claims.name.slice(0, 200) : user };
-        return page(true);
-      } catch { flow.failed = true; return page(false); }
+        return ended(true);
+      } catch { flow.failed = true; return ended(false); }
     }
     if (url.pathname === "/slack/auth/me" && request.method === "GET") {
       const user = identity(request); return user ? json(user) : error(401);
