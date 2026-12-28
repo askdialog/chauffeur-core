@@ -1,4 +1,4 @@
-import type { EventEnvelope, RemoteDevice, WaitResult } from "@chauffeur/protocol";
+import type { EventEnvelope, RemoteDevice, RoutineNotification, WaitResult } from "@chauffeur/protocol";
 // What comes back to the Inbox is found by the same rules as on the Mac.
 import { onlySessionRequests } from "../../app/src/lib/attention";
 import { type CameBack, isToTell, tellEach } from "../../app/src/lib/comeBack";
@@ -6,16 +6,15 @@ import { conversationOf, type InboxItem } from "../../app/src/lib/inbox";
 import type { DaemonConnection } from "./daemon";
 
 export type PushKind = "approval" | "completed" | "error" | "idle" | "session" | "review";
+/** What became of a run: blocked, it needs the user; a login it goes without is a kind of its own, off unless the phone turns it on. */
+const RUN_KINDS: Record<RoutineNotification, PushKind | null> = { silent: null, finished: "completed", partial: "completed", undeclared: "completed", failed: "error", blocked: "approval", login: "session" };
 export function pushKind(envelope: EventEnvelope): PushKind | null {
   if (envelope.seq == null) return null;
   // Moved workspaces left an hour without activity, one reminder for all of them.
   if (envelope.event.scope === "registry") {
     const event = envelope.event.event;
-    if (event.type === "routine_upserted" && event.routine_notification === "failed") return "error";
-    if (event.type === "chat_upserted") {
-      if (event.chat.routine_notification === "finished") return "completed";
-      if (event.chat.routine_notification === "failed") return "error";
-    }
+    if (event.type === "routine_upserted" && event.routine_notification) return RUN_KINDS[event.routine_notification];
+    if (event.type === "chat_upserted" && event.chat.routine_notification) return RUN_KINDS[event.chat.routine_notification];
     if (envelope.event.event.type === "idle_reminder") return "idle";
     // The Sunday review counted and started its fixes, with subjects to decide: once a week.
     if (envelope.event.event.type === "weekly_review_ready") return "review";
@@ -44,11 +43,12 @@ function pushTarget(event: EventEnvelope["event"]): Target {
 }
 
 /** What comes back to the Inbox goes by the kind it had: the relay says a sentence of its own for each. A mention stays on the Mac. */
-const INBOX_KINDS: Record<InboxItem["kind"], PushKind | null> = { request: "approval", failed: "error", routine: "error", finished: "completed", proposal: "completed", reminder: "completed", review: "review", mention: null };
+const INBOX_KINDS: Record<InboxItem["kind"], PushKind | null> = { request: "approval", failed: "error", blocked: "approval", login: "session", routine: "error", review_start: "error", finished: "completed", proposal: "completed", reminder: "completed", review: "review", mention: null };
 function inboxTarget(item: InboxItem): Target {
   const about = conversationOf(item);
   if (about) return { workspaces: [about.workspace], subject: about.chat ?? about.workspace, chat: about.chat ?? undefined };
-  return { workspaces: item.kind === "routine" ? [item.routine.workspace_id] : [], subject: item.key };
+  const routine = item.kind === "routine" ? item.routine : item.kind === "login" ? item.routines[0] : undefined;
+  return { workspaces: routine ? [routine.workspace_id] : [], subject: item.key };
 }
 /** The relay takes one push a second for a phone, and refuses the others. */
 const RELAY_PAUSE_MS = 1_100;

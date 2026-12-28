@@ -123,8 +123,8 @@ pub struct RoutineSpec {
     pub fallbacks: Vec<RoutineModel>,
     #[serde(default)]
     pub permission_mode: PermissionMode,
-    /// The declared sessions a run needs: one that does not hold holds the run back until the
-    /// user logs in (docs/adr/declared-sessions.md).
+    /// The declared sessions a run needs: it goes without one that does not hold, then goes on
+    /// once the user has logged in (docs/adr/a-run-says-what-it-did.md).
     #[serde(default)]
     pub sessions: Vec<String>,
     #[serde(default)]
@@ -154,6 +154,52 @@ impl RoutineTrigger {
     }
 }
 
+/// How a run went, as its agent says it with `finish_run` (docs/adr/a-run-says-what-it-did.md).
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum RunOutcome {
+    /// All it was asked, nothing to report included.
+    Done,
+    /// It left a part out.
+    Partial,
+    /// It could not do its work: the user has something to do.
+    Blocked,
+}
+
+/// Where a run stands. The daemon alone works it out, once for everyone who shows or tells of a
+/// run; the clients only word it (`app/src/lib/automations.ts`).
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum RoutineRunState {
+    /// It asks the user something.
+    Waits,
+    Works,
+    /// Its agent did not start: Chauffeur starts it again by itself, at `again_at`.
+    Retries,
+    Done,
+    Partial,
+    Blocked,
+    /// It ended without saying how it went.
+    Undeclared,
+    /// Its last turn ended on an error.
+    Failed,
+    /// Its conversation was deleted.
+    Deleted,
+}
+
+/// A login a run goes without, until the user logs in: a session its repos or the user declare
+/// (docs/adr/declared-sessions.md).
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct RunLogin {
+    /// As `session.login` takes it, in the routine's workspace.
+    pub name: String,
+    /// As the user reads it.
+    pub label: String,
+}
+
 /// One run: a chat of the routine's workspace.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 #[ts(export)]
@@ -163,6 +209,26 @@ pub struct RoutineRun {
     pub version: u32,
     pub trigger: RoutineTrigger,
     pub started_at: String,
+    /// Absent from a daemon of before it was worked out there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub state: Option<RoutineRunState>,
+    /// What came of it, in a sentence: what its agent said, or why it failed or did not start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
+    /// RFC 3339: when its agent said how it went, or Chauffeur that it is blocked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub said_at: Option<String>,
+    /// RFC 3339: when it is started again, while its state is `retries`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub again_at: Option<String>,
+    /// The logins it goes without. Once the user has logged in to them all, it goes on by itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<RunLogin>>", optional)]
+    pub logins: Vec<RunLogin>,
     /// The run's chat as it stands; none once the chat was deleted.
     pub status: Option<ChatStatus>,
     /// Its tab was closed (a later run closes the finished ones).
@@ -264,7 +330,8 @@ pub struct RoutineInfo {
     pub file: String,
     /// RFC 3339: the next occurrence of an active routine's schedule.
     pub next_run_at: Option<String>,
-    /// An occurrence is due and waits for the previous run to end.
+    /// An occurrence is due and waits: for the previous run to end, or for this machine to be awake
+    /// and its agent's service to answer.
     pub pending: bool,
     pub last_run: Option<RoutineRun>,
     /// The change its last run proposes, while it waits for the user; the next run waits too.

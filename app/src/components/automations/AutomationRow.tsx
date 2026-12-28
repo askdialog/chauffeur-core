@@ -86,6 +86,7 @@ export function WeeklyReviewRow() {
 const TONES: Partial<Record<Result["state"], string>> = {
   waits: "bg-attention/12 text-attention",
   failed: "bg-danger/12 text-danger",
+  blocked: "bg-danger/12 text-danger",
   decide: "bg-accent/12 text-accent",
 };
 

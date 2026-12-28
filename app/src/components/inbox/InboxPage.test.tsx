@@ -142,6 +142,57 @@ domTest("the list says what each one asks, why it stopped or its last words", im
   expect(asked("workspace.wait")).toHaveLength(3);
 });
 
+domTest("what a run, a login or a review needs is said in a line, with the one thing to do about it", import.meta.path, async ({ render, until }) => {
+  const ran = (id: string, last_run: object) => ({ id, workspace_id: `${id}-ws`, error: null, state: "active", spec: { name: id }, last_run: { chat_id: `${id}-run`, trigger: "schedule", started_at: "2026-12-27T14:00:00Z", ...last_run } }) as unknown as RoutineInfo;
+  const logins = [{ name: "aws", label: "AWS (staging)" }];
+  const routines = Object.fromEntries(
+    [
+      ran("Triage", { state: "blocked", summary: "The tickets cannot be read.", said_at: "2026-12-27T14:30:00Z" }),
+      ran("Costs", { state: "partial", summary: "Two services of three.", logins }),
+      ran("Audit", { state: "blocked", summary: "No access.", logins }),
+      ran("Digest", { state: "undeclared" }),
+    ].map((one) => [one.id, one]),
+  );
+  const names = Object.keys(routines);
+  const given = {
+    ...state(),
+    workspaces: Object.fromEntries(names.map((name) => [`${name}-ws`, ws(`${name}-ws`, { unread: true })])),
+    chats: Object.fromEntries(names.map((name) => [`${name}-run`, chat(`${name}-run`, `${name}-ws`)])),
+    routines,
+    reviews: { counted_week: null, subjects: [], not_started: { error: "The daily review for 2026-12-26 could not start: agent unavailable", at: "2026-12-27T12:00:00Z" } },
+  };
+  const other: Call = async (method) => {
+    if (method === "workspace.wait") return { last_text: "I read the night's errors.", open_requests: [] };
+    if (method === "reviews.start" || method === "reviews.info") return given.reviews;
+    if (method === "session.login") return { session: {}, url: null, output: "" };
+  };
+  const { asked } = await open(render, { given, other });
+  await until(() => document.body.textContent!.includes("night's errors"));
+  const row = (at: number) => document.querySelectorAll<HTMLElement>("[data-inbox-item]")[at]!;
+  const shown = [...document.querySelectorAll<HTMLElement>("[data-inbox-item]")].map((one) => [
+    one.querySelector("[data-inbox-row]")!.getAttribute("aria-label"),
+    one.querySelector('[data-testid="inbox-text"]')!.textContent,
+    [...one.querySelectorAll("button")].at(-1)!.textContent,
+  ]);
+  expect(shown).toEqual([
+    ["Triage", "Blocked: The tickets cannot be read.", "Run again"],
+    ["AWS (staging)", "Expired: Costs and Audit go without it", "Log in"],
+    ["Reviews", "The daily review for 2026-12-26 could not start: agent unavailable", "Try again"],
+    ["Costs", "Partly done: Two services of three.", "Mark as seen"],
+    ["Digest", "Result not declared: I read the night's errors.", "Mark as seen"],
+  ]);
+  expect(row(1).textContent).toContain("2 automations");
+  const act_ = (at: number) => act(async () => [...row(at).querySelectorAll("button")].at(-1)!.click());
+  await act_(0);
+  // What the login prints shows beside the list.
+  await act_(1);
+  expect(current()).toStartWith("login:");
+  await act_(2);
+  expect(asked("routine.run")).toEqual([{ routine: "Triage" }]);
+  expect(asked("session.login")).toEqual([{ workspace: "Costs-ws", name: "aws", remote: false }]);
+  expect(asked("reviews.start")).toEqual([{}]);
+});
+
 domTest("the outline of the item picked follows the corners of its group's card", import.meta.path, async ({ render }) => {
   await open(render);
   // Two wait, one is to look at.
@@ -705,6 +756,17 @@ domTest("an automation that could not start opens on its own page", import.meta.
   expect(rows()).toEqual([expect.stringMatching(/^routine:seo:/)]);
   await press("Enter");
   expect(useApp.getState()).toMatchObject({ page: "automations", automation: "seo", selectedId: "other" });
+});
+
+domTest("without room beside the list, a login started there shows where the code it asks for reads", import.meta.path, async ({ render }) => {
+  width = 700;
+  const last_run = { chat_id: "run", state: "blocked", trigger: "schedule", started_at: "2026-12-27T14:00:00Z", logins: [{ name: "aws", label: "AWS (staging)" }] };
+  const costs = { id: "costs", workspace_id: "costs-ws", error: null, spec: { name: "Costs" }, last_run } as unknown as RoutineInfo;
+  const other: Call = async (method) => (method === "session.login" ? { session: {}, url: null, output: "Enter the code WDJB-MJHT" } : undefined);
+  const { useApp, asked } = await open(render, { given: { ...state(), workspaces: { "costs-ws": ws("costs-ws") }, chats: {}, routines: { costs } }, other });
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>("[data-inbox-item] button")].at(-1)!.click());
+  expect(asked("session.login")).toHaveLength(1);
+  expect(useApp.getState()).toMatchObject({ page: "automations", automation: "costs" });
 });
 
 domTest("nothing to do says so, with what is at work", import.meta.path, async ({ render }) => {

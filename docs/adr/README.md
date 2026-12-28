@@ -46,7 +46,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [0004. Pull requests, merging and archiving](0004-pull-requests-merging-and-archiving.md) | 2026-10-14 | accepted |
 | [0005. Creating and naming a workspace](0005-creating-and-naming-a-workspace.md) | 2026-10-15 | accepted |
 | [0006. What a chat's transcript shows](0006-chat-transcript.md) | 2026-10-15 | accepted |
-| [0007. Resuming cut turns and closing idle sessions](0007-resuming-chats-and-idle-sessions.md) | 2026-10-15 | accepted |
+| [0007. Resuming cut turns and closing idle sessions](0007-resuming-chats-and-idle-sessions.md) | 2026-10-15 | accepted; a routine's run whose agent never started is started again without the user, by [a-run-says-what-it-did](a-run-says-what-it-did.md) |
 | [0008. Compaction through Jev](0008-jev-compaction.md) | 2026-10-15 | superseded by [agents-compact-their-own-way](agents-compact-their-own-way.md) |
 | [0009. Settings window, appearance and defaults](0009-settings.md) | 2026-10-15 | accepted |
 | [0010. Plan usage, lost logins and broken MCP servers](0010-plan-usage-logins-and-mcp-servers.md) | 2026-10-15 | accepted |
@@ -175,7 +175,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Check for Updates… in the app menu brings the update card back](update-from-the-menu.md) | 2026-11-17 | accepted; showing the hidden sidebar superseded by [sidebar-rail](sidebar-rail.md) |
 | [Agents recap the user's work from their Chauffeur activity](activity-for-recaps.md) | 2026-11-18 | accepted |
 | [Database connections belong to Chauffeur, not to a workspace](database-connections-for-every-workspace.md) | 2026-11-18 | accepted |
-| [A repo declares the logins its work needs; Chauffeur checks them and renews one on approval](declared-sessions.md) | 2026-11-18 | accepted |
+| [A repo declares the logins its work needs; Chauffeur checks them and renews one on approval](declared-sessions.md) | 2026-11-18 | accepted; a login that a routine's run needs no longer holds it back nor asks in its chat, superseded by [a-run-says-what-it-did](a-run-says-what-it-did.md) |
 | [GitHub by default, a self-hosted GitLab when the installation is set to it](gitlab-as-the-forge.md) | 2026-11-18 | accepted |
 | [Mistral Vibe is a third agent, driven through ACP, on the user's Mistral plan](mistral-vibe-third-agent.md) | 2026-11-18 | accepted |
 | [A Mistral Vibe conversation coming back replaces the copy it left](vibe-sessions-replaced-on-return.md) | 2026-11-18 | accepted |
@@ -213,7 +213,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [HTML documents take passage comments in the app's reader](comment-html-documents-in-the-app.md) | 2026-12-08 | accepted |
 | [Routine GitHub pull request reads in Vibe](vibe-routine-github-reads.md) | 2026-12-08 | accepted |
 | [⌘K ranks a search in one list](search-one-ranking.md) | 2026-12-09 | accepted |
-| [Editing a routine's schedule and run notifications](routine-run-notifications.md) | 2026-12-11 | accepted |
+| [Editing a routine's schedule and run notifications](routine-run-notifications.md) | 2026-12-11 | accepted; a run that is blocked is told whatever its routine notifies, by [a-run-says-what-it-did](a-run-says-what-it-did.md) |
 | [One shared Chrome for every chat's browser, with a context per chat](shared-browser-for-agents.md) | 2026-12-11 | accepted |
 | [Automatically update the Codex CLI by default](automatic-codex-updates.md) | 2026-12-12 | accepted |
 | [A memory guard frees idle agents and names who uses the memory](memory-guard.md) | 2026-12-12 | measurement and late connections superseded by [memory-guard-footprint-and-standing-warning](memory-guard-footprint-and-standing-warning.md) |
@@ -243,6 +243,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [The phone keeps several Macs, one session at a time](several-macs-on-the-phone.md) | 2026-12-27 | accepted |
 | [The sidebar folds to a rail, which keeps what needs the user](sidebar-rail.md) | 2026-12-27 | accepted |
 | [A Tasks view that fills itself replaces the Board tab](tasks-replace-the-board-tab.md) | 2026-12-27 | accepted |
+| [A run says what it did, and starts once the Mac is awake](a-run-says-what-it-did.md) | 2026-12-28 | accepted |
 | [After an update, an extension that can no longer run gives way to the one Chauffeur brings](extensions-after-a-chauffeur-update.md) | 2026-12-28 | accepted |
 | [The first launch takes three steps, and ends on a first answer](first-launch-in-three-steps.md) | 2026-12-28 | accepted |
 | [What an agent did not get goes with the next message, or on "Try again", never by itself](messages-an-agent-did-not-get.md) | 2026-12-28 | accepted |

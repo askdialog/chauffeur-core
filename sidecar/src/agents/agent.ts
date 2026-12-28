@@ -24,6 +24,7 @@ import type {
   PermissionMode,
   ProposedChange,
   RequestResponse,
+  RunOutcome,
   SessionStartParams,
   SessionStartResult,
   SlashCommand,
@@ -61,6 +62,10 @@ export interface SessionHost {
   propose(what: ProposedChange): Promise<void>;
   /** The answer the user gave to it in the chat (`tool.proposal_answer`). */
   recordAnswer(accepted: boolean, note?: string): Promise<void>;
+  /** A routine's run says how it went (`tool.finish_run`). */
+  finishRun(outcome: RunOutcome, summary: string): Promise<void>;
+  /** Whether the chat is a routine's run that has still to say it (`hook.owes_result`). */
+  owesResult(): Promise<boolean>;
   /** The board of the chat's workspace (`tool.read_board`). */
   readBoard(): Promise<Board>;
   /** Changes the board of the chat's workspace, all the operations or none (`tool.update_board`). */

@@ -28,8 +28,17 @@ pub struct EventEnvelope {
 #[ts(export)]
 pub enum RoutineNotification {
     Silent,
+    /// The run did all it was asked.
     Finished,
+    /// It did a part of it.
+    Partial,
+    /// It could not do its work, and needs the user.
+    Blocked,
+    /// It ended without saying how it went.
+    Undeclared,
     Failed,
+    /// It goes without a login, which no other automation waits for yet.
+    Login,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]

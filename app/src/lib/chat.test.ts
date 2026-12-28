@@ -918,6 +918,7 @@ describe("repo proposals", () => {
 
   test("its tool call is summed up by the repo", () => {
     expect(toolSummary("mcp__chauffeur__add_repo", { repo: "analytics", reason: "r" })).toBe("analytics");
+    expect(toolSummary("mcp__chauffeur__finish_run", { outcome: "blocked", summary: "The logs are refused." })).toBe("The logs are refused.");
   });
 });
 

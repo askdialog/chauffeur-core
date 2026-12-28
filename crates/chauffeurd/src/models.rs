@@ -94,12 +94,14 @@ impl ModelCatalog {
             .or(wide)
     }
 
-    /// The first of `choices` that can take new work now, or why none can. A failed catalog read is
-    /// not proof that a model disappeared. The last usage reading is the same one delegate uses.
+    /// The first of `choices` that can take new work now, or why none can: not on the service of a
+    /// `silent` agent. A failed catalog read is not proof that a model disappeared. The last usage
+    /// reading is the same one delegate uses.
     pub(crate) async fn first_available(
         &self,
         daemon: &Arc<Daemon>,
         choices: &[LoadoutEntry],
+        silent: &[AgentKind],
     ) -> std::result::Result<Available, Vec<String>> {
         // A CLI-only daemon may have no readings yet. A slow usage probe should
         // not block workspace creation for the full timeout of every agent.
@@ -120,6 +122,8 @@ impl ModelCatalog {
             };
             let why = if let Some(spent) = spent {
                 spent.said(entry.agent)
+            } else if !local && silent.contains(&entry.agent) {
+                format!("{}'s service does not answer", entry.agent.short_name())
             } else if !entry.model.is_empty()
                 && known.is_none()
                 && catalog.is_some_and(|c| c.error.is_none() || local)

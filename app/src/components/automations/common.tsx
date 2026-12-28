@@ -1,7 +1,7 @@
 // What the list of the automations and the page of one share.
 
 import type { AgentModels, RoutineInfo } from "@chauffeur/protocol";
-import { ArrowLeft, Check, CircleDashed, CircleDot, CircleSlash, type LucideIcon, MessageCircleQuestion, Pencil, Unplug, X } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, CircleDashed, CircleDot, CircleQuestionMark, CircleSlash, Contrast, type LucideIcon, MessageCircleQuestion, Pencil, RotateCw, Unplug, X } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
 import type { Result } from "@/lib/automations";
 import { loadModels, showPage, useApp } from "@/state/app";
@@ -9,8 +9,12 @@ import { cx, Spinner } from "../ui";
 
 const ICONS: Record<Exclude<Result["state"], "works">, [LucideIcon, string]> = {
   waits: [MessageCircleQuestion, "text-attention"],
+  retries: [RotateCw, "text-muted"],
   failed: [X, "text-danger"],
+  blocked: [CircleAlert, "text-danger"],
   done: [Check, "text-success"],
+  partial: [Contrast, "text-attention"],
+  undeclared: [CircleQuestionMark, "text-muted"],
   decide: [CircleDot, "text-accent"],
   draft: [Pencil, "text-faint"],
   never: [CircleDashed, "text-faint"],
@@ -95,16 +99,22 @@ export function LineField({
   );
 }
 
-/** An automation that could not run, why, and what to do about it. */
-export function CouldNotRun({ routine, children }: { routine: RoutineInfo; children?: ReactNode }) {
-  const why = routine.error ?? "";
+/** What stops an automation, why, and what to do about it. */
+export function Trouble({ what, why, action, children }: { what: string; why: string; action?: ReactNode; children?: ReactNode }) {
   return (
-    <div className="mb-3 flex items-center gap-2.5 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2" role="alert" data-testid="could-not-run">
+    <div className="mb-3 flex items-center gap-2.5 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2" role="alert" data-testid="trouble">
       <Unplug size={16} className="shrink-0 text-danger" />
-      <p className="min-w-0 flex-1 text-[13px] text-muted wrap-anywhere selectable">
-        <span className="font-semibold text-fg">{routine.spec.name} could not run.</span> {why.charAt(0).toUpperCase() + why.slice(1)}
-      </p>
-      {children}
+      <div className="min-w-0 flex-1">
+        <p className="text-[13px] text-muted wrap-anywhere selectable">
+          <span className="font-semibold text-fg">{what}</span> {why.charAt(0).toUpperCase() + why.slice(1)}
+        </p>
+        {children}
+      </div>
+      {action}
     </div>
   );
+}
+
+export function CouldNotRun({ routine, action }: { routine: RoutineInfo; action?: ReactNode }) {
+  return <Trouble what={`${routine.spec.name} could not run.`} why={routine.error ?? ""} action={action} />;
 }

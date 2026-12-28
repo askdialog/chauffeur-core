@@ -62,9 +62,12 @@ function ring() {
 function categoryOf(item: InboxItem): BannerCategory | undefined {
   switch (item.kind) {
     case "request":
+    case "blocked":
+    case "login":
       return "needs_input";
     case "failed":
     case "routine":
+    case "review_start":
       return "failed";
     case "finished":
     case "proposal":
@@ -85,7 +88,7 @@ async function bannerOf(item: InboxItem, chat: ChatInfo | undefined): Promise<Ba
   const title = itemName(item);
   const about = conversationOf(item);
   const target = about ? { workspace: about.workspace, chat: about.chat ?? undefined } : undefined;
-  if (!chat) return { title, body: lineOf(item, null), target };
+  if (!chat || item.kind === "blocked") return { title, body: lineOf(item, null), target };
   const said = await chatBanner(chat, item.kind === "request" ? "needs_input" : item.kind === "failed" ? "failed" : "finished", item.kind === "reminder" ? ASKED : undefined);
   return said && { title, ...said, target };
 }

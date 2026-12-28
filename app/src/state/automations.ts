@@ -5,7 +5,7 @@
 import type { ChatInfo, RoutineInfo } from "@chauffeur/protocol";
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { couldNotRun, lastResult, listed, type Result } from "@/lib/automations";
+import { isHeldUp, lastResult, listed, type Result } from "@/lib/automations";
 import { answerable } from "@/lib/inbox";
 import { errorMessage } from "@/lib/rpc";
 import { shownWorkspace } from "@/lib/workspaceInFront";
@@ -18,7 +18,7 @@ export const useAutomations = (): RoutineInfo[] => useApp(useShallow((s) => list
 /**
  * What the sidebar's Automations entry shows, open or folded: selected too while the main area shows
  * what is reached from there and is no row, the reviews or an automation's workspace; and whether an
- * automation could not start.
+ * automation is stopped until the user does something about it.
  */
 export function useAutomationsEntry(): { selected: boolean; failing: boolean } {
   const selected = useApp((s) => {
@@ -26,7 +26,7 @@ export function useAutomationsEntry(): { selected: boolean; failing: boolean } {
     const workspace = s.workspaces[shownWorkspace(s) ?? ""];
     return !!workspace && inAutomations(workspace, s.routines, s.sections);
   });
-  const failing = useApp((s) => couldNotRun(listed(s.routines, s.workspaces)).length > 0);
+  const failing = useApp((s) => listed(s.routines, s.workspaces).some(isHeldUp));
   return { selected, failing };
 }
 

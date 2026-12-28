@@ -1,7 +1,7 @@
 # Editing a routine's schedule and run notifications
 
 - **Date:** 2026-12-11
-- **Status:** accepted
+- **Status:** accepted; a run that is blocked is told whatever its routine notifies, by [a-run-says-what-it-did](a-run-says-what-it-did.md)
 
 ## Context
 

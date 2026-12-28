@@ -130,8 +130,11 @@ domTest("each kind of item says what it is about", import.meta.path, async () =>
   const hunt = { id: "hunt", workspace_id: "w", error: null, spec: { name: "Security hunt" }, proposal: { id: "p", chat_id: "run", created_at: "2026-12-27T09:00:00Z", what } } as unknown as RoutineInfo;
   const failing = { id: "digest", workspace_id: "d", error: "Log in to Search Console", spec: { name: "Digest" } } as unknown as RoutineInfo;
   const mention = { id: "m", seen: false, at: Date.parse("2026-12-27T13:00:00Z"), author: { name: "Sam", email: "" }, text: "What about this?", share_title: "Checkout" } as unknown as Mentioned;
-  const reviews = { counted_week: "2026-12-20", subjects: [{ id: "s", state: "open", weight: { value: 30 } }] } as unknown as ReviewsInfo;
-  const { banners, comes, useApp } = await app({ workspaces: [ws("w"), ws("d")], chats: [chat("run", "w")], routines: [hunt, failing], mentions: [mention], reviews });
+  const reviews = { counted_week: "2026-12-20", subjects: [{ id: "s", state: "open", weight: { value: 30 } }], not_started: { error: "The daily review for 2026-12-26 could not start: agent unavailable", at: "2026-12-27T13:00:00Z" } } as unknown as ReviewsInfo;
+  const ran = { trigger: "schedule", started_at: "2026-12-27T09:00:00Z", state: "blocked" };
+  const triage = { id: "triage", workspace_id: "t", error: null, spec: { name: "Triage" }, last_run: { ...ran, chat_id: "sorts", summary: "The tickets cannot be read." } } as unknown as RoutineInfo;
+  const costs = { id: "costs", workspace_id: "c", error: null, spec: { name: "Costs" }, last_run: { ...ran, chat_id: "adds", logins: [{ name: "aws", label: "AWS (staging)" }] } } as unknown as RoutineInfo;
+  const { banners, comes, useApp } = await app({ workspaces: ["w", "d", "t", "c"].map((id) => ws(id)), chats: [chat("run", "w"), chat("sorts", "t")], routines: [hunt, failing, triage, costs], mentions: [mention], reviews });
   const { inboxOf } = await import("@/lib/inbox");
   await comes(...inboxOf(useApp.getState()).map(({ key }) => came(key)));
   const said = Object.fromEntries(banners.map(({ title, body, target }) => [title, [body, target]]));
@@ -139,8 +142,14 @@ domTest("each kind of item says what it is about", import.meta.path, async () =>
     Digest: ["Log in to Search Console", null],
     "Security hunt": ["GET /orders/:id opens without a session.", { workspace: "w", chat: "run" }],
     "Weekly review": ["1 proposal, about 30 min a week to gain", null],
+    Reviews: ["The daily review for 2026-12-26 could not start: agent unavailable", null],
+    Triage: ["Blocked: The tickets cannot be read.", { workspace: "t", chat: "sorts" }],
+    "AWS (staging)": ["Expired: Costs goes without it", null],
     Chauffeur: ["Sam mentioned you on Checkout: What about this?", { mention: "m" }],
   });
+  // Asked to be reminded of a run that is blocked: that is what is said, not its last words.
+  await comes(came("reminder:t:sorts"));
+  expect(banners.at(-1)).toMatchObject({ title: "Triage", body: "Blocked: The tickets cannot be read.", target: { workspace: "t", chat: "sorts" } });
 });
 
 domTest("several that come together ring once", import.meta.path, async () => {

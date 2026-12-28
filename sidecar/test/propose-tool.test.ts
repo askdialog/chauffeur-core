@@ -48,18 +48,18 @@ describe("a routine's run proposing a change", () => {
       return namespace!.tools;
     };
     expect(codex({}).map((tool) => tool.name)).not.toContain(PROPOSE_CHANGE);
-    expect(codex({ propose: true }).find((tool) => tool.name === PROPOSE_CHANGE)?.inputSchema).toEqual(PROPOSE_CHANGE_SCHEMA);
+    expect(codex({ run: true }).find((tool) => tool.name === PROPOSE_CHANGE)?.inputSchema).toEqual(PROPOSE_CHANGE_SCHEMA);
     const call = (tool: string, args: unknown) => codexToolCall({ namespace: "chauffeur", tool, arguments: args, callId: "1" } as never, host, requests);
     expect((await call(PROPOSE_CHANGE, CHANGE)).success).toBe(true);
     expect((await call(RECORD_ANSWER, { accepted: true })).success).toBe(true);
 
-    const vibe = (propose: boolean) => vibeChauffeurTools(host, requests, { delegate: false, propose, interrupted: () => new AbortController().signal, followUp: () => {} });
+    const vibe = (run: boolean) => vibeChauffeurTools(host, requests, { delegate: false, run, interrupted: () => new AbortController().signal, followUp: () => {} });
     expect(vibe(false).map((tool) => tool.name)).not.toContain(PROPOSE_CHANGE);
     await vibe(true).find((tool) => tool.name === PROPOSE_CHANGE)!.run(CHANGE, new AbortController().signal);
     expect(host.proposed).toEqual([CHANGE, CHANGE]);
 
-    const claude = (propose: boolean) => {
-      const { instance } = claudeRepoTools(host, requests, { propose }) as unknown as { instance: { _registeredTools: Record<string, unknown> } };
+    const claude = (run: boolean) => {
+      const { instance } = claudeRepoTools(host, requests, { run }) as unknown as { instance: { _registeredTools: Record<string, unknown> } };
       return Object.keys(instance._registeredTools);
     };
     expect(claude(true)).toEqual(expect.arrayContaining([PROPOSE_CHANGE, RECORD_ANSWER]));

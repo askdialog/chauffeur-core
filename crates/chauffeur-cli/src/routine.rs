@@ -188,10 +188,10 @@ fn details(routine: &RoutineInfo) -> String {
         out.push_str(&format!(
             "\n  last run {} ({}), chat {}",
             local(&run.started_at),
-            run.status.map(|s| s.as_str()).unwrap_or("deleted"),
+            run_state(run),
             run.chat_id
         ));
-        for said in run_models(run) {
+        for said in run_says(run) {
             out.push_str(&format!("\n    {said}"));
         }
     }
@@ -239,14 +239,41 @@ fn run_line(run: &RoutineRun) -> String {
         "run {} {how}, v{}, {}{}  chat {}",
         local(&run.started_at),
         run.version,
-        run.status.map(|s| s.as_str()).unwrap_or("deleted"),
+        run_state(run),
         if run.closed { ", closed" } else { "" },
         run.chat_id
     )
 }
 
-/// What a run says of its model, when it is not the routine's first or it stopped for lack of it.
-fn run_models(run: &RoutineRun) -> Vec<String> {
+/// Where a run stands, as the daemon worked it out; as its chat is, from one that does not.
+fn run_state(run: &RoutineRun) -> String {
+    let state = match run.state {
+        Some(RoutineRunState::Waits) => "waits for your answer",
+        Some(RoutineRunState::Works) => "running",
+        Some(RoutineRunState::Retries) => {
+            let at = run.again_at.as_deref().map(local);
+            return format!("starts again {}", at.unwrap_or_else(|| "soon".into()));
+        }
+        Some(RoutineRunState::Done) => "done",
+        Some(RoutineRunState::Partial) => "partly done",
+        Some(RoutineRunState::Blocked) => "blocked",
+        Some(RoutineRunState::Undeclared) => "result not declared",
+        Some(RoutineRunState::Failed) => "failed",
+        Some(RoutineRunState::Deleted) => "deleted",
+        None => run.status.map_or("deleted", |status| status.as_str()),
+    };
+    state.into()
+}
+
+/// What came of a run, the logins it goes without, and its models when it is not on the routine's
+/// first or stopped for lack of it.
+fn run_says(run: &RoutineRun) -> Vec<String> {
+    let without = run.logins.iter().map(|login| {
+        format!(
+            "Goes without {} until you log in: `chauffeur session login {}`.",
+            login.label, login.name
+        )
+    });
     let next = run.stopped.as_ref().map(|stopped| {
         let next = &stopped.next;
         format!(
@@ -255,7 +282,10 @@ fn run_models(run: &RoutineRun) -> Vec<String> {
             model(next.agent, next.model.as_deref())
         )
     });
-    run.fallback.iter().cloned().chain(next).collect()
+    let said = run.summary.iter().cloned().chain(without);
+    said.chain(run.fallback.iter().cloned())
+        .chain(next)
+        .collect()
 }
 
 fn print_or<T: serde::Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) {
@@ -272,7 +302,7 @@ fn history_text(result: &RoutineHistory) -> String {
     let mut out = Vec::new();
     for run in &result.runs {
         out.push(run_line(run));
-        out.extend(run_models(run).iter().map(|said| format!("    {said}")));
+        out.extend(run_says(run).iter().map(|said| format!("    {said}")));
         if let Some(text) = &run.last_text {
             out.extend(text.lines().map(|l| format!("    {l}")));
         }
@@ -527,5 +557,37 @@ mod tests {
         routine["spec"]["fallbacks"] = serde_json::json!([]);
         routine["last_run"] = serde_json::Value::Null;
         assert!(!shown(&routine).contains("runs on"));
+    }
+
+    #[test]
+    fn a_run_says_where_it_stands_and_what_came_of_it() {
+        let shown = |more: serde_json::Value| {
+            let mut run = serde_json::json!({
+                "chat_id": "c1", "version": 2, "trigger": "schedule",
+                "started_at": "2026-12-27T08:00:00Z", "status": "idle", "closed": false,
+            });
+            run.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let history = serde_json::json!({ "versions": [], "runs": [run] });
+            history_text(&serde_json::from_value(history).unwrap())
+        };
+        let partial = shown(serde_json::json!({
+            "state": "partial", "summary": "The code is read, not the costs.",
+            "logins": [{ "name": "aws", "label": "AWS (staging)" }],
+        }));
+        for part in [
+            " on schedule, v2, partly done  chat c1\n    The code is read, not the costs.\n",
+            "\n    Goes without AWS (staging) until you log in: `chauffeur session login aws`.\n",
+        ] {
+            assert!(partial.contains(part), "{partial}");
+        }
+        let undeclared = shown(serde_json::json!({ "state": "undeclared" }));
+        assert!(undeclared.contains(", result not declared  chat"));
+        let retries = serde_json::json!({ "state": "retries", "again_at": "2026-12-27T08:02:00Z" });
+        let at = local("2026-12-27T08:02:00Z");
+        assert!(shown(retries).contains(&format!(", starts again {at}  chat")));
+        // From a daemon that does not say it.
+        assert!(shown(serde_json::json!({})).contains(", idle  chat"));
     }
 }

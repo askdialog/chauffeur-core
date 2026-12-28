@@ -5,6 +5,7 @@
 import { Repeat, Sparkles, WandSparkles } from "lucide-react";
 import { useState } from "react";
 import { couldNotRun } from "@/lib/automations";
+import { awaitedLogins } from "@/lib/awaitedLogins";
 import { isMac } from "@/lib/keys";
 import { suggestionsText } from "@/lib/routines";
 import { openAutomation, showFindRoutines, showNewRoutine, useApp } from "@/state/app";
@@ -13,6 +14,7 @@ import { Badge, Button, EmptyState, Spinner } from "../ui";
 import { AutomationDetail } from "./AutomationDetail";
 import { AutomationRow, AutomationsHead, WeeklyReviewRow } from "./AutomationRow";
 import { CouldNotRun, LineField } from "./common";
+import { LoginExpired } from "./LoginExpired";
 
 export function AutomationsPage() {
   // One deleted while it shows leaves the list.
@@ -44,9 +46,10 @@ function AutomationList() {
             <Describe />
             <FindInWork />
             {couldNotRun(routines).map((routine) => (
-              <CouldNotRun key={routine.id} routine={routine}>
-                <Button onClick={() => openAutomation(routine.id)}>Open</Button>
-              </CouldNotRun>
+              <CouldNotRun key={routine.id} routine={routine} action={<Button onClick={() => openAutomation(routine.id)}>Open</Button>} />
+            ))}
+            {awaitedLogins(routines).map((awaited) => (
+              <LoginExpired {...awaited} key={awaited.key} />
             ))}
             <div role="table" aria-label="Automations" className="overflow-hidden rounded-lg border border-line bg-panel">
               <AutomationsHead />

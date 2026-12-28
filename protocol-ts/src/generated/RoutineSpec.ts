@@ -23,7 +23,7 @@ model?: string, effort?: string,
  */
 fallbacks: Array<RoutineModel>, permission_mode: PermissionMode, 
 /**
- * The declared sessions a run needs: one that does not hold holds the run back until the
- * user logs in (docs/adr/declared-sessions.md).
+ * The declared sessions a run needs: it goes without one that does not hold, then goes on
+ * once the user has logged in (docs/adr/a-run-says-what-it-did.md).
  */
 sessions: Array<string>, notifications: RoutineNotifications, notify_on_failure: boolean, schedule: RoutineSchedule, };

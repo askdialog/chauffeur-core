@@ -3,12 +3,16 @@ use std::path::{Path, PathBuf};
 use std::{collections::BTreeSet, io::Write, sync::Arc, time::Duration};
 
 use chauffeur_protocol::client::{CreateChatParams, CreateWorkspaceParams, DailyReviewSettings};
+use chauffeur_protocol::events::RegistryEvent;
 use chauffeur_protocol::model::{LoadoutEntry, WorkspaceState};
+use chauffeur_protocol::reviews::ReviewNotStarted;
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Timelike, Utc};
 use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use crate::conductor::same_folder;
 use crate::repos::repo_folder;
+use crate::routines::AGAIN_AFTER;
 use crate::store::{Store, WorktreeRow};
 use crate::{Daemon, Error, Result};
 
@@ -17,6 +21,7 @@ use history::export_history;
 
 const CURSOR: &str = "daily_review.next_day";
 const WEEKLY_CURSOR: &str = "weekly_review.next_day";
+const FAILED_START: &str = "daily_review.failed_start";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReviewKind {
@@ -208,6 +213,73 @@ fn file_earlier_reviews(d: &Daemon) -> Result<()> {
     Ok(())
 }
 
+/// The review that is due could not start: it is tried again as a routine's run is, a little later
+/// each time, then no more until another one is due or the user asks
+/// (docs/adr/a-run-says-what-it-did.md).
+#[derive(Serialize, Deserialize)]
+struct FailedStart {
+    /// The latest day that was due.
+    due: String,
+    tries: usize,
+    /// RFC 3339: its last try.
+    at: String,
+    error: String,
+}
+
+impl FailedStart {
+    fn kept(d: &Daemon) -> Result<Option<Self>> {
+        let kept = d.store.kv_get(FAILED_START)?;
+        Ok(kept.map(|kept| serde_json::from_str(&kept)).transpose()?)
+    }
+
+    /// In place of what was kept: none once that review started, or is to be tried afresh.
+    fn keep(d: &Daemon, failed: Option<Self>) -> Result<()> {
+        let shown = not_started(d)?;
+        match failed {
+            Some(failed) => {
+                let failed = serde_json::to_string(&failed)?;
+                d.store.kv_set(FAILED_START, &failed)?;
+            }
+            None => d.store.kv_delete(FAILED_START)?,
+        }
+        if shown != not_started(d)? {
+            d.events.registry(RegistryEvent::ReviewsChanged);
+        }
+        Ok(())
+    }
+
+    /// When it is tried again; none once it was tried enough.
+    fn again_at(&self) -> Option<DateTime<Utc>> {
+        let last = DateTime::parse_from_rfc3339(&self.at).ok()?;
+        let minutes = AGAIN_AFTER.get(self.tries.checked_sub(1)?)?;
+        Some(last.with_timezone(&Utc) + chrono::Duration::minutes(*minutes))
+    }
+}
+
+/// Why the review that is due did not start at its last try.
+pub(crate) fn start_error(d: &Daemon) -> Result<Option<String>> {
+    Ok(FailedStart::kept(d)?.map(|failed| failed.error))
+}
+
+/// The same, once it is tried no more by itself.
+pub(crate) fn not_started(d: &Daemon) -> Result<Option<ReviewNotStarted>> {
+    let failed = FailedStart::kept(d)?.filter(|failed| failed.again_at().is_none());
+    Ok(failed.map(|failed| ReviewNotStarted {
+        error: failed.error,
+        at: failed.at,
+    }))
+}
+
+/// Wakes the scheduler: the user asks for the review that did not start.
+static ASKED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// `reviews.start`: tries that review again now, as if for the first time.
+pub fn start_again(d: &Daemon) -> Result<()> {
+    FailedStart::keep(d, None)?;
+    ASKED.notify_one();
+    Ok(())
+}
+
 /// A single scheduler owns the cursor. It survives restarts and never runs on cloud workers or
 /// transfer controllers (the latter never starts this task).
 pub fn spawn(d: Arc<Daemon>) {
@@ -220,11 +292,11 @@ pub fn spawn(d: Arc<Daemon>) {
         }
         loop {
             if let Err(error) = run_due(&d, Local::now()).await {
-                let _ = d.store.kv_set("daily_review.error", &error.to_string());
                 tracing::warn!(%error, "daily session review could not start");
             }
             tokio::select! {
                 _ = d.shutdown.cancelled() => return,
+                _ = ASKED.notified() => {}
                 _ = tokio::time::sleep(Duration::from_secs(60)) => {}
             }
         }
@@ -244,20 +316,20 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
     }
     drop(guard);
     file_earlier_reviews(d)?;
-    d.store.kv_delete("daily_review.error")?;
     let today = now.date_naive();
     if !settings.enabled {
+        FailedStart::keep(d, None)?;
         d.store.kv_set(CURSOR, &today.to_string())?;
         d.store
             .kv_set(WEEKLY_CURSOR, &next_sunday(today).to_string())?;
         return Ok(());
     }
-    let mut day = d
+    let day = d
         .store
         .kv_get(CURSOR)?
         .and_then(|s| s.parse().ok())
         .unwrap_or(today);
-    let mut week = d
+    let week = d
         .store
         .kv_get(WEEKLY_CURSOR)?
         .and_then(|s| s.parse().ok())
@@ -265,19 +337,44 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
     d.store.kv_set(WEEKLY_CURSOR, &week.to_string())?;
     // Persist before 18:00 too, so sleeping through midnight does not lose today's review.
     d.store.kv_set(CURSOR, &day.to_string())?;
+    let due = latest_due(&now).to_string();
+    let failed = FailedStart::kept(d)?.filter(|failed| failed.due == due);
+    if let Some(failed) = &failed
+        && failed.again_at().is_none_or(|at| at > now)
+    {
+        return Ok(());
+    }
+    let started = start_due(d, now, &settings, day, week).await;
+    let failed = started.as_ref().err().map(|error| FailedStart {
+        due,
+        tries: failed.map_or(0, |failed| failed.tries) + 1,
+        at: now.with_timezone(&Utc).to_rfc3339(),
+        error: error.to_string(),
+    });
+    FailedStart::keep(d, failed)?;
+    started
+}
+
+async fn start_due(
+    d: &Arc<Daemon>,
+    now: DateTime<Local>,
+    settings: &DailyReviewSettings,
+    mut day: NaiveDate,
+    mut week: NaiveDate,
+) -> Result<()> {
     while day <= latest_due(&now) {
         if !d.settings.get().daily_review.enabled || d.shutdown.is_cancelled() {
             break;
         }
-        if !run_weekly_due(d, &mut week, day - Days::new(1), &settings).await?
-            || !run(d, day, &settings, ReviewKind::Daily).await?
+        if !run_weekly_due(d, &mut week, day - Days::new(1), settings).await?
+            || !run(d, day, settings, ReviewKind::Daily).await?
         {
             return Ok(());
         }
         day = day + Days::new(1);
         d.store.kv_set(CURSOR, &day.to_string())?;
     }
-    run_weekly_due(d, &mut week, latest_due(&now), &settings).await?;
+    run_weekly_due(d, &mut week, latest_due(&now), settings).await?;
     Ok(())
 }
 
@@ -393,7 +490,23 @@ fn next_sunday(day: NaiveDate) -> NaiveDate {
     day + Days::new(u64::from(6 - day.weekday().num_days_from_monday()))
 }
 
+/// Starts a review, or says which one could not start.
 async fn run(
+    d: &Arc<Daemon>,
+    day: NaiveDate,
+    settings: &DailyReviewSettings,
+    kind: ReviewKind,
+) -> Result<bool> {
+    let started = try_start(d, day, settings, kind).await;
+    started.map_err(|error| {
+        let kind = kind.label().to_lowercase();
+        Error::Unavailable(format!(
+            "The {kind} review for {day} could not start: {error}"
+        ))
+    })
+}
+
+async fn try_start(
     d: &Arc<Daemon>,
     day: NaiveDate,
     settings: &DailyReviewSettings,
@@ -483,7 +596,7 @@ async fn run(
                         [&date],
                     )
                 })?;
-                return Box::pin(run(d, day, settings, kind)).await;
+                return Box::pin(try_start(d, day, settings, kind)).await;
             }
             if row.state != WorkspaceState::Ready {
                 return Ok(true);
@@ -623,10 +736,10 @@ This is an analysis only: do not edit code, create tickets, post comments, push,
         }
     };
     if chat.agent_session_id.is_none() {
-        return Err(Error::Unavailable(format!(
-            "{} review for {date} has no agent session yet; Chauffeur will retry in the same chat",
-            kind.label()
-        )));
+        let why = crate::routines::why(d, &chat)?;
+        return Err(Error::Unavailable(
+            why.unwrap_or_else(|| "its agent has not started yet".into()),
+        ));
     }
     Ok(true)
 }

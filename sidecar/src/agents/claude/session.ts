@@ -313,7 +313,7 @@ export class ClaudeSession implements AgentSession {
           : claudeRepoTools(this.host, this.requests, {
               delegate: this.params.delegate,
               sessionEnsure: this.params.read_only,
-              propose: !!this.params.automation,
+              run: !!this.params.automation,
               detach: (toolUseId) => this.turnCalls.detachSignal(toolUseId),
             }),
         designBrowser: design && this.host.browser ? claudeDesignBrowser(DESIGN_BROWSER, this.host.browser) : undefined,

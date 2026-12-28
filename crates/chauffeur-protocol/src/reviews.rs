@@ -163,6 +163,20 @@ pub struct ReviewsInfo {
     /// The Sunday of the latest weekly count of the measures.
     #[serde(default)]
     pub counted_week: Option<String>,
+    /// The review that is due could not start, and is tried no more until the next one is due or
+    /// the user asks (`reviews.start`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub not_started: Option<ReviewNotStarted>,
+}
+
+/// Why a daily or weekly review could not start.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ReviewNotStarted {
+    pub error: String,
+    /// RFC 3339: its last try.
+    pub at: String,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

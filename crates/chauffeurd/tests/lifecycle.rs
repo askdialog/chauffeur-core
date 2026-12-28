@@ -11,7 +11,7 @@ use chauffeur_protocol::client::{
     AddWorktreeParams, ConfigureChatParams, CreateChatParams, CreateWorkspaceParams, Forge,
     LoginSessionEnsureParams, LoginSessionState, SearchFilters, SearchResult, SectionChoice,
 };
-use chauffeur_protocol::events::{ChatEvent, Event, WorkspaceEvent};
+use chauffeur_protocol::events::{ChatEvent, Event, RoutineNotification as Told, WorkspaceEvent};
 use chauffeur_protocol::model::{
     AgentKind, ChatStatus, LoadoutEntry, RequestResponse, WorkspaceState, WorktreeOrigin,
 };
@@ -146,6 +146,8 @@ default_branch = "main"
     .unwrap();
     let paths = Paths::new(home, root.join("workspaces"), root.join("repos"));
     let daemon = Daemon::open(paths).unwrap();
+    // Offline: whether an agent's service answers is never asked.
+    daemon.chats.use_api_reachable(true);
     Fixture {
         _dir: dir,
         root,
@@ -25539,7 +25541,7 @@ async fn weekly_reviews_wait_for_daily_reports_retry_once_and_carry_history() {
         "a weekly report never reads itself"
     );
     std::fs::remove_file(fail).unwrap();
-    chauffeurd::daily_review::run_due(d, at(sunday + Days::new(1), 8))
+    chauffeurd::daily_review::run_due(d, at(sunday + Days::new(1), 9))
         .await
         .unwrap();
     assert_eq!(d.store.chats_of(&weekly.id).unwrap().len(), 1);
@@ -25549,7 +25551,7 @@ async fn weekly_reviews_wait_for_daily_reports_retry_once_and_carry_history() {
             .agent_session_id
             .is_some()
     );
-    chauffeurd::daily_review::run_due(d, at(sunday + Days::new(1), 8))
+    chauffeurd::daily_review::run_due(d, at(sunday + Days::new(1), 9))
         .await
         .unwrap();
     assert_eq!(d.store.list_workspaces().unwrap().len(), 3);
@@ -25844,7 +25846,13 @@ async fn daily_reviews_retry_failed_and_interrupted_starts_in_the_same_chat() {
         std::fs::remove_file(fail).unwrap();
         let delay = root.join("delay-review-session");
         std::fs::write(&delay, "").unwrap();
-        assert!(chauffeurd::daily_review::run_due(d, now).await.is_err());
+        // Later each time (`AGAIN_AFTER`).
+        let after = |minutes| now + chrono::Duration::minutes(minutes);
+        assert!(
+            chauffeurd::daily_review::run_due(d, after(2))
+                .await
+                .is_err()
+        );
         let starts = || {
             std::fs::read_to_string(&log)
                 .unwrap()
@@ -25854,7 +25862,11 @@ async fn daily_reviews_retry_failed_and_interrupted_starts_in_the_same_chat() {
         };
         assert_eq!(starts(), 2);
         // A live launch awaiting its session ID must not receive the prompt again.
-        assert!(chauffeurd::daily_review::run_due(d, now).await.is_err());
+        assert!(
+            chauffeurd::daily_review::run_due(d, after(12))
+                .await
+                .is_err()
+        );
         assert_eq!(starts(), 2);
         let paths = d.paths.clone();
         d.shutdown.cancel();
@@ -25869,7 +25881,9 @@ async fn daily_reviews_retry_failed_and_interrupted_starts_in_the_same_chat() {
         next.chats.sidecar.use_binary(script);
         next.chats.recover_after_restart();
         std::fs::remove_file(delay).unwrap();
-        chauffeurd::daily_review::run_due(&next, now).await.unwrap();
+        chauffeurd::daily_review::run_due(&next, after(42))
+            .await
+            .unwrap();
         assert_eq!(starts(), 3);
         let chats = next.store.chats_of(&review.id).unwrap();
         assert_eq!(chats.len(), 1);
@@ -25894,11 +25908,97 @@ async fn daily_reviews_retry_failed_and_interrupted_starts_in_the_same_chat() {
             next.store.kv_get("daily_review.next_day").unwrap(),
             Some((today + Days::new(1)).to_string())
         );
-        chauffeurd::daily_review::run_due(&next, now).await.unwrap();
+        chauffeurd::daily_review::run_due(&next, after(43))
+            .await
+            .unwrap();
         assert_eq!(starts(), 3);
         assert_eq!(next.store.list_workspaces().unwrap().len(), 2);
         next.chats.sidecar.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn a_review_that_cannot_start_is_tried_later_each_time_then_waits_for_the_user() {
+    use chauffeur_protocol::events::RegistryEvent;
+    use chrono::{Days, Local, TimeZone};
+    let f = fixture(46905);
+    let d = &f.daemon;
+    let log = f.root.join("review-sidecar.log");
+    let sidecar = daily_review_sidecar(&f.root, &log);
+    d.chats.sidecar.use_binary(sidecar);
+    worked_in(d, "sessions", &["repo-a"]).await;
+    let today = Local::now().date_naive();
+    for (cursor, next) in [("daily", today), ("weekly", today + Days::new(30))] {
+        let key = format!("{cursor}_review.next_day");
+        d.store.kv_set(&key, &next.to_string()).unwrap();
+    }
+    let evening = today.and_hms_opt(18, 0, 0).unwrap();
+    let evening = Local.from_local_datetime(&evening).earliest().unwrap();
+    let look = async |minutes: i64| {
+        let at = evening + chrono::Duration::minutes(minutes);
+        let started = chauffeurd::daily_review::run_due(d, at).await.is_ok();
+        let log = std::fs::read_to_string(&log).unwrap();
+        (log.matches("session.start").count(), started)
+    };
+    let stopped = || chauffeurd::reviews::info(d).unwrap().not_started;
+    let mut events = d.events.subscribe();
+    // How many times those who show it were told since.
+    let mut told = || {
+        let mut told = 0;
+        while let Ok(envelope) = events.try_recv() {
+            let changed = RegistryEvent::ReviewsChanged;
+            told += usize::from(
+                matches!(&envelope.event, Event::Registry { event } if *event == changed),
+            );
+        }
+        told
+    };
+    let turn = |on: bool| {
+        let change = |doc: &mut toml_edit::DocumentMut| {
+            doc["daily_review"] = toml_edit::table();
+            doc["daily_review"]["enabled"] = toml_edit::value(on);
+        };
+        d.settings.update(change).unwrap();
+    };
+
+    let fail = f.root.join("fail-review-start");
+    std::fs::write(&fail, "").unwrap();
+    let why = format!("The daily review for {today} could not start: agent unavailable");
+    let stops = async |from: i64, before: usize| {
+        for (minutes, tries) in [(0, 1), (1, 1), (2, 2), (11, 2), (12, 3), (41, 3)] {
+            let tried = look(from + minutes).await.0;
+            assert_eq!(tried, before + tries, "at {minutes}");
+            assert_eq!(stopped(), None);
+        }
+        assert_eq!(look(from + 42).await.0, before + 4);
+        assert_eq!(stopped().unwrap().error, why);
+    };
+    // After its last try it waits for the user, unless they turn the reviews off.
+    stops(0, 0).await;
+    assert_eq!(told(), 1);
+    turn(false);
+    assert_eq!(look(43).await, (4, true));
+    assert_eq!((stopped(), told()), (None, 1));
+    turn(true);
+    stops(50, 4).await;
+    assert_eq!(told(), 1);
+    for minutes in [93, 600, 1439] {
+        assert_eq!(look(minutes).await.0, 8, "at {minutes}");
+        let settings = chauffeurd::preferences::get(d).await.unwrap();
+        assert_eq!(settings.daily_review_error.as_ref(), Some(&why));
+    }
+    assert_eq!((stopped().is_some(), told()), (true, 0));
+    // Until another one is due.
+    assert_eq!(look(24 * 60).await.0, 9);
+    assert_eq!((stopped(), told()), (None, 1));
+
+    // The user asks for it: at once, and it starts.
+    std::fs::remove_file(fail).unwrap();
+    assert_eq!(look(24 * 60 + 1).await.0, 9);
+    chauffeurd::daily_review::start_again(d).unwrap();
+    assert_eq!(look(24 * 60 + 1).await, (10, true));
+    assert_eq!(stopped(), None);
+    d.chats.sidecar.shutdown().await;
 }
 
 /// A day's work: a workspace with `repos` (a design when there are none), and a message in its
@@ -25935,9 +26035,10 @@ async fn worked_in(d: &Daemon, name: &str, repos: &[&str]) {
     );
 }
 
-/// Runs the `kind` (`daily` or `weekly`) review of today, alone.
+/// Runs the `kind` (`daily` or `weekly`) review of today, alone, as if it was not tried before.
 async fn review_today(d: &Arc<Daemon>, kind: &str) -> chauffeurd::Result<()> {
     use chrono::{Days, Local, TimeZone};
+    chauffeurd::daily_review::start_again(d)?;
     let today = Local::now().date_naive();
     for cursor in ["daily", "weekly"] {
         let next = if cursor == kind {
@@ -27489,6 +27590,23 @@ async fn a_run_starts_on_the_first_of_its_models_that_is_available_and_says_why(
     let alone = run().await.unwrap();
     assert_eq!(runs_on(d, &alone.chat_id), sonnet);
     assert!(notices(d, &alone.chat_id).is_empty());
+    end_turn(d, &alone.chat_id);
+
+    // The service of its own does not answer while another's does: that one. When none does, its own.
+    plan(&f, AgentKind::Claude, "10").await;
+    let next = model(AgentKind::Codex, "gpt-6.3-astra", Some("high"));
+    fall_back(d, &routine, vec![next]).await;
+    let out = "Used GPT-6.3 Astra: Claude's service does not answer";
+    for (down, on, why) in [
+        (&[AgentKind::Claude][..], &astra, Some(out)),
+        (&AgentKind::ALL[..], &sonnet, None),
+    ] {
+        d.chats.use_apis_down(down);
+        let run = run().await.unwrap();
+        assert_eq!(runs_on(d, &run.chat_id), *on);
+        assert_eq!(run.fallback.as_deref(), why);
+        end_turn(d, &run.chat_id);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -28269,6 +28387,724 @@ async fn a_run_going_on_with_a_model_of_the_same_agent_keeps_its_session_unless_
     d.ollama.shutdown().await;
 }
 
+/// What the user was told since, of runs and of their routines, silence left out. A run's routine
+/// has said what came of it by then: who tells of the run reads it there.
+fn told_since(
+    events: &mut tokio::sync::broadcast::Receiver<Arc<chauffeur_protocol::events::EventEnvelope>>,
+) -> Vec<Told> {
+    use chauffeur_protocol::events::RegistryEvent;
+    use chauffeur_protocol::routines::RoutineRunState as State;
+    let mut told = Vec::new();
+    let mut stands = None;
+    while let Ok(envelope) = events.try_recv() {
+        let Event::Registry { event } = &envelope.event else {
+            continue;
+        };
+        match event {
+            RegistryEvent::ChatUpserted { chat } => {
+                let is = match chat.routine_notification {
+                    None | Some(Told::Silent) => continue,
+                    Some(Told::Finished) => State::Done,
+                    Some(Told::Partial) => State::Partial,
+                    Some(Told::Blocked) => State::Blocked,
+                    Some(Told::Undeclared) => State::Undeclared,
+                    Some(Told::Failed | Told::Login) => State::Failed,
+                };
+                assert_eq!(stands, Some(is));
+                told.extend(chat.routine_notification);
+            }
+            RegistryEvent::RoutineUpserted {
+                routine,
+                routine_notification,
+            } => {
+                stands = routine.last_run.as_ref().and_then(|run| run.state);
+                told.extend(*routine_notification);
+            }
+            _ => {}
+        }
+    }
+    told
+}
+
+fn last_run(d: &Daemon, routine: &str) -> chauffeur_protocol::routines::RoutineRun {
+    let info = chauffeurd::routines::get(d, routine).unwrap();
+    info.last_run.unwrap()
+}
+
+/// Has a routine run every day, three hours before now, so that nothing is due by itself for long,
+/// and need these logins.
+async fn runs_daily(d: &Arc<Daemon>, routine: &str, sessions: &[&str]) {
+    let time = (chrono::Local::now() - chrono::Duration::hours(3)).format("%H:%M");
+    let daily = format!("every_days = 1\nfrom = \"2026-01-01\"\ntimes = [\"{time}\"]");
+    reschedule(d, routine, &format!("sessions = {sessions:?}\n"), &daily).await;
+}
+
+/// Replaces the schedule of a routine, and adds `more` to its file.
+async fn reschedule(d: &Arc<Daemon>, routine: &str, more: &str, schedule: &str) {
+    let file = chauffeurd::routines::get(d, routine).unwrap().file;
+    let kept = &file[..file.find("[schedule]").unwrap()];
+    let params = chauffeur_protocol::routines::RoutineEditParams {
+        routine: routine.into(),
+        file: format!("{more}{kept}[schedule]\n{schedule}\n"),
+    };
+    Box::pin(chauffeurd::routines::edit(d, params))
+        .await
+        .unwrap();
+}
+
+fn says(d: &Daemon, chat: &str, text: &str) {
+    let said = ChatEvent::AssistantText {
+        message_id: "m".into(),
+        text: text.into(),
+        parent_tool_use_id: None,
+    };
+    d.chats.on_event(chat, said);
+}
+
+/// The agent of a run works, says how it went and ends its turn.
+fn ends_as(d: &Daemon, chat: &str, outcome: chauffeur_protocol::routines::RunOutcome, said: &str) {
+    works(d, chat);
+    chauffeurd::routines::finish(d, chat, outcome, said).unwrap();
+    end_turn(d, chat);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_went_as_its_agent_says_and_undeclared_when_it_says_nothing() {
+    use chauffeur_protocol::events::{TaskKind, TaskStatus};
+    use chauffeur_protocol::model::TurnOutcome;
+    use chauffeur_protocol::routines::{RoutineRunState as State, RunOutcome as Outcome};
+    use chauffeurd::{proposals, routines};
+    let f = fixture(49988);
+    let d = &f.daemon;
+    let (routine, source) = hunting(&f).await;
+    let run = || async {
+        Box::pin(routines::run_now(d, &routine))
+            .await
+            .unwrap()
+            .chat_id
+    };
+    let line = || last_run(d, &routine);
+    let state = || line().state.unwrap();
+    let mut events = d.events.subscribe();
+
+    // It says nothing: that is what is shown and told, never that it is done.
+    let silent = run().await;
+    assert_eq!(state(), State::Works);
+    d.chats.on_event(&silent, ChatEvent::TurnStarted);
+    told_since(&mut events);
+    end_turn(d, &silent);
+    assert_eq!((state(), line().summary), (State::Undeclared, None));
+    assert_eq!(told_since(&mut events), [Told::Undeclared]);
+
+    // Only the run says it, in one sentence.
+    assert!(!routines::owes_result(d, &source).unwrap());
+    assert!(first_prompt(d, &silent).contains("`finish_run`"));
+    assert!(routines::finish(d, &source, Outcome::Done, "Elsewhere").is_err());
+    for refused in [" ", &"x".repeat(500)] {
+        assert!(routines::finish(d, &silent, Outcome::Done, refused).is_err());
+    }
+    for (outcome, is, told, then) in [
+        (Outcome::Done, State::Done, Told::Finished, State::Done),
+        (
+            Outcome::Partial,
+            State::Partial,
+            Told::Partial,
+            State::Undeclared,
+        ),
+        (
+            Outcome::Blocked,
+            State::Blocked,
+            Told::Blocked,
+            State::Undeclared,
+        ),
+    ] {
+        let run = run().await;
+        works(d, &run);
+        assert!(routines::owes_result(d, &run).unwrap());
+        routines::finish(d, &run, outcome, " Two flaws\n found. ").unwrap();
+        assert!(!routines::owes_result(d, &run).unwrap());
+        assert_eq!(state(), State::Works, "until its turn ends");
+        told_since(&mut events);
+        end_turn(d, &run);
+        assert_eq!(state(), is);
+        assert_eq!(line().summary.as_deref(), Some("Two flaws found."));
+        assert!(line().said_at.is_some());
+        assert_eq!(told_since(&mut events), [told]);
+        // Its next turn may change what is left out or in the way, not what is done.
+        d.chats.on_event(&run, ChatEvent::TurnStarted);
+        let owes = routines::owes_result(d, &run).unwrap();
+        assert_eq!(owes, then == State::Undeclared);
+        end_turn(d, &run);
+        assert_eq!(state(), then);
+        // A turn that fails is never told as done, even in part.
+        works(d, &run);
+        routines::finish(d, &run, outcome, "Two flaws found.").unwrap();
+        fails(d, &run, None);
+        let blocked = is == State::Blocked;
+        assert_eq!(state(), if blocked { is } else { State::Failed });
+    }
+
+    // A change it proposes says it.
+    let proposing = run().await;
+    works(d, &proposing);
+    proposals::propose(d, &proposing, flaw("A flaw")).unwrap();
+    assert!(!routines::owes_result(d, &proposing).unwrap());
+    end_turn(d, &proposing);
+    assert_eq!(state(), State::Done);
+    decide(d, &routine, false, None).await.unwrap();
+    assert_eq!(state(), State::Done);
+
+    // One the user stopped is not told of: they know.
+    let stopped = run().await;
+    works(d, &stopped);
+    told_since(&mut events);
+    end_turn_as(d, &stopped, TurnOutcome::Interrupted);
+    assert_eq!(state(), State::Undeclared);
+    assert_eq!(told_since(&mut events), []);
+
+    // What it left in the background still works for it.
+    let waiting = run().await;
+    works(d, &waiting);
+    let started = ChatEvent::TaskStarted {
+        task_id: "t".into(),
+        kind: TaskKind::Command,
+        description: "the tests".into(),
+        subagent_type: None,
+        tool_use_id: None,
+        background: true,
+        parent_task_id: None,
+    };
+    d.chats.on_event(&waiting, started);
+    told_since(&mut events);
+    end_turn(d, &waiting);
+    assert_eq!(state(), State::Works);
+    assert_eq!(told_since(&mut events), []);
+    let ended = ChatEvent::TaskEnded {
+        task_id: "t".into(),
+        status: TaskStatus::Completed,
+        summary: None,
+    };
+    d.chats.on_event(&waiting, ended);
+    assert_eq!(state(), State::Undeclared);
+    let task = chauffeur_protocol::sidecar::ToolDelegateParams {
+        chat_id: waiting.clone(),
+        prompt: "Read the rest".into(),
+        ..Default::default()
+    };
+    let delegated = Box::pin(d.chats.tool_delegate(task)).await.unwrap().chat;
+    works(d, &waiting);
+    assert!(!routines::owes_result(d, &waiting).unwrap());
+    end_turn(d, &waiting);
+    assert_eq!(state(), State::Works);
+    assert_eq!(told_since(&mut events), []);
+    d.store.set_answer_owed(&delegated, Some(false)).unwrap();
+    ends_as(d, &waiting, Outcome::Done, "Nothing to report.");
+    let states: Vec<_> = routines::history(d, &routine).unwrap().runs;
+    let states: Vec<_> = states.iter().map(|run| run.state.unwrap()).collect();
+    use State::{Blocked, Done, Failed, Undeclared};
+    let went = [Done, Undeclared, Done, Blocked, Failed, Failed, Undeclared];
+    assert_eq!(states, went);
+    let mut lines = d.events.subscribe();
+    d.chats.delete(&waiting, true).await.unwrap();
+    line_told(&mut lines).await;
+    assert_eq!(state(), State::Deleted);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_agent_does_not_start_is_started_again_later_each_time_then_blocked() {
+    use chauffeur_protocol::routines::{RoutineRunState as State, RunOutcome};
+    use chauffeurd::routines;
+    use chrono::{Duration, Local};
+    let f = fixture(49989);
+    let d = &f.daemon;
+    let (routine, _) = hunting(&f).await;
+    runs_daily(d, &routine, &[]).await;
+    let line = || last_run(d, &routine);
+    let fail = f.root.join("start-fails");
+    std::fs::write(&fail, "").unwrap();
+    let mut events = d.events.subscribe();
+    let look = async |minutes: i64| {
+        let at = Local::now() + Duration::minutes(minutes);
+        routines::run_due(d, at).await.unwrap()
+    };
+    let starts = |chat: &str| asked_of(&f.root, chat, "session.start");
+
+    let run = Box::pin(routines::run_now(d, &routine)).await.unwrap();
+    let run = run.chat_id;
+    let why = "codex is not installed: no codex on PATH";
+    for (tried, wait) in [2, 10, 30].into_iter().enumerate() {
+        assert_eq!(line().state, Some(State::Retries));
+        assert_eq!(line().summary.as_deref(), Some(why));
+        let again = chrono::DateTime::parse_from_rfc3339(&line().again_at.unwrap()).unwrap();
+        // It failed a moment ago.
+        let left = again.with_timezone(&Local) - Local::now();
+        assert_eq!(left.num_minutes(), wait - 1);
+        look(wait / 2).await;
+        assert_eq!(starts(&run).len(), tried + 1);
+        look(wait + 1).await;
+        assert_eq!(starts(&run).len(), tried + 2);
+    }
+    assert_eq!(line().state, Some(State::Blocked));
+    let said = format!("Claude did not start, after 4 tries: {why}");
+    assert_eq!(line().summary, Some(said));
+    assert_eq!(told_since(&mut events), [Told::Blocked], "once it is over");
+    look(600).await;
+    assert_eq!(starts(&run).len(), 4);
+    // In one conversation, on the message it was given first.
+    assert_eq!(routines::history(d, &routine).unwrap().runs.len(), 1);
+    let given = d.store.last_events_of_type(&run, "user_message", 9);
+    assert_eq!(given.unwrap().len(), 1);
+    for start in starts(&run) {
+        assert_eq!(start["prompt"], first_prompt(d, &run));
+        assert_eq!(start["resume_session_id"], serde_json::Value::Null);
+    }
+
+    // It starts at last: it is then told as any other.
+    let run = Box::pin(routines::run_now(d, &routine)).await.unwrap();
+    std::fs::remove_file(&fail).unwrap();
+    look(3).await;
+    assert_eq!(line().state, Some(State::Works));
+    let said = "Claude had not started: Chauffeur starts it again";
+    assert!(notices(d, &run.chat_id).contains(&said.to_string()));
+    ends_as(d, &run.chat_id, RunOutcome::Done, "Nothing found.");
+    assert_eq!(told_since(&mut events), [Told::Finished]);
+
+    // When the next one comes sooner, that one does the work.
+    reschedule(d, &routine, "", "every_minutes = 1").await;
+    std::fs::write(&fail, "").unwrap();
+    Box::pin(routines::run_now(d, &routine)).await.unwrap();
+    assert_eq!(line().state, Some(State::Blocked));
+    let said = format!("Claude did not start: {why}");
+    assert_eq!(line().summary, Some(said));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_run_that_did_nothing_is_started_again() {
+    use chauffeur_protocol::events::ModelUnavailable;
+    use chauffeur_protocol::routines::RoutineRunState as State;
+    use chauffeurd::routines;
+    let f = fixture(49991);
+    let d = &f.daemon;
+    let (routine, _) = hunting(&f).await;
+    runs_daily(d, &routine, &[]).await;
+    let line = || last_run(d, &routine);
+    let run = || async {
+        let run = Box::pin(routines::run_now(d, &routine)).await.unwrap();
+        d.chats.on_event(&run.chat_id, ChatEvent::TurnStarted);
+        run.chat_id
+    };
+    let look = async || {
+        let later = chrono::Local::now() + chrono::Duration::minutes(3);
+        routines::run_due(d, later).await.unwrap()
+    };
+    let starts = |chat: &str| asked_of(&f.root, chat, "session.start").len();
+    let mut events = d.events.subscribe();
+
+    // Its model answered something, were it a thought: it failed.
+    let thought = ChatEvent::Thinking {
+        message_id: "m".into(),
+        text: "Let me see.".into(),
+        parent_tool_use_id: None,
+    };
+    let looked = ChatEvent::ToolCall {
+        tool_use_id: "t".into(),
+        name: "Read".into(),
+        input: serde_json::json!({}),
+        parent_tool_use_id: None,
+    };
+    for did in [Some(thought), Some(looked), None] {
+        let run = run().await;
+        match did {
+            Some(did) => d.chats.on_event(&run, did),
+            None => says(d, &run, "Three of the five files read."),
+        }
+        told_since(&mut events);
+        fails(d, &run, None);
+        assert_eq!(line().state, Some(State::Failed));
+        assert_eq!(
+            line().summary.as_deref(),
+            Some("You've hit your weekly limit")
+        );
+        assert_eq!(told_since(&mut events), [Told::Failed]);
+        look().await;
+        assert_eq!(starts(&run), 1);
+    }
+
+    // What an agent says of its own failure is no answer. Nothing else resumes it meanwhile.
+    let fresh = run().await;
+    let session = ChatEvent::SessionStarted {
+        agent_session_id: format!("session-of-{fresh}"),
+        model: None,
+    };
+    d.chats.on_event(&fresh, session);
+    says(d, &fresh, "API Error: 529 Overloaded");
+    fails(d, &fresh, Some(ModelUnavailable::Overloaded));
+    assert_eq!(line().state, Some(State::Retries));
+    assert_eq!(told_since(&mut events), []);
+    assert_eq!(d.chats.resume_failed_turns().unwrap(), 0);
+    look().await;
+    // Afresh: a session that holds but a failure is not taken up.
+    let started = asked_of(&f.root, &fresh, "session.start");
+    assert_eq!(started.len(), 2);
+    assert_eq!(started[1]["resume_session_id"], serde_json::Value::Null);
+    assert_eq!(started[1]["prompt"], first_prompt(d, &fresh));
+    fails(d, &fresh, None);
+
+    // Something changed in its repos meanwhile: it may be what it did.
+    let changed = run().await;
+    fails(d, &changed, None);
+    let home = routines::get(d, &routine).unwrap().workspace_id;
+    let tree = d.workspaces.get(&home).unwrap().worktrees[0].path.clone();
+    std::fs::write(Path::new(&tree).join("draft.txt"), "wip").unwrap();
+    told_since(&mut events);
+    look().await;
+    assert_eq!((line().state, starts(&changed)), (Some(State::Failed), 1));
+    assert_eq!(told_since(&mut events), [Told::Failed]);
+    let said = notices(d, &changed).pop().unwrap();
+    assert!(said.contains("already made changes"), "{said}");
+    std::fs::remove_file(Path::new(&tree).join("draft.txt")).unwrap();
+
+    // The user took it up, closed it, or paused its automation: it is theirs.
+    for by_hand in ["writes", "closes", "pauses"] {
+        let run = run().await;
+        fails(d, &run, None);
+        assert_eq!(line().state, Some(State::Retries), "{by_hand}");
+        told_since(&mut events);
+        match by_hand {
+            "writes" => {
+                d.chats.send(&run, "Never mind").await.unwrap();
+                d.chats.on_event(&run, ChatEvent::TurnStarted);
+                fails(d, &run, None);
+                assert_eq!(told_since(&mut events), [Told::Failed]);
+            }
+            "closes" => {
+                d.chats.close(&run, false).await.unwrap();
+            }
+            _ => {
+                routines::set_active(d, &routine, false).await.unwrap();
+                assert_eq!(line().state, Some(State::Failed));
+            }
+        }
+        let before = (starts(&run), notices(d, &run));
+        look().await;
+        assert_eq!((starts(&run), notices(d, &run)), before, "{by_hand}");
+        assert_ne!(line().state, Some(State::Retries), "{by_hand}");
+        assert!(!told_since(&mut events).contains(&Told::Failed));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_due_run_waits_without_a_word_until_its_agents_service_answers() {
+    use chauffeur_protocol::routines::RunOutcome;
+    use chauffeurd::routines;
+    let f = fixture(49992);
+    let d = &f.daemon;
+    let (routine, _) = hunting(&f).await;
+    runs_daily(d, &routine, &[]).await;
+    let day = async |day: i64| {
+        let at = chrono::Local::now() + chrono::Duration::days(day);
+        routines::run_due(d, at).await.unwrap();
+        let runs = routines::history(d, &routine).unwrap().runs;
+        if let Some(run) = runs.first()
+            && run.state == Some(chauffeur_protocol::routines::RoutineRunState::Works)
+        {
+            ends_as(d, &run.chat_id, RunOutcome::Done, "Nothing found.");
+        }
+        runs.len()
+    };
+
+    // A service that never answered Chauffeur says nothing: the agent may have a proxy of its own.
+    d.chats.use_api_reachable(false);
+    assert_eq!(day(1).await, 1);
+    d.chats.use_api_reachable(true);
+    assert_eq!(day(2).await, 2);
+    d.chats.use_api_reachable(false);
+    let mut events = d.events.subscribe();
+    assert_eq!(day(3).await, 2);
+    assert_eq!(day(4).await, 2);
+    assert_eq!(told_since(&mut events), []);
+    assert_eq!(routines::get(d, &routine).unwrap().error, None);
+    // One the user starts does not wait.
+    let by_hand = Box::pin(routines::run_now(d, &routine)).await.unwrap();
+    ends_as(d, &by_hand.chat_id, RunOutcome::Done, "Nothing found.");
+    d.chats.use_api_reachable(true);
+    assert_eq!(day(4).await, 4);
+}
+
+/// Asks for a login as `chauffeur session ensure` does in this chat.
+async fn ensures(
+    d: &Arc<Daemon>,
+    chat: &str,
+    name: &str,
+) -> chauffeurd::Result<chauffeur_protocol::client::LoginSessionInfo> {
+    let chat = d.chats.resolve(chat).unwrap();
+    let params = LoginSessionEnsureParams {
+        workspace: chat.workspace_id,
+        name: name.into(),
+        chat: Some(chat.id),
+    };
+    d.sessions.ensure(d, params).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_go_without_an_expired_login_then_go_on_once_the_user_has_logged_in() {
+    use chauffeur_protocol::routines::{
+        RoutineCreateByHandParams, RoutineRunState as State, RunLogin, RunOutcome,
+    };
+    use chauffeur_protocol::sidecar::ToolDelegateParams;
+    use chauffeurd::routines;
+    use chrono::Duration as Span;
+    let marker = tempfile::tempdir().unwrap();
+    let on = marker.path().join("on");
+    let session = |name: &str| {
+        format!(
+            "[repos.repo-a.sessions.{name}]\nlabel = \"The {name}\"\ncheck = \"test -f {on}\"\nlogin = \"touch {on}\"\n",
+            on = on.display()
+        )
+    };
+    let f = fixture_with(49993, &session("vault"));
+    let d = &f.daemon;
+    let (hunt, _) = hunting(&f).await;
+    let made = RoutineCreateByHandParams {
+        name: "Watch".into(),
+        repos: vec!["repo-a".into()],
+        description: "Watch the costs".into(),
+        agent: AgentKind::Claude,
+        model: None,
+        effort: None,
+    };
+    let watch = Box::pin(routines::create_by_hand(d, made))
+        .await
+        .unwrap()
+        .id;
+    routines::set_active(d, &watch, true).await.unwrap();
+    for routine in [&hunt, &watch] {
+        runs_daily(d, routine, &["vault"]).await;
+    }
+    let starts = |chat: &str| asked_of(&f.root, chat, "session.start");
+    let vault = RunLogin {
+        name: "vault".into(),
+        label: "The vault".into(),
+    };
+    let day =
+        |days: i64, minutes: i64| chrono::Local::now() + Span::days(days) + Span::minutes(minutes);
+    let mut events = d.events.subscribe();
+
+    // Both start without it and are told so. The user is asked once, and in neither chat.
+    routines::run_due(d, day(1, 0)).await.unwrap();
+    let (first, second) = (last_run(d, &hunt), last_run(d, &watch));
+    for run in [&first, &second] {
+        assert_eq!(run.state, Some(State::Works));
+        assert_eq!(run.logins, std::slice::from_ref(&vault));
+        let prompt = first_prompt(d, &run.chat_id);
+        assert!(prompt.contains("not logged in to: The vault (`vault`)"));
+        assert!(session_requests(d, &run.chat_id).is_empty());
+    }
+    assert_eq!(told_since(&mut events), [Told::Login]);
+    // One that asks for it on its way, or a chat it delegated to, is answered at once.
+    let task = ToolDelegateParams {
+        chat_id: first.chat_id.clone(),
+        prompt: "Read the vault".into(),
+        ..Default::default()
+    };
+    let delegated = Box::pin(d.chats.tool_delegate(task)).await.unwrap().chat;
+    for chat in [&first.chat_id, &delegated] {
+        let asked = tokio::time::timeout(Duration::from_secs(20), ensures(d, chat, "vault"));
+        let refused = asked.await.unwrap().unwrap_err().to_string();
+        assert!(refused.contains("leave out what needs it"), "{refused}");
+    }
+    d.chats.on_event(&delegated, ChatEvent::TurnStarted);
+    end_turn(d, &delegated);
+    assert_eq!(told_since(&mut events), []);
+    ends_as(d, &first.chat_id, RunOutcome::Partial, "The code is read.");
+    ends_as(d, &second.chat_id, RunOutcome::Blocked, "No vault.");
+    assert_eq!(told_since(&mut events), [Told::Partial], "asked already");
+    routines::run_due(d, day(1, 1)).await.unwrap();
+    assert_eq!(last_run(d, &hunt).logins, std::slice::from_ref(&vault));
+    assert_eq!(starts(&first.chat_id).len(), 1);
+
+    // Logged in from one of them: both go on at once, in their conversation, and only once.
+    let home = routines::get(d, &watch).unwrap().workspace_id;
+    let login = d.sessions.login(d, &home, "vault", false, None);
+    login.await.unwrap();
+    for minutes in [2, 3] {
+        // The login's own check tells it holds, a moment later.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        routines::run_due(d, day(1, minutes)).await.unwrap();
+    }
+    for (routine, run) in [(&hunt, &first.chat_id), (&watch, &second.chat_id)] {
+        let last = last_run(d, routine);
+        assert_eq!((&last.chat_id, last.state), (run, Some(State::Works)));
+        assert_eq!(last.logins, []);
+        let starts = starts(run);
+        assert_eq!(starts.len(), 2);
+        assert_eq!(starts[1]["resume_session_id"], format!("session-of-{run}"));
+        let prompt = starts[1]["prompt"].as_str().unwrap();
+        assert!(prompt.contains("has now logged in"), "{prompt}");
+        let said = "Logged in to The vault: the run goes on".to_string();
+        assert!(notices(d, run).contains(&said));
+        ends_as(d, run, RunOutcome::Done, "All read.");
+        assert_eq!(last_run(d, routine).state, Some(State::Done));
+    }
+
+    // One made outside Chauffeur is seen too, within ten minutes.
+    std::fs::remove_file(&on).unwrap();
+    routines::run_due(d, day(2, 0)).await.unwrap();
+    let third = last_run(d, &hunt).chat_id;
+    for routine in [&hunt, &watch] {
+        let run = last_run(d, routine).chat_id;
+        ends_as(d, &run, RunOutcome::Blocked, "No vault.");
+    }
+    routines::run_due(d, day(2, 1)).await.unwrap();
+    std::fs::write(&on, "").unwrap();
+    routines::run_due(d, day(2, 5)).await.unwrap();
+    assert_eq!(starts(&third).len(), 1);
+    routines::run_due(d, day(2, 12)).await.unwrap();
+    assert_eq!(starts(&third).len(), 2);
+    ends_as(d, &third, RunOutcome::Done, "All read.");
+
+    // Never once the next one has started, which does the work.
+    std::fs::remove_file(&on).unwrap();
+    routines::run_due(d, day(3, 0)).await.unwrap();
+    let older = last_run(d, &hunt).chat_id;
+    ends_as(d, &older, RunOutcome::Partial, "The code is read.");
+    routines::run_due(d, day(4, 0)).await.unwrap();
+    let newer = last_run(d, &hunt).chat_id;
+    assert_ne!(older, newer);
+    let runs = routines::history(d, &hunt).unwrap().runs;
+    assert_eq!((&runs[0].logins, &runs[1].logins), (&vec![vault], &vec![]));
+    ends_as(d, &newer, RunOutcome::Partial, "The code is read.");
+    std::fs::write(&on, "").unwrap();
+    routines::run_due(d, day(4, 1)).await.unwrap();
+    assert_eq!((starts(&older).len(), starts(&newer).len()), (1, 2));
+    ends_as(d, &newer, RunOutcome::Done, "All read.");
+
+    // One that did all it was asked did not need it.
+    std::fs::remove_file(&on).unwrap();
+    let followed = Box::pin(routines::run_now(d, &hunt)).await.unwrap();
+    assert_eq!(followed.logins.len(), 1);
+    let followed = followed.chat_id;
+    // Its agent is asked once whether it is sure.
+    works(d, &followed);
+    let said = routines::finish(d, &followed, RunOutcome::Done, "All read.");
+    let doubt = said.unwrap_err().to_string();
+    assert!(doubt.contains("went without The vault"), "{doubt}");
+    assert!(routines::owes_result(d, &followed).unwrap());
+    ends_as(d, &followed, RunOutcome::Done, "All read.");
+    assert_eq!(last_run(d, &hunt).logins, []);
+    // The user follows this one: they are asked there, and it waits for them.
+    d.chats.send(&followed, "Go on").await.unwrap();
+    d.chats.on_event(&followed, ChatEvent::TurnStarted);
+    assert_eq!(last_run(d, &hunt).logins, []);
+    let waiting = {
+        let (d, chat) = (d.clone(), followed.clone());
+        tokio::spawn(async move { ensures(&d, &chat, "vault").await })
+    };
+    until_requested(d, &followed, 1).await;
+    waiting.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_made_is_no_longer_asked_for_and_the_run_goes_on_once_none_lacks() {
+    use chauffeurd::routines;
+    let made = tempfile::tempdir().unwrap();
+    let session = |name: &str| {
+        format!(
+            "[repos.repo-a.sessions.{name}]\nlabel = \"The {name}\"\ncheck = \"test -f {}\"\nlogin = \"true\"\n",
+            made.path().join(name).display()
+        )
+    };
+    let f = fixture_with(49995, &(session("vault") + &session("mail")));
+    let d = &f.daemon;
+    let (routine, _) = hunting(&f).await;
+    runs_daily(d, &routine, &["vault", "mail"]).await;
+    let run = Box::pin(routines::run_now(d, &routine)).await.unwrap();
+    let run = run.chat_id;
+    let lacks = || {
+        let logins = last_run(d, &routine).logins.into_iter();
+        logins.map(|login| login.name).collect::<Vec<_>>()
+    };
+    assert_eq!(lacks(), ["vault", "mail"]);
+    let partial = chauffeur_protocol::routines::RunOutcome::Partial;
+    ends_as(d, &run, partial, "The code is read.");
+    for (login, minutes, left, starts) in [("vault", 1, &["mail"][..], 1), ("mail", 12, &[][..], 2)]
+    {
+        std::fs::write(made.path().join(login), "").unwrap();
+        let at = chrono::Local::now() + chrono::Duration::minutes(minutes);
+        routines::run_due(d, at).await.unwrap();
+        assert_eq!(lacks(), left);
+        assert_eq!(asked_of(&f.root, &run, "session.start").len(), starts);
+    }
+    let said = "Logged in to The vault and The mail: the run goes on".to_string();
+    assert!(notices(d, &run).contains(&said));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_is_taken_up_three_times_at_most_whatever_held_it_up() {
+    use chauffeur_protocol::routines::{RoutineRunState as State, RunOutcome};
+    use chauffeurd::routines;
+    let marker = tempfile::tempdir().unwrap();
+    let on = marker.path().join("on");
+    let f = fixture_with(
+        49994,
+        &format!(
+            "[repos.repo-a.sessions.vault]\nlabel = \"The vault\"\ncheck = \"test -f {}\"\nlogin = \"true\"\n",
+            on.display()
+        ),
+    );
+    let d = &f.daemon;
+    let (routine, _) = hunting(&f).await;
+    runs_daily(d, &routine, &["vault"]).await;
+    let line = || last_run(d, &routine);
+    let stands = || (line().state, line().logins.len());
+    let look = async |minutes: i64| {
+        let at = chrono::Local::now() + chrono::Duration::minutes(minutes);
+        routines::run_due(d, at).await.unwrap()
+    };
+    let mut events = d.events.subscribe();
+
+    // Its agent does not start twice: the login it lacks is still asked for, meanwhile and after.
+    let fail = f.root.join("start-fails");
+    std::fs::write(&fail, "").unwrap();
+    let run = Box::pin(routines::run_now(d, &routine)).await.unwrap();
+    let run = run.chat_id;
+    let starts = || asked_of(&f.root, &run, "session.start").len();
+    assert_eq!(stands(), (Some(State::Retries), 1));
+    look(3).await;
+    std::fs::remove_file(&fail).unwrap();
+    look(14).await;
+    assert_eq!(starts(), 3);
+    assert_eq!(stands(), (Some(State::Works), 1));
+    // The user is told of it once, however many times the run asks.
+    ensures(d, &run, "vault").await.unwrap_err();
+    assert_eq!(told_since(&mut events), [Told::Login]);
+    for (minutes, taken_up) in [(25, 4), (40, 4)] {
+        ensures(d, &run, "vault").await.unwrap_err();
+        ends_as(d, &run, RunOutcome::Partial, "The code is read.");
+        assert_eq!(line().logins.is_empty(), minutes == 40);
+        std::fs::write(&on, "").unwrap();
+        look(minutes).await;
+        assert_eq!(starts(), taken_up);
+        std::fs::remove_file(&on).unwrap();
+    }
+    assert_eq!(line().state, Some(State::Partial));
+    assert_eq!(told_since(&mut events), [Told::Partial, Told::Partial]);
+
+    // Nor by the next run, while they have not logged in. One whose agent never starts is blocked
+    // for that alone.
+    std::fs::write(&fail, "").unwrap();
+    Box::pin(routines::run_now(d, &routine)).await.unwrap();
+    for minutes in [3, 11, 31] {
+        assert_eq!(stands(), (Some(State::Retries), 1));
+        look(minutes).await;
+    }
+    assert_eq!(stands(), (Some(State::Blocked), 0));
+    assert_eq!(told_since(&mut events), [Told::Blocked]);
+    reschedule(d, &routine, "", "every_minutes = 1").await;
+    Box::pin(routines::run_now(d, &routine)).await.unwrap();
+    assert_eq!(stands(), (Some(State::Blocked), 0));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_routine_made_from_a_chat_runs_by_hand_then_catches_up_its_schedule_once() {
     use chauffeur_protocol::routines::{
@@ -28489,9 +29325,9 @@ async fn a_routine_made_from_a_chat_runs_by_hand_then_catches_up_its_schedule_on
 
 #[tokio::test]
 async fn routine_completion_events_carry_the_run_versions_notification_decision() {
-    use RoutineNotification::{Failed, Finished, Silent};
-    use chauffeur_protocol::events::{RegistryEvent, RoutineNotification};
-    use chauffeur_protocol::model::TurnOutcome;
+    use Told::{Blocked, Failed, Finished, Partial, Silent, Undeclared};
+    use chauffeur_protocol::events::RegistryEvent;
+    use chauffeur_protocol::routines::RunOutcome;
     let f = fixture(49685);
     let d = &f.daemon;
     let store = &d.store;
@@ -28500,22 +29336,25 @@ async fn routine_completion_events_carry_the_run_versions_notification_decision(
             c.execute_batch(
                 "INSERT INTO chats (id,workspace_id,agent,permission_mode,status,created_at)
             VALUES ('c','w','claude','auto','idle','today');
+            INSERT INTO routines (id,workspace_id,state,version,created_at) VALUES ('r','w','draft',1,'today');
             INSERT INTO routine_runs VALUES ('c','r',1,'manual','today');",
             )
         })
         .unwrap();
     let base = "name='Check'\nprompt='Run'\nrepos=['repo']\n";
-    for (i, setting, closed, success, failure) in [
-        (1, "", true, Finished, Failed),
-        (2, "notifications='chat_open'", true, Silent, Silent),
+    let every_run = [Finished, Partial, Blocked, Undeclared, Failed];
+    // What waits for the user is told whatever the file says.
+    let quiet = |failed| [Silent, Silent, Blocked, Silent, failed];
+    for (i, setting, closed, decisions) in [
+        (1, "", true, every_run),
+        (2, "notifications='chat_open'", true, quiet(Silent)),
         (
             3,
             "notifications='chat_open'\nnotify_on_failure=true",
             true,
-            Silent,
-            Failed,
+            quiet(Failed),
         ),
-        (4, "notifications='chat_open'", false, Finished, Failed),
+        (4, "notifications='chat_open'", false, every_run),
     ] {
         store
             .with(|c| {
@@ -28527,30 +29366,17 @@ async fn routine_completion_events_carry_the_run_versions_notification_decision(
                 c.execute("UPDATE chats SET closed = ?1", [closed])
             })
             .unwrap();
-        for (outcome, decision) in [
-            (TurnOutcome::Success, success),
-            (TurnOutcome::Error, failure),
-        ] {
-            d.chats.on_event("c", ChatEvent::TurnStarted);
+        for (ending, decision) in decisions.into_iter().enumerate() {
+            works(d, "c");
+            let said = [RunOutcome::Done, RunOutcome::Partial, RunOutcome::Blocked];
+            if let Some(outcome) = said.get(ending) {
+                chauffeurd::routines::finish(d, "c", *outcome, "Said.").unwrap();
+            }
             let mut events = d.events.subscribe();
-            d.chats.on_event(
-                "c",
-                ChatEvent::TurnEnded {
-                    routine_notification: None,
-                    outcome,
-                    duration_ms: None,
-                    cost_usd: None,
-                    estimated_cost_usd: None,
-                    session_tokens: None,
-                    tokens: None,
-                    context_tokens: None,
-                    error: None,
-                    fork_point: None,
-                    remedy: None,
-                    waiting: None,
-                    unavailable: None,
-                },
-            );
+            match ending {
+                4 => fails(d, "c", None),
+                _ => end_turn(d, "c"),
+            }
             let mut chat_decisions = Vec::new();
             let mut registry_decisions = Vec::new();
             while let Ok(envelope) = events.try_recv() {
@@ -28571,6 +29397,9 @@ async fn routine_completion_events_carry_the_run_versions_notification_decision(
             }
             assert_eq!(chat_decisions, [Some(decision)]);
             assert_eq!(registry_decisions, [Some(decision)]);
+            store
+                .with(|c| c.execute("DELETE FROM routine_run_results", []))
+                .unwrap();
         }
     }
 }

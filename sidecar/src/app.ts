@@ -55,6 +55,10 @@ export function createSidecar(options: { agents: Agent[]; write: (line: string) 
       recordAnswer: async (chatId, accepted, note) => {
         await request("tool.proposal_answer", { chat_id: chatId, accepted, note });
       },
+      finishRun: async (chatId, outcome, summary) => {
+        await request("tool.finish_run", { chat_id: chatId, outcome, summary });
+      },
+      owesResult: async (chatId) => (await request("hook.owes_result", { chat_id: chatId })).owes,
       readBoard: (chatId) => request("tool.read_board", { chat_id: chatId }),
       updateBoard: (chatId, ops) => request("tool.update_board", { chat_id: chatId, ops }),
       delegate: (params) => request("tool.delegate", params),

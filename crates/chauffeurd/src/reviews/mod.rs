@@ -81,6 +81,7 @@ pub fn info(d: &Daemon) -> Result<ReviewsInfo> {
         moved,
         counted_week,
         subjects,
+        not_started: crate::daily_review::not_started(d)?,
     })
 }
 

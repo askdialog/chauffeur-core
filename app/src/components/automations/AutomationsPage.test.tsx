@@ -151,11 +151,45 @@ domTest("each one that could not run has a line that says why and opens it", imp
   const { useApp } = await automationDaemon({ routines: [routineOf("Digest"), routineOf("SEO report", { error: "log in to Search Console", last_run: null })] });
   const Page = await page();
   await render(<Page />);
-  const alerts = [...document.querySelectorAll('[data-testid="could-not-run"]')];
+  const alerts = [...document.querySelectorAll('[data-testid="trouble"]')];
   expect(alerts.map((one) => one.textContent)).toEqual(["SEO report could not run. Log in to Search ConsoleOpen"]);
   expect(result("SEO report")).toBe("Could not start");
   await tap(alerts[0]!.querySelector("button"));
   expect(useApp.getState().automation).toBe("SEO report");
+});
+
+domTest("a login that several go without is asked for once, and they are said to be blocked or done in part", import.meta.path, async ({ render, until }) => {
+  const logins = [{ name: "aws", label: "AWS (staging)" }];
+  const ran = (chat_id: string, more: object) => ({ ...last_run(chat_id)!, logins, ...more });
+  const { asked, useApp } = await automationDaemon({
+    routines: [
+      routineOf("Digest", { last_run: last_run("d") }),
+      routineOf("SEO report", { last_run: ran("s", { state: "blocked", summary: "The positions cannot be read." }) }),
+      routineOf("Costs", { last_run: ran("c", { state: "partial", summary: "Two services of three." }) }),
+    ],
+    answer: (method) => (method === "session.login" ? { session: {}, url: null, output: "Enter the code WDJB-MJHT" } : method === "workspace.wait" ? said("", chatOf("d", "Digest-ws")) : undefined),
+  });
+  const Page = await page();
+  await render(<Page />);
+  const [login, ...others] = [...document.querySelectorAll('[data-testid="trouble"]')];
+  expect(others).toEqual([]);
+  expect(login!.textContent).toBe("AWS (staging) has expired. SEO report and Costs go without it and will finish once you have logged in.Log in");
+  expect(result("SEO report")).toStartWith("Blocked: The positions cannot be read.");
+  expect(result("Costs")).toStartWith("Partly done: Two services of three.");
+  await tap(login!.querySelector("button"));
+  expect(asked("session.login")).toEqual([{ workspace: "SEO report-ws", name: "aws", remote: false }]);
+  // What its page asks for stays to be read.
+  await until(() => !!document.querySelector('[data-testid="login-printed"]'));
+  expect(document.querySelector('[data-testid="login-printed"]')!.textContent).toBe("Enter the code WDJB-MJHT");
+  expect(login!.querySelector("button")!.textContent).toBe("Log in again");
+  // Done, it is forgotten: the next time it expires is another login.
+  const { routines } = useApp.getState();
+  const without = Object.fromEntries(Object.entries(routines).map(([id, one]) => [id, { ...one, last_run: { ...one.last_run!, logins: undefined } }]));
+  await act(async () => useApp.setState({ routines: without }));
+  expect(document.querySelector('[data-testid="trouble"]')).toBeNull();
+  await act(async () => useApp.setState({ routines }));
+  expect(document.querySelector('[data-testid="trouble"]')!.querySelector("button")!.textContent).toBe("Log in");
+  expect(document.querySelector('[data-testid="login-printed"]')).toBeNull();
 });
 
 domTest("the switch turns an automation on and off, and says why it could not", import.meta.path, async ({ render }) => {

@@ -42,6 +42,8 @@ const host: SessionHost = {
   }) as never,
   propose: async () => {},
   recordAnswer: async () => {},
+  finishRun: async () => {},
+  owesResult: async () => false,
   sessionEnsure: async () => {
     throw new Error("declared sessions require the Chauffeur daemon");
   },

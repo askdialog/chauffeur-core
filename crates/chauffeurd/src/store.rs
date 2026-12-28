@@ -237,14 +237,18 @@ CREATE TABLE IF NOT EXISTS routine_runs (
 CREATE TABLE IF NOT EXISTS routine_run_models (
     chat_id TEXT PRIMARY KEY,
     model TEXT NOT NULL,
-    -- What the repos held as it started, to tell whether it changed anything.
-    before TEXT,
     -- Whether it went on by itself with another one already.
     went_on INTEGER NOT NULL DEFAULT 0,
     -- The one it can go on with if the user says so, once it stopped, and why.
     offered TEXT,
     -- What becomes of it, while it is between two models: a restart takes it up.
     under_way TEXT
+);
+-- How a run went, and what it waits for to be taken up again (docs/adr/a-run-says-what-it-did.md),
+-- as `routines::results::RunResult`.
+CREATE TABLE IF NOT EXISTS routine_run_results (
+    chat_id TEXT PRIMARY KEY,
+    result TEXT NOT NULL
 );
 -- What the runs propose to change (docs/adr/automations-propose.md), one at a time: it waits for
 -- the user, then, answered with no `decided_at` yet, for their answer to reach the run.

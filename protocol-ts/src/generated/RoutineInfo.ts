@@ -30,7 +30,8 @@ file: string,
  */
 next_run_at: string | null, 
 /**
- * An occurrence is due and waits for the previous run to end.
+ * An occurrence is due and waits: for the previous run to end, or for this machine to be awake
+ * and its agent's service to answer.
  */
 pending: boolean, last_run: RoutineRun | null, 
 /**

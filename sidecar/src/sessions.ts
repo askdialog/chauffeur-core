@@ -25,6 +25,7 @@ import {
   type McpConnectResult,
   type ProposedChange,
   type RequestResponse,
+  type RunOutcome,
   type SessionStartParams,
   type SessionStartResult,
   type SlashCommand,
@@ -54,6 +55,8 @@ export interface DaemonLink {
   sessionEnsure(chatId: string, name: string): Promise<LoginSessionInfo>;
   propose(chatId: string, what: ProposedChange): Promise<void>;
   recordAnswer(chatId: string, accepted: boolean, note?: string): Promise<void>;
+  finishRun(chatId: string, outcome: RunOutcome, summary: string): Promise<void>;
+  owesResult(chatId: string): Promise<boolean>;
   readBoard(chatId: string): Promise<Board>;
   updateBoard(chatId: string, ops: BoardOp[]): Promise<Board>;
   delegate(params: ToolDelegateParams): Promise<ToolDelegateStarted>;
@@ -368,6 +371,8 @@ export class SessionManager {
       sessionEnsure: (name) => daemon().sessionEnsure(chatId, name),
       propose: (what) => daemon().propose(chatId, what),
       recordAnswer: (accepted, note) => daemon().recordAnswer(chatId, accepted, note),
+      finishRun: (outcome, summary) => daemon().finishRun(chatId, outcome, summary),
+      owesResult: () => daemon().owesResult(chatId),
       readBoard: () => daemon().readBoard(chatId),
       updateBoard: (ops) => daemon().updateBoard(chatId, ops),
       delegate: (params) => daemon().delegate({ ...params, chat_id: chatId }),

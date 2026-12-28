@@ -25,10 +25,30 @@ export function chatAttention(
   return null;
 }
 
+/** How the user is told of what became of a run: what it needs from them, as an agent's request. */
+export const RUN_ATTENTION: Record<RoutineNotification, Attention | null> = {
+  silent: null,
+  finished: "finished",
+  partial: "finished",
+  undeclared: "finished",
+  failed: "failed",
+  blocked: "needs_input",
+  login: "needs_input",
+};
+
+/** What a banner says became of a run, on a line of its own. */
+export const RUN_ENDS: Partial<Record<RoutineNotification, string>> = {
+  finished: "Done",
+  partial: "Partly done",
+  undeclared: "Result not declared",
+  failed: "Failed",
+  blocked: "Blocked",
+};
+
 /** The run's actual outcome can differ from its final idle status. Input requests keep their own alert. */
 export function notificationAttention(attention: Attention | null, routine?: RoutineNotification): Attention | null {
-  if (attention === "needs_input") return attention;
-  return routine === "silent" ? null : routine ?? attention;
+  if (attention === "needs_input" || !routine) return attention;
+  return RUN_ATTENTION[routine];
 }
 
 /** `runningTasks`: the subagents and commands the agent left running when its turn ended. */

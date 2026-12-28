@@ -122,6 +122,33 @@ domTest("a failed version lookup leaves the completed run visible until retry su
   expect(body()).not.toContain("disk offline");
 });
 
+domTest("each run says what came of it, the last one as the daemon tells of it", import.meta.path, async ({ render, until }) => {
+  const ran = (chat_id: string, more: Partial<RoutineRun>): RoutineRun => ({ chat_id, closed: false, status: "idle", trigger: "schedule", version: 3, started_at: routine.created_at, ...more });
+  const runs = [
+    ran("last", { state: "retries", summary: "no route to host", again_at: "2026-12-10T09:02:00Z", last_text: "" }),
+    ran("partial", { state: "partial", summary: "Two services of three." }),
+    ran("silent", { state: "undeclared", last_text: "I could not read the **tickets**." }),
+    ran("earlier", { state: "blocked", summary: "No access." }),
+  ];
+  const lines = () => [...document.querySelectorAll('[data-testid="run"]')].map((one) => one.textContent);
+  await automationDaemon({ routines: [routine], history: { ...history, runs } });
+  const Detail = await detail();
+  await render(<Detail routine={{ ...routine, last_run: runs[0]! }} />);
+  await until(() => lines().length === 4);
+  expect(lines()[0]).toContain("Did not start: no route to hostNext try");
+  expect(lines()[1]).toContain("Partly done: Two services of three.");
+  expect(lines()[2]).toContain("Result not declared: I could not read the tickets.");
+  // Its conversation did not change since: the history is not read again.
+  const blocked = ran("last", { state: "blocked", summary: "Claude did not start, after 4 tries." });
+  await render(<Detail routine={{ ...routine, last_run: blocked }} />);
+  expect(lines()[0]).toContain("Blocked: Claude did not start, after 4 tries.");
+  expect(lines()[0]).not.toContain("Next try");
+  expect(body()).toContain("Blocked");
+  // What stops the automation now is read in full, not what stopped an earlier run.
+  const cut = [...document.querySelectorAll('[data-testid="run"]')].map((one) => !!one.querySelector(".truncate"));
+  expect(cut).toEqual([false, true, true, true]);
+});
+
 domTest("a slower preview cannot replace the file for a newer schedule", import.meta.path, async ({ render, fill, click, until }) => {
   const first = deferred<RoutineInfo>();
   let requests = 0;
@@ -708,7 +735,7 @@ domTest("one that could not start says why, and an archived one is run again onc
   await automationDaemon({ routines: [failing], workspaces: [workspaceOf(failing.workspace_id, { state: "archived" })] });
   const Detail = await detail();
   await render(<Detail routine={failing} />);
-  expect(document.querySelector('[data-testid="could-not-run"]')!.textContent).toContain("Review could not run. The workspace is archived");
+  expect(document.querySelector('[data-testid="trouble"]')!.textContent).toContain("Review could not run. The workspace is archived");
   expect(document.querySelector("header")!.textContent).toContain("Could not startArchived");
   expect(body()).toContain("Next: As soon as it can");
   expect(button("Run now")!.disabled).toBe(true);

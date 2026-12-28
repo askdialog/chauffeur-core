@@ -47,10 +47,8 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
             Err(error) => (None, Some(error)),
         }
     };
-    let daily_review_error = d
-        .store
-        .kv_get("daily_review.error")?
-        .or(d.store.kv_get("daily_review.wake_error")?);
+    let daily_review_error =
+        crate::daily_review::start_error(d)?.or(d.store.kv_get("daily_review.wake_error")?);
     // Known once it was read: `gh` is not asked here.
     let github_login = match settings.forge {
         Forge::Github => d.store.kv_get("gh_login")?,
