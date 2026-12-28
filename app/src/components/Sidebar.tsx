@@ -1,4 +1,5 @@
 import type { OpenApp, SectionInfo, WorkspaceInfo } from "@chauffeur/protocol";
+import { useExtensionPages } from "@/extensions";
 import { viewAvailable } from "@/lib/extensions";
 import {
   AlarmClock,
@@ -175,6 +176,7 @@ export function Sidebar() {
   const connection = useApp((s) => s.connection);
   const officeEnabled = useApp((s) => s.officeEnabled);
   const linearMapEnabled = useApp((s) => viewAvailable(s.extensions, "linear_map"));
+  const extensionPages = useExtensionPages();
   const sidebarWidth = useApp((s) => s.sidebarWidth);
   const over = useApp((s) => s.sidebarOver !== null);
   const { groups, collapsed, visible, shortcuts } = useSidebarList();
@@ -442,6 +444,9 @@ export function Sidebar() {
 
       <InboxEntry selected={page === "inbox"} />
       <AutomationsEntry />
+      {extensionPages.map(({ id, icon, label, hint, shortcut }) => (
+        <PageEntry key={id} page={id} icon={icon} label={label} title={`${hint} (${labelOf(shortcut)})`} selected={page === id} />
+      ))}
       <nav
         ref={workspaceList}
         className="min-h-24 flex-1 overflow-y-auto px-2 pb-3 [&::-webkit-scrollbar]:w-2"

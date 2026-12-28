@@ -3,6 +3,7 @@
 // for the agent to open.
 
 import type { ImageInput } from "@chauffeur/protocol";
+import type { ResultCard } from "./resultCard";
 
 export type PendingImage = {
   id: string;
@@ -13,6 +14,8 @@ export type PendingImage = {
   /** For the composer's thumbnail; null for a file that is not an image. */
   previewUrl: string | null;
   size: number;
+  /** What the file holds when an extension handed it over, for the composer to show as such. */
+  result?: ResultCard;
 };
 
 /** The daemon's limit for one attached file. */

@@ -4,10 +4,15 @@
 
 import type { Attachment, ChatInfo, RunCommand } from "@chauffeur/protocol";
 import { createContext } from "react";
+import type { ResultCard } from "@/lib/resultCard";
 
 export type ChatHost = {
   /** Where an attachment of a workspace is served; null where none is (a share page). */
   attachmentUrl: (workspaceId: string, attachment: Attachment) => string | null;
+  /** The result an extension handed over, read from its attachment; null when that holds none. */
+  readResult: (workspaceId: string, attachment: Attachment) => Promise<ResultCard | null>;
+  /** Shows a result where it comes from; null where nothing can (a share page). */
+  openResult: ((card: ResultCard) => void) | null;
   /** Every chat known, to find a delegate call's delegated chat. */
   chats: Record<string, ChatInfo>;
   /** Shows a chat (a delegated one), reopened if closed. */
@@ -23,6 +28,8 @@ export type ChatHost = {
 
 export const NO_HOST: ChatHost = {
   attachmentUrl: () => null,
+  readResult: async () => null,
+  openResult: null,
   chats: {},
   openChat: () => {},
   isExplore: () => false,

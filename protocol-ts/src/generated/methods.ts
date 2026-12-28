@@ -149,6 +149,8 @@ import type { ErrorReportParams } from "./ErrorReportParams";
 import type { EventEnvelope } from "./EventEnvelope";
 import type { EventNotification } from "./EventNotification";
 import type { ExtensionActivity } from "./ExtensionActivity";
+import type { ExtensionAskParams } from "./ExtensionAskParams";
+import type { ExtensionAskResult } from "./ExtensionAskResult";
 import type { ExtensionCallParams } from "./ExtensionCallParams";
 import type { ExtensionChatList } from "./ExtensionChatList";
 import type { ExtensionConfigureParams } from "./ExtensionConfigureParams";
@@ -474,6 +476,7 @@ export type ClientMethods = {
   "extensions.configure": [ExtensionConfigureParams, Array<ExtensionInfo>];
   "extensions.manage": [ExtensionManageParams, Array<ExtensionInfo>];
   "extensions.call": [ExtensionCallParams, JsonValue];
+  "extensions.ask": [ExtensionAskParams, ExtensionAskResult];
   "extensions.watch": [ExtensionWatchParams, SubscribeResult];
   "identity.state": [EmptyParams, IdentityState];
   "identity.sign_in": [EmptyParams, IdentityState];
@@ -948,6 +951,7 @@ export const METHOD_NAMES = [
   "extensions.configure",
   "extensions.manage",
   "extensions.call",
+  "extensions.ask",
   "extensions.watch",
   "identity.state",
   "identity.sign_in",

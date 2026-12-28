@@ -1,20 +1,49 @@
 import type { ExtensionId, ExtensionInfo } from "@chauffeur/protocol";
+import type { Id } from "./shortcuts";
 import type { SplitLayout, ViewId } from "./splitLayout";
+
+type ExtensionView = {
+  extension: ExtensionId;
+  id: string;
+  label: string;
+  /** A page of the main area, a tab of each workspace, or a view over the whole app. */
+  placement: "page" | "workspace" | "global";
+  /** The first version of the extension that has it, and the first that no longer does. */
+  since?: string;
+  before?: string;
+  /** What a page is for, and the keys that open it from anywhere. */
+  hint?: string;
+  shortcut?: Id;
+  /** In a composer's "+": a result of this page, and the page itself, to get one. */
+  result?: string;
+  ask?: string;
+};
 
 /**
  * Where each official extension's UI goes. Stable contribution IDs also identify saved pane
  * layouts and keyboard commands; the components themselves come from the installed package.
  */
 export const EXTENSION_VIEWS = [
-  { extension: "database", id: "database", label: "Database", placement: "workspace" },
+  {
+    extension: "database",
+    id: "databases",
+    label: "Databases",
+    placement: "page",
+    since: "0.33.0",
+    hint: "Ask your databases in your own words, and look at their tables",
+    shortcut: "view.database",
+    result: "Database result",
+    ask: "Ask a database…",
+  },
+  { extension: "database", id: "database", label: "Database", placement: "workspace", before: "0.33.0" },
   { extension: "office", id: "office", label: "Office", placement: "global" },
   { extension: "linear_map", id: "linear_map", label: "Linear Map", placement: "global" },
   { extension: "linear_map", id: "agent_context", label: "Agent context", placement: "workspace" },
-] as const;
+] as const satisfies readonly ExtensionView[];
 
-export function extensionOfView(view: string): ExtensionId | undefined {
-  return EXTENSION_VIEWS.find((entry) => entry.id === view)?.extension;
-}
+type PageView = Extract<(typeof EXTENSION_VIEWS)[number], { placement: "page" }>;
+export type ExtensionPage = PageView["id"];
+export const EXTENSION_PAGES = EXTENSION_VIEWS.filter((view): view is PageView => view.placement === "page");
 
 /**
  * The user wants the extension: enabled, and installed or being installed. A package that is
@@ -25,9 +54,21 @@ export function extensionEnabled(extensions: ExtensionInfo[] | null, id: Extensi
   return extensions?.some((extension) => extension.id === id && extension.enabled && extension.package?.desired_installed === true) ?? false;
 }
 
+/** Whether `version` comes before `bound`. One not known yet, before a first install, will be the latest. */
+function older(version: string | undefined, bound: string): boolean {
+  return /^\d/.test(version ?? "") && version!.localeCompare(bound, "en", { numeric: true }) < 0;
+}
+
+/** Core's own views always are; an extension's, once the user has it, in the versions that have the view. */
 export function viewAvailable(extensions: ExtensionInfo[] | null, view: string): boolean {
-  const owner = extensionOfView(view);
-  return owner === undefined || extensionEnabled(extensions, owner);
+  const entry: ExtensionView | undefined = EXTENSION_VIEWS.find((one) => one.id === view);
+  if (!entry) return true;
+  const version = extensions?.find((extension) => extension.id === entry.extension)?.version;
+  return (
+    extensionEnabled(extensions, entry.extension) &&
+    !(entry.since && older(version, entry.since)) &&
+    !(entry.before && !older(version, entry.before))
+  );
 }
 
 /**

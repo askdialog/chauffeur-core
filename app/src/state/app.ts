@@ -37,7 +37,7 @@ import type {
 } from "@chauffeur/protocol";
 import { ErrorCode } from "@chauffeur/protocol";
 import { create } from "zustand";
-import { availableLayout, viewAvailable } from "@/lib/extensions";
+import { availableLayout, type ExtensionPage, viewAvailable } from "@/lib/extensions";
 import { SIGN_IN_BANNER_KEY, visibleExtensions } from "@/lib/members";
 import { type Attention, attentionText, chatAttention, notificationAttention, onlySessionRequests, RUN_ENDS } from "@/lib/attention";
 import {
@@ -58,6 +58,7 @@ import { workspaceName } from "@/lib/format";
 import { standingWarning, warningNotification } from "@/lib/memoryGuard";
 import { hourly, stillOn, workerCopy } from "@/lib/workers";
 import { appendDraft, type PageScreen } from "@/lib/designHandoff";
+import type { PendingImage } from "@/lib/images";
 import { AGENT_SHORT_NAMES, AGENT_NAMES, effectiveLoadout, initialChoice, type ModelChoice } from "@/lib/models";
 import { bannerText } from "@/lib/bannerText";
 import { dockLabel, groupOf, inboxCount, inboxOf, isBack, remindedOf } from "@/lib/inbox";
@@ -84,6 +85,7 @@ import type { DesignOption } from "@/lib/designs";
 import type { LinkedTicket, RepoChoice } from "@/lib/newWorkspace";
 import type { SectionChoice } from "@/lib/newWorkspaceSection";
 import { mergeRepos } from "@/lib/repoPicker";
+import type { ResultCard } from "@/lib/resultCard";
 import { DEFAULT_LAYOUT, defaultMain, LAYOUTS_KEY, panes, parseLayouts, serializeLayouts, showView, type SplitLayout, type ViewId } from "@/lib/splitLayout";
 import { turnStart } from "@/lib/workspaceTasks";
 
@@ -187,6 +189,8 @@ export type AppState = {
   page: Page | null;
   /** The automation the Automations page shows, by its routine's id; null for their list. */
   automation: string | null;
+  /** The result an extension's page was opened on, from its card in a chat; null when opened by itself. */
+  opened: ResultCard | null;
   /** What the main area showed as the Inbox opened, for ⌘I and Esc to go back to it. */
   beforeInbox: Pick<AppState, "page" | "automation" | "brandEditor" | "officeShown" | "linearMapShown"> | null;
   /** The brand editor (docs/adr/brands.md) fills the main area: the brand, and the chat that makes it. */
@@ -281,7 +285,7 @@ export type AppState = {
 };
 
 /** Pages of the main area that are no workspace's. */
-export type Page = "inbox" | "automations" | "reviews" | "sharing";
+export type Page = "inbox" | "automations" | "reviews" | "sharing" | ExtensionPage;
 
 /** What the sidebar is opened over the page for: its workspaces, or a card at its foot (`FootCard`), by its id. */
 export type SidebarOver = "list" | { card: string };
@@ -345,6 +349,7 @@ export const useApp = create<AppState>(() => ({
   sidebarWidth: storedSidebarWidth(localStorage.getItem(SIDEBAR_WIDTH_KEY)),
   page: null,
   automation: null,
+  opened: null,
   beforeInbox: null,
   brandEditor: null,
   officeShown: false,
@@ -1103,7 +1108,13 @@ export function applyExtensions(all: ExtensionInfo[]) {
     const tab = Object.fromEntries(Object.entries(state.tab).map(([id, view]) => [id, viewAvailable(extensions, view) ? view : defaultMain(split[id] ?? DEFAULT_LAYOUT)]));
     const officeEnabled = viewAvailable(extensions, "office") && state.officeEnabled;
     const linearMap = state.linearMapShown && viewAvailable(extensions, "linear_map");
-    return { extensions, split, tab, officeEnabled, linearMapShown: linearMap, ...(officeEnabled ? {} : { officeShown: false, officeChat: null }) };
+    const gone = (page: Page | null | undefined) => !!page && !viewAvailable(extensions, page);
+    return {
+      extensions, split, tab, officeEnabled, linearMapShown: linearMap,
+      page: gone(state.page) ? null : state.page,
+      beforeInbox: gone(state.beforeInbox?.page) ? null : state.beforeInbox,
+      ...(officeEnabled ? {} : { officeShown: false, officeChat: null }),
+    };
   });
   try { localStorage.setItem(LAYOUTS_KEY, serializeLayouts(get().split)); }
   catch { /* The in-memory layout still holds when storage is unavailable. */ }
@@ -1441,17 +1452,20 @@ export function toggleDesignChat(hidden = !get().designChatHidden) {
 }
 
 /**
- * "Send to source chat" (story 47): the message goes below the chat's draft, then the chat shows
- * (reopened if closed). Nothing is sent. `target` null starts a new chat for it.
+ * "Send to source chat" (story 47): the message goes below the chat's draft and the files after its
+ * own, then the chat shows (reopened if closed). Nothing is sent. `target` null starts a new chat for
+ * it. Whether it went: the user was told why not.
  */
-export async function sendToChat(workspaceId: string, target: ChatInfo | null, message: string): Promise<void> {
+export async function sendToChat(workspaceId: string, target: ChatInfo | null, message: string, files: PendingImage[] = []): Promise<boolean> {
   const chat = target ?? (await newChat(workspaceId));
-  if (!chat) return;
+  if (!chat) return false;
   // Before the chat shows: its composer reads its draft when it mounts.
-  drafts.setText(chat.id, appendDraft(drafts.text(chat.id), message));
+  if (message) drafts.setText(chat.id, appendDraft(drafts.text(chat.id), message));
+  if (files.length > 0) drafts.setFiles(chat.id, [...drafts.files(chat.id), ...files]);
   if (chat.closed) await reopenChat(chat.id);
   else selectChat(workspaceId, chat.id);
   set((s) => viewShown(s, workspaceId, "chat"));
+  return true;
 }
 
 /** Starts a chat with the agent and the model new chats have; null when it could not, the user having been told. */
@@ -2258,11 +2272,11 @@ export function chatsOf(chats: Record<string, ChatInfo>, workspaceId: string): C
 }
 
 /** Shows a page in the main area; the workspace selected stays selected behind it. */
-export function showPage(page: Page, automation: string | null = null) {
+export function showPage(page: Page, automation: string | null = null, opened: ResultCard | null = null) {
   const s = get();
   const { brandEditor, officeShown, linearMapShown } = s;
   const beforeInbox = page === "inbox" && s.page !== "inbox" ? { page: s.page, automation: s.automation, brandEditor, officeShown, linearMapShown } : s.beforeInbox;
-  set({ page, automation, beforeInbox, brandEditor: null, officeShown: false, linearMapShown: false, switcherOpen: false, sidebarOver: null });
+  set({ page, automation, opened, beforeInbox, brandEditor: null, officeShown: false, linearMapShown: false, switcherOpen: false, sidebarOver: null });
 }
 
 /** What the Inbox was opened from, when it is something else than the workspace selected. */

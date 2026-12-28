@@ -79,7 +79,7 @@ pub fn registrations(bootstrap: PathBuf) -> Vec<Registration> {
         (
             ExtensionId::Database,
             "Database",
-            "Explore PostgreSQL tables, run SQL and bring results into a chat.",
+            "Ask your PostgreSQL databases in your own words, look at their tables and bring results into a chat.",
             "askdialog/chauffeur-core",
             *include_bytes!("database.pub"),
             true,
@@ -113,8 +113,9 @@ pub fn registrations(bootstrap: PathBuf) -> Vec<Registration> {
                 version: "—",
                 capabilities: match id {
                     ExtensionId::Database => &[
-                        "Workspace Database view",
+                        "Databases page",
                         "Protected PostgreSQL connections and queries",
+                        "Has your default agent write queries: it reads the names of the tables and columns, never a row",
                     ],
                     ExtensionId::Office => {
                         &["Global 3D Office view", "Team presence, activity and calls"]
@@ -318,12 +319,8 @@ impl Managed {
                 method.as_str(),
                 "database.list" | "database.save" | "database.test" | "database.cancel"
             );
-        let admission = if admitted {
-            let workspace = workspace.ok_or_else(|| {
-                Error::BadRequest(
-                    "Database operations require a workspace; choose one first".into(),
-                )
-            })?;
+        // The Databases page is in no workspace: only a call made in one is admitted there.
+        let admission = if let Some(workspace) = workspace.filter(|_| admitted) {
             let workspace = daemon.workspaces.get(&workspace)?;
             params
                 .as_object_mut()
@@ -1391,6 +1388,10 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
 
     fn fixture() -> (tempfile::TempDir, Arc<Daemon>) {
+        fixture_of(ExtensionId::Office)
+    }
+
+    fn fixture_of(id: ExtensionId) -> (tempfile::TempDir, Arc<Daemon>) {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(
             dir.path().join("home"),
@@ -1405,8 +1406,8 @@ mod tests {
         .unwrap();
         let bootstrap = dir.path().join("bootstrap");
         let registration = Registration {
-            id: ExtensionId::Office,
-            name: "Office",
+            id,
+            name: "Fixture",
             description: "fixture",
             version: "fixture",
             capabilities: &[],
@@ -1416,7 +1417,7 @@ mod tests {
                     paths,
                     store,
                     Catalogue {
-                        id: ExtensionId::Office,
+                        id,
                         repository: "fixture",
                         public_key: SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes(),
                         installed_by_default: true,
@@ -1443,7 +1444,14 @@ mod tests {
         startup: &str,
     ) -> Installed {
         let dir = tempfile::tempdir().unwrap();
-        let release = archive(dir.path(), version, fail, requires, startup);
+        let release = archive(
+            dir.path(),
+            inner.catalogue.id,
+            version,
+            fail,
+            requires,
+            startup,
+        );
         std::fs::create_dir_all(&inner.home).unwrap();
         packages::expand(
             release,
@@ -1457,6 +1465,7 @@ mod tests {
     /// Writes a package's archive in `dir`. `startup` runs in the engine before it says it is ready.
     fn archive(
         dir: &std::path::Path,
+        id: ExtensionId,
         version: &str,
         fail: bool,
         requires: &str,
@@ -1473,7 +1482,7 @@ if FAIL:
     json.loads(sys.stdin.readline())
     sys.exit(3)
 STARTUP
-send({"type":"ready","api":1,"extension":"office","version":VERSION})
+send({"type":"ready","api":1,"extension":init["extension"],"version":VERSION})
 heard=0
 counted=0
 for line in sys.stdin:
@@ -1495,7 +1504,7 @@ for line in sys.stdin:
             send({"type":"host_call","id":12,"method":"kv.set","params":{"key":"office_fixture_started","value":"yes"}})
             json.loads(sys.stdin.readline())
             time.sleep(0.5)
-        send({"type":"result","id":frame["id"],"outcome":{"Ok":VERSION}})
+        send({"type":"result","id":frame["id"],"outcome":{"Ok":frame["params"] if frame["method"]=="database.schema" else VERSION}})
 "#.replace("FAIL", if fail { "True" } else { "False" }).replace("STARTUP", startup).replace("VERSION", &serde_json::to_string(version).unwrap());
         let archive = dir.join("package.tar.gz");
         let gzip = flate2::write::GzEncoder::new(
@@ -1516,7 +1525,7 @@ for line in sys.stdin:
         tar.into_inner().unwrap().finish().unwrap();
         let release = ExtensionRelease {
             manifest_version: 1,
-            id: ExtensionId::Office,
+            id,
             version: version.into(),
             requires_core: requires.into(),
             host_api: 1,
@@ -1584,7 +1593,14 @@ for line in sys.stdin:
     /// Puts `version` among the packages this Chauffeur brings; `startup` as in `archive`.
     fn bundle(inner: &Inner, version: &str, startup: &str) {
         std::fs::create_dir_all(&inner.bootstrap).unwrap();
-        let release = archive(&inner.bootstrap, version, false, ">=0.30.0", startup);
+        let release = archive(
+            &inner.bootstrap,
+            inner.catalogue.id,
+            version,
+            false,
+            ">=0.30.0",
+            startup,
+        );
         std::fs::write(inner.bootstrap.join(packages::MANIFEST), release.json).unwrap();
         std::fs::write(inner.bootstrap.join(packages::SIGNATURE), release.signature).unwrap();
     }
@@ -1670,6 +1686,43 @@ for line in sys.stdin:
         runtime.0.apply().await.unwrap();
         assert_eq!(runtime.version().as_deref(), Some("1.1.0"));
         assert!(runtime.package_info().unwrap().can_restore);
+        runtime.0.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_database_is_read_from_its_page_which_is_in_no_workspace_or_from_one_that_exists() {
+        let (_dir, daemon) = fixture_of(ExtensionId::Database);
+        let runtime = daemon
+            .extensions
+            .get::<Managed>(ExtensionId::Database)
+            .unwrap();
+        stage(&runtime.0, package(&runtime.0, "0.33.0", false), true);
+        runtime.0.apply().await.unwrap();
+        let workspace = daemon
+            .workspaces
+            .create(
+                serde_json::from_value(json!({
+                    "name": "orders", "no_repos": true, "chat_kind": "design", "explore": true
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+            .workspace;
+        // The engine answers with what it was given.
+        let read = |workspace: Option<&str>| {
+            runtime.call(
+                "database.schema".into(),
+                json!({ "connection": "c" }),
+                workspace.map(str::to_owned),
+            )
+        };
+        assert_eq!(read(None).await.unwrap(), json!({ "connection": "c" }));
+        assert_eq!(
+            read(Some("orders")).await.unwrap(),
+            json!({ "connection": "c", "workspace": workspace.id })
+        );
+        assert!(matches!(read(Some("gone")).await, Err(Error::NotFound(_))));
         runtime.0.stop().await;
     }
 

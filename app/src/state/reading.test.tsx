@@ -291,7 +291,8 @@ async function installed(id: "office" | "database", views: Record<string, unknow
       return { close() {}, retry() {} };
     },
   } as never);
-  return [{ id, name: id, enabled: true, package: { phase: "installed", desired_installed: true, ui: { revision: "1", base_url: `http://${id}.test/`, script: "a.js", stylesheet: null, assets: "a" } } }] as never as NonNullable<AppState["extensions"]>;
+  // A version of Database that still has a tab in each workspace, rather than its page.
+  return [{ id, name: id, version: "0.32.2", enabled: true, package: { phase: "installed", desired_installed: true, ui: { revision: "1", base_url: `http://${id}.test/`, script: "a.js", stylesheet: null, assets: "a" } } }] as never as NonNullable<AppState["extensions"]>;
 }
 
 domTest("the chat beside the Office's scene is read once the Office shows: not while it loads, nor where it crashed", import.meta.path, async ({ render, click, until }) => {

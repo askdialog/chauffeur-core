@@ -1,9 +1,10 @@
 // Files attached to a message before it is sent: pasted, dropped or picked; images shown as
 // thumbnails that open full screen, other files by name. Used by the chat composer and the create dialog's first prompt.
 
-import { Paperclip, X } from "lucide-react";
+import { Database, Paperclip, X } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { checkFileSize, checkMessageTotal, formatBytes, type PendingImage, readAttachment } from "@/lib/images";
+import { type ResultCard, resultFile, rowCount } from "@/lib/resultCard";
 import { bringsFiles, FILE_DROP_ATTRIBUTE, type FileDrop, registerDropTarget } from "@/lib/fileDrops";
 import { nativeFileDrops, readDroppedFile } from "@/lib/native";
 import { FileIcon } from "./FileIcon";
@@ -37,6 +38,7 @@ export function useImageAttachments(onAdded?: () => void, initial: () => Pending
     onAdded?.();
   };
   const addFiles = (files: File[]) => attach(files.map((file) => ({ name: file.name, read: () => readAttachment(file) })));
+  const addResult = (card: ResultCard) => attach([{ name: card.title, read: () => resultFile(card) }]);
   const takeDrop = (drop: FileDrop) => {
     setDropping(false);
     void attach(
@@ -110,7 +112,7 @@ export function useImageAttachments(onAdded?: () => void, initial: () => Pending
     void addFiles(files);
   };
 
-  return { images, reading, dropping, addFiles, remove, clear, detach, restore, release, dropTarget, onPaste };
+  return { images, reading, dropping, addFiles, addResult, remove, clear, detach, restore, release, dropTarget, onPaste };
 }
 
 export function DropOverlay() {
@@ -158,10 +160,10 @@ export function ImageStrip({
             </button>
           ) : (
             <>
-              <FileIcon name={image.name} size={18} className="shrink-0 text-muted" />
+              {image.result ? <Database size={16} className="shrink-0 text-muted" /> : <FileIcon name={image.name} size={18} className="shrink-0 text-muted" />}
               <span className="min-w-0">
-                <span className="block truncate text-[12px] text-fg">{image.name}</span>
-                <span className="block text-[11px] text-faint">{formatBytes(image.size)}</span>
+                <span className="block truncate text-[12px] text-fg">{image.result?.title ?? image.name}</span>
+                <span className="block text-[11px] text-faint">{image.result ? `${image.result.environment} · ${rowCount(image.result)}` : formatBytes(image.size)}</span>
               </span>
             </>
           )}

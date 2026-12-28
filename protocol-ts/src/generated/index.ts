@@ -245,6 +245,8 @@ export type { Event } from "./Event";
 export type { EventEnvelope } from "./EventEnvelope";
 export type { EventNotification } from "./EventNotification";
 export type { ExtensionActivity } from "./ExtensionActivity";
+export type { ExtensionAskParams } from "./ExtensionAskParams";
+export type { ExtensionAskResult } from "./ExtensionAskResult";
 export type { ExtensionCallParams } from "./ExtensionCallParams";
 export type { ExtensionChatList } from "./ExtensionChatList";
 export type { ExtensionCommand } from "./ExtensionCommand";

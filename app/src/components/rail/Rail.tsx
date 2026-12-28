@@ -4,6 +4,7 @@
 
 import { ChevronDown, Inbox, PanelLeftOpen, Plus, Repeat, Search, Settings, Users } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useExtensionPages } from "@/extensions";
 import { moveFocus } from "@/lib/arrowKeys";
 import { labelOf } from "@/lib/shortcuts";
 import { shownWorkspace } from "@/lib/workspaceInFront";
@@ -29,6 +30,7 @@ export function Rail() {
   const { groups, visible, shortcuts } = useSidebarList();
   const shown = useApp(shownWorkspace);
   const page = useApp((s) => s.page);
+  const extensionPages = useExtensionPages();
   const over = useApp((s) => s.sidebarOver);
   const rail = useRef<HTMLElement>(null);
   const { tiles, others, menu, menuRow, setMenu, mouse } = useTiles(groups, shown, rail);
@@ -73,6 +75,11 @@ export function Rail() {
         </RailIcon>
         <InboxIcon />
         <AutomationsIcon />
+        {extensionPages.map(({ id, icon: Icon, label, shortcut }) => (
+          <RailIcon key={id} name={label} keys={labelOf(shortcut)} selected={page === id} onClick={() => showPage(id)} data-testid={`rail-${id}`}>
+            <Icon size={17} />
+          </RailIcon>
+        ))}
         <hr className="my-[5px] w-7 shrink-0 border-line-strong" />
         {/* The tiles give way first, down to three of them and half of the next, which fades; then the notices scroll. */}
         <RailScroll className="shrink-[9999]" style={{ minHeight: roomFor(Math.min(tiles.length, 3.5)) }} {...mouse} data-testid="rail-tiles">

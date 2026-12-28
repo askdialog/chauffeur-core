@@ -6,11 +6,13 @@ import { setRegistryClient } from "./extensions/registry";
 import "./index.css";
 import { inBrowserOffice } from "./lib/browserOffice";
 import { deliverFileDrop } from "./lib/fileDrops";
+import { AGENT_SHORT_NAMES, effectiveLoadout, initialChoice } from "./lib/models";
 import { isTauri, nativeFileDrops, onFileDrop, openExternal, onWorkspaceShareLink } from "./lib/native";
 import { errorMessage } from "./lib/rpc";
 import { refuseStrayDrop } from "./lib/strayDrops";
 import { openStrayLink } from "./lib/strayLinks";
 import { client, openCreate, prefillCreate, toast, useApp } from "./state/app";
+import { addToChat, forgetResults, keepResult } from "./state/results";
 import { listenForSlackLinks } from "./lib/slackLinks";
 
 // Extensions' interfaces load from their installed packages and use this app's modules (the
@@ -18,6 +20,18 @@ import { listenForSlackLinks } from "./lib/slackLinks";
 setRegistryClient({
   call: (method, params, workspace, id) => client.call("extensions.call", { id, method, params, workspace }),
   watch: (id, onEvent, onState) => client.watchExtension(id, onEvent, onState),
+  useAgentName: () => {
+    const agent = useApp((s) => initialChoice(effectiveLoadout(s.loadout, s.models), s.chatDefault).agent);
+    // As the daemon has it: Vibe answers no question without tools (`extensions.ask`).
+    return AGENT_SHORT_NAMES[agent === "vibe" ? "claude" : agent];
+  },
+  ask: async (id, question) => {
+    const { text, agent } = await client.call("extensions.ask", { id, ...question });
+    return { text, agent: AGENT_SHORT_NAMES[agent] };
+  },
+  addToChat,
+  keepResult,
+  forgetResults,
 });
 
 // After React's own handlers, which sit on the root: only drops no target accepted get here.

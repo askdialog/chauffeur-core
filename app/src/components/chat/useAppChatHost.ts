@@ -2,7 +2,9 @@
 
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { parseResult } from "@/lib/resultCard";
 import { client, reopenChat, selectChat, setTab, useApp } from "@/state/app";
+import { openResult } from "@/state/results";
 import { getSession } from "@/state/session";
 import type { ChatHost } from "./chatHost";
 
@@ -17,6 +19,11 @@ export function useAppChatHost(): ChatHost {
     () => ({
       attachmentUrl: (workspaceId, attachment) =>
         client.httpUrl(`/attachments/${encodeURIComponent(workspaceId)}/${encodeURIComponent(attachment.file)}`),
+      readResult: async (workspaceId, attachment) => {
+        const { text } = await client.call("files.read", { workspace: workspaceId, path: `.chauffeur/attachments/${attachment.file}` });
+        return parseResult(text ?? "");
+      },
+      openResult,
       chats,
       openChat: (chat) => {
         if (chat.closed) void reopenChat(chat.id);

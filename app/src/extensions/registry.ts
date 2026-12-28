@@ -13,7 +13,13 @@
 
 import { useSyncExternalStore, type ComponentType } from "react";
 import type { EventEnvelope, ExtensionId, ExtensionUi, JsonValue, WorkspaceInfo } from "@chauffeur/protocol";
+import type { ResultCard } from "@/lib/resultCard";
 import { errorMessage, type Lease, type LeaseState } from "@/lib/rpc";
+
+/** All the agent reads: how to answer, and what is asked. */
+export type AgentQuestion = { instructions: string; request: string };
+/** What it wrote, and who it was ("Claude"). */
+export type AgentAnswer = { text: string; agent: string };
 
 /** What an extension's UI may use of Core besides the shared modules. */
 export type ExtensionHost = {
@@ -26,12 +32,28 @@ export type ExtensionHost = {
   call(method: string, params: JsonValue, workspace?: string | null): Promise<JsonValue>;
   /** The extension's own events, while one of its views is open. Returns the unsubscribe. */
   onEvent(handler: (event: JsonValue) => void): () => void;
+  /** The user's default agent, to put a question to (`extensions.ask`): one turn, without tools. */
+  readonly agent: {
+    /** Its short name, as a hook: the default may change while a view shows. */
+    useName(): string;
+    ask(question: AgentQuestion): Promise<AgentAnswer>;
+  };
+  /** The user's chats, for a result one of their agents is to read. */
+  readonly chats: {
+    /** Asks which chat, then puts the result in its composer, as a card. */
+    add(card: ResultCard): void;
+    /** Keeps the result among the last ones, which a composer's "+" offers. */
+    keep(card: ResultCard): void;
+    forget(matches: (origin: JsonValue) => boolean): void;
+  };
 };
 
 /** What an extension's UI adds to Core. */
 export type ExtensionContribution = {
-  /** A view of each workspace (Database). */
+  /** A view of each workspace (Agent context). */
   workspace?: ComponentType<{ workspace: WorkspaceInfo }>;
+  /** A page of the main area, with its entry in the sidebar (Databases); `opened`, the result whose card led to it. */
+  page?: ComponentType<{ opened: ResultCard | null }>;
   /** A view over the whole app (the Office). */
   global?: ComponentType;
   /** The page the browser shows from the extension's restricted listener (the Office). */
@@ -42,10 +64,15 @@ export type ExtensionContribution = {
 
 export type ExtensionSetup = (host: ExtensionHost) => ExtensionContribution;
 
-/** What the registry needs of the daemon connection, given once by the app. */
+/** What the registry needs of the daemon connection and of the app, given once by the app. */
 export type RegistryClient = {
   call(method: string, params: JsonValue, workspace: string | null, id: ExtensionId): Promise<JsonValue>;
   watch(id: ExtensionId, onEvent: (envelope: EventEnvelope) => void, onState: (state: LeaseState) => void): Lease;
+  useAgentName(): string;
+  ask(id: ExtensionId, question: AgentQuestion): Promise<AgentAnswer>;
+  addToChat(card: ResultCard): void;
+  keepResult(card: ResultCard): void;
+  forgetResults(matches: (origin: JsonValue) => boolean, extension: ExtensionId): void;
 };
 
 /** A `<script>` or `<link>` the page holds for a loaded revision. */
@@ -181,14 +208,25 @@ async function load(id: ExtensionId, ui: ExtensionUi, slot: Slot): Promise<Loade
   }
 }
 
+function connected(): RegistryClient {
+  if (!client) throw new Error("Chauffeur is not connected");
+  return client;
+}
+
 function makeHost(id: ExtensionId, ui: ExtensionUi): ExtensionHost {
   return {
     id,
     revision: ui.revision,
     asset: (path) => assetUrl(ui, path),
-    call: (method, params, workspace = null) => {
-      if (!client) return Promise.reject(new Error("Chauffeur is not connected"));
-      return client.call(method, params, workspace, id);
+    call: async (method, params, workspace = null) => connected().call(method, params, workspace, id),
+    agent: {
+      useName: () => connected().useAgentName(),
+      ask: async (question) => connected().ask(id, question),
+    },
+    chats: {
+      add: (card) => connected().addToChat(card),
+      keep: (card) => connected().keepResult(card),
+      forget: (matches) => connected().forgetResults(matches, id),
     },
     onEvent: (handler) => {
       const set = handlers.get(id) ?? new Set();
@@ -320,10 +358,10 @@ function deliver(id: ExtensionId, envelope: EventEnvelope) {
 export function holdLease(id: ExtensionId): () => void {
   let slot = leases.get(id);
   if (!slot) {
-    if (!client) throw new Error("Chauffeur is not connected");
+    const app = connected();
     const created: LeaseSlot = { state: { held: false, error: null }, generation: 0, count: 0, lease: null as unknown as Lease };
     leases.set(id, created);
-    created.lease = client.watch(
+    created.lease = app.watch(
       id,
       (envelope) => deliver(id, envelope),
       (state) => {
