@@ -695,6 +695,7 @@ impl WorkspaceShares {
                 crate::chats::Sender::Guest(suggestion.author.clone()),
             )
             .await;
+        let sent = d.chats.kept(&chat.id, sent);
         if sent.is_err() {
             d.store.suggestion_reopen(id)?;
         }

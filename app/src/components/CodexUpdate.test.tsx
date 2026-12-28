@@ -41,9 +41,10 @@ domTest("a picker with a loaded catalog offers the new model after updating Code
   } finally { call.mockRestore(); start.mockRestore(); subscriptions.mockRestore(); }
 });
 
-domTest("a chat that could not start for a broken Codex reinstalls it, then asks to resend", import.meta.path, async ({ render, click, until }) => {
+domTest("a chat that could not start for a broken Codex reinstalls it, then says to try again", import.meta.path, async ({ render, click, until }) => {
   const { client } = await import("@/state/app");
   const { ReinstallCodexRemedy } = await import("./CodexUpdate");
+  const { UndeliveredContext } = await import("./chat/Undelivered");
   let reinstalled = false;
   let polls = 0;
   const call = spyOn(client, "call").mockImplementation(async (method) => {
@@ -57,14 +58,25 @@ domTest("a chat that could not start for a broken Codex reinstalls it, then asks
     }
     throw new Error("Unexpected RPC " + method);
   });
+  const show = (undelivered: [string, boolean][]) =>
+    render(
+      <UndeliveredContext.Provider value={{ messages: new Map(undelivered), retry: null }}>
+        <ReinstallCodexRemedy />
+      </UndeliveredContext.Provider>,
+    );
   try {
-    await render(<ReinstallCodexRemedy />);
+    await show([["m1", false]]);
     expect(document.body.textContent).toContain("Reinstall Codex");
     await click('[data-testid="reinstall-codex-remedy"] button');
     expect(reinstalled).toBe(true);
     expect(document.body.textContent).toContain("Reinstalling Codex…");
-    await until(() => document.body.textContent?.includes("Codex 2.0 is installed. Resend your message.") === true);
+    await until(() => document.body.textContent === "Codex 2.0 is installed. Try again below.");
     expect(polls).toBeGreaterThan(0);
+    // The message went, or may have: the user is not asked to send it twice.
+    await show([]);
+    expect(document.body.textContent).toBe("Codex 2.0 is installed.");
+    await show([["m1", true]]);
+    expect(document.body.textContent).toBe("Codex 2.0 is installed.");
   } finally { call.mockRestore(); }
 });
 

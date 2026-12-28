@@ -20,6 +20,13 @@ pub enum Error {
     /// A service refuses the credentials the user gave Chauffeur for it: they give others.
     #[error("{0}")]
     Unauthorized(String),
+    /// The agents' process went, or stayed silent, before it answered: what it was asked may be done.
+    #[error("{0}")]
+    Unanswered(String),
+    /// The chat shows the message, but its agent did not get it: it says why, and offers to try
+    /// again (`ChatManager::retry`).
+    #[error("{0}")]
+    Undelivered(String),
     /// The system keyring holds what was asked but stays locked: the user unlocks it and retries.
     #[error("{0}")]
     Locked(String),
@@ -51,8 +58,10 @@ impl Error {
             Error::NotFound(_) => codes::NOT_FOUND,
             Error::Conflict(_) | Error::ConflictWith(..) => codes::CONFLICT,
             Error::BadRequest(_) | Error::BadRequestWith(..) => codes::BAD_REQUEST,
-            Error::Unavailable(_) => codes::UNAVAILABLE,
             Error::Unauthorized(_) => codes::UNAUTHORIZED,
+            Error::Unavailable(_) | Error::Unanswered(_) | Error::Undelivered(_) => {
+                codes::UNAVAILABLE
+            }
             Error::Locked(_) => codes::LOCKED,
             Error::Internal(_) => codes::INTERNAL,
             Error::Remote(error) => return error.clone(),

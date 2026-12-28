@@ -593,6 +593,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::ChatQueueSend(_)
         | ClientCall::ChatInterrupt(_)
         | ClientCall::ChatWithdrawMessage(_)
+        | ClientCall::ChatRetry(_)
         | ClientCall::ChatStopTask(_)
         | ClientCall::ChatMcpConnect(_)
         | ClientCall::ChatContextUsage(_)
@@ -1487,7 +1488,8 @@ fn handle_prs(
                     params.draft,
                     params.instructions.as_deref(),
                 );
-                to_value(daemon.chats.send(&row.id, &prompt).await?)
+                let sent = daemon.chats.send(&row.id, &prompt).await;
+                to_value(daemon.chats.kept(&row.id, sent)?)
             }
             _ => unreachable!("only pull request calls reach this handler"),
         }
@@ -1653,6 +1655,16 @@ fn handle_chat_actions(
                     daemon
                         .chats
                         .withdraw_message(&params.chat, &params.message_id)
+                })
+                .await
+            }
+            ClientCall::ChatRetry(params) => {
+                apart(move || async move {
+                    let retried = daemon
+                        .chats
+                        .retry(&params.chat, params.message_id.as_deref())
+                        .await;
+                    to_value(daemon.chats.kept(&params.chat, retried)?)
                 })
                 .await
             }

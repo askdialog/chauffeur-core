@@ -19,8 +19,8 @@ use chauffeur_protocol::events::{
 use chauffeur_protocol::model::{
     AgentKind, AgentModels, Attachment, BriefState, ChatInfo, ChatKind, ChatProgress, ChatStatus,
     DesignBrief, ImageInput, LoadoutEntry, McpServer, PermissionMode, QueuedMessage,
-    RequestResponse, SendMode, SlashCommand, TurnOutcome, WorkspaceInfo, WorkspaceState,
-    WorktreeOrigin,
+    RequestResponse, SendMode, SlashCommand, TurnOutcome, UndeliveredMessage, WorkspaceInfo,
+    WorkspaceState, WorktreeOrigin,
 };
 use chauffeur_protocol::sidecar::{
     AgentBriefParams, AgentBriefResult, AgentCommandsParams, AgentCommandsResult, AgentForkParams,
@@ -41,7 +41,9 @@ use crate::store::{WorkspaceRow, now};
 use crate::{Daemon, Error, Result, attachments, design};
 
 mod delegated;
+mod undelivered;
 pub(crate) use delegated::AgentCall;
+use undelivered::{Delivery, Lost, Underway};
 
 /// How long a workspace waits for its title before keeping its generated name.
 const TITLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
@@ -160,6 +162,8 @@ pub struct ChatManager {
     /// Messages logged but not handed to the agent yet, waiting for shell commands or an earlier
     /// message: true once the user took one back (`withdraw_message`), and it is never handed over.
     waiting: std::sync::Mutex<HashMap<String, bool>>,
+    /// The messages on their way to their agent, by chat: shown as sent (`undelivered`).
+    underway: std::sync::Mutex<HashMap<String, HashMap<String, Underway>>>,
     /// Held while failed turns are being resumed (`resume_failed_turns`): the app may ask twice
     /// at once (its window takes the focus as the network comes back), and a turn resumes once.
     failed_resume_pass: tokio::sync::Mutex<()>,
@@ -189,18 +193,6 @@ struct RunningShell {
     message_id: Option<String>,
 }
 
-/// A message logged in its chat, for its agent.
-struct Delivery {
-    text: String,
-    attachments: Vec<Attachment>,
-    message_id: String,
-    /// The seq of the user's message before it, and its own.
-    since: i64,
-    sent: i64,
-    /// An agent at work reads it at once (`send_now`), whenever it gets it.
-    read_now: bool,
-}
-
 /// Where the answer to a delegated chat's last task goes (`tool_delegate`).
 enum DelegateWait {
     /// To its parent's `delegate` call, whose wait ends when this drops.
@@ -215,6 +207,9 @@ enum DelegateWait {
 #[derive(Debug)]
 pub enum Sender {
     User,
+    /// The user, whose message has an id already, which it keeps: its client named it
+    /// (`chat_sends`), or it waited in the queue.
+    Named(String),
     /// A guest's suggestion (story 53), the user sent.
     Guest(CommentAuthor),
     /// A delegated chat's answer, once its parent's turn had ended (story 49).
@@ -223,6 +218,29 @@ pub enum Sender {
     MergedPr(MergedPr),
     /// Chauffeur, telling that pull requests of the workspace started conflicting with their base.
     ConflictingPrs(Vec<ConflictingPr>),
+    /// The task of an automation's run, of a review, or of an agent that delegates it (story 49).
+    Task,
+}
+
+impl Sender {
+    fn message_id(&self) -> String {
+        match self {
+            Sender::Named(id) => id.clone(),
+            _ => uuid::Uuid::now_v7().to_string(),
+        }
+    }
+
+    /// What the agent did not get goes before a message the user sent, and no other: nothing is
+    /// sent again by itself.
+    fn takes_along(&self) -> Lost<'static> {
+        match self {
+            Sender::User | Sender::Named(_) | Sender::Guest(_) => Lost::Sure,
+            Sender::DelegatedChat(_)
+            | Sender::MergedPr(_)
+            | Sender::ConflictingPrs(_)
+            | Sender::Task => Lost::Nothing,
+        }
+    }
 }
 
 /// A delegated chat's parent (story 49): the chat whose agent started it, and its tool call.
@@ -239,10 +257,7 @@ const WAKE_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
 
 struct FirstMessage {
     chat_id: String,
-    text: String,
-    attachments: Vec<Attachment>,
-    /// The seq of its event: what the chat held before it is handed over with it.
-    sent: i64,
+    message: Delivery,
 }
 
 impl ChatManager {
@@ -274,6 +289,7 @@ impl ChatManager {
             deliveries: Default::default(),
             delegate_waits: Default::default(),
             waiting: Default::default(),
+            underway: Default::default(),
             failed_resume_pass: Default::default(),
             api_reachable_override: Default::default(),
         }
@@ -337,6 +353,10 @@ impl ChatManager {
             .map(|open| open.iter().cloned().collect())
             .unwrap_or_default();
         chat.open_requests.sort_unstable();
+        if let Some(underway) = self.underway.lock().unwrap().get(&chat.id) {
+            chat.undelivered
+                .retain(|message| !underway.contains_key(&message.message_id));
+        }
         chat
     }
 
@@ -433,7 +453,8 @@ impl ChatManager {
         self.create_in(params, None, None, route).await
     }
 
-    /// Retries an unstarted automatic chat without logging its first message twice.
+    /// Retries an unstarted automatic chat without logging its first message twice: it alone, and
+    /// not once the user took it back.
     pub(crate) async fn retry_first_message(
         &self,
         chat_id: &str,
@@ -443,28 +464,52 @@ impl ChatManager {
         if chat.agent_session_id.is_some() || self.is_live(chat_id) {
             return Ok(chat);
         }
-        let first = self
+        match self.first_message(chat_id)? {
+            Some(first) if self.was_taken_back(chat_id, &first)? => Err(Error::Conflict(
+                "the user took back what its agent was to be asked".into(),
+            )),
+            // Without a session, its agent read nothing: neither one in doubt, nor one from before
+            // Chauffeur kept what an agent did not get.
+            Some(first) => {
+                self.not_received(chat_id, &first, false);
+                self.give_lost(chat_id, Lost::Only(&first)).await
+            }
+            None => self.send_task(chat_id, fallback).await,
+        }
+    }
+
+    /// Whether the user took back what an automatic chat's agent was to be asked.
+    pub(crate) fn task_taken_back(&self, chat_id: &str) -> Result<bool> {
+        match self.first_message(chat_id)? {
+            Some(first) => self.was_taken_back(chat_id, &first),
+            None => Ok(false),
+        }
+    }
+
+    fn first_message(&self, chat_id: &str) -> Result<Option<String>> {
+        let sent = self
             .d()
             .store
-            .events_of_chat(chat_id)?
-            .into_iter()
-            .find_map(|e| match e.event {
-                Event::Chat {
-                    event: ChatEvent::UserMessage { text, .. },
-                    ..
-                } => Some(text),
-                _ => None,
-            });
-        match first {
-            Some(text) => {
-                self.start_session(&chat, Some(text), Vec::new()).await?;
-                self.current(chat_id)
-            }
-            None => {
-                self.send_with(chat_id, fallback, &[], SendMode::Steer)
-                    .await
-            }
-        }
+            .events_of_type_after(chat_id, "user_message", 0)?;
+        Ok(sent.into_iter().find_map(|sent| match sent.event {
+            Event::Chat {
+                event: ChatEvent::UserMessage { message_id, .. },
+                ..
+            } => message_id,
+            _ => None,
+        }))
+    }
+
+    fn was_taken_back(&self, chat_id: &str, message_id: &str) -> Result<bool> {
+        let taken_back =
+            self.d()
+                .store
+                .events_of_type_after(chat_id, "user_message_withdrawn", 0)?;
+        Ok(taken_back.into_iter().any(|taken_back| {
+            matches!(taken_back.event, Event::Chat {
+                event: ChatEvent::UserMessageWithdrawn { message_id: id }, ..
+            } if id == message_id)
+        }))
     }
 
     /// Creates a chat; a delegated chat with its `parent`.
@@ -616,6 +661,7 @@ impl ChatManager {
             brand: None,
             last_turn_error: None,
             open_requests: Vec::new(),
+            undelivered: Vec::new(),
         };
         let chat = ChatInfo {
             last_activity_at: Some(chat.created_at.clone()),
@@ -682,6 +728,26 @@ impl ChatManager {
     /// no chat yet gets one.
     pub async fn send(&self, key: &str, text: &str) -> Result<ChatInfo> {
         self.send_with(key, text, &[], SendMode::Steer).await
+    }
+
+    /// Whether the chat shows a message of this id, or keeps it for after the agent's turn.
+    pub(crate) fn holds(&self, chat_id: &str, message_id: &str) -> Result<bool> {
+        let d = self.d();
+        if (d.store.queue_of(chat_id)?.iter()).any(|queued| queued.id == message_id) {
+            return Ok(true);
+        }
+        let shown = d.store.events_of_type_after(chat_id, "user_message", 0)?;
+        Ok(shown.into_iter().any(|shown| {
+            matches!(shown.event, Event::Chat {
+                event: ChatEvent::UserMessage { message_id: Some(id), .. }, ..
+            } if id == message_id)
+        }))
+    }
+
+    /// Sends a task no user sent (`Sender::Task`).
+    pub(crate) async fn send_task(&self, key: &str, text: &str) -> Result<ChatInfo> {
+        self.send_from(key, text, &[], SendMode::Steer, Sender::Task)
+            .await
     }
 
     /// Sends a user message with images, saved in the workspace's notes folder first.
@@ -761,7 +827,7 @@ impl ChatManager {
             attachments::save(&workspace.path, images, attachments::Accept::Files)?
         };
         let message = || QueuedMessage {
-            id: uuid::Uuid::now_v7().to_string(),
+            id: from.message_id(),
             text: text.to_string(),
             attachments: attachments.clone(),
             created_at: now(),
@@ -821,7 +887,8 @@ impl ChatManager {
             attachments::moved_to(&d.workspaces.row(&chat.workspace_id)?.path, attachments);
         self.touch(&chat.id);
         let queued = matches!(chat.status, ChatStatus::Working | ChatStatus::NeedsInput);
-        let message_id = uuid::Uuid::now_v7().to_string();
+        let lost = from.takes_along();
+        let message_id = from.message_id();
         self.name_workspace_from(&chat.workspace_id, text);
         if let Err(error) = d.store.count_turn(&chat.workspace_id) {
             tracing::warn!(%error, workspace = chat.workspace_id, "could not count the message");
@@ -829,8 +896,9 @@ impl ChatManager {
         if chat.brief.is_some() {
             self.drop_brief(&chat.id)?;
         }
-        // Right before the message is logged: the commands running now end as its own.
         let since = self.last_seq(&chat.id, "user_message")?;
+        self.track(&chat.id, &message_id)?;
+        // Right before the message is logged: the commands running now end as its own.
         let waits = self.claim_shells(&chat.id, &message_id);
         let sent = d
             .events
@@ -886,7 +954,9 @@ impl ChatManager {
         });
         if !waits && before_handed {
             let _handed = handed;
-            return self.hand_over(&chat.id, message, admission).await;
+            return self
+                .hand_over(&chat.id, Some(message), lost, &admission)
+                .await;
         }
         // Seen handed over, it is not to be waited for: tokio panics on a channel read twice.
         let before = before.filter(|_| !before_handed);
@@ -905,36 +975,35 @@ impl ChatManager {
             if withdrawn == Some(true) {
                 return;
             }
-            if let Err(error) = d.chats.hand_over(&chat.id, message, admission).await {
+            let handed = d
+                .chats
+                .hand_over(&chat.id, Some(message), lost, &admission)
+                .await;
+            if let Err(error) = handed {
                 tracing::warn!(%error, chat = chat.id, "could not hand a message to the agent");
-                d.chats.notice(
-                    &chat,
-                    NoticeLevel::Error,
-                    format!("Could not send your message: {error}"),
-                );
             }
         });
         self.current(&chat_id)
     }
 
-    /// Gives a logged message to the agent, with the shell commands it hands over.
-    async fn hand_over(
+    /// Gives a logged message to the agent, with the shell commands it hands over, for a caller
+    /// that holds the chat's agent lock. `alone`: no other goes right before it, which would have
+    /// told the agent the conversation. Whether the agent keeps it for its next step.
+    async fn give(
         &self,
         chat_id: &str,
-        message: Delivery,
-        admission: crate::workspace_execution::Admission,
-    ) -> Result<ChatInfo> {
-        let d = self.d();
-        let lock = self.agent_lock(chat_id);
-        let guard = lock.lock().await;
+        message: &Delivery,
+        alone: bool,
+        admission: &crate::workspace_execution::Admission,
+    ) -> Result<bool> {
         let chat = self.current(chat_id)?;
         let Delivery {
             text,
             attachments,
             message_id,
             ..
-        } = &message;
-        let commands = self.shell_commands_of(&chat.id, &message)?;
+        } = message;
+        let commands = self.shell_commands_of(&chat.id, message)?;
         if self.is_live(&chat.id)
             && chat.status == ChatStatus::Idle
             && self.stale_briefing.lock().unwrap().contains(&chat.id)
@@ -950,13 +1019,16 @@ impl ChatManager {
             .with_moved(&chat, crate::chat_shell::with_commands(&commands, &text))
             .await;
         let (text, imported) = self.with_import_note(&chat, text);
-        let text = self.with_handoff(&chat, text, message.sent)?;
+        let text = match alone {
+            true => self.with_handoff(&chat, text, message.sent)?,
+            false => text,
+        };
         let text = &text;
         self.ensure_ollama(&chat).await?;
         let mut sent = false;
         if self.is_live(&chat.id) {
-            sent = d
-                .chats
+            self.asked(&chat.id, message_id);
+            let given = self
                 .sidecar
                 .call(SidecarCall::SessionSend(SessionSendParams {
                     chat_id: chat.id.clone(),
@@ -964,8 +1036,17 @@ impl ChatManager {
                     attachments: attachments.clone(),
                     message_id: Some(message_id.clone()),
                 }))
-                .await
-                .is_ok();
+                .await;
+            // It may have the message: another session would read it twice.
+            if let Err(error @ Error::Unanswered(_)) = given {
+                self.notice(
+                    &chat,
+                    NoticeLevel::Warning,
+                    format!("the agent may not have got your message: {error}"),
+                );
+                return Err(error);
+            }
+            sent = given.is_ok();
             // The session died since: start it again.
             if !sent {
                 self.live.lock().unwrap().remove(&chat.id);
@@ -976,6 +1057,7 @@ impl ChatManager {
                 &chat,
                 Some(text.to_string()),
                 attachments.clone(),
+                Some(message_id.clone()),
                 admission,
             )
             .await?;
@@ -983,19 +1065,10 @@ impl ChatManager {
         self.told_what_moved(&chat, moved);
         self.told_where_it_lives(&chat, imported);
         crate::user_changes::told(&chat.id, said);
-        drop(guard);
         // Codex takes a steer in at once: nothing waits.
-        let waits = sent
+        Ok(sent
             && matches!(chat.status, ChatStatus::Working | ChatStatus::NeedsInput)
-            && chat.agent != AgentKind::Codex;
-        // Should it fail, the message went all the same, and shows a "Send now" of its own.
-        if message.read_now
-            && waits
-            && let Err(error) = self.send_now(&chat.id).await
-        {
-            tracing::warn!(%error, chat = chat.id, "could not have a queued message read at once");
-        }
-        self.current(&chat.id)
+            && chat.agent != AgentKind::Codex)
     }
 
     /// `text` after where an imported chat's repos now live, when its agent was not told; with
@@ -1045,7 +1118,8 @@ impl ChatManager {
     }
 
     /// A message after the conversation a fork's agent never had (what the chat held before the
-    /// message's event, `sent`), until that agent has a session of its own.
+    /// message's event, `sent`), until that agent has a session of its own. Not what no agent got
+    /// yet, given as messages.
     fn with_handoff(&self, chat: &ChatInfo, mut text: String, sent: i64) -> Result<String> {
         let Some(from) = chat.forked_from_agent else {
             return Ok(text);
@@ -1053,8 +1127,13 @@ impl ChatManager {
         if chat.agent_session_id.is_some() {
             return Ok(text);
         }
-        let before: Vec<ChatEvent> = self
-            .d()
+        let d = self.d();
+        let recorded = d.store.chat(&chat.id)?.map(|chat| chat.undelivered);
+        let given_apart = |event: &ChatEvent| {
+            matches!(event, ChatEvent::UserMessage { message_id: Some(id), .. }
+                if recorded.iter().flatten().any(|message| message.message_id == *id))
+        };
+        let before: Vec<ChatEvent> = d
             .store
             .events_of_chat(&chat.id)?
             .into_iter()
@@ -1063,6 +1142,7 @@ impl ChatManager {
                 Event::Chat { event, .. } => Some(event),
                 _ => None,
             })
+            .filter(|event| !given_apart(event))
             .collect();
         if let Some(handoff) = handoff(from, chat.agent, &before) {
             text.insert_str(0, &handoff);
@@ -1103,15 +1183,17 @@ impl ChatManager {
             .queue_take(&chat.id, id)?
             .ok_or_else(|| Error::not_found(format!("queued message {id}")))?;
         self.publish_queue(&chat)?;
-        self.deliver_admitted(
-            &chat,
-            &message.text,
-            message.attachments,
-            Sender::User,
-            admission,
-            true,
-        )
-        .await
+        let sent = self
+            .deliver_admitted(
+                &chat,
+                &message.text,
+                message.attachments,
+                Sender::Named(message.id),
+                admission,
+                true,
+            )
+            .await;
+        self.kept(&chat.id, sent)
     }
 
     /// After a turn that completed, the first queued message runs as the next turn. A short
@@ -1144,7 +1226,7 @@ impl ChatManager {
                     &chat,
                     &message.text,
                     message.attachments,
-                    Sender::User,
+                    Sender::Named(message.id),
                     admission,
                     false,
                 )
@@ -1219,23 +1301,15 @@ impl ChatManager {
         Err(error)
     }
 
-    async fn start_session(
-        &self,
-        chat: &ChatInfo,
-        prompt: Option<String>,
-        attachments: Vec<Attachment>,
-    ) -> Result<()> {
-        let admission = self.d().execution.admit(&chat.workspace_id)?;
-        self.start_session_admitted(chat, prompt, attachments, admission)
-            .await
-    }
-
+    /// Starts or resumes a chat's session on `prompt`: a message of the chat with its `message_id`,
+    /// Chauffeur's own without one.
     async fn start_session_admitted(
         &self,
         chat: &ChatInfo,
         prompt: Option<String>,
         attachments: Vec<Attachment>,
-        _admission: crate::workspace_execution::Admission,
+        message_id: Option<String>,
+        _admission: &crate::workspace_execution::Admission,
     ) -> Result<()> {
         self.require_native_context(&chat.id)?;
         let d = self.d();
@@ -1250,20 +1324,53 @@ impl ChatManager {
         self.ensure_ollama(chat).await?;
         if self.is_live(&chat.id) {
             if let Some(text) = prompt {
+                if let Some(message_id) = &message_id {
+                    self.asked(&chat.id, message_id);
+                }
                 self.sidecar
                     .call(SidecarCall::SessionSend(SessionSendParams {
                         chat_id: chat.id.clone(),
                         text,
                         attachments,
-                        message_id: None,
+                        message_id,
                     }))
                     .await?;
             }
             return Ok(());
         }
-        let workspace = d.workspaces.row(&chat.workspace_id)?;
         let chat = self.current(&chat.id)?;
         self.set_status(&chat, ChatStatus::Starting);
+        let opened = self
+            .open_session(&chat, prompt, attachments, message_id)
+            .await;
+        let Err(error) = opened else { return Ok(()) };
+        // The daemon stops under the start: the chat stays starting, for the next daemon to see the
+        // cut turn, as the sidecar's exit leaves a working one.
+        if d.shutdown.is_cancelled() {
+            return Err(error);
+        }
+        // A Codex missing or that no longer runs is offered its reinstall.
+        let remedy = (chat.agent == AgentKind::Codex && d.codex_cli.broken(&d).await)
+            .then_some(TurnRemedy::ReinstallCodex);
+        self.notice_with(
+            &chat,
+            NoticeLevel::Error,
+            format!("could not start the agent: {error:#}"),
+            remedy,
+        );
+        self.set_status(&chat, ChatStatus::Error);
+        Err(error)
+    }
+
+    async fn open_session(
+        &self,
+        chat: &ChatInfo,
+        prompt: Option<String>,
+        attachments: Vec<Attachment>,
+        message_id: Option<String>,
+    ) -> Result<()> {
+        let d = self.d();
+        let workspace = d.workspaces.row(&chat.workspace_id)?;
         // Tickets never read from Linear (it failed, or was off, when they were attached): read
         // now, or the agent is told why it starts without them.
         if let Some(unread) = d.workspaces.ensure_briefing(&chat.workspace_id).await
@@ -1274,7 +1381,7 @@ impl ChatManager {
                 _ => ("tickets", "their"),
             };
             self.notice(
-                &chat,
+                chat,
                 NoticeLevel::Warning,
                 format!(
                     "Could not read the Linear {noun} {} ({}): the agent starts without {pronoun} content. Refresh the tickets in the workspace header, or run `chauffeur ticket refresh`, to try again.",
@@ -1289,15 +1396,10 @@ impl ChatManager {
         self.stale_briefing.lock().unwrap().remove(&chat.id);
         // A design chat's agent starts in its own folder, the one place it may write.
         let design_dir = match chat.kind {
-            ChatKind::Design => match design::folder_of(&d, &workspace.path, &chat) {
-                Ok(dir) => Some(dir),
-                Err(error) => {
-                    let message = format!("could not make the chat's design folder: {error}");
-                    self.notice(&chat, NoticeLevel::Error, message.clone());
-                    self.set_status(&chat, ChatStatus::Error);
-                    return Err(Error::Internal(anyhow::anyhow!(message)));
-                }
-            },
+            ChatKind::Design => Some(
+                design::folder_of(&d, &workspace.path, chat)
+                    .context("could not make the chat's design folder")?,
+            ),
             ChatKind::Chat => None,
         };
         let mut env = d.workspaces.agent_env(&workspace, design_dir.is_some())?;
@@ -1305,23 +1407,15 @@ impl ChatManager {
         // An exploration's Claude Code keeps its temporary files, and its sandboxed commands
         // theirs, in a folder of the exploration's own, removed at archive and promote.
         if workspace.explore && chat.agent == AgentKind::Claude {
-            let tmp = match crate::explore_tmp::ensure(&d.paths.explore_tmp_root, &workspace.id) {
-                Ok(tmp) => tmp,
-                Err(error) => {
-                    let message =
-                        format!("could not make the exploration's temporary folder: {error}");
-                    self.notice(&chat, NoticeLevel::Error, message.clone());
-                    self.set_status(&chat, ChatStatus::Error);
-                    return Err(Error::Internal(anyhow::anyhow!(message)));
-                }
-            };
+            let tmp = crate::explore_tmp::ensure(&d.paths.explore_tmp_root, &workspace.id)
+                .context("could not make the exploration's temporary folder")?;
             env.insert(
                 "CLAUDE_CODE_TMPDIR".into(),
                 tmp.to_string_lossy().into_owned(),
             );
         }
         crate::ollama::codex_env(&d.paths.home, chat.agent, chat.model.as_deref(), &mut env)?;
-        let brands = crate::brands::of_chat(&d, &chat);
+        let brands = crate::brands::of_chat(&d, chat);
         let settings = d.settings.get();
         // The workspace's repos: their clones are guarded and their memories given in every chat;
         // their local allow rules are a Claude session's only.
@@ -1330,7 +1424,7 @@ impl ChatManager {
             AgentKind::Claude => &workspace_repos,
             AgentKind::Codex | AgentKind::Vibe => &[],
         };
-        let automation = Box::pin(crate::proposals::guard(&d, &chat)).await;
+        let automation = Box::pin(crate::proposals::guard(&d, chat)).await;
         let params = SessionStartParams {
             launch_id: None,
             chat_id: chat.id.clone(),
@@ -1375,7 +1469,7 @@ impl ChatManager {
             source_clones: {
                 // An imported chat's: also the checkouts its session stood or wrote in.
                 let mut clones = source_clones(&d, &workspace_repos).await;
-                clones.extend(crate::claudecode::resume::guarded(&d, &chat, &clones));
+                clones.extend(crate::claudecode::resume::guarded(&d, chat, &clones));
                 clones
             },
             board_file: design_dir.is_none().then(|| {
@@ -1387,10 +1481,10 @@ impl ChatManager {
             env,
             append_system_prompt: system_prompt(
                 &workspace,
-                &chat,
+                chat,
                 design_dir.as_deref().map(|dir| (dir, chat.agent)),
                 brands.as_ref(),
-                self.subagent_notice(&chat).as_deref(),
+                self.subagent_notice(chat).as_deref(),
                 tool_notices(chat.agent, design_dir.is_some()),
                 &settings,
             ),
@@ -1408,6 +1502,7 @@ impl ChatManager {
             design_dir,
             prompt,
             prompt_attachments: attachments,
+            prompt_message_id: message_id.clone(),
             prompt_suggestions: settings.prompt_suggestions,
             always_allow: always_allowed(&d.store, &chat.id),
             // One level of delegation: a delegated chat answers its parent, it delegates nothing.
@@ -1418,39 +1513,22 @@ impl ChatManager {
         // own MCP servers.
         self.effective_modes.lock().unwrap().remove(&chat.id);
         self.mcp_servers.lock().unwrap().remove(&chat.id);
-        match self
+        if let Some(message_id) = message_id {
+            self.asked(&chat.id, &message_id);
+        }
+        let started = self
             .sidecar
             .call(SidecarCall::SessionStart(Box::new(params)))
-            .await
-        {
-            Ok(started) => {
-                self.record_memory_given(&chat, &workspace_repos, started);
-                self.live.lock().unwrap().insert(chat.id.clone());
-                // The first turn's `turn_started` moves the status on; without a prompt the
-                // session simply waits.
-                let current = self.current(&chat.id)?;
-                if current.status == ChatStatus::Starting {
-                    self.set_status(&current, ChatStatus::Idle);
-                }
-                Ok(())
-            }
-            // The daemon stops under the start: the chat stays starting, for the next daemon to
-            // see the cut turn, as the sidecar's exit leaves a working one.
-            Err(error) if d.shutdown.is_cancelled() => Err(error),
-            Err(error) => {
-                // A Codex missing or that no longer runs is offered its reinstall.
-                let remedy = (chat.agent == AgentKind::Codex && d.codex_cli.broken(&d).await)
-                    .then_some(TurnRemedy::ReinstallCodex);
-                self.notice_with(
-                    &chat,
-                    NoticeLevel::Error,
-                    format!("could not start the agent: {error}"),
-                    remedy,
-                );
-                self.set_status(&chat, ChatStatus::Error);
-                Err(error)
-            }
+            .await?;
+        self.record_memory_given(chat, &workspace_repos, started);
+        self.live.lock().unwrap().insert(chat.id.clone());
+        // The first turn's `turn_started` moves the status on; without a prompt the session simply
+        // waits.
+        let current = self.current(&chat.id)?;
+        if current.status == ChatStatus::Starting {
+            self.set_status(&current, ChatStatus::Idle);
         }
+        Ok(())
     }
 
     /// Records what the session said it was given of each repo's memory. A session that says
@@ -1508,9 +1586,9 @@ impl ChatManager {
         self.current(&chat.id)
     }
 
-    /// Takes back a message sent while the agent works, before the agent read it: one still
-    /// waiting here for the user's shell commands is never handed over; one the agent holds is
-    /// taken back from it, where its agent can (`session.withdraw`). Either way the chat logs
+    /// Takes back a message the agent has not read: one still waiting here for the user's shell
+    /// commands, or that the agent did not get, is never handed over; one the agent holds is taken
+    /// back from it, where its agent can (`session.withdraw`). Either way the chat logs
     /// `user_message_withdrawn`.
     pub async fn withdraw_message(
         &self,
@@ -1518,15 +1596,15 @@ impl ChatManager {
         message_id: &str,
     ) -> Result<WithdrawMessageResult> {
         let chat = self.resolve(key)?;
-        if let Some(withdrawn) = self.waiting.lock().unwrap().get_mut(message_id) {
-            *withdrawn = true;
-            self.d().events.chat(
-                &chat.workspace_id,
-                &chat.id,
-                ChatEvent::UserMessageWithdrawn {
-                    message_id: message_id.to_string(),
-                },
-            );
+        let waits = match self.waiting.lock().unwrap().get_mut(message_id) {
+            Some(withdrawn) => {
+                *withdrawn = true;
+                true
+            }
+            None => false,
+        };
+        if waits || self.forget_lost(&chat.id, message_id)? {
+            self.take_back(&chat, message_id);
             return Ok(WithdrawMessageResult { withdrawn: true });
         }
         if !self.is_live(&chat.id) {
@@ -2095,8 +2173,11 @@ impl ChatManager {
     }
 
     /// The chat no longer resumes its session, one of `from`'s: its next agent starts afresh, given
-    /// the conversation as text.
+    /// the conversation as text, the messages in doubt with it.
     fn leave_session(&self, chat: &mut ChatInfo, from: AgentKind) -> Result<()> {
+        self.d()
+            .store
+            .change_undelivered(&chat.id, |messages| messages.retain(|m| !m.in_doubt))?;
         chat.forked_from_agent = Some(from);
         chat.agent_session_id = None;
         self.stale_briefing.lock().unwrap().remove(&chat.id);
@@ -2170,9 +2251,15 @@ impl ChatManager {
         d.events.registry(RegistryEvent::ChatUpserted {
             chat: self.as_seen(chat.clone()),
         });
+        // Its first agent never got what it was asked: this one starts on it.
+        if self.lacks_messages(&chat.id)? {
+            self.give_in_order(&chat.id, None, Lost::Sure, &admission)
+                .await?;
+            return Ok(());
+        }
         let (prompt, told) = self.with_notes(&chat, prompt);
         let prompt = self.with_handoff(&chat, prompt, i64::MAX)?;
-        self.start_session_admitted(&chat, Some(prompt), Vec::new(), admission)
+        self.start_session_admitted(&chat, Some(prompt), Vec::new(), None, &admission)
             .await?;
         crate::user_changes::told(&chat.id, told);
         Ok(())
@@ -2206,6 +2293,14 @@ impl ChatManager {
             ChatEvent::McpStatus { servers } => return self.mcp_status(chat, servers),
             ChatEvent::AccountLost { message } => {
                 return d.usage.account_lost(&d, chat.agent, message);
+            }
+            ChatEvent::UserMessageUndelivered {
+                message_id,
+                in_doubt,
+            } => return self.not_received(&chat.id, &message_id, in_doubt),
+            ChatEvent::UserMessageDelivered { ref message_id }
+            | ChatEvent::UserMessageWithdrawn { ref message_id } => {
+                self.settled(&chat.id, message_id)
             }
             _ => {}
         }
@@ -2871,6 +2966,7 @@ impl ChatManager {
         self.live.lock().unwrap().clear();
         self.pending.lock().unwrap().clear();
         self.in_turn.lock().unwrap().clear();
+        self.sessions_gone();
         let with_tasks: Vec<String> = self.tasks.lock().unwrap().keys().cloned().collect();
         for chat_id in with_tasks {
             self.end_tasks(&chat_id, "The agent process stopped");
@@ -2935,13 +3031,30 @@ impl ChatManager {
             {
                 continue;
             }
+            let starting = chat.status == ChatStatus::Starting;
+            // Its message is still on its way, or its start fails with the agents' process and says
+            // so itself.
+            if starting
+                && (self.underway.lock().unwrap().contains_key(&chat.id)
+                    || self.start_lock(&chat.id).try_lock().is_err())
+            {
+                continue;
+            }
             let again = self.forget_auto_resume(&chat.id);
+            // What waits is then the user's message, not a turn to resume.
+            let unread = self.cut_before_it_read(&chat).unwrap_or_default();
             let resumes = resume
                 && !again
+                && unread.is_none()
                 && chat.status != ChatStatus::NeedsInput
                 && chat.agent_session_id.is_some();
             let message = if resumes {
                 format!("{why}: the agent resumes its turn")
+            } else if let Some(in_doubt) = unread {
+                match in_doubt {
+                    true => format!("{why}: it may not have got your message"),
+                    false => format!("{why} before it got your message"),
+                }
             } else if again {
                 format!(
                     "{why} again before the agent's resumed turn ended; send a message to resume"
@@ -2976,6 +3089,37 @@ impl ChatManager {
         }
     }
 
+    /// Whether an agent that was cut did not get the message it was to work on, or may not have
+    /// (true): the last one sent since a turn ended, before the one under way began if any did. None
+    /// when it has a turn to resume, as it has once one began on a message in doubt.
+    fn cut_before_it_read(&self, chat: &ChatInfo) -> Result<Option<bool>> {
+        let ended = self.last_seq(&chat.id, "turn_ended")?;
+        let began = self.last_seq(&chat.id, "turn_started")?;
+        let in_turn = began > ended;
+        let sent = self
+            .d()
+            .store
+            .events_of_type_after(&chat.id, "user_message", ended)?;
+        let asked = sent
+            .into_iter()
+            .rfind(|message| !in_turn || message.seq < Some(began));
+        let Some(Event::Chat {
+            event:
+                ChatEvent::UserMessage {
+                    message_id: Some(asked),
+                    ..
+                },
+            ..
+        }) = asked.map(|message| message.event)
+        else {
+            return Ok(None);
+        };
+        let lost = chat.undelivered.iter().find(|m| m.message_id == asked);
+        Ok(lost
+            .map(|message| message.in_doubt)
+            .filter(|in_doubt| !(in_turn && *in_doubt)))
+    }
+
     /// Closes the permission requests, questions and elicitations a cut session left open: their
     /// cards would stay answerable on screen, and no answer could reach a session that is gone.
     fn cancel_open_requests(&self, chat: &ChatInfo) {
@@ -3006,7 +3150,7 @@ impl ChatManager {
                 let prompt = d.chats.resume_prompt(&chat.id)?;
                 let (prompt, said) = d.chats.with_notes(&chat, &prompt);
                 d.chats
-                    .start_session_admitted(&chat, Some(prompt), Vec::new(), admission)
+                    .start_session_admitted(&chat, Some(prompt), Vec::new(), None, &admission)
                     .await?;
                 crate::user_changes::told(&chat.id, said);
                 Ok::<_, Error>(())
@@ -3095,8 +3239,9 @@ impl ChatManager {
     }
 
     /// The idle chats whose last turn failed on an error that trying again could cure, with no
-    /// message of the user's since and not resumed yet for the last one. Not a run that waits for
-    /// the user to send it on with another model, nor one on its way there.
+    /// message of the user's since and not resumed yet for the last one. Not one whose agent did
+    /// not get a message, which is the user's to send, nor a run that waits for them to send it on
+    /// with another model, nor one on its way there.
     fn failed_turns(&self) -> Result<Vec<FailedTurn>> {
         let d = self.d();
         let mut found = Vec::new();
@@ -3128,6 +3273,7 @@ impl ChatManager {
             if !is_retryable(error)
                 || asked > failed.seq.unwrap_or(0)
                 || d.store.kv_get(&key)?.as_deref() == Some(&asked.to_string())
+                || self.lacks_messages(&chat.id)?
                 || crate::routines::waits_to_be_sent_on(&d, &chat)?
             {
                 continue;
@@ -3192,7 +3338,7 @@ impl ChatManager {
                 let (prompt, moved) = d.chats.with_moved(&chat, prompt).await;
                 let (prompt, imported) = d.chats.with_import_note(&chat, prompt);
                 d.chats
-                    .start_session_admitted(&chat, Some(prompt), Vec::new(), admission)
+                    .start_session_admitted(&chat, Some(prompt), Vec::new(), None, &admission)
                     .await?;
                 d.chats.told_what_moved(&chat, moved);
                 d.chats.told_where_it_lives(&chat, imported);
@@ -3321,12 +3467,13 @@ impl ChatManager {
         match route {
             ModelRoute::Unavailable(reason) => {
                 if prompt.is_some() || !images.is_empty() {
-                    self.record_first_message(
+                    let first = self.record_first_message(
                         chat,
                         workspace,
                         prompt.unwrap_or_default().into(),
                         images,
                     )?;
+                    self.not_received(&chat.id, &first.message_id, false);
                     self.set_status(chat, ChatStatus::Error);
                 }
                 self.notice(chat, NoticeLevel::Error, reason);
@@ -3364,9 +3511,12 @@ impl ChatManager {
         workspace: &WorkspaceRow,
         text: String,
         images: &[ImageInput],
-    ) -> Result<FirstMessage> {
+    ) -> Result<Delivery> {
         let d = self.d();
         let attachments = attachments::save(&workspace.path, images, attachments::Accept::Files)?;
+        let message_id = uuid::Uuid::now_v7().to_string();
+        let since = self.last_seq(&chat.id, "user_message")?;
+        self.track(&chat.id, &message_id)?;
         if let Err(error) = d.store.count_turn(&chat.workspace_id) {
             tracing::warn!(%error, workspace = chat.workspace_id, "could not count the message");
         }
@@ -3379,7 +3529,7 @@ impl ChatManager {
                     text: text.clone(),
                     queued: false,
                     attachments: (!attachments.is_empty()).then(|| attachments.clone()),
-                    message_id: Some(uuid::Uuid::now_v7().to_string()),
+                    message_id: Some(message_id.clone()),
                     suggested_by: None,
                     delegated_answer: None,
                     merged_pr: None,
@@ -3388,11 +3538,13 @@ impl ChatManager {
             )
             .seq
             .unwrap_or(i64::MAX);
-        Ok(FirstMessage {
-            chat_id: chat.id.clone(),
+        Ok(Delivery {
             text,
             attachments,
+            message_id,
+            since,
             sent,
+            read_now: false,
         })
     }
 
@@ -3404,7 +3556,11 @@ impl ChatManager {
         images: &[ImageInput],
     ) -> Result<()> {
         let d = self.d();
-        let first = self.record_first_message(chat, workspace, text, images)?;
+        let message = self.record_first_message(chat, workspace, text, images)?;
+        let first = FirstMessage {
+            chat_id: chat.id.clone(),
+            message,
+        };
         self.first_messages
             .lock()
             .unwrap()
@@ -3414,6 +3570,7 @@ impl ChatManager {
         // A creation that failed meanwhile took the chat away, maybe after it forgot the first
         // messages: this one would be kept for nothing.
         if d.store.chat(&chat.id)?.is_none() {
+            self.underway.lock().unwrap().remove(&chat.id);
             let mut all = self.first_messages.lock().unwrap();
             if let Some(firsts) = all.get_mut(&workspace.id) {
                 firsts.retain(|first| first.chat_id != chat.id);
@@ -3439,20 +3596,24 @@ impl ChatManager {
         let Ok(workspace) = d.workspaces.row(workspace_id) else {
             return;
         };
-        for first in firsts {
-            let Ok(chat) = self.current(&first.chat_id) else {
-                continue;
+        for FirstMessage { chat_id, message } in firsts {
+            self.name_workspace_from(workspace_id, &message.text);
+            let message = Delivery {
+                attachments: attachments::moved_to(&workspace.path, message.attachments),
+                ..message
             };
-            self.name_workspace_from(workspace_id, &first.text);
-            let attachments = attachments::moved_to(&workspace.path, first.attachments);
-            let text = self
-                .with_handoff(&chat, first.text.clone(), first.sent)
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%error, chat = chat.id, "could not read the conversation to hand over");
-                    first.text
-                });
-            if let Err(error) = self.start_session(&chat, Some(text), attachments).await {
-                tracing::warn!(%error, chat = chat.id, "the first message could not start the agent");
+            let handed = match d.execution.admit(workspace_id) {
+                Ok(admission) => {
+                    self.hand_over(&chat_id, Some(message), Lost::Sure, &admission)
+                        .await
+                }
+                Err(error) => {
+                    self.not_received(&chat_id, &message.message_id, false);
+                    Err(error)
+                }
+            };
+            if let Err(error) = handed {
+                tracing::warn!(%error, chat = chat_id, "the first message could not start the agent");
             }
         }
         for chat in d.store.chats_of(workspace_id).unwrap_or_default() {
@@ -3475,7 +3636,10 @@ impl ChatManager {
             .remove(workspace_id)
             .unwrap_or_default()
             .into_iter()
-            .map(|first| first.chat_id)
+            .map(|first| {
+                self.not_received(&first.chat_id, &first.message.message_id, false);
+                first.chat_id
+            })
             .collect();
         // Opened meanwhile: starting, where the archive left the others closed.
         let opened: Vec<ChatInfo> = d
@@ -3492,7 +3656,7 @@ impl ChatManager {
                 self.notice(
                     &chat,
                     NoticeLevel::Warning,
-                    "The workspace could not be restored before the agent got the messages sent here: send them again once it is back".into(),
+                    "The workspace could not be restored before the agent got the messages sent here: they go with your next one, once it is back".into(),
                 );
             }
         }
@@ -3500,7 +3664,11 @@ impl ChatManager {
 
     /// A creation that failed: its chats' first messages go with it.
     pub fn forget_creation(&self, workspace_id: &str) {
-        self.first_messages.lock().unwrap().remove(workspace_id);
+        let firsts = self.first_messages.lock().unwrap().remove(workspace_id);
+        let mut underway = self.underway.lock().unwrap();
+        for first in firsts.into_iter().flatten() {
+            underway.remove(&first.chat_id);
+        }
     }
 
     fn touch(&self, chat_id: &str) {
@@ -3711,7 +3879,12 @@ impl ChatManager {
                 self.live.lock().unwrap().remove(&id);
                 chat
             };
-            match self.start_session(&stopped, None, Vec::new()).await {
+            let started = async {
+                let admission = self.d().execution.admit(&stopped.workspace_id)?;
+                self.start_session_admitted(&stopped, None, Vec::new(), None, &admission)
+                    .await
+            };
+            match started.await {
                 Ok(()) => restarted.push(id),
                 Err(error) => tracing::warn!(%error, chat = %id, "could not restart a session"),
             }
@@ -4339,6 +4512,7 @@ impl ChatManager {
             brand: None,
             last_turn_error: None,
             open_requests: Vec::new(),
+            undelivered: Vec::new(),
         };
         let origin = crate::claudecode::resume::origin_entry(&chat.id, origin)?;
         let inserted = d.events.store_and_announce(|| {
@@ -4509,6 +4683,7 @@ impl ChatManager {
                 .filter(|_| source.kind == ChatKind::Chat),
             last_turn_error: None,
             open_requests: Vec::new(),
+            undelivered: self.undelivered_in_fork(&source, up_to, across)?,
         };
         let Some(copied) =
             d.store
@@ -4629,6 +4804,7 @@ impl ChatManager {
         self.stale_briefing.lock().unwrap().remove(chat_id);
         self.unread_told.lock().unwrap().remove(chat_id);
         self.brief_runs.lock().unwrap().remove(chat_id);
+        self.underway.lock().unwrap().remove(chat_id);
         for firsts in self.first_messages.lock().unwrap().values_mut() {
             firsts.retain(|first| first.chat_id != chat_id);
         }
@@ -4778,8 +4954,7 @@ impl ChatManager {
                     )));
                 }
                 self.delegate_waits.lock().unwrap().remove(&child.id);
-                self.send_with(&child.id, prompt, &[], SendMode::Steer)
-                    .await?
+                self.send_task(&child.id, prompt).await?
             }
             None => {
                 let choice = delegate_choice(&self.d(), &parent, &params).await?;
@@ -4934,7 +5109,7 @@ impl ChatManager {
             .last_events_of_type(&chat.id, "turn_ended", 1)?
             .pop();
         let since = ended.as_ref().and_then(|ended| ended.seq).unwrap_or(0);
-        let asked_since = self.message_waits(&chat.id, since, &[])?;
+        let asked_since = self.message_waits(&chat.id, since, &[], &[])?;
         let ended = ended.filter(|_| !asked_since);
         let (outcome, error) = match ended.map(|envelope| envelope.event) {
             Some(Event::Chat {
@@ -5000,13 +5175,21 @@ impl ChatManager {
             .pop();
         let since = ended.as_ref().and_then(|ended| ended.seq).unwrap_or(0);
         let left_unread = ended.as_ref().map_or(&[][..], left_unread);
-        Ok(!self.message_waits(&chat.id, since, left_unread)?)
+        // One the agent did not get waits for the user.
+        let not_received = self.current(&chat.id)?.undelivered;
+        Ok(!self.message_waits(&chat.id, since, left_unread, &not_received)?)
     }
 
     /// Whether a message waits for the chat's agent: one sent after the event `since`, or one of
-    /// `left_unread`, sent before. One taken back since starts no turn, nor does one left unread
-    /// that the agent had read after all (Codex may say so as its turn ends).
-    fn message_waits(&self, chat_id: &str, since: i64, left_unread: &[String]) -> Result<bool> {
+    /// `left_unread`, sent before, `but` some. One taken back since starts no turn, nor does one
+    /// left unread that the agent had read after all (Codex may say so as its turn ends).
+    fn message_waits(
+        &self,
+        chat_id: &str,
+        since: i64,
+        left_unread: &[String],
+        but: &[UndeliveredMessage],
+    ) -> Result<bool> {
         let d = self.d();
         let ids = |kind| -> Result<Vec<Option<String>>> {
             let events = d.store.events_of_type_after(chat_id, kind, since)?;
@@ -5021,7 +5204,8 @@ impl ChatManager {
             };
             Ok(events.into_iter().map(|told| id_of(told.event)).collect())
         };
-        let taken_back = ids("user_message_withdrawn")?;
+        let mut taken_back = ids("user_message_withdrawn")?;
+        taken_back.extend(but.iter().map(|message| Some(message.message_id.clone())));
         let read = ids("user_message_delivered")?;
         let sent = ids("user_message")?;
         // From before messages had ids, one may still wait.

@@ -128,6 +128,9 @@ export const CLEARED = "Conversation cleared: the agent starts again from an emp
 /** Longer than Claude Code takes to register a command's task, which moves only then. */
 const SEND_NOW_GRACE_MS = 10_000;
 
+/** How long a session that stops waits for Claude Code to say which messages it drops. */
+export const RECALL_MS = 1_000;
+
 /** Among an init's `capabilities`: it says what becomes of each message. */
 const ANNOUNCES = "msg_lifecycle_v1";
 /** Among them too: it can interrupt a turn for a message that waits, and only while it does. */
@@ -139,10 +142,10 @@ type State = "new" | "starting" | "running" | "stopping" | "ended";
 interface Message {
   /** What Claude Code knows it by. */
   readonly uuid: string;
-  /** The daemon's id: none on the prompt a session starts with. */
+  /** The daemon's id: none on Chauffeur's own. */
   readonly id: string | undefined;
   readonly clear: boolean;
-  /** Sent while the agent rests: it starts a turn, so it is told as read at once and stays. */
+  /** Sent while the agent rests: it starts a turn, and is not taken back. */
   readonly starts: boolean;
   /** When "Send now" was first asked for it. */
   askedAt?: number;
@@ -329,7 +332,7 @@ export class ClaudeSession implements AgentSession {
     this.query = query;
     // Queued now so it stays first; the input stream holds it until the CLI is initialized.
     if (this.params.prompt || this.params.prompt_attachments.length > 0) {
-      this.send(this.params.prompt ?? "", this.params.prompt_attachments);
+      this.send(this.params.prompt ?? "", this.params.prompt_attachments, this.params.prompt_message_id);
     }
 
     const failed = new Promise<never>((_, reject) => {
@@ -447,7 +450,6 @@ export class ClaudeSession implements AgentSession {
     const clear = /^\/clear(\s|$)/.test(text.trim());
     if (clear) this.clearing = true;
     const starts = !this.turn && this.waiting.size === 0;
-    if (starts && messageId) this.emit({ type: "user_message_delivered", message_id: messageId });
     const uuid = randomUUID();
     this.waiting.set(uuid, { uuid, id: messageId, clear, starts, arrived: Promise.withResolvers(), left: Promise.withResolvers() });
     this.input.push({
@@ -733,6 +735,7 @@ export class ClaudeSession implements AgentSession {
     this.failStart?.(new Error("the session was stopped while starting"));
     this.requests.cancelAll();
     if (running && this.turn) this.endTurn({ outcome: "interrupted", error: null });
+    if (running && this.waiting.size > 0) await this.recall();
     this.shutdown();
     const timeout = this.deps.stopTimeoutMs ?? 5_000;
     await this.process.stop(timeout);
@@ -741,6 +744,28 @@ export class ClaudeSession implements AgentSession {
     }
     for (const event of this.mapper.tasks.endAll("The agent session was closed")) this.emit(event);
     this.state = "ended";
+  }
+
+  /**
+   * Says of the messages that wait, as the session stops, that Claude Code did not read them: those it
+   * never had, or drops from its queue now. It may have just taken in the others.
+   */
+  private async recall(): Promise<void> {
+    const recalled = [...this.waiting.values()].map(async (message) => {
+      let dropped = this.input.remove(({ uuid }) => uuid === message.uuid);
+      const asked = async () => {
+        dropped = (await this.query?.cancelAsyncMessage?.(message.uuid)) === true;
+      };
+      if (!dropped) await settlesWithin(asked(), RECALL_MS).catch(() => false);
+      // The user may have taken it back meanwhile.
+      if (this.waiting.has(message.uuid)) this.lose(message, !dropped);
+    });
+    await Promise.all(recalled);
+  }
+
+  /** The session ends with the message, which the agent did not read, or may have (`inDoubt`). */
+  private lose({ id }: Message, inDoubt: boolean): void {
+    if (id) this.emit({ type: "user_message_undelivered", message_id: id, ...(inDoubt && { in_doubt: true }) });
   }
 
   /** Feeds the SDK. Emits `turn_started` when a message is handed over while the session is idle. */
@@ -826,7 +851,7 @@ export class ClaudeSession implements AgentSession {
     }
     if (reading) events = withReading(events, contextUsageOf(reading));
     this.turn = undefined;
-    for (const event of events) this.emit(event.type === "turn_ended" ? endLeaving(event, this.steering()) : event);
+    for (const event of events) this.emit(event.type === "turn_ended" ? endLeaving(event, [...this.waiting.values()]) : event);
     // A turn may have used, or lost, a server: read them again.
     void this.mcp.refresh();
   }
@@ -902,10 +927,8 @@ export class ClaudeSession implements AgentSession {
     message.arrived.resolve();
     message.left.resolve(how);
     if (how === "withdrawn" && message.clear) this.clearing = false;
-    if (!message.starts) {
-      if (how === "read" && this.turn) this.turn.owes = true;
-      if (message.id) this.emit({ type: how === "read" ? "user_message_delivered" : "user_message_withdrawn", message_id: message.id });
-    }
+    if (how === "read" && !message.starts && this.turn) this.turn.owes = true;
+    if (message.id) this.emit({ type: how === "read" ? "user_message_delivered" : "user_message_withdrawn", message_id: message.id });
     this.followSendNow();
   }
 
@@ -921,6 +944,12 @@ export class ClaudeSession implements AgentSession {
     this.host.emit(notice("error", `Claude session ended: ${reason}`));
     for (const event of this.mapper.tasks.endAll("The agent process stopped")) this.host.emit(event);
     if (this.turn) this.endTurn({ outcome: "error", error: reason }, true);
+    // All it had to say was heard: one that says what it takes in, or never ran a turn, read none.
+    const said = this.announces || this.sessionSeen === undefined;
+    for (const message of this.waiting.values()) {
+      const given = !this.input.remove(({ uuid }) => uuid === message.uuid);
+      this.lose(message, given && !said);
+    }
     this.shutdown();
     try {
       await this.process.stop(this.deps.stopTimeoutMs ?? 5_000);

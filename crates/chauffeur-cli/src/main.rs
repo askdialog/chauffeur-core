@@ -1488,6 +1488,7 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                 }))
                 .await?;
             print_or(json, &result, || render::chat_line(&result));
+            return Ok(reached(&result));
         }
         Command::Interrupt { target } => {
             let result: ChatInfo = client
@@ -1790,8 +1791,9 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
             };
             let sent: CommentsSendResult =
                 client.call(ClientCall::FilesCommentsSend(params)).await?;
+            let mut code = 0;
             if sent.sent > 0 {
-                let _: ChatInfo = client
+                let told: ChatInfo = client
                     .call(ClientCall::ChatSend(SendParams {
                         client_id: None,
                         chat: chat.clone(),
@@ -1801,11 +1803,13 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                         suggestion: None,
                     }))
                     .await?;
+                code = reached(&told);
             }
             print_or(json, &sent, || match sent.sent {
                 0 => "every comment was sent already".to_string(),
                 n => format!("{n} sent to chat {chat}"),
             });
+            return Ok(code);
         }
         Command::FileComment {
             workspace,
@@ -2913,6 +2917,18 @@ fn ls_text(result: &WorkspacesResult, grouped: bool) -> String {
         block("── Archived".into(), archived);
     }
     out.join("\n")
+}
+
+/// The exit code once a chat was sent a message: when its agent did not get it, whoever sent it is
+/// told that it is kept, lest they send it twice.
+fn reached(chat: &ChatInfo) -> i32 {
+    if chat.undelivered.iter().all(|message| message.in_doubt) {
+        return 0;
+    }
+    eprintln!(
+        "chauffeur: the agent did not get the message, its chat says why. It is kept there and goes before the next one: do not send it again."
+    );
+    1
 }
 
 fn wait_text(result: &WaitResult) -> String {

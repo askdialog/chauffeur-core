@@ -7,7 +7,7 @@ export type SessionSendParams = { chat_id: string, text: string,
  */
 attachments: Array<Attachment>, 
 /**
- * The daemon's id for the message: a message that arrives mid-turn is reported with
- * `user_message_delivered` once the agent took it in.
+ * The daemon's id for the message: reported with `user_message_delivered` once the agent took
+ * it in, or `user_message_undelivered` when the session can no longer give it.
  */
 message_id?: string, };

@@ -350,6 +350,11 @@ async fn child_models_skip_spent_and_missing_targets_once_and_keep_overrides() {
     let events = d.store.events_of_chat(&chat.id).unwrap();
     assert!(events.iter().any(|e| matches!(&e.event, Event::Chat { event: ChatEvent::UserMessage { text, .. }, .. } if text == "Keep this task")));
     assert!(events.iter().any(|e| matches!(&e.event, Event::Chat { event: ChatEvent::Notice { message, .. }, .. } if message.contains("Codex does not offer gone, Claude's 5-hour limit is reached"))));
+    // No agent got it: another model chosen, trying again gives it.
+    assert_eq!(
+        not_received(d, &chat.id),
+        [("Keep this task".into(), false)]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3582,14 +3587,20 @@ fn fake_sidecar(root: &Path, log: &Path) -> PathBuf {
         format!(
             r#"#!/bin/sh
 while IFS= read -r line; do
-  printf '%s\n' "$line" >> '{}'
+  # In one write, whatever its length: a test reads the log meanwhile.
+  printf '%s\n' "$line" > '{log}'.$$ && cat '{log}'.$$ >> '{log}'
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'message_id":"'*) [ -e '{root}/goes' ] && exit 1 ;;
+  esac
   case "$line" in
     *'"method":"agent.fork"'*)
       sid=$(printf '%s' "$line" | sed -n 's/.*"session_id":"\([^"]*\)".*/\1/p')
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"session_id":"%s-fork"}}}}\n' "$id" "$sid" ;;
     *'"method":"session.withdraw"'*)
-      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"withdrawn":true}}}}\n' "$id" ;;
+      withdrawn=true
+      [ -e '{root}/too-late' ] && withdrawn=false
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"withdrawn":%s}}}}\n' "$id" "$withdrawn" ;;
     *'"method":"session.start"'*)
       if [ -e '{root}/start-fails' ]; then
         printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32010,"message":"codex is not installed: no codex on PATH"}}}}\n' "$id"
@@ -3618,7 +3629,7 @@ while IFS= read -r line; do
   esac
 done
 "#,
-            log.display(),
+            log = log.display(),
             root = root.display()
         ),
     )
@@ -3717,6 +3728,714 @@ async fn a_codex_chat_that_cannot_start_for_lack_of_codex_offers_its_reinstall()
         remedies,
         [Some(Some(TurnRemedy::ReinstallCodex)), Some(None)]
     );
+}
+
+async fn new_workspace(d: &Daemon, name: &str) -> String {
+    let params = CreateWorkspaceParams {
+        name: Some(name.into()),
+        ..Default::default()
+    };
+    d.workspaces.create(params).await.unwrap().workspace.id
+}
+
+/// The messages of a chat, oldest first: each one's id and text.
+fn messages_of(d: &Daemon, chat: &str) -> Vec<(String, String)> {
+    let sent = d.store.events_of_type_after(chat, "user_message", 0);
+    let message = |event| match event {
+        Event::Chat {
+            event: ChatEvent::UserMessage {
+                message_id, text, ..
+            },
+            ..
+        } => Some((message_id?, text)),
+        other => panic!("{other:?}"),
+    };
+    let sent = sent.unwrap().into_iter();
+    sent.filter_map(|envelope| message(envelope.event))
+        .collect()
+}
+
+/// What a chat shows as not received by its agent: each one's text, and whether it is in doubt.
+fn not_received(d: &Daemon, chat: &str) -> Vec<(String, bool)> {
+    let texts: std::collections::HashMap<_, _> = messages_of(d, chat).into_iter().collect();
+    let chat = d.chats.resolve(chat).unwrap();
+    let lost = chat.undelivered.into_iter();
+    lost.map(|message| (texts[&message.message_id].clone(), message.in_doubt))
+        .collect()
+}
+
+/// What the fake sidecar was given for the agent of a chat, a start that failed included: each
+/// message's text, once its id is checked to be the logged one's.
+fn given_to(d: &Daemon, root: &Path, chat: &str) -> Vec<String> {
+    given_in(d, &root.join("sidecar.log"), chat)
+}
+
+fn given_in(d: &Daemon, log: &Path, chat: &str) -> Vec<String> {
+    let sent = messages_of(d, chat);
+    let mut given = Vec::new();
+    for line in std::fs::read_to_string(log).unwrap_or_default().lines() {
+        let call: serde_json::Value = serde_json::from_str(line).unwrap();
+        let params = &call["params"];
+        let (text, id) = match call["method"].as_str() {
+            Some("session.start") => (&params["prompt"], &params["prompt_message_id"]),
+            Some("session.send") => (&params["text"], &params["message_id"]),
+            _ => continue,
+        };
+        if params["chat_id"] != chat || text.is_null() {
+            continue;
+        }
+        let (_, logged) = sent.iter().find(|(sent, _)| id == sent).unwrap();
+        assert!(text.as_str().unwrap().contains(logged), "{text} for {id}");
+        given.push(text.as_str().unwrap().to_string());
+    }
+    given
+}
+
+/// The agent says it has the message of this text.
+fn reads(d: &Daemon, chat: &str, text: &str) {
+    let sent = messages_of(d, chat);
+    let (message_id, _) = sent.iter().rfind(|(_, sent)| sent == text).unwrap();
+    let message_id = message_id.clone();
+    d.chats
+        .on_event(chat, ChatEvent::UserMessageDelivered { message_id });
+}
+
+async fn client_call(
+    d: &Arc<Daemon>,
+    method: &str,
+    params: serde_json::Value,
+) -> chauffeur_protocol::model::ChatInfo {
+    let call = serde_json::json!({ "method": method, "params": params });
+    let call = serde_json::from_value(call).unwrap();
+    let answer = chauffeurd::rpc::handle(d, call).await.unwrap();
+    serde_json::from_value(answer).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_agent_that_could_not_start_never_got_goes_before_the_next_message_once() {
+    let f = fixture(64100);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "lost").await;
+    let chat = new_chat(d, &ws).await.id;
+    let fails = f.root.join("start-fails");
+    std::fs::write(&fails, "").unwrap();
+
+    // The client is answered by the chat, which says so: told of an error, the user would send the
+    // message again.
+    let sent = serde_json::json!({"chat": chat, "text": "fix the crash"});
+    let shown = client_call(d, "chat.send", sent).await;
+    assert_eq!(shown.status, ChatStatus::Error);
+    assert_eq!(shown.undelivered.len(), 1);
+    let id = uuid::Uuid::now_v7();
+    let sent = serde_json::json!({"chat": chat, "text": "the one on iOS", "client_id": id});
+    let shown = client_call(d, "chat.send_confirmed", sent.clone()).await;
+    assert_eq!(shown.undelivered.len(), 2);
+    // Confirmed again, by a phone that lost the answer: the same message.
+    let again = client_call(d, "chat.send_confirmed", sent).await;
+    assert_eq!(again.undelivered, shown.undelivered);
+    let lost = [
+        ("fix the crash".into(), false),
+        ("the one on iOS".into(), false),
+    ];
+    assert_eq!(not_received(d, &chat), lost);
+    // Whoever sends from the daemon is told that no agent started.
+    assert!(d.chats.send(&chat, "?").await.is_err());
+    assert_eq!(notices(d, &chat).len(), 3);
+
+    std::fs::remove_file(fails).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    d.chats.send(&chat, "still there?").await.unwrap();
+    let all = ["fix the crash", "the one on iOS", "?", "still there?"];
+    assert_eq!(given_to(d, &f.root, &chat), all);
+    assert_eq!(not_received(d, &chat), []);
+    for text in all {
+        reads(d, &chat, text);
+    }
+    end_turn(d, &chat);
+    d.chats.send(&chat, "thanks").await.unwrap();
+    assert_eq!(given_to(d, &f.root, &chat)[4..], ["thanks"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_gives_exactly_what_did_not_go_with_its_files_and_nothing_twice() {
+    use chauffeur_protocol::model::{ImageInput, SendMode};
+    let f = fixture(64120);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "again").await;
+    let chat = new_chat(d, &ws).await.id;
+    let fails = f.root.join("start-fails");
+    std::fs::write(&fails, "").unwrap();
+    let file = f.root.join("trace.txt");
+    std::fs::write(&file, "boom").unwrap();
+    let file = ImageInput {
+        name: None,
+        media_type: None,
+        data: None,
+        path: Some(file.display().to_string()),
+    };
+    let sent = d
+        .chats
+        .send_with(&chat, "read this", &[file], SendMode::Steer)
+        .await;
+    assert!(sent.is_err());
+    // It cannot start yet: the chat still has it.
+    let retry = serde_json::json!({ "chat": chat });
+    let shown = client_call(d, "chat.retry", retry.clone()).await;
+    assert_eq!(
+        (shown.status, shown.undelivered.len()),
+        (ChatStatus::Error, 1)
+    );
+
+    std::fs::remove_file(fails).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    // Two clicks, then a third once it went.
+    let (one, two) = tokio::join!(
+        client_call(d, "chat.retry", retry.clone()),
+        client_call(d, "chat.retry", retry.clone())
+    );
+    assert_eq!((one.undelivered, two.undelivered), (vec![], vec![]));
+    client_call(d, "chat.retry", retry).await;
+    assert_eq!(given_to(d, &f.root, &chat), ["read this"]);
+    let start = &asked_of(&f.root, &chat, "session.start")[0];
+    let file = start["prompt_attachments"][0]["path"].as_str().unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "boom");
+    assert_eq!(messages_of(d, &chat).len(), 1, "never logged twice");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_again_word_for_word_goes_once() {
+    use chauffeur_protocol::model::{ImageInput, SendMode};
+    let f = fixture(64140);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "words").await;
+    let chat = new_chat(d, &ws).await.id;
+    let fails = f.root.join("start-fails");
+    std::fs::write(&fails, "").unwrap();
+    for text in ["why?", "or how?", "why?"] {
+        assert!(d.chats.send(&chat, text).await.is_err());
+    }
+    std::fs::remove_file(fails).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    d.chats.send(&chat, "why? ").await.unwrap();
+    assert_eq!(given_to(d, &f.root, &chat), ["or how?", "why? "]);
+    for text in ["or how?", "why? "] {
+        reads(d, &chat, text);
+    }
+    let recorded = d.store.chat(&chat).unwrap().unwrap().undelivered;
+    assert_eq!(recorded, []);
+
+    // With its files: the same ones, wherever each was saved, and not others of their name.
+    d.chats.on_sidecar_exit();
+    std::fs::write(f.root.join("start-fails"), "").unwrap();
+    for (folder, holds) in [("one", "boom"), ("two", "boom"), ("three", "bang")] {
+        let file = f.root.join(folder).join("trace.txt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, holds).unwrap();
+        let file = ImageInput {
+            name: None,
+            media_type: None,
+            data: None,
+            path: Some(file.display().to_string()),
+        };
+        let files = [file];
+        let sent = d.chats.send_with(&chat, "read", &files, SendMode::Steer);
+        assert!(sent.await.is_err());
+    }
+    std::fs::remove_file(f.root.join("start-fails")).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    d.chats.send(&chat, "go").await.unwrap();
+    assert_eq!(given_to(d, &f.root, &chat), ["read", "read", "go"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_keeps_what_the_agent_did_not_get_and_asks_about_what_it_may_have_read() {
+    let Fixture { _dir, root, daemon } = fixture(64160);
+    let d = &daemon;
+    let log = root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&root, &log));
+    let ws = new_workspace(d, "restart").await;
+    let chat = new_chat(d, &ws).await.id;
+    d.chats.send(&chat, "first").await.unwrap();
+    reads(d, &chat, "first");
+    // Handed to an agent whose word on it never comes, then one that no agent was handed.
+    d.chats.send(&chat, "second").await.unwrap();
+    assert_eq!(not_received(d, &chat), []);
+    d.chats.on_sidecar_exit();
+    assert_eq!(not_received(d, &chat), [("second".into(), true)]);
+    std::fs::write(root.join("start-fails"), "").unwrap();
+    d.chats.sidecar.shutdown().await;
+    assert!(d.chats.send(&chat, "third").await.is_err());
+
+    let paths = daemon.paths.clone();
+    drop(daemon);
+    let next = Daemon::open(paths).unwrap();
+    let d = &next;
+    d.chats.sidecar.use_binary(fake_sidecar(&root, &log));
+    d.chats.recover_after_restart();
+    let lost = [("second".into(), true), ("third".into(), false)];
+    assert_eq!(not_received(d, &chat), lost);
+    std::fs::remove_file(root.join("start-fails")).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(given_to(d, &root, &chat), [""; 0], "never by itself");
+
+    // One it may have read goes again only when the user says so.
+    d.chats.send(&chat, "fourth").await.unwrap();
+    assert_eq!(given_to(d, &root, &chat), ["third", "fourth"]);
+    assert_eq!(not_received(d, &chat), [("second".into(), true)]);
+    let message = &messages_of(d, &chat)[1].0;
+    let retry = serde_json::json!({ "chat": chat, "message_id": message });
+    client_call(d, "chat.retry", retry).await;
+    assert_eq!(given_to(d, &root, &chat), ["third", "fourth", "second"]);
+    assert_eq!(not_received(d, &chat), []);
+    next.shutdown.cancel();
+    next.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_given_to_agents_that_go_without_a_word_is_in_doubt_and_given_to_no_other() {
+    let f = fixture(64280);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "silent").await;
+    let chat = new_chat(d, &ws).await.id;
+    let goes = f.root.join("goes");
+    // As a session starts on it, one word for word the same having had no agent.
+    let fails = f.root.join("start-fails");
+    std::fs::write(&fails, "").unwrap();
+    assert!(d.chats.send(&chat, "why?").await.is_err());
+    std::fs::remove_file(fails).unwrap();
+    std::fs::write(&goes, "").unwrap();
+    assert!(d.chats.send(&chat, "why?").await.is_err());
+    let why = ("why?".to_string(), true);
+    assert_eq!(not_received(d, &chat), [why.clone(), why.clone()]);
+    std::fs::remove_file(&goes).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    d.chats.send(&chat, "hello").await.unwrap();
+    reads(d, &chat, "hello");
+
+    // As a live one is: no other session starts on it.
+    std::fs::write(&goes, "").unwrap();
+    assert!(d.chats.send(&chat, "and then?").await.is_err());
+    assert_eq!(given_to(d, &f.root, &chat), ["hello", "and then?"]);
+    let lost = [why.clone(), why, ("and then?".into(), true)];
+    assert_eq!(not_received(d, &chat), lost);
+    let said = notices(d, &chat).pop();
+    let unsure = "the agent may not have got your message: the agent sidecar exited";
+    assert_eq!(said.as_deref(), Some(unsure));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_given_as_the_daemon_dies_is_in_doubt_rather_than_sent_again() {
+    let mut f = fixture(64300);
+    f.daemon.chats.sidecar.use_binary(plans_sidecar(&f.root));
+    std::fs::write(f.root.join("sidecar.log"), "").unwrap();
+    let ws = new_workspace(&f.daemon, "killed").await;
+    let chat = new_chat(&f.daemon, &ws).await.id;
+    let mut before = Vec::new();
+    // As a session starts on it, then as a live one is given it.
+    for (request, text) in [("session.start", "why?"), ("session.send", "and then?")] {
+        let doing = waits_on(&f, request, |d| {
+            let (d, chat) = (d.clone(), chat.clone());
+            tokio::spawn(async move { d.chats.send(&chat, text).await });
+        });
+        let doing = doing.await;
+        before.push(killed(&mut f, doing));
+        let d = &f.daemon;
+        let lost = not_received(d, &chat).pop();
+        assert_eq!(lost, Some((text.into(), true)));
+        d.chats.send(&chat, "hello").await.unwrap();
+        reads(d, &chat, "hello");
+    }
+    let given = given_to(&f.daemon, &f.root, &chat);
+    assert_eq!(given, ["why?", "hello", "and then?", "hello"]);
+
+    // Its client sends it again for want of an answer: the chat shows it, and that settles it.
+    let id = uuid::Uuid::now_v7().to_string();
+    let sent = serde_json::json!({"chat": chat, "text": "and now?", "client_id": id});
+    let doing = waits_on(&f, "session.send", |d| {
+        let (d, sent) = (d.clone(), sent.clone());
+        tokio::spawn(async move { client_call(&d, "chat.send", sent).await });
+    });
+    let doing = doing.await;
+    before.push(killed(&mut f, doing));
+    let d = &f.daemon;
+    client_call(d, "chat.send", sent).await;
+    let shown = messages_of(d, &chat);
+    assert_eq!(shown.last(), Some(&(id, "and now?".into())));
+    assert_eq!(shown.len(), 5);
+    assert_eq!(given_to(d, &f.root, &chat)[4..], ["and now?"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_message_of_the_users_takes_along_those_the_agent_did_not_get() {
+    use chauffeur_protocol::events::{ConflictingPr, DelegatedAnswer, MergedPr};
+    use chauffeur_protocol::model::SendMode;
+    use chauffeurd::chats::Sender;
+    let f = fixture(64320);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "told").await;
+    let chat = new_chat(d, &ws).await.id;
+    let fails = f.root.join("start-fails");
+    std::fs::write(&fails, "").unwrap();
+    assert!(d.chats.send(&chat, "fix the crash").await.is_err());
+    std::fs::remove_file(fails).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    let merged = MergedPr {
+        workspace: ws.clone(),
+        repo: "repo-a".into(),
+        number: 7,
+        url: None,
+    };
+    let conflicting = ConflictingPr {
+        repo: "repo-a".into(),
+        number: 8,
+        url: None,
+        base: "main".into(),
+    };
+    let answer = DelegatedAnswer {
+        chat: chat.clone(),
+        agent: AgentKind::Codex,
+        title: None,
+        failed: false,
+    };
+    let chauffeurs = [
+        ("it was merged", Sender::MergedPr(merged)),
+        ("it conflicts", Sender::ConflictingPrs(vec![conflicting])),
+        ("the review is done", Sender::DelegatedChat(answer)),
+        ("your task", Sender::Task),
+    ];
+    let texts: Vec<&str> = chauffeurs.iter().map(|(text, _)| *text).collect();
+    for (text, from) in chauffeurs {
+        let told = d.chats.send_from(&chat, text, &[], SendMode::Steer, from);
+        told.await.unwrap();
+        reads(d, &chat, text);
+    }
+    assert_eq!(given_to(d, &f.root, &chat), texts);
+    assert_eq!(not_received(d, &chat), [("fix the crash".into(), false)]);
+    d.chats.send(&chat, "hello").await.unwrap();
+    let given = given_to(d, &f.root, &chat);
+    assert_eq!(given[4..], ["fix the crash", "hello"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_the_agent_may_have_read_stays_in_doubt_until_it_has_it() {
+    let f = fixture(64340);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "doubt").await;
+    let chat = new_chat(d, &ws).await.id;
+    let goes = f.root.join("goes");
+    std::fs::write(&goes, "").unwrap();
+    assert!(d.chats.send(&chat, "why?").await.is_err());
+    std::fs::remove_file(goes).unwrap();
+    let doubt = [("why?".to_string(), true)];
+    assert_eq!(not_received(d, &chat), doubt);
+    let message_id = messages_of(d, &chat).remove(0).0;
+    let again = || d.chats.retry(&chat, Some(&message_id));
+
+    // Sent again on the user's word, to an agent that does not start, then to one that says it did
+    // not get it: the first may have, all the same.
+    let fails = f.root.join("start-fails");
+    std::fs::write(&fails, "").unwrap();
+    assert!(again().await.is_err());
+    assert_eq!(not_received(d, &chat), doubt);
+    std::fs::remove_file(fails).unwrap();
+    again().await.unwrap();
+    assert_eq!(not_received(d, &chat), []);
+    let lost = ChatEvent::UserMessageUndelivered {
+        message_id: message_id.clone(),
+        in_doubt: false,
+    };
+    d.chats.on_event(&chat, lost);
+    assert_eq!(not_received(d, &chat), doubt);
+    std::fs::remove_file(&log).unwrap();
+    d.chats.send(&chat, "hello").await.unwrap();
+    assert_eq!(given_to(d, &f.root, &chat), ["hello"]);
+    again().await.unwrap();
+    reads(d, &chat, "why?");
+    assert_eq!(not_received(d, &chat), []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_goes_to_the_agent_or_is_taken_back_never_both() {
+    let f = fixture(64360);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    std::fs::write(f.root.join("too-late"), "").unwrap();
+    let ws = new_workspace(d, "both").await;
+    let chat = new_chat(d, &ws).await.id;
+    for n in 0..10 {
+        let text = format!("message {n}");
+        d.chats.send(&chat, &text).await.unwrap();
+        let message_id = messages_of(d, &chat).pop().unwrap().0;
+        let lost = ChatEvent::UserMessageUndelivered {
+            message_id: message_id.clone(),
+            in_doubt: false,
+        };
+        d.chats.on_event(&chat, lost);
+        // From two windows at once.
+        let (one, two) = ((d.clone(), chat.clone()), (d.clone(), chat.clone()));
+        let taken_back =
+            tokio::spawn(async move { one.0.chats.withdraw_message(&one.1, &message_id).await });
+        let again = tokio::spawn(async move { two.0.chats.retry(&two.1, None).await });
+        let taken_back = taken_back.await.unwrap().unwrap().withdrawn;
+        again.await.unwrap().unwrap();
+        let given = given_to(d, &f.root, &chat);
+        let times = given.iter().filter(|given| **given == text).count();
+        assert_eq!(times, if taken_back { 1 } else { 2 }, "{text}");
+        assert_eq!(not_received(d, &chat), []);
+        if !taken_back {
+            reads(d, &chat, &text);
+        }
+    }
+}
+
+/// The next daemon of a chat cut as its agent was to work on "go on", which goes to none by itself.
+async fn left_to_the_user(daemon: Arc<Daemon>, root: &Path, chat: &str) -> Arc<Daemon> {
+    let paths = daemon.paths.clone();
+    drop(daemon);
+    let log = root.join("sidecar.log");
+    std::fs::remove_file(&log).unwrap();
+    let next = Daemon::open(paths).unwrap();
+    let d = &next;
+    d.chats.sidecar.use_binary(fake_sidecar(root, &log));
+    d.chats.recover_after_restart();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(given_to(d, root, chat), [""; 0]);
+    let said = notices(d, chat);
+    assert_eq!(
+        said.last().map(String::as_str),
+        Some("Chauffeur restarted and interrupted the agent before it got your message")
+    );
+    let shown = d.chats.resolve(chat).unwrap();
+    assert_eq!(shown.status, ChatStatus::Idle);
+    assert!(shown.last_turn_error.is_some());
+    assert_eq!(not_received(d, chat), [("go on".into(), false)]);
+    d.chats.retry(chat, None).await.unwrap();
+    assert_eq!(given_to(d, root, chat), ["go on"]);
+    next
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_cut_by_a_restart_leaves_the_message_to_the_user_rather_than_resuming_nothing() {
+    let Fixture { _dir, root, daemon } = fixture(64180);
+    let d = &daemon;
+    let log = root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&root, &log));
+    let ws = new_workspace(d, "cut").await;
+    let chat = new_chat(d, &ws).await.id;
+    let started = ChatEvent::SessionStarted {
+        agent_session_id: "s-1".into(),
+        model: None,
+    };
+    d.chats.on_event(&chat, started);
+    d.chats.on_event(&chat, ChatEvent::TurnStarted);
+    end_turn(d, &chat);
+    std::fs::write(root.join("start-fails"), "").unwrap();
+    d.shutdown.cancel();
+    assert!(d.chats.send(&chat, "go on").await.is_err());
+    assert_eq!(d.chats.resolve(&chat).unwrap().status, ChatStatus::Starting);
+    std::fs::remove_file(root.join("start-fails")).unwrap();
+    let next = left_to_the_user(daemon, &root, &chat).await;
+
+    // Its turn was announced, and its session stopped before the agent took the message in.
+    let d = &next;
+    d.chats.on_event(&chat, ChatEvent::TurnStarted);
+    d.shutdown.cancel();
+    let (message_id, _) = messages_of(d, &chat).remove(0);
+    let lost = ChatEvent::UserMessageUndelivered {
+        message_id,
+        in_doubt: false,
+    };
+    d.chats.on_event(&chat, lost);
+    d.chats.sidecar.shutdown().await;
+    assert_eq!(d.chats.resolve(&chat).unwrap().status, ChatStatus::Working);
+    let last = left_to_the_user(next, &root, &chat).await;
+    last.shutdown.cancel();
+    last.chats.sidecar.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_its_session_could_not_give_is_shown_waits_for_no_one_and_can_be_taken_back() {
+    let f = fixture(64200);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "report").await;
+    let chat = new_chat(d, &ws).await.id;
+    // As a session reports a message it will not give: its model is not offered, say.
+    let reports = |text: &str, in_doubt| {
+        let sent = messages_of(d, &chat);
+        let (message_id, _) = sent.iter().rfind(|(_, sent)| sent == text).unwrap();
+        let message_id = message_id.clone();
+        let lost = ChatEvent::UserMessageUndelivered {
+            message_id: message_id.clone(),
+            in_doubt,
+        };
+        d.chats.on_event(&chat, lost);
+        message_id
+    };
+    let failed = || end_turn_as(d, &chat, chauffeur_protocol::model::TurnOutcome::Error);
+    d.chats.send(&chat, "one").await.unwrap();
+    d.chats.on_event(&chat, ChatEvent::TurnStarted);
+    let mut told = d.events.subscribe();
+    let one = reports("one", false);
+    let shown = std::iter::from_fn(|| told.try_recv().ok()).find_map(|told| match &told.event {
+        Event::Registry {
+            event: chauffeur_protocol::events::RegistryEvent::ChatUpserted { chat },
+        } => Some(chat.undelivered.clone()),
+        _ => None,
+    });
+    assert_eq!(shown.unwrap()[0].message_id, one, "clients are told");
+    failed();
+    assert_eq!(not_received(d, &chat), [("one".into(), false)]);
+
+    // It goes with the next one, whose session dies as it is handed over.
+    d.chats.send(&chat, "two").await.unwrap();
+    assert_eq!(given_to(d, &f.root, &chat), ["one", "one", "two"]);
+    d.chats.on_event(&chat, ChatEvent::TurnStarted);
+    reports("one", false);
+    reports("two", true);
+    failed();
+    let lost = [("one".into(), false), ("two".into(), true)];
+    assert_eq!(not_received(d, &chat), lost);
+
+    // Taken back, it leaves the chat and goes to no agent.
+    let taken_back = d.chats.withdraw_message(&chat, &one).await.unwrap();
+    assert!(taken_back.withdrawn);
+    let withdrawn = d
+        .store
+        .last_events_of_type(&chat, "user_message_withdrawn", 1);
+    assert_eq!(withdrawn.unwrap().len(), 1);
+    assert_eq!(not_received(d, &chat), [("two".into(), true)]);
+    d.chats.send(&chat, "three").await.unwrap();
+    assert_eq!(given_to(d, &f.root, &chat)[3..], ["three"]);
+    let now = || d.chats.resolve(&chat).unwrap();
+    assert!(!d.chats.chat_settled(&now(), true).unwrap(), "on its way");
+    reports("three", false);
+    assert!(d.chats.chat_settled(&now(), true).unwrap(), "no turn comes");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_agent_is_given_as_messages_what_the_one_before_it_did_not_get() {
+    let f = fixture(64220);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "other").await;
+    let chat = new_chat(d, &ws).await.id;
+    d.chats.send(&chat, "Remember APPLE-42").await.unwrap();
+    let started = ChatEvent::SessionStarted {
+        agent_session_id: "s-1".into(),
+        model: None,
+    };
+    d.chats.on_event(&chat, started);
+    d.chats.on_event(&chat, ChatEvent::TurnStarted);
+    reads(d, &chat, "Remember APPLE-42");
+    end_turn(d, &chat);
+    // The agent dies as it is handed one, and does not start for the other.
+    d.chats.send(&chat, "Then PEAR-17").await.unwrap();
+    d.chats.on_sidecar_exit();
+    let fails = f.root.join("start-fails");
+    std::fs::write(&fails, "").unwrap();
+    assert!(d.chats.send(&chat, "And PLUM-3").await.is_err());
+    std::fs::remove_file(fails).unwrap();
+
+    // A fork goes on without them either, up to where it starts.
+    let fork = d.chats.fork(&chat, None, None).await.unwrap().id;
+    let lost = [("Then PEAR-17".into(), true), ("And PLUM-3".into(), false)];
+    assert_eq!(not_received(d, &fork), lost);
+    let across = d.chats.fork(&chat, None, Some(AgentKind::Codex));
+    let across = across.await.unwrap().id;
+    assert_eq!(not_received(d, &across), [("And PLUM-3".into(), false)]);
+
+    let switch = serde_json::json!({
+        "chat": chat, "agent": "codex", "confirm_agent": "claude", "model": "gpt-6.1-sol"
+    });
+    let switch = serde_json::from_value::<ConfigureChatParams>(switch).unwrap();
+    d.chats.configure(switch).await.unwrap();
+    std::fs::remove_file(&log).unwrap();
+    d.chats.send(&chat, "Go on").await.unwrap();
+    let given = given_to(d, &f.root, &chat);
+    assert_eq!(given.len(), 2, "{given:?}");
+    let (told, new) = given[0].split_once("</conversation>").unwrap();
+    // In doubt, the first is part of the conversation this agent reads: no doubt is left.
+    assert!(
+        told.contains("APPLE-42") && told.contains("PEAR-17"),
+        "{told}"
+    );
+    assert!(
+        !told.contains("PLUM-3") && new.ends_with("And PLUM-3"),
+        "{new}"
+    );
+    assert_eq!(given[1], "Go on");
+    assert_eq!(not_received(d, &chat), []);
+
+    // Sent again word for word, it goes once, and is not in the conversation told before it.
+    d.chats.send(&across, "And PLUM-3").await.unwrap();
+    let given = given_to(d, &f.root, &across);
+    assert_eq!(given.len(), 1, "{given:?}");
+    assert_eq!(given[0].matches("PLUM-3").count(), 1, "{given:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_fails_before_any_agent_is_asked_leaves_no_chat_starting() {
+    let f = fixture(64240);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "early").await;
+    let chat = new_chat(d, &ws).await.id;
+    let rename = |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+        d.store.with(|c| c.execute_batch(&sql)).unwrap();
+    };
+    rename("port_blocks", "away");
+    assert!(d.chats.send(&chat, "go").await.is_err());
+    let shown = d.chats.resolve(&chat).unwrap();
+    assert_eq!(shown.status, ChatStatus::Error);
+    let said = notices(d, &chat);
+    assert!(
+        said[0].starts_with("could not start the agent: "),
+        "{said:?}"
+    );
+    rename("away", "port_blocks");
+    d.chats.retry(&chat, None).await.unwrap();
+    assert_eq!(given_to(d, &f.root, &chat), ["go"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_first_model_never_read_its_prompt_has_the_next_one_start_on_it() {
+    use chauffeur_protocol::events::ModelUnavailable;
+    let f = fixture(64260);
+    let d = &f.daemon;
+    let routine = falling_back(&f).await;
+    let run = Box::pin(chauffeurd::routines::run_now(d, &routine)).await;
+    let run = run.unwrap().chat_id;
+    let (message_id, prompt) = messages_of(d, &run).remove(0);
+    d.chats.on_event(&run, ChatEvent::TurnStarted);
+    let lost = ChatEvent::UserMessageUndelivered {
+        message_id,
+        in_doubt: false,
+    };
+    d.chats.on_event(&run, lost);
+    fails(d, &run, Some(ModelUnavailable::NotOffered));
+    decided(d, &routine, &run).await;
+    assert_eq!(runs_on(d, &run).0, AgentKind::Codex);
+    let given = given_to(d, &f.root, &run);
+    assert_eq!(given, [prompt.clone(), prompt], "not told to go on from it");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4572,14 +5291,7 @@ async fn a_reactivated_exploration_s_chats_are_told_once_what_moved_since_the_ar
     let f = fixture(47510);
     let d = &f.daemon;
     let log = f.root.join("sidecar.log");
-    // The fake sidecar, but an agent cannot start on the message "lost".
     let sidecar = fake_sidecar(&f.root, &log);
-    let script = std::fs::read_to_string(&sidecar).unwrap().replacen(
-        "  case \"$line\" in\n",
-        "  case \"$line\" in\n    *'lost\"'*)\n      printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-32000,\"message\":\"no agent\"}}\\n' \"$id\" ;;\n",
-        1,
-    );
-    std::fs::write(&sidecar, script).unwrap();
     d.chats.sidecar.use_binary(sidecar.clone());
     let ws = d
         .workspaces
@@ -4705,9 +5417,14 @@ async fn a_reactivated_exploration_s_chats_are_told_once_what_moved_since_the_ar
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let a = a.display();
 
-    // A message its agent did not get: the next one tells it.
-    assert!(d.chats.send(&first.id, "lost").await.is_err());
-    let text = talks(&first.id, "what changed?").await;
+    // An agent that does not start is told nothing: the one that gets its message is.
+    let fails = f.root.join("start-fails");
+    std::fs::write(&fails, "").unwrap();
+    assert!(d.chats.send(&first.id, "what changed?").await.is_err());
+    std::fs::remove_file(fails).unwrap();
+    d.chats.retry(&first.id, None).await.unwrap();
+    let text = to_agent(&first.id);
+    turn_ends(&first.id, TurnOutcome::Success, None);
     assert!(text.contains(&format!("reactivated on {today}")), "{text}");
     assert!(
         text.contains(&format!(
@@ -4905,7 +5622,7 @@ async fn a_chat_opened_while_a_workspace_or_an_exploration_is_restored_starts_on
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn chats_opened_while_a_restore_fails_are_closed_and_told_to_send_again() {
+async fn chats_opened_while_a_restore_fails_are_closed_and_keep_what_was_sent_there() {
     use chauffeur_protocol::model::ChatStatus;
     let f = fixture(47530);
     let d = &f.daemon;
@@ -4952,7 +5669,7 @@ async fn chats_opened_while_a_restore_fails_are_closed_and_told_to_send_again() 
             assert!(
                 notices(d, chat)
                     .iter()
-                    .any(|n| n.contains("send them again once it is back")),
+                    .any(|n| n.contains("they go with your next one, once it is back")),
                 "{:?}",
                 notices(d, chat)
             );
@@ -4962,8 +5679,10 @@ async fn chats_opened_while_a_restore_fails_are_closed_and_told_to_send_again() 
         std::fs::remove_file(slow).unwrap();
         let back = d.workspaces.restore(&ws.slug).await.unwrap();
         assert_eq!(back.state, WorkspaceState::Ready, "{:?}", back.last_error);
-        d.chats.send(&new.id, "first words again").await.unwrap();
-        assert!(reached(&log, &new.id, "first words again"));
+        assert!(!reached(&log, &new.id, "first words"));
+        d.chats.send(&new.id, "are you there?").await.unwrap();
+        let given = given_to(d, &f.root, &new.id);
+        assert_eq!(given, ["first words", "are you there?"]);
     }
 }
 
@@ -6802,6 +7521,17 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
     assert_eq!(d.chats.resume_failed_turns().unwrap(), 0);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(resumes(), 1);
+
+    // One whose message its agent did not get leaves nothing to go on with: it is the user's to send.
+    d.chats.send(&chat.id, "and the login?").await.unwrap();
+    let (message_id, _) = messages_of(d, &chat.id).remove(0);
+    let lost = ChatEvent::UserMessageUndelivered {
+        message_id,
+        in_doubt: false,
+    };
+    d.chats.on_event(&chat.id, lost);
+    ends(down);
+    assert_eq!(d.chats.resume_failed_turns().unwrap(), 0);
 
     // After a new message of the user's that failed in turn, it resumes again.
     d.chats.send(&chat.id, "continue").await.unwrap();
@@ -13802,6 +14532,35 @@ async fn an_agents_commands_on_the_chats_it_delegates_count_as_its_own() {
         waited(agent(&parent.id), &kept.id).await;
         assert!(!closed(&kept.id).await);
     }
+
+    // Nor does what it writes take along what the user wrote there that no agent got.
+    let lost = started(agent(&parent.id), "chat").await.id;
+    reads(d, &lost, "Review the diff");
+    turn(&lost, TurnOutcome::Success);
+    d.chats.on_sidecar_exit();
+    let fails = f.root.join("start-fails");
+    std::fs::write(&fails, "").unwrap();
+    says(Access::Private.into(), &lost).await;
+    std::fs::remove_file(&fails).unwrap();
+    let id = uuid::Uuid::now_v7();
+    let params = serde_json::json!({ "chat": lost, "text": "Go on", "client_id": id });
+    called(agent(&parent.id), "chat.send", params).await;
+    let given = given_to(d, &f.root, &lost);
+    assert_eq!(given, ["Review the diff", "And the tests?", "Go on"]);
+    assert_eq!(not_received(d, &lost), [("And the tests?".into(), false)]);
+
+    // Having a task no agent got given again is the user's doing: the chat stays.
+    std::fs::write(&fails, "").unwrap();
+    let tried = started(agent(&parent.id), "chat").await.id;
+    eventually("its agent did not start", || {
+        !not_received(d, &tried).is_empty()
+    })
+    .await;
+    std::fs::remove_file(&fails).unwrap();
+    d.chats.retry(&tried, None).await.unwrap();
+    turn(&tried, TurnOutcome::Success);
+    waited(agent(&parent.id), &tried).await;
+    assert!(!closed(&tried).await);
 
     // Nothing changes for the user's terminal, an agent of another workspace, a design chat, or a
     // delegated chat's own agent: one level only.
@@ -25516,6 +26275,35 @@ async fn a_review_of_two_repos_of_one_name_checks_out_one_and_names_the_other() 
     d.chats.sidecar.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_review_taken_up_again_is_asked_its_own_task_alone_unless_the_user_took_it_back() {
+    for taken_back in [false, true] {
+        let f = review_fixture();
+        let d = &f.daemon;
+        worked_in(d, "sessions", &["repo-a"]).await;
+        let fail = f.root.join("fail-review-start");
+        std::fs::write(&fail, "").unwrap();
+        assert!(review_today(d, "daily").await.is_err());
+        let review = review_made(d).unwrap().0;
+        let chat = d.store.chats_of(&review.id).unwrap().remove(0).id;
+        let wrote = "What went wrong?";
+        assert!(d.chats.send(&chat, wrote).await.is_err());
+        let (task_id, task) = messages_of(d, &chat).remove(0);
+        if taken_back {
+            let gone = d.chats.withdraw_message(&chat, &task_id).await.unwrap();
+            assert!(gone.withdrawn);
+        }
+        std::fs::remove_file(fail).unwrap();
+        let log = f.root.join("review-sidecar.log");
+        std::fs::remove_file(&log).unwrap();
+        review_today(d, "daily").await.unwrap();
+        let given = given_in(d, &log, &chat);
+        assert_eq!(given, if taken_back { vec![] } else { vec![task] });
+        assert_eq!(not_received(d, &chat), [(wrote.into(), false)]);
+        d.chats.sidecar.shutdown().await;
+    }
+}
+
 /// Its agent could not start, and the message it was to get is lost with the daemon.
 #[tokio::test]
 async fn a_review_taken_up_again_says_what_its_workspace_lacks_without_asking_the_forge() {
@@ -25889,23 +26677,38 @@ async fn retrying_an_accepted_client_send_never_duplicates_the_queue() {
             .to_string()
             .contains("different message")
     );
-    f.daemon
-        .store
-        .with(|connection| {
-            connection.execute(
-                "UPDATE chat_send_receipts SET accepted=0 WHERE chat_id=?1",
-                [&chat.id],
-            )
-        })
-        .unwrap();
-    assert!(
-        chauffeurd::chat_sends::send(&f.daemon, &params)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("confirmation is unknown")
-    );
-    assert_eq!(f.daemon.store.queue_of(&chat.id).unwrap().len(), 1);
+    // The daemon stopped before it could confirm it: a chat that has it does, be it in its queue.
+    // One the chat does not have is refused, never sent again.
+    let d = &f.daemon;
+    let unconfirmed = "UPDATE chat_send_receipts SET accepted=0";
+    d.store.with(|c| c.execute(unconfirmed, [])).unwrap();
+    let again = || chauffeurd::chat_sends::send(d, &params);
+    again().await.unwrap();
+    let queued = d.store.queue_of(&chat.id).unwrap();
+    assert_eq!(queued.len(), 1);
+    d.chats.queue_set(&chat.id, &[]).unwrap();
+    let error = again().await.unwrap_err().to_string();
+    assert!(error.contains("confirmation is unknown"), "{error}");
+    assert_eq!(d.store.queue_of(&chat.id).unwrap().len(), 0);
+
+    // Out of the queue, on the user's word then at the end of a turn, it is still the same one.
+    d.store.queue_push(&queued[0], &chat.id).unwrap();
+    let sidecar = fake_sidecar(&f.root, &f.root.join("sidecar.log"));
+    d.chats.sidecar.use_binary(sidecar);
+    let sent = d.chats.queue_send(&chat.id, &queued[0].id).await;
+    sent.unwrap();
+    again().await.unwrap();
+    d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+    let mut next = params.clone();
+    let id = uuid::Uuid::now_v7().to_string();
+    (next.client_id, next.text) = (Some(id.clone()), "next".into());
+    chauffeurd::chat_sends::send(d, &next).await.unwrap();
+    end_turn(d, &chat.id);
+    let sent = || messages_of(d, &chat.id);
+    eventually("the queued message goes", || sent().len() == 2).await;
+    let expected = [(params.client_id.clone().unwrap(), "once".into())];
+    assert_eq!(sent()[..1], expected);
+    assert_eq!(sent()[1], (id, "next".into()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -26176,6 +26979,7 @@ async fn a_change_a_run_proposes_waits_for_the_user_before_it_goes_out() {
     assert!(decide(d, &routine, true, None).await.is_err());
     assert_eq!(open(), asked);
     assert_eq!(guarded(d, &fourth).await, Some(true));
+    assert_eq!(not_received(d, &fourth), [], "it does not go with the next");
     std::fs::remove_file(f.root.join("start-fails")).unwrap();
     let on_its_way = "UPDATE routine_proposals SET accepted = 1 WHERE decided_at IS NULL";
     d.store.with(|c| c.execute(on_its_way, [])).unwrap();
@@ -26504,6 +27308,9 @@ fn works(d: &Daemon, chat: &str) {
     };
     d.chats.on_event(chat, started);
     d.chats.on_event(chat, ChatEvent::TurnStarted);
+    for (_, text) in messages_of(d, chat) {
+        reads(d, chat, &text);
+    }
     let said = ChatEvent::AssistantText {
         message_id: "m".into(),
         text: "Three of the five files read.".into(),
@@ -27248,8 +28055,8 @@ fn killed(f: &mut Fixture, doing: tokio::runtime::Runtime) -> Arc<Daemon> {
 }
 
 /// Once a run is over, the user writes in its chat, and the daemon is killed as its agent starts:
-/// the next one resumes that turn, as in any chat.
-async fn what_follows_resumes(f: &mut Fixture, run: &str) -> Arc<Daemon> {
+/// the next one leaves the message to the user, as in any chat.
+async fn what_follows_waits_for_the_user(f: &mut Fixture, run: &str) -> Arc<Daemon> {
     f.daemon.chats.close(run, false).await.unwrap();
     let doing = waits_on(f, "session.start", |d| {
         let (d, run) = (d.clone(), run.to_string());
@@ -27257,9 +28064,10 @@ async fn what_follows_resumes(f: &mut Fixture, run: &str) -> Arc<Daemon> {
     });
     let doing = doing.await;
     let before = killed(f, doing);
-    let resumes = "Chauffeur restarted and interrupted the agent: the agent resumes its turn";
-    assert_eq!(notices(&f.daemon, run).pop().as_deref(), Some(resumes));
-    end_turn(&f.daemon, run);
+    let waits = "Chauffeur restarted and interrupted the agent: it may not have got your message";
+    assert_eq!(notices(&f.daemon, run).pop().as_deref(), Some(waits));
+    let lost = [("And the login?".into(), true)];
+    assert_eq!(not_received(&f.daemon, run), lost);
     before
 }
 
@@ -27305,7 +28113,7 @@ async fn a_restart_as_the_next_model_of_a_run_is_chosen_does_not_put_it_back_on_
     fails(&f.daemon, &run, Some(UsageLimit));
     f.daemon.chats.on_sidecar_exit();
     went_on(&f.daemon, &run, 2).await;
-    let mut before = vec![what_follows_resumes(&mut f, &run).await];
+    let mut before = vec![what_follows_waits_for_the_user(&mut f, &run).await];
 
     // The daemon is killed as the model is chosen, then as its agent starts.
     for (request, starts) in [("agent.usage", 2), ("session.start", 3)] {
@@ -27363,7 +28171,7 @@ async fn a_restart_as_the_next_model_of_a_run_is_chosen_does_not_put_it_back_on_
     let waits = format!("{cut}; send a message to resume");
     assert_eq!(notices(d, &run), [waits]);
     resumes(d, true);
-    before.push(what_follows_resumes(&mut f, &run).await);
+    before.push(what_follows_waits_for_the_user(&mut f, &run).await);
 
     // One the user sent on is over as well.
     let home = chauffeurd::routines::get(&f.daemon, &routine).unwrap();
@@ -27384,7 +28192,7 @@ async fn a_restart_as_the_next_model_of_a_run_is_chosen_does_not_put_it_back_on_
     again(&f.daemon, &run).await.unwrap().unwrap();
     works(&f.daemon, &run);
     end_turn(&f.daemon, &run);
-    before.push(what_follows_resumes(&mut f, &run).await);
+    before.push(what_follows_waits_for_the_user(&mut f, &run).await);
 
     // As they send one on, nothing else resumes it, and a restart does not lose their click.
     let run = begins(&f).await;

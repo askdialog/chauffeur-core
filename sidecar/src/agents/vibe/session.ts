@@ -11,7 +11,7 @@ import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { errorMessage } from "../../log.ts";
 import { ErrorCode, type Attachment, type ChatEvent, type ModelUnavailable, type PermissionMode, type RequestResponse, type SessionStartParams, type SessionStartResult } from "../../protocol.ts";
-import { RpcError, type RpcId } from "../../rpc/peer.ts";
+import { isUnanswered, RpcError, type RpcId } from "../../rpc/peer.ts";
 import { settlesWithin } from "../../util/settles-within.ts";
 import { SIDECAR_VERSION, VIBE_VERSION } from "../../version.ts";
 import { type CloneMemory, memoriesGiven, memoriesPrompt, readCloneMemories } from "../clone-memory.ts";
@@ -58,7 +58,7 @@ const VIBE_RATE_LIMITED = -31001;
 
 type State = "new" | "starting" | "running" | "stopping" | "ended";
 
-/** A user message waiting for a turn; the id is the daemon's, for `user_message_delivered`. */
+/** A user message waiting for a turn; the id is the daemon's, to say what becomes of it. */
 type Message = { text: string; attachments: Attachment[]; id?: string | undefined };
 
 export class VibeSession implements AgentSession {
@@ -80,6 +80,8 @@ export class VibeSession implements AgentSession {
   private busy = false;
   /** A `session/prompt` is running. */
   private prompting = false;
+  /** Its messages, until Vibe shows that it reads them; `asked` once it was given them. */
+  private opening: { messages: Message[]; asked: boolean } | undefined;
   private readonly queue: Message[] = [];
   private mode: PermissionMode;
   private nativeMode: string | undefined;
@@ -192,7 +194,7 @@ export class VibeSession implements AgentSession {
     if (this.pendingNotice) this.emit(notice("warning", this.pendingNotice));
     this.pendingNotice = undefined;
     if (this.params.prompt || this.params.prompt_attachments.length > 0) {
-      this.queue.unshift({ text: this.params.prompt ?? "", attachments: this.params.prompt_attachments });
+      this.queue.unshift({ text: this.params.prompt ?? "", attachments: this.params.prompt_attachments, id: this.params.prompt_message_id });
     }
     this.flushQueue();
     return {
@@ -431,7 +433,7 @@ export class VibeSession implements AgentSession {
     this.requests.cancelAll();
     this.interruption.abort();
     if (running && this.busy) this.endTurnLocally("interrupted", null);
-    this.queue.length = 0;
+    this.loseOpening(this.opening?.asked === true);
     this.tools?.close();
     const connection = this.connection;
     if (connection && !(await settlesWithin((async () => { await connection.close(); await connection.exited; })(), this.deps.stopTimeoutMs ?? 15_000))) {
@@ -457,12 +459,15 @@ export class VibeSession implements AgentSession {
     if (!connection) return;
     this.prompting = true;
     this.userInterrupted = false;
+    const opening = { messages, asked: false };
+    this.opening = opening;
     this.beginTurn();
     const startedAt = Date.now();
     let outcome: { response?: PromptResponse; error?: string; unavailable?: ModelUnavailable };
     try {
       await this.applySettings();
       let prompt = await this.promptBlocks(messages);
+      opening.asked = true;
       this.delivered(messages);
       for (;;) {
         this.cancelled = false;
@@ -477,8 +482,13 @@ export class VibeSession implements AgentSession {
       const signedOut = isSignedOut(error);
       if (signedOut) this.loseAccount(errorMessage(error));
       const limited = error instanceof RpcError && error.code === VIBE_RATE_LIMITED;
+      // Never given them (a setting it refused), it did not read them, nor when it turned them down
+      // (an image it does not take, say); gone without a word, it may have.
+      const refused = error instanceof RpcError && error.code === ErrorCode.INVALID_PARAMS;
+      if (!opening.asked || refused || isUnanswered(error)) this.loseOpening(opening.asked && !refused);
       outcome = { error: errorMessage(error), ...(signedOut ? { unavailable: "signed_out" } : limited ? { unavailable: "usage_limit" } : {}) };
     } finally {
+      this.opening = undefined;
       await Promise.all(this.worktreeObservations);
       this.shellInputs.clear();
       this.prompting = false;
@@ -538,11 +548,26 @@ export class VibeSession implements AgentSession {
     }
   }
 
+  /** Vibe will not have read these, or may have (`inDoubt`): its session ends, or its turn did not start. */
+  private lose(messages: Iterable<Message>, inDoubt: boolean): void {
+    for (const { id } of messages) {
+      if (id) this.host.emit({ type: "user_message_undelivered", message_id: id, ...(inDoubt && { in_doubt: true }) });
+    }
+  }
+
+  /** The messages of a turn that does not start, and what waits behind them: read alone, it would go first. */
+  private loseOpening(inDoubt: boolean): void {
+    this.lose(this.opening?.messages ?? [], inDoubt);
+    this.opening = undefined;
+    this.lose(this.queue.splice(0), false);
+  }
+
   private onNotification(method: string, params: unknown): void {
     this.deps.trace?.(this.host.chatId, { method, params });
     if (this.state === "ended" || method !== "session/update" || this.loading) return;
     const notification = params as SessionNotification;
     if (notification.sessionId !== this.sessionId) return;
+    if (this.opening?.asked) this.opening = undefined;
     const update = notification.update;
     if (this.nativeMode === VIBE_SMART_APPROVE &&
         (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) this.observeShell(update);
@@ -655,6 +680,7 @@ export class VibeSession implements AgentSession {
     this.requests.cancelAll();
     this.host.emit(notice("error", `Mistral Vibe session ended: vibe-acp ${reason}`));
     if (this.busy) this.endTurnLocally("error", `vibe-acp ${reason}`, true);
+    this.loseOpening(this.opening?.asked === true);
     this.host.ended();
   }
 

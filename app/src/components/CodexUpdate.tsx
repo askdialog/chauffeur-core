@@ -3,12 +3,13 @@
 // (`codex.reinstall`) beside a chat that could not start for a Codex missing or that no longer runs,
 // as an npm install cut short leaves it.
 
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import type { CodexCliStatus } from "@chauffeur/protocol";
 import { Download, RotateCcw } from "lucide-react";
 import { client } from "@/state/app";
 import { errorMessage } from "@/lib/rpc";
 import { codexOutdated, codexStateLabel } from "@/lib/codexCli";
+import { UndeliveredContext } from "./chat/Undelivered";
 import { Button } from "./ui";
 
 /** Codex's status, read on mount when `load`, followed while an update runs. */
@@ -79,7 +80,17 @@ export function CodexCliSettings() {
   );
 }
 
-/** Beside a failed turn whose model this Codex lacks: update Codex, then resend. */
+/** Codex is there: what it did not get, if that has not gone since, goes on "Try again" under the conversation. */
+function CodexInstalled({ version }: { version: string | null | undefined }) {
+  const { messages } = useContext(UndeliveredContext);
+  return (
+    <span className="text-muted">
+      Codex {version ? `${version} ` : ""}is installed.{[...messages.values()].includes(false) && " Try again below."}
+    </span>
+  );
+}
+
+/** Beside a failed turn whose model this Codex lacks: update Codex, then try again. */
 export function UpdateCodexRemedy() {
   const { status, error, done, update } = useCodexCli(false);
   const updating = !!status?.updating;
@@ -91,17 +102,13 @@ export function UpdateCodexRemedy() {
           {updating ? "Updating Codex…" : "Update Codex"}
         </Button>
       )}
-      {done && (
-        <span className="text-muted">
-          Codex {status?.version ? `${status.version} ` : ""}is installed. Resend your message.
-        </span>
-      )}
+      {done && <CodexInstalled version={status?.version} />}
       {error && <span className="whitespace-pre-wrap text-danger selectable">{error}</span>}
     </div>
   );
 }
 
-/** Beside a chat that could not start, Codex missing or failing to run: reinstall it, then resend. */
+/** Beside a chat that could not start, Codex missing or failing to run: reinstall it, then try again. */
 export function ReinstallCodexRemedy() {
   const { status, error, done, reinstall } = useCodexCli(false);
   const updating = !!status?.updating;
@@ -113,11 +120,7 @@ export function ReinstallCodexRemedy() {
           {updating ? "Reinstalling Codex…" : "Reinstall Codex"}
         </Button>
       )}
-      {done && (
-        <span className="text-muted">
-          Codex {status?.version ? `${status.version} ` : ""}is installed. Resend your message.
-        </span>
-      )}
+      {done && <CodexInstalled version={status?.version} />}
       {error && <span className="whitespace-pre-wrap text-danger selectable">{error}</span>}
     </div>
   );

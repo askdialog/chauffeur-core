@@ -11,7 +11,7 @@ use chauffeur_protocol::client::{QueueItem, Replay};
 use chauffeur_protocol::events::{ChatEvent, Event, EventEnvelope, ForkPoint};
 use chauffeur_protocol::model::{
     AgentKind, ChatInfo, ChatKind, ChatStatus, DesignBrief, PermissionMode, QueuedMessage,
-    SectionInfo, TicketRef, TurnOutcome, WorkspaceState, WorktreeOrigin,
+    SectionInfo, TicketRef, TurnOutcome, UndeliveredMessage, WorkspaceState, WorktreeOrigin,
 };
 use chauffeur_protocol::workspace_share::{ShareComment, Suggestion, SuggestionState};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -1040,6 +1040,13 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
         // Came with the Inbox (docs/adr/inbox.md): unknown for the turns that failed before.
         conn.execute_batch("ALTER TABLE chats ADD COLUMN last_turn_error TEXT")?;
     }
+    let has_undelivered = conn
+        .prepare("SELECT 1 FROM pragma_table_info('chats') WHERE name = 'undelivered'")?
+        .exists([])?;
+    if !has_undelivered {
+        // `chats/undelivered.rs`: unknown for the messages lost before.
+        conn.execute_batch("ALTER TABLE chats ADD COLUMN undelivered TEXT")?;
+    }
     // A chat's events of one type, without reading the others' payloads. Built once over the
     // existing history, which can take a few seconds on a large log.
     conn.execute_batch(&format!(
@@ -1087,8 +1094,8 @@ fn insert_chat_event(
 /// Inserts a chat into a workspace that still exists: 1 row, or 0 when the workspace is gone.
 pub(crate) fn insert_chat_row(c: &Connection, chat: &ChatInfo) -> rusqlite::Result<usize> {
     c.execute(
-        "INSERT INTO chats (id, workspace_id, agent, model, effort, fast, permission_mode, title, status, agent_session_id, created_at, closed, auto_title, kind, source_chat, brief, parent_chat, parent_tool_use, tab_position, forked_from_agent, brand, ultracode, last_turn_error)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?8, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
+        "INSERT INTO chats (id, workspace_id, agent, model, effort, fast, permission_mode, title, status, agent_session_id, created_at, closed, auto_title, kind, source_chat, brief, parent_chat, parent_tool_use, tab_position, forked_from_agent, brand, ultracode, last_turn_error, undelivered)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?8, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23
          WHERE EXISTS (SELECT 1 FROM workspaces WHERE id = ?2)",
         params![
             chat.id,
@@ -1112,9 +1119,22 @@ pub(crate) fn insert_chat_row(c: &Connection, chat: &ChatInfo) -> rusqlite::Resu
             chat.forked_from_agent.map(AgentKind::as_str),
             chat.brand,
             chat.ultracode,
-            chat.last_turn_error
+            chat.last_turn_error,
+            undelivered_json(&chat.undelivered)
         ],
     )
+}
+
+fn undelivered_from(row: &Row) -> rusqlite::Result<Vec<UndeliveredMessage>> {
+    let json: Option<String> = row.get("undelivered")?;
+    Ok(json
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default())
+}
+
+fn undelivered_json(messages: &[UndeliveredMessage]) -> Option<String> {
+    (!messages.is_empty())
+        .then(|| serde_json::to_string(messages).expect("undelivered messages serialize"))
 }
 
 /// The sidebar's sections, in order.
@@ -2326,8 +2346,36 @@ impl Store {
             forked_from_agent: forked_from_agent.as_deref().and_then(AgentKind::parse),
             brand: row.get("brand")?,
             last_turn_error: row.get("last_turn_error")?,
+            undelivered: undelivered_from(row)?,
             // Kept in memory by the chat manager, which fills it in.
             open_requests: Vec::new(),
+        })
+    }
+
+    /// Changes the messages a chat's agent did not get, those on their way included.
+    pub(crate) fn change_undelivered(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Vec<UndeliveredMessage>),
+    ) -> Result<()> {
+        self.with(|c| {
+            let read = c.query_row(
+                "SELECT undelivered FROM chats WHERE id = ?1",
+                params![id],
+                undelivered_from,
+            );
+            let Some(before) = read.optional()? else {
+                return Ok(());
+            };
+            let mut messages = before.clone();
+            change(&mut messages);
+            if messages != before {
+                c.execute(
+                    "UPDATE chats SET undelivered = ?2 WHERE id = ?1",
+                    params![id, undelivered_json(&messages)],
+                )?;
+            }
+            Ok(())
         })
     }
 

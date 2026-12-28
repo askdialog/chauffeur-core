@@ -106,8 +106,10 @@ export interface AgentSession {
   start(): Promise<SessionStartResult>;
   /**
    * Hands over a user message (and its images): it starts a turn, or the agent picks it up after
-   * its current step. A message with an id that arrives mid-turn is reported with
-   * `user_message_delivered` once the agent took it in.
+   * its current step. What becomes of one with an id, as of the prompt's the session starts with, is
+   * always said: `user_message_delivered` once the agent took it in, `user_message_withdrawn`, or
+   * `user_message_undelivered` when the agent did not get it, its turn failed or the session ended;
+   * after the first, when the agent then turned it down or died at once.
    */
   send(text: string, attachments?: Attachment[], messageId?: string): void;
   /** Cancels pending requests and stops the current turn. */

@@ -528,6 +528,12 @@ async fn run(
     {
         return Ok(true);
     }
+    // The user took its prompt back: the day goes without a review.
+    if let Some(chat) = &chat
+        && d.chats.task_taken_back(&chat.id)?
+    {
+        return Ok(true);
+    }
     let left_out = match left_out {
         Some(left_out) => left_out,
         // Made earlier, and its agent has not started yet.

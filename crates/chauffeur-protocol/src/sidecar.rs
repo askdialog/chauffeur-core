@@ -895,6 +895,9 @@ pub struct SessionStartParams {
     /// Images sent with the first message.
     #[serde(default)]
     pub prompt_attachments: Vec<Attachment>,
+    /// The first message's id, as `SessionSendParams::message_id`; none when it is Chauffeur's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_message_id: Option<String>,
     /// Ask the agent for a suggested next message after each turn (Claude's prompt suggestions;
     /// `prompt_suggestions` in settings.toml).
     #[serde(default)]
@@ -1045,8 +1048,8 @@ pub struct SessionSendParams {
     /// Images sent with the text, already saved by the daemon.
     #[serde(default)]
     pub attachments: Vec<Attachment>,
-    /// The daemon's id for the message: a message that arrives mid-turn is reported with
-    /// `user_message_delivered` once the agent took it in.
+    /// The daemon's id for the message: reported with `user_message_delivered` once the agent took
+    /// it in, or `user_message_undelivered` when the session can no longer give it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
 }

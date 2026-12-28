@@ -37,10 +37,14 @@ async function claude(announces = true) {
 }
 
 describe("Claude: when a message sent mid-turn is read", () => {
-  test("a message sent while idle starts a turn: read at once", async () => {
-    const { session, host } = await claude();
+  test("a message sent while idle, or that the session starts with, is read once its turn starts", async () => {
+    const { session, host, query } = await claude();
     session.send("go", [], "m1");
+    expect(delivered(host)).toEqual([]);
+    await query.waitForSent(1);
+    await flush();
     expect(delivered(host)).toEqual(["m1"]);
+    await session.stop();
   });
 
   test("mid-turn: read with the results of the calls that run, as Claude Code says", async () => {

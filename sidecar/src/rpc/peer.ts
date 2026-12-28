@@ -31,6 +31,11 @@ export class RpcError extends Error {
   }
 }
 
+/** Whether a request failed as its connection closed, unanswered: what it asked may have been done. */
+export function isUnanswered(error: unknown): boolean {
+  return error instanceof RpcError && error.code === ErrorCode.UNAVAILABLE;
+}
+
 export interface PeerHandlers {
   /** Answers a request; the returned value becomes `result` (`{}` when undefined). */
   onRequest(method: string, params: unknown, id: RpcId): unknown;

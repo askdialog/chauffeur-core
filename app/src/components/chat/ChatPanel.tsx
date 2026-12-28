@@ -29,7 +29,7 @@ import { type CSSProperties, memo, type ReactNode, type RefObject, useCallback, 
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { useShallow } from "zustand/react/shallow";
 import { remountLocation, firstItemKey, type ListLocation } from "@/lib/chatList";
-import { type ChatRow, type ChatView, emptyChatView, groupActivity, interruptedMessage, isWrittenByUser, lateAnswers, openRequests, type QuestionItem, type UserItem, withOpenRequests } from "@/lib/chat";
+import { type ChatItem, type ChatRow, type ChatView, emptyChatView, groupActivity, interruptedMessage, isWrittenByUser, lateAnswers, openRequests, type QuestionItem, type UserItem, withOpenRequests } from "@/lib/chat";
 import { formatCost, formatElapsed, relativeTime } from "@/lib/format";
 import {
   agentBusy,
@@ -48,9 +48,10 @@ import { onMenuAction } from "@/lib/native";
 import { tabPercent } from "@/lib/context";
 import { revealChatRow, scrollToChatRow } from "@/lib/chatRowScroll";
 import { CHAT_LIST_HEADER as LIST_HEADER, CHAT_ROW_ESTIMATE, type ChatScrollIntent, estimateChatRowHeight } from "@/lib/chatScroll";
+import { NOTHING_UNDELIVERED, NotReceived, UndeliveredContext } from "./Undelivered";
 import { useChatScroll } from "./useChatScroll";
 import { Deliverables } from "@/components/Deliverables";
-import { errorMessage } from "@/lib/rpc";
+import { errorMessage, isUnanswered } from "@/lib/rpc";
 import {
   chatsOf,
   clearSearchMatch,
@@ -1047,7 +1048,7 @@ export function ChatConversation({
 
   // Not in an exploration, whose chats only read, nor in a design chat, which never touches code.
   const shellOffered = !explore && chat.kind !== "design";
-  const send = useCallback(async (text: string, images: PendingImage[], mode: SendMode = "steer") => {
+  const send = useCallback(async (text: string, images: PendingImage[], mode: SendMode, id: string) => {
     const command = shellOffered ? shellCommand(text) : null;
     if (command !== null) {
       if (images.length > 0) {
@@ -1067,11 +1068,11 @@ export function ChatConversation({
       const message = shellOffered ? messageText(text) : text;
       // After Edit on a guest's suggestion, the next message sends it (story 53).
       const suggestion = useWorkspaceShares.getState().editing[chat.id];
-      await client.call("chat.send", { chat: chat.id, text: message, images: toImageInputs(images), mode, suggestion });
+      await client.call("chat.send", { chat: chat.id, client_id: id, text: message, images: toImageInputs(images), mode, suggestion });
       if (suggestion) forgetEditing(chat.id);
       toBottom();
     } catch (error) {
-      toast(`Could not send: ${errorMessage(error)}`, "error");
+      toast(isUnanswered(error) ? `Your message is not confirmed: ${errorMessage(error)}. Send it again: it will not go twice.` : `Could not send: ${errorMessage(error)}`, "error");
       throw error;
     }
   }, [shellOffered, chat.id, toBottom]);
@@ -1127,6 +1128,25 @@ export function ChatConversation({
     [chat.id],
   );
   const withdrawMessage = useMemo(() => (readOnly || settingUp ? null : (item: UserItem) => void withdraw(item)), [readOnly, settingUp, withdraw]);
+  const undelivered = useMemo(() => {
+    const messages = chat.undelivered
+      ? new Map(chat.undelivered.map(({ message_id, in_doubt }) => [message_id, in_doubt === true]))
+      : NOTHING_UNDELIVERED;
+    const retry = async (messageId?: string) => {
+      try {
+        await client.call("chat.retry", { chat: chat.id, message_id: messageId });
+      } catch (error) {
+        toast(`Could not try again: ${errorMessage(error)}`, "error");
+      }
+      // Its button went with what it was for.
+      if (document.activeElement === document.body) root.current?.querySelector<HTMLElement>('[data-testid="composer"]')?.focus();
+    };
+    return { messages, retry: readOnly || settingUp ? null : retry };
+  }, [chat.undelivered, chat.id, readOnly, settingUp]);
+  const notReceived = useMemo(
+    () => (undelivered.retry && undelivered.messages.size > 0 ? view.items.filter((item) => item.kind === "user" && !item.withdrawn && undelivered.messages.get(item.messageId ?? "") === false) : NO_ITEMS),
+    [view.items, undelivered],
+  );
 
   // Esc interrupts the working agent when no dialog is open.
   useEffect(() => {
@@ -1274,6 +1294,7 @@ export function ChatConversation({
     <ForkTurnContext.Provider value={forkTurn}>
     <SendNowContext.Provider value={sendNow}>
     <WithdrawContext.Provider value={withdrawMessage}>
+    <UndeliveredContext.Provider value={undelivered}>
     <ShareCommentsContext.Provider value={owner.context}>
     <Deliverables key={chat.id} workspaceId={chat.workspace_id} chat={chat} revision={view.turns}>
     <div ref={root} {...oneRequestPerPress} className="flex min-h-0 min-w-0 flex-1 flex-col" data-chat-column>
@@ -1330,7 +1351,7 @@ export function ChatConversation({
             itemContent={(index, row) => (
               <ChatRowView row={row} last={index === rows.length - 1} working={working} readOnly={readOnly} respond={respond} />
             )}
-            context={{ working, status: chat.status, since: view.turnStartedAt, settingUp, spared: view.tasks.some((t) => t.background) }}
+            context={{ working, status: chat.status, since: view.turnStartedAt, settingUp, spared: view.tasks.some((t) => t.background), notReceived }}
             components={listComponents}
           />
         )}
@@ -1538,6 +1559,7 @@ export function ChatConversation({
       </Modal>
     )}
     </ShareCommentsContext.Provider>
+    </UndeliveredContext.Provider>
     </WithdrawContext.Provider>
     </SendNowContext.Provider>
     </ForkTurnContext.Provider>
@@ -1566,8 +1588,8 @@ function changes(chat: ChatInfo, next: ModelChoice): Omit<ConfigureChatParams, "
   return patch;
 }
 
-/** `spared`: background tasks run, which an interrupt leaves running. */
-type ListContext = { working: boolean; status: ChatInfo["status"]; since: string | null; settingUp: boolean; spared: boolean };
+/** `spared`: background tasks run, which an interrupt leaves running. `notReceived`: what the agent did not get. */
+type ListContext = { working: boolean; status: ChatInfo["status"]; since: string | null; settingUp: boolean; spared: boolean; notReceived: readonly ChatItem[] };
 
 /** A design chat's brief, above its composer: being written, written (Regenerate), or failed (Retry). */
 function BriefBar({ banner, onRegenerate }: { banner: NonNullable<BriefBanner>; onRegenerate: () => void }) {
@@ -1680,6 +1702,7 @@ function useListMount(rows: ChatRow[], partial: boolean, atBottom: boolean, scro
 }
 
 const NO_CHATS: ChatInfo[] = [];
+const NO_ITEMS: readonly ChatItem[] = [];
 const NO_REQUESTS: ChildRequest[] = [];
 
 /**
@@ -1712,13 +1735,18 @@ const listComponents = {
   Header: () => <div style={{ height: LIST_HEADER }} />,
   Footer: ({ context }: { context?: ListContext }) =>
     context ? (
-      <WorkingFooter
-        working={context.working}
-        status={context.status}
-        since={context.since}
-        settingUp={context.settingUp}
-        spared={context.spared}
-      />
+      <>
+        {context.notReceived.length > 0 && (
+          <NotReceived count={context.notReceived.length} yours={context.notReceived.every(isWrittenByUser)} />
+        )}
+        <WorkingFooter
+          working={context.working}
+          status={context.status}
+          since={context.since}
+          settingUp={context.settingUp}
+          spared={context.spared}
+        />
+      </>
     ) : null,
 };
 
@@ -1795,7 +1823,8 @@ export const ComposerBox = memo(function ComposerBox({
   shell?: boolean;
   /** A design chat's brief: once written, it fills the draft (`draftKey` is the chat). */
   brief?: DesignBrief;
-  onSend: (text: string, images: PendingImage[], mode: SendMode) => Promise<void>;
+  /** `id` names the message: the same one when it is sent again for want of an answer. */
+  onSend: (text: string, images: PendingImage[], mode: SendMode, id: string) => Promise<void>;
   onInterrupt: () => void;
   controls: React.ReactNode;
 }) {
@@ -1854,6 +1883,7 @@ export const ComposerBox = memo(function ComposerBox({
   const submit = async (mode: SendMode = "steer") => {
     const value = text.trim();
     if (!canSend || sending) return;
+    const asked = drafts.unanswered(draftKey) ?? { id: crypto.randomUUID(), mode };
     setSending(true);
     // The composer empties at once: the message shows in the chat before the daemon answers, and
     // must not show in both places meanwhile.
@@ -1861,12 +1891,13 @@ export const ComposerBox = memo(function ComposerBox({
     setText("");
     recalled.current = { state: NO_RECALL, text: "" };
     try {
-      await onSend(value, sent, mode);
+      await onSend(value, sent, asked.mode, asked.id);
       setSentHere((all) => [...all, value]);
       attachments.release(sent);
-    } catch {
-      // The caller showed the error: the text and the images come back, before anything typed since.
-      setText((current) => (current ? `${value}\n${current}` : value));
+    } catch (error) {
+      // The caller showed the error: the text and the files come back, here or, should the user look
+      // elsewhere, for when they are back.
+      drafts.putBack(draftKey, value, sent, isUnanswered(error) ? asked : undefined);
       attachments.restore(sent);
     } finally {
       setSending(false);

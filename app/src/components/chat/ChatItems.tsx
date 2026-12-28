@@ -27,6 +27,7 @@ import { createContext, memo, type ReactNode, useContext, useEffect, useLayoutEf
 import { ElicitationCard } from "./ElicitationCard";
 import { SessionRequestCard } from "./SessionRequestCard";
 import { ShareCommentCards } from "./ShareComments";
+import { NotReceivedMark, UndeliveredContext } from "./Undelivered";
 import { ChatHostContext } from "./chatHost";
 import type {
   ActivityGroup,
@@ -330,6 +331,8 @@ function UserMessage({ item }: { item: UserItem }) {
   const highlighted = useContext(HighlightContext) === item.key;
   const sendNow = useContext(SendNowContext);
   const withdraw = useContext(WithdrawContext);
+  const { messageId } = item;
+  const inDoubt = useContext(UndeliveredContext).messages.get(messageId ?? "");
   return (
     <div className="mt-4 flex justify-end">
       <div
@@ -344,13 +347,19 @@ function UserMessage({ item }: { item: UserItem }) {
             {item.text}
           </div>
         )}
-        {item.queued && (
-          <div className="mt-1 flex items-center gap-1.5">
-            <Badge tone="working" title="Sent while the agent works: it reads it at its next step, once the step under way ends">
-              steering…
-            </Badge>
-            {sendNow && <SendNowButton {...sendNow} />}
-            {withdraw && item.messageId && (
+        {(item.queued || inDoubt !== undefined) && (
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            {messageId && inDoubt !== undefined ? (
+              <NotReceivedMark messageId={messageId} inDoubt={inDoubt} />
+            ) : (
+              <>
+                <Badge tone="working" title="Sent while the agent works: it reads it at its next step, once the step under way ends">
+                  steering…
+                </Badge>
+                {sendNow && <SendNowButton {...sendNow} />}
+              </>
+            )}
+            {withdraw && messageId && !inDoubt && (
               <Button
                 size="xs"
                 variant="ghost"

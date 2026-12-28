@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
-import type { InterruptParams } from "@chauffeur/protocol";
+import type { InterruptParams, RetryParams } from "@chauffeur/protocol";
 import { generateIdentity, peerIdFromPrivateKey, randomToken, joinRelay, securePairing, JsonChannel, HISTORY_PAGE_TOO_LARGE } from "@chauffeur/remote";
 import { startRelay } from "../src/server";
 import { allowedRequest, createBridge, phoneCanvas, REPLY_TOO_LARGE, REVIEW_TOO_LARGE } from "../src/bridge";
@@ -99,6 +99,14 @@ test("the phone's Send now reaches the daemon as one, not as a plain interruptio
   const params: InterruptParams = { chat: "c", send_now: true };
   expect((await f.request("chat.interrupt", params)).error).toBeUndefined();
   expect(f.received.at(-1)).toEqual({ method: "chat.interrupt", params });
+});
+
+test("the phone can have the agent given what it did not get, one it may have read included", async () => {
+  const f = await fixture(); await f.bridge.approve();
+  for (const params of [{ chat: "c" }, { chat: "c", message_id: "m1" }] satisfies RetryParams[]) {
+    expect((await f.request("chat.retry", params)).error).toBeUndefined();
+    expect(f.received.at(-1)).toEqual({ method: "chat.retry", params });
+  }
 });
 
 test("oversized history pages return a retryable error without closing the encrypted session", async () => {
