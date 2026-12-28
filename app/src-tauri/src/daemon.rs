@@ -33,7 +33,7 @@ struct DaemonInfo {
 }
 
 /// This build, as the daemon's (see chauffeurd::BUILD): `scripts/package.sh` sets it for both.
-const BUILD: &str = match option_env!("CHAUFFEUR_BUILD") {
+pub const BUILD: &str = match option_env!("CHAUFFEUR_BUILD") {
     Some(build) => build,
     None => env!("CARGO_PKG_VERSION"),
 };

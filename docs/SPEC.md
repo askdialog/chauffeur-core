@@ -422,7 +422,7 @@ and the mobile app remain private. See [core-mit-license](adr/core-mit-license.m
 
 - Settings keeps the same window height across sections (600 px, capped at 80% of the viewport); long sections scroll independently of the section navigation and header (asked by Justin 2026-10-20).
 
-- The macOS “About Chauffeur” panel keeps the native app icon and running version, identifies Chauffeur as “By Dialog”, and presents its purpose, Dialog credits and repository address (asked by Justin 2026-10-20).
+- The macOS “About Chauffeur” is a small window in the app's own look, in the place of the system's panel (asked by Justin 2026-12-28): the app icon, the name and purpose, the running version with its commit and the day it was built, “Designed and built at Dialog”, and two buttons, **What's new** (this version's release notes; a build of one's own has none) and **Get support**. It has no Tauri capabilities. ⌘W and Escape close it, and it closes with the main window.
 
 - Settings ends with an “About Chauffeur” section, on every platform and in a browser: the app icon, the name, the README's one-line purpose, the app's version (the UI's build, `app/package.json`) and the daemon's (`hello`), a discreet note when they differ (restart the daemon), the newer version `update.status` offers if any, and a link to the GitHub releases (asked by a user 2026-10-25).
 

@@ -6,6 +6,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about_window;
 mod bundle;
 #[cfg(target_os = "macos")]
 mod clock;
@@ -229,8 +230,9 @@ fn main() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(
             tauri_plugin_window_state::Builder::default()
-                // An old small pairing window must not override its readable default size.
-                .with_denylist(&["mobile-connection"])
+                // An old small pairing window must not override its readable default size; About has
+                // one size, and opens in the middle.
+                .with_denylist(&["mobile-connection", about_window::LABEL])
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
@@ -239,12 +241,14 @@ fn main() {
         .manage(drops::LastDrop::default())
         .manage(slack::PendingLinks::default())
         .on_window_event(drops::on_window_event)
+        .on_window_event(about_window::on_window_event)
         .invoke_handler(tauri::generate_handler![
             daemon_connection,
             take_workspace_share_link,
             relaunch_app,
             open_url,
             open_mobile_connection,
+            about_window::close_about_window,
             document_window::open_document_window,
             document_window::refresh_document_window,
             slack::take_slack_links,
@@ -295,11 +299,18 @@ fn main() {
             app.on_menu_event(|app, event| {
                 let action = event.id().as_ref();
                 if matches!(action, "close-chat" | "close-terminal" | "close-window")
-                    && let Some(window) = app
-                        .get_webview_window("mobile-connection")
-                        .filter(|window| window.is_focused().unwrap_or(false))
+                    && let Some(window) = ["mobile-connection", about_window::LABEL]
+                        .into_iter()
+                        .filter_map(|label| app.get_webview_window(label))
+                        .find(|window| window.is_focused().unwrap_or(false))
                 {
                     let _ = window.close();
+                    return;
+                }
+                if action == "about" {
+                    if let Err(error) = about_window::open(app) {
+                        eprintln!("chauffeur: could not open the About window: {error}");
+                    }
                     return;
                 }
                 if action == "close-window" {

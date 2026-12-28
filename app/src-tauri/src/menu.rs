@@ -167,7 +167,7 @@ pub fn build(
     app: &tauri::AppHandle,
     state: &MenuState,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{AboutMetadata, Menu, MenuItemBuilder, SubmenuBuilder};
+    use tauri::menu::{Menu, MenuItemBuilder, SubmenuBuilder};
 
     let MenuState {
         bindings,
@@ -201,20 +201,9 @@ pub fn build(
     let mobile = MenuItemBuilder::with_id("mobile-connection", "Connect Phone…").build(app)?;
     let check_updates =
         MenuItemBuilder::with_id("check-for-updates", "Check for Updates…").build(app)?;
+    let about = MenuItemBuilder::with_id("about", "About Chauffeur").build(app)?;
     let mut app_menu = SubmenuBuilder::new(app, "Chauffeur")
-        .about(Some(AboutMetadata {
-            name: Some("Chauffeur".into()),
-            version: Some(app.package_info().version.to_string()),
-            copyright: Some("By Dialog".into()),
-            credits: Some(
-                "A workspace for your coding agents.\n\n\
-                 Run Claude Code and Codex side by side,\n\
-                 across repos, in isolated workspaces.\n\n\
-                 Designed and built at Dialog."
-                    .into(),
-            ),
-            ..Default::default()
-        }))
+        .item(&about)
         .item(&check_updates)
         .separator()
         .item(&settings);
