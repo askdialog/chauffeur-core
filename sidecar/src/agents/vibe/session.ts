@@ -318,7 +318,7 @@ export class VibeSession implements AgentSession {
       TOOLS_DESCRIPTION,
       vibeChauffeurTools(this.host, this.requests, {
         delegate: !!this.params.delegate,
-        propose: !!this.params.automation,
+        run: !!this.params.automation,
         interrupted: () => this.interruption.signal,
         followUp: (text) => this.followUp(text),
         ...(this.deps.answerWithinMs === undefined ? {} : { answerWithinMs: this.deps.answerWithinMs }),

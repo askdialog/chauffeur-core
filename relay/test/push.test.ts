@@ -2,6 +2,7 @@ import { expect,spyOn,test } from "bun:test";
 import { notificationPayload, fcmSender, type PushMessage } from "../src/fcm";
 import { pushKind, PushObserver } from "../src/push-observer";
 import { startRelay } from "../src/server";
+import { type InboxSource, inboxItems } from "../../app/src/lib/inbox";
 import type { ChatInfo, EventEnvelope, InboxLater, RemoteDevice, PushPreferences, WorkspaceInfo } from "@chauffeur/protocol";
 import type { DaemonConnection } from "../src/daemon";
 const preferences:PushPreferences={enabled:true,approvals:true,completed:true,errors:true,idle_reminders:true,sessions:false,weekly_review:false,show_workspace:false,language:"fr"};
@@ -18,6 +19,9 @@ test("routine pushes use the single completion decision recorded by the daemon",
   expect(pushKind(update("silent"))).toBeNull();
   expect(pushKind(update("failed"))).toBe("error");
   expect(pushKind(update("finished"))).toBe("completed");
+  expect(pushKind(update("partial"))).toBe("completed");
+  expect(pushKind(update("undeclared"))).toBe("completed");
+  expect(pushKind(update("blocked"))).toBe("approval");
 });
 test("FCM payload has only approved labels and optional workspace name",()=>{
  const payload=notificationPayload({token:"fcm_token_123456789",kind:"approval",language:"fr",workspace:"My workspace"});
@@ -45,6 +49,9 @@ test("a push names the one conversation or workspace its event is about, whateve
  expect(await target(event("question"))).toEqual({workspace_id:"w",chat_id:"c"});
  expect(await target(registry({type:"chat_upserted",chat:{id:"run",workspace_id:"routine",routine_notification:"finished"}}))).toEqual({workspace_id:"routine",chat_id:"run"});
  expect(await target(registry({type:"routine_upserted",routine:{id:"r",workspace_id:"routine"},routine_notification:"failed"}))).toEqual({workspace_id:"routine",chat_id:undefined});
+ // A login that runs go without: a kind of its own, off unless the phone turns it on.
+ const login=registry({type:"routine_upserted",routine:{id:"r",workspace_id:"routine"},routine_notification:"login"});
+ expect(pushKind(login)).toBe("session");
  expect(await target(registry({type:"idle_reminder",workspace_ids:["moved"]}))).toEqual({workspace_id:"moved",chat_id:undefined});
  expect(await target(registry({type:"idle_reminder",workspace_ids:["w1","w2"]}))).toEqual({workspace_id:undefined,chat_id:undefined});
  expect(await target(registry({type:"weekly_review_ready",week:"2026-12-20"}))).toEqual({workspace_id:undefined,chat_id:undefined});
@@ -352,7 +359,9 @@ test("what the phone turned off is not pushed, now or once it is turned on", asy
 });
 
 test("a login put off comes back as a login, which a phone gets only when it asked for them", async () => {
-  const mac = inbox({ workspaces: [{ id: "w", activity: "needs_input" }], chats: [{ id: "c", workspace_id: "w", status: "needs_input", open_requests: ["r"] }], asks: "session_request" });
+  // Asked in a conversation, and by an automation that goes without it.
+  const costs = { id: "costs", workspace_id: "costs-ws", spec: { name: "Costs" }, last_run: { chat_id: "r", state: "blocked", trigger: "schedule", started_at: "2026-12-27T14:00:00Z", logins: [{ name: "aws", label: "AWS (staging)" }] } };
+  const mac = inbox({ workspaces: [{ id: "w", activity: "needs_input" }, { id: "costs-ws" }], chats: [{ id: "c", workspace_id: "w", status: "needs_input", open_requests: ["r"] }], routines: [costs], asks: "session_request" });
   const phone = device();
   const sends: any[] = [];
   const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends));
@@ -364,6 +373,11 @@ test("a login put off comes back as a login, which a phone gets only when it ask
   mac.comes(["request:c"]);
   await Bun.sleep(30);
   expect(sends).toMatchObject([{ kind: "session", chat_id: "c" }]);
+  const held = { workspaces: { "costs-ws": { state: "ready" } }, chats: {}, routines: { costs }, reviews: null, mentions: [], inboxLater: [] } as unknown as InboxSource;
+  mac.comes(inboxItems(held, new Date()).map(({ key }) => key));
+  await Bun.sleep(30);
+  expect(sends.slice(1)).toMatchObject([{ kind: "session", workspace_id: "costs-ws" }]);
+  expect(JSON.stringify(sends)).not.toContain("AWS");
   observer.stop();
 });
 

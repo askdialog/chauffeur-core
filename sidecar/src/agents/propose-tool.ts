@@ -41,7 +41,8 @@ export const RECORD_ANSWER_INPUT = z.object({
   note: z.string().optional().describe("What they added, in their words."),
 });
 
-function schemaOf(input: z.ZodType): JsonValue {
+/** A tool's input as the JSON schema Codex and Vibe are given. */
+export function schemaOf(input: z.ZodType): JsonValue {
   const { $schema: _, ...schema } = z.toJSONSchema(input);
   return schema as JsonValue;
 }

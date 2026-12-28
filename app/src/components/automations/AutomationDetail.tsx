@@ -7,6 +7,7 @@ import { ArrowUp, ArrowUpRight, MessageSquare, Pause, Pin, PinOff, Play, Power, 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { nextRun, runState, stateLabel, writerState } from "@/lib/automations";
+import { awaitedLogins } from "@/lib/awaitedLogins";
 import { permissionMode } from "@/lib/permissions";
 import { loadChats, pinWorkspace, selectWorkspace, useApp } from "@/state/app";
 import { correctInstructions, openConversation, runNow, setActive, useAnswerable } from "@/state/automations";
@@ -16,6 +17,7 @@ import { Badge, Button, cx, IconButton, Spinner } from "../ui";
 import { useAtLeast } from "../useAtLeast";
 import { AutomationRuns, type ShownRun } from "./AutomationRuns";
 import { BackToAutomations, CouldNotRun, LineField, RunIcon } from "./common";
+import { LoginExpired } from "./LoginExpired";
 import { RoutineEditor } from "./RoutineEditor";
 import { useRoutineHistory } from "./routineHistory";
 import { ToFollow } from "./ToFollow";
@@ -33,7 +35,9 @@ export function AutomationDetail({ routine: told }: { routine: RoutineInfo }) {
   useEffect(() => {
     if (connected) loadChats(routine.workspace_id);
   }, [routine.workspace_id, connected]);
-  const known = load.history?.runs ?? (routine.last_run ? [routine.last_run] : []);
+  const last = routine.last_run;
+  // The routine tells of its last run as it goes; the others are as read with its history.
+  const known = load.history?.runs.map((run) => (run.chat_id === last?.chat_id ? { ...last, last_text: run.last_text } : run)) ?? (last ? [last] : []);
   const chats = useApp(useShallow((s) => known.map((run) => s.chats[run.chat_id])));
   const runs: ShownRun[] = known.map((run, index) => ({ run, chat: chats[index], state: runState(run, chats[index]) }));
   const [busy, setBusy] = useState<"run" | "state" | "save" | null>(null);
@@ -75,6 +79,9 @@ export function AutomationDetail({ routine: told }: { routine: RoutineInfo }) {
         {state === "active" ? `Next: ${nextRun(routine, new Date())}` : "Only when you run it"}
       </Heading>
       {routine.error && <CouldNotRun routine={routine} />}
+      {awaitedLogins([routine]).map((awaited) => (
+        <LoginExpired {...awaited} key={awaited.key} />
+      ))}
       {workspace && (
         <>
           <AutomationRuns routine={routine} workspace={workspace} session={session} runs={runs} load={load} />

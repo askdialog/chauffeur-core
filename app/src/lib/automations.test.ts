@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentModels, ChatInfo, ReviewSubject, RoutineInfo, RoutineRun, WorkspaceInfo } from "@chauffeur/protocol";
-import { couldNotRun, firstWords, lastResult, listed, modelsText, nextRun, reviewResult, runState, runText, sameModels, stateLabel, waitingToGoOn, writerState } from "./automations";
+import { couldNotRun, firstWords, isHeldUp, lastResult, listed, modelsText, nextRun, reviewResult, runState, runText, sameModels, stateLabel, waitingToGoOn, writerState } from "./automations";
 
 /** Sunday 27 December 2026, 09:00, the user's time. */
 const NOW = new Date(2026, 11, 27, 9);
@@ -51,7 +51,13 @@ describe("the models of an automation", () => {
 });
 
 describe("where a run stands", () => {
-  test("it waits, works, failed or is done, as its conversation says", () => {
+  test("as the daemon says, whatever its conversation is at", () => {
+    for (const state of ["waits", "works", "retries", "done", "partial", "blocked", "undeclared", "failed", "deleted"] as const) {
+      expect(runState(run({ state }), chat({ status: "working" }))).toBe(state);
+    }
+  });
+
+  test("from a daemon that does not say it, it waits, works, failed or is done, as its conversation says", () => {
     expect(runState(run(), chat({ status: "needs_input" }))).toBe("waits");
     expect(runState(run(), chat({ status: "starting" }))).toBe("works");
     expect(runState(run(), chat({ status: "working" }))).toBe("works");
@@ -80,14 +86,29 @@ describe("where a run stands", () => {
   });
 
   test("in a line: what it waits for, why it failed, or the opening of its last words", () => {
-    expect(runText("waits", "Ten tickets sorted.")).toBe("Waits for your answer");
-    expect(runText("works", "Reading the tickets…")).toBe("Running");
-    expect(runText("failed", "Before it failed", "529 the service is overloaded")).toBe("Failed: 529 the service is overloaded");
-    expect(runText("failed", null, "")).toBe("Failed");
-    expect(runText("done", "## Result\n\n**Two** new errors, both in `checkout`.")).toBe("Two new errors, both in checkout.");
-    expect(runText("done", null)).toBe("Done");
-    expect(runText("deleted", null)).toBe("Conversation deleted");
+    expect(runText(run(), "waits", "Ten tickets sorted.")).toBe("Waits for your answer");
+    expect(runText(run(), "works", "Reading the tickets…")).toBe("Running");
+    expect(runText(run(), "failed", "Before it failed", "529 the service is overloaded")).toBe("Failed: 529 the service is overloaded");
+    expect(runText(run(), "failed", null, "")).toBe("Failed");
+    expect(runText(run(), "done", "## Result\n\n**Two** new errors, both in `checkout`.")).toBe("Two new errors, both in checkout.");
+    expect(runText(run(), "done")).toBe("Done");
+    expect(runText(run(), "deleted")).toBe("Conversation deleted");
   });
+
+  test("in the words its agent gave the user, and never done when it gave none", () => {
+    const said = run({ summary: "Three tickets sorted, not the costs." });
+    expect(runText(said, "done", "## Tickets\n\n- CHK-212")).toBe("Three tickets sorted, not the costs.");
+    expect(runText(said, "partial")).toBe("Partly done: Three tickets sorted, not the costs.");
+    expect(runText(said, "blocked")).toBe("Blocked: Three tickets sorted, not the costs.");
+    expect(runText(run({ summary: "no route to host" }), "retries")).toBe("Did not start: no route to host");
+    expect(runText(run(), "undeclared", "I could not read the **tickets**.")).toBe("Result not declared: I could not read the tickets.");
+    expect(runText(run(), "undeclared")).toBe("Result not declared");
+  });
+});
+
+test("one that is started again says when", () => {
+  const retried = run({ state: "retries", summary: "no route to host", again_at: at(27, 9, 10) });
+  expect(lastResult(routine({ last_run: retried }), undefined, null, NOW)).toEqual({ state: "retries", text: "Did not start: no route to host", when: "Next try: Today, 09:10" });
 });
 
 describe("the list's last result", () => {
@@ -126,8 +147,12 @@ describe("the list's next run", () => {
     expect(nextRun(routine(), NOW)).toBe("None");
   });
 
-  test("one already due waits for the run under way", () => {
-    expect(nextRun(routine({ pending: true, next_run_at: at(28, 8) }), NOW)).toBe("After this run");
+  test("one already due waits for the run under way, else for this machine to be awake and online", () => {
+    const due = { pending: true, next_run_at: at(28, 8) };
+    expect(nextRun(routine({ ...due, last_run: run({ state: "works" }) }), NOW)).toBe("After this run");
+    expect(nextRun(routine({ ...due, last_run: run({ status: "needs_input" }) }), NOW)).toBe("After this run");
+    expect(nextRun(routine({ ...due, last_run: run({ state: "done" }) }), NOW)).toBe("As soon as it can");
+    expect(nextRun(routine(due), NOW)).toBe("As soon as it can");
   });
 
   test("one that could not start is tried again, whatever its schedule: no run is under way", () => {
@@ -149,6 +174,13 @@ test("its header says what matters most: a run that waits or works, a start that
   expect(stateLabel(routine({ state: "draft" }), ["works"])).toEqual({ label: "Running", tone: "working" });
   expect(stateLabel(routine({ error: "No model" }), ["done"])).toEqual({ label: "Could not start", tone: "danger" });
   expect(stateLabel(routine(), ["failed"])).toEqual({ label: "Active", tone: "success" });
+  // Until the user does something about it; an earlier one no longer matters.
+  expect(stateLabel(routine(), ["blocked", "done"])).toEqual({ label: "Blocked", tone: "danger" });
+  expect(stateLabel(routine(), ["done", "blocked"])).toMatchObject({ label: "Active" });
+  const without = routine({ last_run: run({ state: "partial", logins: [{ name: "aws", label: "AWS" }] }) });
+  expect(stateLabel(without, ["partial"])).toEqual({ label: "Waits for a login", tone: "danger" });
+  expect([without, routine({ error: "No model" }), routine({ last_run: run({ state: "blocked" }) })].every(isHeldUp)).toBe(true);
+  expect([routine(), routine({ last_run: run({ state: "partial" }) })].some(isHeldUp)).toBe(false);
   expect(stateLabel(routine({ state: "paused" }), [])).toEqual({ label: "Paused", tone: "neutral" });
   expect(stateLabel(routine({ state: "draft" }), [])).toEqual({ label: "Draft", tone: "neutral" });
 });
@@ -223,6 +255,11 @@ describe("the weekly review", () => {
     expect(reviewResult(reviews("applied"), quiet, NOW)).toEqual({ state: "done", text: "Nothing to decide", when: "Sun 20 Dec, 18:00" });
     expect(reviewResult({ counted_week: null, subjects: [] }, quiet, NOW)).toEqual({ state: "never", text: "Never run", when: null });
     expect(reviewResult(null, quiet, NOW)).toBeNull();
+  });
+
+  test("one that could not start says so before what an earlier one left to decide", () => {
+    const unstarted = { ...reviews("open"), not_started: { error: "The daily review for 2026-12-26 could not start: agent unavailable", at: at(26, 18, 42) } };
+    expect(reviewResult(unstarted, quiet, NOW)).toEqual({ state: "failed", text: "Could not start", when: "Last tried Yesterday, 18:42" });
   });
 
   test("a review that asks comes first, then one at work", () => {

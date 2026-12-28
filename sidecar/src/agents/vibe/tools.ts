@@ -43,6 +43,7 @@ import {
   RECORD_ANSWER_SCHEMA,
   recordAnswer,
 } from "../propose-tool.ts";
+import { FINISH_RUN, FINISH_RUN_DESCRIPTION, FINISH_RUN_SCHEMA, finishRun, type FinishToolHost } from "../finish-tool.ts";
 import { BROWSER_TOOL_NAMES, BROWSER_TOOLS, type BrowserCall, browserToolSchema } from "../../browser/tools.ts";
 
 /** Chauffeur's browser tools, for a session given the browser. */
@@ -59,8 +60,8 @@ export const ANSWER_WITHIN_MS = 45_000;
 
 export interface VibeToolsOptions {
   delegate: boolean;
-  /** A routine's run puts its change to the user. */
-  propose?: boolean;
+  /** A routine's run: it puts its change to the user, and says how it went. */
+  run?: boolean;
   /** Aborted by the user's interrupt or the session's stop: a delegated chat is interrupted too. */
   interrupted: () => AbortSignal;
   /** Sends the agent a message of Chauffeur's, for an answer that came after its tool call. */
@@ -68,7 +69,7 @@ export interface VibeToolsOptions {
   answerWithinMs?: number;
 }
 
-export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost & BoardToolsHost & ProposeToolsHost & { browser?: BrowserCall }, requests: PendingRequests, options: VibeToolsOptions): ServedTool[] {
+export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost & BoardToolsHost & ProposeToolsHost & FinishToolHost & { browser?: BrowserCall }, requests: PendingRequests, options: VibeToolsOptions): ServedTool[] {
   const within = options.answerWithinMs ?? ANSWER_WITHIN_MS;
   const tools: ServedTool[] = [
     { name: LIST_REPOS, description: LIST_REPOS_DESCRIPTION, inputSchema: NO_INPUT_SCHEMA, run: () => listRepos(host) },
@@ -92,10 +93,11 @@ export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost & BoardToo
     { name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: NO_INPUT_SCHEMA, run: () => readBoard(host) },
     { name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_ANY_OF_SCHEMA, run: (input) => updateBoard(host, input) },
   ];
-  if (options.propose) {
+  if (options.run) {
     tools.push(
       { name: PROPOSE_CHANGE, description: PROPOSE_CHANGE_DESCRIPTION, inputSchema: PROPOSE_CHANGE_SCHEMA, run: (input) => proposeChange(host, input) },
       { name: RECORD_ANSWER, description: RECORD_ANSWER_DESCRIPTION, inputSchema: RECORD_ANSWER_SCHEMA, run: (input) => recordAnswer(host, input) },
+      { name: FINISH_RUN, description: FINISH_RUN_DESCRIPTION, inputSchema: FINISH_RUN_SCHEMA, run: (input) => finishRun(host, input) },
     );
   }
   if (options.delegate) {

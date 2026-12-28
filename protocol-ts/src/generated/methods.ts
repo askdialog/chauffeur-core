@@ -277,6 +277,7 @@ import type { OpenParams } from "./OpenParams";
 import type { OpenResult } from "./OpenResult";
 import type { OpenTerminalParams } from "./OpenTerminalParams";
 import type { OutgoingShare } from "./OutgoingShare";
+import type { OwesResult } from "./OwesResult";
 import type { PackageCryptParams } from "./PackageCryptParams";
 import type { PackageCryptResult } from "./PackageCryptResult";
 import type { PeerHelloParams } from "./PeerHelloParams";
@@ -417,6 +418,7 @@ import type { ToolDelegateChildParams } from "./ToolDelegateChildParams";
 import type { ToolDelegateParams } from "./ToolDelegateParams";
 import type { ToolDelegateResult } from "./ToolDelegateResult";
 import type { ToolDelegateStarted } from "./ToolDelegateStarted";
+import type { ToolFinishRunParams } from "./ToolFinishRunParams";
 import type { ToolListReposResult } from "./ToolListReposResult";
 import type { ToolProposalAnswerParams } from "./ToolProposalAnswerParams";
 import type { ToolProposeParams } from "./ToolProposeParams";
@@ -560,6 +562,7 @@ export type ClientMethods = {
   "routine.delete": [RoutineParams, RoutinesResult];
   "reviews.info": [EmptyParams, ReviewsInfo];
   "reviews.refresh": [EmptyParams, ReviewsInfo];
+  "reviews.start": [EmptyParams, ReviewsInfo];
   "reviews.follow_up": [ReviewFollowUpParams, ReviewsInfo];
   "reviews.decide": [ReviewDecideParams, ReviewsInfo];
   "reviews.undo": [ReviewUndoParams, ReviewsInfo];
@@ -909,11 +912,13 @@ export type DaemonHookMethods = {
   "hook.worktree_create": [WorktreeCreateParams, WorktreeCreateResult];
   "hook.worktree_remove": [WorktreeRemoveParams, Empty];
   "hook.worktree_observed": [WorktreeObservedParams, Empty];
+  "hook.owes_result": [ToolChatParams, OwesResult];
   "tool.list_repos": [ToolChatParams, ToolListReposResult];
   "tool.add_repo": [ToolAddRepoParams, ToolAddRepoResult];
   "tool.session_ensure": [ToolSessionEnsureParams, LoginSessionInfo];
   "tool.propose": [ToolProposeParams, Empty];
   "tool.proposal_answer": [ToolProposalAnswerParams, Empty];
+  "tool.finish_run": [ToolFinishRunParams, Empty];
   "tool.read_board": [ToolChatParams, Board];
   "tool.update_board": [ToolUpdateBoardParams, Board];
   "tool.delegate": [ToolDelegateParams, ToolDelegateStarted];
@@ -1028,6 +1033,7 @@ export const METHOD_NAMES = [
   "routine.delete",
   "reviews.info",
   "reviews.refresh",
+  "reviews.start",
   "reviews.follow_up",
   "reviews.decide",
   "reviews.undo",

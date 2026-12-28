@@ -486,6 +486,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::ActivityList(params) => to_value(crate::activity::list(&daemon.store, params)?),
         call @ (ClientCall::ReviewsInfo(_)
         | ClientCall::ReviewsRefresh(_)
+        | ClientCall::ReviewsStart(_)
         | ClientCall::ReviewsFollowUp(_)
         | ClientCall::ReviewsDecide(_)
         | ClientCall::ReviewsUndo(_)
@@ -1515,6 +1516,10 @@ async fn handle_reviews(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value>
     match call {
         ClientCall::ReviewsInfo(_) => to_value(crate::reviews::info(daemon)?),
         ClientCall::ReviewsRefresh(_) => to_value(crate::reviews::refresh(daemon)?),
+        ClientCall::ReviewsStart(_) => {
+            crate::daily_review::start_again(daemon)?;
+            to_value(crate::reviews::info(daemon)?)
+        }
         ClientCall::ReviewsFollowUp(params) => to_value(crate::reviews::follow_up(daemon, params)?),
         ClientCall::ReviewsDecide(params) => {
             let info = crate::reviews::decide(daemon, params, crate::reviews::Origin::Mac).await?;

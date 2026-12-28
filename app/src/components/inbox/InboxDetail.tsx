@@ -3,17 +3,21 @@
 
 import { ArrowUpRight, ClipboardCheck } from "lucide-react";
 import { type ReactNode, useLayoutEffect } from "react";
+import { goWithout } from "@/lib/awaitedLogins";
 import { emptyChatView, openRequests, withOpenRequests } from "@/lib/chat";
 import { relativeTime, workspaceRepos } from "@/lib/format";
 import type { WorkspaceInfo } from "@chauffeur/protocol";
-import { type ChatInboxItem, type InboxItem, minutesText, type ProposalItem } from "@/lib/inbox";
+import { runText } from "@/lib/automations";
+import { type ChatInboxItem, type InboxItem, type LoginItem, minutesText, type ProposalItem, runOf } from "@/lib/inbox";
 import { AGENT_NAMES } from "@/lib/models";
 import { isOpen } from "@/lib/reviewSubjects";
-import { useApp } from "@/state/app";
+import { openAutomation, useApp } from "@/state/app";
 import { CatalogContext, useWorkspaceCatalog } from "@/state/catalog";
-import { itemName, openItem } from "@/state/inbox";
+import { itemName, openItem, startReview } from "@/state/inbox";
 import { useWorkspaceSelector, useWorkspaceSession } from "@/state/session";
 import { AgentIcon } from "../AgentIcon";
+import { RunIcon } from "../automations/common";
+import { LogInButton, LoginStarted } from "../automations/LoginExpired";
 import { AutoFocusContext } from "../chat/autoFocus";
 import { ChatConversation } from "../chat/ChatPanel";
 import { Proposal } from "../Proposal";
@@ -36,7 +40,7 @@ export function InboxDetail({ item, ready, autoFocus, onAsked, onLater }: { item
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line pr-2 pl-4">
         <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium text-fg">{itemName(item)}</h2>
         <Button size="sm" variant="ghost" onClick={() => openItem(item)}>
-          <ArrowUpRight size={12} /> {OPENS[item.kind]}
+          <ArrowUpRight size={12} /> {item.kind === "login" && item.routines.length > 1 ? "Open automations" : OPENS[item.kind]}
         </Button>
       </div>
       {!("workspace" in item || item.kind === "proposal") ? (
@@ -48,7 +52,12 @@ export function InboxDetail({ item, ready, autoFocus, onAsked, onLater }: { item
           {item.kind === "proposal" ? (
             <Proposed key={item.key} item={item} ready={ready} onAsked={onAsked} onLater={onLater} />
           ) : (
-            ready && <Conversation known={item.workspace} chatId={item.chat} onAsked={onAsked} />
+            ready && (
+              <>
+                {(item.kind === "blocked" || item.kind === "finished") && <RunSaid item={item} />}
+                <Conversation known={item.workspace} chatId={item.chat} onAsked={onAsked} />
+              </>
+            )
           )}
         </AutoFocusContext.Provider>
       )}
@@ -59,10 +68,13 @@ export function InboxDetail({ item, ready, autoFocus, onAsked, onLater }: { item
 const OPENS: Record<InboxItem["kind"], string> = {
   request: "Open workspace",
   failed: "Open workspace",
+  blocked: "Open workspace",
   finished: "Open workspace",
   reminder: "Open workspace",
+  login: "Open automation",
   routine: "Open automation",
   proposal: "Open automation",
+  review_start: "Open reviews",
   review: "Open the review",
   mention: "Open the thread",
 };
@@ -79,6 +91,18 @@ function Proposed({ item, ready, onAsked, onLater }: { item: ProposalItem } & Om
       </div>
       {ready && workspace && talks && <Conversation known={workspace} chatId={item.proposal.chat_id} onAsked={onAsked} />}
     </>
+  );
+}
+
+/** How a run went, in full: its line shows the start of it. */
+function RunSaid({ item }: { item: ChatInboxItem }) {
+  const run = runOf(item);
+  if (!run?.state) return null;
+  return (
+    <p className="flex shrink-0 items-start gap-2 border-b border-line px-4 py-2.5 text-[12.5px] text-fg selectable" data-testid="run-said">
+      <RunIcon state={run.state} size={14} className="mt-[2px]" />
+      <span className="min-w-0 wrap-anywhere">{runText(run, run.state)}</span>
+    </p>
   );
 }
 
@@ -137,6 +161,18 @@ function Brief({ item }: { item: Exclude<InboxItem, ChatInboxItem | ProposalItem
       </>
     );
   }
+  if (item.kind === "login") return <Login item={item} />;
+  if (item.kind === "review_start") {
+    return (
+      <>
+        <p className="text-[13px] text-fg selectable">{item.error}</p>
+        <p className="mt-2 text-[12.5px] text-muted">Chauffeur tries it again with the next one.</p>
+        <Button className="mt-3" onClick={() => void startReview()}>
+          Try again
+        </Button>
+      </>
+    );
+  }
   const open = (subjects ?? []).filter(isOpen);
   return (
     <>
@@ -154,6 +190,32 @@ function Brief({ item }: { item: Exclude<InboxItem, ChatInboxItem | ProposalItem
       <Button variant="primary" className="mt-3" onClick={() => openItem(item)}>
         <ClipboardCheck size={13} /> Decide
       </Button>
+    </>
+  );
+}
+
+/** A login automations go without, and what each did meanwhile. */
+function Login({ item: { login, routines } }: { item: LoginItem }) {
+  const workspace = routines[0]!.workspace_id;
+  return (
+    <>
+      <p className="text-[13px] text-fg">
+        {login.label} has expired. {goWithout(routines)} and will finish once you have logged in.
+      </p>
+      <LoginStarted login={login} workspace={workspace} />
+      <div className="mt-3">
+        <LogInButton login={login} workspace={workspace} variant="primary" />
+      </div>
+      <ul className="mt-4 overflow-hidden rounded-lg border border-line bg-panel">
+        {routines.map((routine) => (
+          <li key={routine.id} className="border-b border-line last:border-b-0">
+            <button type="button" onClick={() => openAutomation(routine.id)} className="block w-full px-3 py-2 text-left hover:bg-hover focus-visible:-outline-offset-1">
+              <span className="block truncate text-[13px] text-fg">{routine.spec.name}</span>
+              <span className="block truncate text-[12px] text-muted">{runText(routine.last_run!, routine.last_run!.state ?? "works")}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
     </>
   );
 }

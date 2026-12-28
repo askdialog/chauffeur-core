@@ -1002,6 +1002,9 @@ export function repoProposalOutcome(item: Pick<PermissionItem, "state" | "outcom
   }
 }
 
+/** Chauffeur's tool through which an automation's run says how it went, whatever the agent. */
+const FINISH_RUN_TOOL = "mcp__chauffeur__finish_run";
+
 /** Chauffeur's tool through which the agent gives a task to a delegated chat (story 49), whatever the agent. */
 export const DELEGATE_TOOL = "mcp__chauffeur__delegate";
 
@@ -1154,6 +1157,7 @@ export function toolSummary(name: string, input: JsonValue): string {
   }
   if (name === ADD_REPO_TOOL) return field("repo") ?? "";
   if (name === DELEGATE_TOOL) return firstLine(field("prompt")) ?? "";
+  if (name === FINISH_RUN_TOOL) return field("summary") ?? "";
   return (
     field("file_path") ??
     field("notebook_path") ??

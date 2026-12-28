@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { OpenRequest } from "@chauffeur/protocol";
-import { attentionText, chatAttention, notificationAttention, onlySessionRequests } from "./attention";
+import { attentionText, chatAttention, notificationAttention, onlySessionRequests, RUN_ENDS } from "./attention";
 
 describe("chatAttention", () => {
   test("a finished, failed or blocked turn needs attention", () => {
@@ -31,6 +31,11 @@ describe("chatAttention", () => {
     expect(notificationAttention(null, "finished")).toBe("finished");
     expect(notificationAttention("needs_input", "silent")).toBe("needs_input");
     expect(notificationAttention("finished")).toBe("finished");
+  });
+
+  test("a run that ended without its work done, or without a word, is told apart; one blocked needs the user", () => {
+    expect((["finished", "partial", "undeclared", "blocked"] as const).map((told) => notificationAttention("finished", told))).toEqual(["finished", "finished", "finished", "needs_input"]);
+    expect([RUN_ENDS.finished, RUN_ENDS.partial, RUN_ENDS.undeclared]).toEqual(["Done", "Partly done", "Result not declared"]);
   });
 
   test("texts", () => {

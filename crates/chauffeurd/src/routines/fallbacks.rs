@@ -17,7 +17,7 @@ use chauffeur_protocol::routines::{
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{LOCK, busy_run, parse, publish, resolve, run_info};
+use super::{LOCK, Services, busy_run, parse, publish, resolve, run_info};
 use crate::git::Git;
 use crate::models::{ModelRoute, not_offered, used};
 use crate::store::Store;
@@ -48,8 +48,6 @@ enum UnderWay {
 #[derive(Clone, Debug, Default)]
 pub(super) struct RunModel {
     on: Step,
-    /// What the repos held as it started (`Work`); none when it could not be read.
-    before: Option<String>,
     /// Whether it went on by itself with another model already.
     went_on: bool,
     /// The one it can go on with if the user says so, once it stopped, and why it did not by
@@ -60,22 +58,21 @@ pub(super) struct RunModel {
 
 impl Store {
     fn run_model(&self, chat: &str) -> Result<Option<RunModel>> {
-        type Row = (String, Option<String>, bool, Option<String>, Option<String>);
+        type Row = (String, bool, Option<String>, Option<String>);
         let row: Option<Row> = self.with(|c| {
             c.query_row(
-                "SELECT model, before, went_on, offered, under_way FROM routine_run_models
+                "SELECT model, went_on, offered, under_way FROM routine_run_models
                  WHERE chat_id = ?1",
                 [chat],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
         })?;
-        let Some((on, before, went_on, offered, under_way)) = row else {
+        let Some((on, went_on, offered, under_way)) = row else {
             return Ok(None);
         };
         Ok(Some(RunModel {
             on: serde_json::from_str(&on)?,
-            before,
             went_on,
             offered: offered.map(|it| serde_json::from_str(&it)).transpose()?,
             under_way: under_way.map(|it| serde_json::from_str(&it)).transpose()?,
@@ -91,9 +88,8 @@ impl Store {
         self.with(|c| {
             c.execute(
                 "INSERT OR REPLACE INTO routine_run_models
-                 (chat_id, model, before, went_on, offered, under_way)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![chat, on, model.before, model.went_on, offered, under_way],
+                 (chat_id, model, went_on, offered, under_way) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![chat, on, model.went_on, offered, under_way],
             )
         })?;
         Ok(())
@@ -125,7 +121,7 @@ impl Store {
     }
 
     /// The routine a chat is a run of, and the file it ran.
-    fn file_of_run(&self, chat: &str) -> Result<Option<(String, String)>> {
+    pub(super) fn file_of_run(&self, chat: &str) -> Result<Option<(String, String)>> {
         self.with(|c| {
             c.query_row(
                 "SELECT r.routine_id, v.file FROM routine_runs r JOIN routine_versions v
@@ -139,7 +135,7 @@ impl Store {
 }
 
 /// A routine's models in the order they are tried: its own, then the ones it falls back on.
-fn choices(spec: &RoutineSpec) -> Vec<LoadoutEntry> {
+pub(super) fn choices(spec: &RoutineSpec) -> Vec<LoadoutEntry> {
     let own = RoutineModel {
         agent: spec.agent,
         model: spec.model.clone(),
@@ -162,12 +158,14 @@ fn choices(spec: &RoutineSpec) -> Vec<LoadoutEntry> {
 pub(super) async fn first(
     d: &Arc<Daemon>,
     spec: &RoutineSpec,
+    services: &mut Services,
 ) -> Result<(LoadoutEntry, ModelRoute, Option<RunModel>)> {
     let mut choices = choices(spec);
     if spec.fallbacks.is_empty() {
         return Ok((choices.swap_remove(0), ModelRoute::Ordinary, None));
     }
-    let found = d.models.first_available(d, &choices).await;
+    let silent = services.silent(d, &choices).await?;
+    let found = d.models.first_available(d, &choices, &silent).await;
     let found = found.map_err(|why| {
         Error::Unavailable(format!(
             "none of its models is available: {}",
@@ -187,20 +185,20 @@ pub(super) async fn first(
     Ok((choices.swap_remove(kept.on.at), route, Some(kept)))
 }
 
-/// With what the repos hold as the run starts. Read before its chat exists, which would show it done
-/// until it has its prompt.
-pub(super) async fn starting(
-    d: &Daemon,
-    workspace: &str,
-    model: Option<RunModel>,
-) -> Option<RunModel> {
-    let model = model?;
-    let before = work_of(d, workspace).await;
-    let before = before.and_then(|work| Ok(serde_json::to_string(&work)?));
-    Some(RunModel {
-        before: before.ok(),
-        ..model
-    })
+/// What the repos hold as a run starts, to be kept with it (`untouched`); none when it cannot be
+/// read.
+pub(super) async fn before(d: &Daemon, workspace: &str) -> Option<String> {
+    let work = work_of(d, workspace).await;
+    work.and_then(|work| Ok(serde_json::to_string(&work)?)).ok()
+}
+
+/// Whether a run changed nothing in the repos since it started: not when that cannot be told.
+pub(super) async fn untouched(d: &Daemon, chat: &ChatInfo) -> Result<bool> {
+    let Some(before) = d.store.run_result(&chat.id)?.before else {
+        return Ok(false);
+    };
+    let changed = changed(d, &chat.workspace_id, &before).await;
+    Ok(!changed.unwrap_or(true))
 }
 
 /// What a run may change in the repos, as it is at some moment.
@@ -449,7 +447,7 @@ async fn next(d: &Arc<Daemon>, id: &str, cause: ModelUnavailable) -> Result<bool
     let choices = choices(&parse(&file)?);
     let rest = model.on.at + 1;
     // It reads the plans again: which limit is reached shows from then on.
-    let found = d.models.first_available(d, &choices[rest..]).await;
+    let found = d.models.first_available(d, &choices[rest..], &[]).await;
     let why = why(d, &choices[model.on.at], &model.on.name, cause);
     let mut passed = model.on.passed.clone();
     passed.push(why.clone());
@@ -472,10 +470,7 @@ async fn next(d: &Arc<Daemon>, id: &str, cause: ModelUnavailable) -> Result<bool
         name: found.name,
         passed,
     };
-    let changed = match &model.before {
-        Some(before) => changed(d, &chat.workspace_id, before).await.unwrap_or(true),
-        None => true,
-    };
+    let changed = !untouched(d, &chat).await?;
     if changed || model.went_on {
         let had = match changed {
             true => "made changes, so it did not go on by itself",
@@ -514,7 +509,7 @@ async fn send_on(
     let to = &choices[model.on.at];
     let prompt = if by_itself { WENT_ON } else { SENT_ON };
     d.chats
-        .go_on_with(&chat.id, to, said, prompt, by_itself)
+        .go_on_with(&chat.id, to, said, Some(prompt), by_itself)
         .await
 }
 
@@ -540,6 +535,12 @@ fn why(d: &Daemon, on: &LoadoutEntry, name: &str, cause: ModelUnavailable) -> St
 pub(crate) fn waits_to_be_sent_on(d: &Daemon, chat: &ChatInfo) -> Result<bool> {
     let model = d.store.run_model(&chat.id)?;
     Ok(model.is_some_and(|model| model.under_way.is_some() || offered(&model, chat).is_some()))
+}
+
+/// Whether a run that stopped can be sent on by the user with another model.
+pub(super) fn offers_another(d: &Daemon, chat: &ChatInfo) -> Result<bool> {
+    let model = d.store.run_model(&chat.id)?;
+    Ok(model.is_some_and(|model| offered(&model, chat).is_some()))
 }
 
 /// The model a run waits to go on with: only while the turn that stopped it is its last.
@@ -603,17 +604,17 @@ pub async fn run_again(d: &Arc<Daemon>, params: RoutineRunAgainParams) -> Result
     }
     d.store.set_under_way(&chat.id, None)?;
     publish(d, &row.id)?;
-    run_info(d, run, false)
+    run_info(d, run, false, true)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Row, RunRow, now};
+    use super::super::{Row, RunRow, now, results::RunResult};
     use super::*;
     use chauffeur_protocol::routines::{RoutineState, RoutineTrigger};
 
     #[test]
-    fn a_deleted_routine_leaves_nothing_of_the_models_of_its_runs() {
+    fn a_deleted_routine_leaves_nothing_of_its_runs() {
         let store = Store::open_in_memory().unwrap();
         let row = Row {
             id: "r".into(),
@@ -635,7 +636,10 @@ mod tests {
         };
         store.insert_routine_run("r", &run).unwrap();
         store.set_run_model("c", &RunModel::default()).unwrap();
+        let keep = |result: &mut RunResult| result.before = Some("{}".into());
+        store.change_run_result("c", keep).unwrap();
         store.delete_routine("r").unwrap();
         assert!(store.run_model("c").unwrap().is_none());
+        assert!(store.run_result("c").unwrap().before.is_none());
     }
 }

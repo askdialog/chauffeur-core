@@ -162,6 +162,9 @@ methods! {
         /// A completed Vibe shell call reported a possible Git worktree creation.
         #[serde(rename = "hook.worktree_observed")]
         WorktreeObserved(WorktreeObservedParams) -> Empty,
+        /// Claude's Stop hook, in a routine's run: whether it has still to say how it went.
+        #[serde(rename = "hook.owes_result")]
+        OwesResult(ToolChatParams) -> OwesResult,
         /// The agent's `list_repos` tool: the repos it may propose for the chat's workspace.
         #[serde(rename = "tool.list_repos")]
         ToolListRepos(ToolChatParams) -> ToolListReposResult,
@@ -183,6 +186,10 @@ methods! {
         /// itself. Refused when they wrote nothing there since it was made.
         #[serde(rename = "tool.proposal_answer")]
         ToolProposalAnswer(ToolProposalAnswerParams) -> Empty,
+        /// A routine run's `finish_run` tool (docs/adr/a-run-says-what-it-did.md): how the run went,
+        /// in place of what it said before. Refused in any other chat.
+        #[serde(rename = "tool.finish_run")]
+        ToolFinishRun(ToolFinishRunParams) -> Empty,
         /// The agent's `read_board` tool: the board of the chat's workspace
         /// (docs/adr/workspace-board.md). Refused in a design chat.
         #[serde(rename = "tool.read_board")]
@@ -1221,6 +1228,21 @@ pub struct ToolProposalAnswerParams {
     /// What the user added, in their words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct OwesResult {
+    pub owes: bool,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct ToolFinishRunParams {
+    pub chat_id: String,
+    pub outcome: crate::routines::RunOutcome,
+    /// One sentence for the user, in their language.
+    pub summary: String,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]

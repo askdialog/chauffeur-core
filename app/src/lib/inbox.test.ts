@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { ChatInfo, InboxLater, Mentioned, ReviewSubject, RoutineInfo, RoutineProposal, WorkspaceInfo } from "@chauffeur/protocol";
-import { canPutOff, dockLabel, filtersOf, groupOf, inboxCount, type InboxItem, inboxItems, type InboxSource, laterChoices, laterUntil, minutesText, remindedOf, reminderKey, shownItem } from "./inbox";
+import type { ChatInfo, InboxLater, Mentioned, ReviewSubject, RoutineInfo, RoutineProposal, RoutineRun, RoutineRunState, WorkspaceInfo } from "@chauffeur/protocol";
+import { canPutOff, dockLabel, filtersOf, groupOf, inboxCount, type InboxItem, inboxItems, type InboxSource, laterChoices, laterUntil, minutesText, remindedOf, reminderKey, runOf, shownItem } from "./inbox";
 
 const NOW = new Date("2026-12-27T15:00:00Z");
 const ws = (id: string, more: Partial<WorkspaceInfo> = {}) =>
@@ -79,6 +79,72 @@ describe("what waits for the user", () => {
     // However alike they start.
     const long = "a".repeat(400);
     expect(keys(failing(`${long}1`))).not.toEqual(keys(failing(`${long}2`)));
+  });
+
+  describe("what a run says of itself", () => {
+    const ran = (state: RoutineRunState, more: Partial<RoutineRun> = {}) => ({ chat_id: "run", trigger: "schedule", started_at: "2026-12-27T14:00:00Z", state, ...more }) as RoutineRun;
+    const after = (state: RoutineRunState, more: Partial<RoutineRun> = {}, given: Given = {}, about: Partial<RoutineInfo> = {}) =>
+      items({ workspaces: [ws("a", { unread: true })], chats: [chat("run", "a")], ...given, routines: [routine("r", "a", { last_run: ran(state, more), ...about })] });
+
+    test("blocked, it waits for the user with its reason, until it runs again", () => {
+      const blocked = { summary: "The tickets cannot be read.", said_at: "2026-12-27T14:05:00Z" };
+      const [item, ...rest] = after("blocked", blocked);
+      expect(item).toMatchObject({ kind: "blocked", key: "blocked:run", chat: "run", error: blocked.summary, at: blocked.said_at, routine: { id: "r" } });
+      expect(groupOf(item!)).toBe("waiting");
+      expect(rest).toEqual([]);
+      // Seen, it is still blocked. What another conversation asks waits beside it; what one did before is no news.
+      expect(keys(after("blocked", blocked, { workspaces: [ws("a")] }))).toEqual(["blocked:run"]);
+      const seen_at = "2026-12-27T14:30:00Z";
+      const others = [chat("old", "a", { last_activity_at: "2026-12-26T10:00:00Z" }), chat("asks", "a", { status: "needs_input", last_activity_at: "2026-12-27T14:40:00Z" })];
+      const asked = { workspaces: [ws("a", { unread: true, activity: "needs_input", seen_at })], chats: [chat("run", "a"), ...others] };
+      expect(keys(after("blocked", blocked, asked))).toEqual(["request:asks", "blocked:run"]);
+      expect(keys(after("done"))).toEqual(["finished:a"]);
+      // Paused because of it, it is dealt with, but not one the user started since.
+      expect(after("blocked", blocked, {}, { state: "paused" })).toEqual([]);
+      expect(keys(after("blocked", { ...blocked, trigger: "manual" }, {}, { state: "paused" }))).toEqual(["blocked:run"]);
+    });
+
+    test("started again soon, it is not told as stopped, but what another conversation did since is", () => {
+      const stopped = chat("run", "a", { status: "error" });
+      expect(after("retries", {}, { chats: [stopped] })).toEqual([]);
+      expect(after("retries", {}, { workspaces: [ws("a", { unread: true, activity: "error" })], chats: [] })).toEqual([]);
+      expect(keys(after("retries", {}, { chats: [stopped, chat("writer", "a")] }))).toEqual(["finished:a"]);
+      const seen = { workspaces: [ws("a", { unread: true, seen_at: "2026-12-27T14:30:00Z" })], chats: [stopped, chat("writer", "a")] };
+      expect(after("retries", {}, seen)).toEqual([]);
+      expect(keys(after("failed", {}, { chats: [stopped] }))).toEqual(["failed:run"]);
+    });
+
+    test("done in part, or without a word, it is to look at as one that is done", () => {
+      for (const state of ["done", "partial", "undeclared"] as const) {
+        const [item, ...rest] = after(state);
+        expect([item!.key, groupOf(item!), runOf(item!)?.state, rest.length]).toEqual(["finished:a", "look", state, 0]);
+      }
+      // Its last words are its own when the item is about it.
+      expect(runOf(after("done", { chat_id: "another" })[0]!)).toBeNull();
+    });
+
+    test("a login is asked once for all the automations that go without it", () => {
+      const aws = { name: "aws", label: "AWS (staging)" };
+      const waits = (id: string, state: RoutineRunState, started_at: string) => routine(id, id, { last_run: ran(state, { chat_id: `run-${id}`, logins: [aws], started_at }) });
+      const given = {
+        workspaces: [ws("a", { unread: true }), ws("b", { unread: true }), ws("gone", { state: "archived" })],
+        chats: [chat("run-a", "a"), chat("run-b", "b")],
+        routines: [waits("a", "blocked", "2026-12-27T14:00:00Z"), waits("b", "partial", "2026-12-27T13:00:00Z"), waits("gone", "blocked", "2026-12-20T13:00:00Z")],
+      };
+      const [login, ...rest] = items(given);
+      expect(login).toMatchObject({ kind: "login", login: aws, at: "2026-12-27T13:00:00Z", routines: [{ id: "a" }, { id: "b" }] });
+      expect(groupOf(login!)).toBe("waiting");
+      // The one blocked waits for nothing else; what the other one did is still to look at.
+      expect(keys(rest)).toEqual(["finished:b"]);
+      expect(filtersOf([login!, ...items({ workspaces: [ws("c", { activity: "needs_input" })] })])).toEqual(["agents", "automations"]);
+      const inboxLater = [{ key: login!.key, at: login!.at, until: "2026-12-28T08:00:00Z" }];
+      expect(keys(items({ ...given, inboxLater }))).toEqual(["finished:b"]);
+    });
+  });
+
+  test("a review that could not start, once it is tried no more", () => {
+    const reviews = { counted_week: null, subjects: [], not_started: { error: "The daily review for 2026-12-26 could not start: agent unavailable", at: "2026-12-27T10:00:00Z" } };
+    expect(items({ reviews })).toMatchObject([{ kind: "review_start", at: "2026-12-27T10:00:00Z", error: "The daily review for 2026-12-26 could not start: agent unavailable" }]);
   });
 
   test("the automation a conversation belongs to is named", () => {

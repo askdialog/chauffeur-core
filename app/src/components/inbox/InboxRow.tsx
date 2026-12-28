@@ -1,10 +1,27 @@
 // A line of the Inbox: what waits, where, and the one thing to do about it.
 
-import { AlarmClock, AtSign, Check, ClipboardCheck, Clock, Lightbulb, MessageCircleQuestion, Repeat, ShieldQuestion, TriangleAlert, Unplug } from "lucide-react";
-import { type ReactNode, useId } from "react";
+import {
+  AlarmClock,
+  AtSign,
+  Check,
+  CircleAlert,
+  CircleQuestionMark,
+  ClipboardCheck,
+  Clock,
+  Contrast,
+  Lightbulb,
+  MessageCircleQuestion,
+  Repeat,
+  ShieldQuestion,
+  TriangleAlert,
+  Unplug,
+} from "lucide-react";
+import { type ReactNode, useId, useState } from "react";
 import { relativeTime } from "@/lib/format";
-import { canPutOff, type InboxItem } from "@/lib/inbox";
-import { itemName, lineOf, markItemSeen, openItem, useAsksPermission, useItemText } from "@/state/inbox";
+import { canPutOff, type InboxItem, runOf } from "@/lib/inbox";
+import { runNow } from "@/state/automations";
+import { itemName, lineOf, markItemSeen, openItem, startReview, useAsksPermission, useItemText } from "@/state/inbox";
+import { LogInButton } from "../automations/LoginExpired";
 import { Badge, Button, cx, IconButton } from "../ui";
 
 type Props = {
@@ -20,7 +37,17 @@ type Props = {
 export function InboxRow({ item, selected, onPick, onAnswer, onLater }: Props) {
   const text = useItemText(item);
   const { icon, tone, action } = lookOf(item, useAsksPermission(item));
-  const routine = "routine" in item && item.routine;
+  const automations = item.kind === "login" ? item.routines.length : "routine" in item && item.routine ? 1 : 0;
+  const [busy, setBusy] = useState(false);
+  const act = (): unknown => {
+    if (seen) return markItemSeen(item);
+    if (item.kind === "request") return onAnswer();
+    if (item.kind === "proposal") return onPick();
+    const starts = item.kind === "blocked" ? item.routine && runNow(item.routine) : item.kind === "review_start" && startReview();
+    if (!starts) return openItem(item);
+    setBusy(true);
+    return starts.finally(() => setBusy(false));
+  };
   const seen = item.kind === "finished" || item.kind === "reminder";
   const line = useId();
   // One stop for Tab in the whole list, the item selected; the arrows go from one to the next.
@@ -49,9 +76,9 @@ export function InboxRow({ item, selected, onPick, onAnswer, onLater }: Props) {
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
           <span className="min-w-0 truncate text-[13px] font-medium text-fg">{itemName(item)}</span>
-          {routine && (
+          {automations > 0 && (
             <Badge>
-              <Repeat size={10} /> Automation
+              <Repeat size={10} /> {automations > 1 ? `${automations} automations` : "Automation"}
             </Badge>
           )}
           {item.reminder && item.kind !== "reminder" && (
@@ -78,14 +105,14 @@ export function InboxRow({ item, selected, onPick, onAnswer, onLater }: Props) {
             <Clock size={13} />
           </IconButton>
         )}
-        <Button
-          size="sm"
-          tabIndex={tabIndex}
-          onClick={() => (seen ? markItemSeen(item) : item.kind === "request" ? onAnswer() : item.kind === "proposal" ? onPick() : openItem(item))}
-          title={seen ? "Out of the Inbox, without opening it (A)" : undefined}
-        >
-          {action}
-        </Button>
+        {item.kind === "login" ? (
+          // What it prints, the code its page may ask for, shows beside the list or where the item lives.
+          <LogInButton login={item.login} workspace={item.routines[0]!.workspace_id} size="sm" tabIndex={tabIndex} onLogIn={onPick} />
+        ) : (
+          <Button size="sm" tabIndex={tabIndex} busy={busy} onClick={act} title={seen ? "Out of the Inbox, without opening it (A)" : undefined}>
+            {action}
+          </Button>
+        )}
       </span>
     </li>
   );
@@ -99,14 +126,25 @@ function lookOf(item: InboxItem, permission: boolean): Look {
       return { icon: permission ? <ShieldQuestion size={15} /> : <MessageCircleQuestion size={15} />, tone: "bg-attention/12 text-attention", action: "Answer" };
     case "failed":
       return { icon: <TriangleAlert size={15} />, tone: "bg-danger/12 text-danger", action: "Open" };
+    case "blocked":
+      return { icon: <CircleAlert size={15} />, tone: "bg-danger/12 text-danger", action: "Run again" };
     case "routine":
       return { icon: <Unplug size={15} />, tone: "bg-danger/12 text-danger", action: "Open" };
+    case "login":
+      return { icon: <Unplug size={15} />, tone: "bg-danger/12 text-danger", action: "Log in" };
+    case "review_start":
+      return { icon: <Unplug size={15} />, tone: "bg-danger/12 text-danger", action: "Try again" };
     case "proposal":
       return { icon: <Lightbulb size={15} />, tone: "bg-accent/12 text-accent", action: "Decide" };
     case "review":
       return { icon: <ClipboardCheck size={15} />, tone: "bg-accent/12 text-accent", action: "Decide" };
-    case "finished":
-      return { icon: <Check size={15} />, tone: "bg-success/12 text-success", action: "Mark as seen" };
+    case "finished": {
+      const action = "Mark as seen";
+      const state = runOf(item)?.state;
+      if (state === "partial") return { icon: <Contrast size={15} />, tone: "bg-attention/12 text-attention", action };
+      if (state === "undeclared") return { icon: <CircleQuestionMark size={15} />, tone: "bg-raised text-muted", action };
+      return { icon: <Check size={15} />, tone: "bg-success/12 text-success", action };
+    }
     case "reminder":
       return { icon: <AlarmClock size={15} />, tone: "bg-accent/12 text-accent", action: "Mark as seen" };
     case "mention":

@@ -12,7 +12,7 @@ use anyhow::Context;
 use chauffeur_protocol::model::{AgentKind, ChatKind};
 use chauffeur_protocol::rpc::{Incoming, Request, Response, RpcError, codes};
 use chauffeur_protocol::sidecar::{
-    Empty, SetEnvParams, SidecarCall, SidecarToDaemon, WorktreeCreateResult,
+    Empty, OwesResult, SetEnvParams, SidecarCall, SidecarToDaemon, WorktreeCreateResult,
 };
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -440,6 +440,13 @@ async fn handle_hook_call(daemon: &Arc<Daemon>, call: SidecarToDaemon) -> Result
         }
         SidecarToDaemon::ToolProposalAnswer(params) => {
             crate::proposals::answered_in_chat(daemon, params)?;
+            Ok(serde_json::to_value(Empty {})?)
+        }
+        SidecarToDaemon::OwesResult(params) => Ok(serde_json::to_value(OwesResult {
+            owes: crate::routines::owes_result(daemon, &params.chat_id)?,
+        })?),
+        SidecarToDaemon::ToolFinishRun(params) => {
+            crate::routines::finish(daemon, &params.chat_id, params.outcome, &params.summary)?;
             Ok(serde_json::to_value(Empty {})?)
         }
         SidecarToDaemon::ToolReadBoard(params) => Ok(serde_json::to_value(

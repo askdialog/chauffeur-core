@@ -1,5 +1,5 @@
 import { expect, mock, spyOn } from "bun:test";
-import type { ChatInfo, ChatStatus, EventEnvelope, WaitResult, WorkspaceInfo } from "@chauffeur/protocol";
+import type { ChatInfo, ChatStatus, EventEnvelope, RoutineInfo, RoutineNotification, RoutineRunState, WaitResult, WorkspaceInfo } from "@chauffeur/protocol";
 import { DEFAULT_LAYOUT } from "@/lib/splitLayout";
 import { domTest } from "@/test/dom";
 
@@ -67,6 +67,44 @@ domTest("a banner says what the agent last wrote or asks, under the workspace's 
     subscribe.mockRestore();
     start.mockRestore();
   }
+});
+
+domTest("what became of a run is told under its automation's name, in its agent's words, and a login once", import.meta.path, async () => {
+  const banners = mac();
+  Object.defineProperty(document, "hasFocus", { value: () => false });
+  const { client, startApp } = await import("./app");
+  spyOn(client, "start").mockImplementation(() => {});
+  const subscribe = spyOn(client, "subscribe");
+  spyOn(client, "call").mockImplementation((async (method: string) => (method === "workspace.wait" ? { last_text: "I read the **tickets**.", open_requests: [] } : {})) as never);
+  startApp();
+  const announce = (event: unknown) => subscribe.mock.calls[0]![1]({ seq: null, ts: "2026-12-27T10:00:00Z", event: { scope: "registry", event } } as EventEnvelope);
+  announce({ type: "workspace_upserted", workspace: { id: "w", slug: "routine-triage", title: null, state: "ready", activity: "working" } as WorkspaceInfo });
+  /** The daemon tells of the routine, then of its run's chat. */
+  const ends = async (state: RoutineRunState, told: RoutineNotification, summary?: string) => {
+    const before = banners.length;
+    const chat = (status: ChatStatus, routine_notification?: RoutineNotification) =>
+      announce({ type: "chat_upserted", chat: { id: "c", workspace_id: "w", agent: "claude", status, routine_notification, mcp_servers: [] } as unknown as ChatInfo });
+    chat("working");
+    announce({ type: "routine_upserted", routine: { id: "r", workspace_id: "w", spec: { name: "Morning triage" }, last_run: { chat_id: "c", state, summary } } as unknown as RoutineInfo });
+    chat("idle", told);
+    for (let i = 0; i < 40 && banners.length === before; i++) await Bun.sleep(5);
+    return banners.slice(before);
+  };
+  expect(await ends("done", "finished", "Three tickets sorted.")).toMatchObject([{ title: "Morning triage", subtitle: "Done", body: "Three tickets sorted." }]);
+  expect(await ends("partial", "partial", "Sorted, not the costs.")).toMatchObject([{ subtitle: "Partly done", body: "Sorted, not the costs." }]);
+  expect(await ends("blocked", "blocked", "The tickets cannot be read.")).toMatchObject([{ subtitle: "Blocked", body: "The tickets cannot be read." }]);
+  expect(await ends("undeclared", "undeclared")).toMatchObject([{ title: "Morning triage", subtitle: "Result not declared", body: "I read the tickets." }]);
+  expect(await ends("retries", "silent")).toEqual([]);
+
+  const login = (routine_notification?: RoutineNotification) => {
+    const last_run = { chat_id: "c", state: "works", logins: [{ name: "aws", label: "AWS (staging)" }] };
+    announce({ type: "routine_upserted", routine: { id: "r", workspace_id: "w", spec: { name: "Morning triage" }, last_run } as unknown as RoutineInfo, routine_notification });
+  };
+  const before = banners.length;
+  login("login");
+  login();
+  await Bun.sleep(40);
+  expect(banners.slice(before)).toMatchObject([{ title: "Morning triage", subtitle: "Waits for a login", body: "It goes on without AWS (staging) until you log in" }]);
 });
 
 /** The Mac app with its window in front, on workspace `a`, whose agent works in chat `c`. */

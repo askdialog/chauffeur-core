@@ -4,20 +4,21 @@
 //! Mac off or asleep, the previous run still busy) is caught up once, however many were missed.
 //! Never runs on a cloud worker; never wakes the Mac.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use chauffeur_protocol::client::{
-    CreateChatParams, CreateWorkspaceParams, LoginSessionEnsureParams, LoginSessionState,
+use chauffeur_protocol::client::{CreateChatParams, CreateWorkspaceParams, LoginSessionState};
+use chauffeur_protocol::events::{ChatEvent, Event, RegistryEvent, RoutineNotification};
+use chauffeur_protocol::model::{
+    AgentKind, ChatInfo, ChatStatus, LoadoutEntry, WorkspaceState, WorktreeOrigin,
 };
-use chauffeur_protocol::events::{ChatEvent, Event, RegistryEvent};
-use chauffeur_protocol::model::{AgentKind, ChatInfo, ChatStatus, WorkspaceState, WorktreeOrigin};
 use chauffeur_protocol::routines::{
     MAX_FALLBACKS, RoutineCreateByHandParams, RoutineCreateParams, RoutineEditParams,
-    RoutineHistory, RoutineInfo, RoutineModel, RoutineRun, RoutineSchedule, RoutineSpec,
-    RoutineState, RoutineTrigger, RoutineUpdateSettingsParams, RoutineVersion, Weekday,
-};
-use chauffeur_protocol::{
-    events::RoutineNotification, model::TurnOutcome, routines::RoutineNotifications,
+    RoutineHistory, RoutineInfo, RoutineModel, RoutineNotifications, RoutineRun, RoutineSchedule,
+    RoutineSpec, RoutineState, RoutineTrigger, RoutineUpdateSettingsParams, RoutineVersion,
+    RunLogin, Weekday,
 };
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use rusqlite::params;
@@ -29,10 +30,15 @@ use crate::{
 };
 
 mod fallbacks;
+mod results;
 pub use fallbacks::run_again;
 pub(crate) use fallbacks::{
     between_models, go_on, may_go_on, take_up, taken_up, waits_to_be_sent_on,
 };
+pub(crate) use results::{
+    AGAIN_AFTER, finds_no_login, left_alone, rests, run_changed, starts_again, turn_started, why,
+};
+pub use results::{finish, owes_result};
 
 /// The id of the sidebar section the routines' workspaces are filed in.
 const SECTION: &str = "routines.section";
@@ -240,47 +246,16 @@ impl Store {
         Ok(())
     }
 
-    /// Read the immutable version this chat actually ran, and its tab state at completion.
-    pub(crate) fn routine_notification(
-        &self,
-        chat: &str,
-        outcome: TurnOutcome,
-    ) -> Result<Option<RoutineNotification>> {
-        use rusqlite::OptionalExtension;
-        let row: Option<(String, bool)> = self.with(|c| {
-            c.query_row(
-                "SELECT v.file, c.closed FROM routine_runs r JOIN routine_versions v
-             ON v.routine_id = r.routine_id AND v.version = r.version
-             JOIN chats c ON c.id = r.chat_id WHERE r.chat_id = ?1",
-                [chat],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-        })?;
-        let Some((file, closed)) = row else {
-            return Ok(None);
-        };
-        let spec = parse(&file)?;
-        // What a run proposes waits for the user, whatever the file says of its other runs.
-        let notify = spec.notifications == RoutineNotifications::EveryRun
-            || self.proposes(chat)?
-            || !closed
-            || (outcome == TurnOutcome::Error && spec.notify_on_failure);
-        Ok(Some(match (notify, outcome) {
-            (true, TurnOutcome::Success) => RoutineNotification::Finished,
-            (true, TurnOutcome::Error) => RoutineNotification::Failed,
-            _ => RoutineNotification::Silent,
-        }))
-    }
-
     fn delete_routine(&self, id: &str) -> Result<()> {
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
-            tx.execute(
-                "DELETE FROM routine_run_models WHERE chat_id IN
-                 (SELECT chat_id FROM routine_runs WHERE routine_id = ?1)",
-                [id],
-            )?;
+            for table in ["routine_run_models", "routine_run_results"] {
+                let runs = "SELECT chat_id FROM routine_runs WHERE routine_id = ?1";
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE chat_id IN ({runs})"),
+                    [id],
+                )?;
+            }
             tx.execute("DELETE FROM routine_runs WHERE routine_id = ?1", [id])?;
             tx.execute("DELETE FROM routine_versions WHERE routine_id = ?1", [id])?;
             tx.execute("DELETE FROM routine_proposals WHERE routine_id = ?1", [id])?;
@@ -557,6 +532,13 @@ fn read(d: &Daemon, file: &str) -> Result<RoutineSpec> {
     Ok(spec)
 }
 
+/// Whether an occurrence of an active routine is due since it last ran.
+fn is_due(row: &Row, spec: &RoutineSpec, now: &DateTime<Local>) -> bool {
+    let after = row.checked_until.as_deref().and_then(parse_instant);
+    row.state == RoutineState::Active
+        && after.is_some_and(|after| latest_occurrence(&spec.schedule, &after, now).is_some())
+}
+
 fn info(d: &Daemon, row: &Row) -> Result<RoutineInfo> {
     let (file, spec) = spec_of(d, row)?;
     info_with_file(d, row, file, spec)
@@ -568,17 +550,7 @@ fn info_with_file(d: &Daemon, row: &Row, file: String, spec: RoutineSpec) -> Res
     let next_run_at = next_occurrence(&spec.schedule, &now)
         .filter(|_| active)
         .map(|t| rfc3339(t.with_timezone(&Utc)));
-    let pending = active
-        && row
-            .checked_until
-            .as_deref()
-            .and_then(parse_instant)
-            .and_then(|after| latest_occurrence(&spec.schedule, &after, &now))
-            .is_some();
-    let last_run = match d.store.routine_runs(&row.id)?.into_iter().next() {
-        Some(run) => Some(run_info(d, run, false)?),
-        None => None,
-    };
+    let pending = is_due(row, &spec, &now);
     Ok(RoutineInfo {
         id: row.id.clone(),
         workspace_id: row.workspace_id.clone(),
@@ -590,14 +562,21 @@ fn info_with_file(d: &Daemon, row: &Row, file: String, spec: RoutineSpec) -> Res
         file,
         next_run_at,
         pending,
-        last_run,
+        last_run: last_run(d, &row.id)?,
         proposal: d.store.open_proposal(&row.id)?,
         error: row.error.clone(),
         created_at: row.created_at.clone(),
     })
 }
 
-fn run_info(d: &Daemon, run: RunRow, with_text: bool) -> Result<RoutineRun> {
+fn last_run(d: &Daemon, routine: &str) -> Result<Option<RoutineRun>> {
+    let last = d.store.routine_runs(routine)?.into_iter().next();
+    last.map(|run| run_info(d, run, false, true)).transpose()
+}
+
+/// `last`: no other run of its routine started since. What an earlier one left is no longer to be
+/// gone on with.
+fn run_info(d: &Daemon, run: RunRow, with_text: bool, last: bool) -> Result<RoutineRun> {
     let chat = d.store.chat(&run.chat_id)?;
     let (fallback, stopped) = match &chat {
         Some(chat) => fallbacks::said(d, chat)?,
@@ -607,17 +586,24 @@ fn run_info(d: &Daemon, run: RunRow, with_text: bool) -> Result<RoutineRun> {
         true => d.chats.last_text(&run.chat_id)?,
         false => None,
     };
-    Ok(RoutineRun {
+    let mut info = RoutineRun {
         status: chat.as_ref().map(|c| c.status),
         closed: chat.as_ref().is_some_and(|c| c.closed),
         chat_id: run.chat_id,
         version: run.version,
         trigger: run.trigger,
         started_at: run.started_at,
+        state: None,
+        summary: None,
+        said_at: None,
+        again_at: None,
+        logins: Vec::new(),
         last_text,
         fallback,
-        stopped,
-    })
+        stopped: stopped.filter(|_| last),
+    };
+    results::say(d, &mut info, chat.as_ref(), last)?;
+    Ok(info)
 }
 
 /// Names a routine by its id, its workspace's id or slug, or its name (any case).
@@ -683,13 +669,9 @@ pub fn history(d: &Daemon, key: &str) -> Result<RoutineHistory> {
     let row = resolve(d, key)?;
     let versions = d.store.routine_versions(&row.id);
     let runs = d.store.routine_runs(&row.id).and_then(|runs| {
-        let runs = runs.into_iter().map(|run| run_info(d, run, true));
-        let mut runs = runs.collect::<Result<Vec<_>>>()?;
-        // Another one started since: what they left is no longer to be gone on with.
-        for earlier in runs.iter_mut().skip(1) {
-            earlier.stopped = None;
-        }
-        Ok(runs)
+        let runs = runs.into_iter().enumerate();
+        runs.map(|(at, run)| run_info(d, run, true, at == 0))
+            .collect::<Result<Vec<_>>>()
     });
     Ok(RoutineHistory {
         versions_error: versions.as_ref().err().map(ToString::to_string),
@@ -768,7 +750,7 @@ pub(crate) fn render(spec: &RoutineSpec) -> String {
     ));
     if !spec.sessions.is_empty() {
         out.push_str(&format!(
-            "# Declared sessions a run needs; it waits for the user to log in to one that expired.\nsessions = [{}]\n\n",
+            "# Declared sessions a run needs; it goes without one that expired, then goes on once the user has logged in.\nsessions = [{}]\n\n",
             list(spec.sessions.iter().map(|s| quote(s)).collect())
         ));
     }
@@ -826,7 +808,7 @@ fn mirror(d: &Daemon, workspace_id: &str, file: &str) {
 }
 
 /// What a routine's file holds, for the chats that write one.
-const FIELDS: &str = "name, prompt, repos, agent, model, effort, fallbacks (three `{ agent, model, effort }` at most, used in that order when the model is not available: they are mine to choose, write only the ones I ask for), permission_mode, notifications (every_run or chat_open), notify_on_failure, and [schedule] with every_minutes on its own or local times with days or every_days from a date";
+const FIELDS: &str = "name, prompt, repos, agent, model, effort, fallbacks (three `{ agent, model, effort }` at most, used in that order when the model is not available: they are mine to choose, write only the ones I ask for), permission_mode, sessions (the names of the logins a run needs, among those `chauffeur session ls` gives: name each one it uses, so that Chauffeur checks it before a run and asks me for it), notifications (every_run or chat_open), notify_on_failure, and [schedule] with every_minutes on its own or local times with days or every_days from a date";
 
 fn proposed_prompt() -> String {
     format!(
@@ -1298,6 +1280,7 @@ pub async fn set_active(d: &Arc<Daemon>, key: &str, active: bool) -> Result<Rout
             row.checked_until.as_deref(),
             None,
         )?;
+        results::let_go(d, &row.id)?;
     }
     publish(d, &row.id)
 }
@@ -1323,7 +1306,14 @@ pub async fn run_now(d: &Arc<Daemon>, key: &str) -> Result<RoutineRun> {
             spec.name
         )));
     }
-    let result = run(d, &row, &spec, RoutineTrigger::Manual).await;
+    let result = run(
+        d,
+        &row,
+        &spec,
+        RoutineTrigger::Manual,
+        &mut Services::default(),
+    )
+    .await;
     if let Err(error) = &result {
         record_start_failure(d, &row, &spec, &error.to_string())?;
     } else if row.error.is_some() {
@@ -1430,6 +1420,7 @@ fn run_prompt(
     version: u32,
     trigger: RoutineTrigger,
     left: &[String],
+    missing: &[RunLogin],
     told: &str,
 ) -> String {
     let how = match trigger {
@@ -1437,11 +1428,22 @@ fn run_prompt(
         RoutineTrigger::Schedule => "started on its schedule",
     };
     let mut prompt = format!(
-        "{}\n\n---\nThis is a run of the Chauffeur routine {:?} (version {version}, {how}). Nobody watches it as it runs: work it through, and ask only for a decision you cannot take yourself.\n{}{told}",
+        "{}\n\n---\nThis is a run of the Chauffeur routine {:?} (version {version}, {how}). Nobody watches it as it runs: work it through, and ask only for a decision you cannot take yourself.\n{}\n{}{told}",
         spec.prompt.trim_end(),
         spec.name,
-        crate::proposals::RULE
+        crate::proposals::RULE,
+        results::RULE
     );
+    if !missing.is_empty() {
+        let missing: Vec<String> = missing
+            .iter()
+            .map(|login| format!("{} (`{}`)", login.label, login.name))
+            .collect();
+        prompt.push_str(&format!(
+            "\nThe user is not logged in to: {}. Do all that needs none of these, leave out the rest, and say in `finish_run` what you left out. Chauffeur has asked them to log in, and has you go on with it once they have.",
+            missing.join(", ")
+        ));
+    }
     if !left.is_empty() {
         prompt.push_str(
             "\nBefore this run, the worktrees were put back on their freshly fetched base branch, except:",
@@ -1460,6 +1462,7 @@ async fn run(
     row: &Row,
     spec: &RoutineSpec,
     trigger: RoutineTrigger,
+    services: &mut Services,
 ) -> Result<RoutineRun> {
     let workspace = d.workspaces.row(&row.workspace_id)?;
     if workspace.state != WorkspaceState::Ready {
@@ -1469,16 +1472,17 @@ async fn run(
             workspace.state.as_str()
         )));
     }
-    let (model, route, kept) = fallbacks::first(d, spec).await?;
+    let (model, route, kept) = fallbacks::first(d, spec, services).await?;
     // Held from the worktrees' refresh to the chat's start: a workspace being moved to another
     // machine is not touched.
     let _admission = d.execution.admit(&workspace.id)?;
     let left = refresh_worktrees(d, &workspace.id).await?;
-    let kept = fallbacks::starting(d, &workspace.id, kept).await;
-    let expired = expired_sessions(d, &workspace.id, &spec.sessions).await?;
+    // Read before its chat exists, which would show it over until it has its prompt.
+    let before = fallbacks::before(d, &workspace.id).await;
+    let missing = missing_logins(d, &workspace.id, &spec.sessions).await?;
     crate::proposals::forget_gone(d);
     let told = crate::proposals::told(d, &row.id)?;
-    let prompt = run_prompt(spec, row.version, trigger, &left, &told);
+    let prompt = run_prompt(spec, row.version, trigger, &left, &missing, &told);
     let started_at = now();
     let params = CreateChatParams {
         workspace: workspace.id.clone(),
@@ -1497,17 +1501,16 @@ async fn run(
         started_at,
     };
     d.store.insert_routine_run(&row.id, &run)?;
+    d.store
+        .change_run_result(&chat.id, |result| result.before = before)?;
+    let told = results::goes_without(d, &row.id, &chat.id, &missing)?;
     if let Some(kept) = &kept {
         d.store.set_run_model(&chat.id, kept)?;
     }
-    if expired.is_empty() {
-        // Record the run before its first turn can finish, including an immediate startup failure.
-        if let Err(error) = d.chats.send_task(&chat.id, &prompt).await {
-            d.chats.mark_run_failed(&chat);
-            tracing::warn!(%error, chat = chat.id, "the routine prompt could not start the agent");
-        }
-    } else {
-        start_once_logged_in(d.clone(), row.id.clone(), chat.id.clone(), expired, prompt);
+    // Record the run before its first turn can finish, including an immediate startup failure.
+    if let Err(error) = d.chats.send_task(&chat.id, &prompt).await {
+        d.chats.mark_run_failed(&chat);
+        tracing::warn!(%error, chat = chat.id, "the routine prompt could not start the agent");
     }
     for earlier in d.store.routine_runs(&row.id)?.into_iter().skip(1) {
         let Some(earlier) = d.store.chat(&earlier.chat_id)? else {
@@ -1520,86 +1523,110 @@ async fn run(
             tracing::warn!(%error, chat = earlier.id, "could not close an earlier routine run");
         }
     }
-    publish(d, &row.id)?;
-    run_info(d, run, false)
+    publish_routine(d, &row.id, told)?;
+    run_info(d, run, false, true)
 }
 
 /// The sessions of a routine's list that do not hold now.
-async fn expired_sessions(
+async fn missing_logins(
     d: &Arc<Daemon>,
     workspace: &str,
     names: &[String],
-) -> Result<Vec<String>> {
-    let mut expired = Vec::new();
+) -> Result<Vec<RunLogin>> {
+    let mut missing = Vec::new();
     for name in names {
         let session = d.sessions.check(d, workspace, name).await?;
         if session.state != LoginSessionState::Holds {
-            expired.push(session.name);
+            missing.push(RunLogin {
+                name: session.name,
+                label: session.label,
+            });
         }
     }
-    Ok(expired)
+    Ok(missing)
 }
 
-/// Asks the user in the run's chat to log in to each expired session, then sends the run's
-/// prompt; a session declined or left unanswered ends the run there, and the routine says why.
-fn start_once_logged_in(
-    d: Arc<Daemon>,
-    routine: String,
-    chat: String,
-    expired: Vec<String>,
-    prompt: String,
-) {
-    tokio::spawn(async move {
-        let Ok(workspace) = d
-            .store
-            .chat(&chat)
-            .map(|chat| chat.map(|chat| chat.workspace_id))
-        else {
-            return;
+/// How long this machine must have been awake for a run to start by itself: a Mac that sleeps wakes
+/// for a few seconds now and then, often without its network.
+const AWAKE_FOR: Duration = Duration::from_secs(60);
+/// How far the two clocks of `Awake` may drift apart without a sleep.
+const DRIFT: Duration = Duration::from_secs(5);
+
+/// Since when this machine has been awake, as the scheduler sees it from one pass to the next: the
+/// wall clock goes on while it sleeps, the other one stops.
+#[derive(Default)]
+struct Awake {
+    seen: Option<(DateTime<Utc>, Instant)>,
+    since: Option<Instant>,
+}
+
+impl Awake {
+    /// Whether it has been awake long enough, both clocks read now.
+    fn long_enough(&mut self, wall: DateTime<Utc>, awake: Instant) -> bool {
+        let slept = self.seen.is_none_or(|(wall_then, awake_then)| {
+            let passed = (wall - wall_then).to_std().unwrap_or_default();
+            passed > awake.duration_since(awake_then) + DRIFT
+        });
+        self.seen = Some((wall, awake));
+        let since = *match slept {
+            true => self.since.insert(awake),
+            false => self.since.get_or_insert(awake),
         };
-        let Some(workspace) = workspace else { return };
-        for name in expired {
-            let ensured = d
-                .sessions
-                .ensure(
-                    &d,
-                    LoginSessionEnsureParams {
-                        workspace: workspace.clone(),
-                        name,
-                        chat: Some(chat.clone()),
-                    },
-                )
-                .await;
-            if let Err(error) = ensured {
-                let _guard = LOCK.lock().await;
-                let recorded = d.store.routines().and_then(|rows| {
-                    let Some(row) = rows.into_iter().find(|row| row.id == routine) else {
-                        return Ok(());
-                    };
-                    if let Some(chat) = d.store.chat(&chat)? {
-                        d.chats.mark_run_failed(&chat);
-                    }
-                    let why = format!("the run did not start: {error}");
-                    d.store.set_routine(
-                        &row.id,
-                        row.state,
-                        row.checked_until.as_deref(),
-                        Some(&why),
-                    )
-                });
-                if let Err(error) = recorded.and_then(|()| publish(&d, &routine).map(|_| ())) {
-                    tracing::warn!(%error, routine, "could not record why a run did not start");
-                }
-                return;
+        awake.duration_since(since) >= AWAKE_FOR
+    }
+}
+
+/// An agent's service answered Chauffeur at least once.
+const ANSWERED: &str = "routines.answered:";
+
+/// Which agents' services answer, asked once a pass.
+#[derive(Default)]
+struct Services(HashMap<AgentKind, bool>);
+
+impl Services {
+    /// Whether a run on this model can reach it now. A service that never answered says nothing:
+    /// Chauffeur may lack the proxy its agent has.
+    async fn answers(&mut self, d: &Daemon, on: &LoadoutEntry) -> Result<bool> {
+        if crate::ollama::is_local(&on.model) {
+            return Ok(true);
+        }
+        if let Some(answers) = self.0.get(&on.agent) {
+            return Ok(*answers);
+        }
+        let key = format!("{ANSWERED}{}", on.agent.as_str());
+        let answers = if d.chats.api_reachable(on.agent).await {
+            d.store.kv_set(&key, "1")?;
+            true
+        } else {
+            d.store.kv_get(&key)?.is_none()
+        };
+        self.0.insert(on.agent, answers);
+        Ok(answers)
+    }
+
+    async fn one_answers(&mut self, d: &Daemon, choices: &[LoadoutEntry]) -> Result<bool> {
+        for on in choices {
+            if self.answers(d, on).await? {
+                return Ok(true);
             }
         }
-        if let Err(error) = d.chats.send_task(&chat, &prompt).await {
-            if let Ok(Some(chat)) = d.store.chat(&chat) {
-                d.chats.mark_run_failed(&chat);
+        Ok(false)
+    }
+
+    /// The agents of these whose service does not answer, while another's does: were none to, a run
+    /// would have no better choice.
+    async fn silent(&mut self, d: &Daemon, choices: &[LoadoutEntry]) -> Result<Vec<AgentKind>> {
+        let mut silent = Vec::new();
+        for on in choices {
+            if !self.answers(d, on).await? {
+                silent.push(on.agent);
             }
-            tracing::warn!(%error, routine, "could not send a run's prompt once logged in");
         }
-    });
+        if silent.len() == choices.len() {
+            silent.clear();
+        }
+        Ok(silent)
+    }
 }
 
 /// The scheduler: never on a cloud worker (nor a transfer controller, which does not start it).
@@ -1609,12 +1636,16 @@ pub fn spawn(d: Arc<Daemon>) {
     }
     crate::proposals::resume(&d);
     tokio::spawn(async move {
+        let mut awake = Awake::default();
         loop {
-            if let Err(error) = run_due(&d, Local::now()).await {
+            if awake.long_enough(Utc::now(), Instant::now())
+                && let Err(error) = run_due(&d, Local::now()).await
+            {
                 tracing::warn!(%error, "could not look for due routines");
             }
             tokio::select! {
                 _ = d.shutdown.cancelled() => return,
+                _ = d.sessions.until_renewed() => {}
                 _ = tokio::time::sleep(Duration::from_secs(60)) => {}
             }
         }
@@ -1637,33 +1668,42 @@ fn record_start_failure(d: &Daemon, row: &Row, spec: &RoutineSpec, error: &str) 
     Ok(())
 }
 
-/// Starts each active routine that has an occurrence due since it last ran, once.
+/// Starts each active routine that has an occurrence due since it last ran, once, and takes up the
+/// last run of the others when what held it up is over.
 pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
     let _guard = LOCK.lock().await;
     let stamp = rfc3339(now.with_timezone(&Utc));
+    let renewed = d.sessions.renewed();
+    let mut services = Services::default();
     for row in d.store.routines()? {
-        if row.state != RoutineState::Active || d.shutdown.is_cancelled() {
-            continue;
+        if d.shutdown.is_cancelled() {
+            return Ok(());
         }
-        let Some(after) = row.checked_until.as_deref().and_then(parse_instant) else {
+        if row.state == RoutineState::Active && row.checked_until.is_none() {
             d.store
                 .set_routine(&row.id, row.state, Some(&stamp), None)?;
             continue;
-        };
+        }
         let Ok((_, spec)) = spec_of(d, &row) else {
             continue;
         };
-        if latest_occurrence(&spec.schedule, &after, &now).is_none() {
+        if !is_due(&row, &spec, &now) {
+            let taken_up = results::take_up(d, &row, now, renewed, &mut services).await;
+            if let Err(error) = taken_up {
+                tracing::warn!(%error, routine = row.id, "could not take up a routine's last run");
+            }
             continue;
         }
-        // Still busy: the occurrence waits, and is caught up once that run is done.
-        if busy_run(d, &row)?.is_some() {
+        // Still busy, or with no way to its model: the occurrence waits, and is caught up then.
+        if busy_run(d, &row)?.is_some()
+            || !services.one_answers(d, &fallbacks::choices(&spec)).await?
+        {
             continue;
         }
         // Reserved before the run starts: a daemon stopped in the middle never runs it twice.
         d.store
             .set_routine(&row.id, row.state, Some(&stamp), row.error.as_deref())?;
-        match run(d, &row, &spec, RoutineTrigger::Schedule).await {
+        match run(d, &row, &spec, RoutineTrigger::Schedule, &mut services).await {
             Ok(_) => d
                 .store
                 .set_routine(&row.id, row.state, Some(&stamp), None)?,
@@ -1684,6 +1724,30 @@ mod tests {
 
     fn at(text: &str) -> DateTime<FixedOffset> {
         DateTime::parse_from_rfc3339(text).unwrap()
+    }
+
+    #[test]
+    fn a_run_starts_by_itself_only_once_the_mac_has_been_awake_a_minute() {
+        let (wall, running) = (Utc::now(), Instant::now());
+        let mut awake = Awake::default();
+        let mut long_enough = |wall_for: i64, awake_for: u64| {
+            awake.long_enough(
+                wall + chrono::Duration::seconds(wall_for),
+                running + Duration::from_secs(awake_for),
+            )
+        };
+        assert!(!long_enough(0, 0), "the daemon has just started");
+        assert!(long_enough(60, 60));
+        assert!(long_enough(120, 120));
+        // Asleep for an hour, but for a second or two now and then.
+        assert!(!long_enough(3_720, 122));
+        assert!(!long_enough(7_300, 180));
+        assert!(!long_enough(7_340, 220));
+        assert!(long_enough(7_360, 240));
+        // A clock set right, or an hour back, is no sleep.
+        assert!(long_enough(7_423, 300));
+        assert!(long_enough(3_883, 360));
+        assert!(long_enough(3_943, 420));
     }
 
     fn weekdays_at_eight() -> RoutineSchedule {

@@ -24,6 +24,7 @@ import type {
   Board,
   BoardOp,
   ProposedChange,
+  RunOutcome,
 } from "../../src/protocol.ts";
 import { AsyncQueue } from "../../src/util/async-queue.ts";
 import { CommandQueue } from "./command-queue.ts";
@@ -99,6 +100,20 @@ export class FakeHost implements SessionHost {
   async recordAnswer(accepted: boolean, note?: string): Promise<void> {
     if (this.refusal) throw this.refusal;
     this.recorded.push({ accepted, note });
+  }
+
+  /** How the run said it went; whether it has still to say it. */
+  readonly finished: Array<{ outcome: RunOutcome; summary: string }> = [];
+  owes = false;
+
+  async finishRun(outcome: RunOutcome, summary: string): Promise<void> {
+    if (this.refusal) throw this.refusal;
+    this.finished.push({ outcome, summary });
+  }
+
+  async owesResult(): Promise<boolean> {
+    if (this.refusal) throw this.refusal;
+    return this.owes;
   }
 
   async sessionEnsure(name: string): Promise<LoginSessionInfo> {

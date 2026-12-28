@@ -5,7 +5,8 @@
 // Nothing enters without something to do about it, and an item leaves once it is dealt with. The
 // user puts one off until a moment, or asks to be reminded of a conversation where nothing waits.
 
-import type { ChatInfo, InboxLater, Mentioned, ReviewsInfo, RoutineInfo, RoutineProposal, WorkspaceInfo } from "@chauffeur/protocol";
+import type { ChatInfo, InboxLater, Mentioned, ReviewsInfo, RoutineInfo, RoutineProposal, RoutineRun, WorkspaceInfo } from "@chauffeur/protocol";
+import { type AwaitedLogin, awaitedLogins } from "./awaitedLogins";
 import { isOpen } from "./reviewSubjects";
 import { shownActivity } from "./workspaceActivity";
 
@@ -19,29 +20,36 @@ export const INBOX_GROUPS: InboxGroup[] = ["waiting", "decide", "look"];
 type Common = { key: string; at: string | null; reminder?: InboxLater };
 /** An item about a workspace's chat; `chat` is null until the workspace's chats are known. A `reminder` is about one where nothing else waits. */
 export type ChatInboxItem = Common & {
-  kind: "request" | "failed" | "finished" | "reminder";
+  kind: "request" | "failed" | "blocked" | "finished" | "reminder";
   workspace: WorkspaceInfo;
   chat: string | null;
   /** The automation the workspace runs, when it is one's. */
   routine: RoutineInfo | null;
-  /** Why its agent stopped, when it said. */
+  /** Why its agent stopped, or cannot do its work, when it said. */
   error: string | null;
   /** The ids of the requests the conversation waits on. */
   requests: string[];
 };
 /** A change an automation's run proposes, before any pull request (docs/adr/automations-propose.md). */
 export type ProposalItem = Common & { kind: "proposal"; routine: RoutineInfo; proposal: RoutineProposal };
+/** A login automations go without: asked once for them all (docs/adr/a-run-says-what-it-did.md). */
+export type LoginItem = Common & { kind: "login" } & Pick<AwaitedLogin, "login" | "routines">;
 export type InboxItem =
   | ChatInboxItem
+  | LoginItem
   | (Common & { kind: "routine"; routine: RoutineInfo })
   | ProposalItem
   | (Common & { kind: "review"; open: number; minutes: number })
+  | (Common & { kind: "review_start"; error: string })
   | (Common & { kind: "mention"; mention: Mentioned });
 
 const GROUP: Record<InboxItem["kind"], InboxGroup> = {
   request: "waiting",
   failed: "waiting",
+  blocked: "waiting",
+  login: "waiting",
   routine: "waiting",
+  review_start: "waiting",
   proposal: "decide",
   review: "decide",
   finished: "look",
@@ -56,7 +64,7 @@ export type InboxSource = {
   chats: Record<string, ChatInfo>;
   routines: Record<string, RoutineInfo>;
   /** Null until read. */
-  reviews: Pick<ReviewsInfo, "subjects" | "counted_week"> | null;
+  reviews: Pick<ReviewsInfo, "subjects" | "counted_week" | "not_started"> | null;
   mentions: Mentioned[];
   /** What the user put off or asked to be reminded of, in the order they did, and until when. */
   inboxLater: InboxLater[];
@@ -99,8 +107,15 @@ export function inboxItems(source: InboxSource, now: Date): InboxItem[] {
     // The reason is part of the item: another one is news, however long the first was put off.
     if (routine.error) items.push({ kind: "routine", key: `routine:${routine.id}:${digestOf(routine.error)}`, at: null, routine });
   }
+  const asking = Object.values(source.routines).filter((routine) => source.workspaces[routine.workspace_id]?.state === "ready");
+  for (const { key, login, routines } of awaitedLogins(asking)) {
+    const since = routines.map((routine) => routine.last_run!.started_at).sort();
+    items.push({ kind: "login", key: `login:${digestOf(key)}`, at: since[0]!, login, routines });
+  }
   const review = reviewItem(source.reviews);
   if (review) items.push(review);
+  const unstarted = source.reviews?.not_started;
+  if (unstarted) items.push({ kind: "review_start", key: "review_start", at: unstarted.at, error: unstarted.error });
   for (const mention of source.mentions) {
     if (!mention.seen) items.push({ kind: "mention", key: `mention:${mention.id}`, at: new Date(mention.at).toISOString(), mention });
   }
@@ -146,6 +161,12 @@ export function conversationOf(item: InboxItem): About | null {
   return item.kind === "proposal" ? { workspace: item.routine.workspace_id, chat: item.proposal.chat_id } : null;
 }
 
+/** The run an item is about, when its conversation is its automation's last one. */
+export function runOf(item: InboxItem): RoutineRun | null {
+  const run = "workspace" in item ? item.routine?.last_run : null;
+  return run && "chat" in item && run.chat_id === item.chat ? run : null;
+}
+
 /** The key of a reminder: of a conversation, or of whatever its workspace's latest one is. */
 export const reminderKey = (workspace: string, chat?: string): string => `reminder:${workspace}${chat ? `:${chat}` : ""}`;
 
@@ -189,9 +210,20 @@ function ofWorkspace(workspace: WorkspaceInfo, chats: ChatInfo[], routine: Routi
   // The workspace says what it is at before its chats are read, as after a reconnection.
   const asking = workspace.activity === "needs_input" ? chats.filter((chat) => chat.status === "needs_input") : [];
   const waiting = asking.length > 0 ? asking.map((chat) => item("request", chat)) : workspace.activity === "needs_input" ? [item("request", null)] : [];
+  const run = routine?.last_run;
+  // Blocked for lack of a login, the login is what waits. Paused since, it is dealt with.
+  const dealtWith = routine?.state === "paused" && run?.trigger === "schedule";
+  if (run?.state === "blocked" && !run.logins?.length && !dealtWith) {
+    waiting.push({ ...item("blocked", null), key: `blocked:${run.chat_id}`, at: run.said_at ?? run.started_at, chat: run.chat_id, error: run.summary ?? null });
+  }
   // A review's report is read from Reviews, and its prepared fixes are decided with it, as a run
   // is with the change it proposes: only a question of theirs is the user's to answer here.
   if (workspace.daily_review_date || prepared || routine?.proposal || !workspace.unread) return waiting;
+  // That run waits as said above, or its agent is started again soon: only what another conversation did since is news.
+  if (run?.state === "blocked" || run?.state === "retries") {
+    chats = chats.filter((chat) => chat.id !== run.chat_id && isAfter(chat.last_activity_at, workspace.seen_at));
+    if (chats.length === 0) return waiting;
+  }
   // A failure seen already does not come back with what another conversation just finished.
   const stopped = chats.filter(
     (chat) => (chat.status === "error" || (chat.status === "idle" && chat.last_turn_error != null)) && isAfter(chat.last_activity_at, workspace.seen_at),
@@ -288,7 +320,7 @@ export type InboxFilter = (typeof INBOX_FILTERS)[number];
 
 export function filterOf(item: InboxItem): InboxFilter {
   if (item.kind === "mention") return "team";
-  return item.kind === "routine" || item.kind === "proposal" || item.kind === "review" || item.routine ? "automations" : "agents";
+  return !("workspace" in item) || item.routine ? "automations" : "agents";
 }
 
 /** The filters worth showing: none while every item is of the same kind. */

@@ -13,6 +13,7 @@ use chauffeur_protocol::client::{
 };
 use chauffeur_protocol::events::{ChatEvent, WorkspaceEvent};
 use chauffeur_protocol::model::{ChatInfo, ChatKind, ChatStatus};
+use chauffeur_protocol::routines::RunLogin;
 use tokio::io::AsyncBufReadExt;
 use tokio_util::sync::CancellationToken;
 
@@ -47,6 +48,9 @@ pub struct Sessions {
     requests: Mutex<HashMap<Key, Arc<Request>>>,
     /// Woken at each check, for the requests waiting on one.
     checked_again: tokio::sync::Notify,
+    /// Whether a session holds again since that was last asked (`renewed`), and who waits for it.
+    renewed: std::sync::atomic::AtomicBool,
+    renewal: tokio::sync::Notify,
 }
 
 /// A login under way: stopped to make place for another one, and what waits for its end.
@@ -232,12 +236,27 @@ impl Sessions {
                 }
             }
         };
-        self.checked
-            .lock()
-            .unwrap()
-            .insert((row.id.clone(), session.name.clone()), checked);
+        let holds = checked.holds;
+        let key = (row.id.clone(), session.name.clone());
+        let before = self.checked.lock().unwrap().insert(key, checked);
+        if holds && before.is_some_and(|before| !before.holds) {
+            self.renewed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.renewal.notify_one();
+        }
         self.publish(d, &row.id, session);
         self.checked_again.notify_waiters();
+    }
+
+    /// Whether the user logged in to a session since this was last asked.
+    pub(crate) fn renewed(&self) -> bool {
+        self.renewed
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Waits for the user to log in to a session.
+    pub(crate) async fn until_renewed(&self) {
+        self.renewal.notified().await;
     }
 
     fn holds(&self, workspace_id: &str, name: &str) -> bool {
@@ -245,7 +264,8 @@ impl Sessions {
             .is_some_and(|checked| checked.holds)
     }
 
-    /// Answers once the session holds, asking the user to log in when it does not.
+    /// Answers once the session holds, asking the user to log in when it does not. A run nobody
+    /// follows does not wait for them: it goes without, and the user is asked apart.
     pub async fn ensure(
         self: &Arc<Self>,
         d: &Arc<Daemon>,
@@ -256,6 +276,19 @@ impl Sessions {
         self.run_check(d, &row, &session).await;
         if self.holds(&row.id, &session.name) {
             return Ok(self.info(&row.id, &session));
+        }
+        if let Some(chat) = params.chat.as_deref()
+            && let Some(run) = crate::routines::left_alone(d, chat)?
+        {
+            let label = session.spec.label.clone();
+            let login = RunLogin {
+                name: session.name.clone(),
+                label: label.clone(),
+            };
+            crate::routines::finds_no_login(d, &run, login)?;
+            return Err(Error::Conflict(format!(
+                "the user is not logged in to {label}, and a run does not wait for them: leave out what needs it, without working around it, and say so in `finish_run`. Chauffeur has asked them to log in, and has the run go on with it once they have"
+            )));
         }
         let mut outcome = self.request(d, &row, &session, params.chat.as_deref())?;
         let outcome = loop {

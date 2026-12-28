@@ -1606,7 +1606,7 @@ impl WorkspaceManager {
         };
         let mut choices = vec![primary];
         choices.extend(fallbacks.unwrap_or_default().iter().cloned());
-        let (at, route) = match d.models.first_available(&d, &choices).await {
+        let (at, route) = match d.models.first_available(&d, &choices, &[]).await {
             Ok(found) => (
                 found.at,
                 ModelRoute::Selected(crate::models::used(&found.name, &found.passed)),

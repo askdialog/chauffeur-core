@@ -26,7 +26,7 @@ use crate::{Daemon, Error, Result};
 const TOLD: usize = 20;
 /// Longest part of a proposal, and longest answer or title: read at a glance.
 const PART_MAX: usize = 1_500;
-const LINE_MAX: usize = 240;
+pub(crate) const LINE_MAX: usize = 240;
 
 /// What every run is told, whatever its prompt says.
 pub(crate) const RULE: &str = "A change to the code goes out only after the user's yes, whatever the instructions above say: do not push it nor open its pull request. When you find one worth making, call `propose_change` with the most useful one only, in the user's language, then end your turn: their answer comes to you as a message in this chat. You may write the change here first when that is what shows it is right. A change that only touches documentation or translated texts, or only adds tests, needs no yes: open its pull request yourself.";
@@ -67,7 +67,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
 
 impl Store {
     /// The routine whose run this chat is.
-    fn routine_of_run(&self, chat: &str) -> Result<Option<String>> {
+    pub(crate) fn routine_of_run(&self, chat: &str) -> Result<Option<String>> {
         self.with(|c| {
             c.query_row(
                 "SELECT routine_id FROM routine_runs WHERE chat_id = ?1",
@@ -131,6 +131,17 @@ impl Store {
             c.query_row(
                 "SELECT EXISTS (SELECT 1 FROM routine_proposals
                  WHERE chat_id = ?1 AND decided_at IS NULL)",
+                [chat],
+                |r| r.get(0),
+            )
+        })
+    }
+
+    /// Whether this chat is a run that proposed a change, answered or not.
+    pub(crate) fn proposed(&self, chat: &str) -> Result<bool> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM routine_proposals WHERE chat_id = ?1)",
                 [chat],
                 |r| r.get(0),
             )

@@ -1,5 +1,5 @@
-import { expect, mock } from "bun:test";
-import type { ChatEvent, ChatInfo, EventEnvelope, WorkspaceInfo } from "@chauffeur/protocol";
+import { expect, mock, spyOn } from "bun:test";
+import type { ChatEvent, ChatInfo, EventEnvelope, RoutineInfo, RoutineRunState, WorkspaceInfo } from "@chauffeur/protocol";
 import { act } from "react";
 import { create } from "zustand";
 import { buildChatView, type ChatView } from "@/lib/chat";
@@ -47,4 +47,36 @@ domTest("a permission can be answered from the list once its conversation shows 
   expect(heard.asked).toBe("ask-1");
   await show([asks("ask-1"), ended], true, []);
   expect(heard.asked).toBeNull();
+});
+
+domTest("what came of a run, what a login stops and why a review did not start are said in full", import.meta.path, async ({ render }) => {
+  const { InboxDetail } = await import("./InboxDetail");
+  const { client, useApp } = await import("@/state/app");
+  const call = spyOn(client, "call").mockImplementation((async () => ({ subjects: [], counted_week: null })) as never);
+  const workspace = { id: "a", slug: "a", worktrees: [], explore: false } as unknown as WorkspaceInfo;
+  useApp.setState({ workspaces: { a: workspace }, chats: { run: { id: "run", workspace_id: "a", agent: "claude", status: "idle" } as unknown as ChatInfo } });
+  const routine = (name: string, state?: RoutineRunState, summary?: string) => ({ id: name, workspace_id: "a", spec: { name }, last_run: { chat_id: "run", state, summary } }) as unknown as RoutineInfo;
+  const text = async (item: object) => {
+    await render(<InboxDetail item={{ at: null, ...item } as InboxItem} ready autoFocus={false} onAsked={() => {}} onLater={() => {}} />);
+    return document.body.textContent!;
+  };
+  const of = (kind: string, one: RoutineInfo, chat = "run") => ({ kind, key: `${kind}:${chat}`, workspace, chat, routine: one, error: null, requests: [] });
+  const refused = "The CI logs are refused: the token cannot read them. Give it read access, then run this again.";
+  expect(await text(of("blocked", routine("Flaky tests", "blocked", refused)))).toContain(`Blocked: ${refused}`);
+  expect(await text(of("finished", routine("Costs", "partial", "Two services of three.")))).toContain("Partly done: Two services of three.");
+  // From an older daemon, or about another conversation of its workspace: its own words are enough.
+  await text(of("finished", routine("Costs")));
+  expect(document.querySelector('[data-testid="run-said"]')).toBeNull();
+  await text(of("finished", routine("Costs", "done", "All read."), "writer"));
+  expect(document.querySelector('[data-testid="run-said"]')).toBeNull();
+
+  const login = await text({ kind: "login", key: "login:1", login: { name: "aws", label: "AWS (staging)" }, routines: [routine("Costs", "partial", "Two services of three."), routine("Audit", "blocked", "No access.")] });
+  expect(login).toContain("AWS (staging) has expired. Costs and Audit go without it and will finish once you have logged in.");
+  expect(login).toContain("AuditBlocked: No access.");
+  expect(login).toContain("Open automations");
+  const why = "The daily review for 2026-12-26 could not start: agent unavailable";
+  expect(await text({ kind: "review_start", key: "review_start", error: why })).toContain(`${why}Chauffeur tries it again with the next one.Try again`);
+  await act(async () => [...document.querySelectorAll("button")].find((one) => one.textContent === "Try again")!.click());
+  expect(call.mock.calls.map(([method]) => method)).toContain("reviews.start");
+  mock.restore();
 });

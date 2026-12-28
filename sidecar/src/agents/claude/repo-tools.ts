@@ -34,6 +34,7 @@ import {
   RECORD_ANSWER_INPUT,
   recordAnswer,
 } from "../propose-tool.ts";
+import { FINISH_RUN, FINISH_RUN_DESCRIPTION, FINISH_RUN_INPUT, finishRun, type FinishToolHost } from "../finish-tool.ts";
 import { PLAN_STATUSES, recordPlan, UPDATE_PLAN, UPDATE_PLAN_DESCRIPTION, UPDATE_PLAN_STEPS } from "../plan-tool.ts";
 import {
   ADD_REPO,
@@ -55,12 +56,13 @@ import {
 export const REPO_TOOLS_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function claudeRepoTools(
-  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost & ProposeToolsHost & { browser?: BrowserCall },
+  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost & ProposeToolsHost & FinishToolHost & { browser?: BrowserCall },
   requests: PendingRequests,
   options: {
     delegate?: boolean;
     sessionEnsure?: boolean;
-    propose?: boolean;
+    /** A routine's run: it proposes changes, and says how it went. */
+    run?: boolean;
     /** The signal that has a `delegate` call return before its answer (`DelegateOptions.detach`), by the call's id. */
     detach?: (toolUseId: string | undefined) => AbortSignal | undefined;
   } = {},
@@ -92,9 +94,10 @@ export function claudeRepoTools(
     { annotations: { readOnlyHint: true, openWorldHint: false } },
   );
   const writes = { annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } };
-  const proposeTools = [
+  const runTools = [
     tool(PROPOSE_CHANGE, PROPOSE_CHANGE_DESCRIPTION, PROPOSE_CHANGE_INPUT.shape, async (args) => callResult(await proposeChange(host, args)), writes),
     tool(RECORD_ANSWER, RECORD_ANSWER_DESCRIPTION, RECORD_ANSWER_INPUT.shape, async (args) => callResult(await recordAnswer(host, args)), writes),
+    tool(FINISH_RUN, FINISH_RUN_DESCRIPTION, FINISH_RUN_INPUT.shape, async (args) => callResult(await finishRun(host, args)), writes),
   ];
   return createSdkMcpServer({
     name: CHAUFFEUR_TOOLS,
@@ -118,7 +121,7 @@ export function claudeRepoTools(
       ),
       ...(options.delegate ? [delegateTool] : []),
       ...(options.sessionEnsure ? [sessionTool] : []),
-      ...(options.propose ? proposeTools : []),
+      ...(options.run ? runTools : []),
       ...(host.browser ? browserTools(host.browser) : []),
       tool(READ_BOARD, READ_BOARD_DESCRIPTION, {}, async () => callResult(await readBoard(host)), {
         annotations: { readOnlyHint: true, openWorldHint: false },

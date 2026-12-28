@@ -114,6 +114,9 @@ pub struct ChatManager {
     /// Chats whose agent runs a turn: between `turn_started` and `turn_ended`. A background
     /// subagent working on its own opens none.
     in_turn: std::sync::Mutex<HashSet<String>>,
+    /// Runs that go on (`go_on_with`) and whose agent has not started its turn yet: no message of
+    /// theirs tells that one is to come.
+    going_on: std::sync::Mutex<HashSet<String>>,
     start_locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Serializes message handoffs with provider changes, before either takes the start lock.
     agent_locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -167,8 +170,8 @@ pub struct ChatManager {
     /// Held while failed turns are being resumed (`resume_failed_turns`): the app may ask twice
     /// at once (its window takes the focus as the network comes back), and a turn resumes once.
     failed_resume_pass: tokio::sync::Mutex<()>,
-    /// Whether the agents' APIs answer, as tests set it; `None` asks them.
-    api_reachable_override: std::sync::Mutex<Option<bool>>,
+    /// The agents whose API does not answer, as tests set it; `None` asks them.
+    apis_down_override: std::sync::Mutex<Option<Vec<AgentKind>>>,
 }
 
 /// A chat whose last turn failed on an error that trying again could cure, not resumed yet for
@@ -185,6 +188,8 @@ struct FailedTurn {
 
 /// How long the check that an agent's API answers may take before a failed turn resumes.
 const API_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How the notice of a chat whose agent did not start begins; why comes after.
+pub(crate) const COULD_NOT_START: &str = "could not start the agent: ";
 
 /// A shell command of the user's that runs, and the message that hands it to the agent once it
 /// ended: the first one sent while it runs.
@@ -268,6 +273,7 @@ impl ChatManager {
             live: Default::default(),
             pending: Default::default(),
             in_turn: Default::default(),
+            going_on: Default::default(),
             start_locks: Default::default(),
             agent_locks: Default::default(),
             first_messages: Default::default(),
@@ -291,7 +297,7 @@ impl ChatManager {
             waiting: Default::default(),
             underway: Default::default(),
             failed_resume_pass: Default::default(),
-            api_reachable_override: Default::default(),
+            apis_down_override: Default::default(),
         }
     }
 
@@ -465,37 +471,41 @@ impl ChatManager {
             return Ok(chat);
         }
         match self.first_message(chat_id)? {
-            Some(first) if self.was_taken_back(chat_id, &first)? => Err(Error::Conflict(
-                "the user took back what its agent was to be asked".into(),
-            )),
+            Some((Some(first), _)) if self.was_taken_back(chat_id, &first)? => Err(
+                Error::Conflict("the user took back what its agent was to be asked".into()),
+            ),
             // Without a session, its agent read nothing: neither one in doubt, nor one from before
             // Chauffeur kept what an agent did not get.
-            Some(first) => {
+            Some((Some(first), _)) => {
                 self.not_received(chat_id, &first, false);
                 self.give_lost(chat_id, Lost::Only(&first)).await
             }
-            None => self.send_task(chat_id, fallback).await,
+            _ => self.send_task(chat_id, fallback).await,
         }
     }
 
     /// Whether the user took back what an automatic chat's agent was to be asked.
     pub(crate) fn task_taken_back(&self, chat_id: &str) -> Result<bool> {
         match self.first_message(chat_id)? {
-            Some(first) => self.was_taken_back(chat_id, &first),
-            None => Ok(false),
+            Some((Some(first), _)) => self.was_taken_back(chat_id, &first),
+            _ => Ok(false),
         }
     }
 
-    fn first_message(&self, chat_id: &str) -> Result<Option<String>> {
+    /// The first message of a chat: its id, none before Chauffeur gave them one, and its text.
+    fn first_message(&self, chat_id: &str) -> Result<Option<(Option<String>, String)>> {
         let sent = self
             .d()
             .store
             .events_of_type_after(chat_id, "user_message", 0)?;
         Ok(sent.into_iter().find_map(|sent| match sent.event {
             Event::Chat {
-                event: ChatEvent::UserMessage { message_id, .. },
+                event:
+                    ChatEvent::UserMessage {
+                        message_id, text, ..
+                    },
                 ..
-            } => message_id,
+            } => Some((message_id, text)),
             _ => None,
         }))
     }
@@ -1355,7 +1365,7 @@ impl ChatManager {
         self.notice_with(
             &chat,
             NoticeLevel::Error,
-            format!("could not start the agent: {error:#}"),
+            format!("{COULD_NOT_START}{error:#}"),
             remedy,
         );
         self.set_status(&chat, ChatStatus::Error);
@@ -2190,15 +2200,16 @@ impl ChatManager {
             .kv_delete(&format!("{PROGRESS_KEY}{}", chat.id))
     }
 
-    /// Has a run go on with another model, in the same chat: its agent's session ends, with what it
-    /// left running, and the next one takes the conversation up. The chat says why (`said`), once.
-    /// `by_itself`, never a chat someone wrote in.
+    /// Has a run go on in the same chat, with another model or the same: its agent's session ends,
+    /// with what it left running, and the next one takes the conversation up on `prompt`, or starts
+    /// afresh on its first message. The chat says why it changed models (`said`), once. `by_itself`,
+    /// never a chat someone wrote in.
     pub(crate) async fn go_on_with(
         &self,
         chat_id: &str,
         to: &LoadoutEntry,
         said: Option<String>,
-        prompt: &str,
+        prompt: Option<&str>,
         by_itself: bool,
     ) -> Result<()> {
         let d = self.d();
@@ -2229,6 +2240,7 @@ impl ChatManager {
         if from != to.agent
             || local(chat.model.as_deref()) != local(model.as_deref())
             || (chat.agent_session_id.is_none() && !made)
+            || prompt.is_none()
         {
             self.leave_session(&mut chat, from)?;
         }
@@ -2251,18 +2263,49 @@ impl ChatManager {
         d.events.registry(RegistryEvent::ChatUpserted {
             chat: self.as_seen(chat.clone()),
         });
+        // Until its turn starts, its session looks at rest.
+        self.going_on.lock().unwrap().insert(chat.id.clone());
+        let goes_on = self.go_on(&chat, prompt, &admission).await;
+        if goes_on.is_err() {
+            self.going_on.lock().unwrap().remove(&chat.id);
+        }
+        goes_on
+    }
+
+    async fn go_on(
+        &self,
+        chat: &ChatInfo,
+        prompt: Option<&str>,
+        admission: &crate::workspace_execution::Admission,
+    ) -> Result<()> {
         // Its first agent never got what it was asked: this one starts on it.
         if self.lacks_messages(&chat.id)? {
-            self.give_in_order(&chat.id, None, Lost::Sure, &admission)
+            self.give_in_order(&chat.id, None, Lost::Sure, admission)
                 .await?;
             return Ok(());
         }
-        let (prompt, told) = self.with_notes(&chat, prompt);
-        let prompt = self.with_handoff(&chat, prompt, i64::MAX)?;
-        self.start_session_admitted(&chat, Some(prompt), Vec::new(), None, &admission)
+        let (prompt, told) = match prompt {
+            Some(prompt) => {
+                let (prompt, told) = self.with_notes(chat, prompt);
+                (self.with_handoff(chat, prompt, i64::MAX)?, told)
+            }
+            None => {
+                let first = self.first_message(&chat.id)?;
+                let (_, first) =
+                    first.ok_or_else(|| Error::not_found("the run's first message"))?;
+                (first, None)
+            }
+        };
+        self.start_session_admitted(chat, Some(prompt), Vec::new(), None, admission)
             .await?;
         crate::user_changes::told(&chat.id, told);
         Ok(())
+    }
+
+    /// A run that was to be started again is not: it is told of, as it was not when it failed.
+    pub(crate) fn run_failed_for_good(&self, chat: &ChatInfo) {
+        let told = self.routine_notification(chat, TurnOutcome::Error);
+        self.set_status_with_notification(chat, chat.status, told);
     }
 
     /// A run that might have gone on with another model does not: it is shown stopped and told of,
@@ -2277,7 +2320,11 @@ impl ChatManager {
         if let Err(error) = self.d().store.set_workspace_attention(&chat.workspace_id) {
             tracing::warn!(%error, chat = chat_id, "could not mark a stopped run's workspace unread");
         }
-        let told = self.routine_notification(chat_id, TurnOutcome::Error);
+        let stopped = ChatInfo {
+            status: ChatStatus::Idle,
+            ..chat.clone()
+        };
+        let told = self.routine_notification(&stopped, TurnOutcome::Error);
         self.set_status_with_notification(&chat, ChatStatus::Idle, told);
     }
 
@@ -2325,20 +2372,6 @@ impl ChatManager {
                 open.get(chat_id).is_none_or(HashSet::is_empty)
                     && crate::routines::may_go_on(&d, chat_id)
             }),
-            _ => None,
-        };
-        let notification = match &mut event {
-            ChatEvent::TurnEnded {
-                outcome,
-                routine_notification,
-                ..
-            } => {
-                *routine_notification = match no_model {
-                    Some(_) => Some(RoutineNotification::Silent),
-                    None => self.routine_notification(chat_id, *outcome),
-                };
-                *routine_notification
-            }
             _ => None,
         };
         let turn_ended = match &event {
@@ -2393,6 +2426,7 @@ impl ChatManager {
                     None
                 }
                 ChatEvent::TurnStarted => {
+                    self.going_on.lock().unwrap().remove(&chat.id);
                     in_turn.insert(chat.id.clone());
                     Some(settled(open, true))
                 }
@@ -2418,6 +2452,7 @@ impl ChatManager {
                     Some(settled(open, turn))
                 }
                 ChatEvent::TurnEnded { outcome, .. } => {
+                    self.going_on.lock().unwrap().remove(&chat.id);
                     in_turn.remove(&chat.id);
                     d.usage.turn_ended(chat.agent);
                     if *outcome == TurnOutcome::Success {
@@ -2430,6 +2465,28 @@ impl ChatManager {
                 }
                 _ => None,
             }
+        };
+        let notification = match &mut event {
+            ChatEvent::TurnEnded {
+                outcome,
+                routine_notification,
+                ..
+            } => {
+                let ended = ChatInfo {
+                    status: next.unwrap_or(chat.status),
+                    ..chat.clone()
+                };
+                *routine_notification = match no_model {
+                    Some(_) => Some(RoutineNotification::Silent),
+                    None => self.routine_notification(&ended, *outcome),
+                };
+                *routine_notification
+            }
+            ChatEvent::TurnStarted => {
+                crate::routines::turn_started(&d, chat_id);
+                None
+            }
+            _ => None,
         };
         let tasks_changed = self.track_task(&chat.id, &event);
         let progress = crate::plan_progress::after(
@@ -2751,6 +2808,7 @@ impl ChatManager {
         };
         d.events
             .registry(RegistryEvent::ChatUpserted { chat: chat.clone() });
+        crate::routines::run_changed(&d, &chat.id);
         d.workspaces.publish(&chat.workspace_id);
     }
 
@@ -2825,18 +2883,20 @@ impl ChatManager {
         }
     }
 
+    /// What the user is told of a run whose conversation comes to rest as `chat` is.
     fn routine_notification(
         &self,
-        chat: &str,
+        chat: &ChatInfo,
         outcome: TurnOutcome,
     ) -> Option<RoutineNotification> {
-        self.d()
-            .store
-            .routine_notification(chat, outcome)
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, chat, "could not read a routine notification policy");
-                None
-            })
+        // Its session has just started, and its turn is to come.
+        if chat.status == ChatStatus::Idle && self.going_on.lock().unwrap().contains(&chat.id) {
+            return Some(RoutineNotification::Silent);
+        }
+        crate::routines::rests(&self.d(), chat, outcome).unwrap_or_else(|error| {
+            tracing::warn!(%error, chat = chat.id, "could not tell what became of a routine's run");
+            None
+        })
     }
 
     pub(crate) fn mark_run_failed(&self, chat: &ChatInfo) {
@@ -2864,6 +2924,7 @@ impl ChatManager {
         };
         if chat.status == status {
             if notification.is_some() {
+                crate::routines::run_changed(&d, &chat.id);
                 publish(chat, notification);
             }
             return;
@@ -2889,10 +2950,15 @@ impl ChatManager {
             chat.last_activity_at = Some(at);
         }
         let notification = notification.or_else(|| match status {
-            ChatStatus::Error => self.routine_notification(&chat.id, TurnOutcome::Error),
-            ChatStatus::Idle => self.routine_notification(&chat.id, TurnOutcome::Interrupted),
+            ChatStatus::Error => self.routine_notification(&chat, TurnOutcome::Error),
+            ChatStatus::Idle => self.routine_notification(&chat, TurnOutcome::Interrupted),
             _ => None,
         });
+        // First: who tells of the run reads there what came of it. At work, it stands as it did.
+        let at_work = |status| matches!(status, ChatStatus::Starting | ChatStatus::Working);
+        if !(at_work(before) && at_work(status)) {
+            crate::routines::run_changed(&d, &chat.id);
+        }
         publish(chat.clone(), notification);
         d.workspaces.publish(&chat.workspace_id);
         if before == ChatStatus::Working && status == ChatStatus::Idle {
@@ -3241,7 +3307,7 @@ impl ChatManager {
     /// The idle chats whose last turn failed on an error that trying again could cure, with no
     /// message of the user's since and not resumed yet for the last one. Not one whose agent did
     /// not get a message, which is the user's to send, nor a run that waits for them to send it on
-    /// with another model, nor one on its way there.
+    /// with another model, nor one on its way there or started again soon.
     fn failed_turns(&self) -> Result<Vec<FailedTurn>> {
         let d = self.d();
         let mut found = Vec::new();
@@ -3275,6 +3341,7 @@ impl ChatManager {
                 || d.store.kv_get(&key)?.as_deref() == Some(&asked.to_string())
                 || self.lacks_messages(&chat.id)?
                 || crate::routines::waits_to_be_sent_on(&d, &chat)?
+                || crate::routines::starts_again(&d, &chat.id)?
             {
                 continue;
             }
@@ -3292,9 +3359,9 @@ impl ChatManager {
     /// Whether `agent`'s API answers over HTTPS: any HTTP answer will do, even an error; no
     /// connection, a name that does not resolve or a certificate that is not the API's (a
     /// captive portal's) will not.
-    async fn api_reachable(&self, agent: AgentKind) -> bool {
-        if let Some(up) = *self.api_reachable_override.lock().unwrap() {
-            return up;
+    pub(crate) async fn api_reachable(&self, agent: AgentKind) -> bool {
+        if let Some(down) = &*self.apis_down_override.lock().unwrap() {
+            return !down.contains(&agent);
         }
         let url = match agent {
             AgentKind::Claude => "https://api.anthropic.com/",
@@ -3308,14 +3375,14 @@ impl ChatManager {
         {
             Ok(client) => client,
             Err(error) => {
-                tracing::warn!(%error, "could not check the API before resuming a failed turn");
+                tracing::warn!(%error, "could not check whether the API answers");
                 return true;
             }
         };
         match client.head(url).send().await {
             Ok(_) => true,
             Err(error) => {
-                tracing::info!(%error, url, "the API does not answer yet: failed turns wait");
+                tracing::info!(%error, url, "the API does not answer yet: what needs it waits");
                 false
             }
         }
@@ -3324,7 +3391,12 @@ impl ChatManager {
     /// Answers whether the agents' APIs answer from now on, without asking them: tests run
     /// offline.
     pub fn use_api_reachable(&self, up: bool) {
-        *self.api_reachable_override.lock().unwrap() = Some(up);
+        self.use_apis_down(if up { &[] } else { &AgentKind::ALL });
+    }
+
+    /// As `use_api_reachable`: those of these agents alone do not answer.
+    pub fn use_apis_down(&self, agents: &[AgentKind]) {
+        *self.apis_down_override.lock().unwrap() = Some(agents.to_vec());
     }
 
     /// Hands the agent of a chat whose turn failed the prompt to carry on.
@@ -4448,6 +4520,7 @@ impl ChatManager {
             workspace_id: chat.workspace_id.clone(),
             chat_id: chat.id.clone(),
         });
+        crate::routines::run_changed(&d, &chat.id);
         d.workspaces.publish(&chat.workspace_id);
         self.keep_one_open(&chat.workspace_id, &admission).await?;
         Ok(chat)
@@ -5167,6 +5240,9 @@ impl ChatManager {
         // No session (it ended, or never started): nothing will take a message up.
         if !self.is_live(&chat.id) {
             return Ok(true);
+        }
+        if self.going_on.lock().unwrap().contains(&chat.id) {
+            return Ok(false);
         }
         let ended = self
             .d()

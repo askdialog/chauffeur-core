@@ -1,10 +1,10 @@
 // An automation's runs: those that wait for the user first, answered on the spot with the chat's
 // own cards, then the others, a line each, which opens its conversation.
 
-import type { ChatInfo, RoutineInfo, RoutineRun, WorkspaceInfo } from "@chauffeur/protocol";
+import type { ChatInfo, RoutineInfo, RoutineRun, RoutineRunState, WorkspaceInfo } from "@chauffeur/protocol";
 import { ArrowUpRight, ChevronRight, MessageCircleQuestion } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { type RunState, runText, waitingToGoOn } from "@/lib/automations";
+import { nextTry, runText, waitingToGoOn } from "@/lib/automations";
 import { opening } from "@/lib/bannerText";
 import { emptyChatView, openRequests, type QuestionItem, withOpenRequests } from "@/lib/chat";
 import { formatDuration } from "@/lib/format";
@@ -17,12 +17,12 @@ import { ChatHostContext } from "../chat/chatHost";
 import { RequestCard, type Respond, WorkspaceIdContext, WorkspacePathContext } from "../chat/ChatItems";
 import { QuestionPrompt } from "../chat/QuestionPrompt";
 import { useAppChatHost } from "../chat/useAppChatHost";
-import { Button, Spinner } from "../ui";
+import { Button, cx, Spinner } from "../ui";
 import { RunIcon } from "./common";
 import { RunAgainButton } from "./RunAgain";
 import { type HistoryLoad, ReadError } from "./routineHistory";
 
-export type ShownRun = { run: RoutineRun; chat: ChatInfo | undefined; state: RunState };
+export type ShownRun = { run: RoutineRun; chat: ChatInfo | undefined; state: RoutineRunState };
 
 /** Runs shown at first, and how many more each time the older ones are asked for. */
 const RECENT = 8;
@@ -61,6 +61,7 @@ export function AutomationRuns({
         <ul className="overflow-hidden rounded-lg border border-line bg-panel">
           {others.slice(0, count).map(({ run, chat, state }) => {
             const stopped = waitingToGoOn(run, chat);
+            const more = nextTry(run, now) ?? run.fallback;
             return (
             <li key={run.chat_id} className="border-b border-line first:rounded-t-[7px] last:rounded-b-[7px] last:border-b-0">
               <button
@@ -73,8 +74,9 @@ export function AutomationRuns({
                 <span className="w-[122px] shrink-0 text-[12px] text-muted">{dayText(run.started_at, now)}</span>
                 <RunIcon state={state} size={14} />
                 <span className="min-w-0 flex-1 py-1.5">
-                  <span className="block truncate text-fg">{runText(state, run.last_text, chat?.last_turn_error)}</span>
-                  {run.fallback && <span className="block truncate text-[12px] text-muted" title={run.fallback}>{run.fallback}</span>}
+                  {/* What stops the automation is read in full. */}
+                  <span className={cx("block text-fg", state === "blocked" && run.chat_id === routine.last_run?.chat_id ? "wrap-anywhere" : "truncate")}>{runText(run, state, run.last_text, chat?.last_turn_error)}</span>
+                  {more && <span className="block truncate text-[12px] text-muted" title={more}>{more}</span>}
                 </span>
                 <span className="shrink-0 text-[11.5px] text-faint">
                   {run.trigger === "manual" && "by hand · "}v{run.version}

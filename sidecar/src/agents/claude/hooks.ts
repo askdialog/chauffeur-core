@@ -45,7 +45,7 @@ export interface WriteFolder {
 export type Confinement = "exploration" | "design";
 
 export function buildHooks(
-  host: Pick<SessionHost, "createWorktree" | "removeWorktree" | "log">,
+  host: Pick<SessionHost, "createWorktree" | "removeWorktree" | "owesResult" | "log">,
   confinement?: Confinement,
   folder?: WriteFolder,
   sources?: { clones: SourceClone[]; cwd: string },
@@ -101,8 +101,38 @@ export function buildHooks(
     PreToolUse: preToolUse,
     WorktreeCreate: [{ hooks: [worktreeCreate], timeout: WORKTREE_HOOK_TIMEOUT_S }],
     WorktreeRemove: [{ hooks: [worktreeRemove], timeout: WORKTREE_HOOK_TIMEOUT_S }],
+    ...(automation ? { Stop: [{ hooks: [remindOfResult(host)] }] } : {}),
   };
 }
+
+export const RESULT_REMINDER =
+  "Chauffeur: this run has not said how it went. Call `finish_run` with `done`, `partial` or `blocked` and one sentence " +
+  "for the user, then end your turn.";
+
+/**
+ * Stop, in a routine's run: about to end its turn without a word of how the run went, the agent is
+ * reminded of it, once. Not while a subagent or a workflow still works for it: it wakes the agent,
+ * which says it then.
+ */
+export function remindOfResult(host: Pick<SessionHost, "owesResult" | "log">): HookCallback {
+  let reminded = false;
+  return async (input) => {
+    if (input.hook_event_name !== "Stop" || reminded) return {};
+    if (input.background_tasks?.some((task) => WAKES.has(task.type))) return {};
+    try {
+      if (!(await host.owesResult())) return {};
+    } catch (error) {
+      host.log.warn("could not tell whether the run said how it went", errorMessage(error));
+      return {};
+    }
+    reminded = true;
+    // Has it go on, without the notice of a hook that failed that `decision: "block"` leaves in the conversation.
+    return { hookSpecificOutput: { hookEventName: "Stop", additionalContext: RESULT_REMINDER } };
+  };
+}
+
+/** The background tasks that are the run's own work, not a command it left running (a server). */
+const WAKES = new Set(["subagent", "workflow"]);
 
 /** PreToolUse on Bash: denies `git worktree add` and names the Chauffeur command to use. */
 export const guardWorktreeAdd: HookCallback = bashGuard(runsGitWorktreeAdd, WORKTREE_ADD_DENIAL);

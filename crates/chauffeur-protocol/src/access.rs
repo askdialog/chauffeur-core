@@ -333,7 +333,11 @@ mod tests {
         ] {
             assert!(method.phone(), "{method:?}");
         }
-        for method in [ClientMethod::ReviewsRefresh, ClientMethod::ReviewsFollowUp] {
+        for method in [
+            ClientMethod::ReviewsRefresh,
+            ClientMethod::ReviewsStart,
+            ClientMethod::ReviewsFollowUp,
+        ] {
             assert!(!method.phone(), "{method:?}");
         }
         let decide = call(

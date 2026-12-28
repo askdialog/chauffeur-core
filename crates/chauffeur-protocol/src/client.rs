@@ -497,6 +497,12 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         ReviewsRefresh(EmptyParams) -> crate::reviews::ReviewsInfo,
+        /// Tries again to start the review that is due, once it was tried enough by itself
+        /// (`not_started`). Returns at once.
+        #[serde(rename = "reviews.start")]
+        #[access(User)]
+        #[relay(Local)]
+        ReviewsStart(EmptyParams) -> crate::reviews::ReviewsInfo,
         /// Saves a dated user decision or outcome, without posting to any external system.
         #[serde(rename = "reviews.follow_up")]
         #[access(User)]

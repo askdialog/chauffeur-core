@@ -63,6 +63,7 @@ export type {
   RequestAgent,
   RequestResponse,
   RpcError as RpcErrorObject,
+  RunOutcome,
   SessionConfigureParams,
   SessionEventParams,
   SessionParams,

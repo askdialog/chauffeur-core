@@ -4,9 +4,11 @@
 import type { InboxLater, RequestResponse, WorkspaceInfo } from "@chauffeur/protocol";
 import { useMemo } from "react";
 import { create } from "zustand";
+import { runText } from "@/lib/automations";
+import { goWithout } from "@/lib/awaitedLogins";
 import { bannerText, plainText } from "@/lib/bannerText";
 import { workspaceName } from "@/lib/format";
-import { canPutOff, type ChatInboxItem, conversationOf, inboxCount, type InboxItem, inboxOf, isBack, minutesText, type ProposalItem, remindedOf, reminderKey } from "@/lib/inbox";
+import { canPutOff, type ChatInboxItem, conversationOf, inboxCount, type InboxItem, inboxOf, isBack, minutesText, type ProposalItem, remindedOf, reminderKey, runOf } from "@/lib/inbox";
 import { momentText } from "@/lib/later";
 import { excerpt } from "@/lib/mentions";
 import { errorMessage } from "@/lib/rpc";
@@ -34,9 +36,9 @@ export const useInboxCount = () => useApp(inboxCount);
 
 // --- what an item says ---
 
-/** The item's conversation, when what it says is to be read: why an agent stopped is on the item itself. */
+/** The item's conversation, when what it says is to be read: why an agent stopped, or is blocked, is on the item itself. */
 const listedOf = (item: InboxItem): Listed | null =>
-  "workspace" in item && item.kind !== "failed" && item.chat !== null ? { chat: item.chat, at: item.at, requests: item.requests } : null;
+  "workspace" in item && item.kind !== "failed" && item.kind !== "blocked" && item.chat !== null ? { chat: item.chat, at: item.at, requests: item.requests } : null;
 
 /** Keeps at hand what the listed conversations say. */
 export function useReadItems(items: InboxItem[]) {
@@ -59,14 +61,22 @@ export function lineOf(item: InboxItem, said: string | null): string {
       return said ?? "Waits for your answer";
     case "failed":
       return item.error ? `Stopped: ${item.error}` : "Stopped by an error";
+    case "blocked":
+      return item.error ? `Blocked: ${item.error}` : "Blocked";
+    case "login":
+      return `Expired: ${goWithout(item.routines)}`;
     case "routine":
       return item.routine.error ?? "It could not start";
+    case "review_start":
+      return item.error;
     case "proposal":
       return plainText(item.proposal.what.title);
     case "review":
       return `${item.open} ${item.open === 1 ? "proposal" : "proposals"}, about ${minutesText(item.minutes)} a week to gain`;
-    case "finished":
-      return said ?? "Finished";
+    case "finished": {
+      const run = runOf(item);
+      return run?.state ? runText(run, run.state, said) : (said ?? "Finished");
+    }
     case "reminder":
       return said ? `${ASKED} · ${said}` : ASKED;
     case "mention":
@@ -85,7 +95,9 @@ export const useAsksPermission = (item: InboxItem): boolean => useItemSaid(item)
 /** Opens the item where it lives. */
 export function openItem(item: InboxItem) {
   if (item.kind === "mention") return openMention(item.mention);
-  if (item.kind === "review") return showPage("reviews");
+  if (item.kind === "review" || item.kind === "review_start") return showPage("reviews");
+  // Several wait for it: the page lists them.
+  if (item.kind === "login") return item.routines.length > 1 ? showPage("automations") : openAutomation(item.routines[0]!.id);
   if (item.kind === "routine" || item.kind === "proposal") return openAutomation(item.routine.id);
   // A review's conversation is no row of the sidebar.
   if (item.workspace.daily_review_date && item.chat) {
@@ -95,6 +107,15 @@ export function openItem(item: InboxItem) {
   selectWorkspace(item.workspace.id);
   if (item.chat) selectChat(item.workspace.id, item.chat);
   setTab(item.workspace.id, "chat");
+}
+
+/** Has the review that could not start tried again now. */
+export async function startReview() {
+  try {
+    useApp.setState({ reviews: await client.call("reviews.start", {}) });
+  } catch (error) {
+    toast(`Could not start the review: ${errorMessage(error)}`, "error");
+  }
 }
 
 /** False when the answer did not reach the agent. */
@@ -203,6 +224,10 @@ export function itemName(item: InboxItem): string {
       return item.mention.author.name || item.mention.author.email;
     case "review":
       return "Weekly review";
+    case "review_start":
+      return "Reviews";
+    case "login":
+      return item.login.label;
     case "routine":
     case "proposal":
       return item.routine.spec.name;

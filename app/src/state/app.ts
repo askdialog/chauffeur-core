@@ -39,7 +39,7 @@ import { ErrorCode } from "@chauffeur/protocol";
 import { create } from "zustand";
 import { availableLayout, viewAvailable } from "@/lib/extensions";
 import { SIGN_IN_BANNER_KEY, visibleExtensions } from "@/lib/members";
-import { type Attention, attentionText, chatAttention, notificationAttention, onlySessionRequests } from "@/lib/attention";
+import { type Attention, attentionText, chatAttention, notificationAttention, onlySessionRequests, RUN_ENDS } from "@/lib/attention";
 import {
   type AwaitedServer,
   awaitedAfterReload,
@@ -1928,9 +1928,13 @@ function onChatUpserted(chat: ChatInfo, at: string) {
 const isAtWork = (status: ChatInfo["status"]) => status === "working" || status === "starting";
 
 async function notifyAttention(chat: ChatInfo, title: string, attention: Attention) {
-  const banner = await chatBanner(chat, attention);
+  // What became of a run is said under its automation's name, in the words its agent gave the user.
+  const ends = chat.routine_notification && RUN_ENDS[chat.routine_notification];
+  const routine = ends ? routineOfWorkspace(get().routines, chat.workspace_id) : undefined;
+  const said = routine?.last_run?.chat_id === chat.id ? routine.last_run.summary : undefined;
+  const banner = said ? { body: said, subtitle: ends } : await chatBanner(chat, attention, ends);
   if (!banner) return;
-  void notify(title, banner.body, { workspace: chat.workspace_id, chat: chat.id }, attention, banner.subtitle);
+  void notify(routine?.spec.name ?? title, banner.body, { workspace: chat.workspace_id, chat: chat.id }, attention, banner.subtitle);
   playNotificationSound().catch(() => {});
 }
 
@@ -1991,8 +1995,13 @@ function onRegistry(envelope: EventEnvelope) {
   } else if (event.event.type === "routine_upserted") {
     const routine = event.event.routine;
     upsertRoutine(routine);
-    if (event.event.routine_notification === "failed" && !windowFocused() && bannerEnabled("failed")) {
+    const told = event.event.routine_notification;
+    const missing = routine.last_run?.logins?.map((login) => login.label).join(" and ");
+    if (told === "failed" && !windowFocused() && bannerEnabled("failed")) {
       void notify(routine.spec.name, routine.error ?? "The automation could not start");
+      playNotificationSound().catch(() => {});
+    } else if (told === "login" && missing && !windowFocused() && bannerEnabled("needs_input")) {
+      void notify(routine.spec.name, `It goes on without ${missing} until you log in`, undefined, "needs_input", "Waits for a login");
       playNotificationSound().catch(() => {});
     }
   } else if (event.event.type === "routine_suggestions_changed") {
