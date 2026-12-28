@@ -175,11 +175,14 @@ export function settledServers(awaited: AwaitedServer[], chat: ChatInfo): { conn
   return { connected, broken, rest };
 }
 
-/** An agent that went from signed in (or unknown) to signed out between two readings. */
+/** Signed out of an agent in use: its chats stop. One never used is no loss. */
+export const isLost = (usage: AgentUsage): boolean => usage.account === "signed_out" && usage.used !== false;
+
+/** An agent in use that went from signed in (or unknown) to signed out between two readings. */
 export function signedOutSince(before: AgentUsage[] | null, after: AgentUsage[]): AgentUsage[] {
   if (before === null) return [];
   return after.filter((usage) => {
-    if (usage.account !== "signed_out") return false;
+    if (!isLost(usage)) return false;
     const was = before.find((b) => b.agent === usage.agent);
     return was !== undefined && was.account !== "signed_out";
   });

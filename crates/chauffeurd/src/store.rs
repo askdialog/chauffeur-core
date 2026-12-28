@@ -619,6 +619,20 @@ impl CachedRepo {
 }
 
 /// Columns added after a store was first created.
+fn set_up(conn: &Connection) -> anyhow::Result<()> {
+    let is_new = !conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspaces'")?
+        .exists([])?;
+    conn.execute_batch(SCHEMA)?;
+    migrate(conn)?;
+    if is_new {
+        // Only a new Chauffeur may have a first launch (first_run.rs).
+        let kept = "INSERT OR IGNORE INTO kv (key, value) VALUES (?1, '{}')";
+        conn.execute(kept, [crate::first_run::KEY])?;
+    }
+    Ok(())
+}
+
 fn migrate(conn: &Connection) -> anyhow::Result<()> {
     // The cache of one organization's repos, keyed by their short name: `github_repos` (every
     // owner's, by `owner/name`) replaced it, refilled at the next listing.
@@ -1201,8 +1215,7 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.execute_batch(SCHEMA)?;
-        migrate(&conn)?;
+        set_up(&conn)?;
         let reader = Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -1217,8 +1230,7 @@ impl Store {
 
     pub fn open_in_memory() -> anyhow::Result<Store> {
         let conn = Connection::open_in_memory()?;
-        conn.execute_batch(SCHEMA)?;
-        migrate(&conn)?;
+        set_up(&conn)?;
         let conn = Arc::new(Mutex::new(conn));
         Ok(Store {
             reader: conn.clone(),
@@ -1843,6 +1855,22 @@ impl Store {
             let mut stmt =
                 c.prepare("SELECT * FROM workspaces ORDER BY pinned DESC, position DESC")?;
             stmt.query_map([], Self::workspace_from_row)?.collect()
+        })
+    }
+
+    /// Whether this Chauffeur has a workspace, archived ones included.
+    pub fn has_workspaces(&self) -> Result<bool> {
+        self.with(|c| c.query_row("SELECT EXISTS (SELECT 1 FROM workspaces)", [], |r| r.get(0)))
+    }
+
+    /// Whether a chat ran on this agent, closed ones included.
+    pub fn has_chats_of(&self, agent: AgentKind) -> Result<bool> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM chats WHERE agent = ?1)",
+                params![agent.as_str()],
+                |r| r.get(0),
+            )
         })
     }
 

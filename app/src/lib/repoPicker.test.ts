@@ -106,6 +106,9 @@ test("a pasted GitHub URL or a typed owner/name names a repo", () => {
   expect(githubRepoRef("https://gitlab.com/a/b")).toBeNull();
   expect(githubRepoRef("a/b/c")).toBeNull();
   expect(githubRepoRef("../x")).toBeNull();
+  // Copied from a clone's settings, with who signs in: only the repo is read.
+  expect(githubRepoRef("https://me:s3cret@github.com/acme/web.git")).toBe("acme/web");
+  expect(githubRepoRef("https://me:s3cret@git.example.com/acme/web")).toBeNull();
 });
 
 test("ages and avatars", () => {
@@ -141,6 +144,9 @@ test("only an owner search requests GitHub pages; all-owner text and pasted URLs
   expect(repoPickerSearch("acme", " api ")).toMatchObject({ remoteEnabled: true, remoteQuery: "api", showScopeHint: false });
   expect(repoPickerSearch("acme", "https://github.com/other/api")).toMatchObject({ remoteEnabled: false, pasted: "other/api", query: "other/api" });
   expect(repoPickerSearch("", "")).toMatchObject({ remoteEnabled: true, showScopeHint: false });
+  // An address may hold a password.
+  expect(repoPickerSearch("acme", "https://me:s3cret@git.example.com/acme/web").remoteQuery).toBe("");
+  expect(repoPickerSearch("acme", "git.example.com/acme/web").remoteQuery).toBe("");
 });
 
 test("pasted offers and grouped rows share one navigation order, without treating a known URL as a new repo", () => {

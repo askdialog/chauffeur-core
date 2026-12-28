@@ -1441,6 +1441,9 @@ mod tests {
             reset_credits: None,
             account: AccountStatus::SignedIn,
             account_error: None,
+            expired: false,
+            not_installed: None,
+            used: true,
         };
         let now = noon();
         let room = |windows| plan_full(Some(&usage(windows)), now);

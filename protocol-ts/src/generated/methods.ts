@@ -180,6 +180,12 @@ import type { FilesLinkedResult } from "./FilesLinkedResult";
 import type { FilesListResult } from "./FilesListResult";
 import type { FilesSearchParams } from "./FilesSearchParams";
 import type { FilesSearchResult } from "./FilesSearchResult";
+import type { FirstRunFolderParams } from "./FirstRunFolderParams";
+import type { FirstRunFolderResult } from "./FirstRunFolderResult";
+import type { FirstRunFound } from "./FirstRunFound";
+import type { FirstRunReposParams } from "./FirstRunReposParams";
+import type { FirstRunSetParams } from "./FirstRunSetParams";
+import type { FirstRunState } from "./FirstRunState";
 import type { FoldSectionParams } from "./FoldSectionParams";
 import type { GithubStatus } from "./GithubStatus";
 import type { GitlabConnectParams } from "./GitlabConnectParams";
@@ -750,6 +756,11 @@ export type ClientMethods = {
   "spotlight.status": [EmptyParams, SpotlightStatus];
   "spotlight.exclude": [EmptyParams, EmptyParams];
   "spotlight.dismiss": [EmptyParams, EmptyParams];
+  "first_run.get": [EmptyParams, FirstRunState];
+  "first_run.set": [FirstRunSetParams, FirstRunState];
+  "first_run.look": [EmptyParams, FirstRunFound];
+  "first_run.folder": [FirstRunFolderParams, FirstRunFolderResult];
+  "first_run.repos": [FirstRunReposParams, FirstRunState];
   "power.get": [EmptyParams, PowerState];
   "errors.report": [ErrorReportParams, ErrorReportOutcome];
   "logs.export": [LogsExportParams, LogsExportResult];
@@ -1211,6 +1222,11 @@ export const METHOD_NAMES = [
   "spotlight.status",
   "spotlight.exclude",
   "spotlight.dismiss",
+  "first_run.get",
+  "first_run.set",
+  "first_run.look",
+  "first_run.folder",
+  "first_run.repos",
   "power.get",
   "errors.report",
   "logs.export",

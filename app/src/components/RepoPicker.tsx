@@ -2,6 +2,7 @@ import type { RepoInfo } from "@chauffeur/protocol";
 import { Check, Folder, GitBranch, Loader2, Lock, Plus, RefreshCw, Search } from "lucide-react";
 import { type ReactNode, type RefObject, useState } from "react";
 import { relativeTime } from "@/lib/format";
+import { isMac } from "@/lib/keys";
 import { openExternal } from "@/lib/native";
 import {
   ALL_OWNERS,
@@ -12,6 +13,7 @@ import {
 } from "@/lib/repoPicker";
 import { suggestedRepoName } from "@/lib/newRepo";
 import { forgeName } from "@/lib/forge";
+import { useGithubSource } from "@/state/github";
 import { useForge } from "@/state/gitlab";
 import { NewRepoForm } from "./NewRepoForm";
 import { Button, cx, Kbd, Popover, searchFieldProps } from "./ui";
@@ -49,11 +51,14 @@ export function RepoPopover({
   const forgeLabel = forgeName(forge);
   const { repos, query, offered, sections, options, owners, unknown } = view;
   const { listRef, active, onHover } = navigation;
-  const { catalogError, githubError, refreshedAt } = status;
+  const { catalogError, refreshedAt } = status;
+  // Nobody is signed in to GitHub: what `gh` answers then is no failure to retry.
+  const unconnected = useGithubSource()?.account === null && !gitlab;
+  const githubError = unconnected ? null : status.githubError;
   /** The name the "New repository" view opens with; null while the list shows. */
   const [creating, setCreating] = useState<string | null>(null);
   const suggestion = suggestedRepoName(filter);
-  const canCreate = allowCreate && !gitlab;
+  const canCreate = allowCreate && !gitlab && !unconnected;
   const offerCreate = canCreate && !!suggestion && !offered && !repos.some((repo) => repo.name.toLowerCase() === suggestion.toLowerCase());
 
   if (creating !== null) {
@@ -96,6 +101,12 @@ export function RepoPopover({
           </button>
         )}
       </div>
+
+      {unconnected && (
+        <p className="shrink-0 px-3 pt-2.5 pb-1 text-[12px] text-muted" data-testid="repos-unconnected">
+          Connect GitHub to find your repos there.{options.length > 0 && ` Only the ones on ${isMac ? "this Mac" : "this computer"} are listed.`}
+        </p>
+      )}
 
       {githubError && (
         <div className="mx-2.5 mt-2 mb-1 flex shrink-0 items-start gap-[9px] rounded-[7px] border border-danger/30 bg-danger/10 px-[11px] py-[9px] text-danger" data-testid="repos-github-error">
@@ -411,7 +422,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
 }
 
 /** GitHub's mark (lucide no longer ships brand icons). */
-function GithubMark({ size }: { size: number }) {
+export function GithubMark({ size }: { size: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4" />

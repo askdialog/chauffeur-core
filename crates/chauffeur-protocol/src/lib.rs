@@ -10,6 +10,7 @@
 //! - [`worker`]: GCP workers a workspace can be transferred to.
 //! - [`claudecode`]: the import from Claude Code.
 //! - [`conductor`]: the import from Conductor.
+//! - [`first_run`]: the three steps of the first launch.
 //! - [`routines`]: prompts the daemon runs by itself at set times.
 //! - [`prompts`]: the user's saved prompts.
 //! - [`instructions`]: the user's global instructions, the agents' own files.
@@ -40,6 +41,7 @@ pub mod dev_services;
 pub mod events;
 pub mod extension_host;
 pub mod extensions;
+pub mod first_run;
 pub mod generate;
 pub mod identity;
 pub mod inbox;

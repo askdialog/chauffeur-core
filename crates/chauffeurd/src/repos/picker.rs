@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chauffeur_protocol::client::{Forge, ReposPageParams, ReposPageResult};
+use chauffeur_protocol::client::{BlockedOrganization, Forge, ReposPageParams, ReposPageResult};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::{RepoListing, RepoRegistry, gh_output, main_owner, validate_owner};
+use super::{RepoListing, RepoRegistry, gh_output, gh_ran, main_owner, succeeded, validate_owner};
 use crate::settings::UserSettings;
 use crate::shellenv::ShellEnv;
 use crate::store::CachedRepo;
@@ -44,6 +45,10 @@ fragment repos on RepositoryConnection {
 }
 "#;
 
+/// GitHub refuses the name of each organization that keeps what it holds from `gh`.
+const ORGANIZATIONS_QUERY: &str =
+    "query { viewer { organizations(first: 100) { nodes { login } } } }";
+
 #[derive(Default)]
 pub(super) struct Picker {
     state: Mutex<PickerState>,
@@ -68,6 +73,8 @@ struct Page {
     repos: Vec<CachedRepo>,
     next_cursor: Option<String>,
     truncated: bool,
+    /// Those whose repos GitHub refused.
+    blocked: Vec<BlockedOrganization>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -170,6 +177,29 @@ impl RepoRegistry {
     }
 
     pub async fn page(&self, params: ReposPageParams, env: &ShellEnv) -> Result<ReposPageResult> {
+        let ask = params.blocked && self.settings.get().forge == Forge::Github;
+        let blocked = async {
+            match ask {
+                true => blocked_organizations(env).await,
+                false => Ok(Vec::new()),
+            }
+        };
+        let (page, blocked) = tokio::join!(self.listed_page(params, env), blocked);
+        let mut page = page?;
+        match blocked {
+            Ok(blocked) => add_blocked(&mut page.blocked, blocked),
+            Err(error) => {
+                tracing::warn!(%error, "could not ask which organizations block chauffeur")
+            }
+        }
+        Ok(page)
+    }
+
+    async fn listed_page(
+        &self,
+        params: ReposPageParams,
+        env: &ShellEnv,
+    ) -> Result<ReposPageResult> {
         let settings = self.settings.get();
         let params = ReposPageParams {
             owner: params
@@ -326,6 +356,7 @@ impl RepoRegistry {
             truncated: page.truncated,
             refreshed_at: cached.as_ref().map(|page| page.refreshed_at.clone()),
             github_error,
+            blocked: page.blocked,
         })
     }
 }
@@ -372,7 +403,7 @@ async fn fetch_gitlab_page(
         return Ok(Page {
             repos,
             next_cursor: more.then(|| encode(&cursor)).transpose()?,
-            truncated: false,
+            ..Page::default()
         });
     }
     let owner = cursor
@@ -417,7 +448,7 @@ async fn fetch_gitlab_page(
         next_cursor: (!(cursor.main_done && cursor.account_done))
             .then(|| encode(&cursor))
             .transpose()?,
-        truncated: false,
+        ..Page::default()
     })
 }
 
@@ -499,6 +530,7 @@ async fn fetch_page(
             repos: search.items.into_iter().map(Into::into).collect(),
             next_cursor: more.then(|| encode(&cursor)).transpose()?,
             truncated: search.incomplete_results || search.total_count > 1000,
+            blocked: Vec::new(),
         });
     }
     if cursor.main_done && cursor.account_done {
@@ -526,12 +558,6 @@ async fn fetch_page(
         }
     }
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let stdout = gh_output(&args, env).await?;
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Response {
-        data: Data,
-    }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Data {
@@ -554,24 +580,25 @@ async fn fetch_page(
         has_next_page: bool,
         end_cursor: Option<String>,
     }
-    let response: Response = serde_json::from_slice(&stdout)?;
+    let (data, blocked): (Data, _) = graphql(&args, env).await?;
     let mut repos = HashMap::new();
     for (listed, after, done) in [
         (
-            response.data.repository_owner,
+            data.repository_owner,
             &mut cursor.main,
             &mut cursor.main_done,
         ),
-        (
-            response.data.viewer,
-            &mut cursor.account,
-            &mut cursor.account_done,
-        ),
+        (data.viewer, &mut cursor.account, &mut cursor.account_done),
     ] {
         if *done {
             continue;
         }
-        let listed = listed.ok_or_else(|| anyhow::anyhow!("GitHub could not find {owner}"))?;
+        let Some(listed) = listed else {
+            // The organization itself is refused: the account's other repos come all the same.
+            anyhow::ensure!(!blocked.is_empty(), "GitHub could not find {owner}");
+            *done = true;
+            continue;
+        };
         let page = listed.repositories;
         anyhow::ensure!(
             !page.page_info.has_next_page || page.page_info.end_cursor.is_some(),
@@ -595,5 +622,87 @@ async fn fetch_page(
             .then(|| encode(&cursor))
             .transpose()?,
         truncated: false,
+        blocked,
     })
+}
+
+/// What GitHub refused in an answer.
+#[derive(Deserialize)]
+struct Refusal {
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    message: String,
+}
+
+impl Refusal {
+    /// The organization that keeps what it holds from `gh`, when that is why.
+    fn organization(self) -> Option<BlockedOrganization> {
+        let sso = self.message.contains("SAML enforcement");
+        if !sso && !self.message.contains("OAuth App access restrictions") {
+            return None;
+        }
+        // "the `acme` organization has enabled…"
+        let named = self.message.split('`').nth(1);
+        Some(BlockedOrganization {
+            organization: named.map(String::from),
+            sso,
+            detail: self.message,
+        })
+    }
+}
+
+/// GitHub's answer to a GraphQL query, with the organizations it refused in it. `gh` fails when
+/// GitHub refuses any part of a query, and still writes the rest: a refusal is not a failure.
+async fn graphql<T: DeserializeOwned>(
+    args: &[&str],
+    env: &ShellEnv,
+) -> anyhow::Result<(T, Vec<BlockedOrganization>)> {
+    #[derive(Deserialize)]
+    struct Answer<T> {
+        data: T,
+        #[serde(default)]
+        errors: Vec<Refusal>,
+    }
+    let output = gh_ran(args, env).await?;
+    let answer: serde_json::Result<Answer<T>> = serde_json::from_slice(&output.stdout);
+    let refused = |answer: &Answer<T>| {
+        !answer.errors.is_empty() && answer.errors.iter().all(|e| e.kind == "FORBIDDEN")
+    };
+    let answer = match answer {
+        Ok(answer) if refused(&answer) => answer,
+        answer => {
+            succeeded(args, &output)?;
+            answer?
+        }
+    };
+    let mut blocked = Vec::new();
+    add_blocked(
+        &mut blocked,
+        answer.errors.into_iter().filter_map(Refusal::organization),
+    );
+    Ok((answer.data, blocked))
+}
+
+/// Each once: GitHub refuses every repo of an organization.
+fn add_blocked(
+    blocked: &mut Vec<BlockedOrganization>,
+    more: impl IntoIterator<Item = BlockedOrganization>,
+) {
+    for one in more {
+        let known = |other: &BlockedOrganization| other.organization == one.organization;
+        if !blocked.iter().any(known) {
+            blocked.push(one);
+        }
+    }
+}
+
+/// The account's organizations that keep what they hold from `gh`. A page of repos may lack theirs
+/// without a word of it.
+async fn blocked_organizations(env: &ShellEnv) -> anyhow::Result<Vec<BlockedOrganization>> {
+    let query = format!("query={ORGANIZATIONS_QUERY}");
+    let args = ["api", "graphql", "-f", &query];
+    let asked = graphql::<serde_json::Value>(&args, env);
+    let (_, blocked) = tokio::time::timeout(PAGE_TIMEOUT, asked).await??;
+    Ok(blocked)
 }

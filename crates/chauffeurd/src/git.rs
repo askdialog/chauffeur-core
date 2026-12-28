@@ -206,6 +206,36 @@ impl Git {
         self.remote_head(clone, "origin").await
     }
 
+    /// The default branch as a clone says it: its remote's, else `main` or `master`, whichever it
+    /// has, else the one checked out (a repo with no remote names it as it likes).
+    pub async fn default_branch(&self, clone: &Path) -> String {
+        if let Some(branch) = self.remote_default_branch(clone).await {
+            return branch;
+        }
+        for branch in ["main", "master"] {
+            let known = self
+                .run(
+                    clone,
+                    &[
+                        "for-each-ref",
+                        "--format=%(refname)",
+                        &format!("refs/heads/{branch}"),
+                        &format!("refs/remotes/origin/{branch}"),
+                    ],
+                )
+                .await;
+            if known.is_ok_and(|refs| !refs.is_empty()) {
+                return branch.into();
+            }
+        }
+        let checked_out = self.current_branch(clone).await.ok().flatten();
+        checked_out.unwrap_or_else(|| "main".into())
+    }
+
+    pub async fn has_remote(&self, clone: &Path, remote: &str) -> bool {
+        self.ok(clone, &["remote", "get-url", remote]).await
+    }
+
     /// The default branch of `remote` as the clone last fetched it (`refs/remotes/<remote>/HEAD`).
     async fn remote_head(&self, clone: &Path, remote: &str) -> Option<String> {
         let head = self

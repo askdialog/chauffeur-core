@@ -3,7 +3,7 @@ import { claudeLogin, claudeLoginCancel, claudeLoginCode } from "../src/agents/c
 import { claudeUsage } from "../src/agents/claude/usage.ts";
 import { codexLogin, codexLoginCancel } from "../src/agents/codex/login.ts";
 import { readCodexUsage } from "../src/agents/codex/usage.ts";
-import { vibeLogin } from "../src/agents/vibe/account.ts";
+import { readVibeUsage, vibeLogin } from "../src/agents/vibe/account.ts";
 import { silentLogger } from "../src/log.ts";
 import { FakeAcp } from "./support/acp-fakes.ts";
 import { FakeAppServer, HOOK } from "./support/codex-fakes.ts";
@@ -116,6 +116,41 @@ describe("agent accounts", () => {
       }),
     );
     expect(usage).toEqual({ plan: null, windows: [], extra_usage: null, signed_out: "Claude Code is not logged in" });
+  });
+
+  test("a login Claude's service refuses reads as expired, for the user to sign in again", async () => {
+    const usage = await claudeUsage(
+      claudeDeps((query) => {
+        Object.assign(query, {
+          usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => {
+            throw new Error("API Error: 401 OAuth token has expired");
+          },
+        });
+      }),
+    );
+    expect(usage).toMatchObject({ signed_out: "API Error: 401 OAuth token has expired", expired: true });
+  });
+
+  test("a key Mistral refuses reads as expired, no key as signed out only", async () => {
+    const read = (authenticated: boolean) =>
+      readVibeUsage(
+        {
+          baseEnv: {},
+          resolveExecutable: () => "/usr/bin/vibe-acp",
+          spawn(options: ConstructorParameters<typeof FakeAcp>[0]) {
+            const process = new FakeAcp(options);
+            process.failures.set("session/new", new Error("Invalid API key"));
+            const request = process.request.bind(process);
+            process.request = async <T>(method: string, params: unknown) => (method === "_auth/status" ? ({ authenticated } as T) : request<T>(method, params));
+            return process;
+          },
+        },
+        silentLogger,
+      );
+    expect(await read(true)).toMatchObject({ signed_out: "Invalid API key", expired: true });
+    const never = await read(false);
+    expect(never.signed_out).toBe("Mistral Vibe is not signed in");
+    expect(never.expired).toBeUndefined();
   });
 
   test("Codex logged out reads as signed out", async () => {

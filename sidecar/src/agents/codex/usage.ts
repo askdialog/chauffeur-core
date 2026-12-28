@@ -33,7 +33,7 @@ export function readCodexUsage(deps: CodexSessionDeps, log: Logger): Promise<Age
       // Its login was refused since `account/read` (a token revoked).
       const message = errorMessage(error);
       if (/authentication required|unauthori[sz]ed|\b401\b/i.test(message)) {
-        return { plan: null, windows: [], extra_usage: null, signed_out: message };
+        return { plan: null, windows: [], extra_usage: null, signed_out: message, expired: true };
       }
       throw error;
     }

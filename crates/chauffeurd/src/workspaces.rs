@@ -2284,7 +2284,8 @@ impl WorkspaceManager {
         Ok(worktree)
     }
 
-    /// Fetches a clone's base `branch`; a failure is said, the local state used.
+    /// Fetches a clone's base `branch`; a failure is said, the local state used. One with no remote
+    /// is up to date as it is.
     async fn fetch_base(
         &self,
         workspace: &str,
@@ -2293,6 +2294,9 @@ impl WorkspaceManager {
         remote: &str,
         branch: &str,
     ) {
+        if !self.git().has_remote(clone, remote).await {
+            return;
+        }
         self.progress(workspace, format!("fetching {repo}"));
         match self.git().fetch(clone, remote, branch).await {
             Ok(_) => self.mark_fetched(clone),

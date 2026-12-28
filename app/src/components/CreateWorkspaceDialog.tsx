@@ -69,7 +69,7 @@ import { ModelPicker } from "./ModelPicker";
 import { DEFAULT_PERMISSION_MODE } from "@/lib/permissions";
 import { PermissionPicker } from "./PermissionPicker";
 import { StateDot, useTicketSearch } from "./TicketSearch";
-import { ForgeSetup } from "./ForgeSetup";
+import { StillNeeded } from "./first-run/StillNeeded";
 import { forgeWords } from "@/lib/forge";
 import { useForge } from "@/state/gitlab";
 import { ClaudeArtifactImport } from "./ClaudeArtifactImport";
@@ -483,7 +483,13 @@ function CreateForm({ onClose }: { onClose: () => void }) {
           </div>
         )}
 
-        {!parentId && <ForgeSetup compact localReposSelected={selection.length > 0 && selection.every((key) => repos?.some((repo) => repo.key === key && !!repo.clone_path))} />}
+        {!parentId && (
+          <StillNeeded
+            choice={choice}
+            onAgent={(agent) => setPicked(designChoice(favorites, agent))}
+            localReposSelected={selection.length > 0 && selection.every((key) => repos?.some((repo) => repo.key === key && !!repo.clone_path))}
+          />
+        )}
 
         <fieldset disabled={creating} className="min-w-0 space-y-3 disabled:opacity-60">
           {shareLink !== "" || (importing && kind !== "design") ? (

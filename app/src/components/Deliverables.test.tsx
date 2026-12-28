@@ -21,7 +21,7 @@ test("a document opens beside its chat, switches format, refreshes without reset
     if (method === "files.download") return "single-use-ticket";
     if (method === "files.comments") return { path: html, comments: [], author: { name: "Me", email: "me@x" } } satisfies FileCommentsResult;
     if (method === "files.share_state") return { chat: "file:w:test", configured: false, connection: { state: "off" }, past_reviewers: [], comments_rev: 0 } satisfies DesignShareState;
-    const path = params && "path" in params ? params.path : "";
+    const path = (params && "path" in params && params.path) || "";
     return { path, kind: path === pdf ? "media" : "text", mime: path === pdf ? "application/pdf" : "text/html", version, size: 30, read_only: true, preview_url: "http://preview.test/index.html", text: "<h1>Report</h1>", base64: null } satisfies FileContent;
   });
   const url = spyOn(client, "httpUrl").mockImplementation((route) => `http://daemon.test${route}?token=test`);

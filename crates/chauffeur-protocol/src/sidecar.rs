@@ -654,6 +654,10 @@ pub struct AgentUsageResult {
     /// then empty.
     #[serde(default)]
     pub signed_out: Option<String>,
+    /// With `signed_out`: it has a login, which its service refuses (expired, revoked).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub expired: bool,
     /// The agent's CLI is not installed on this machine: why. Its limits are then empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

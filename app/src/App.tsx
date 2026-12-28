@@ -8,6 +8,7 @@ import { QuickSwitcher } from "./components/QuickSwitcher";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { SpotlightGuide, SpotlightOnboarding, SpotlightSuggestion } from "./components/SpotlightExclusion";
 import { FindRoutinesDialog } from "./components/FindRoutinesDialog";
+import { FirstRun } from "./components/first-run/FirstRun";
 import { NewRoutineDialog } from "./components/NewRoutineDialog";
 import { PickTime } from "./components/PickTime";
 import { TransferBatch } from "./components/TransferBatch";
@@ -53,6 +54,7 @@ import { sidebarGroups, visibleRows } from "./lib/workspaceOrder";
 import { GlobalExtensionView } from "./extensions";
 import { BrandEditor } from "./components/BrandEditor";
 import { useSidebarPrOverview } from "./state/workspacePrs";
+import { setFirstRun, useFirstRun, useFollowFirstRun } from "./state/firstRun";
 import { refreshGitlab } from "./state/gitlab";
 import { useReadInFront } from "./state/reading";
 import { followReminders } from "./state/reminders";
@@ -69,6 +71,7 @@ export function App() {
   useReadInFront();
   // A restart planned onto an update happens from the Office and the Linear Map too, which have no sidebar.
   useFollowUpdate();
+  useFollowFirstRun();
 
   const workspace = useApp((s) => (s.selectedId ? s.workspaces[s.selectedId] : undefined));
   const connected = useApp((s) => s.connection.status === "open");
@@ -81,13 +84,15 @@ export function App() {
   const showPrs = useApp((s) => !!s.appearance?.sidebar_pr_status);
   useSidebarPrOverview(rowsShown && showPrs);
   const brandEditor = useApp((s) => s.brandEditor);
+  const firstRun = useFirstRun((s) => s.state?.phase);
+  const steps = firstRun === "steps";
   // The Office is there only while it shows: closed, it lets go of its scene, models and textures,
   // so that it costs nothing to whoever does not look at it.
 
   return (
     <div className="flex h-full">
       {/* The 3D view has its own bar of workspaces, at its top. */}
-      {!officeShown && !linearMapShown && <FoldingSidebar />}
+      {!officeShown && !linearMapShown && !steps && <FoldingSidebar />}
       {/* Behind the sidebar opened over it, the page is out of reach. */}
       <main className="relative flex min-w-0 flex-1 flex-col" inert={sidebarOver}>
         <ConnectionBanner />
@@ -105,7 +110,7 @@ export function App() {
             </ErrorBoundary>
           </div>
         )}
-        {officeShown || linearMapShown ? null : brandEditor ? <ErrorBoundary key={brandEditor.chat}><BrandEditor editor={brandEditor} /></ErrorBoundary> : page ? <ErrorBoundary key={page}><MainPage page={page} /></ErrorBoundary> : workspace ? (
+        {officeShown || linearMapShown ? null : steps ? <ErrorBoundary><FirstRun /></ErrorBoundary> : brandEditor ? <ErrorBoundary key={brandEditor.chat}><BrandEditor editor={brandEditor} /></ErrorBoundary> : page ? <ErrorBoundary key={page}><MainPage page={page} /></ErrorBoundary> : workspace ? (
           <ErrorBoundary key={workspace.id}>
             <WorkspaceView workspace={workspace} />
           </ErrorBoundary>
@@ -113,11 +118,12 @@ export function App() {
           <EmptyState title={loaded ? "Welcome to Chauffeur" : connected ? "Loading workspaces…" : "Workspaces unavailable while disconnected"}>
             {loaded && (
               <div className="flex flex-col items-center gap-3">
-                <ForgeSetup />
+                {firstRun !== "later" && <ForgeSetup />}
                 <SpotlightOnboarding />
-                <span>A workspace is one worktree per repo on one branch, with its chats, terminals and scripts.</span>
+                <span>A workspace is a copy of your code for one piece of work: an agent changes it there, never in your folders.</span>
                 <div className="flex items-center gap-2">
-                  <Button variant="primary" onClick={() => openCreate()}>
+                  {firstRun === "later" && <Button variant="primary" onClick={() => void setFirstRun({ later: false })}>Finish setting up</Button>}
+                  <Button variant={firstRun === "later" ? "secondary" : "primary"} onClick={() => openCreate()}>
                     <Plus size={13} /> New workspace <Kbd>{kbd("⌘N")}</Kbd>
                   </Button>
                   <Button onClick={() => openCreate(true, true)} title="Ask about the code at each repo's base branch, read-only">

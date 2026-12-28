@@ -11,7 +11,7 @@ import { AlertTriangle, Plug, RefreshCw } from "lucide-react";
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
-import { type BrokenConnector, brokenConnectors, isBroken, lacksEnv, mcpStatusText } from "@/lib/connectors";
+import { type BrokenConnector, brokenConnectors, isBroken, isLost, lacksEnv, mcpStatusText } from "@/lib/connectors";
 import { AGENT_NAMES } from "@/lib/models";
 import {
   extraUsageText,
@@ -48,7 +48,7 @@ export function UsageMeter() {
 }
 
 function SignedOutIcons({ onOpen }: { onOpen: (card: string, icon: HTMLElement) => void }) {
-  const agents = useApp(useShallow((s) => (s.usage ?? []).filter((usage) => usage.account === "signed_out").map((usage) => usage.agent)));
+  const agents = useApp(useShallow((s) => (s.usage ?? []).filter(isLost).map((usage) => usage.agent)));
   return agents.map((agent) => (
     <RailIcon
       key={agent}
@@ -169,9 +169,9 @@ export function UsageMeterView({
     if (!hovered.current && !area.current?.contains(to) && !panel.current?.contains(to)) schedule(false, 0);
   };
 
-  const signedOut = agents.filter((a) => a.account === "signed_out");
+  const signedOut = agents.filter(isLost);
   const shown = agents.filter((a) => a.windows.length > 0 && a.account !== "signed_out");
-  const inPanel = agents.filter((a) => a.windows.length > 0 || a.account === "signed_out" || connectors[a.agent].length > 0);
+  const inPanel = agents.filter((a) => a.windows.length > 0 || isLost(a) || connectors[a.agent].length > 0);
   if (inPanel.length === 0) return null;
   return (
     <div ref={area} onMouseEnter={enter} onMouseLeave={leave} className="border-t border-line">

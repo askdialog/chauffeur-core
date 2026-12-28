@@ -74,6 +74,13 @@ pub struct Usage {
     reading: tokio::sync::Mutex<()>,
 }
 
+/// How an agent is signed out.
+pub(crate) struct SignedOut {
+    pub why: String,
+    /// It has a login, which its service refuses.
+    pub expired: bool,
+}
+
 #[derive(Default, Clone)]
 struct Entry {
     last: Option<(AgentUsageResult, String)>,
@@ -85,6 +92,8 @@ struct Entry {
     stale: bool,
     account: AccountStatus,
     account_error: Option<String>,
+    /// Signed out by its service, which refuses the login it still has.
+    expired: bool,
     /// The agent's CLI is not installed, as the last read said: why.
     missing: Option<String>,
 }
@@ -97,7 +106,11 @@ impl Usage {
 
     /// A chat's agent refused its credentials: signed out until a read or a login says otherwise.
     pub fn account_lost(&self, daemon: &Daemon, agent: AgentKind, message: String) {
-        self.set_account(daemon, agent, AccountStatus::SignedOut, Some(message));
+        let refused = SignedOut {
+            why: message,
+            expired: true,
+        };
+        self.set_account(daemon, agent, AccountStatus::SignedOut, Some(refused));
     }
 
     /// Why the agent's CLI is not installed here, as the last read said; none when it is.
@@ -197,14 +210,17 @@ impl Usage {
         daemon: &Daemon,
         agent: AgentKind,
         account: AccountStatus,
-        error: Option<String>,
+        signed_out: Option<SignedOut>,
     ) {
+        let expired = signed_out.as_ref().is_some_and(|out| out.expired);
+        let error = signed_out.map(|out| out.why);
         let changed = {
             let mut entries = self.entries.lock().unwrap();
             let entry = entries.entry(agent).or_default();
             let changed = entry.account != account;
             entry.account = account;
             entry.account_error = error.clone();
+            entry.expired = expired;
             changed
         };
         // Unknown is no news: the last word stands until a read says otherwise.
@@ -270,11 +286,12 @@ impl Usage {
                     // Signed out: the last limits read stay, behind the login to redo.
                     Ok(AgentUsageResult {
                         signed_out: Some(why),
+                        expired,
                         ..
                     }) => {
                         entry.error = None;
                         entry.failed_at = None;
-                        Some((AccountStatus::SignedOut, Some(why)))
+                        Some((AccountStatus::SignedOut, Some(SignedOut { why, expired })))
                     }
                     Ok(result) => {
                         entry.last = Some((result, crate::store::now()));
@@ -291,14 +308,19 @@ impl Usage {
                     }
                 }
             };
-            if let Some((account, why)) = account {
-                self.set_account(daemon, agent, account, why);
+            if let Some((account, signed_out)) = account {
+                self.set_account(daemon, agent, account, signed_out);
             }
         }
+        let ran = AGENTS.map(|agent| daemon.store.has_chats_of(agent).unwrap_or(true));
+        let default = crate::chats::default_choice(daemon).map(|choice| choice.agent);
+        // Before the first chat, nothing is in use: the first launch says what to sign in to.
+        let next = default.ok().filter(|_| ran.contains(&true));
         let entries = self.entries.lock().unwrap();
         AGENTS
             .iter()
-            .map(|agent| {
+            .zip(ran)
+            .map(|(agent, ran)| {
                 let entry = entries.get(agent).cloned().unwrap_or_default();
                 let (plan, windows, extra_usage, reset_credits, read_at) = match entry.last {
                     Some((result, at)) => (
@@ -321,6 +343,9 @@ impl Usage {
                     reset_credits,
                     account: entry.account,
                     account_error: entry.account_error,
+                    expired: entry.expired,
+                    not_installed: entry.missing,
+                    used: ran || next == Some(*agent),
                 }
             })
             .collect()

@@ -1530,6 +1530,32 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         SpotlightDismiss(EmptyParams) -> EmptyParams,
+        /// Where the user is in the first launch (docs/adr/first-launch-in-three-steps.md).
+        #[serde(rename = "first_run.get")]
+        #[access(User)]
+        #[relay(Local)]
+        FirstRunGet(EmptyParams) -> crate::first_run::FirstRunState,
+        #[serde(rename = "first_run.set")]
+        #[access(User)]
+        #[relay(Local)]
+        FirstRunSet(crate::first_run::FirstRunSetParams) -> crate::first_run::FirstRunState,
+        /// The code and the Claude Code conversations already on this computer. Changes nothing.
+        #[serde(rename = "first_run.look")]
+        #[access(User)]
+        #[relay(Local)]
+        FirstRunLook(EmptyParams) -> crate::first_run::FirstRunFound,
+        /// A folder of code the user names, or chooses in the system's own window: it returns
+        /// once they did. Refused when it holds no git repository.
+        #[serde(rename = "first_run.folder")]
+        #[access(User)]
+        #[relay(Local)]
+        FirstRunFolder(crate::first_run::FirstRunFolderParams) -> crate::first_run::FirstRunFolderResult,
+        /// Makes these repos the default ones, their clones here used rather than cloned again,
+        /// and goes on to the last step.
+        #[serde(rename = "first_run.repos")]
+        #[access(User)]
+        #[relay(Local)]
+        FirstRunRepos(crate::first_run::FirstRunReposParams) -> crate::first_run::FirstRunState,
         /// Whether Chauffeur keeps the machine awake now, and why (`keep_awake`).
         #[serde(rename = "power.get")]
         #[access(Any)]
@@ -1839,6 +1865,10 @@ pub struct ReposPageParams {
     pub cursor: Option<String>,
     #[serde(default)]
     pub refresh: bool,
+    /// Also ask which of the account's organizations keep their repos from Chauffeur (`blocked`).
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub blocked: bool,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
@@ -1865,6 +1895,23 @@ pub struct ReposPageResult {
     pub refreshed_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_error: Option<String>,
+    /// The organizations whose repos GitHub keeps from Chauffeur: `repos` lacks theirs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<BlockedOrganization>>")]
+    pub blocked: Vec<BlockedOrganization>,
+}
+
+/// An organization that lets GitHub CLI, through which Chauffeur reaches GitHub, see none of its
+/// private repos yet.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct BlockedOrganization {
+    /// Its login; none when GitHub does not say which.
+    pub organization: Option<String>,
+    /// It uses single sign-on: the user lets GitHub CLI in themselves, rather than an administrator.
+    pub sso: bool,
+    /// What GitHub answered.
+    pub detail: String,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, Default)]
@@ -4458,6 +4505,24 @@ pub struct AgentUsage {
     /// Why it is signed out.
     #[serde(default)]
     pub account_error: Option<String>,
+    /// Signed out by its service, which refuses the login it still has: it expired, or was revoked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub expired: bool,
+    /// The agent's CLI is not installed on this machine: why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub not_installed: Option<String>,
+    /// A chat ran on it, or the next one starts on it: signed out, it stops the user. None is in
+    /// use before the first chat.
+    #[serde(default = "in_use")]
+    #[ts(as = "Option<bool>", optional)]
+    pub used: bool,
+}
+
+/// A daemon that does not say warns of every agent signed out.
+fn in_use() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, Default)]

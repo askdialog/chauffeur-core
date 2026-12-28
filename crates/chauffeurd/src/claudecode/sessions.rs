@@ -69,26 +69,7 @@ pub fn read_all(projects: &Path, cutoff: Option<&str>) -> Vec<Session> {
     let cutoff_time = cutoff
         .and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok())
         .map(SystemTime::from);
-    let mut transcripts = Vec::new();
-    for folder in std::fs::read_dir(projects).into_iter().flatten().flatten() {
-        for file in std::fs::read_dir(folder.path())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let path = file.path();
-            let changed = file.metadata().and_then(|m| m.modified()).ok();
-            let before =
-                matches!((cutoff_time, changed), (Some(cutoff), Some(changed)) if changed < cutoff);
-            // `agent-*.jsonl` beside the sessions: a subagent's, as older Claude Code kept them.
-            let agent = path
-                .file_stem()
-                .is_some_and(|s| s.to_string_lossy().starts_with("agent-"));
-            if path.extension().is_some_and(|e| e == "jsonl") && !before && !agent {
-                transcripts.push(path);
-            }
-        }
-    }
+    let transcripts = transcripts(projects, cutoff_time);
     // Gigabytes of transcripts: read on every core.
     let workers = std::thread::available_parallelism().map_or(4, usize::from);
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -97,7 +78,7 @@ pub fn read_all(projects: &Path, cutoff: Option<&str>) -> Vec<Session> {
             .map(|_| {
                 scope.spawn(|| {
                     let mut read_here = Vec::new();
-                    while let Some(path) =
+                    while let Some((path, _)) =
                         transcripts.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                     {
                         if let Some(session) = read(path)
@@ -122,6 +103,45 @@ pub fn read_all(projects: &Path, cutoff: Option<&str>) -> Vec<Session> {
             .then_with(|| a.project.cmp(&b.project))
     });
     sessions
+}
+
+/// The transcripts of every folder of `projects`, with their last change: at `since` or later (all
+/// with none).
+pub fn transcripts(projects: &Path, since: Option<SystemTime>) -> Vec<(PathBuf, SystemTime)> {
+    let mut transcripts = Vec::new();
+    for folder in std::fs::read_dir(projects).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(folder.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let path = file.path();
+            // One whose change is unknown is read.
+            let changed = file.metadata().and_then(|m| m.modified());
+            let changed = changed.unwrap_or_else(|_| SystemTime::now());
+            // `agent-*.jsonl` beside the sessions: a subagent's, as older Claude Code kept them.
+            let agent = path
+                .file_stem()
+                .is_some_and(|s| s.to_string_lossy().starts_with("agent-"));
+            let recent = since.is_none_or(|since| changed >= since);
+            if path.extension().is_some_and(|e| e == "jsonl") && recent && !agent {
+                transcripts.push((path, changed));
+            }
+        }
+    }
+    transcripts
+}
+
+/// The folder a session ran in and what started it, from its transcript's first message, the rest
+/// unread; none when it holds no message.
+pub fn start(transcript: &Path) -> Option<(PathBuf, Option<String>)> {
+    let file = std::fs::File::open(transcript).ok()?;
+    let mut lines = std::io::BufReader::new(file).lines().map_while(Result::ok);
+    lines.find_map(|line| {
+        let mut read = Reading::default();
+        read.entry(&serde_json::from_str(&line).ok()?, true);
+        Some((read.folder?, read.entrypoint))
+    })
 }
 
 /// A session from its transcript and its subagents'; none when it holds no message.

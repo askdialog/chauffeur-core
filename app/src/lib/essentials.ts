@@ -2,6 +2,7 @@
 // then where each thing stands, in eight lines at most.
 
 import type { AgentKind, AgentUsage, Forge, GithubStatus } from "@chauffeur/protocol";
+import { isLost } from "./connectors";
 import { forgeName } from "./forge";
 import { AGENT_SHORT_NAMES } from "./models";
 
@@ -34,7 +35,7 @@ export type Need = { id: "agents" | "code" | "linear" | "slack" | "banners"; lin
 
 /** As the sidebar's foot tells them. */
 export const agentsSignedOut = ({ usage }: Pick<Standing, "usage">): AgentKind[] =>
-  (usage ?? []).filter(({ account }) => account === "signed_out").map(({ agent }) => agent);
+  (usage ?? []).filter(isLost).map(({ agent }) => agent);
 const names = (agents: AgentKind[]) => agents.map((agent) => AGENT_SHORT_NAMES[agent]);
 
 /** "Claude", "Claude and Codex", "Claude, Codex and Vibe". */
