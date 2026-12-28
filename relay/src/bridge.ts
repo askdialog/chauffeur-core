@@ -61,7 +61,8 @@ export function allowedRequest(method: string, params: unknown): boolean {
   if (method === "routine.decide") return only(p, "routine", "proposal", "accept", "note") && text(p.routine, 200) && text(p.proposal, 200) &&
     typeof p.accept === "boolean" && (p.note === undefined || (typeof p.note === "string" && p.note.length <= 2000));
   if (method === "inbox.later") return Object.keys(p).length === 0;
-  if (method === "inbox.set_later") return only(p, "key", "at", "until") && text(p.key, 400) && [p.at, p.until].every(value => value === undefined || text(value, 40));
+  if (method === "inbox.set_later") return only(p, "key", "at", "until", "to_tell") && text(p.key, 400) && [p.at, p.until].every(value => value === undefined || text(value, 40)) &&
+    (p.to_tell === undefined || (names(p.to_tell, 2) && (p.to_tell as unknown[]).every(screen => screen === "desktop" || screen === "phone")));
   if (method === "pr.status" || method === "board.get") return only(p, "workspace") && text(p.workspace, 200);
   if (method === "pr.describe") return only(p, "workspace", "pr") && text(p.workspace, 200) && pullRequest(p.pr);
   // One pull request, as the phone showed it: the daemon merges it only when it is ready and still that one.

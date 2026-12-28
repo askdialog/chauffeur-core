@@ -58,6 +58,10 @@ pub fn set_later(
             "an item is put off for {DAYS_MAX} days at most"
         )));
     }
+    // One still to come is told at its moment, whatever was said of it.
+    let to_tell = params
+        .to_tell
+        .filter(|_| until.is_some_and(|until| until <= now));
     let _changing = CHANGING.lock().unwrap();
     let mut later = later(d, now)?.later;
     later.retain(|entry| entry.key != params.key);
@@ -67,8 +71,8 @@ pub fn set_later(
             at: params.at,
             until,
             id: uuid::Uuid::now_v7().to_string(),
-            came_at: params.to_tell.is_some().then(|| stamp(now)),
-            to_tell: params.to_tell.unwrap_or_default(),
+            came_at: to_tell.is_some().then(|| stamp(now)),
+            to_tell: to_tell.unwrap_or_default(),
         });
     }
     // What came already goes first.
@@ -358,6 +362,18 @@ mod tests {
         bring_back(&d, now).unwrap();
         assert!(tells(&d, Desktop, now).is_empty());
         assert_eq!(tells(&d, Phone, now), ["reminder:b"]);
+    }
+
+    #[tokio::test]
+    async fn one_still_to_come_is_told_at_its_moment_whatever_was_said_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = daemon(dir.path());
+        let mut undo = put_off("reminder:w", Some("2026-12-28T10:00:00Z"));
+        undo.to_tell = Some(vec![]);
+        set_later(&d, undo, at("2026-12-28T09:30:00Z")).unwrap();
+        let ten = at("2026-12-28T10:00:00Z");
+        bring_back(&d, ten).unwrap();
+        assert_eq!(tells(&d, Desktop, ten), ["reminder:w"]);
     }
 
     #[tokio::test]

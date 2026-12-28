@@ -286,6 +286,9 @@ test("the phone reads what waits, answers it, and merges one ready pull request 
     ["inbox.later", {}],
     ["inbox.set_later", { key: "request:c", at: "2026-12-27T09:00:00Z", until: "2026-12-28T08:00:00Z" }],
     ["inbox.set_later", { key: "request:c" }],
+    // An undo puts a reminder that had come back as it was: told already, or on one screen only.
+    ["inbox.set_later", { key: "reminder:w", until: "2026-12-27T09:00:00Z", to_tell: [] }],
+    ["inbox.set_later", { key: "reminder:w", until: "2026-12-27T09:00:00Z", to_tell: ["desktop", "phone"] }],
     ["pr.status", { workspace: "w" }],
     ["board.get", { workspace: "w" }],
     ["pr.describe", { workspace: "w", pr }],
@@ -294,6 +297,7 @@ test("the phone reads what waits, answers it, and merges one ready pull request 
   // A wait would hold one of the session's calls.
   for (const params of [{ workspace: "c" }, { workspace: "c", timeout_secs: 60 }]) expect(allowed("workspace.wait", params)).toBe(false);
   expect(allowed("routine.decide", { routine: "r", proposal: "p", accept: "yes" })).toBe(false);
+  for (const to_tell of ["phone", null, ["watch"], [1], ["phone", "phone", "phone"]]) expect([to_tell, allowed("inbox.set_later", { key: "reminder:w", to_tell })]).toEqual([to_tell, false]);
   expect(allowed("pr.describe", { workspace: "w", pr: { ...pr, path: "/" } })).toBe(false);
   const others = [{ pr: "web" }, { pr: [pr] }, { head: undefined }, { head: "main" }, { base: undefined }, { number: undefined }, { number: "7" }, { method: "admin" }, { force: true }];
   for (const other of others) expect([other, allowed("pr.merge_ready", { ...merge, ...other })]).toEqual([other, false]);
