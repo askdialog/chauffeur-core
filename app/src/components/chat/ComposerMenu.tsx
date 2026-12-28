@@ -42,7 +42,7 @@ export function ComposerMenu<T>({
       ref={ref}
       data-popover
       data-testid={testId}
-      className="absolute right-0 bottom-full left-0 z-20 mb-1.5 flex max-h-[280px] flex-col overflow-hidden rounded-lg border border-line-strong bg-raised shadow-xl"
+      className="absolute right-0 bottom-full left-0 z-20 mb-1.5 flex max-h-[280px] cursor-default flex-col overflow-hidden rounded-lg border border-line-strong bg-raised shadow-xl"
     >
       {header}
       <div ref={list} id={id} role="listbox" className="min-h-0 overflow-y-auto py-1">

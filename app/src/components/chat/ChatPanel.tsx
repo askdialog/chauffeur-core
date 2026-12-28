@@ -115,6 +115,7 @@ import { useTabDrag } from "../useTabDrag";
 import { type PendingImage, toImageInputs } from "@/lib/images";
 import type { ChildRequest } from "@/lib/childRequests";
 import { drafts } from "@/lib/drafts";
+import { fieldPress } from "@/lib/fieldPress";
 import { inShellMode, messageText, shellCommand } from "@/lib/shell";
 import { type BriefBanner, briefBanner, briefFill, briefMemos } from "@/lib/designBrief";
 import { DropOverlay, ImageStrip, useImageAttachments } from "./ImageAttachments";
@@ -1908,8 +1909,10 @@ export const ComposerBox = memo(function ComposerBox({
     <div className="shrink-0 px-5 pb-3 pt-1" data-keep-clear>
       <div
         {...attachments.dropTarget}
+        onMouseDown={disabled ? undefined : fieldPress(() => area.current?.focus())}
         className={cx(
           "relative mx-auto max-w-[860px] rounded-lg border bg-panel",
+          !disabled && "cursor-text",
           shell ? "border-attention/60" : "border-line-strong focus-within:border-accent/50",
         )}
       >
