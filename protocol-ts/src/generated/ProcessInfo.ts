@@ -5,4 +5,17 @@ export type ProcessInfo = { id: string, workspace_id: string, kind: ProcessKind,
 /**
  * Last lines of output, oldest first.
  */
-tail: Array<string>, };
+tail: Array<string>, 
+/**
+ * RFC 3339, as `ended_at`.
+ */
+started_at?: string, ended_at?: string, 
+/**
+ * Someone stopped it (`process.stop`, an archive): how it exited says nothing then.
+ */
+stopped: boolean, 
+/**
+ * A run script that answers HTTP: its place in the workspace's port block, whose first is
+ * `WorkspaceInfo::port_base` on the machine asked.
+ */
+port_offset?: number, };

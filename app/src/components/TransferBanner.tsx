@@ -22,13 +22,14 @@ import {
   visibleTransfer,
 } from "@/lib/transfer";
 import { loginResumes, workerLoginCopy } from "@/lib/workerLogin";
-import { client, openSettings, setTab, toast } from "@/state/app";
+import { client, openSettings, toast } from "@/state/app";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import { useWorkerLogins } from "@/state/workerLogins";
 import { BackupRecoveryDialog } from "./BackupRecoveryDialog";
 import { TransferDialog } from "./TransferDialog";
 import { Button, cx, Spinner } from "./ui";
 import { WorkerSignIn } from "./WorkerSignIn";
+import { WorkspaceLog } from "./WorkspaceLog";
 
 export function TransferBanner({ workspace, session }: { workspace: WorkspaceInfo; session: WorkspaceSession }) {
   const french = navigator.language.startsWith("fr"),
@@ -39,6 +40,7 @@ export function TransferBanner({ workspace, session }: { workspace: WorkspaceInf
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [bringing, setBringing] = useState(false);
   const [recovering, setRecovering] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
   const [snoozing, setSnoozing] = useState(false);
   // The daemon publishes the workspace without `idle_since` once it is snoozed.
   const remindLater = () => {
@@ -92,6 +94,7 @@ export function TransferBanner({ workspace, session }: { workspace: WorkspaceInf
         <TransferProgress
           transfer={transfer}
           copy={copy}
+          onLog={() => setLogOpen(true)}
           onDismiss={setDismissed}
           onChanged={setRead}
         />
@@ -153,6 +156,7 @@ export function TransferBanner({ workspace, session }: { workspace: WorkspaceInf
           </Button>
         </div>
       )}
+      {logOpen && <WorkspaceLog workspace={workspace} onClose={() => setLogOpen(false)} />}
       {recovering && <BackupRecoveryDialog workspace={workspace} onClose={() => setRecovering(false)} />}
       {bringing && <TransferDialog workspaces={[workspace]} onClose={() => setBringing(false)} />}
     </div>
@@ -162,11 +166,13 @@ export function TransferBanner({ workspace, session }: { workspace: WorkspaceInf
 function TransferProgress({
   transfer,
   copy,
+  onLog,
   onDismiss,
   onChanged,
 }: {
   transfer: TransferInfo;
   copy: ReturnType<typeof transferCopy>;
+  onLog: () => void;
   /** Hides the transfer of that id. */
   onDismiss: (id: string) => void;
   /** The transfer the daemon answered with, resumed (running) or cancelled. */
@@ -249,7 +255,7 @@ function TransferProgress({
           {attention && <div role="alert" className="space-y-1 text-attention" data-testid="transfer-preparation-failed">
             <p>{french ? "Workspace transféré · préparation à vérifier" : "Workspace transferred · preparation needs attention"}</p>
             <p>{preparation.message}</p>
-            <Button size="sm" onClick={() => setTab(transfer.workspace_id, "processes")}>{french ? "Voir les processus et les logs" : "Open processes and logs"}</Button>
+            <Button size="sm" onClick={onLog}>{french ? "Voir le journal" : "Open the log"}</Button>
           </div>}
           {interruptible(transfer) && <p className="text-muted">{copy.waitingHint}</p>}
           {failed && <p className="whitespace-pre-wrap">{failedText(transfer, copy)}</p>}

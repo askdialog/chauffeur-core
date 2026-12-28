@@ -1,5 +1,5 @@
 import { expect, spyOn } from "bun:test";
-import type { GithubStatus, WorkspaceInfo } from "@chauffeur/protocol";
+import type { GithubStatus } from "@chauffeur/protocol";
 import { domTest } from "@/test/dom";
 
 const file = import.meta.path;
@@ -19,40 +19,6 @@ domTest("local repositories make GitHub setup optional but missing git stays act
     await refreshGithub();
     await until(() => !!document.querySelector('[data-testid="install-git"]'));
   } finally { call.mockRestore(); }
-});
-
-domTest("process configuration guides creation when missing and opens existing TOML in Files", file, async ({ render, click, until }) => {
-  const { client, useApp } = await import("@/state/app");
-  const { RpcCallError } = await import("@/lib/rpc");
-  const { WorkspaceSession } = await import("@/state/session");
-  const { ProcessesPanel } = await import("./ProcessesPanel");
-  const workspace: WorkspaceInfo = {
-    id: "test", slug: "test", title: null, path: "/tmp/test", branch: "test", parent_id: null,
-    state: "ready", activity: "idle", explore: false, weekly_review: false, tickets: [], port_base: 0, port_count: 0,
-    created_at: "2026-11-16T00:00:00Z", archived_at: null, last_error: null, unread: false,
-    pinned: false, position: 0, running_tasks: 0, section_id: null, section: null,
-    worktrees: [{ id: "tree", repo: "owner/shop", path: "/tmp/test/shop", branch: "test", base_commit: null, base_branch: "main", origin: "workspace", group: null, removed: false }],
-  };
-  let missing = true;
-  const call = spyOn(client, "call").mockImplementation(async (method) => {
-    if (method === "files.read" && missing) throw new RpcCallError(method, { code: 404, message: "missing" });
-    if (method === "process.list") return { processes: [], scripts: [] };
-    return { terminals: [] };
-  });
-  const session = new WorkspaceSession(workspace.id);
-  try {
-    await render(<ProcessesPanel workspace={workspace} session={session} />);
-    await until(() => !!document.querySelector('[data-testid="no-run-scripts"]'));
-    await click('[data-testid="no-run-scripts"] button');
-    expect(call).toHaveBeenCalledWith("files.read", { workspace: "test", path: "shop/.chauffeur/settings.toml" });
-    expect(document.body.textContent).toContain("Create shop/.chauffeur/settings.toml in your editor");
-    expect(document.body.textContent).toContain('[scripts.run.dev]');
-    expect(call.mock.calls.some(([method]) => ["files.open", "process.run", "chat.send", "chat.create"].includes(method))).toBe(false);
-    missing = false;
-    await click('[data-testid="no-run-scripts"] button');
-    expect(useApp.getState().filesRequest.test).toMatchObject({ kind: "open", path: "shop/.chauffeur/settings.toml", line: null });
-    expect(call.mock.calls.some(([method]) => method === "files.open")).toBe(false);
-  } finally { session.close(); call.mockRestore(); }
 });
 
 domTest("an archive toast keeps its navigation action for a while, then hides", file, async () => {

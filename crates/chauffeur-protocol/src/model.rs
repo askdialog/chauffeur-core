@@ -213,6 +213,35 @@ pub struct WorkspaceInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub backup: Option<Box<crate::cloud_backup::BackupStatus>>,
+    /// The setup scripts that failed in it, each until it passes, one of the same repo passes
+    /// anywhere, or the user has seen it (`setup.seen`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<FailedSetup>>", optional)]
+    pub failed_setups: Vec<FailedSetup>,
+    /// While it runs on another machine: the places of its port block that this machine passes to
+    /// that one, where what answers there opens here. Another program may hold one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub relayed_ports: Option<Vec<u16>>,
+}
+
+/// A setup script that failed.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct FailedSetup {
+    /// `process.setup` runs it again, `process.list` gives all its output.
+    pub process_id: String,
+    pub repo: String,
+    pub command: String,
+    /// None when it was killed.
+    pub exit_code: Option<i32>,
+    /// RFC 3339, as `ended_at`.
+    pub started_at: String,
+    pub ended_at: String,
+    /// Its last lines of output, oldest first: three at most.
+    pub tail: Vec<String>,
+    /// It runs again now.
+    pub retrying: bool,
 }
 
 /// A user-named group of workspaces in the sidebar, between the pinned workspaces and the others
@@ -637,6 +666,11 @@ pub enum RequestResponse {
     /// Allow the tool call; `always` keeps allowing it for this chat.
     Allow {
         always: bool,
+        /// A run command proposed by the agent, as the user keeps it; without it, as it was
+        /// proposed, for them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        run_command: Option<RunCommandAnswer>,
     },
     Deny {
         message: Option<String>,
@@ -653,6 +687,14 @@ pub enum RequestResponse {
     Answer {
         answers: std::collections::BTreeMap<String, String>,
     },
+}
+
+/// What the user made of a run command an agent proposed (docs/adr/run-button-replaces-processes.md).
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct RunCommandAnswer {
+    pub command: String,
+    pub keep: crate::client::KeepFor,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]

@@ -58,10 +58,10 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [0016. Keeping the machine awake while agents work](0016-keep-awake.md) | 2026-10-17 | accepted |
 | [0017. Chat tabs and forks](0017-chat-tabs-and-forks.md) | 2026-10-18 | accepted |
 | [0018. Design chats and their canvas](0018-design-chats.md) | 2026-10-18 | accepted |
-| [0019. Workspace view, terminal tabs and run scripts](0019-workspace-view-terminals-and-run-scripts.md) | 2026-10-18 | accepted |
+| [0019. Workspace view, terminal tabs and run scripts](0019-workspace-view-terminals-and-run-scripts.md) | 2026-10-18 | accepted; the Processes view superseded by [run-button-replaces-processes](run-button-replaces-processes.md) |
 | [0020. Codex in a multi-repo workspace](0020-codex-in-a-multi-repo-workspace.md) | 2026-10-18 | accepted |
 | [0021. The daemon's commands refused from inside a workspace](0021-daemon-commands-from-inside.md) | 2026-10-18 | accepted |
-| [0022. Keyboard shortcuts, custom bindings and workspace history](0022-shortcuts-and-navigation.md) | 2026-10-18 | accepted |
+| [0022. Keyboard shortcuts, custom bindings and workspace history](0022-shortcuts-and-navigation.md) | 2026-10-18 | accepted; the Processes view's key gone with it ([run-button-replaces-processes](run-button-replaces-processes.md)) |
 | [0023. Mobile companion, relay and pairing](0023-mobile-companion.md) | 2026-10-18 | accepted; one saved Mac superseded by [several-macs-on-the-phone](several-macs-on-the-phone.md) |
 | [0024. Repos the agent proposes to add](0024-repos-the-agent-proposes.md) | 2026-10-19 | accepted |
 | [0025. Subagent chats through `delegate`](0025-subagent-chats.md) | 2026-10-19 | accepted |
@@ -166,7 +166,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Reactivate an archived exploration](reactivate-archived-explorations.md) | 2026-11-16 | accepted |
 | [Child workspaces have no count limit](unlimited-child-workspaces.md) | 2026-11-16 | accepted |
 | [Telling the owner of comments that do not mention them, after a quiet half hour](untagged-comments-digest.md) | 2026-11-16 | accepted |
-| [Make the interface foundations and recovery paths dependable](ux-audit-foundations.md) | 2026-11-16 | accepted |
+| [Make the interface foundations and recovery paths dependable](ux-audit-foundations.md) | 2026-11-16 | accepted; the empty Processes view's guidance superseded by [run-button-replaces-processes](run-button-replaces-processes.md) |
 | [Import from Claude Code in one command](claude-code-import.md) | 2026-11-17 | accepted |
 | [Workspaces read the clone's local Claude settings](clone-local-claude-settings.md) | 2026-11-17 | accepted |
 | [Create a GitHub repository from the repo picker](create-a-repo-from-the-repo-picker.md) | 2026-11-17 | accepted |
@@ -248,5 +248,6 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [The first launch takes three steps, and ends on a first answer](first-launch-in-three-steps.md) | 2026-12-28 | accepted |
 | [What an agent did not get goes with the next message, or on "Try again", never by itself](messages-an-agent-did-not-get.md) | 2026-12-28 | accepted |
 | [The phone is for everyone](phone-for-everyone.md) | 2026-12-28 | accepted |
+| [A Run button takes the place of the Processes tab](run-button-replaces-processes.md) | 2026-12-28 | accepted |
 | [Search by meaning is turned on in one click](search-by-meaning-in-one-click.md) | 2026-12-28 | accepted |
 | [Settings in nine pages without tabs, what few people change folded](settings-in-nine-pages.md) | 2026-12-28 | accepted |

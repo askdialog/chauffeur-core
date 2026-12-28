@@ -346,7 +346,9 @@ import type { RoutineSuggestionParams } from "./RoutineSuggestionParams";
 import type { RoutineSuggestionSetParams } from "./RoutineSuggestionSetParams";
 import type { RoutineUpdateSettingsParams } from "./RoutineUpdateSettingsParams";
 import type { RoutinesResult } from "./RoutinesResult";
+import type { RunCommand } from "./RunCommand";
 import type { RunScriptParams } from "./RunScriptParams";
+import type { SaveRunCommandParams } from "./SaveRunCommandParams";
 import type { SearchArchivedParams } from "./SearchArchivedParams";
 import type { SearchParams } from "./SearchParams";
 import type { SearchResult } from "./SearchResult";
@@ -381,6 +383,7 @@ import type { SetTicketsParams } from "./SetTicketsParams";
 import type { SetTicketsResult } from "./SetTicketsResult";
 import type { SettingsUpdate } from "./SettingsUpdate";
 import type { SetupScriptParams } from "./SetupScriptParams";
+import type { SetupSeenParams } from "./SetupSeenParams";
 import type { ShareCommentAddParams } from "./ShareCommentAddParams";
 import type { ShareCommentParams } from "./ShareCommentParams";
 import type { ShareCommentsResult } from "./ShareCommentsResult";
@@ -422,6 +425,8 @@ import type { ToolFinishRunParams } from "./ToolFinishRunParams";
 import type { ToolListReposResult } from "./ToolListReposResult";
 import type { ToolProposalAnswerParams } from "./ToolProposalAnswerParams";
 import type { ToolProposeParams } from "./ToolProposeParams";
+import type { ToolSaveRunCommandParams } from "./ToolSaveRunCommandParams";
+import type { ToolSaveRunCommandResult } from "./ToolSaveRunCommandResult";
 import type { ToolSessionEnsureParams } from "./ToolSessionEnsureParams";
 import type { ToolUpdateBoardParams } from "./ToolUpdateBoardParams";
 import type { TransferInfo } from "./TransferInfo";
@@ -597,7 +602,9 @@ export type ClientMethods = {
   "security_audit.cancel": [SecurityAuditParams, EmptyParams];
   "process.list": [WorkspaceParams, ProcessesResult];
   "process.run": [RunScriptParams, ProcessInfo];
+  "process.save_command": [SaveRunCommandParams, RunCommand];
   "process.setup": [SetupScriptParams, ProcessInfo];
+  "setup.seen": [SetupSeenParams, EmptyParams];
   "session.list": [WorkspaceParams, LoginSessionsResult];
   "session.check": [LoginSessionParams, LoginSessionInfo];
   "session.login": [LoginSessionLoginParams, LoginSessionLogin];
@@ -915,6 +922,7 @@ export type DaemonHookMethods = {
   "hook.owes_result": [ToolChatParams, OwesResult];
   "tool.list_repos": [ToolChatParams, ToolListReposResult];
   "tool.add_repo": [ToolAddRepoParams, ToolAddRepoResult];
+  "tool.save_run_command": [ToolSaveRunCommandParams, ToolSaveRunCommandResult];
   "tool.session_ensure": [ToolSessionEnsureParams, LoginSessionInfo];
   "tool.propose": [ToolProposeParams, Empty];
   "tool.proposal_answer": [ToolProposalAnswerParams, Empty];
@@ -1068,7 +1076,9 @@ export const METHOD_NAMES = [
   "security_audit.cancel",
   "process.list",
   "process.run",
+  "process.save_command",
   "process.setup",
+  "setup.seen",
   "session.list",
   "session.check",
   "session.login",

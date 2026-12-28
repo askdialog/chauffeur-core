@@ -663,7 +663,7 @@ async fn tunnel_handler(
         return (StatusCode::NOT_FOUND, "no such port of the workspace").into_response();
     };
     let port = block.base + offset;
-    let stream = match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+    let stream = match crate::workspace_previews::connect(port).await {
         Ok(stream) => stream,
         // Nothing listens there: the client's connection is refused as a local one would be.
         Err(error) => return (StatusCode::BAD_GATEWAY, error.to_string()).into_response(),

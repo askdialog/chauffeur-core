@@ -13,6 +13,7 @@ import {
   type PingResult,
   type PackageCryptParams,
   type RequestResponse,
+  type RunCommandAnswer,
   type SessionStartParams,
   type SidecarMethods,
   type SourceClone,
@@ -335,7 +336,7 @@ function parseResponse(value: unknown): RequestResponse {
   const r = object(value, "response");
   switch (r.type) {
     case "allow":
-      return { type: "allow", always: r.always === true };
+      return { type: "allow", always: r.always === true, ...(r.run_command == null ? {} : { run_command: runCommandAnswer(r.run_command) }) };
     case "deny":
       return { type: "deny", message: optionalString(r, "message") ?? null };
     case "elicitation": {
@@ -360,6 +361,15 @@ function parseResponse(value: unknown): RequestResponse {
     default:
       throw invalid("response.type must be allow, deny, elicitation or answer");
   }
+}
+
+/** The run command the agent proposed, as the user left it. */
+function runCommandAnswer(value: unknown): RunCommandAnswer {
+  const r = object(value, "response.run_command");
+  if (r.keep !== "me" && r.keep !== "team") throw invalid("response.run_command.keep must be me or team");
+  // An empty one is refused where the request waits, in the user's words.
+  if (typeof r.command !== "string") throw invalid("response.run_command.command must be a string");
+  return { command: r.command, keep: r.keep };
 }
 
 /** A message's text may be empty when it carries images. */

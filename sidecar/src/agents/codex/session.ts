@@ -45,6 +45,7 @@ import type { HookSetup } from "./hook.ts";
 import { readSessionMeta } from "./history.ts";
 import { mergeRepoLayers, readRepoLayers, type RepoLayer, threadOverrides, withRepoLayers } from "./repo-config.ts";
 import { DELEGATE } from "../delegate-tool.ts";
+import { proposesRunCommands } from "../run-command-tool.ts";
 import { endLeaving, type TurnEnded } from "../turn-end.ts";
 import { codexChauffeurTools, codexDesignBrowserTools, codexToolCall, type FinishedToolCall, hasBoardTools, hasBrowserTools, heldBackDelegate } from "./repo-tools.ts";
 import { playwrightServers } from "../../browser/user-playwright.ts";
@@ -549,7 +550,13 @@ export class CodexSession implements AgentSession {
     };
     // A design chat adds no repo, delegates nothing and keeps no board: no Chauffeur tools. An
     // exploration's agent has no CLI: `session_ensure` is its `chauffeur session ensure`.
-    const tools = { delegate: this.params.delegate, sessionEnsure: this.params.read_only, run: !!this.params.automation, browser };
+    const tools = {
+      delegate: this.params.delegate,
+      sessionEnsure: this.params.read_only,
+      runCommand: proposesRunCommands(this.params),
+      run: !!this.params.automation,
+      browser,
+    };
     const designTools = design && this.params.browser ? codexDesignBrowserTools() : [];
     this.threadSettings = { ...common, ...instructions(!design), dynamicTools: design ? designTools : codexChauffeurTools(tools) };
     const response = resumed
@@ -1074,7 +1081,7 @@ export class CodexSession implements AgentSession {
         return { answers } satisfies ToolRequestUserInputResponse;
       }
       case "item/tool/call": {
-        // Chauffeur's tools; `add_repo` puts the repo to the user, withdrawn if Codex withdraws the call, and
+        // Chauffeur's tools; those that ask the user have their question withdrawn if Codex withdraws the call, and
         // `delegate` waits for a delegated chat (`toolCalls` says what becomes of it when Codex stops waiting).
         // Aborted too while it has not asked yet (it first reads the repos from the daemon).
         const startedAt = Date.now();

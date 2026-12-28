@@ -2,7 +2,7 @@
 // workspace's chats, its settings); on a workspace share's page, nothing of it. The rows read it
 // from a context, so that the share page's build carries no daemon connection.
 
-import type { Attachment, ChatInfo } from "@chauffeur/protocol";
+import type { Attachment, ChatInfo, RunCommand } from "@chauffeur/protocol";
 import { createContext } from "react";
 
 export type ChatHost = {
@@ -13,6 +13,10 @@ export type ChatHost = {
   /** Shows a chat (a delegated one), reopened if closed. */
   openChat: (chat: ChatInfo) => void;
   isExplore: (workspaceId: string) => boolean;
+  /** The machine a workspace moved to; null while it runs here. */
+  movedTo: (workspaceId: string) => string | null;
+  /** What runs a workspace's repos already, as far as is known. */
+  runCommands: (workspaceId: string) => RunCommand[];
   /** Who answers an open request when the reader cannot (a share page: the owner's name). */
   waitingFor: string | null;
 };
@@ -22,6 +26,8 @@ export const NO_HOST: ChatHost = {
   chats: {},
   openChat: () => {},
   isExplore: () => false,
+  movedTo: () => null,
+  runCommands: () => [],
   waitingFor: null,
 };
 

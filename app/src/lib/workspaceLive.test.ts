@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import type { ChatEvent, EventEnvelope, WorkspaceEvent } from "@chauffeur/protocol";
+import type { ChatEvent, EventEnvelope, ProcessInfo, WorkspaceEvent } from "@chauffeur/protocol";
 import {
   appendLine,
   emptyWorkspaceLive,
+  listedProcesses,
   MAX_PROCESS_LINES,
   mergeProcessList,
   processLines,
   reduceWorkspace,
+  withProcess,
   type WorkspaceLive,
 } from "./workspaceLive";
 
@@ -86,7 +88,7 @@ describe("reduceWorkspace", () => {
       w({ type: "process_started", process_id: "p1", kind: "run", repo: "alpha", name: "alpha:server", command: "./serve" }),
       w({ type: "process_output", process_id: "p1", stream: "stdout", line: "listening" }, false),
       w({ type: "process_output", process_id: "p1", stream: "stderr", line: "warn" }, false),
-      w({ type: "process_exited", process_id: "p1", exit_code: 0 }),
+      w({ type: "process_exited", process_id: "p1", exit_code: 0, stopped: false }),
     ]);
     expect(state.processOrder).toEqual(["p1"]);
     expect(state.processes.p1).toMatchObject({ name: "alpha:server", running: false, exitCode: 0 });
@@ -94,6 +96,16 @@ describe("reduceWorkspace", () => {
       { stream: "stdout", line: "listening" },
       { stream: "stderr", line: "warn" },
     ]);
+  });
+
+  test("knows when a script ran, where it answers, and whether someone stopped it", () => {
+    const at = (ts: string, event: WorkspaceEvent) => ({ ...w(event), ts });
+    const started = run([at("2026-12-28T10:00:00Z", { type: "process_started", process_id: "p1", kind: "run", repo: "alpha", name: "alpha:server", command: "./serve" })]);
+    expect(started.processes.p1).toMatchObject({ startedAt: "2026-12-28T10:00:00Z", endedAt: null, stopped: false, portOffset: null });
+    const answers = reduceWorkspace(started, w({ type: "process_listening", process_id: "p1", port_offset: 2 }, false));
+    expect(answers.processes.p1.portOffset).toBe(2);
+    const over = reduceWorkspace(answers, at("2026-12-28T10:05:00Z", { type: "process_exited", process_id: "p1", exit_code: 143, stopped: true }));
+    expect(over.processes.p1).toMatchObject({ running: false, endedAt: "2026-12-28T10:05:00Z", stopped: true, portOffset: null });
   });
 
   test("caps a process's lines", () => {
@@ -165,12 +177,42 @@ describe("the board", () => {
 });
 
 describe("mergeProcessList", () => {
+  const info = (id: string, change: Partial<ProcessInfo> = {}): ProcessInfo => ({
+    id,
+    workspace_id: "w",
+    kind: "setup",
+    repo: "beta",
+    name: "setup beta",
+    command: "make",
+    running: false,
+    exit_code: 2,
+    tail: ["a", "b"],
+    stopped: false,
+    ...change,
+  });
+
   test("fills processes and tails that were not seen live", () => {
-    const state = mergeProcessList(emptyWorkspaceLive, [
-      { id: "p9", workspace_id: "w", kind: "setup", repo: "beta", name: "setup beta", command: "make", running: false, exit_code: 2, tail: ["a", "b"] },
-    ]);
+    const state = mergeProcessList(emptyWorkspaceLive, [info("p9")]);
     expect(state.processes.p9).toMatchObject({ kind: "setup", exitCode: 2, running: false });
     expect(processLines(state.processes.p9.output).map((l) => l.line)).toEqual(["a", "b"]);
     expect(state.processOrder).toEqual(["p9"]);
+  });
+
+  test("what the daemon no longer has ended with the one that ran it, but what started since it was asked", () => {
+    const started = (id: string) => w({ type: "process_started", process_id: id, kind: "run", repo: "alpha", name: `alpha:${id}`, command: "./serve" });
+    const before = run([started("cut"), w({ type: "process_started", process_id: "done", kind: "setup", repo: "beta", name: "setup beta", command: "make" }), w({ type: "process_exited", process_id: "done", exit_code: 0, stopped: false })]);
+    const meanwhile = reduceWorkspace(before, started("new"));
+    const commands = [{ repo: "alpha", name: "server", command: "./serve", default: true, keep: "me" as const }];
+    const state = listedProcesses(meanwhile, { processes: [info("p9")], commands, scripts: [] }, before.processOrder);
+    expect(state.commands).toEqual(commands);
+    expect(state.processes.cut).toMatchObject({ running: false, stopped: true, closed: true });
+    expect(state.processes.done).toMatchObject({ running: false, stopped: false, exitCode: 0, closed: true });
+    expect(state.processes.new).toMatchObject({ running: true, closed: false });
+    expect(state.processOrder).toEqual(["cut", "done", "new", "p9"]);
+  });
+
+  test("an output the user closed stays closed as the list is read again", () => {
+    const closed = withProcess(mergeProcessList(emptyWorkspaceLive, [info("p9")]), "p9", { closed: true });
+    expect(mergeProcessList(closed, [info("p9")]).processes.p9.closed).toBe(true);
   });
 });

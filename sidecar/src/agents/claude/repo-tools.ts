@@ -1,10 +1,11 @@
 // Claude's side of Chauffeur's tools: an in-process MCP server, `chauffeur`, whose tools are always
 // loaded (never behind tool search) and run in the sidecar: the repo tools (story 48), `update_plan`
 // (the agent's plan, counted into the chat's progress) and, but in a delegated chat, `delegate`
-// (story 49), in an exploration `session_ensure` (session-tool.ts), and the board's tools
-// (board-tools.ts), and Chauffeur's browser tools when the chat was given the browser
-// (browser/tools.ts). The chat allows them itself (options.ts, requests.ts): `add_repo` asks the user
-// on its own, whatever the permission mode.
+// (story 49), in an exploration `session_ensure` (session-tool.ts), elsewhere `propose_run_command`
+// (run-command-tool.ts), and the board's tools (board-tools.ts), and Chauffeur's browser tools when
+// the chat was given the browser (browser/tools.ts). The chat allows them itself (options.ts,
+// requests.ts): `add_repo` and `propose_run_command` ask the user on their own, whatever the
+// permission mode.
 
 import { createSdkMcpServer, type McpSdkServerConfigWithInstance, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
@@ -35,6 +36,13 @@ import {
   recordAnswer,
 } from "../propose-tool.ts";
 import { FINISH_RUN, FINISH_RUN_DESCRIPTION, FINISH_RUN_INPUT, finishRun, type FinishToolHost } from "../finish-tool.ts";
+import {
+  PROPOSE_RUN_COMMAND,
+  PROPOSE_RUN_COMMAND_DESCRIPTION,
+  PROPOSE_RUN_COMMAND_INPUT,
+  proposeRunCommand,
+  type RunCommandHost,
+} from "../run-command-tool.ts";
 import { PLAN_STATUSES, recordPlan, UPDATE_PLAN, UPDATE_PLAN_DESCRIPTION, UPDATE_PLAN_STEPS } from "../plan-tool.ts";
 import {
   ADD_REPO,
@@ -56,11 +64,12 @@ import {
 export const REPO_TOOLS_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function claudeRepoTools(
-  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost & ProposeToolsHost & FinishToolHost & { browser?: BrowserCall },
+  host: RepoToolsHost & RunCommandHost & DelegateHost & SessionToolHost & BoardToolsHost & ProposeToolsHost & FinishToolHost & { browser?: BrowserCall },
   requests: PendingRequests,
   options: {
     delegate?: boolean;
     sessionEnsure?: boolean;
+    runCommand?: boolean;
     /** A routine's run: it proposes changes, and says how it went. */
     run?: boolean;
     /** The signal that has a `delegate` call return before its answer (`DelegateOptions.detach`), by the call's id. */
@@ -94,6 +103,17 @@ export function claudeRepoTools(
     { annotations: { readOnlyHint: true, openWorldHint: false } },
   );
   const writes = { annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } };
+  const runCommandTool = tool(
+    PROPOSE_RUN_COMMAND,
+    PROPOSE_RUN_COMMAND_DESCRIPTION,
+    {
+      repo: z.string().describe(PROPOSE_RUN_COMMAND_INPUT.repo),
+      command: z.string().describe(PROPOSE_RUN_COMMAND_INPUT.command),
+      name: z.string().optional().describe(PROPOSE_RUN_COMMAND_INPUT.name),
+    },
+    async (args, extra) => callResult(await proposeRunCommand(host, requests, args, { signal: signalOf(extra) })),
+    writes,
+  );
   const runTools = [
     tool(PROPOSE_CHANGE, PROPOSE_CHANGE_DESCRIPTION, PROPOSE_CHANGE_INPUT.shape, async (args) => callResult(await proposeChange(host, args)), writes),
     tool(RECORD_ANSWER, RECORD_ANSWER_DESCRIPTION, RECORD_ANSWER_INPUT.shape, async (args) => callResult(await recordAnswer(host, args)), writes),
@@ -121,6 +141,7 @@ export function claudeRepoTools(
       ),
       ...(options.delegate ? [delegateTool] : []),
       ...(options.sessionEnsure ? [sessionTool] : []),
+      ...(options.runCommand ? [runCommandTool] : []),
       ...(options.run ? runTools : []),
       ...(host.browser ? browserTools(host.browser) : []),
       tool(READ_BOARD, READ_BOARD_DESCRIPTION, {}, async () => callResult(await readBoard(host)), {

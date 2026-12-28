@@ -376,6 +376,7 @@ fn mirror_workspace(daemon: &Daemon, machine: &Machine, info: &WorkspaceInfo) {
         seen_at: info.seen_at.clone(),
         running_tasks: info.running_tasks,
         board_progress: info.board_progress,
+        failed_setups: info.failed_setups.clone(),
     };
     let backups = info
         .backup

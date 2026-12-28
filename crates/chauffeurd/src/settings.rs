@@ -899,6 +899,8 @@ pub struct RunScript {
     pub name: String,
     pub command: String,
     pub default: bool,
+    /// The user's on this machine, rather than the repo's.
+    pub own: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -948,7 +950,8 @@ impl RepoSettings {
     ///
     /// Layers, first found wins per key: `<clone>/.chauffeur/settings.local.toml`, `user`,
     /// `<worktree>/.chauffeur/settings.toml`, `<clone>/.chauffeur/settings.toml`, then Conductor's
-    /// committed `<worktree>/.conductor/settings.toml`. Conductor's machine-local files are
+    /// committed `<worktree>/.conductor/settings.toml`. The run scripts the user names join the
+    /// repo's, each in place of the one of its name. Conductor's machine-local files are
     /// ignored on purpose: they hold Conductor workarounds (such as the companion worktree
     /// script) that Chauffeur makes unnecessary. Files to copy default to `.worktreeinclude`,
     /// then `.env*`.
@@ -957,32 +960,13 @@ impl RepoSettings {
         worktree: &Path,
         user: Option<&UserScripts>,
     ) -> anyhow::Result<RepoSettings> {
-        let committed = [
-            worktree.join(".conductor/settings.toml"),
-            clone.join(".chauffeur/settings.toml"),
-            worktree.join(".chauffeur/settings.toml"),
-        ];
-        let mut merged = RepoSettings {
-            run_concurrent: true,
-            ..Default::default()
-        };
-        let mut files_set = false;
-        // Lowest priority first: each layer overwrites the keys it sets.
-        for (layer, path) in committed.iter().enumerate() {
-            if let Some(mut raw) = read_layer(path)? {
-                // Conductor knows no sessions: a table of that name there is something else.
-                if layer == 0 {
-                    raw.sessions.clear();
-                }
-                files_set |= merged.apply(raw, path);
-            }
-        }
+        let (mut merged, mut files_set) = Self::committed(clone, worktree)?;
         if let Some(UserScripts(scripts)) = user {
-            merged.apply_scripts(scripts.clone());
+            merged.apply_scripts(scripts.clone(), true);
         }
         let local = clone.join(".chauffeur/settings.local.toml");
         if let Some(raw) = read_layer(&local)? {
-            files_set |= merged.apply(raw, &local);
+            files_set |= merged.apply(raw, &local, true);
         }
         if !files_set {
             let include_file = [
@@ -1004,9 +988,36 @@ impl RepoSettings {
         Ok(merged)
     }
 
-    /// Takes the keys `raw` sets; returns whether it set the files to copy.
-    fn apply(&mut self, raw: RawRepoSettings, path: &Path) -> bool {
-        self.apply_scripts(raw.scripts);
+    /// The layers of `load` that are the repo's, the same for all who work on it; and whether one of
+    /// them sets the files to copy.
+    pub fn committed(clone: &Path, worktree: &Path) -> anyhow::Result<(RepoSettings, bool)> {
+        let files = [
+            worktree.join(".conductor/settings.toml"),
+            clone.join(".chauffeur/settings.toml"),
+            worktree.join(".chauffeur/settings.toml"),
+        ];
+        let mut merged = RepoSettings {
+            run_concurrent: true,
+            ..Default::default()
+        };
+        let mut files_set = false;
+        // Lowest priority first: each layer overwrites the keys it sets.
+        for (layer, path) in files.iter().enumerate() {
+            if let Some(mut raw) = read_layer(path)? {
+                // Conductor knows no sessions: a table of that name there is something else.
+                if layer == 0 {
+                    raw.sessions.clear();
+                }
+                files_set |= merged.apply(raw, path, false);
+            }
+        }
+        Ok((merged, files_set))
+    }
+
+    /// Takes the keys `raw` sets, the user's `own` layer or the repo's; returns whether it set the
+    /// files to copy.
+    fn apply(&mut self, raw: RawRepoSettings, path: &Path, own: bool) -> bool {
+        self.apply_scripts(raw.scripts, own);
         merge_sessions(&mut self.sessions, &raw.sessions);
         self.source = Some(path.to_path_buf());
         let globs = raw
@@ -1022,7 +1033,7 @@ impl RepoSettings {
         }
     }
 
-    fn apply_scripts(&mut self, scripts: RawScripts) {
+    fn apply_scripts(&mut self, scripts: RawScripts, own: bool) {
         if scripts.setup.is_some() {
             self.setup = scripts.setup;
         }
@@ -1032,28 +1043,47 @@ impl RepoSettings {
         if let Some(mode) = scripts.run_mode {
             self.run_concurrent = mode != "nonconcurrent";
         }
-        if let Some(run) = scripts.run {
-            self.run = match run {
-                RawRun::Single(command) => vec![RunScript {
-                    name: "run".into(),
-                    command,
-                    default: true,
-                }],
-                RawRun::Named(entries) => entries
-                    .into_iter()
-                    .filter(|(_, entry)| {
-                        entry
-                            .available_in
-                            .as_ref()
-                            .is_none_or(|places| places.iter().any(|p| p == "local"))
-                    })
-                    .map(|(name, entry)| RunScript {
-                        name,
-                        command: entry.command,
-                        default: entry.default,
-                    })
-                    .collect(),
-            };
+        let named = matches!(scripts.run, Some(RawRun::Named(_)));
+        let run: Vec<RunScript> = match scripts.run {
+            None => return,
+            Some(RawRun::Single(command)) => vec![RunScript {
+                name: "run".into(),
+                command,
+                default: true,
+                own,
+            }],
+            Some(RawRun::Named(entries)) => entries
+                .into_iter()
+                .filter(|(_, entry)| {
+                    entry
+                        .available_in
+                        .as_ref()
+                        .is_none_or(|places| places.iter().any(|p| p == "local"))
+                })
+                .map(|(name, entry)| RunScript {
+                    name,
+                    command: entry.command,
+                    default: entry.default,
+                    own,
+                })
+                .collect(),
+        };
+        // A repo's file says all its scripts, and `run = "…"` is the only one.
+        if !(own && named) {
+            self.run = run;
+            return;
+        }
+        if run.iter().any(|script| script.default) {
+            self.run.iter_mut().for_each(|other| other.default = false);
+        }
+        for mut script in run {
+            match self.run.iter_mut().find(|other| other.name == script.name) {
+                Some(other) => {
+                    script.default |= other.default;
+                    *other = script;
+                }
+                None => self.run.push(script),
+            }
         }
     }
 
@@ -1538,6 +1568,47 @@ available_in = ["cloud"]
         .unwrap();
         let settings = RepoSettings::load(clone.path(), worktree.path(), None).unwrap();
         assert_eq!(settings.setup, None);
+    }
+
+    #[test]
+    fn a_run_script_the_user_names_joins_the_repos_or_replaces_the_one_of_its_name() {
+        let clone = tempfile::tempdir().unwrap();
+        let worktree = tempfile::tempdir().unwrap();
+        let dir = worktree.path().join(".chauffeur");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.toml"),
+            "[scripts.run.admin]\ncommand = \"admin\"\n[scripts.run.dev]\ncommand = \"dev\"\ndefault = true\n",
+        )
+        .unwrap();
+        let run = |own: &str| {
+            let own: UserScripts = toml::from_str(own).unwrap();
+            let settings = RepoSettings::load(clone.path(), worktree.path(), Some(&own)).unwrap();
+            let first = settings.default_run().map(|s| s.name.clone());
+            let all = settings.run.into_iter().map(|s| (s.name, s.command, s.own));
+            (all.collect::<Vec<_>>(), first.unwrap())
+        };
+        let script = |name: &str, command: &str, own| (name.to_string(), command.to_string(), own);
+        assert_eq!(
+            run("[run.dev]\ncommand = \"mine\"\n[run.logs]\ncommand = \"logs\"\n"),
+            (
+                vec![
+                    script("admin", "admin", false),
+                    script("dev", "mine", true),
+                    script("logs", "logs", true),
+                ],
+                "dev".into()
+            )
+        );
+        assert_eq!(
+            run("[run.logs]\ncommand = \"logs\"\ndefault = true\n").1,
+            "logs"
+        );
+        // Conductor's one script, as its import writes it, is still the only one.
+        assert_eq!(
+            run("run = \"only\"\n"),
+            (vec![script("run", "only", true)], "run".into())
+        );
     }
 
     #[test]

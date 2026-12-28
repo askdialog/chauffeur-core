@@ -668,12 +668,12 @@ domTest("a conversation beside another view is read once there is room for it, n
   workspaces.react.unread = true;
   const { asked } = await app(
     render,
-    { workspaces, tab: { react: "processes" }, split: { react: { ...DEFAULT_LAYOUT, side: "chat" } } },
+    { workspaces, tab: { react: "terminal" }, split: { react: { ...DEFAULT_LAYOUT, side: "chat" } } },
     undefined,
     { realView: true, onResize: (measure) => measures.add(measure) },
   );
   await tap(tile("react"));
-  expect([is('[data-view="processes"]'), is('[data-view="chat"]')]).toEqual([true, false]);
+  expect([is('[data-view="terminal"]'), is('[data-view="chat"]')]).toEqual([true, false]);
   expect(asked("workspace.seen")).toEqual([]);
   size.clientWidth = 1200;
   await act(async () => {

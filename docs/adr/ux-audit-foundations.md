@@ -1,7 +1,7 @@
 # Make the interface foundations and recovery paths dependable
 
 - **Date:** 2026-11-16
-- **Status:** accepted
+- **Status:** accepted; the empty Processes view's guidance superseded by [run-button-replaces-processes](run-button-replaces-processes.md)
 
 ## Context
 

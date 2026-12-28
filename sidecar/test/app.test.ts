@@ -327,6 +327,12 @@ describe("the sidecar over JSON-RPC", () => {
     await call("session.respond", { chat_id: "c1", request_id: "r3", response: { type: "elicitation", action: "accept", content: {}, always: true } });
     await call("session.respond", { chat_id: "c1", request_id: "r4", response: { type: "elicitation", action: "cancel" } });
     expect((await call("session.respond", { chat_id: "c1", request_id: "r5", response: { type: "elicitation", action: "maybe" } }))?.error).toMatchObject({ code: -32602 });
+    // A run command goes as the user left it, never as the agent proposed it.
+    const kept = (run_command: object) => call("session.respond", { chat_id: "c1", request_id: "r6", response: { type: "allow", always: false, run_command } });
+    await kept({ command: "npm run admin", keep: "team" });
+    for (const odd of [{ command: "npm run admin" }, { command: "npm run admin", keep: "all" }, { keep: "me" }]) {
+      expect((await kept(odd))?.error).toMatchObject({ code: -32602 });
+    }
     await call("session.configure", { chat_id: "c1", model: "opus", effort: null, permission_mode: "plan" });
     await call("session.interrupt", { chat_id: "c1" });
     expect((await call("session.withdraw", { chat_id: "c1", message_id: "unread" }))?.result).toEqual({ withdrawn: true });
@@ -340,6 +346,7 @@ describe("the sidecar over JSON-RPC", () => {
       'respond:r2:{"type":"deny","message":null}',
       'respond:r3:{"type":"elicitation","action":"accept","content":{},"always":true}',
       'respond:r4:{"type":"elicitation","action":"cancel","content":null,"always":false}',
+      'respond:r6:{"type":"allow","always":false,"run_command":{"command":"npm run admin","keep":"team"}}',
       'configure:{"model":"opus","permissionMode":"plan"}',
       "interrupt",
       "withdraw:unread",

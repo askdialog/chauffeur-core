@@ -330,6 +330,15 @@ pub enum WorkspaceEvent {
     ProcessExited {
         process_id: String,
         exit_code: Option<i32>,
+        /// Someone stopped it (`ProcessInfo::stopped`).
+        #[serde(default)]
+        stopped: bool,
+    },
+    /// A run script answers HTTP, at that place of the workspace's port block, or no longer does.
+    /// Ephemeral: `process.list` gives where each one is.
+    ProcessListening {
+        process_id: String,
+        port_offset: Option<u16>,
     },
     /// Output of a terminal, base64-encoded bytes. Ephemeral: `terminal.snapshot` gives the
     /// scrollback.
@@ -648,6 +657,10 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         rules: Option<Vec<String>>,
+        /// The run command the user kept, as they left it, when a proposed one was allowed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        run_command: Option<crate::model::RunCommandAnswer>,
     },
     TurnEnded {
         /// The run version's completion policy evaluated when this event occurred.

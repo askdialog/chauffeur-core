@@ -301,6 +301,20 @@ domTest("a permission is answered once its conversation shows it, and it alone",
   expect(asked("chat.respond")).toEqual([{ chat: "p", request_id: "ask-q", response: { type: "deny", message: null } }]);
 });
 
+domTest("a proposed run command is kept by the A key as its card shows it, and the key says what it does", import.meta.path, async ({ render, until }) => {
+  const { useRunCommandDraft } = await import("@/state/runCommandDraft");
+  const proposal = { chat_id: "p", request: { type: "permission_request", request_id: "ask-p", tool_name: "mcp__chauffeur__propose_run_command", input: { repo: "web", command: "npm run dev" }, title: "Run web with this command?" } };
+  const { asked } = await open(render, { other: async (method) => (method === "workspace.wait" ? { last_text: "", open_requests: [proposal] } : undefined) });
+  await until(() => document.body.textContent!.includes("Run web: npm run dev"));
+  expect(document.querySelector('[data-testid="inbox-keys"]')!.textContent).toContain("ASave and runDNot now");
+  // Changed on the card, then answered from the list.
+  const run_command = { command: "npm start", keep: "team" as const };
+  await act(async () => useRunCommandDraft.setState({ "ask-p": run_command }));
+  await settle();
+  await press("a");
+  expect(asked("chat.respond")).toEqual([{ chat: "p", request_id: "ask-p", response: { type: "allow", always: false, run_command } }]);
+});
+
 domTest("a key deals with an item only from the list", import.meta.path, async ({ render, until }) => {
   const { asked } = await open(render, {
     beside: (
@@ -773,4 +787,39 @@ domTest("nothing to do says so, with what is at work", import.meta.path, async (
   await open(render, { given: { ...state(), workspaces: { a: ws("a", { activity: "working" }), b: ws("b", { activity: "working" }) }, chats: {} } });
   expect(document.body.textContent).toContain("Nothing waits for you");
   expect(document.body.textContent).toContain("2 workspaces are at work.");
+});
+
+const failedSetup = (ended_at: string) => ({ process_id: "s1", repo: "shop-api", command: "uv sync", exit_code: 2, started_at: "2026-12-27T13:00:00Z", ended_at, tail: ["error: too old"], retrying: false });
+/** Nothing waits but a setup, which failed in two workspaces. */
+const failing = () => ({
+  ...state(),
+  chats: {},
+  workspaces: { other: ws("other"), orders: ws("orders", { failed_setups: [failedSetup("2026-12-27T14:00:00Z")] }), more: ws("more", { failed_setups: [failedSetup("2026-12-27T13:00:14Z")] }) },
+});
+
+domTest("a setup that fails is one line whatever the workspaces, that A marks as seen and Later puts off for good", import.meta.path, async ({ render }) => {
+  const { useApp, asked } = await open(render, { given: failing() });
+  expect(rows()).toHaveLength(1);
+  expect(document.querySelector("[data-inbox-row]")!.getAttribute("aria-label")).toBe("Setup of shop-api failed");
+  expect(document.querySelector('[data-testid="inbox-text"]')!.textContent).toBe("2 workspaces, orders last · its dependencies may be missing");
+  await settle();
+  await press("a");
+  expect(asked("setup.seen")).toEqual([{ repo: "shop-api", command: "uv sync", exit_code: 2 }]);
+  await press("Enter");
+  expect(useApp.getState()).toMatchObject({ page: null, selectedId: "orders" });
+  // Put off with no event to go by: one more workspace where it fails the same way is none.
+  await press("l");
+  await enter();
+  const [later] = asked("inbox.set_later") as { key: string; at?: string }[];
+  expect([later!.key.startsWith("setup:shop-api:"), later!.at]).toEqual([true, undefined]);
+});
+
+domTest("without room beside the list, a setup that failed opens over it, and goes with it", import.meta.path, async ({ render }) => {
+  width = 700;
+  const { useApp } = await open(render, { given: failing() });
+  await act(async () => document.querySelector<HTMLElement>("[data-inbox-row]")!.click());
+  expect(useApp.getState().page).toBe("inbox");
+  expect(document.querySelector("[role=dialog]")!.textContent).toContain("uv sync stopped after 1h 0m, with exit code 2.");
+  await act(async () => useApp.setState({ workspaces: { other: ws("other") } }));
+  expect(document.querySelector("[role=dialog]") === null).toBe(true);
 });

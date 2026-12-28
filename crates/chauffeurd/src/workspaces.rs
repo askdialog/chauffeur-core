@@ -240,6 +240,12 @@ impl WorkspaceManager {
                 .and_then(|_| d.idle_reminders.idle_since(&row.id)),
             backup: crate::cloud_workspace_backup::shown(&d, &row.id, moved_to.is_some())
                 .map(Box::new),
+            failed_setups: crate::setups::failed(
+                &d,
+                &row.id,
+                remote.as_ref().map(|r| r.failed_setups.as_slice()),
+            )?,
+            relayed_ports: moved_to.is_some().then(|| d.relay.ports(&row.id)),
             moved_to,
         })
     }
@@ -2632,35 +2638,60 @@ impl WorkspaceManager {
             let Some(command) = settings.setup else {
                 continue;
             };
-            let spec = ScriptSpec {
-                workspace_id: workspace_id.to_string(),
-                kind: ProcessKind::Setup,
-                repo: Some(worktree.repo.clone()),
-                name: group.map_or_else(
-                    || format!("setup {}", worktree.repo),
-                    |group| format!("setup {} ({group})", worktree.repo),
-                ),
-                command,
-                cwd: PathBuf::from(&worktree.path),
-                env: self.script_env(&row, &worktree)?,
-            };
-            let name = spec.name.clone();
-            started.push(name);
-            match d.procs.spawn_setup(spec) {
-                Ok(_) => {}
-                Err(error) => self.warn(
+            let name = group.map_or_else(
+                || format!("setup {}", worktree.repo),
+                |group| format!("setup {} ({group})", worktree.repo),
+            );
+            started.push(name.clone());
+            if let Err(error) = self.start_setup(&row, &worktree, name, command) {
+                self.warn(
                     workspace_id,
                     format!("setup of {}: {error:#}", worktree.repo),
-                ),
+                );
             }
         }
         Ok(started)
     }
 
+    /// Starts a worktree's setup, unless it runs already, and keeps how it ends.
+    fn start_setup(
+        &self,
+        row: &WorkspaceRow,
+        worktree: &WorktreeRow,
+        name: String,
+        command: String,
+    ) -> Result<ProcessInfo> {
+        let d = self.d();
+        let folder = PathBuf::from(&worktree.path);
+        let (setup, started) = d.procs.spawn_once(ScriptSpec {
+            workspace_id: row.id.clone(),
+            kind: ProcessKind::Setup,
+            repo: Some(worktree.repo.clone()),
+            name,
+            command,
+            cwd: folder.clone(),
+            env: self.script_env(row, worktree)?,
+        })?;
+        if started {
+            crate::setups::follow(&d, &setup, &folder);
+        }
+        Ok(setup)
+    }
+
+    /// The workspace's own worktree of `repo`.
+    pub(crate) fn worktree_of(&self, row: &WorkspaceRow, repo: &str) -> Result<WorktreeRow> {
+        self.d()
+            .store
+            .worktrees_of(&row.id)?
+            .into_iter()
+            .find(|w| !w.removed && w.origin == WorktreeOrigin::Workspace && w.repo == repo)
+            .ok_or_else(|| Error::not_found(format!("repo {repo} in {}", row.slug)))
+    }
+
     pub fn processes(&self, key: &str) -> Result<ProcessesResult> {
         let d = self.d();
         let row = self.row(key)?;
-        let mut scripts = Vec::new();
+        let mut commands = Vec::new();
         for worktree in d.store.worktrees_of(&row.id)? {
             if worktree.removed || worktree.origin != WorktreeOrigin::Workspace {
                 continue;
@@ -2672,16 +2703,13 @@ impl WorkspaceManager {
                     Path::new(&worktree.path),
                 )
                 .unwrap_or_default();
-            scripts.extend(
-                settings
-                    .run
-                    .iter()
-                    .map(|s| format!("{}:{}", worktree.repo, s.name)),
-            );
+            commands.extend(crate::run_commands::of(&worktree.repo, &settings));
         }
+        let scripts = commands.iter().map(|c| format!("{}:{}", c.repo, c.name));
         Ok(ProcessesResult {
-            processes: d.procs.list(&row.id),
-            scripts,
+            processes: crate::setups::processes(&d, &row.id)?,
+            scripts: scripts.collect(),
+            commands,
         })
     }
 
@@ -2697,12 +2725,9 @@ impl WorkspaceManager {
                 row.slug
             )));
         }
-        let previous = d.procs.get(process_id).filter(|p| p.workspace_id == row.id && p.kind == ProcessKind::Setup)
+        let (previous, cwd) = crate::setups::find(&d, process_id)?
+            .filter(|(setup, _)| setup.workspace_id == row.id)
             .ok_or_else(|| Error::not_found("The setup process is no longer available; run the repo's setup in its worktree terminal"))?;
-        let cwd = d
-            .procs
-            .directory(process_id)
-            .ok_or_else(|| Error::not_found("setup directory"))?;
         let worktree = d
             .store
             .worktrees_of(&row.id)?
@@ -2717,22 +2742,20 @@ impl WorkspaceManager {
         let command = settings
             .setup
             .ok_or_else(|| Error::not_found(format!("setup of {}", worktree.repo)))?;
-        Ok(d.procs.spawn_setup(ScriptSpec {
-            workspace_id: row.id.clone(),
-            kind: ProcessKind::Setup,
-            repo: Some(worktree.repo.clone()),
-            name: previous.name,
-            command,
-            cwd,
-            env: self.script_env(&row, &worktree)?,
-        })?)
+        let setup = self.start_setup(&row, &worktree, previous.name, command)?;
+        // It runs again: whoever shows that it failed says so.
+        self.publish(&row.id);
+        Ok(setup)
     }
 
+    /// Starts a repo's run script, its default one when none is named. `read` is the command the
+    /// user read: another conversation may have changed the script since.
     pub async fn run_script(
         &self,
         key: &str,
         repo: &str,
         name: Option<&str>,
+        read: Option<&str>,
     ) -> Result<ProcessInfo> {
         let d = self.d();
         let row = self.row(key)?;
@@ -2744,12 +2767,7 @@ impl WorkspaceManager {
                 row.state.as_str()
             )));
         }
-        let worktree = d
-            .store
-            .worktrees_of(&row.id)?
-            .into_iter()
-            .find(|w| !w.removed && w.origin == WorktreeOrigin::Workspace && w.repo == repo)
-            .ok_or_else(|| Error::not_found(format!("repo {repo} in {}", row.slug)))?;
+        let worktree = self.worktree_of(&row, repo)?;
         let settings = self.repo_settings(
             &worktree.repo,
             Path::new(&worktree.clone_path),
@@ -2766,6 +2784,12 @@ impl WorkspaceManager {
             ))
         })?
         .clone();
+        if read.is_some_and(|read| read != script.command) {
+            return Err(Error::Conflict(format!(
+                "{} of {repo} now runs `{}`: read it before you run it",
+                script.name, script.command
+            )));
+        }
         if !settings.run_concurrent {
             for other in d.procs.running_runs_of_repo(repo) {
                 d.procs.stop(&other.id).await;
@@ -2780,7 +2804,21 @@ impl WorkspaceManager {
             cwd: PathBuf::from(&worktree.path),
             env: self.script_env(&row, &worktree)?,
         };
-        Ok(d.procs.spawn(spec)?)
+        let (run, started) = d.procs.spawn_once(spec)?;
+        if !started {
+            return Err(Error::Conflict(format!(
+                "{} of {repo} already runs in {}: stop it first",
+                script.name, row.slug
+            )));
+        }
+        if let Some(block) = d.store.port_block(&row.id)? {
+            tokio::spawn(crate::workspace_previews::follow(
+                d.clone(),
+                run.id.clone(),
+                block,
+            ));
+        }
+        Ok(run)
     }
 
     // --- repos and agent worktrees ---
@@ -2842,15 +2880,7 @@ impl WorkspaceManager {
             .filter(|_| !row.explore);
         let started = setup.is_some();
         if let Some(command) = setup {
-            d.procs.spawn(ScriptSpec {
-                workspace_id: row.id.clone(),
-                kind: ProcessKind::Setup,
-                repo: Some(repo.to_string()),
-                name: format!("setup {repo}"),
-                command,
-                cwd: path.clone(),
-                env: self.script_env(&row, &worktree)?,
-            })?;
+            self.start_setup(&row, &worktree, format!("setup {repo}"), command)?;
         }
         self.publish(&row.id);
         // In the background: closing the other chats' idle sessions need not delay the caller
@@ -3335,6 +3365,7 @@ impl WorkspaceManager {
         }
         d.store.release_port_blocks(&row.id)?;
         d.procs.forget_workspace(&row.id);
+        crate::setups::forget(&d, &row.id)?;
 
         if errors.is_empty() || (force && !leftovers) {
             for error in &errors {

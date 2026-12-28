@@ -7,8 +7,9 @@ import { create } from "zustand";
 import { runText } from "@/lib/automations";
 import { goWithout } from "@/lib/awaitedLogins";
 import { bannerText, plainText } from "@/lib/bannerText";
+import { PROPOSE_RUN_COMMAND_TOOL } from "@/lib/chat";
 import { workspaceName } from "@/lib/format";
-import { canPutOff, type ChatInboxItem, conversationOf, inboxCount, type InboxItem, inboxOf, isBack, minutesText, type ProposalItem, remindedOf, reminderKey, runOf } from "@/lib/inbox";
+import { canPutOff, type ChatInboxItem, conversationOf, eventOf, inboxCount, type InboxItem, inboxOf, isBack, minutesText, type ProposalItem, remindedOf, reminderKey, runOf } from "@/lib/inbox";
 import { momentText } from "@/lib/later";
 import { excerpt } from "@/lib/mentions";
 import { errorMessage } from "@/lib/rpc";
@@ -29,6 +30,8 @@ import {
   upsertRoutine,
   useApp,
 } from "./app";
+import { setupSeen } from "./run";
+import { useRunCommandDraft } from "./runCommandDraft";
 import { type Listed, useReadListed, useSaid } from "./said";
 
 export const useInbox = () => useApp(inboxOf);
@@ -65,6 +68,11 @@ export function lineOf(item: InboxItem, said: string | null): string {
       return item.error ? `Blocked: ${item.error}` : "Blocked";
     case "login":
       return `Expired: ${goWithout(item.routines)}`;
+    case "setup": {
+      if (item.setup.retrying) return `Runs again in ${workspaceName(item.last)}`;
+      const where = item.workspaces > 1 ? `${item.workspaces} workspaces, ${workspaceName(item.last)} last` : workspaceName(item.last);
+      return `${where} · its dependencies may be missing`;
+    }
     case "routine":
       return item.routine.error ?? "It could not start";
     case "review_start":
@@ -90,6 +98,12 @@ export const ASKED = "You asked to be reminded";
 /** Whether what the conversation asks is a permission, rather than a question. */
 export const useAsksPermission = (item: InboxItem): boolean => useItemSaid(item)?.open_requests[0]?.request.type === "permission_request";
 
+/** Whether it is to keep and run a command: a yes is for good, not for one call. */
+export function useProposesRun(item: InboxItem): boolean {
+  const asked = useItemSaid(item)?.open_requests[0]?.request;
+  return asked?.type === "permission_request" && asked.tool_name === PROPOSE_RUN_COMMAND_TOOL;
+}
+
 // --- what the user does with one ---
 
 /** Opens the item where it lives. */
@@ -99,6 +113,7 @@ export function openItem(item: InboxItem) {
   // Several wait for it: the page lists them.
   if (item.kind === "login") return item.routines.length > 1 ? showPage("automations") : openAutomation(item.routines[0]!.id);
   if (item.kind === "routine" || item.kind === "proposal") return openAutomation(item.routine.id);
+  if (item.kind === "setup") return selectWorkspace(item.last.id);
   // A review's conversation is no row of the sidebar.
   if (item.workspace.daily_review_date && item.chat) {
     openReviewConversation(item.workspace.id, item.chat).catch((error) => toast(`Could not open it: ${errorMessage(error)}`, "error"));
@@ -118,9 +133,10 @@ export async function startReview() {
   }
 }
 
-/** False when the answer did not reach the agent. */
+/** Answers as the card would with what it shows; false when the answer did not reach the agent. */
 export async function answerPermission(item: ChatInboxItem, request: string, allow: boolean): Promise<boolean> {
-  const response: RequestResponse = allow ? { type: "allow", always: false } : { type: "deny", message: null };
+  const run_command = useRunCommandDraft.getState()[request];
+  const response: RequestResponse = allow ? { type: "allow", always: false, ...(run_command ? { run_command } : {}) } : { type: "deny", message: null };
   try {
     await client.call("chat.respond", { chat: item.chat!, request_id: request, response });
     return true;
@@ -158,6 +174,7 @@ export async function decideProposal({ routine, proposal }: Pick<ProposalItem, "
 /** Takes an item out of the list without opening it: the user read what it says. */
 export function markItemSeen(item: InboxItem) {
   if (item.kind === "mention") void markMentionSeen(item.mention.id);
+  else if (item.kind === "setup") void setupSeen(item.setup);
   else if (item.kind === "finished" || item.kind === "failed") void setUnread(item.workspace.id, false);
   const about = conversationOf(item);
   if (about) void remindersDone(about.workspace, about.chat);
@@ -169,7 +186,7 @@ const remindersDone = (workspace: string, chat: string | null) =>
 
 /** Takes an item out of the list until a moment, or until something new happens to it. */
 export async function putOff(item: InboxItem, until: Date) {
-  if (canPutOff(item)) await keep(item.key, { at: item.at, until: until.toISOString() }, `${itemName(item)} comes back ${momentText(until, new Date())}`);
+  if (canPutOff(item)) await keep(item.key, { at: eventOf(item), until: until.toISOString() }, `${itemName(item)} comes back ${momentText(until, new Date())}`);
 }
 
 /** What the user is to be reminded of: a workspace, or one of its conversations. */
@@ -231,6 +248,8 @@ export function itemName(item: InboxItem): string {
     case "routine":
     case "proposal":
       return item.routine.spec.name;
+    case "setup":
+      return `Setup of ${item.setup.repo} failed`;
     default:
       return item.routine?.spec.name || workspaceName(item.workspace);
   }

@@ -20,6 +20,8 @@ import type {
   ToolDelegateResult,
   ToolDelegateStarted,
   ToolListReposResult,
+  ToolSaveRunCommandParams,
+  ToolSaveRunCommandResult,
   LoginSessionInfo,
   Board,
   BoardOp,
@@ -81,6 +83,16 @@ export class FakeHost implements SessionHost {
     if (this.addRepoError) throw this.addRepoError;
     this.added.push(repo);
     return { path: `/workspaces/w/${repo}`, branch: "tester/w", setup: true };
+  }
+
+  /** The run commands kept, and the daemon's refusal. */
+  readonly runCommands: Array<Omit<ToolSaveRunCommandParams, "chat_id">> = [];
+  runCommandError: Error | undefined;
+
+  async saveRunCommand(command: Omit<ToolSaveRunCommandParams, "chat_id">): Promise<ToolSaveRunCommandResult> {
+    if (this.runCommandError) throw this.runCommandError;
+    this.runCommands.push(command);
+    return { name: command.name ?? "dev", file: command.keep === "team" ? `${command.repo}/.chauffeur/settings.toml` : null };
   }
 
   /** The sessions asked for, and what the daemon answers (a declined login: an error). */

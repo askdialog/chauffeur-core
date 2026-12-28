@@ -23,6 +23,7 @@ import { DESIGN_BROWSER, designBrowserCommand } from "../design-browser.ts";
 import { PendingRequests, type Outcome } from "../pending.ts";
 import { endLeaving } from "../turn-end.ts";
 import { CHAUFFEUR_TOOLS, TOOLS_DESCRIPTION } from "../repo-tools.ts";
+import { proposesRunCommands } from "../run-command-tool.ts";
 import type { AcpConnection, SpawnAcp } from "../acp/connection.ts";
 import { AcpEventMapper, describe, type AcpToolCall } from "../acp/events.ts";
 import { decide } from "../acp/permissions.ts";
@@ -318,6 +319,7 @@ export class VibeSession implements AgentSession {
       TOOLS_DESCRIPTION,
       vibeChauffeurTools(this.host, this.requests, {
         delegate: !!this.params.delegate,
+        runCommand: proposesRunCommands(this.params),
         run: !!this.params.automation,
         interrupted: () => this.interruption.signal,
         followUp: (text) => this.followUp(text),

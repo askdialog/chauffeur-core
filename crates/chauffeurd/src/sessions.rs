@@ -359,6 +359,7 @@ impl Sessions {
                     request_id: request.id.clone(),
                     outcome: resolved.into(),
                     rules: None,
+                    run_command: None,
                 },
             );
             request.outcome.send_replace(Some(outcome));

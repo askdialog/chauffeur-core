@@ -68,6 +68,7 @@ function categoryOf(item: InboxItem): BannerCategory | undefined {
     case "failed":
     case "routine":
     case "review_start":
+    case "setup":
       return "failed";
     case "finished":
     case "proposal":
@@ -87,7 +88,7 @@ async function bannerOf(item: InboxItem, chat: ChatInfo | undefined): Promise<Ba
   if (item.kind === "mention") return { title: "Chauffeur", body: mentionText(item.mention), target: { mention: item.mention.id } };
   const title = itemName(item);
   const about = conversationOf(item);
-  const target = about ? { workspace: about.workspace, chat: about.chat ?? undefined } : undefined;
+  const target = about ? { workspace: about.workspace, chat: about.chat ?? undefined } : item.kind === "setup" ? { workspace: item.last.id } : undefined;
   if (!chat || item.kind === "blocked") return { title, body: lineOf(item, null), target };
   const said = await chatBanner(chat, item.kind === "request" ? "needs_input" : item.kind === "failed" ? "failed" : "finished", item.kind === "reminder" ? ASKED : undefined);
   return said && { title, ...said, target };

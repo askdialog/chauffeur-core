@@ -8,8 +8,8 @@ use anyhow::Context;
 use chauffeur_protocol::board::{Board, BoardOp, BoardUpdateParams};
 use chauffeur_protocol::client::{
     CommentAuthor, ConfigureChatParams, ContextDetail, ContextUsageResult, CreateChatParams,
-    LoginSessionEnsureParams, LoginSessionInfo, QueueItem, ShellResult, SubagentMessagesParams,
-    SubagentMessagesResult, WithdrawMessageResult,
+    KeepFor, LoginSessionEnsureParams, LoginSessionInfo, QueueItem, SaveRunCommandParams,
+    ShellResult, SubagentMessagesParams, SubagentMessagesResult, WithdrawMessageResult,
 };
 use chauffeur_protocol::events::{
     ChatEvent, CompactionBy, ConflictingPr, ContextCategoryKind, ContextCompaction, ContextUsage,
@@ -31,7 +31,8 @@ use chauffeur_protocol::sidecar::{
     SessionRespondParams, SessionSendParams, SessionStartParams, SessionStartResult,
     SessionTaskParams, SessionWithdrawParams, SessionWithdrawResult, SidecarCall,
     ToolAddRepoResult, ToolDelegateChildParams, ToolDelegateParams, ToolDelegateResult,
-    ToolDelegateStarted, ToolListReposResult, ToolRepo,
+    ToolDelegateStarted, ToolListReposResult, ToolRepo, ToolSaveRunCommandParams,
+    ToolSaveRunCommandResult,
 };
 
 use crate::events::Activity;
@@ -3201,6 +3202,7 @@ impl ChatManager {
                     request_id,
                     outcome: "cancelled".into(),
                     rules: None,
+                    run_command: None,
                 },
             );
         }
@@ -4950,6 +4952,52 @@ impl ChatManager {
         })
     }
 
+    /// The agent's `propose_run_command` tool, once the user said yes: the command is kept as they
+    /// left it, and runs. Refused in a design chat, which has no such tool.
+    pub async fn tool_save_run_command(
+        &self,
+        params: ToolSaveRunCommandParams,
+    ) -> Result<ToolSaveRunCommandResult> {
+        let d = self.d();
+        let chat = self.current(&params.chat_id)?;
+        if chat.kind == ChatKind::Design {
+            return Err(Error::Conflict("a design chat runs no repo".into()));
+        }
+        let saved = crate::run_commands::save(
+            &d,
+            &SaveRunCommandParams {
+                workspace: chat.workspace_id.clone(),
+                repo: params.repo,
+                name: params.name,
+                command: params.command,
+                keep: params.keep,
+            },
+        )?;
+        let row = d.workspaces.row(&chat.workspace_id)?;
+        let worktree = d.workspaces.worktree_of(&row, &saved.repo)?;
+        let file =
+            (saved.keep == KeepFor::Team).then(|| crate::run_commands::file_in(&worktree.path));
+        // It runs already as the user wants it, or gives its place to what they approved.
+        let name = format!("{}:{}", saved.repo, saved.name);
+        let running = d.procs.running_run(&row.id, &name);
+        if running
+            .as_ref()
+            .is_none_or(|run| run.command != saved.command)
+        {
+            if let Some(run) = running {
+                d.procs.stop(&run.id).await;
+            }
+            let read = Some(saved.command.as_str());
+            d.workspaces
+                .run_script(&row.id, &saved.repo, Some(&saved.name), read)
+                .await?;
+        }
+        Ok(ToolSaveRunCommandResult {
+            name: saved.name,
+            file,
+        })
+    }
+
     /// The agent's `read_board` tool: the board of the chat's workspace. Refused in a design
     /// chat, which has no such tool.
     pub fn tool_read_board(&self, chat_id: &str) -> Result<Board> {
@@ -6667,6 +6715,7 @@ mod tests {
             request_id: id.into(),
             outcome: "allowed".into(),
             rules: rules.map(|r| r.into_iter().map(String::from).collect()),
+            run_command: None,
         };
         bus.chat(
             "w",

@@ -19,13 +19,14 @@ import {
 import { fromVimEditor } from "@/lib/keys";
 import { labelOf, pressed } from "@/lib/shortcuts";
 import { canLeaveInbox, leaveInbox, loadReviews, useApp } from "@/state/app";
-import { answerPermission, decideProposal, markItemSeen, openItem, useInbox, useReadItems } from "@/state/inbox";
+import { answerPermission, decideProposal, itemName, markItemSeen, openItem, useInbox, useProposesRun, useReadItems } from "@/state/inbox";
 import { useTransfers } from "@/state/transfers";
 import { LaterMenu } from "../LaterMenu";
-import { cx, EmptyState, Kbd } from "../ui";
+import { cx, EmptyState, Kbd, Modal } from "../ui";
 import { useAtLeast } from "../useAtLeast";
 import { InboxDetail } from "./InboxDetail";
 import { InboxRow } from "./InboxRow";
+import { SetupBrief } from "./SetupBrief";
 
 const GROUPS: Record<InboxGroup, string> = { waiting: "Waiting for you", decide: "To decide", look: "To look at" };
 const FILTERS: Record<InboxFilter, string> = { agents: "Agents", automations: "Automations", team: "Team" };
@@ -83,6 +84,11 @@ export function InboxPage() {
     opened.current = true;
   }, []);
 
+  /** A setup lives nowhere but here: without room beside the list, it opens over it. */
+  const [alone, setAlone] = useState<string | null>(null);
+  const setup = items.find((one) => one.kind === "setup" && one.key === alone);
+  const open = (one: InboxItem) => (one.kind === "setup" && !beside ? setAlone(one.key) : openItem(one));
+
   const [replying, setReplying] = useState<string | null>(null);
   const pick = (next: InboxItem | undefined) => {
     if (!next) return;
@@ -136,7 +142,7 @@ export function InboxPage() {
     if (pressedKey === "enter") {
       const control = target?.closest?.("button, a");
       if (control && !control.hasAttribute("data-inbox-row")) return false;
-      openItem(item);
+      open(item);
       return true;
     }
     if (pressedKey === "r" && answersIn(item)) {
@@ -244,7 +250,8 @@ export function InboxPage() {
                           key={one.key}
                           item={one}
                           selected={one === item}
-                          onPick={() => (beside ? pick(one) : openItem(one))}
+                          onPick={() => (beside ? pick(one) : open(one))}
+                          onOpen={() => open(one)}
                           onAnswer={() => reply(one)}
                           onLater={() => askWhen(one)}
                         />
@@ -271,6 +278,11 @@ export function InboxPage() {
             </div>
           )}
           {later && <LaterMenu item={later.item} anchor={later.under} onClose={() => setLater(null)} />}
+          {setup?.kind === "setup" && !beside && (
+            <Modal open onClose={() => setAlone(null)} title={itemName(setup)} width={480}>
+              <SetupBrief item={setup} />
+            </Modal>
+          )}
         </div>
       ) : (
         <NothingWaits />
@@ -300,17 +312,18 @@ function isWriting(item: InboxItem): boolean {
 
 /** `permission` and `proposal`: whether a key may answer the one shown. `back`: whether something showed before the Inbox. */
 function KeyHints({ item, permission, proposal, inside, back }: { item: InboxItem; permission: boolean; proposal: boolean; inside: boolean; back: boolean }) {
+  const runs = useProposesRun(item);
   const hints: Array<[string[], string] | false> = inside
     ? [[[labelOf("inbox.show")], "Back to the list"]]
     : [
         [["J", "K"], "Move"],
         [["↵"], "Open"],
-        permission && [["A"], "Allow once"],
-        permission && [["D"], "Deny"],
+        permission && [["A"], runs ? "Save and run" : "Allow once"],
+        permission && [["D"], runs ? "Not now" : "Deny"],
         proposal && [["A"], "Accept"],
         proposal && [["D"], "Decline"],
         answersIn(item) && [["R"], "Reply"],
-        ["finished", "failed", "mention", "reminder"].includes(item.kind) && [["A"], "Mark as seen"],
+        ["finished", "failed", "setup", "mention", "reminder"].includes(item.kind) && [["A"], "Mark as seen"],
         canPutOff(item) && [["L"], "Later"],
         back && [["Esc"], "Back"],
       ];

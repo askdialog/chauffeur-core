@@ -2,13 +2,14 @@ import type { OpenApp, TerminalInfo, WorkspaceInfo } from "@chauffeur/protocol";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { Copy, ListX, Pencil, Plus, SquareTerminal, X } from "lucide-react";
+import { Copy, ListX, Pencil, Play, Plus, SquareTerminal, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { base64ToBytes, workspaceRepos } from "@/lib/format";
 import { stepTab } from "@/lib/keys";
 import { onMenuAction } from "@/lib/native";
 import { forApp, onceIn, terminalTabKey } from "@/lib/shortcuts";
 import { errorMessage, isNotImplemented } from "@/lib/rpc";
+import { outputsOf } from "@/lib/runCommands";
 import { type TerminalClose, closeToConfirm } from "@/lib/terminalClose";
 import { shellSequence } from "@/lib/terminalKeys";
 import { OutputSplicer } from "@/lib/terminalSplice";
@@ -20,11 +21,12 @@ import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import { movedBefore } from "@/lib/tabDrag";
 import { ConfirmTerminalClose } from "./ConfirmTerminalClose";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
+import { RunOutput } from "./run/ScriptOutput";
 import { Button, cx, EmptyState, IconButton, Select, Spinner } from "./ui";
 import { useTabDrag } from "./useTabDrag";
 
-/** The last `terminalRequest` run: nonces only grow, so a panel mounted again never runs one twice. */
-let lastRequest = 0;
+/** The last `terminalRequest` answered, by workspace: nonces only grow, so a panel mounted again never runs one twice. */
+const lastRequest: Record<string, number> = {};
 
 export function TerminalPanel({
   workspace,
@@ -39,7 +41,17 @@ export function TerminalPanel({
   inUse: boolean;
 }) {
   const [terminals, setTerminals] = useState<TerminalInfo[] | null>(null);
-  const [active, setActive] = useState<string | null>(null);
+  const processes = useWorkspaceSelector(session, (s) => s.processes);
+  const processOrder = useWorkspaceSelector(session, (s) => s.processOrder);
+  // What run commands say, before the terminals: read here, and stopped from the Run button.
+  const outputs = outputsOf({ processes, processOrder });
+  const repos = workspaceRepos(workspace);
+  const outputName = ({ name, repo }: (typeof outputs)[number]) => (repos.length > 1 || !repo ? name : name.slice(repo.length + 1));
+  /** The terminal or the output shown: the one asked for while it is there. */
+  const [chosen, setActive] = useState<string | null>(null);
+  const tabs = [...outputs, ...(terminals ?? [])].map(({ id }) => id);
+  const active = chosen !== null && tabs.includes(chosen) ? chosen : (terminals?.[0]?.id ?? tabs[0] ?? null);
+  const shownOutput = outputs.find(({ id }) => id === active);
   const [error, setError] = useState<{ message: string; notImplemented: boolean } | null>(null);
   const [repo, setRepo] = useState<string>("");
   const [opening, setOpening] = useState(false);
@@ -51,10 +63,11 @@ export function TerminalPanel({
   const ready = workspace.state === "ready";
   const activity = useWorkspaceSelector(session, (s) => s.terminals);
 
+  const viewed = visible && !shownOutput ? active : null;
   useEffect(() => {
-    session.viewTerminal(visible ? active : null);
+    session.viewTerminal(viewed);
     return () => session.viewTerminal(null);
-  }, [session, visible, active]);
+  }, [session, viewed]);
 
   const strip = useRef<HTMLDivElement>(null);
   const tabDrag = useTabDrag({
@@ -80,9 +93,6 @@ export function TerminalPanel({
       setTerminals(result.terminals);
       session.listTerminals(result.terminals);
       setError(null);
-      setActive((current) =>
-        current && result.terminals.some((t) => t.id === current) ? current : (result.terminals[0]?.id ?? null),
-      );
     } catch (err) {
       setError({ message: errorMessage(err), notImplemented: isNotImplemented(err) });
       setTerminals([]);
@@ -95,25 +105,25 @@ export function TerminalPanel({
 
   const autoOpened = useRef(false);
 
-  // A login to redo in a terminal (an agent's, an MCP server's), asked from elsewhere in the app.
+  // Asked from elsewhere in the app: a login to redo in a terminal (an agent's, an MCP server's), or a
+  // run command's output to show.
   const request = useApp((s) => s.terminalRequest[workspace.id]);
   useEffect(() => {
-    if (!request || request.nonce <= lastRequest || !ready) return;
-    lastRequest = request.nonce;
-    void open(request.command);
+    if (!request || request.nonce <= (lastRequest[workspace.id] ?? 0) || !ready) return;
+    lastRequest[workspace.id] = request.nonce;
+    if ("command" in request) return void open(request.command);
+    // The user came for it, not to type.
+    autoOpened.current = true;
+    setActive(request.output);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per request
   }, [request, ready]);
 
-  // The first time the tab is shown with no terminal, one opens: the user came here to type.
+  // The first time the tab is shown with nothing in it, a terminal opens: the user came here to type.
   // Once only, so closing every terminal afterwards leaves the tab empty as asked.
   useEffect(() => {
     if (autoOpened.current || !visible || !ready || terminals === null || error) return;
-    if (terminals.length > 0) {
-      autoOpened.current = true;
-      return;
-    }
     autoOpened.current = true;
-    void open();
+    if (tabs.length === 0) void open();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the list is known
   }, [visible, ready, terminals, error]);
 
@@ -159,9 +169,14 @@ export function TerminalPanel({
     else void Promise.all(ids.map(close));
   };
 
+  const closeOutput = (output: (typeof outputs)[number]) => {
+    if (output.running) toast(`${outputName(output)} still runs: stop it with the Run button`);
+    else session.closeOutput(output.id);
+  };
+
   const step = useRef<(step: 1 | -1) => void>(() => {});
   step.current = (by) => {
-    const target = stepTab((terminals ?? []).map((t) => t.id), active, by);
+    const target = stepTab(tabs, active, by);
     if (target) setActive(target);
   };
   // ⌘T opens a terminal and ⌘W closes the one shown (Ctrl+Shift+T and Ctrl+Shift+W outside macOS),
@@ -169,7 +184,8 @@ export function TerminalPanel({
   const tabAction = useRef<(action: "new" | "close") => void>(() => {});
   tabAction.current = (action) => {
     if (action === "close") {
-      if (active) requestClose([active]);
+      if (shownOutput) closeOutput(shownOutput);
+      else if (active) requestClose([active]);
     } else if (ready && !opening) void open();
   };
   useEffect(() => {
@@ -254,9 +270,9 @@ export function TerminalPanel({
     );
   };
 
-  const repoOptions = [{ value: "", label: "Workspace folder" }, ...workspaceRepos(workspace).map((r) => ({ value: r, label: r }))];
+  const repoOptions = [{ value: "", label: "Workspace folder" }, ...repos.map((r) => ({ value: r, label: r }))];
 
-  if (error && (terminals?.length ?? 0) === 0) {
+  if (error && tabs.length === 0) {
     return (
       <EmptyState icon={<SquareTerminal size={22} />} title={error.notImplemented ? "Terminals are not available yet" : "Could not list terminals"}>
         {error.notImplemented ? "The daemon does not implement terminal.* yet." : error.message}
@@ -272,6 +288,23 @@ export function TerminalPanel({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-8 shrink-0 items-center gap-0.5 border-b border-line px-3">
+        {outputs.map((output) => (
+          <div
+            key={output.id}
+            data-output-tab={outputName(output)}
+            className={cx("group flex h-6 shrink-0 items-center gap-1 rounded-md pr-2 pl-2 text-[12px]", output.id === active ? "bg-hover text-fg" : "text-muted hover:bg-hover/60")}
+          >
+            <button onClick={() => setActive(output.id)} title={`Output of ${outputName(output)}`} aria-pressed={output.id === active} className="flex items-center gap-1.5 whitespace-nowrap">
+              <Play size={9} fill="currentColor" className={output.running ? "text-success" : output.exitCode === 0 ? "text-faint" : "text-danger"} />
+              {outputName(output)}
+            </button>
+            {!output.running && (
+              <IconButton title="Close output" className="-mr-1.5 h-5 w-5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100" onClick={() => closeOutput(output)}>
+                <X size={11} />
+              </IconButton>
+            )}
+          </div>
+        ))}
         <div
           ref={strip}
           className="flex min-w-0 select-none items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -357,14 +390,21 @@ export function TerminalPanel({
         />
       )}
       <div className="relative min-h-0 flex-1 bg-[var(--terminal-bg)]">
+        {shownOutput && (
+          <div className="absolute inset-0 z-[1]">
+            <RunOutput key={shownOutput.id} process={shownOutput} name={outputName(shownOutput)} />
+          </div>
+        )}
         {terminals == null ? (
           <div className="flex h-full items-center justify-center text-faint">
             <Spinner />
           </div>
         ) : terminals.length === 0 ? (
-          <EmptyState icon={<SquareTerminal size={22} />} title="No terminal">
-            {ready ? "Open a terminal in the workspace folder or in one of its repos." : "This workspace is not ready."}
-          </EmptyState>
+          !shownOutput && (
+            <EmptyState icon={<SquareTerminal size={22} />} title="No terminal">
+              {ready ? "Open a terminal in the workspace folder or in one of its repos." : "This workspace is not ready."}
+            </EmptyState>
+          )
         ) : (
           terminals.map((terminal) => (
             <div key={terminal.id} className={cx("absolute inset-0", terminal.id !== active && "invisible")}>

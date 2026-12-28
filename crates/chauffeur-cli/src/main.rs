@@ -1870,7 +1870,10 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                         .unwrap_or(serde_json::Value::Null),
                     always,
                 },
-                Reply::Allow { always } => RequestResponse::Allow { always },
+                Reply::Allow { always } => RequestResponse::Allow {
+                    always,
+                    run_command: None,
+                },
                 Reply::Deny { message } => RequestResponse::Deny { message },
                 Reply::Answer { pairs } => {
                     let mut answers = BTreeMap::new();
@@ -2072,6 +2075,7 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                     workspace,
                     repo,
                     name: script,
+                    command: None,
                 }))
                 .await?;
             print_or(json, &result, || render::process_line(&result));
@@ -3458,6 +3462,8 @@ mod tests {
             house_position: None,
             running_tasks: 0,
             board_progress: None,
+            failed_setups: Vec::new(),
+            relayed_ports: None,
             section_id: None,
             section: None,
             moved_to: None,

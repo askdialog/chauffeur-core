@@ -45,7 +45,7 @@ pub struct ProcessManager {
     execution: crate::workspace_execution::ExecutionGate,
     env: ShellEnv,
     procs: Arc<Mutex<HashMap<String, Proc>>>,
-    setup_start: Arc<Mutex<()>>,
+    starting: Arc<Mutex<()>>,
 }
 
 struct Proc {
@@ -79,7 +79,7 @@ impl ProcessManager {
             execution,
             env,
             procs: Arc::default(),
-            setup_start: Arc::default(),
+            starting: Arc::default(),
         }
     }
 
@@ -91,19 +91,46 @@ impl ProcessManager {
             .map(|process| process.cwd.clone())
     }
 
-    /// A setup already running in this exact worktree is returned, never started twice.
-    pub fn spawn_setup(&self, spec: ScriptSpec) -> anyhow::Result<ProcessInfo> {
-        anyhow::ensure!(spec.kind == ProcessKind::Setup, "Expected a setup script");
-        let _serial = self.setup_start.lock().unwrap();
-        if let Some(existing) = self.procs.lock().unwrap().values().find(|p| {
-            p.info.kind == ProcessKind::Setup
-                && p.info.running
-                && p.cwd == spec.cwd
-                && p.info.workspace_id == spec.workspace_id
-        }) {
-            return Ok(existing.info.clone());
+    /// Starts a setup or a run script, never twice: the one that runs already, a setup in this exact
+    /// worktree, a run script by its name in the workspace, is returned. Whether this one was started
+    /// comes with it.
+    pub fn spawn_once(&self, spec: ScriptSpec) -> anyhow::Result<(ProcessInfo, bool)> {
+        let _serial = self.starting.lock().unwrap();
+        let running = match spec.kind {
+            ProcessKind::Run => self.running_run(&spec.workspace_id, &spec.name),
+            _ => self.running_setup(&spec.workspace_id, &spec.cwd),
+        };
+        match running {
+            Some(running) => Ok((running, false)),
+            None => Ok((self.spawn(spec)?, true)),
         }
-        self.spawn(spec)
+    }
+
+    /// The setup running now in this worktree.
+    pub fn running_setup(&self, workspace_id: &str, worktree: &Path) -> Option<ProcessInfo> {
+        self.running(workspace_id, ProcessKind::Setup, |proc| {
+            proc.cwd == worktree
+        })
+    }
+
+    /// The run script of this name, `repo:script`, running now in a workspace.
+    pub fn running_run(&self, workspace_id: &str, name: &str) -> Option<ProcessInfo> {
+        self.running(workspace_id, ProcessKind::Run, |proc| {
+            proc.info.name == name
+        })
+    }
+
+    fn running(
+        &self,
+        workspace_id: &str,
+        kind: ProcessKind,
+        is: impl Fn(&Proc) -> bool,
+    ) -> Option<ProcessInfo> {
+        let procs = self.procs.lock().unwrap();
+        let mut running = procs.values().filter(|proc| {
+            proc.info.running && proc.info.kind == kind && proc.info.workspace_id == workspace_id
+        });
+        running.find(|proc| is(proc)).map(|proc| proc.info.clone())
     }
 
     /// Starts a script with `zsh -c` (bash where zsh is not installed) in its own session;
@@ -146,6 +173,10 @@ impl ProcessManager {
             running: true,
             exit_code: None,
             tail: Vec::new(),
+            started_at: Some(crate::store::now()),
+            ended_at: None,
+            stopped: false,
+            port_offset: None,
         };
         self.events.workspace(
             &spec.workspace_id,
@@ -215,15 +246,20 @@ impl ProcessManager {
                 };
                 // Let the readers drain the last lines.
                 tokio::time::sleep(Duration::from_millis(50)).await;
+                let mut stopped = false;
                 if let Some(proc) = procs.lock().unwrap().get_mut(&process_id) {
+                    stopped = proc.info.stopped;
                     proc.info.running = false;
                     proc.info.exit_code = code;
+                    proc.info.ended_at = Some(crate::store::now());
+                    proc.info.port_offset = None;
                 }
                 events.workspace(
                     &workspace_id,
                     WorkspaceEvent::ProcessExited {
                         process_id,
                         exit_code: code,
+                        stopped,
                     },
                 );
                 let _ = exit_tx.send(Some(code));
@@ -289,6 +325,60 @@ impl ProcessManager {
             .collect()
     }
 
+    /// The process group of a script, its shell's pid.
+    pub fn group(&self, id: &str) -> Option<i32> {
+        self.procs.lock().unwrap().get(id)?.pgid
+    }
+
+    /// Waits for a script to end, and gives how it did; none for one that is not known.
+    pub async fn wait(&self, id: &str) -> Option<ProcessInfo> {
+        let mut exited = self.procs.lock().unwrap().get(id)?.exited.clone();
+        wait_exit(&mut exited).await?;
+        self.get(id)
+    }
+
+    /// Where a running script answers, for everyone to open: nothing is told of what they know.
+    pub fn listening(&self, id: &str, port_offset: Option<u16>) {
+        let workspace_id = {
+            let mut procs = self.procs.lock().unwrap();
+            let Some(proc) = procs.get_mut(id).filter(|proc| proc.info.running) else {
+                return;
+            };
+            if proc.info.port_offset == port_offset {
+                return;
+            }
+            proc.info.port_offset = port_offset;
+            proc.info.workspace_id.clone()
+        };
+        self.events.workspace(
+            &workspace_id,
+            WorkspaceEvent::ProcessListening {
+                process_id: id.to_string(),
+                port_offset,
+            },
+        );
+    }
+
+    /// Stops every run script, as the daemon stops: most programs do not survive what they say being
+    /// read by nobody, and the next daemon could neither tell where one answers nor stop it.
+    pub async fn stop_runs(&self) {
+        let runs: Vec<String> = {
+            let procs = self.procs.lock().unwrap();
+            let runs = procs.values().map(|proc| &proc.info);
+            runs.filter(|info| info.running && info.kind == ProcessKind::Run)
+                .map(|info| info.id.clone())
+                .collect()
+        };
+        futures_util::future::join_all(runs.iter().map(|id| self.stop(id))).await;
+    }
+
+    /// Says that someone stops a script, for how it exits not to be taken for its own doing.
+    fn stops(&self, id: &str) {
+        if let Some(proc) = self.procs.lock().unwrap().get_mut(id) {
+            proc.info.stopped |= proc.info.running;
+        }
+    }
+
     /// Every running script's process group (its shell's pid), with its workspace and name.
     pub fn running_roots(&self) -> Vec<(i32, String, ProcessKind, String)> {
         let procs = self.procs.lock().unwrap();
@@ -322,6 +412,7 @@ impl ProcessManager {
 
     /// SIGTERM the process group, SIGKILL after 5 s.
     pub async fn stop(&self, id: &str) -> Option<ProcessInfo> {
+        self.stops(id);
         let (pgid, child, mut exited) = {
             let procs = self.procs.lock().unwrap();
             let proc = procs.get(id)?;
@@ -343,6 +434,7 @@ impl ProcessManager {
     /// A surviving group after its leader exits is left for explicit reconciliation: never
     /// signal a historical group whose original leader can no longer be identified.
     pub async fn stop_and_wait(&self, id: &str, grace: Duration) -> crate::Result<ProcessInfo> {
+        self.stops(id);
         let (pgid, child, mut exited, wait_error) = {
             let procs = self.procs.lock().unwrap();
             let proc = procs
@@ -524,6 +616,13 @@ fn signal_group(pgid: i32, signal: i32) {
     unsafe {
         libc::killpg(pgid, signal);
     }
+}
+
+/// Whether a process exists, whoever's it is.
+pub(crate) fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    let answers = pid > 0 && unsafe { libc::kill(pid, 0) == 0 };
+    answers || pid > 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// Processes whose working directory is inside `dir`. This catches what agents and terminals
@@ -1063,11 +1162,6 @@ mod tests {
         ls: Duration::from_millis(500),
         down: Duration::from_millis(500),
     };
-
-    fn alive(pid: i32) -> bool {
-        // SAFETY: signal 0 only checks that the process exists.
-        unsafe { libc::kill(pid, 0) == 0 }
-    }
 
     fn read_pid(path: &Path) -> i32 {
         std::fs::read_to_string(path)

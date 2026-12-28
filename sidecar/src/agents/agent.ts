@@ -33,6 +33,8 @@ import type {
   ToolDelegateResult,
   ToolDelegateStarted,
   ToolListReposResult,
+  ToolSaveRunCommandParams,
+  ToolSaveRunCommandResult,
   Board,
   BoardOp,
   LoginSessionInfo,
@@ -56,6 +58,8 @@ export interface SessionHost {
   listRepos(): Promise<ToolListReposResult>;
   /** Adds a repo to the chat's workspace, once the user said yes (`tool.add_repo`). */
   addRepo(repo: string): Promise<ToolAddRepoResult>;
+  /** Keeps a repo's run command and runs it, once the user said yes (`tool.save_run_command`). */
+  saveRunCommand(command: Omit<ToolSaveRunCommandParams, "chat_id">): Promise<ToolSaveRunCommandResult>;
   /** An exploration's `session_ensure` tool: waits until a declared login holds (`tool.session_ensure`). */
   sessionEnsure(name: string): Promise<LoginSessionInfo>;
   /** A routine's run puts a change to the user (`tool.propose`). */

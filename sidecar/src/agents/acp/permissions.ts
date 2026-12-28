@@ -4,7 +4,7 @@
 // An approved shell command runs without a sandbox. The common policy asks before running shell
 // commands. The Vibe adapter can approve routine GitHub PR reads after these guards run.
 //
-// - Chauffeur's own tools always run: `add_repo` puts its question to the user itself.
+// - Chauffeur's own tools always run: those that ask the user put their question themselves.
 // - Always refused: `git worktree add` and `chauffeur add-repo` (worktree-guard.ts), an edit
 //   or a shell command writing into one of the workspace's source clones (clone-guard.ts), naming
 //   the worktree to use instead, and an edit of the workspace's board, which `update_board` changes
@@ -59,7 +59,7 @@ const SHELL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ALLOW: Decision = { type: "allow" };
 const ASK: Decision = { type: "ask" };
 
-/** Chauffeur's own tools: allowed by the chat itself (`add_repo` asks the user on its own). */
+/** Chauffeur's own tools: allowed by the chat itself (those that ask the user do so on their own). */
 const CHAUFFEUR_TOOL_PREFIX = "mcp__chauffeur__";
 
 export function decide(tool: AcpToolCall, context: PermissionContext): Decision {

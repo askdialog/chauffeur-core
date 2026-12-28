@@ -77,7 +77,8 @@ export async function listRepos(host: RepoToolsHost): Promise<ToolText> {
   return { text: parts.join("\n"), error: false };
 }
 
-export interface AddRepoOptions {
+/** Of a tool that puts a question to the user. */
+export interface AskToolOptions {
   /** The agent gave up on the call: the question is withdrawn. */
   signal?: AbortSignal;
   /** Told the id of the request put to the user (Codex maps its own request onto it). */
@@ -92,7 +93,7 @@ export async function addRepo(
   host: RepoToolsHost,
   requests: PendingRequests,
   input: unknown,
-  options: AddRepoOptions = {},
+  options: AskToolOptions = {},
 ): Promise<ToolText> {
   const fields = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
   const asked = typeof fields.repo === "string" ? fields.repo.trim() : "";
@@ -162,7 +163,7 @@ export async function addRepo(
   return {
     text: [
       `The user said yes: ${repo.name} is in the ${where}, in ${added.path}, ${how}.`,
-      added.setup ? "Its setup script runs in the background (the user sees it in Chauffeur's Run tab)." : undefined,
+      added.setup ? "Its setup script runs in the background." : undefined,
       "This session has not loaded its instructions, hooks or skills (they load from the user's next message): " +
         "read its CLAUDE.md or AGENTS.md before working in it.",
     ]

@@ -687,10 +687,23 @@ methods! {
         #[access(Any)]
         #[relay(Act)]
         ProcessRun(RunScriptParams) -> ProcessInfo,
+        /// Keeps a repo's run command, for the user on this machine or in the repo's own settings, in
+        /// place of the one of that name. Never for an agent: it proposes one, the user keeps it
+        /// (docs/adr/run-button-replaces-processes.md).
+        #[serde(rename = "process.save_command")]
+        #[access(User)]
+        #[relay(Act)]
+        ProcessSaveCommand(SaveRunCommandParams) -> RunCommand,
         #[serde(rename = "process.setup")]
         #[access(Any)]
         #[relay(Act)]
         ProcessSetup(SetupScriptParams) -> ProcessInfo,
+        /// The user has seen how a repo's setup fails: no workspace says so any more, until it fails
+        /// another way, or again after it passed.
+        #[serde(rename = "setup.seen")]
+        #[access(User)]
+        #[relay(Local)]
+        SetupSeen(SetupSeenParams) -> EmptyParams,
         /// The logins the workspace's repos and the user declare, checked again when their last
         /// check is a minute old (docs/adr/declared-sessions.md).
         #[serde(rename = "session.list")]
@@ -2618,6 +2631,21 @@ pub struct ProcessInfo {
     pub exit_code: Option<i32>,
     /// Last lines of output, oldest first.
     pub tail: Vec<String>,
+    /// RFC 3339, as `ended_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ended_at: Option<String>,
+    /// Someone stopped it (`process.stop`, an archive): how it exited says nothing then.
+    #[serde(default)]
+    pub stopped: bool,
+    /// A run script that answers HTTP: its place in the workspace's port block, whose first is
+    /// `WorkspaceInfo::port_base` on the machine asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub port_offset: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
@@ -2626,6 +2654,55 @@ pub struct ProcessesResult {
     pub processes: Vec<ProcessInfo>,
     /// Run scripts the workspace's repos declare, as `repo:name`.
     pub scripts: Vec<String>,
+    /// The same, each with its command.
+    #[serde(default)]
+    pub commands: Vec<RunCommand>,
+}
+
+/// A command that runs a repo: `[scripts.run.<name>]` of its settings or of the user's.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct RunCommand {
+    pub repo: String,
+    pub name: String,
+    pub command: String,
+    /// The one `process.run` starts when none is named.
+    pub default: bool,
+    pub keep: KeepFor,
+}
+
+/// Whose a run command is.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum KeepFor {
+    /// The user's, on this machine, for every workspace with the repo.
+    #[default]
+    Me,
+    /// The repo's: in its `.chauffeur/settings.toml`, on the workspace's branch.
+    Team,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct SaveRunCommandParams {
+    pub workspace: String,
+    pub repo: String,
+    /// `dev` for a repo's first command, else named after what it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub command: String,
+    pub keep: KeepFor,
+}
+
+/// How the setup failed, as `FailedSetup` says it.
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct SetupSeenParams {
+    pub repo: String,
+    pub command: String,
+    pub exit_code: Option<i32>,
 }
 
 /// A login a workspace's work needs, as its repos or the user declare it.
@@ -2715,6 +2792,9 @@ pub struct RunScriptParams {
     /// Name of the run script; the repo's default one when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The command the user read: refused when the script has become another one since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
@@ -4984,8 +5064,6 @@ pub enum ShortcutId {
     ViewFiles,
     #[serde(rename = "view.terminal")]
     ViewTerminal,
-    #[serde(rename = "view.processes")]
-    ViewProcesses,
     #[serde(rename = "view.database")]
     ViewDatabase,
     #[serde(rename = "view.board")]

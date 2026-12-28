@@ -28,7 +28,7 @@ export function claudeCanUseTool(
     const refusal = refuse?.(toolName, input);
     if (refusal !== undefined) return { behavior: "deny", message: refusal };
     asking?.(options.toolUseID);
-    // Chauffeur's tools: `add_repo` puts the repo to the user itself (repo-tools.ts), and a
+    // Chauffeur's tools: `add_repo` and `propose_run_command` ask the user themselves, and a
     // delegated chat asks for what its own agent does (delegate-tool.ts), and `session_ensure`
     // asks the user to log in through the daemon (session-tool.ts); the board is the agent's to
     // keep (board-tools.ts).

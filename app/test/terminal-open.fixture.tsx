@@ -6,6 +6,7 @@ import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
 import type { WorkspaceInfo } from "@chauffeur/protocol";
+import { emptyWorkspaceLive } from "../src/lib/workspaceLive";
 import type { WorkspaceSession } from "../src/state/session";
 
 const browser = new Window({ url: "http://localhost" });
@@ -31,7 +32,7 @@ mock.module("../src/state/app", () => ({
     throw new Error(`Unexpected RPC: ${method}`);
   } },
 }));
-mock.module("../src/state/session", () => ({ useWorkspaceSelector: () => ({}) }));
+mock.module("../src/state/session", () => ({ useWorkspaceSelector: (_: unknown, select: (state: typeof emptyWorkspaceLive) => unknown) => select(emptyWorkspaceLive) }));
 const { TerminalPanel } = await import("../src/components/TerminalPanel");
 const session = { viewTerminal: () => {}, listTerminals: () => {} } as unknown as WorkspaceSession;
 const workspace = { id: "fixture", state: "ready", worktrees: [] } as unknown as WorkspaceInfo;

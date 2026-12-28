@@ -225,6 +225,13 @@ describe("kept per workspace", () => {
     expect(before(serializeLayouts({ on: tasks, closed: closeSide(tasks), other: withSide("diff") }))).toEqual([["board", "board"], [null, "board"], ["diff", "diff"]]);
   });
 
+  test("a layout saved with the Processes view shows the Terminal, where the scripts' output went", () => {
+    expect(parseLayouts('{"on":{"side":"processes","last":"processes","position":"bottom"},"closed":{"side":null,"last":"processes"}}')).toMatchObject({
+      on: { side: "terminal", last: "terminal", position: "bottom" },
+      closed: { side: null, last: "terminal" },
+    });
+  });
+
   test("a Board closed before the Tasks view came counts as the view closed: it does not open by itself", () => {
     const { ws } = parseLayouts('{"ws":{"side":null,"last":"board"}}');
     expect(openTasksOnce(ws, "chat")).toBeNull();

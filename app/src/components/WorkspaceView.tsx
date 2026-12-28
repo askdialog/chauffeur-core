@@ -23,7 +23,6 @@ import { lastingFailure, readAgainIn } from "@/lib/prs";
 import { routineOfWorkspace } from "@/lib/routines";
 import { errorMessage, isNotImplemented } from "@/lib/rpc";
 import { ticketsCollapsed, ticketsEditable, ticketTooltip, ticketUnread, withoutTicket, withTicket } from "@/lib/tickets";
-import type { LogEntry } from "@/lib/workspaceLive";
 import { type RemoteOpen, watchRemote } from "@/lib/workers";
 import { client, openAutomation, openSettings, toast, upsertWorkspace, useApp } from "@/state/app";
 import { useRepoCatalog } from "@/state/repos";
@@ -36,7 +35,10 @@ import { HistoryButtons } from "./HistoryButtons";
 import { ArchiveDialog, archiveWorkspace } from "./ArchiveDialog";
 import { BesideConversation } from "./first-run/GettingStarted";
 import { TransferBanner } from "./TransferBanner";
+import { RunButton } from "./run/RunButton";
+import { LogList, WorkspaceLog } from "./WorkspaceLog";
 import { CreatePrDialog, MergeDialog } from "./PrDialogs";
+import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { TasksProvider } from "./tasks/TasksProvider";
 import { TicketResults, useTicketSearch } from "./TicketSearch";
 import { Badge, Button, cx, IconButton, inputClass, Modal, Spinner, StatusDot, workspaceStatus } from "./ui";
@@ -82,6 +84,9 @@ function Header({ workspace, session }: { workspace: WorkspaceInfo; session: Wor
   const [prOpen, setPrOpen] = useState(false);
   const [merging, setMerging] = useState<PrInfo | null>(null);
   const [promoteOpen, setPromoteOpen] = useState(false);
+  const [addRepoOpen, setAddRepoOpen] = useState(false);
+  /** The log is open, a script's output unfolded in it. */
+  const [log, setLog] = useState<{ unfold?: string } | null>(null);
   const [restoring, setRestoring] = useState(false);
 
   const restore = async () => {
@@ -119,8 +124,14 @@ function Header({ workspace, session }: { workspace: WorkspaceInfo; session: Wor
 
   const ports = `${workspace.port_base}–${workspace.port_base + Math.max(0, workspace.port_count - 1)}`;
 
+  // Less of the everyday than the others: in a menu where the header is short of room.
+  const spare: MenuItem[] = [
+    ...(workspace.state === "ready" && !workspace.moved_to ? [{ label: "Add a repo", icon: <Plus size={13} />, onSelect: () => setAddRepoOpen(true) }] : []),
+    ...(workspace.state === "ready" || workspace.state === "cleanup_failed" ? [{ label: "Archive", icon: <Archive size={13} />, onSelect: () => void archive() }] : []),
+  ];
+
   return (
-    <header className="shrink-0 border-b border-line px-4 pb-2 pt-2.5" data-tauri-drag-region>
+    <header className="@container shrink-0 border-b border-line px-4 pb-2 pt-2.5" data-tauri-drag-region>
       <div className="flex items-center gap-2.5">
         <HistoryButtons />
         <StatusDot workspace={workspace} />
@@ -131,7 +142,12 @@ function Header({ workspace, session }: { workspace: WorkspaceInfo; session: Wor
             {status.label}
           </Badge>
         )}
-        {workspace.state === "ready" && status.tone !== "idle" && (
+        {workspace.state === "ready" && status.failedSetup && (
+          <button type="button" onClick={() => setLog({ unfold: status.failedSetup })} title="Read what it said" className="rounded" data-testid="setup-failed">
+            <Badge tone="danger">{status.label}</Badge>
+          </button>
+        )}
+        {workspace.state === "ready" && status.tone !== "idle" && !status.failedSetup && (
           <Badge tone={status.tone === "attention" ? "attention" : status.tone === "danger" ? "danger" : "working"}>
             {status.label}
           </Badge>
@@ -142,11 +158,14 @@ function Header({ workspace, session }: { workspace: WorkspaceInfo; session: Wor
           </Button>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          <LogButton session={session} />
+          <LogButton session={session} onOpen={() => setLog({})} />
+          {workspace.state === "ready" && !workspace.explore && repos.length > 0 && <RunButton workspace={workspace} session={session} />}
           {workspace.state === "ready" && !workspace.moved_to && (
             <>
               <OpenButton workspace={workspace} repos={repos} />
-              <AddRepoButton workspace={workspace} />
+              <Button size="sm" onClick={() => setAddRepoOpen(true)} className={ROOMY}>
+                <Plus size={12} /> Repo
+              </Button>
             </>
           )}
           {workspace.state === "ready" && remote && (
@@ -168,7 +187,7 @@ function Header({ workspace, session }: { workspace: WorkspaceInfo; session: Wor
             </>
           )}
           {(workspace.state === "ready" || workspace.state === "cleanup_failed") && (
-            <Button size="sm" onClick={() => void archive()} data-testid="archive">
+            <Button size="sm" onClick={() => void archive()} className={ROOMY} data-testid="archive">
               <Archive size={12} /> Archive
             </Button>
           )}
@@ -177,6 +196,7 @@ function Header({ workspace, session }: { workspace: WorkspaceInfo; session: Wor
               <ArchiveRestore size={12} /> Restore
             </Button>
           )}
+          {spare.length > 0 && <MoreButton items={spare} />}
         </div>
       </div>
 
@@ -223,6 +243,8 @@ function Header({ workspace, session }: { workspace: WorkspaceInfo; session: Wor
       <TransferBanner workspace={workspace} session={session} />
 
       <ArchiveDialog open={archiveOpen} onClose={() => setArchiveOpen(false)} workspace={workspace} refusal={archiveRefusal} />
+      {log && <WorkspaceLog workspace={workspace} unfold={log.unfold} onClose={() => setLog(null)} />}
+      <AddRepoDialog open={addRepoOpen} onClose={() => setAddRepoOpen(false)} workspace={workspace} />
       <PromoteDialog open={promoteOpen} onClose={() => setPromoteOpen(false)} workspace={workspace} />
       <CreatePrDialog open={prOpen} onClose={() => setPrOpen(false)} workspace={workspace} />
       <MergeDialog
@@ -233,6 +255,30 @@ function Header({ workspace, session }: { workspace: WorkspaceInfo; session: Wor
         onMerged={prs.refresh}
       />
     </header>
+  );
+}
+
+/** Shown only where the header has room for all its buttons; else `MoreButton` has it. */
+const ROOMY = "@max-[960px]:hidden";
+
+function MoreButton({ items }: { items: MenuItem[] }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <IconButton
+        ref={button}
+        title="More"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((shown) => !shown)}
+        className="@min-[960px]:hidden"
+        data-testid="workspace-more"
+      >
+        <MoreHorizontal size={14} />
+      </IconButton>
+      {open && button.current && <ContextMenu x={0} y={0} anchor={button.current} label="More" items={items} onClose={() => setOpen(false)} />}
+    </>
   );
 }
 
@@ -614,20 +660,16 @@ function WorkspaceTitle({ workspace }: { workspace: WorkspaceInfo }) {
   );
 }
 
-function LogButton({ session }: { session: WorkspaceSession }) {
+function LogButton({ session, onOpen }: { session: WorkspaceSession; onOpen: () => void }) {
   const log = useWorkspaceSelector(session, (s) => s.log);
-  const [open, setOpen] = useState(false);
   const warnings = log.filter((entry) => entry.level === "warning" || entry.level === "error").length;
+  // A setup or a clean-up is stopped from the log; a run command from its own button.
+  const runs = useWorkspaceSelector(session, (s) => Object.values(s.processes).find(({ kind, running }) => running && kind !== "run")?.name);
   return (
-    <>
-      <IconButton title="Workspace log" onClick={() => setOpen(true)} className="relative">
-        <ScrollText size={13} />
-        {warnings > 0 && <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-attention" />}
-      </IconButton>
-      <Modal open={open} onClose={() => setOpen(false)} title="Workspace log" width={680}>
-        <LogList entries={log} empty="Nothing logged yet." />
-      </Modal>
-    </>
+    <IconButton title={`Workspace log${runs ? `: ${runs} runs` : ""}`} onClick={onOpen} className="relative" data-testid="workspace-log-button">
+      <ScrollText size={13} />
+      {(runs || warnings > 0) && <span className={cx("absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full", runs ? "animate-pulse-dot bg-working" : "bg-attention")} />}
+    </IconButton>
   );
 }
 
@@ -686,31 +728,7 @@ function SetupProgress({ workspace, session }: { workspace: WorkspaceInfo; sessi
   );
 }
 
-function LogList({ entries, empty }: { entries: LogEntry[]; empty: string }) {
-  if (entries.length === 0) return <div className="text-[12px] text-faint">{empty}</div>;
-  return (
-    <div className="space-y-0.5 font-mono text-[11.5px]">
-      {entries.map((entry) => (
-        <div
-          key={entry.key}
-          className={cx(
-            "flex gap-2",
-            entry.level === "warning" && "text-attention",
-            entry.level === "error" && "text-danger",
-            entry.level === "state" && "text-fg",
-            entry.level === "progress" && "text-muted",
-          )}
-        >
-          <span className="shrink-0 text-faint">{new Date(entry.ts).toLocaleTimeString()}</span>
-          <span className="selectable">{entry.message}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function AddRepoButton({ workspace }: { workspace: WorkspaceInfo }) {
-  const [open, setOpen] = useState(false);
+function AddRepoDialog({ open, onClose, workspace }: { open: boolean; onClose: () => void; workspace: WorkspaceInfo }) {
   const { repos } = useRepoCatalog("all", open);
   const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -724,7 +742,7 @@ function AddRepoButton({ workspace }: { workspace: WorkspaceInfo }) {
     try {
       upsertWorkspace(await client.call("workspace.add_repo", { workspace: workspace.id, repo }));
       toast(`${repo} added to ${workspaceName(workspace)}`);
-      setOpen(false);
+      onClose();
     } catch (error) {
       toast(`Could not add ${repo}: ${errorMessage(error)}`, "error");
     } finally {
@@ -733,38 +751,33 @@ function AddRepoButton({ workspace }: { workspace: WorkspaceInfo }) {
   };
 
   return (
-    <>
-      <Button size="sm" onClick={() => setOpen(true)}>
-        <Plus size={12} /> Repo
-      </Button>
-      <Modal open={open} onClose={() => setOpen(false)} title="Add a repo" width={460}>
-        <input
-          autoFocus
-          className={inputClass}
-          placeholder="Filter repos…"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && candidates[0]) void add(candidates[0].key);
-          }}
-        />
-        <div className="mt-2 max-h-[300px] overflow-y-auto">
-          {repos == null && <div className="py-2 text-[12px] text-faint">Loading repos…</div>}
-          {repos != null && candidates.length === 0 && <div className="py-2 text-[12px] text-faint">No other repo.</div>}
-          {candidates.map((repo) => (
-            <button
-              key={repo.key}
-              disabled={busy != null}
-              onClick={() => void add(repo.key)}
-              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover disabled:opacity-60"
-            >
-              <span className="shrink-0 text-fg">{repo.key}</span>
-              <span className="truncate text-[11.5px] text-faint">{repo.description}</span>
-              {busy === repo.key && <Spinner size={11} className="ml-auto" />}
-            </button>
-          ))}
-        </div>
-      </Modal>
-    </>
+    <Modal open={open} onClose={onClose} title="Add a repo" width={460}>
+      <input
+        autoFocus
+        className={inputClass}
+        placeholder="Filter repos…"
+        value={filter}
+        onChange={(e) => setFilter(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && candidates[0]) void add(candidates[0].key);
+        }}
+      />
+      <div className="mt-2 max-h-[300px] overflow-y-auto">
+        {repos == null && <div className="py-2 text-[12px] text-faint">Loading repos…</div>}
+        {repos != null && candidates.length === 0 && <div className="py-2 text-[12px] text-faint">No other repo.</div>}
+        {candidates.map((repo) => (
+          <button
+            key={repo.key}
+            disabled={busy != null}
+            onClick={() => void add(repo.key)}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover disabled:opacity-60"
+          >
+            <span className="shrink-0 text-fg">{repo.key}</span>
+            <span className="truncate text-[11.5px] text-faint">{repo.description}</span>
+            {busy === repo.key && <Spinner size={11} className="ml-auto" />}
+          </button>
+        ))}
+      </div>
+    </Modal>
   );
 }

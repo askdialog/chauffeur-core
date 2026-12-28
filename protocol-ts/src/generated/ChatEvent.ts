@@ -20,6 +20,7 @@ import type { Question } from "./Question";
 import type { QueuedMessage } from "./QueuedMessage";
 import type { RequestAgent } from "./RequestAgent";
 import type { RoutineNotification } from "./RoutineNotification";
+import type { RunCommandAnswer } from "./RunCommandAnswer";
 import type { ShareComment } from "./ShareComment";
 import type { Suggestion } from "./Suggestion";
 import type { TaskKind } from "./TaskKind";
@@ -117,7 +118,11 @@ remote_login: boolean, browser_consent?: boolean, } | { "type": "request_resolve
  * covers: `Bash(make) in /folder`, `apply_patch(/folder/a.ts)`), or, for an open request
  * that such a rule allowed in turn, the rules that covered it.
  */
-rules?: Array<string>, } | { "type": "turn_ended", 
+rules?: Array<string>, 
+/**
+ * The run command the user kept, as they left it, when a proposed one was allowed.
+ */
+run_command?: RunCommandAnswer, } | { "type": "turn_ended", 
 /**
  * The run version's completion policy evaluated when this event occurred.
  */

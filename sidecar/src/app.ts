@@ -48,6 +48,7 @@ export function createSidecar(options: { agents: Agent[]; write: (line: string) 
       },
       listRepos: (chatId) => request("tool.list_repos", { chat_id: chatId }),
       addRepo: (chatId, repo) => request("tool.add_repo", { chat_id: chatId, repo }),
+      saveRunCommand: (params) => request("tool.save_run_command", params),
       sessionEnsure: (chatId, name) => request("tool.session_ensure", { chat_id: chatId, name }),
       propose: async (chatId, what) => {
         await request("tool.propose", { chat_id: chatId, what });

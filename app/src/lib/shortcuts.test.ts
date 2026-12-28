@@ -332,7 +332,8 @@ describe("view shortcuts", () => {
     expect(viewKey(press("¡", { code: "Digit1", metaKey: true, altKey: true }), "terminal", true)).toBe("chat");
     expect(viewKey(press("£", { code: "Digit3", metaKey: true, altKey: true }), "chat", true)).toBe("files");
     expect(viewKey(press("é", { code: "Digit2", altKey: true, target: xterm }), "terminal", false)).toBe("diff");
-    expect(viewKey(press("5", { code: "Digit5", altKey: true }), "chat", false)).toBe("processes");
+    // It showed the Processes view: no other view took it.
+    expect(viewKey(press("5", { code: "Digit5", altKey: true }), "chat", false)).toBeNull();
     expect(viewKey(press("6", { code: "Digit6", altKey: true }), "chat", false)).toBe("database");
     expect(viewKey(press("6", { code: "Digit6", metaKey: true, altKey: true }), "chat", true)).toBe("database");
     expect(forApp(press("4", { code: "Digit4", altKey: true, target: xterm }), false, {})).toBe(true);
@@ -360,7 +361,7 @@ describe("view shortcuts", () => {
 
   test("each view tab names its shortcut", () => {
     expect(viewShortcut("files")).toBe("view.files");
-    expect(labelOf(viewShortcut("processes"), false, {})).toBe("Alt+5");
+    expect(labelOf(viewShortcut("terminal"), false, {})).toBe("Alt+4");
   });
 });
 

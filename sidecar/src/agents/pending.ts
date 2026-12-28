@@ -3,7 +3,7 @@
 // `request_resolved` event.
 
 import { randomUUID } from "node:crypto";
-import { ErrorCode, type ChatEvent, type RequestResponse } from "../protocol.ts";
+import { ErrorCode, type ChatEvent, type RequestResponse, type RunCommandAnswer } from "../protocol.ts";
 import { RpcError } from "../rpc/peer.ts";
 
 export type Outcome = RequestResponse | { type: "cancelled" };
@@ -21,7 +21,7 @@ export interface Subject {
 }
 
 /** What a request's `request_resolved` event says beyond its outcome. */
-export type Resolution = (outcome: Outcome) => { rules?: string[] };
+export type Resolution = (outcome: Outcome) => { rules?: string[]; run_command?: RunCommandAnswer };
 
 interface Pending {
   kind: RequestKind;
@@ -138,12 +138,13 @@ export class PendingRequests {
     const pending = this.pending.get(requestId);
     if (!pending) return;
     this.pending.delete(requestId);
-    const { rules } = extra ?? pending.resolution?.(outcome) ?? {};
+    const { rules, run_command }: ReturnType<Resolution> = extra ?? pending.resolution?.(outcome) ?? {};
     this.emit({
       type: "request_resolved",
       request_id: requestId,
       outcome: outcomeName(outcome),
       ...(rules && rules.length > 0 ? { rules } : {}),
+      ...(run_command ? { run_command } : {}),
     });
     pending.settle(outcome);
   }

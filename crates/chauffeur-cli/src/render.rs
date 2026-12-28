@@ -905,7 +905,8 @@ fn raw_event(envelope: &EventEnvelope, chat_hint: &str) -> Option<String> {
             | WorkspaceEvent::BoardUpdated { .. }
             | WorkspaceEvent::TerminalOutput { .. }
             | WorkspaceEvent::TerminalExited { .. }
-            | WorkspaceEvent::TerminalActivity { .. } => None,
+            | WorkspaceEvent::TerminalActivity { .. }
+            | WorkspaceEvent::ProcessListening { .. } => None,
         },
         Event::Registry { event } => match event {
             RegistryEvent::WorkspaceUpserted { .. }

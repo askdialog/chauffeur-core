@@ -1,7 +1,7 @@
 # 0019. Workspace view, terminal tabs and run scripts
 
 - **Date:** 2026-10-18 (also 2026-10-20, 2026-10-26)
-- **Status:** accepted
+- **Status:** accepted; the Processes view superseded by [run-button-replaces-processes](run-button-replaces-processes.md)
 
 ## Context
 

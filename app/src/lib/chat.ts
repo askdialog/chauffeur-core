@@ -18,6 +18,7 @@ import type {
   NoticeLevel,
   Question,
   RequestAgent,
+  RunCommandAnswer,
   TaskKind,
   TaskStatus,
   TurnOutcome,
@@ -76,7 +77,7 @@ export type ToolItem = Base & {
   summary: string;
   /** `attachments`: the result's images (a screenshot, an image the agent read). */
   result: { output: string; isError: boolean; attachments: Attachment[] } | null;
-  /** An AskUserQuestion call that the user is asked through a question item: shown there only. */
+  /** A call that the user is asked through an item of its own, a question or a proposed run command: shown there only. */
   asked?: boolean;
 };
 export type RequestState = "open" | "resolved" | "expired";
@@ -93,6 +94,11 @@ export type PermissionItem = Base & {
   rules: string[] | null;
   /** The subagent asking, when one does rather than the agent itself. */
   agent: RequestAgent | null;
+  /** A run command the agent proposed, as the user approved it. */
+  runCommand?: RunCommandAnswer;
+  /** The call that proposed it, and whether that call said it was kept. */
+  call?: string;
+  kept?: boolean;
 };
 export type ElicitationItem = Base & {
   kind: "elicitation";
@@ -510,8 +516,10 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
       });
     }
 
-    case "tool_call":
-      return push(view, {
+    case "tool_call": {
+      // What it asks may come first: its item then stands for the call.
+      const card = event.name === PROPOSE_RUN_COMMAND_TOOL ? findLast(view.items, (item) => item.kind === "permission" && item.state === "open" && !item.call && proposes(item, event.input)) : -1;
+      return push(card >= 0 ? replace(view, card, { ...(view.items[card] as PermissionItem), call: event.tool_use_id }) : view, {
         kind: "tool",
         key: key("tool"),
         ts,
@@ -522,9 +530,9 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
         parentToolUseId: event.parent_tool_use_id,
         summary: toolSummary(event.name, event.input),
         result: null,
-        // The question may come first: its item then stands for the call.
-        asked: event.name === ASK_USER_QUESTION && findLast(view.items, (item) => isQuestionFor(item, event.input)) >= 0,
+        asked: card >= 0 || (event.name === ASK_USER_QUESTION && findLast(view.items, (item) => isQuestionFor(item, event.input)) >= 0),
       });
+    }
 
     case "tool_result": {
       const checked = checkOver(view, event.tool_use_id);
@@ -535,6 +543,12 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
       const result = { output: event.output, isError: event.is_error, attachments: event.attachments ?? [] };
       if (index >= 0) {
         const tool = checked.items[index] as ToolItem;
+        if (tool.name === PROPOSE_RUN_COMMAND_TOOL) {
+          // A command that could not be kept or run, though the user said yes, says why itself.
+          const next = replace(checked, index, { ...tool, result, asked: tool.asked && !event.is_error });
+          const card = event.is_error ? -1 : findLast(next.items, (item) => item.kind === "permission" && item.call === tool.toolUseId && item.outcome === "allowed");
+          return card >= 0 ? replace(next, card, { ...(next.items[card] as PermissionItem), kept: true }) : next;
+        }
         const next = replace(checked, index, { ...tool, result });
         return tool.name === ASK_USER_QUESTION ? withAnswers(next, parseAnswers(event.output)) : next;
       }
@@ -559,8 +573,11 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
         schema: event.schema, url: event.url, error: event.error, rule: event.rule ?? null, state: "open", outcome: null, rules: null,
       });
 
-    case "permission_request":
-      return push(view, {
+    case "permission_request": {
+      const asks = { toolName: event.tool_name, input: event.input };
+      const index = findLast(view.items, (item) => item.kind === "tool" && item.name === event.tool_name && item.result == null && !item.asked && proposes(asks, item.input));
+      const call = index >= 0 ? (view.items[index] as ToolItem) : null;
+      return push(call ? replace(view, index, { ...call, asked: true }) : view, {
         kind: "permission",
         key: key("permission"),
         ts,
@@ -574,7 +591,9 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
         outcome: null,
         rules: null,
         agent: event.agent ?? null,
+        ...(call ? { call: call.toolUseId } : {}),
       });
+    }
 
     case "question": {
       // The AskUserQuestion call it answers is shown through the question only.
@@ -625,7 +644,7 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
         index,
         item.kind === "question" || item.kind === "session"
           ? { ...item, state: "resolved", outcome: event.outcome }
-          : { ...item, state: "resolved", outcome: event.outcome, rules: event.rules?.length ? event.rules : null },
+          : { ...item, state: "resolved", outcome: event.outcome, rules: event.rules?.length ? event.rules : null, ...(event.run_command ? { runCommand: event.run_command } : {}) },
       );
     }
 
@@ -974,10 +993,15 @@ export const ADD_REPO_TOOL = "mcp__chauffeur__add_repo";
 /** What an `add_repo` request proposes: the repo, the agent's reason, the repo's description. */
 export type RepoProposal = { repo: string; reason: string | null; description: string | null };
 
+/** What a request of Chauffeur's `tool` puts to the user; null for a request of another tool. */
+function proposed({ toolName, input }: Pick<PermissionItem, "toolName" | "input">, tool: string) {
+  return toolName === tool && input !== null && typeof input === "object" && !Array.isArray(input) ? input : null;
+}
+
 /** The repo an `add_repo` request proposes, or null for any other request. */
 export function repoProposal(item: Pick<PermissionItem, "toolName" | "input">): RepoProposal | null {
-  const input = item.input;
-  if (item.toolName !== ADD_REPO_TOOL || input == null || typeof input !== "object" || Array.isArray(input)) return null;
+  const input = proposed(item, ADD_REPO_TOOL);
+  if (!input) return null;
   const repo = str(input.repo);
   if (!repo) return null;
   return { repo, reason: str(input.reason)?.trim() || null, description: str(input.description)?.trim() || null };
@@ -1004,6 +1028,34 @@ export function repoProposalOutcome(item: Pick<PermissionItem, "state" | "outcom
 
 /** Chauffeur's tool through which an automation's run says how it went, whatever the agent. */
 const FINISH_RUN_TOOL = "mcp__chauffeur__finish_run";
+
+/** Chauffeur's tool through which the agent proposes the command that runs a repo, whatever the agent. */
+export const PROPOSE_RUN_COMMAND_TOOL = "mcp__chauffeur__propose_run_command";
+
+export type RunCommandProposal = { repo: string; command: string; name: string | null };
+
+/** The run command a `propose_run_command` request proposes, or null for any other request. */
+export function runCommandProposal(item: Pick<PermissionItem, "toolName" | "input">): RunCommandProposal | null {
+  const input = proposed(item, PROPOSE_RUN_COMMAND_TOOL);
+  const [repo, command] = [str(input?.repo), str(input?.command)];
+  return repo && command ? { repo, command, name: str(input?.name) || null } : null;
+}
+
+/** Whether a `propose_run_command` request puts to the user what a call of that tool says in `input`. */
+function proposes(request: Pick<PermissionItem, "toolName" | "input">, input: JsonValue | null): boolean {
+  const asked = runCommandProposal(request);
+  const said = runCommandProposal({ toolName: PROPOSE_RUN_COMMAND_TOOL, input });
+  // The tool gives the repo's short name, and the command without the blanks around it.
+  const short = (repo: string) => repo.slice(repo.lastIndexOf("/") + 1).trim().toLowerCase();
+  return !!asked && !!said && short(asked.repo) === short(said.repo) && asked.command === said.command.trim();
+}
+
+/** How a proposed run command was answered, for its card: approved, until it is known to be kept. */
+export function runCommandOutcome(item: Pick<PermissionItem, "state" | "outcome" | "runCommand" | "kept">): string | null {
+  if (item.state !== "resolved" || item.outcome !== "allowed") return repoProposalOutcome(item);
+  if (!item.kept) return "approved";
+  return item.runCommand?.keep === "team" ? "kept for the team" : "kept for you";
+}
 
 /** Chauffeur's tool through which the agent gives a task to a delegated chat (story 49), whatever the agent. */
 export const DELEGATE_TOOL = "mcp__chauffeur__delegate";

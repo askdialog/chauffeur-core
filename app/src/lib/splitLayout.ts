@@ -3,10 +3,10 @@
 // panes' boxes, the collapse rule for a small window, the drop zones of a dragged tab, and what is
 // kept per workspace across restarts of the app.
 
-export type ViewId = "chat" | "tasks" | "diff" | "files" | "terminal" | "processes" | "database" | "agent_context";
+export type ViewId = "chat" | "tasks" | "diff" | "files" | "terminal" | "database" | "agent_context";
 export type SplitPosition = "right" | "bottom";
 
-export const VIEWS: ViewId[] = ["chat", "tasks", "diff", "files", "terminal", "processes", "database", "agent_context"];
+export const VIEWS: ViewId[] = ["chat", "tasks", "diff", "files", "terminal", "database", "agent_context"];
 
 export type SplitLayout = {
   /** The view in the side pane; null when the split is closed. */
@@ -202,6 +202,8 @@ const KEPT_AS: Partial<Record<ViewId, string>> = { tasks: "board" };
 const keptAs = (view: ViewId) => KEPT_AS[view] ?? view;
 
 function viewOf(value: unknown): ViewId | null {
+  // The Processes view, gone since: what the scripts say is in Terminal (docs/adr/run-button-replaces-processes.md).
+  if (value === "processes") return "terminal";
   return VIEWS.find((view) => view === value || keptAs(view) === value) ?? null;
 }
 
