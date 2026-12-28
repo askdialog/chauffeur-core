@@ -29,7 +29,7 @@ phone (Expo app) ── Noise XX over WSS ── relay (opaque) ── Mac mobil
 
 What each end does so that a phone finds its Mac within a second, whatever happened to either of them:
 
-- **The Mac is always at the relay.** Its host waits there for as long as it takes, pings every five seconds, and comes back at once when a session ends or the connection is lost. Only a relay that cannot be reached, or refuses, spaces the attempts out (five seconds at most, fifteen when it refuses). A Mac that slept leaves its old connection as it wakes.
+- **The Mac is always at the relay.** Its host waits there for as long as it takes, pings every five seconds, and comes back at once when a session ends or the connection is lost. Only a relay that cannot be reached, or refuses, spaces the attempts out (five seconds at most, fifteen when it refuses), and one that stops gets its Macs back spread over two seconds. A Mac that slept leaves its old connection as it wakes.
 - **The newest connection of an end takes its place.** A phone that changed network, or gave an attempt up, no longer waits for the relay to notice: the connection before is closed, and the other end starts again with the new one. Two that would keep throwing each other out (twenty times in a minute) stop there.
 - **A phone waits at the relay for a Mac that is away**, in one attempt, and is joined to it the moment it comes back. It tries again at once after a session that held, then further apart as attempts fail (three seconds at most).
 - **A phone knows what is missing**: the Mac when the relay answers without it, or the relay itself (`ConnectionState.missing`).

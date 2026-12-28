@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import {
   generateIdentity, joinRelay, JsonChannel, peerIdFromPrivateKey, randomToken,
   RelayRefused, RelayStream, securePairing, type Socket,
@@ -159,28 +159,52 @@ test("a socket that opens after it was given up is closed again, and never says 
   expect(attempt.sent).toEqual([]);
 });
 
+/** What `joined` came to while the clock went on by `ms`; null while it is still to come. */
+async function after(ms: number, joined: Promise<Error | null>) {
+  jest.advanceTimersByTime(ms);
+  return Promise.race([joined, Promise.resolve().then(() => Promise.resolve()).then(() => null)]);
+}
+
 test("whoever waits hears that the relay answers, and leaves one that stopped", async () => {
-  const attempt = joining();
-  attempt.connect();
-  expect(attempt.sent).toEqual([JSON.stringify({ role: "phone", token: "token" }), '{"type":"ping"}']);
-  attempt.socket.onmessage?.({ data: '{"type":"pong"}' });
-  expect(attempt.waited).toBe(1);
-  // The next ping goes five seconds later, and its answer has five more.
-  expect(await Promise.race([attempt.joined, Bun.sleep(9_500)])).toBeUndefined();
-  expect(await attempt.joined).toBeInstanceOf(Error);
-}, 12_000);
+  jest.useFakeTimers();
+  try {
+    const attempt = joining();
+    attempt.connect();
+    expect(attempt.sent).toEqual([JSON.stringify({ role: "phone", token: "token" }), '{"type":"ping"}']);
+    for (let pinged = 2; pinged < 500; pinged++) {
+      attempt.socket.onmessage?.({ data: '{"type":"pong"}' });
+      expect(await after(5_000, attempt.joined)).toBeNull();
+      expect(attempt.sent).toHaveLength(pinged + 1);
+    }
+    expect(attempt.waited).toBe(498);
+    expect(await after(4_900, attempt.joined)).toBeNull();
+    expect(await after(200, attempt.joined)).toMatchObject({ name: "HeartbeatTimeout" });
+  } finally { jest.useRealTimers(); }
+});
+
+test("a relay that lets the connection hang is left after ten seconds, before it opens or after", async () => {
+  jest.useFakeTimers();
+  try {
+    for (const opens of [false, true]) {
+      const attempt = joining();
+      if (opens) attempt.connect();
+      expect(await after(9_900, attempt.joined)).toBeNull();
+      expect(await after(200, attempt.joined)).toMatchObject({ name: "Unanswered" });
+    }
+  } finally { jest.useRealTimers(); }
+});
 
 test("a computer that slept while it waited leaves the relay at once", async () => {
-  const clock = spyOn(Date, "now").mockReturnValue(1_000);
+  jest.useFakeTimers();
   try {
     const attempt = joining();
     attempt.connect();
     attempt.socket.onmessage?.({ data: '{"type":"pong"}' });
-    clock.mockReturnValue(60_000);
-    expect(await Promise.race([attempt.joined, Bun.sleep(5_500)])).toBeInstanceOf(Error);
+    jest.setSystemTime(Date.now() + 60_000);
+    expect(await after(5_000, attempt.joined)).toMatchObject({ name: "Asleep" });
     expect(attempt.sent).toHaveLength(2);
-  } finally { clock.mockRestore(); }
-}, 8_000);
+  } finally { jest.useRealTimers(); }
+});
 
 test("a relay that turns an end away is told from one that does not answer", async () => {
   for (const [event, refused] of [

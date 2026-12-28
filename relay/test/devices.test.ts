@@ -73,12 +73,13 @@ test("a silent mobile socket expires even while its peer keeps sending, freeing 
 
 async function ends(options: Partial<Parameters<typeof startRelay>[0]> = {}) {
   const adminToken = randomToken();
-  const relay = startRelay({ adminToken, port: 0, ...options });
+  let admitted = 0;
+  const relay = startRelay({ adminToken, port: 0, ...options, telemetry: ({ event }) => { if (event === "role_authenticated") admitted++; } });
   const origin = `ws://127.0.0.1:${relay.server.port}`;
   const config = { deviceId: randomToken(16), hostToken: randomToken(), phoneToken: randomToken() };
   await fetch(`${origin.replace("ws:", "http:")}/v1/devices`, { method: "POST", headers: { Authorization: `Bearer ${adminToken}` }, body: JSON.stringify(config) });
   const sockets: WebSocket[] = [];
-  /** One end, with what it hears and the code it is closed with. */
+  /** One end, once the relay took it or closed it, with what it hears and the code it is closed with. */
   async function end(role: "host" | "phone") {
     const socket = new WebSocket(`${origin}/v1/devices/${config.deviceId}`);
     sockets.push(socket);
@@ -87,11 +88,16 @@ async function ends(options: Partial<Parameters<typeof startRelay>[0]> = {}) {
     socket.onmessage = (event) => heard.push(event.data);
     socket.onclose = (event) => { own.closed = event.code; };
     await new Promise<void>((resolve) => { socket.onopen = () => resolve(); });
+    const before = admitted;
     socket.send(JSON.stringify({ role, token: role === "host" ? config.hostToken : config.phoneToken }));
-    await Bun.sleep(20);
+    await until(() => admitted > before || own.closed !== undefined);
     return own;
   }
   return { end, stop: () => { for (const socket of sockets) socket.close(); relay.stop(); } };
+}
+async function until(predicate: () => boolean) {
+  for (let i = 0; i < 1000; i++) { if (predicate()) return; await Bun.sleep(5); }
+  throw new Error("Timed out");
 }
 const READY = '{"type":"ready"}';
 
@@ -99,14 +105,17 @@ test("the newest connection of an end takes its place, and the other end starts 
   const { end, stop } = await ends();
   try {
     const [host, left] = [await end("host"), await end("phone")];
+    await until(() => host.heard.length === 1 && left.heard.length === 1);
     expect([host.heard, left.heard]).toEqual([[READY], [READY]]);
     const phone = await end("phone");
-    expect([left.closed, host.closed, phone.closed]).toEqual([1000, 1000, undefined]);
+    await until(() => left.closed !== undefined && host.closed !== undefined);
     // It waits for the Mac, whose session with the other one is over.
-    expect(phone.heard).toEqual([]);
+    expect([left.closed, host.closed, phone.closed, phone.heard]).toEqual([1000, 1000, undefined, []]);
     const again = await end("host");
+    await until(() => phone.heard.length === 1 && again.heard.length === 1);
     expect([phone.heard, again.heard]).toEqual([[READY], [READY]]);
     const moved = await end("host");
+    await until(() => again.closed !== undefined && phone.closed !== undefined);
     expect([again.closed, phone.closed, moved.closed]).toEqual([1000, 1000, undefined]);
   } finally { stop(); }
 });
@@ -125,12 +134,11 @@ test("an end that waits is dropped once its pings stop; an older one, that never
   const { end, stop } = await ends({ peerTimeoutMs: 150 });
   try {
     const older = await end("host");
-    await Bun.sleep(400);
+    await Bun.sleep(500);
     expect(older.closed).toBeUndefined();
     const host = await end("host");
     host.socket.send('{"type":"ping"}');
-    await Bun.sleep(400);
-    expect(host.heard).toEqual(['{"type":"pong"}']);
-    expect(host.closed).toBe(1000);
+    await until(() => host.closed !== undefined);
+    expect([host.heard, host.closed]).toEqual([['{"type":"pong"}'], 1000]);
   } finally { stop(); }
 });

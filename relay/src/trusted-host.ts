@@ -19,6 +19,8 @@ const RETRY_MAX_MS = 4_000;
 const HANDSHAKE_MS = 10_000;
 /** A turn at the relay this short, with no session in it, is not followed at once by the next one. */
 const SHORT_MS = 2_000;
+/** A relay that stops loses every Mac that waits there, at the same time: they come back spread over this. */
+const SPREAD_MS = 2_000;
 /** Between two turns: a relay that does not answer may come back any moment, one that refuses will not. */
 const UNREACHABLE_MAX_MS = 5_000;
 const REFUSED_MAX_MS = 15_000;
@@ -211,6 +213,7 @@ export class TrustedHost {
           let joined = 0;
           let started = 0;
           let refused = false;
+          let closed = false;
           try {
             if (!registered) { await this.register(device); registered = true; }
             // Lasts until the phone comes: a Mac that only waited would be missing each time it began again.
@@ -255,6 +258,7 @@ export class TrustedHost {
           } catch (error) {
             close();
             refused = error instanceof RelayError;
+            closed = !joined && error instanceof Error && error.name === "RelayDisconnected";
             if (joined && !started && !controller.signal.aborted) this.tellEnd("handshake_failed", joined);
           }
           slot.connected = false;
@@ -262,11 +266,9 @@ export class TrustedHost {
           // Lost while waiting: the relay may have started again, knowing no phone.
           registered = joined > 0;
           failures = !started && performance.now() - began < SHORT_MS ? failures + 1 : 0;
-          if (failures) {
-            const longest = Math.min(refused ? REFUSED_MAX_MS : UNREACHABLE_MAX_MS, 500 * 2 ** Math.min(failures - 1, 5));
-            // A relay that restarts loses every Mac at the same time: they do not all come back at once.
-            await pause(longest * (0.5 + Math.random() / 2), controller.signal);
-          }
+          const longest = Math.min(refused ? REFUSED_MAX_MS : UNREACHABLE_MAX_MS, 500 * 2 ** Math.min(failures - 1, 5));
+          if (failures) await pause(longest * (0.5 + Math.random() / 2), controller.signal);
+          else if (closed) await pause(Math.random() * SPREAD_MS, controller.signal);
         }
       } finally { clearInterval(renew); close(); }
     })();

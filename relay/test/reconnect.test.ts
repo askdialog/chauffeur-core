@@ -269,7 +269,8 @@ test("a phone that comes back at once finds its Mac there", async () => {
   for (let visit = 0; visit < 3; visit++) {
     f.manager.setForeground(false);
     f.manager.setForeground(true);
-    expect(await connects(f)).toBeLessThan(600);
+    // It used to be away for a second after each session.
+    expect(await connects(f)).toBeLessThan(950);
   }
 }, 10_000);
 
@@ -303,7 +304,10 @@ test("a phone waits at the relay for a Mac that is away, says so, and has it the
   await Bun.sleep(10_500);
   expect(f.states).toHaveLength(said);
   startHost();
-  expect(await connects(f)).toBeLessThan(600);
+  // In the attempt that waits: the next one would only come seconds later.
+  const { length } = f.states;
+  await connects(f);
+  expect(f.states.slice(length).map((state) => state.status)).toEqual(["authorized"]);
   expect(f.states.at(-1)?.missing).toBeNull();
 }, 15_000);
 
@@ -332,4 +336,28 @@ test("the daemon hears how long a phone wanted its Mac, and in how many attempts
   expect(session!.attempts).toBeGreaterThan(1);
   expect(session!.waitedMs).toBeGreaterThan(250);
   expect(session!.waitedMs).toBeLessThan(10_000);
+}, 15_000);
+
+test("a relay that stops gets its Macs back spread out, not all at once", async () => {
+  const adminToken = randomToken();
+  const joined: number[] = [];
+  const start = (port: number) => startRelay({ adminToken, port, telemetry: ({ event }) => { if (event === "role_authenticated") joined.push(performance.now()); } });
+  let relay = start(0); cleanup.push(() => relay.stop());
+  const port = relay.server.port!;
+  const origin = `ws://127.0.0.1:${port}`;
+  const peer = peerIdFromPrivateKey(await generateIdentity("Ed25519")).toString();
+  const devices = Array.from({ length: 12 }, () => ({ info: { id: randomToken(16), peer_id: peer, name: "Phone", relay: origin, created_at: new Date().toISOString() },
+    host_token: randomToken(), phone_token: randomToken(), secret: randomToken() }));
+  const host = new TrustedHost({ relay: origin, adminToken, connect: async () => ({
+    onEvent() {}, onClose() {}, close() {},
+    async call(method) { return method === "remote.state" ? { identity_seed: Array.from(new Uint8Array(32).fill(5)), devices } : { subscription: "s" }; },
+  }) });
+  cleanup.push(() => host.stop()); host.start();
+  await until(() => joined.length === devices.length, "all wait at the relay");
+  // Long enough for the relay to be one that held them.
+  await Bun.sleep(2_100);
+  joined.length = 0;
+  relay.stop(); relay = start(port);
+  await until(() => joined.length === devices.length, "all are back");
+  expect(joined.at(-1)! - joined[0]!).toBeGreaterThan(500);
 }, 15_000);

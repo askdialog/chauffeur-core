@@ -20,6 +20,8 @@ const BUFFER_LIMIT = 64 * 1024;
 /** Between two pings: with the other end there, and while waiting for it, which may take days. */
 const PING_MS = 2_000;
 const WAITING_PING_MS = 5_000;
+/** For the relay to take an end: past that, whatever holds the connection will not let it through. */
+const OPEN_MS = 10_000;
 /** Pings this late mean that the computer slept: nothing it was connected to is left. */
 const ASLEEP_MS = 20_000;
 
@@ -96,7 +98,8 @@ export class RelayStream extends AbstractMessageStream {
 
 /**
  * Resolves once both ends are there. Whoever waits may wait as long as the relay answers it:
- * `onWaiting` tells each time it does.
+ * `onWaiting` tells each time it does. The error's name says who ended it: `RelayDisconnected` when
+ * the relay did.
  */
 export function joinRelay(
   origin: string,
@@ -123,7 +126,7 @@ export function joinRelay(
     const fail = (reason = "RelayDisconnected", refused = false) => {
       if (failed) return;
       failed = true;
-      if (!ready) reject(new (refused ? RelayRefused : Error)("Relay unavailable, invitation expired, or device already connected"));
+      if (!ready) reject(Object.assign(new (refused ? RelayRefused : Error)("Relay unavailable, invitation expired, or device already connected"), { name: reason }));
       stream.onTransportClosed(Object.assign(new Error("Relay disconnected"), { name: reason }));
       socket.close();
       signal.removeEventListener("abort", disconnect);
@@ -156,6 +159,7 @@ export function joinRelay(
     };
     if (signal.aborted) { fail(); return; }
     signal.addEventListener("abort", disconnect, { once: true });
+    if (endpoint !== "rooms") deadline = setTimeout(() => fail("Unanswered"), OPEN_MS);
     socket.onopen = () => {
       // React Native on Android still opens a socket closed while it was connecting. Left there, it
       // would hold this end's place at the relay, in silence, and the next attempt be refused.
