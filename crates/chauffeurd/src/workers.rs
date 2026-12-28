@@ -402,8 +402,8 @@ pub fn machine_socket(daemon: &Daemon, name: &str) -> anyhow::Result<PathBuf> {
     crate::worker_lifecycle::allow_use(daemon, name)?;
     match load(daemon, name).map_err(|e| anyhow::anyhow!("{e}"))? {
         Some(record) if record.state == WorkerState::Ready => Ok(socket_path(daemon, name)),
-        Some(_) => bail!("The worker {name} is not ready; see Settings → Transfer"),
-        None => bail!("No machine named {name} in Settings → Transfer; add it there"),
+        Some(_) => bail!("The worker {name} is not ready; see Settings › Connections"),
+        None => bail!("No machine named {name} in Settings › Connections; add it there"),
     }
 }
 
@@ -479,7 +479,7 @@ pub async fn create(daemon: &Arc<Daemon>, params: WorkerCreateParams) -> Result<
         .any(|m| m.name.eq_ignore_ascii_case(&name))
     {
         return Err(Error::BadRequest(format!(
-            "A machine named {name} is already declared in Settings → Transfer; name the worker otherwise"
+            "A machine named {name} is already declared in Settings › Connections; name the worker otherwise"
         )));
     }
     refuse_recovery_worker(daemon, &name)?;
@@ -723,7 +723,7 @@ pub(crate) async fn update(daemon: &Arc<Daemon>, name: &str) -> anyhow::Result<(
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .with_context(|| format!("No worker named {name}"))?;
     if record.state != WorkerState::Ready {
-        bail!("The worker {name} is not ready; see Settings → Transfers");
+        bail!("The worker {name} is not ready; see Settings › Connections");
     }
     if !daemon.workers.busy.lock().unwrap().insert(name.to_owned()) {
         bail!("{name} is already being changed; retry once it is done");
@@ -1192,7 +1192,7 @@ fn remote_host_of(daemon: &Daemon, record: &Record) -> RemoteHost {
     }
     if record.state != WorkerState::Ready {
         return RemoteHost::Unavailable(format!(
-            "The worker {name} is not ready; see Settings → Transfers"
+            "The worker {name} is not ready; see Settings › Connections"
         ));
     }
     if record.ssh.is_none() {
@@ -3771,7 +3771,7 @@ sleep 60 & wait
         let issue = forward_issue(&daemon, "w1").unwrap();
         assert_eq!(issue.message, SIGNED_OUT);
         assert!(issue.lasting);
-        // Settings → Transfers says why it is not connected.
+        // Settings › Connections says why it is not connected.
         let listed = &list(&daemon).unwrap().workers[0];
         assert!(!listed.connected);
         assert_eq!(listed.error.as_deref(), Some(SIGNED_OUT));

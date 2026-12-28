@@ -118,7 +118,7 @@ export function createSlackHandler(options: Options) {
     if (url.pathname === "/slack/health" && request.method === "GET") return response("ok");
     if (url.pathname === "/slack/desktop" && request.method === "POST") {
       const user = options.identity(request);
-      if (!user) return response("Reconnecte ton compte Slack dans Réglages → Slack.", 401);
+      if (!user) return response("Reconnecte ton compte Slack dans Settings › Connections.", 401);
       const credential = request.headers.get("authorization");
       if (!credential) return response("Unauthorized", 401);
       let body: unknown;
@@ -176,7 +176,7 @@ export function createSlackHandler(options: Options) {
           view: {
             type: "modal", title: { type: "plain_text", text: "Ouvrir dans Chauffeur" }, close: { type: "plain_text", text: "Fermer" },
             blocks: [
-              { type: "section", text: { type: "plain_text", text: "Aucun Chauffeur connecté n’est joignable. Ouvre Chauffeur et connecte ton compte dans Réglages → Slack, puis relance le raccourci. Tu peux aussi utiliser un lien ci-dessous." } },
+              { type: "section", text: { type: "plain_text", text: "Aucun Chauffeur connecté n’est joignable. Ouvre Chauffeur et connecte ton compte dans Settings › Connections, puis relance le raccourci. Tu peux aussi utiliser un lien ci-dessous." } },
               { type: "actions", elements: buttons },
               { type: "context", elements: [{ type: "plain_text", text: "Lien valable 10 minutes. Le fil nécessite l’accès de l’app Chauffeur au channel. Les pièces jointes sont incluses comme liens." }] },
             ],
@@ -197,7 +197,7 @@ export function createSlackHandler(options: Options) {
     if (!draft) return response("Ce lien a expiré. Relance « Ouvrir dans Chauffeur » depuis le message Slack.", 410);
     if (match[1] === "context") {
       const user = options.identity(request);
-      if (!user) return response("Connecte ton compte Slack dans Réglages → Slack.", 401);
+      if (!user) return response("Connecte ton compte Slack dans Settings › Connections.", 401);
       if (user.user_id !== draft.shortcut.user.id || user.team_id !== draft.shortcut.team.id) return response("Utilise le même compte Slack que pour le raccourci.", 403);
       if (scope === "message") return json({ prompt: formatContext(draft.shortcut, [draft.shortcut.message], false), warning: null });
       draft.thread ??= thread(draft);

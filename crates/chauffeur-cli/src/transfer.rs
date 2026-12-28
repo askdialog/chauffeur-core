@@ -31,7 +31,7 @@ pub struct Ask<'a> {
     pub beyond_limit: bool,
 }
 
-/// A destination named with a path is a daemon socket; otherwise a machine of Settings → Transfer.
+/// A destination named with a path is a daemon socket; otherwise a machine of Settings › Connections.
 fn endpoint(to: &str) -> TransferEndpoint {
     if to.contains('/') || to.starts_with('~') {
         TransferEndpoint::Socket {

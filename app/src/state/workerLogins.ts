@@ -1,5 +1,5 @@
 // The logins of workers' agents this app started (lib/workerLogin.ts), shared by the transfer
-// views and Settings → Transfers. The Mac's daemon tells how each ended with a `login_ended`
+// views and Settings › Connections. The Mac's daemon tells how each ended with a `login_ended`
 // event naming the worker, and resumes the transfers that waited for it by itself.
 
 import type { AgentKind } from "@chauffeur/protocol";

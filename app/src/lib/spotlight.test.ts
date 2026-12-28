@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SpotlightStatus } from "@chauffeur/protocol";
-import { folderName, guideSteps, offerExclusion, spotlightLabel, stillChecking } from "./spotlight";
+import { folderName, guideSteps, offerExclusion, spotlightText, stillChecking } from "./spotlight";
 
 const status = (change: Partial<SpotlightStatus>): SpotlightStatus => ({
   state: "indexed",
@@ -32,13 +32,12 @@ describe("stillChecking", () => {
   });
 });
 
-describe("spotlightLabel", () => {
-  test("names each state, and hides the row where there is no Spotlight", () => {
-    expect(spotlightLabel("indexed")).toBe("Indexes your workspaces and clones");
-    expect(spotlightLabel("excluded")).toBe("Excluded");
-    expect(spotlightLabel("off")).toBe("Spotlight is off on this disk");
-    expect(spotlightLabel("checking")).toBe("Checking…");
-    expect(spotlightLabel("unsupported")).toBeNull();
+describe("spotlightText", () => {
+  test("says when there is nothing to do, and leaves the line to its button while Spotlight indexes the folder", () => {
+    expect(spotlightText("indexed")).toBeNull();
+    expect(spotlightText("excluded")).toContain("leaves your workspaces alone");
+    expect(spotlightText("off")).toContain("off on this disk");
+    expect(spotlightText("checking")).toBe("Checking…");
   });
 });
 

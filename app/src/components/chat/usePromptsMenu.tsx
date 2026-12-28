@@ -140,7 +140,7 @@ export function usePromptsMenu(insert: (text: string) => void, leave: () => void
           onClick={toSettings}
           data-testid="prompts-menu-settings"
         >
-          Open Settings › Prompts <Kbd>↵</Kbd>
+          Open Settings › Instructions <Kbd>↵</Kbd>
         </button>
       </span>
     );

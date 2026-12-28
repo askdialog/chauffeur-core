@@ -1,5 +1,5 @@
 // The app's keyboard shortcuts in one place: their default keys, what they do and where, and the
-// keys the user gave some of them (`[keyboard.bindings]` of settings.toml, Settings › Keyboard).
+// keys the user gave some of them (`[keyboard.bindings]` of settings.toml, Settings › Appearance & keyboard).
 // Handlers ask `pressed(event, "chat.new")` rather than reading keys themselves. Keys are written the
 // macOS way, as `kbd()` labels them: ⌘ is Ctrl elsewhere, ⌃ (macOS's Control) Ctrl+Alt there, ⌥
 // Alt. A shortcut of one view's tabs (a new chat, a new terminal) shares its keys with another view's.
@@ -328,7 +328,7 @@ function typedLabel(event: Press, key: string | null, mac: boolean): string {
   return [...names, kbd(rest, false)].join("+");
 }
 
-/** What Settings › Keyboard records from a key press. */
+/** What Settings › Appearance & keyboard records from a key press. */
 export type Recorded = {
   /** What was pressed, as this platform names it. */
   typed: string;

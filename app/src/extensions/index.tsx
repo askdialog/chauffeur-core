@@ -32,9 +32,9 @@ export function packageWaitReason(extension: ExtensionInfo | undefined): { title
     case "downloading":
       return { title: `Installing ${label}…`, detail: "Chauffeur is downloading and checking the extension.", busy: true };
     case "missing":
-      return { title: `${label} is not installed`, detail: pkg.error ?? "Install it from Settings › Extensions.", busy: false };
+      return { title: `${label} is not installed`, detail: pkg.error ?? "Install it from Extensions.", busy: false };
     case "failed":
-      return { title: `${label} could not start`, detail: pkg.error ?? "Restore or reinstall it from Settings › Extensions.", busy: false };
+      return { title: `${label} could not start`, detail: pkg.error ?? "Restore or reinstall it from Extensions.", busy: false };
   }
 }
 

@@ -30,7 +30,7 @@ pub enum Action {
         /// Bring a workspace that moved away back here; this daemon drives it.
         #[arg(long)]
         back: bool,
-        /// The controller daemon's socket; by default the one of Settings → Transfer.
+        /// The controller daemon's socket; by default the one of Settings › Connections.
         #[arg(long)]
         controller: Option<PathBuf>,
         /// The source daemon's socket, when it is not this one.

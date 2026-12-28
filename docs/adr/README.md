@@ -221,7 +221,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Mac notification banners and Dock badge](mac-notifications.md) | 2026-12-13 | accepted; what the Dock counts superseded by [inbox](inbox.md) |
 | [The memory guard counts the physical footprint, and an app connecting later finds its warning](memory-guard-footprint-and-standing-warning.md) | 2026-12-13 | accepted |
 | [Reinstall a Codex that no longer runs, beside the chat that could not start](reinstall-a-broken-codex.md) | 2026-12-13 | accepted |
-| [Settings navigation and task-specific model defaults](settings-navigation-and-model-defaults.md) | 2026-12-13 | accepted |
+| [Settings navigation and task-specific model defaults](settings-navigation-and-model-defaults.md) | 2026-12-13 | accepted; its navigation superseded by [settings-in-nine-pages](settings-in-nine-pages.md) |
 | [Personal workspace colors in the sidebar](workspace-colors.md) | 2026-12-13 | accepted |
 | [Linear Map: an official extension that shows Linear projects and their agents as trees](linear-map-extension.md) | 2026-12-16 | proposed (asked by Benjamin 2026-12-16; awaiting Justin); how the sidebar comes back superseded by [sidebar-rail](sidebar-rail.md) |
 | [Core reads Linear's people, cycles and loose issues for the Linear Map's Bubbles mode](linear-map-people-and-cycles.md) | 2026-12-17 | proposed (asked by Benjamin 2026-12-17; awaiting Justin) |
@@ -244,3 +244,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [The sidebar folds to a rail, which keeps what needs the user](sidebar-rail.md) | 2026-12-27 | accepted |
 | [A Tasks view that fills itself replaces the Board tab](tasks-replace-the-board-tab.md) | 2026-12-27 | accepted |
 | [After an update, an extension that can no longer run gives way to the one Chauffeur brings](extensions-after-a-chauffeur-update.md) | 2026-12-28 | accepted |
+| [Settings in nine pages without tabs, what few people change folded](settings-in-nine-pages.md) | 2026-12-28 | accepted |

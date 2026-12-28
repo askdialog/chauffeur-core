@@ -5,7 +5,7 @@
 @theme {
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, monospace;
-  /* The code font's size (Settings › Appearance). */
+  /* The code font's size (Settings › Appearance & keyboard). */
   --code-size: 12px;
 
   --color-bg: #0f0f11;

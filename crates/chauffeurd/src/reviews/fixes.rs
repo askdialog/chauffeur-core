@@ -1,6 +1,6 @@
 //! Applying a subject's fix in the user's own files, and taking it back
 //! (docs/adr/reviews-subjects-and-decisions.md): personal instructions in `~/.claude/CLAUDE.md`
-//! and `~/.codex/AGENTS.md`, through Settings › Global instructions' code; an allow rule in Claude
+//! and `~/.codex/AGENTS.md`, through Settings › Instructions' code; an allow rule in Claude
 //! Code's `settings.json`. What will be written is given to `record` before anything is written,
 //! and taking it back removes that alone, only while it is still there as written.
 use super::allow_rules;

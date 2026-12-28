@@ -368,7 +368,7 @@ impl Ollama {
         let env = daemon.shell_env.vars();
         let binary = self.executable(&env).ok_or_else(|| {
             Error::Unavailable(
-                "Ollama is not installed: install it from Settings › Local models, or with `chauffeur ollama install`, then try again."
+                "Ollama is not installed: install it from Settings › Agents & models, or with `chauffeur ollama install`, then try again."
                     .into(),
             )
         })?;

@@ -24,3 +24,16 @@ for (const { name, semantic, says } of [
     }
   });
 }
+
+for (const [semantic, leads] of [["no_ollama", "local-models"], ["disabled", "search"]] as const) {
+  domTest(`from a search whose meaning is ${semantic}, Settings opens where that is set right`, file, async ({ render, click, until }) => {
+    const { client, useApp } = await import("@/state/app");
+    const { QuickSwitcher } = await import("./QuickSwitcher");
+    spyOn(client, "call").mockImplementation(async (method) => (method === "search.status" ? status(semantic) : null));
+    useApp.setState({ switcherOpen: true, workspaces: {} });
+    await render(<QuickSwitcher />);
+    await until(() => !!footer()?.endsWith("Settings"));
+    await click('[data-testid="semantic-status"] button');
+    expect(useApp.getState()).toMatchObject({ settingsOpen: true, settingsSection: leads });
+  });
+}

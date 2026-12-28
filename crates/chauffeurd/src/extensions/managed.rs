@@ -213,7 +213,7 @@ impl Managed {
         let state = inner.state.lock().unwrap();
         if state.journal.removed {
             return Err(Error::Unavailable(
-                "This extension was removed; install it in Settings → Extensions".into(),
+                "This extension was removed; install it from Extensions, at the foot of the sidebar".into(),
             ));
         }
         // Nothing to pin before a first install, or while the installed version does not run: a view
@@ -337,7 +337,7 @@ impl Managed {
         if inner.state.lock().unwrap().journal.removed
             || (!super::enabled(&daemon, inner.catalogue.id)? && method != "office.state")
         {
-            return Err(Error::Unavailable("This extension is disabled or removed; enable or install it in Settings → Extensions".into()));
+            return Err(Error::Unavailable("This extension is disabled or removed; enable or install it from Extensions, at the foot of the sidebar".into()));
         }
         if matches!(
             method.as_str(),
@@ -350,7 +350,7 @@ impl Managed {
             };
             return crate::rpc::to_value(chauffeur_protocol::office::OfficeBrowserLink { url });
         }
-        let process = inner.process.lock().unwrap().clone().filter(|process| process.is_alive()).ok_or_else(|| Error::Unavailable("This extension is not running; install it or restore its previous version in Settings → Extensions".into()))?;
+        let process = inner.process.lock().unwrap().clone().filter(|process| process.is_alive()).ok_or_else(|| Error::Unavailable("This extension is not running; install it or restore its previous version from Extensions, at the foot of the sidebar".into()))?;
         // The task, rather than the client future, owns admission until the native result or exit.
         tokio::spawn(async move {
             let (_lease, _admission) = (lease, admission);
@@ -491,7 +491,7 @@ impl Inner {
         }
     }
 
-    /// Shows in Settings → Extensions that the engine stopped reading its requests, until it
+    /// Shows in the extensions' window that the engine stopped reading its requests, until it
     /// reads again or is restarted; another error shown meanwhile is left as it is.
     fn show_stalled(&self, stalled: bool) {
         let message = format!(
@@ -668,7 +668,7 @@ impl Inner {
                 "an extension engine keeps stopping: leaving it stopped"
             );
             return Err(Error::Unavailable(format!(
-                "{} stopped unexpectedly several times; restore its previous version or reinstall it in Settings → Extensions",
+                "{} stopped unexpectedly several times; restore its previous version or reinstall it from Extensions, at the foot of the sidebar",
                 super::name(self.catalogue.id)
             )));
         }
@@ -722,7 +722,7 @@ impl Inner {
     fn replacement(&self, journal: &Journal) -> Result<Installed> {
         let version = |release: &ExtensionRelease| semver::Version::parse(&release.version).ok();
         let bundled = SignedRelease::read(&self.bootstrap)
-            .map_err(|error| Error::Unavailable(format!("The bundled {} package is unavailable: {error}; install it from Settings → Extensions", packages::slug(self.catalogue.id))))
+            .map_err(|error| Error::Unavailable(format!("The bundled {} package is unavailable: {error}; install it from Extensions, at the foot of the sidebar", packages::slug(self.catalogue.id))))
             .and_then(|signed| Ok((signed.metadata(&self.catalogue)?, signed)));
         // `None`, without one that runs, is below any version.
         let brought = bundled

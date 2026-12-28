@@ -69,7 +69,7 @@ pub(crate) async fn respond(
             );
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
-                "This extension file changed since it was installed: reinstall the extension from Settings → Extensions",
+                "This extension file changed since it was installed: reinstall the extension from Extensions, at the foot of the sidebar",
             )
                 .into_response();
         }

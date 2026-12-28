@@ -40,7 +40,9 @@ pub struct Slack {
     receive_down: AtomicBool,
 }
 fn unavailable() -> Error {
-    Error::Unavailable("Connexion Slack indisponible ; réessaie dans Réglages → Slack.".into())
+    Error::Unavailable(
+        "Connexion Slack indisponible ; réessaie dans Settings › Connections.".into(),
+    )
 }
 /// Logs why the service could not be reached: the client only sees `unavailable()`.
 fn unreachable(error: reqwest::Error) -> Error {
@@ -57,7 +59,8 @@ fn offline() -> Error {
 }
 fn signed_out() -> Error {
     Error::BadRequest(
-        "Connecte ton compte dans Réglages → Slack, puis rouvre le message depuis Slack.".into(),
+        "Connecte ton compte dans Settings › Connections, puis rouvre le message depuis Slack."
+            .into(),
     )
 }
 fn client() -> Result<Client> {

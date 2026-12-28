@@ -7,7 +7,7 @@ import type { SpotlightState, SpotlightStatus } from "@chauffeur/protocol";
 export const SPOTLIGHT_WHY =
   "Each workspace and repo clone adds tens of thousands of files (dependencies, builds) that Spotlight re-indexes, which uses CPU and battery and heats the Mac.";
 export const SPOTLIGHT_COST = "Excluding Chauffeur's folder only means Spotlight search won't find files inside your workspaces and clones. Nothing else changes.";
-export const SPOTLIGHT_OPTIONAL = "Optional: skipping is fine, you can do it later in Settings › General.";
+export const SPOTLIGHT_OPTIONAL = "Optional: skipping is fine, you can do it later in Settings › This Mac.";
 
 /** How often the state is asked again while the guide is open, or while it is still being checked
  *  where it shows. Never in the background. */
@@ -29,17 +29,16 @@ export function guideSteps(folder: string): string[] {
   ];
 }
 
-/** The state as the Settings row names it; null where Spotlight does not exist. */
-export function spotlightLabel(state: SpotlightState): string | null {
+/** What the Settings line says once there is nothing to do; null while Spotlight indexes the folder, where its button is. */
+export function spotlightText(state: SpotlightState): string | null {
   switch (state) {
-    case "indexed":
-      return "Indexes your workspaces and clones";
     case "excluded":
-      return "Excluded";
+      return "Done: Spotlight leaves your workspaces alone.";
     case "off":
-      return "Spotlight is off on this disk";
+      return "Nothing to do: Spotlight is off on this disk.";
     case "checking":
       return "Checking…";
+    case "indexed":
     case "unsupported":
       return null;
   }

@@ -1,6 +1,6 @@
 //! The user's global instructions (docs/adr/memory-in-the-agents-own-files.md, "Global
 //! instructions are the native files"): Claude Code's `CLAUDE.md` and Codex's `AGENTS.md`, read
-//! on every call and changed in place for Settings › Global instructions. Chauffeur keeps no copy.
+//! on every call and changed in place for Settings › Instructions. Chauffeur keeps no copy.
 //!
 //! An instruction is a paragraph or a list item (with the lines indented under it); headings,
 //! rules, HTML comments and blank lines are the file's layout, never instructions. Two files hold
@@ -2247,8 +2247,8 @@ fn removal(file: &Loaded, inserted: &str) -> std::result::Result<String, String>
             )
         } else {
             format!(
-                "{} holds it {} times now: remove the copy you do not want in Settings › Global \
-                 instructions",
+                "{} holds it {} times now: remove the copy you do not want in Settings › \
+                 Instructions",
                 file.path,
                 same.len()
             )

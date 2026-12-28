@@ -1,4 +1,4 @@
-// Settings › Global instructions (docs/adr/memory-in-the-agents-own-files.md): how the page sorts
+// Settings › Instructions › For all your chats (docs/adr/memory-in-the-agents-own-files.md): how the page sorts
 // the instructions the daemon read from Claude Code's and Codex's own files, and the change it
 // sends back with the versions shown, so that a file changed meanwhile is never overwritten.
 

@@ -1,4 +1,4 @@
-// Updating the Codex CLI from Chauffeur (`codex.update`): in Settings › Agents, and beside a failed
+// Updating the Codex CLI from Chauffeur (`codex.update`): in Settings › Agents & models, and beside a failed
 // turn whose model this Codex's catalog lacks (a newer Codex may offer it). Reinstalling it
 // (`codex.reinstall`) beside a chat that could not start for a Codex missing or that no longer runs,
 // as an npm install cut short leaves it.
@@ -55,14 +55,13 @@ function useCodexCli(load: boolean) {
   };
 }
 
-/** Settings › Agents: the installed Codex, and its update. */
+/** Settings › Agents & models: the installed Codex, and its update. */
 export function CodexCliSettings() {
   const { status, error, done, update } = useCodexCli(true);
   if (!status) return null;
   const offered = !!status.path && !status.updating && (codexOutdated(status) || !status.latest);
   return (
     <div className="space-y-1.5" data-testid="codex-cli">
-      <div className="text-[12.5px] text-fg">Codex</div>
       <div role="status" className="text-[12px] text-muted" data-testid="codex-cli-state">
         {codexStateLabel(status)}
       </div>

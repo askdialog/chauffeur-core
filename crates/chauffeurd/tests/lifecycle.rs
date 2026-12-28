@@ -2094,6 +2094,11 @@ async fn the_settings_window_changes_settings_toml_the_keys_and_the_login_item()
     assert_eq!(settings.workspaces.clone_roots, ["~/code"]);
     assert!(settings.linear.enabled && !settings.linear.start_tickets && settings.linear.key_saved);
     assert!(settings.start_at_login);
+    // What each was before the user changed any comes with them, for the window to offer it again.
+    let first = settings.defaults.expect("the original values");
+    assert!(first.workspaces.default_repos.is_empty() && first.workspaces.clone_roots.is_empty());
+    assert_eq!(first.workspaces.memory_guard_percent, 60);
+    assert!(first.linear.start_tickets && first.prompt_suggestions && !first.start_at_login);
     // In force at once, and written to the file, which keeps its [repos.*] tables.
     assert_eq!(d.settings.get().default_repos, ["repo-b"]);
     assert!(d.linear.is_configured());
@@ -25637,6 +25642,7 @@ async fn without_gh_chauffeur_installs_its_own_signs_it_in_and_lets_git_push_thr
     )]));
     // A fake gh that does what GitHub CLI prints and records what it was asked.
     let signed_in = f.root.join("gh-signed-in");
+    let offline = f.root.join("offline");
     let calls = f.root.join("gh-calls");
     let fake = format!(
         r#"#!/bin/sh
@@ -25647,16 +25653,18 @@ case "$1 $2" in
     echo "Open this URL to continue in your web browser: https://github.com/login/device" >&2
     touch '{signed_in}' ;;
   "api --hostname")
+    if [ -f '{offline}' ]; then echo "dial tcp: no such host" >&2; exit 1; fi
     if [ "$4" = "user/orgs" ]; then echo acme; exit 0; fi
     if [ -f '{signed_in}' ]; then
       echo '{{"login":"octocat"}}'
     else
-      exit 1
+      exit 4
     fi ;;
   "auth logout") rm -f '{signed_in}' ;;
 esac
 "#,
         calls = calls.display(),
+        offline = offline.display(),
         signed_in = signed_in.display()
     );
     let top = format!("gh_{VERSION}_test");
@@ -25746,6 +25754,15 @@ esac
     assert!(status.own);
     assert_eq!(status.account.as_deref(), Some("octocat"));
     assert_eq!(status.organizations, ["acme"]);
+    // Settings know it, before any workspace: an account lost later is told from none ever connected.
+    let known = async || {
+        chauffeurd::preferences::get(d)
+            .await
+            .unwrap()
+            .workspaces
+            .github_login
+    };
+    assert_eq!(known().await.as_deref(), Some("octocat"));
     assert!(
         d.shell_env.vars()["PATH"].ends_with(&format!(":{}", own.parent().unwrap().display())),
         "{}",
@@ -25763,12 +25780,22 @@ esac
 
     // Signing out forgets the account at once.
     d.github.disconnect().await.unwrap();
-    assert_eq!(d.github.status().await.account, None);
+    let status = d.github.status().await;
+    assert_eq!((status.account, status.unanswered), (None, false));
+    assert_eq!(known().await, None);
     assert!(
         std::fs::read_to_string(&calls)
             .unwrap()
             .contains("auth logout --hostname github.com --user octocat")
     );
+
+    // GitHub not answering is not told as no account connected.
+    d.github.connect().unwrap();
+    settles("the second connection").await;
+    std::fs::write(&offline, "").unwrap();
+    d.github.disconnect().await.unwrap();
+    let status = d.github.status().await;
+    assert_eq!((status.account, status.unanswered), (None, true));
     server.kill().unwrap();
     server.wait().unwrap();
 }

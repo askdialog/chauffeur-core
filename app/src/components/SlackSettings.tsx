@@ -40,10 +40,7 @@ export function SlackSettings() {
   }
 
   return <section className="space-y-4" data-testid="slack-settings">
-    <div>
-      <h3 className="text-[13px] font-medium">Slack</h3>
-      <p className="mt-1 text-xs leading-relaxed text-muted">Connecte ton compte Slack pour envoyer un message ou son fil dans une nouvelle session Chauffeur.</p>
-    </div>
+    <p className="text-xs leading-relaxed text-muted">Connecte ton compte Slack pour envoyer un message ou son fil dans une nouvelle session Chauffeur.</p>
     <div className="space-y-3 rounded-lg border border-line p-3">
       {!status && !error && <p role="status" className="flex items-center gap-2 text-xs"><Spinner /> Vérification de la connexion…</p>}
       {status?.identity ? <>

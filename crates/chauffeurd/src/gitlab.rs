@@ -84,6 +84,12 @@ pub fn check_host(host: &str) -> Result<String> {
     Ok(host.to_string())
 }
 
+#[derive(Clone, Debug, Default)]
+struct Account {
+    login: Option<String>,
+    unanswered: bool,
+}
+
 pub struct Gitlab {
     daemon: Weak<Daemon>,
     http: reqwest::Client,
@@ -91,7 +97,7 @@ pub struct Gitlab {
     releases: Mutex<(String, Option<Release>)>,
     connecting: Mutex<Option<GitlabConnecting>>,
     /// The account last read from `glab`, the host it was read on, and when.
-    account: tokio::sync::Mutex<Option<(Instant, String, Option<String>)>>,
+    account: tokio::sync::Mutex<Option<(Instant, String, Account)>>,
 }
 
 impl Gitlab {
@@ -135,7 +141,7 @@ impl Gitlab {
         let glab = find(&env, "glab");
         let account = match (&glab, self.host()) {
             (Some(glab), Some(host)) => self.account(glab, &host, &env).await,
-            _ => None,
+            _ => Account::default(),
         };
         GitlabStatus {
             enabled,
@@ -146,18 +152,14 @@ impl Gitlab {
             glab: glab.map(|glab| glab.to_string_lossy().into_owned()),
             version: VERSION.into(),
             download_size: self.releases.lock().unwrap().1.as_ref().map(|r| r.size),
-            account,
+            account: account.login,
+            unanswered: account.unanswered,
             connecting: self.connecting.lock().unwrap().clone(),
         }
     }
 
     /// The account `glab` is signed in to on `host`, read again once stale or for another host.
-    async fn account(
-        &self,
-        glab: &Path,
-        host: &str,
-        env: &BTreeMap<String, String>,
-    ) -> Option<String> {
+    async fn account(&self, glab: &Path, host: &str, env: &BTreeMap<String, String>) -> Account {
         let mut cached = self.account.lock().await;
         if let Some((at, read_on, account)) = cached.as_ref()
             && read_on == host
@@ -166,6 +168,9 @@ impl Gitlab {
             return account.clone();
         }
         let account = read_account(glab, host, env).await;
+        if let Some(login) = &account.login {
+            let _ = self.d().store.kv_set(&login_key(host), login);
+        }
         *cached = Some((Instant::now(), host.to_string(), account.clone()));
         account
     }
@@ -388,7 +393,7 @@ pub async fn login(d: &Daemon, host: &str) -> Option<String> {
     }
     let env = d.shell_env.vars();
     let glab = find(&env, "glab")?;
-    let login = read_account(&glab, host, &env).await?;
+    let login = read_account(&glab, host, &env).await.login?;
     let _ = d.store.kv_set(&login_key(host), &login);
     Some(login)
 }
@@ -486,7 +491,7 @@ async fn sign_in(
 
 /// The username `glab` is signed in as on `host`; none when signed out, or when the GitLab
 /// refuses the token.
-async fn read_account(glab: &Path, host: &str, env: &BTreeMap<String, String>) -> Option<String> {
+async fn read_account(glab: &Path, host: &str, env: &BTreeMap<String, String>) -> Account {
     let output = Command::new(glab)
         .args(["api", "--hostname", host, "user"])
         .env_clear()
@@ -494,17 +499,18 @@ async fn read_account(glab: &Path, host: &str, env: &BTreeMap<String, String>) -
         .stdin(Stdio::null())
         .output()
         .await;
-    match output {
-        Ok(output) if output.status.success() => username(&output.stdout),
+    let (login, unanswered) = match output {
+        Ok(output) if output.status.success() => (username(&output.stdout), false),
         Ok(output) => {
             tracing::debug!(error = last_line(&output.stderr), host, "no gitlab account");
-            None
+            (None, !crate::github::signed_out(&output))
         }
         Err(error) => {
             tracing::warn!(%error, "could not ask glab for its account");
-            None
+            (None, true)
         }
-    }
+    };
+    Account { login, unanswered }
 }
 
 /// Unpacks a release archive into a new folder of `root` and returns it, `bin/glab` in it; a

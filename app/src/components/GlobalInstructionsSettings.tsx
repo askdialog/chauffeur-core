@@ -1,4 +1,4 @@
-// Settings › Global instructions (docs/adr/memory-in-the-agents-own-files.md): the rules every
+// Settings › Instructions › For all your chats (docs/adr/memory-in-the-agents-own-files.md): the rules every
 // chat follows whatever the repo, in Claude Code's and Codex's own files, which the daemon reads
 // and changes in place. Read again each time the section opens and after each change.
 
@@ -56,12 +56,9 @@ export function GlobalInstructionsSettings() {
 
   return (
     <div className="flex flex-col gap-4" data-testid="global-instructions-settings">
-      <div>
-        <div className="mb-1 font-medium text-fg">Global instructions</div>
-        <p className="text-[12px] leading-relaxed text-muted">
-          What every chat follows whatever the repo, such as the language to answer in. They live in the agents' own files, which Chauffeur changes in place and keeps no copy of: the same rules hold in a terminal.
-        </p>
-      </div>
+      <p className="text-[12px] leading-relaxed text-muted">
+        What every chat follows whatever the repo, such as the language to answer in. They live in the agents' own files, which Chauffeur changes in place and keeps no copy of: the same rules hold in a terminal.
+      </p>
       {loadError && !all ? (
         <div role="alert" className="flex items-center gap-2 text-[12px] text-danger">
           <span className="selectable">Could not read the instruction files: {loadError}</span>

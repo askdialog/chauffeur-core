@@ -6,14 +6,15 @@ use std::sync::Arc;
 
 use chauffeur_protocol::client::{
     AppSettings, Appearance, AppearanceUpdate, Forge, KeyboardSettings, KeyboardUpdate,
-    LinearSettings, NotificationSettings, PowerSettings, PowerUpdate, RepoSetting, SearchUpdate,
-    SettingsUpdate, WorkspaceDefaults, WorkspaceDefaultsUpdate,
+    LinearSettings, NotificationSettings, Palette, PowerSettings, PowerUpdate, RepoSetting,
+    SearchUpdate, SettingsUpdate, WorkspaceDefaults, WorkspaceDefaultsUpdate,
 };
 use chauffeur_protocol::model::{AgentKind, KeepAwake};
 
 use crate::linear::Linear;
 use crate::login::Login;
 use crate::secrets::{SecretName, Secrets};
+use crate::settings::UserSettings;
 use crate::store::Store;
 use crate::{Daemon, Error, Result};
 
@@ -46,24 +47,30 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
             Err(error) => (None, Some(error)),
         }
     };
-    Ok(AppSettings {
+    let daily_review_error = d
+        .store
+        .kv_get("daily_review.error")?
+        .or(d.store.kv_get("daily_review.wake_error")?);
+    // Known once it was read: `gh` is not asked here.
+    let github_login = match settings.forge {
+        Forge::Github => d.store.kv_get("gh_login")?,
+        Forge::Gitlab => d
+            .store
+            .kv_get(&crate::gitlab::login_key(&settings.gitlab_host))?,
+    };
+    let key_saved = d.linear.key_saved();
+    let shown = |settings: &UserSettings,
+                 written: &UserSettings,
+                 (palette, palette_error): (Option<Palette>, Option<String>),
+                 start_at_login: bool| AppSettings {
         child_models: Some(settings.child_models.clone()),
         daily_review: settings.daily_review.clone(),
-        daily_review_error: d
-            .store
-            .kv_get("daily_review.error")?
-            .or(d.store.kv_get("daily_review.wake_error")?),
+        daily_review_error: daily_review_error.clone(),
         workspaces: WorkspaceDefaults {
             default_repos: settings.default_repos.clone(),
             repo_order: settings.repo_order.clone(),
             branch_prefix: settings.branch_prefix.clone(),
-            // Known once a workspace was created: `gh` is not asked here.
-            github_login: match settings.forge {
-                Forge::Github => d.store.kv_get("gh_login")?,
-                Forge::Gitlab => d
-                    .store
-                    .kv_get(&crate::gitlab::login_key(&settings.gitlab_host))?,
-            },
+            github_login: github_login.clone(),
             clone_roots: settings.clone_roots.clone(),
             github_org: settings.github_org.clone(),
             github_sources: settings.github_sources,
@@ -78,7 +85,8 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
             idle_session_minutes: settings.idle_session_minutes.min(u32::MAX.into()) as u32,
             memory_guard_percent: settings.memory_guard_percent.min(100) as u32,
             // As the file names them: the window saves the whole table.
-            repos: (d.settings.as_written().repos)
+            repos: written
+                .repos
                 .iter()
                 .map(|(name, repo)| RepoSetting {
                     name: name.clone(),
@@ -90,7 +98,7 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
         linear: LinearSettings {
             enabled: settings.linear_enabled,
             start_tickets: settings.linear_start_tickets,
-            key_saved: d.linear.key_saved(),
+            key_saved,
             key_from_env: Linear::key_from_env().is_some(),
         },
         appearance: Appearance {
@@ -134,7 +142,7 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
         default_fast: settings.default_fast,
         chat_default: settings.chat_default.clone(),
         daemon_port: settings.daemon_port,
-        start_at_login: Login::for_paths(&d.paths).enabled(),
+        start_at_login,
         prompt_suggestions: settings.prompt_suggestions,
         codex_auto_update: settings.codex_auto_update,
         agent_browser: settings.agent_browser,
@@ -156,10 +164,21 @@ pub async fn get(d: &Arc<Daemon>) -> Result<AppSettings> {
         },
         error_reports: settings.error_reports,
         error_reports_available: d.error_reports.available(),
-        debug_until: crate::debug_mode::until(&settings, chrono::Utc::now())
+        debug_until: crate::debug_mode::until(settings, chrono::Utc::now())
             .map(|until| until.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)),
         file: d.settings.path().display().to_string(),
         file_error: d.settings.error(),
+        defaults: None,
+    };
+    let first = crate::settings::parse("")?;
+    Ok(AppSettings {
+        defaults: Some(Box::new(shown(&first, &first, (None, None), false))),
+        ..shown(
+            &settings,
+            &d.settings.as_written(),
+            (palette, palette_error),
+            Login::for_paths(&d.paths).enabled(),
+        )
     })
 }
 
@@ -564,7 +583,7 @@ const TEMPLATE: &str = r#"# Chauffeur's settings. The app's Settings (⌘,) chan
 # [keyboard]
 # vim_mode = false
 
-# Other keys for the app's shortcuts (Settings › Keyboard lists them), written the macOS way:
+# Other keys for the app's shortcuts (Settings › Appearance & keyboard lists them), written the macOS way:
 # ⌘ is Ctrl elsewhere, ⌃ Ctrl+Alt there, ⌥ Alt, ⇧ Shift.
 # [keyboard.bindings]
 # "chat.new" = "⇧⌘T"

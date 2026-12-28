@@ -1,5 +1,5 @@
 // The memory guard's warning (docs/adr/memory-guard.md): what Chauffeur's processes use past the
-// limit set in Settings › Agents, and who uses the most, in the words the card and the
+// limit set in Settings › Agents & models, and who uses the most, in the words the card and the
 // notification show.
 
 import type { MemoryCulprit, MemoryWarning } from "@chauffeur/protocol";

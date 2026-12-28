@@ -1,7 +1,7 @@
 // A discreet icon at the foot of the sidebar while Chauffeur keeps the machine awake
 // (`keep_awake`): a cup while it holds off idle sleep, a sun while sleep is off even with the lid
 // closed, a low battery when that was given back, a warning when something did not work. Its
-// tooltip says why; a click opens Settings › Sleep. Read every ten seconds from `power.get`.
+// tooltip says why; a click opens Settings › This Mac. Read every ten seconds from `power.get`.
 
 import type { PowerState } from "@chauffeur/protocol";
 import { AlertTriangle, BatteryLow, Coffee, Sun } from "lucide-react";

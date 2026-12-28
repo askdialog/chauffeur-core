@@ -69,4 +69,9 @@ file: string,
 /**
  * Why the file's current content is not in force (it does not parse).
  */
-file_error: string | null, chat_default?: LoadoutEntry, default_effort?: string, default_fast?: boolean, };
+file_error: string | null, chat_default?: LoadoutEntry, default_effort?: string, default_fast?: boolean, 
+/**
+ * The same settings before the user changed any, a distribution's own defaults included: what
+ * tells a setting changed and gives its first value back. Absent from a daemon older than it.
+ */
+defaults?: AppSettings, };

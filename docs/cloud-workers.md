@@ -2,7 +2,7 @@
 
 A worker is a Compute Engine VM the Mac's daemon creates with the user's own `gcloud`, installs
 Chauffeur on and reaches through the worker daemon's socket forwarded over SSH. Once ready it is
-a transfer machine, named like the ones declared in Settings → Transfer
+a transfer machine, named like the ones declared in Settings › Connections
 ([driving a transfer](cloud-workspace-transfer.md)). Decided with Justin on 2026-10-26.
 
 ## What it creates, and what it never touches
@@ -145,7 +145,7 @@ and a forward through it would then fail every 30 seconds while the VM answers S
 it only for a worker with no entry yet. A run that never reached the worker's daemon reads its
 entry again, at most every five minutes (the address may have changed), and leaves why it
 failed: ssh's own words, or that gcloud is signed out. The worker's `error` says it while it is
-ready but not connected, in Settings → Transfers and `chauffeur worker list`. A transfer waiting
+ready but not connected, in Settings › Connections and `chauffeur worker list`. A transfer waiting
 for the worker fails at once on a reason waiting will not fix (gcloud signed out, the key refused,
 the host key changed), seen after the wait began, and otherwise after 15 minutes with the last
 reason. gcloud's expired session reads, in every gcloud error, as what to do: run `gcloud auth
@@ -183,7 +183,7 @@ Mac's browser and app.
   worker's daemon reports the end with a `login_ended` event, which the Mac's daemon publishes
   with the worker's name (given up after 11 minutes; the worker's sidecar gives up at 10). A new
   login of the same agent replaces the one under way, which is not reported.
-- **Where.** Settings → Transfers lists each ready worker's agents, with Sign in for those signed
+- **Where.** Settings › Connections lists each ready worker's agents, with Sign in for those signed
   out; a transfer refused because no agent is signed in there leads to it and offers the same
   ([checking the destination](cloud-workspace-transfer.md#checking-the-destination-first)): one
   agent signed in, Claude Code or Codex, is enough (decided with Justin 2026-10-30). `chauffeur worker
@@ -351,7 +351,7 @@ return, as described below, and deleted only this way.
 
 ## In the app and the CLI
 
-Settings → Transfers lists the workers under the declared machines: type, estimated cost, state
+Settings › Connections lists the workers under the declared machines: type, estimated cost, state
 (creating, installing, ready or reconnecting, failed with its error, deleting), the log under
 Details, Retry for a failed one and Delete with a confirmation. **Create a worker…** asks a name
 and a type, shows the estimate and the limit, and creates on confirmation. The transfer dialog
@@ -425,7 +425,7 @@ workspace has returned to this Mac and its remote copy is discarded, the daemon 
 (`gcloud compute instances stop`) with its disk, which keeps Chauffeur, Docker's images and the
 agents' logins (decided with Justin 2026-10-29: deleting it asked for a new login at every round
 trip). Its forward stops; its SSH entry, service account and backup access stay. Stopped
-(`stopped` in `worker list` and Settings → Transfers), only its disk is billed: about $5.80 a month
+(`stopped` in `worker list` and Settings › Connections), only its disk is billed: about $5.80 a month
 for 50 GB balanced, the VM and its ephemeral address cost nothing. The stop holds the admission
 lock: a send to Cloud meanwhile waits for it, then starts the worker again.
 
@@ -453,7 +453,7 @@ archived workspace holds no reservation: it runs nowhere else, whatever became o
 Failed preparation can be retried or cancelled from the transfer; cancellation does not stop
 another workspace on the same worker. A worker never installed (its creation failed and was
 cancelled) is still deleted. Deleting a stopped worker, VM, disk, account and SSH entry, is the
-user's action: **Delete** in Settings → Transfers or `chauffeur worker delete <name>`. Manual
+user's action: **Delete** in Settings › Connections or `chauffeur worker delete <name>`. Manual
 workers are deleted explicitly as before; retained backup-recovery disks are excluded from
 automatic cleanup. A workspace left in the cloud keeps its VM running even while idle.
 

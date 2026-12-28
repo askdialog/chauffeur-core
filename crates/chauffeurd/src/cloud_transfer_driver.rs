@@ -202,7 +202,7 @@ impl Endpoint {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         bail!(
-            "{name} was updated to Chauffeur {ours} but its daemon does not answer; see Settings → Transfers, then retry"
+            "{name} was updated to Chauffeur {ours} but its daemon does not answer; see Settings › Connections, then retry"
         )
     }
 
@@ -1171,7 +1171,7 @@ async fn give_claude_config(
 /// What to do about a worker with no agent signed in: sign one in from this machine.
 fn logged_out_problem(worker: &str) -> String {
     format!(
-        "no agent is signed in on {worker}: sign Claude Code or Codex in from Settings → Transfers (or `chauffeur worker login {worker}`); the transfer resumes once one is"
+        "no agent is signed in on {worker}: sign Claude Code or Codex in from Settings › Connections (or `chauffeur worker login {worker}`); the transfer resumes once one is"
     )
 }
 
@@ -1908,7 +1908,7 @@ async fn run(
             } else {
                 for agent in &readiness.logged_out {
                     report.line(format!(
-                        "  {} is not signed in on {worker}: its chats wait there for a sign-in (Settings → Transfers)",
+                        "  {} is not signed in on {worker}: its chats wait there for a sign-in (Settings › Connections)",
                         crate::chats::agent_name(*agent)
                     ));
                 }

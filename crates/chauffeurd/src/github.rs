@@ -27,8 +27,9 @@ const HOST: &str = "github.com";
 const ACCOUNT_TTL: Duration = Duration::from_secs(60);
 /// What a feature that needs `gh` says when there is none.
 pub const NOT_CONNECTED: &str =
-    "GitHub is not connected: connect it in Settings › GitHub, or with `chauffeur github login`";
-/// The key under which `WorkspaceManager::github_login` keeps the login it read.
+    "GitHub is not connected: connect it in Settings › Code, or with `chauffeur github login`";
+/// The key of the login last read, for the branch prefix (`WorkspaceManager::github_login`) and to
+/// tell an account lost from none ever connected; gone once the user disconnects it.
 const LOGIN_KEY: &str = "gh_login";
 /// Short forge CLI calls (`gh`, `glab`) the daemon runs at once. Each `gh` is a Go process of some
 /// 45 MB that asks GitHub: a round of the sidebar's pull requests after a night's sleep would
@@ -161,6 +162,7 @@ pub fn install_git() -> Result<()> {
 struct Account {
     login: Option<String>,
     organizations: Vec<String>,
+    unanswered: bool,
 }
 
 pub struct Github {
@@ -218,6 +220,7 @@ impl Github {
             version: VERSION.into(),
             download_size: self.releases.lock().unwrap().1.as_ref().map(|r| r.size),
             account: account.login,
+            unanswered: account.unanswered,
             organizations: account.organizations,
             organization: self.d().settings.get().github_org.clone(),
             connecting: self.connecting.lock().unwrap().clone(),
@@ -233,6 +236,9 @@ impl Github {
             return account.clone();
         }
         let account = read_account(gh, env).await;
+        if let Some(login) = &account.login {
+            let _ = self.d().store.kv_set(LOGIN_KEY, login);
+        }
         *cached = Some((Instant::now(), account.clone()));
         account
     }
@@ -499,11 +505,19 @@ pub(crate) fn last_line(output: &[u8]) -> String {
 
 /// The account `gh` is signed in to on github.com, with its organizations; none when signed out,
 /// or when GitHub refuses the token.
+/// `gh` or `glab` has no login, or the forge refuses the one it has; any other failure says nothing
+/// of it, such as the network's.
+pub(crate) fn signed_out(output: &std::process::Output) -> bool {
+    // `gh`'s exit code when it has none.
+    output.status.code() == Some(4) || String::from_utf8_lossy(&output.stderr).contains("401")
+}
+
 async fn read_account(gh: &Path, env: &BTreeMap<String, String>) -> Account {
     let run =
         async |args: &[&str]| cli_output(Command::new(gh).args(args).env_clear().envs(env)).await;
     // Older user-installed gh versions have neither `auth status --active` nor `--json`.
     // Asking /user also verifies the credential gh actually uses, including an environment token.
+    let mut unanswered = true;
     let login = match run(&["api", "--hostname", HOST, "user"]).await {
         Ok(output) if output.status.success() => {
             #[derive(serde::Deserialize)]
@@ -516,6 +530,7 @@ async fn read_account(gh: &Path, env: &BTreeMap<String, String>) -> Account {
                 .filter(|login| !login.is_empty())
         }
         Ok(output) => {
+            unanswered = !signed_out(&output);
             tracing::warn!(
                 error = last_line(&output.stderr),
                 "could not read the github account"
@@ -528,7 +543,10 @@ async fn read_account(gh: &Path, env: &BTreeMap<String, String>) -> Account {
         }
     };
     let Some(login) = login else {
-        return Account::default();
+        return Account {
+            unanswered,
+            ..Account::default()
+        };
     };
     let organizations = match run(&[
         "api",
@@ -562,6 +580,7 @@ async fn read_account(gh: &Path, env: &BTreeMap<String, String>) -> Account {
     Account {
         login: Some(login),
         organizations,
+        unanswered: false,
     }
 }
 
@@ -638,6 +657,25 @@ pub(crate) fn github_repo(url: &str) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_login_refused_is_told_from_a_forge_that_does_not_answer() {
+        // As gh 2.98 answers: no login, one GitHub refuses, no network.
+        for (answer, refused) in [
+            (
+                "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4",
+                true,
+            ),
+            ("echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1", true),
+            (
+                "echo 'Get \"https://api.github.com/user\": dial tcp: no such host' >&2; exit 1",
+                false,
+            ),
+        ] {
+            let output = Command::new("sh").args(["-c", answer]).output().await;
+            assert_eq!(signed_out(&output.unwrap()), refused, "{answer}");
+        }
+    }
 
     #[tokio::test]
     async fn a_forge_call_that_stalls_is_stopped_and_gives_its_turn_back() {

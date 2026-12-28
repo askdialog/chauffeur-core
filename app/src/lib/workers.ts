@@ -1,5 +1,5 @@
 // GCP workers (docs/cloud-workers.md): VMs the daemon creates with the user's gcloud, installs
-// Chauffeur on and declares as transfer machines. What Settings → Transfers and the transfer dialog
+// Chauffeur on and declares as transfer machines. What Settings › Connections and the transfer dialog
 // show of them. French or English, as the transfer copy is.
 import type { OpenApp, WorkerInfo, WorkerMachineType, WorkersResult } from "@chauffeur/protocol";
 

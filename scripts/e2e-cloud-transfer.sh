@@ -76,7 +76,7 @@ codex_auto_update = false
 linear_enabled = false
 TOML
   port=$((port + 100))
-  # The source knows the destination as a machine of Settings → Transfer, and the controller.
+  # The source knows the destination as a machine of Settings › Connections, and the controller.
   if [ "$name" = src ]; then
     cat >> "$T/src/home/settings.toml" <<TOML
 [transfer]

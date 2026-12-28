@@ -204,7 +204,7 @@ function Header({ workspace, session }: { workspace: WorkspaceInfo; session: Wor
 
       {workspace.state === "archived" && (
         <p className="mt-2 text-[12px] text-muted" data-testid="archive-retention">
-          Conversations and notes remain available. {workspace.explore ? "Restore checks its repos out again at their base branch as it is now." : <>Snapshots follow the retention period in <button className="underline underline-offset-2" onClick={() => openSettings(true, "workspaces")}>Settings → Workspaces</button>.</>}
+          Conversations and notes remain available. {workspace.explore ? "Restore checks its repos out again at their base branch as it is now." : <>Snapshots follow the retention period in <button className="underline underline-offset-2" onClick={() => openSettings(true, "snapshot-days")}>Settings › Code</button>.</>}
         </p>
       )}
 

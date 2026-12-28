@@ -20,7 +20,7 @@ export CHAUFFEUR_HOME="$T/home" CHAUFFEUR_WORKSPACES_DIR="$T/workspaces" CHAUFFE
 unset CHAUFFEUR_WORKSPACE_ID
 export CHAUFFEUR_PORT_OVERRIDE=0 CHAUFFEURD="$BIN/$DAEMON_BINARY"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-# The agents' own folders, whose global instructions Settings › Global instructions changes.
+# The agents' own folders, whose global instructions Settings › Instructions changes.
 export CLAUDE_CONFIG_DIR="$T/claude-config" CODEX_HOME="$T/codex-home"
 mkdir -p "$CLAUDE_CONFIG_DIR" "$CODEX_HOME"
 # The import from Claude Code copies sessions into the agents' Claude folder: they go with $T.

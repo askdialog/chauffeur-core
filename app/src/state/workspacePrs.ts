@@ -1,5 +1,5 @@
 // Each workspace's pull requests, for the sidebar's rows: what the open workspace's header last
-// read, and `pr.overview` every few seconds while the sidebar shows them (Settings › Appearance).
+// read, and `pr.overview` every few seconds while the sidebar shows them (Settings › Appearance & keyboard).
 // The daemon lists each repo's open PRs once per call and reads again only the workspaces whose
 // PRs changed, so the user's GitHub quota holds at this pace.
 

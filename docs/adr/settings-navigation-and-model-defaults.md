@@ -1,7 +1,7 @@
 # Settings navigation and task-specific model defaults
 
 - **Date:** 2026-12-13
-- **Status:** accepted
+- **Status:** accepted; its navigation superseded by [settings-in-nine-pages](settings-in-nine-pages.md)
 
 ## Context
 

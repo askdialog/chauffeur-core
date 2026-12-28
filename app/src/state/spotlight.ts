@@ -50,7 +50,7 @@ export function useSpotlightStatus(): SpotlightStatus | null {
   return status;
 }
 
-/** The one-time offer was made: it never shows again (Settings › General keeps the row). */
+/** The one-time offer was made: it never shows again (Settings › This Mac keeps the line). */
 export function markSpotlightOffered(): void {
   const { status } = useSpotlight.getState();
   if (status) useSpotlight.setState({ status: { ...status, offered: true } });

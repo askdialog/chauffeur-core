@@ -1,6 +1,7 @@
 import { expect, spyOn } from "bun:test";
 import type { SpotlightStatus } from "@chauffeur/protocol";
 import { domTest } from "@/test/dom";
+import { drawn, settingsWindow } from "@/test/settingsWindow";
 
 const status = (change: Partial<SpotlightStatus> = {}): SpotlightStatus => ({
   state: "indexed",
@@ -55,46 +56,30 @@ domTest("no suggestion while the folder is excluded or its state is not known ye
   } finally { call.mockRestore(); }
 });
 
-domTest("the Settings row shows the state, why, and opens the guide on Exclude", import.meta.path, async ({ render, click, until }) => {
+domTest("Settings opens the guide while Spotlight indexes the folder, and says so once there is nothing to do", import.meta.path, async (dom) => {
+  Object.defineProperty(navigator, "platform", { value: "MacIntel" });
   const { client } = await import("@/state/app");
   const { useSpotlight } = await import("@/state/spotlight");
-  const { SpotlightGuide, SpotlightSettingsRow } = await import("./SpotlightExclusion");
-  let state: SpotlightStatus["state"] = "indexed";
-  const call = spyOn(client, "call").mockImplementation(async (method) => {
-    if (method === "spotlight.status") return status({ state });
-    if (method === "spotlight.exclude") return {};
-    throw new Error("Unexpected RPC " + method);
-  });
-  try {
-    await render(<><SpotlightSettingsRow /><SpotlightGuide /></>);
-    await until(() => document.querySelector('[data-testid="spotlight-state"]')?.textContent === "Indexes your workspaces and clones");
-    expect(document.querySelector('[data-testid="spotlight-row"]')?.textContent).toContain("heats the Mac");
-    expect(document.querySelector('[data-testid="spotlight-row"]')?.textContent).toContain("Optional");
-    await click('[data-testid="spotlight-exclude"]');
-    expect(call.mock.calls.some(([method]) => method === "spotlight.exclude")).toBe(true);
-    expect(useSpotlight.getState().guide).toBe(true);
-    expect(document.querySelector('[data-testid="spotlight-guide"]')?.textContent).toContain("Search Privacy…");
-    expect(document.querySelector('[data-testid="spotlight-guide"]')?.textContent).toContain("“chauffeur” folder");
-    expect(document.body.textContent).toContain("skipping is fine");
-
-    state = "excluded";
-    await until(() => document.body.textContent?.includes("Done: Spotlight no longer indexes your workspaces.") === true);
-    await until(() => !useSpotlight.getState().guide);
-    expect(document.querySelector('[data-testid="spotlight-state"]')?.textContent).toBe("Excluded");
-    expect(document.querySelector('[data-testid="spotlight-exclude"]')).toBeNull();
-  } finally { call.mockRestore(); }
+  const { SpotlightGuide } = await import("./SpotlightExclusion");
+  const daemon = await settingsWindow(dom, { link: "spotlight-row", answers: { "spotlight.status": status(), "spotlight.exclude": {} }, beside: <SpotlightGuide /> });
+  const line = () => document.querySelector('[data-setting="spotlight-row"]');
+  await dom.until(() => !!line()?.querySelector("button"));
+  await dom.click('button[data-testid="spotlight-row"]');
+  expect(client.call).toHaveBeenCalledWith("spotlight.exclude", {});
+  const guide = document.querySelector('[data-testid="spotlight-guide"]')?.textContent;
+  for (const said of ["Search Privacy…", "“chauffeur” folder", "heats the Mac"]) expect(guide).toContain(said);
+  expect(document.body.textContent).toContain("skipping is fine");
+  daemon.answers["spotlight.status"] = status({ state: "excluded" });
+  await dom.until(() => document.body.textContent?.includes("Done: Spotlight no longer indexes your workspaces.") === true);
+  await dom.until(() => !useSpotlight.getState().guide);
+  expect([line()?.textContent, line()?.querySelector("button")]).toEqual(["Lighten SpotlightDone: Spotlight leaves your workspaces alone.", null]);
 });
 
-domTest("the Settings row is hidden where there is no Spotlight", import.meta.path, async ({ render, until }) => {
-  const { client } = await import("@/state/app");
-  const { useSpotlight } = await import("@/state/spotlight");
-  const { SpotlightSettingsRow } = await import("./SpotlightExclusion");
-  const call = spyOn(client, "call").mockImplementation(async () => status({ state: "unsupported" }));
-  try {
-    await render(<SpotlightSettingsRow />);
-    await until(() => useSpotlight.getState().status?.state === "unsupported");
-    expect(document.querySelector('[data-testid="spotlight-row"]')).toBeNull();
-  } finally { call.mockRestore(); }
+domTest("Settings speaks of Spotlight on a Mac only", import.meta.path, async (dom) => {
+  Object.defineProperty(navigator, "platform", { value: "Linux x86_64" });
+  await settingsWindow(dom, { link: "daemon-port" });
+  expect(document.querySelector('[data-testid="settings-content"] h2')?.textContent).toBe("This computer");
+  expect(drawn()).not.toContain("spotlight-row");
 });
 
 domTest("the onboarding step shows only while indexed, counts as the offer, and Skip hides it", import.meta.path, async ({ render, click, until }) => {

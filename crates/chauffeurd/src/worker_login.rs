@@ -25,7 +25,7 @@ const WAIT: Duration = Duration::from_secs(11 * 60);
 fn machine(daemon: &Daemon, name: &str) -> Result<Machine> {
     if !crate::workers::is_worker(daemon, name) {
         return Err(Error::NotFound(format!(
-            "No worker named {name}; see Settings → Transfers"
+            "No worker named {name}; see Settings › Connections"
         )));
     }
     let socket = crate::workers::machine_socket(daemon, name)

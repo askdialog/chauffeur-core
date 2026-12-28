@@ -44,11 +44,12 @@ import {
   confidenceParts,
   fixPrompt,
 } from "@/lib/reviews";
-import { client, openSettings, startReviewFix, toast, useApp } from "@/state/app";
+import { client, startReviewFix, toast, useApp } from "@/state/app";
 import { weekLabel } from "@/lib/reviewSubjects";
 import { BackToAutomations } from "./automations/common";
+import { ReviewSettings } from "./automations/ReviewSettings";
 import { type ReviewsTab, ThisWeek } from "./ReviewSubjects";
-import { Badge, Button, EmptyState, IconButton, Select, type SelectOption, Spinner, cx, inputClass } from "./ui";
+import { Badge, Button, EmptyState, Select, type SelectOption, Spinner, cx, inputClass } from "./ui";
 
 type OpenSource = (workspaceId: string, chatId: string, sourceSeq?: number) => Promise<void>;
 type Tab = ReviewsTab;
@@ -67,7 +68,8 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
   const [info, setInfo] = useState<ReviewsInfo | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
-  const [tab, setTab] = useState<Tab>("week");
+  const askedTab = useApp((s) => s.reviewsTab);
+  const [tab, setTab] = useState<Tab>(askedTab ?? "week");
   const [patternId, setPatternId] = useState<string | null>(null);
   const [experimentId, setExperimentId] = useState<string | null>(null);
   const [scope, setScope] = useState<string | null>(null);
@@ -163,6 +165,12 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
     setTab(next);
     setPatternId(null);
   };
+  useEffect(() => {
+    if (!askedTab) return;
+    showTab(askedTab);
+    // Done: the same link shows it again later.
+    useApp.setState({ reviewsTab: null });
+  }, [askedTab]);
   const pattern = info?.projection?.patterns.find((p) => p.id === patternId) ?? null;
   const toDecide = info?.subjects.filter((s) => s.state === "open").length ?? 0;
 
@@ -190,9 +198,6 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
           >
             <RefreshCw size={12} /> <span className="hidden sm:inline">Refresh insights</span>
           </Button>
-          <IconButton title="Daily review settings" onClick={() => openSettings(true, "daily-review")}>
-            <Settings size={14} />
-          </IconButton>
         </div>
       </header>
       <nav className="flex h-9 shrink-0 items-stretch gap-5 border-b border-line px-4" aria-label="Reviews sections">
@@ -202,6 +207,7 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
             ["patterns", "Patterns"],
             ["experiments", "Experiments"],
             ["history", "Report history"],
+            ["settings", "Settings"],
           ] as const
         ).map(([value, label]) => (
           <button
@@ -226,8 +232,9 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
       </nav>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className={cx("mx-auto w-full px-4 py-6 sm:px-8", tab === "week" ? "max-w-[1080px]" : "max-w-[1000px]")}>
+          {tab === "settings" && <ReviewSettings />}
           {!info ? (
-            loadError ? (
+            tab === "settings" ? null : loadError ? (
               <div role="alert" className="rounded-lg border border-line p-4 text-[12.5px]" data-testid="reviews-load-error">
                 Could not load the reviews: {loadError}{" "}
                 <Button size="sm" onClick={() => void load()}>Retry</Button>
@@ -237,7 +244,7 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
             )
           ) : (
             <>
-              <Notices info={info} loadError={loadError} requesting={requesting} onRetryLoad={load} onRefresh={refresh} />
+              {tab !== "settings" && <Notices info={info} loadError={loadError} requesting={requesting} onRetryLoad={load} onRefresh={refresh} />}
               {/* Kept mounted on the other tabs: a refusal or a typed answer outlives a look at Patterns. */}
               <div hidden={tab !== "week"}>
                 <ThisWeek
@@ -256,7 +263,7 @@ export function ReviewsPage({ onOpenSource }: { onOpenSource: OpenSource }) {
                   }
                 />
               </div>
-              {tab === "week" ? null : tab === "patterns" && pattern ? (
+              {tab === "week" || tab === "settings" ? null : tab === "patterns" && pattern ? (
                 <PatternView
                   info={info}
                   pattern={pattern}
@@ -492,8 +499,8 @@ function Overview({
           <EmptyState title="No review reports yet">
             Daily reviews run at 18:00 on days with activity, and a weekly synthesis on Sundays. Insights appear here once there are reports.
             <div className="mt-3">
-              <Button size="sm" onClick={() => openSettings(true, "daily-review")}>
-                <Settings size={12} /> Daily review settings
+              <Button size="sm" onClick={() => onTab("settings")}>
+                <Settings size={12} /> Settings
               </Button>
             </div>
           </EmptyState>
@@ -1196,11 +1203,7 @@ function History({ info, open }: { info: ReviewsInfo; open: OpenSource }) {
   const shortened = info.reports.filter((r) => r.shortened);
   return (
     <div data-testid="reviews-history">
-      <PageTitle title="Report history" subtitle="Supporting conversations, including archived reports and follow-up decisions.">
-        <Button onClick={() => openSettings(true, "daily-review")} data-testid="reviews-settings">
-          <Settings size={13} /> Daily review settings
-        </Button>
-      </PageTitle>
+      <PageTitle title="Report history" subtitle="Supporting conversations, including archived reports and follow-up decisions." />
       <div className="rounded-lg border border-line bg-panel px-5 py-4 text-[12.5px]" data-testid="reviews-coverage">
         <div className="text-[13px] font-medium">Coverage of these insights</div>
         <p className="mt-1.5 text-muted">

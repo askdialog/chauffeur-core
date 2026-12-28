@@ -373,7 +373,7 @@ async fn bootstrap_handler(
     else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            "The Office is not installed or is starting: install it in Chauffeur's Settings → Extensions, or wait a moment.",
+            "The Office is not installed or is starting: install it in Chauffeur, from Extensions, at the foot of the sidebar, or wait a moment.",
         )
             .into_response();
     };

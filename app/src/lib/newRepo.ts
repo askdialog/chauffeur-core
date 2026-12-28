@@ -18,8 +18,8 @@ export function newRepoOwners(account: string | null, organization: string, orga
  *  organization's repos listed (`github_sources = false`), none is set. */
 export function noOwnerReason(account: string | null): string {
   return account
-    ? "No main organization is set: choose one in Settings › GitHub to create a repository."
-    : "GitHub is not connected: connect it in Settings › GitHub to create a repository.";
+    ? "No main organization is set: choose one in Settings › Code to create a repository."
+    : "GitHub is not connected: connect it in Settings › Code to create a repository.";
 }
 
 /** The name field as typed: spaces become hyphens, as GitHub turns them. */

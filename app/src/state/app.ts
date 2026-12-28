@@ -3,6 +3,7 @@
 
 import type {
   Appearance,
+  AppSettings,
   AgentKind,
   AgentModels,
   AgentUsage,
@@ -68,6 +69,7 @@ import { clampSidebarWidth, SIDEBAR_WIDTH_KEY, storedSidebarWidth } from "@/lib/
 import { inBrowserOffice } from "@/lib/browserOffice";
 import { readClock } from "@/lib/clock";
 import { applyFonts } from "@/lib/fonts";
+import { placeOf } from "@/lib/settings";
 import { setOverrides } from "@/lib/shortcuts";
 import { applyPalette } from "@/lib/palette";
 import { forgetSoundFile, playSound, unlockAudio } from "@/lib/sounds";
@@ -173,7 +175,7 @@ export type AppState = {
   switcherArchived: boolean;
   searchTarget: { chat: string; seq: number; word: string } | null;
   settingsOpen: boolean;
-  /** The section the settings window opens at, when asked for one. */
+  /** What a link asks the settings window to show (`placeOf`), until it does. */
   settingsSection: string | null;
   /** The sidebar is folded to its rail (⌘B), to leave the room to the page (docs/adr/sidebar-rail.md). */
   sidebarFolded: boolean;
@@ -211,7 +213,7 @@ export type AppState = {
   officeWaiting: Record<string, number>;
   /** The whole app's zoom (⌘+ / ⌘− / ⌘0), 1 for 100%. */
   zoom: number;
-  /** The user's fonts (Settings › Appearance); null until read from the daemon. */
+  /** The user's fonts (Settings › Appearance & keyboard); null until read from the daemon. */
   appearance: Appearance | null;
   /** Played when a chat finishes or needs the user while the app is not in front ("": none). */
   notificationSound: string;
@@ -223,7 +225,7 @@ export type AppState = {
   memoryWarning: MemoryWarning | null;
   /** The warning the user closed: a reconnection does not show it again. */
   memoryWarningDismissed: MemoryWarning | null;
-  /** Settings › Keyboard; Vim off and the default keys until read from the daemon. */
+  /** Vim mode and the user's keys; Vim off and the default keys until read from the daemon. */
   keyboard: KeyboardSettings;
   repos: RepoInfo[] | null;
   reposError: string | null;
@@ -261,7 +263,9 @@ export type AppState = {
   mentionsConnection: ShareConnection;
   /** What the Reviews page shows, as last read; null until then. The Inbox counts its open subjects. */
   reviews: ReviewsInfo | null;
-  /** Settings › Daily review, which switches the weekly review too; null until read from the daemon. */
+  /** The tab a link asks the Reviews page to show, until it does. */
+  reviewsTab: "settings" | null;
+  /** The daily review's settings, which switch the weekly review too; null until read from the daemon. */
   dailyReview: DailyReviewSettings | null;
   /** The items of the Inbox the user put off and their reminders, until when; those that came lately too. */
   inboxLater: InboxLater[];
@@ -380,6 +384,7 @@ export const useApp = create<AppState>(() => ({
   designShares: {},
   mentions: [],
   reviews: null,
+  reviewsTab: null,
   dailyReview: null,
   inboxLater: [],
   mentionsConnection: { state: "off" },
@@ -1019,8 +1024,16 @@ export function openSwitcher(open = true, archived = false) {
   set({ switcherOpen: open, switcherArchived: open && archived });
 }
 
-export function openSettings(open = true, section: string | null = null) {
-  set({ settingsOpen: open, settingsSection: open ? section : null, switcherOpen: false });
+/** Opens the settings window, at the page or the setting `link` names (`placeOf`); the reviews' settings are on their own page. */
+export function openSettings(open = true, link: string | null = null) {
+  if (open && placeOf(link)?.setting === "daily-review") return showReviewSettings();
+  set({ settingsOpen: open, settingsSection: open ? link : null, switcherOpen: false });
+}
+
+/** Shows the Reviews page on its settings. */
+export function showReviewSettings() {
+  showPage("reviews");
+  set({ settingsOpen: false, settingsSection: null, reviewsTab: "settings" });
 }
 
 /** The notification sound in force; a file picked again is fetched again. */
@@ -1049,16 +1062,21 @@ export function setAppearance(appearance: Appearance) {
   applyPalette(appearance.palette, appearance.theme_interface);
 }
 
-/** Reads the fonts, the sound, the keys and the error reports from the daemon: at connection, and when the app is back
- * in front (the user may have changed `settings.toml` by hand meanwhile). */
+/** What the app follows of the daemon's settings, as last read or changed: the fonts, the sound, the keys, the error
+ * reports, what new chats start with. */
+export function applySettings(settings: AppSettings) {
+  setErrorReports(settings);
+  setAppearance(settings.appearance);
+  setNotificationSound(settings.notifications.sound);
+  set({ chatDefault: settings.chat_default, notifySessions: settings.notifications.sessions ?? false, dailyReview: settings.daily_review });
+  setKeyboard(settings.keyboard);
+}
+
+/** Reads the settings the app follows: at connection, and when the app is back in front (the user may have changed
+ * `settings.toml` by hand meanwhile). */
 async function loadAppearance() {
   try {
-    const settings = await client.call("settings.get", {});
-    setErrorReports(settings);
-    setAppearance(settings.appearance);
-    setNotificationSound(settings.notifications.sound);
-    set({ chatDefault: settings.chat_default, notifySessions: settings.notifications.sessions ?? false, dailyReview: settings.daily_review });
-    setKeyboard(settings.keyboard);
+    applySettings(await client.call("settings.get", {}));
   } catch {
     // The app's own fonts stay.
   }
@@ -2024,7 +2042,7 @@ function onRegistry(envelope: EventEnvelope) {
   } else if (event.event.type === "worker_stop_changed") {
     void loadWorkersStillOn(true);
   } else if (event.event.type === "remote_trust_changed") {
-    // For the mobile host: Settings › Mobile reads its devices from it.
+    // For the mobile host: Settings › Connections reads its devices from it.
   } else {
     // A creation that failed: nothing of it is kept.
     const { workspace_id: id, slug, error } = event.event;

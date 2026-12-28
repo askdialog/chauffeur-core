@@ -1,5 +1,5 @@
 // The sidebar's card for a Slack session that expired or was revoked: until the user signs in again,
-// « Ouvrir dans Chauffeur » in Slack no longer reaches this Mac. In French, as Settings › Slack is.
+// « Ouvrir dans Chauffeur » in Slack no longer reaches this Mac. In French, as its settings are.
 
 import { MessageSquare } from "lucide-react";
 import { openSettings, useApp } from "@/state/app";

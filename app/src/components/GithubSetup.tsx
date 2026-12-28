@@ -10,7 +10,7 @@ import { Button, cx, Spinner } from "./ui";
 /**
  * Connecting GitHub for whoever has neither Homebrew nor GitHub CLI: git, then the account,
  * signed in in the browser, then the organization repos come from. Shows nothing once all is
- * done, unless `manage` (Settings › GitHub), which also offers to disconnect or change.
+ * done, unless `manage` (Settings › Code), which also offers to disconnect or change.
  */
 export function GithubSetup({ manage = false, compact = false, localReposSelected = false }: { manage?: boolean; compact?: boolean; localReposSelected?: boolean }) {
   const { status, error: loadError } = useGithubStatus();

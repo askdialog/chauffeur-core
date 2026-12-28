@@ -1518,7 +1518,7 @@ methods! {
         #[relay(Local)]
         SpotlightExclude(EmptyParams) -> EmptyParams,
         /// Records that the one-time offer to exclude Chauffeur's folder was made (onboarding
-        /// step or suggestion): it is never made again; Settings › General keeps the row.
+        /// step or suggestion): it is never made again; Settings › This Mac keeps the line.
         #[serde(rename = "spotlight.dismiss")]
         #[access(User)]
         #[relay(Local)]
@@ -2173,7 +2173,7 @@ pub struct SearchStatus {
 pub enum SemanticState {
     /// Turned off in the settings (`[search] semantic = false`).
     Disabled,
-    /// No Ollama found: install it from Settings › Local models.
+    /// No Ollama found: install it from Settings › Agents & models.
     NoOllama,
     /// The embedding model is not downloaded.
     NoModel,
@@ -4613,6 +4613,11 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub default_fast: Option<bool>,
+    /// The same settings before the user changed any, a distribution's own defaults included: what
+    /// tells a setting changed and gives its first value back. Absent from a daemon older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub defaults: Option<Box<AppSettings>>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
@@ -5438,6 +5443,10 @@ pub struct GithubStatus {
     pub download_size: Option<u64>,
     /// The GitHub account `gh` is signed in to.
     pub account: Option<String>,
+    /// GitHub did not answer: whether an account is connected is not known, and `account` is none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub unanswered: bool,
     /// The organizations that account belongs to, by login.
     pub organizations: Vec<String>,
     /// The organization (or account) whose repos a workspace picks from, the settings'
@@ -5486,6 +5495,10 @@ pub struct GitlabStatus {
     pub download_size: Option<u64>,
     /// The GitLab account `glab` is signed in to on that host.
     pub account: Option<String>,
+    /// GitLab did not answer: whether an account is connected is not known, and `account` is none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub unanswered: bool,
     /// The connection under way, or the last one that failed.
     pub connecting: Option<GitlabConnecting>,
 }

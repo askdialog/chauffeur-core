@@ -1036,7 +1036,7 @@ fn json_failure(error: &anyhow::Error) -> (Value, i32) {
         Some(codes::BAD_REQUEST | codes::INVALID_PARAMS) => 2,
         Some(codes::NOT_FOUND) => 3,
         Some(codes::CONFLICT) => 4,
-        Some(codes::UNAVAILABLE) => 5,
+        Some(codes::UNAVAILABLE | codes::UNAUTHORIZED) => 5,
         _ => 1,
     };
     let failure = serde_json::json!({"error": {

@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import { Window } from "happy-dom";
 import { act, type ReactNode } from "react";
 
-type DomTest = {
+export type DomTest = {
   render: (children: ReactNode) => Promise<void>;
   click: (selector: string) => Promise<void>;
   fill: (selector: string, value: string) => Promise<void>;
@@ -90,6 +90,13 @@ export async function pressTab(shiftKey = false) {
     controls[controls.indexOf(from) + (shiftKey ? -1 : 1)]?.focus();
   });
 }
+
+/** A key as a browser presses it, which this DOM does not: unless the page keeps it, Enter clicks the button that has the focus. */
+export const press = (key: string, keys: KeyboardEventInit = {}) => act(async () => {
+  const from = document.activeElement as HTMLElement;
+  const kept = !from.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...keys }));
+  if (key === "Enter" && !kept && from.matches("button")) from.click();
+});
 
 /** The corners of its card a line of a list takes, for the outline on it to follow them. */
 export const cornersOf = (line: Element) => [
