@@ -103,7 +103,7 @@ export function SessionRequestCard({
       {open && (
         <div className="mt-2 flex gap-1.5">
           <Button variant="primary" size="sm" busy={busy === "login"} onClick={() => void login()}>
-            Log in
+            {started ? "Log in again" : "Log in"}
           </Button>
           <Button size="sm" busy={busy === "decline"} onClick={() => void decline()}>
             Not now
