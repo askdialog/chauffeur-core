@@ -82,6 +82,16 @@ test("the upload timeout counts only time without progress", async () => {
   } finally { clock.mockRestore(); await stream.close(); }
 });
 
+test("a socket that never says what it has queued, as on a phone, keeps sending", async () => {
+  const socket = new TestSocket();
+  Reflect.deleteProperty(socket, "bufferedAmount");
+  const stream = new RelayStream(socket);
+  try {
+    expect(stream.send(Uint8Array.of(1))).toBe(true);
+    expect(stream.send(new Uint8Array(200_000))).toBe(true);
+  } finally { await stream.close(); }
+});
+
 async function connected() {
   const socket = new TestSocket();
   const joining = joinRelay("wss://relay.example", "room", "host", "token", () => socket, undefined, "devices");

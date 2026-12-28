@@ -5,7 +5,8 @@ import { silentLog } from "./log";
 
 export interface Socket {
   readonly readyState: number;
-  readonly bufferedAmount: number;
+  // React Native declares it and never fills it in.
+  readonly bufferedAmount?: number;
   binaryType: string;
   onopen: (() => void) | null;
   onmessage: ((event: { data: unknown }) => void) | null;
@@ -26,6 +27,10 @@ export class RelayStream extends AbstractMessageStream {
     this.addEventListener("close", () => clearInterval(this.drainTimer), { once: true });
   }
 
+  // A platform that cannot tell what is still queued never holds the writer back: waiting for its
+  // queue to empty would last until the session is given up.
+  private get queued() { return this.socket.bufferedAmount ?? 0; }
+
   receive(data: unknown) {
     if (!(data instanceof ArrayBuffer) || data.byteLength === 0 || data.byteLength > MAX_FRAME_BYTES) {
       this.abort(new Error("Invalid relay frame"));
@@ -45,17 +50,17 @@ export class RelayStream extends AbstractMessageStream {
       this.socket.send(bytes.subarray(offset, offset + MAX_FRAME_BYTES));
     }
     this.bytesSent += bytes.length;
-    const canSendMore = this.socket.bufferedAmount <= BUFFER_LIMIT;
+    const canSendMore = this.queued <= BUFFER_LIMIT;
     if (!canSendMore) this.waitForDrain();
     return { sentBytes: bytes.byteLength, canSendMore };
   }
 
   // WebSocket has no drain event. Only poll while the writer is waiting.
   private waitForDrain() {
-    let previous = this.socket.bufferedAmount;
+    let previous = this.queued;
     let lastProgress = Date.now();
     this.drainTimer = setInterval(() => {
-      const remaining = this.socket.bufferedAmount;
+      const remaining = this.queued;
       if (remaining <= BUFFER_LIMIT) {
         clearInterval(this.drainTimer);
         this.safeDispatchEvent("drain");
