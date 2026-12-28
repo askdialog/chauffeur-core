@@ -195,6 +195,50 @@ describe("mapping fabricated messages", () => {
     expect(asked[0]).toMatchObject({ outcome: "interrupted" });
   });
 
+  // As Claude Code 2.1.354 reports each of the API's answers, recorded against a stand-in API.
+  test("says when a turn failed because its model can take no more work, never for a lost network", () => {
+    const failed = (error: string, status: number | null, parent: string | null = null) => {
+      const mapper = new ClaudeEventMapper();
+      mapper.map({ ...sdk.text("m1", "API Error", parent), error } as SDKMessage);
+      return mapper.map(sdk.result({ is_error: true, result: "API Error", api_error_status: status }))[0];
+    };
+    for (const [error, status, unavailable] of [
+      ["rate_limit", 429, "usage_limit"],
+      ["billing_error", 400, "usage_limit"],
+      ["authentication_failed", 401, "signed_out"],
+      ["oauth_org_not_allowed", 403, "signed_out"],
+      ["account_on_hold", 403, "signed_out"],
+      ["verification_required", 403, "signed_out"],
+      ["cloud_credential_error", null, "signed_out"],
+      ["model_not_found", 404, "not_offered"],
+      ["overloaded", 529, "overloaded"],
+      ["server_error", 529, "overloaded"],
+      ["server_error", 500, "overloaded"],
+    ] as const) {
+      expect(failed(error, status)).toMatchObject({ outcome: "error", unavailable });
+    }
+    // The connection refused is a server error as well, but no answer of the API's.
+    for (const [error, status] of [["server_error", null], ["unknown", 400], ["invalid_request", 400]] as const) {
+      expect(failed(error, status)).not.toHaveProperty("unavailable");
+    }
+    expect(failed("rate_limit", 429, "toolu_1")).not.toHaveProperty("unavailable");
+  });
+
+  test("an error the agent got over is not why a later turn failed", () => {
+    const mapper = new ClaudeEventMapper();
+    const limited = { ...sdk.text("m1", "You've hit your weekly limit"), error: "rate_limit" } as SDKMessage;
+    const crashed = sdk.result({ subtype: "error_during_execution", is_error: true, errors: ["crashed"] });
+    mapper.map(limited);
+    mapper.map(sdk.text("m2", "Back at it"));
+    expect(mapper.map(crashed)[0]).not.toHaveProperty("unavailable");
+    mapper.map(limited);
+    expect(mapper.map(sdk.result({ is_error: true, api_error_status: 429 }))[0]).toHaveProperty("unavailable");
+    expect(mapper.map(crashed)[0]).not.toHaveProperty("unavailable");
+    // Stopped by the user while it could go no further: theirs, not the model's.
+    mapper.map(limited);
+    expect(mapper.map(sdk.result({ is_error: true, api_error_status: 429 }), { interrupted: true })[0]).not.toHaveProperty("unavailable");
+  });
+
   test("reports the session's running token total from every model, subagents and cache included", () => {
     const mapper = new ClaudeEventMapper();
     const model = (input: number, read: number, write: number, output: number) =>

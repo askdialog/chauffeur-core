@@ -5,7 +5,7 @@ import type { Attachment, JsonValue, PermissionMode } from "../../protocol.ts";
 import { attachmentNote, isImage } from "../attachments.ts";
 import { readOnlyAllowedDomains } from "../../guard/read-only-guard.ts";
 import { DESIGN_BROWSER, designBrowserCommand } from "../design-browser.ts";
-import { HOOK_MATCHER } from "./hook.ts";
+import { hookMatcher } from "./hook.ts";
 import type { ApprovalsReviewer, AskForApproval, SandboxMode, SandboxPolicy, UserInput } from "./protocol.ts";
 
 /**
@@ -210,13 +210,14 @@ export function threadConfig(
 }
 
 /**
- * `codex app-server` arguments: Chauffeur's PreToolUse hook on shell commands and `apply_patch`, as
- * a session flag (config override), which the sidecar then trusts per thread (see CodexSession).
+ * `codex app-server` arguments: Chauffeur's PreToolUse hook on shell commands and `apply_patch`, and
+ * on MCP tools in a routine's run, as a session flag (config override), which the sidecar then trusts
+ * per thread (see CodexSession).
  */
-export function appServerArgs(hookCommand: string | undefined): string[] {
+export function appServerArgs(hookCommand: string | undefined, routineRun = false): string[] {
   if (!hookCommand) return [];
   const hook = `{type="command", command=${JSON.stringify(hookCommand)}}`;
-  return ["-c", `hooks.PreToolUse=[{matcher=${JSON.stringify(HOOK_MATCHER)}, hooks=[${hook}]}]`];
+  return ["-c", `hooks.PreToolUse=[{matcher=${JSON.stringify(hookMatcher(routineRun))}, hooks=[${hook}]}]`];
 }
 
 /** A chat's model that Ollama serves (story 52) is `ollama/<name>`. */

@@ -79,6 +79,15 @@ export async function runNow(routine: RoutineInfo) {
   }
 }
 
+/** Sends on a run that stopped for lack of its model, with the one it waits for; the daemon tells the rest. */
+export async function runAgain(routine: RoutineInfo, chat: string) {
+  try {
+    await client.call("routine.run_again", { routine: routine.id, chat });
+  } catch (error) {
+    toast(`Could not run ${routine.spec.name} again: ${errorMessage(error)}`, "error");
+  }
+}
+
 /** From an automation's page, opens one of its conversations in its workspace; `closed` is what was last known of its tab. */
 export async function openConversation(routine: RoutineInfo, chat: string, closed = false) {
   const { chats, workspaces } = useApp.getState();

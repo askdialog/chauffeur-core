@@ -320,7 +320,7 @@ async fn child_models_skip_spent_and_missing_targets_once_and_keep_overrides() {
         );
         assert_eq!(chat.fast, !explicit);
         let events = d.store.events_of_chat(&chat.id).unwrap();
-        assert!(events.iter().any(|e| matches!(&e.event, Event::Chat { event: ChatEvent::Notice { message, .. }, .. } if message.contains("gpt-6.1-sol") && message.contains("gone") && message.contains("100%"))));
+        assert!(events.iter().any(|e| matches!(&e.event, Event::Chat { event: ChatEvent::Notice { message, .. }, .. } if message == "Used gpt-6.1-sol: Claude's 5-hour limit is reached, Codex does not offer gone")));
         assert_eq!(events.iter().filter(|e| matches!(&e.event, Event::Chat { event: ChatEvent::UserMessage { text, .. }, .. } if text == "Read the brief")).count(),1);
     }
     let source = new_chat(d, &parent.id).await;
@@ -349,7 +349,7 @@ async fn child_models_skip_spent_and_missing_targets_once_and_keep_overrides() {
     assert!(chat.agent_session_id.is_none());
     let events = d.store.events_of_chat(&chat.id).unwrap();
     assert!(events.iter().any(|e| matches!(&e.event, Event::Chat { event: ChatEvent::UserMessage { text, .. }, .. } if text == "Keep this task")));
-    assert!(events.iter().any(|e| matches!(&e.event, Event::Chat { event: ChatEvent::Notice { message, .. }, .. } if message.contains("gone") && message.contains("sonnet"))));
+    assert!(events.iter().any(|e| matches!(&e.event, Event::Chat { event: ChatEvent::Notice { message, .. }, .. } if message.contains("Codex does not offer gone, Claude's 5-hour limit is reached"))));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4068,6 +4068,7 @@ fn end_turn_as(d: &Daemon, chat: &str, outcome: chauffeur_protocol::model::TurnO
             fork_point: None,
             remedy: None,
             waiting: None,
+            unavailable: None,
         },
     );
 }
@@ -4639,6 +4640,7 @@ async fn a_reactivated_exploration_s_chats_are_told_once_what_moved_since_the_ar
                 fork_point: None,
                 remedy: None,
                 waiting: None,
+                unavailable: None,
             },
         );
     };
@@ -4886,6 +4888,7 @@ async fn a_chat_opened_while_a_workspace_or_an_exploration_is_restored_starts_on
                 fork_point: None,
                 remedy: None,
                 waiting: None,
+                unavailable: None,
             },
         );
         eventually("the message sent meanwhile to reach the agent", || {
@@ -5132,6 +5135,7 @@ async fn a_chat_says_why_its_last_turn_failed_until_another_starts() {
                 fork_point: None,
                 remedy: None,
                 waiting: None,
+                unavailable: None,
             },
         );
         let chat = d.store.chat(&chat.id).unwrap().unwrap();
@@ -5250,6 +5254,7 @@ async fn each_request_a_chat_waits_on_is_told_as_it_comes_and_goes() {
             fork_point: None,
             remedy: None,
             waiting: None,
+            unavailable: None,
         },
     );
     let said = d
@@ -6369,6 +6374,7 @@ async fn a_chat_works_while_its_agent_runs_a_turn_not_while_only_a_background_su
         fork_point: None,
         remedy: None,
         waiting: None,
+        unavailable: None,
     };
     let request = |id: &str| ChatEvent::PermissionRequest {
         request_id: id.into(),
@@ -6588,6 +6594,7 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
         fork_point: None,
         remedy: None,
         waiting: None,
+        unavailable: None,
     };
     d.chats.on_event(&chat.id, ended());
     d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
@@ -6748,6 +6755,7 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
                 fork_point: None,
                 remedy: None,
                 waiting: None,
+                unavailable: None,
             },
         );
     };
@@ -6999,6 +7007,7 @@ done
             fork_point: None,
             remedy: None,
             waiting: None,
+            unavailable: None,
         },
     );
 
@@ -7419,6 +7428,7 @@ async fn keep_awake_follows_the_agents_and_lid_closed_installs_its_rule_once() {
         fork_point: None,
         remedy: None,
         waiting: None,
+        unavailable: None,
     };
     d.chats.on_event(&chat.id, turn_ended);
     assert!(!gather(d).busy());
@@ -9467,6 +9477,7 @@ async fn chats_are_renamed_closed_reopened_and_deleted() {
             fork_point: None,
             remedy: None,
             waiting: None,
+            unavailable: None,
         },
     );
     assert_eq!(
@@ -10042,6 +10053,7 @@ async fn a_variable_exported_since_the_daemon_started_reaches_the_agents_on_relo
             fork_point: None,
             remedy: None,
             waiting: None,
+            unavailable: None,
         },
     );
     d.chats.send(&working.id, "again").await.unwrap();
@@ -10996,6 +11008,7 @@ async fn a_chat_is_forked_into_a_new_tab_with_its_conversation() {
         fork_point: None,
         remedy: None,
         waiting: None,
+        unavailable: None,
     };
 
     let source = d
@@ -11238,6 +11251,7 @@ async fn a_chat_is_forked_from_one_of_its_turns() {
             }),
             remedy: None,
             waiting: None,
+            unavailable: None,
         };
     let said = |text: &str| ChatEvent::AssistantText {
         message_id: format!("m-{text}"),
@@ -11440,6 +11454,7 @@ async fn a_confirmed_provider_switch_keeps_the_chat_and_hands_over_context_in_bo
                 }),
                 remedy: None,
                 waiting: None,
+                unavailable: None,
             },
         );
     };
@@ -11621,6 +11636,7 @@ async fn a_chat_forked_into_the_other_agent_hands_it_the_conversation_as_text() 
             }),
             remedy: None,
             waiting: None,
+            unavailable: None,
         },
     );
 
@@ -11709,6 +11725,7 @@ async fn a_chat_forked_into_the_other_agent_hands_it_the_conversation_as_text() 
             fork_point: None,
             remedy: None,
             waiting: None,
+            unavailable: None,
         },
     );
     d.chats.send(&fork.id, "And the reset page").await.unwrap();
@@ -11774,6 +11791,7 @@ async fn an_agent_delegates_a_task_to_a_subagent_chat_and_gets_its_answer() {
         fork_point: None,
         remedy: None,
         waiting: None,
+        unavailable: None,
     };
 
     // A delegated chat of the agent asked, in the parent's mode, linked to the parent's tool call.
@@ -12013,6 +12031,7 @@ async fn a_delegated_chat_answers_once_its_background_subagents_are_done() {
         fork_point: None,
         remedy: None,
         waiting: None,
+        unavailable: None,
     };
     let waiting = {
         let d = d.clone();
@@ -12161,6 +12180,7 @@ async fn a_delegated_chat_has_not_answered_while_a_message_its_turn_left_unread_
             remedy: None,
             waiting: (!waiting.is_empty())
                 .then(|| waiting.iter().map(|id| id.to_string()).collect()),
+            unavailable: None,
         };
         d.chats.on_event(chat, said);
         d.chats.on_event(chat, ended);
@@ -12674,6 +12694,7 @@ async fn a_delegated_chat_left_by_its_parents_turn_works_on_and_its_answer_comes
             fork_point: None,
             remedy: None,
             waiting: None,
+            unavailable: None,
         },
     );
     let parent_messages = || -> Vec<(String, Option<DelegatedAnswer>)> {
@@ -12722,6 +12743,7 @@ async fn a_delegated_chat_left_by_its_parents_turn_works_on_and_its_answer_comes
             fork_point: None,
             remedy: None,
             waiting: None,
+            unavailable: None,
         },
     );
     eventually("the answer came to the parent", || {
@@ -12918,6 +12940,7 @@ async fn a_delegated_chat_left_before_its_call_waits_is_waited_for_once_and_can_
                 fork_point: None,
                 remedy: None,
                 waiting: None,
+                unavailable: None,
             },
         );
     };
@@ -13071,6 +13094,7 @@ async fn a_delegated_chat_closes_once_answered_unless_the_user_took_part_in_it()
         fork_point: None,
         remedy: None,
         waiting: None,
+        unavailable: None,
     };
     // Delegates a task, lets `meanwhile` happen while it works, ends its turn with `outcome`, and
     // says whether the delegated chat is closed once the parent has its answer.
@@ -13676,6 +13700,7 @@ async fn a_workspace_is_named_again_from_its_conversation_at_its_third_message_t
                     fork_point: None,
                     remedy: None,
                     waiting: None,
+                    unavailable: None,
                 },
             );
         }
@@ -24463,6 +24488,7 @@ async fn weekly_reviews_wait_for_daily_reports_retry_once_and_carry_history() {
             fork_point: None,
             remedy: None,
             waiting: None,
+            unavailable: None,
         },
     );
     d.events.chat(
@@ -24624,6 +24650,7 @@ async fn catch_up_runs_sundays_synthesis_before_monday_and_does_not_wait_for_una
                 fork_point: None,
                 remedy: None,
                 waiting: None,
+                unavailable: None,
             },
         );
     };
@@ -26050,6 +26077,1134 @@ async fn only_the_user_says_yes_to_what_a_run_proposes() {
     run().await;
 }
 
+/// A stand-in sidecar that logs what it is asked, and whose agents each have a plan of their own: a
+/// file, `plan-<agent>`, says how far its weekly limit is, or "out" once signed out. Vibe does not
+/// say which models it has. A file, `hangs`, names a request it never answers.
+fn plans_sidecar(root: &Path) -> PathBuf {
+    let script = root.join("plans-sidecar");
+    let reset = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+    let model = |id: &str, name: &str, default: bool| {
+        format!(
+            r#"{{"id":"{id}","resolved":null,"name":"{name}","description":"","efforts":[],"default_effort":null,"supports_fast":false,"is_default":{default}}}"#
+        )
+    };
+    let claude = [
+        model("claude-sonnet-5-6", "Sonnet 5.6", true),
+        model("claude-opus-5-6", "Opus 5.6", false),
+    ]
+    .join(",");
+    let codex = model("gpt-6.3-astra", "GPT-6.3 Astra", true);
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  hangs=
+  if [ -e '{root}/hangs' ]; then
+    case "$line" in *'"method":"'"$(cat '{root}/hangs')"'"'*) hangs=1 ;; esac
+  fi
+  printf '%s\n' "$line" >> '{root}/sidecar.log'
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  if [ -z "$id" ] || [ -n "$hangs" ]; then continue; fi
+  agent=$(printf '%s' "$line" | sed -n 's/.*"agent":"\([a-z]*\)".*/\1/p')
+  result='{{"closed":true}}'
+  fails=
+  case "$line" in
+    *'"method":"agent.models"'*)
+      case "$agent" in claude) list='{claude}' ;; codex) list='{codex}' ;; *) fails=1 ;; esac
+      result='{{"models":['"$list"']}}' ;;
+    *'"method":"agent.usage"'*)
+      plan=$(cat '{root}/plan-'"$agent")
+      if [ "$plan" = out ]; then
+        result='{{"plan":null,"windows":[],"extra_usage":null,"signed_out":"its login expired"}}'
+      else
+        result='{{"plan":"max","windows":[{{"label":"7d","used_percent":'"$plan"',"resets_at":"{reset}","window_secs":604800}}],"extra_usage":null,"signed_out":null}}'
+      fi ;;
+    *'"method":"session.start"'*)
+      [ -e '{root}/start-fails' ] && fails=1
+      result='{{"agent_session_id":null}}' ;;
+  esac
+  if [ -n "$fails" ]; then
+    printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32010,"message":"it does not answer"}}}}\n' "$id"
+  else
+    printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$result"
+  fi
+done
+"#,
+            root = root.display(),
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+/// How far an agent's weekly limit is, or "out": known at once.
+async fn plan(f: &Fixture, agent: AgentKind, is: &str) {
+    std::fs::write(f.root.join(format!("plan-{}", agent.as_str())), is).unwrap();
+    f.daemon.usage.get(&f.daemon, true).await;
+}
+
+fn model(
+    agent: AgentKind,
+    model: &str,
+    effort: Option<&str>,
+) -> chauffeur_protocol::routines::RoutineModel {
+    chauffeur_protocol::routines::RoutineModel {
+        agent,
+        model: Some(model.into()),
+        effort: effort.map(Into::into),
+    }
+}
+
+/// Has a routine fall back on these models.
+async fn fall_back(
+    d: &Arc<Daemon>,
+    routine: &str,
+    on: Vec<chauffeur_protocol::routines::RoutineModel>,
+) {
+    use chauffeur_protocol::routines::RoutineUpdateSettingsParams;
+    let now = chauffeurd::routines::get(d, routine).unwrap();
+    let params = RoutineUpdateSettingsParams {
+        routine: routine.into(),
+        expected_version: now.version,
+        run_model: None,
+        fallbacks: Some(on),
+        notifications: now.spec.notifications,
+        notify_on_failure: now.spec.notify_on_failure,
+        schedule: None,
+        preview: None,
+    };
+    let saved = Box::pin(chauffeurd::routines::update_settings(d, params)).await;
+    saved.unwrap();
+}
+
+/// An active routine on Sonnet, which falls back on GPT-6.3 Astra then on `mistral-large`; no plan
+/// is used up yet.
+async fn falling_back(f: &Fixture) -> String {
+    use chauffeur_protocol::routines::RoutineCreateByHandParams;
+    use chauffeurd::routines;
+    let d = &f.daemon;
+    d.chats.sidecar.use_binary(plans_sidecar(&f.root));
+    for agent in AgentKind::ALL {
+        std::fs::write(f.root.join(format!("plan-{}", agent.as_str())), "10").unwrap();
+    }
+    let made = RoutineCreateByHandParams {
+        name: "Hunt".into(),
+        repos: vec!["repo-a".into()],
+        description: "Hunt a flaw".into(),
+        agent: AgentKind::Claude,
+        model: Some("claude-sonnet-5-6".into()),
+        effort: Some("low".into()),
+    };
+    let routine = Box::pin(routines::create_by_hand(d, made)).await.unwrap();
+    let astra = model(AgentKind::Codex, "gpt-6.3-astra", Some("high"));
+    let large = model(AgentKind::Vibe, "mistral-large", None);
+    fall_back(d, &routine.id, vec![astra, large]).await;
+    routines::set_active(d, &routine.id, true).await.unwrap();
+    routine.id
+}
+
+/// A run of the routine, at work: its agent has a session and said something.
+async fn at_work(d: &Arc<Daemon>, routine: &str) -> String {
+    let run = Box::pin(chauffeurd::routines::run_now(d, routine)).await;
+    let run = run.unwrap().chat_id;
+    works(d, &run);
+    run
+}
+
+fn works(d: &Daemon, chat: &str) {
+    let started = ChatEvent::SessionStarted {
+        agent_session_id: format!("session-of-{chat}"),
+        model: None,
+    };
+    d.chats.on_event(chat, started);
+    d.chats.on_event(chat, ChatEvent::TurnStarted);
+    let said = ChatEvent::AssistantText {
+        message_id: "m".into(),
+        text: "Three of the five files read.".into(),
+        parent_tool_use_id: None,
+    };
+    d.chats.on_event(chat, said);
+}
+
+/// The turn fails, for lack of its model when it says why, in its agent's words.
+fn fails(
+    d: &Daemon,
+    chat: &str,
+    unavailable: Option<chauffeur_protocol::events::ModelUnavailable>,
+) {
+    use chauffeur_protocol::events::ModelUnavailable::Overloaded;
+    let error = match unavailable {
+        Some(Overloaded) => "API Error: 529 Overloaded",
+        _ => "You've hit your weekly limit",
+    };
+    d.chats.on_event(
+        chat,
+        ChatEvent::TurnEnded {
+            routine_notification: None,
+            outcome: chauffeur_protocol::model::TurnOutcome::Error,
+            duration_ms: None,
+            cost_usd: None,
+            estimated_cost_usd: None,
+            session_tokens: None,
+            tokens: None,
+            context_tokens: None,
+            error: Some(error.into()),
+            fork_point: None,
+            remedy: None,
+            waiting: None,
+            unavailable,
+        },
+    );
+}
+
+/// What the sidecar was asked for this chat, in order.
+fn asked_of(root: &Path, chat: &str, method: &str) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(root.join("sidecar.log"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|call| call["method"] == method && call["params"]["chat_id"] == chat)
+        .map(|call| call["params"].clone())
+        .collect()
+}
+
+/// The run's agent, model and effort.
+fn runs_on(d: &Daemon, chat: &str) -> (AgentKind, String, Option<String>) {
+    let chat = d.chats.resolve(chat).unwrap();
+    (chat.agent, chat.model.unwrap_or_default(), chat.effort)
+}
+
+/// The last run, once Chauffeur decided what becomes of it: it no longer shows at work.
+async fn decided(
+    d: &Arc<Daemon>,
+    routine: &str,
+    chat: &str,
+) -> chauffeur_protocol::routines::RoutineRun {
+    eventually("what becomes of the run", || {
+        d.chats.resolve(chat).unwrap().status != ChatStatus::Starting
+    })
+    .await;
+    // Its line is told right after.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let run = chauffeurd::routines::get(d, routine).unwrap().last_run;
+    run.filter(|run| run.chat_id == chat).unwrap()
+}
+
+/// Waits for a routine's line to be told: what becomes of its run is decided.
+async fn line_told(
+    events: &mut tokio::sync::broadcast::Receiver<Arc<chauffeur_protocol::events::EventEnvelope>>,
+) {
+    use chauffeur_protocol::events::RegistryEvent::RoutineUpserted;
+    let told = async {
+        while !matches!(
+            &events.recv().await.unwrap().event,
+            Event::Registry {
+                event: RoutineUpserted { .. }
+            }
+        ) {}
+    };
+    let told = tokio::time::timeout(Duration::from_secs(20), told).await;
+    told.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_starts_on_the_first_of_its_models_that_is_available_and_says_why() {
+    use chauffeur_protocol::events::{ModelUnavailable, RegistryEvent, RoutineNotification};
+    use chauffeurd::routines;
+    let f = fixture(49840);
+    let d = &f.daemon;
+    let routine = falling_back(&f).await;
+    let run = || async { Box::pin(routines::run_now(d, &routine)).await };
+    let info = || routines::get(d, &routine).unwrap();
+
+    let first = run().await.unwrap();
+    let sonnet = (
+        AgentKind::Claude,
+        "claude-sonnet-5-6".into(),
+        Some("low".into()),
+    );
+    assert_eq!(runs_on(d, &first.chat_id), sonnet);
+    assert_eq!(first.fallback, None);
+    assert!(notices(d, &first.chat_id).is_empty());
+    end_turn(d, &first.chat_id);
+
+    plan(&f, AgentKind::Claude, "100").await;
+    let second = run().await.unwrap();
+    let astra = (
+        AgentKind::Codex,
+        "gpt-6.3-astra".into(),
+        Some("high".into()),
+    );
+    assert_eq!(runs_on(d, &second.chat_id), astra);
+    let why = "Used GPT-6.3 Astra: Claude's weekly limit is reached";
+    assert_eq!(second.fallback.as_deref(), Some(why));
+    assert_eq!(notices(d, &second.chat_id), [why]);
+    assert_eq!(info().last_run.unwrap().fallback.as_deref(), Some(why));
+    let runs = routines::history(d, &routine).unwrap().runs;
+    let said: Vec<_> = runs.iter().map(|run| run.fallback.as_deref()).collect();
+    assert_eq!(said, [Some(why), None]);
+    end_turn(d, &second.chat_id);
+
+    plan(&f, AgentKind::Codex, "out").await;
+    let third = run().await.unwrap();
+    assert_eq!(runs_on(d, &third.chat_id).0, AgentKind::Vibe);
+    assert_eq!(
+        third.fallback.as_deref(),
+        Some("Used mistral-large: Claude's weekly limit is reached, Codex is signed out")
+    );
+    end_turn(d, &third.chat_id);
+
+    // None is: it does not start, says why once, and starts as soon as one is back.
+    plan(&f, AgentKind::Vibe, "97").await;
+    let mut events = d.events.subscribe();
+    let none = "none of its models is available: Claude's weekly limit is reached, Codex is signed out, Vibe's weekly limit is nearly reached";
+    assert_eq!(run().await.unwrap_err().to_string(), none);
+    let tomorrow = chrono::Local::now() + chrono::Duration::days(3);
+    for minute in 0..3 {
+        plan(&f, AgentKind::Vibe, &format!("{}", 97 + minute)).await;
+        let at = tomorrow + chrono::Duration::minutes(minute);
+        routines::run_due(d, at).await.unwrap();
+    }
+    assert_eq!(info().error.as_deref(), Some(none));
+    assert_eq!(routines::history(d, &routine).unwrap().runs.len(), 3);
+    let mut alerts = 0;
+    while let Ok(envelope) = events.try_recv() {
+        if let Event::Registry {
+            event:
+                RegistryEvent::RoutineUpserted {
+                    routine_notification: Some(RoutineNotification::Failed),
+                    ..
+                },
+        } = &envelope.event
+        {
+            alerts += 1;
+        }
+    }
+    assert_eq!(alerts, 1);
+    plan(&f, AgentKind::Codex, "10").await;
+    let at = tomorrow + chrono::Duration::minutes(4);
+    routines::run_due(d, at).await.unwrap();
+    let last = info().last_run.unwrap();
+    assert_eq!(runs_on(d, &last.chat_id), astra);
+    assert_eq!(info().error, None);
+    end_turn(d, &last.chat_id);
+
+    // An agent's own default is named too. What two models of one agent share is said once.
+    let default_of = |agent| chauffeur_protocol::routines::RoutineModel {
+        agent,
+        model: None,
+        effort: None,
+    };
+    let opus = model(AgentKind::Claude, "claude-opus-5-6", None);
+    let (codex, claude) = (default_of(AgentKind::Codex), default_of(AgentKind::Claude));
+    fall_back(d, &routine, vec![opus, codex, claude]).await;
+    let fifth = at_work(d, &routine).await;
+    fails(d, &fifth, Some(ModelUnavailable::Overloaded));
+    decided(d, &routine, &fifth).await;
+    assert_eq!(runs_on(d, &fifth), (AgentKind::Codex, String::new(), None));
+    assert_eq!(
+        notices(d, &fifth),
+        [
+            why,
+            "Claude's weekly limit is reached, Codex's service is not available. No other model of this automation is available."
+        ]
+    );
+
+    // With nothing to fall back on, it starts on its own model, whatever is known of it.
+    fall_back(d, &routine, Vec::new()).await;
+    let alone = run().await.unwrap();
+    assert_eq!(runs_on(d, &alone.chat_id), sonnet);
+    assert!(notices(d, &alone.chat_id).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_model_runs_out_goes_on_with_the_next_in_its_own_chat_once() {
+    use chauffeur_protocol::events::{ModelUnavailable, RegistryEvent, RoutineNotification};
+    use chauffeur_protocol::routines::RoutineRunAgainParams;
+    use chauffeurd::routines;
+    let f = fixture(49850);
+    let d = &f.daemon;
+    let routine = falling_back(&f).await;
+    let run = at_work(d, &routine).await;
+    let again = || {
+        let params = RoutineRunAgainParams {
+            routine: routine.clone(),
+            chat: run.clone(),
+        };
+        Box::pin(routines::run_again(d, params))
+    };
+    let mut events = d.events.subscribe();
+    // How often it was told of as failed, what its chat showed, and what each turn's end said.
+    let mut told = || {
+        let (mut alerts, mut statuses, mut ends) = (0, Vec::new(), Vec::new());
+        while let Ok(envelope) = events.try_recv() {
+            if let Event::Registry {
+                event: RegistryEvent::ChatUpserted { chat },
+            } = &envelope.event
+                && chat.id == run
+            {
+                statuses.push(chat.status);
+                alerts +=
+                    usize::from(chat.routine_notification == Some(RoutineNotification::Failed));
+            }
+            if let Event::Chat {
+                event:
+                    ChatEvent::TurnEnded {
+                        routine_notification,
+                        ..
+                    },
+                ..
+            } = &envelope.event
+            {
+                ends.push(routine_notification.unwrap());
+            }
+        }
+        (alerts, statuses, ends)
+    };
+
+    // What Chauffeur tells it is not the user's word: what a chat it delegated to answered, what
+    // became of an earlier run's pull request.
+    let home = routines::get(d, &routine).unwrap().workspace_id;
+    let pr = serde_json::json!({ "workspace": home, "repo": "a", "number": 7, "base": "main" });
+    for (from, what) in [
+        (
+            "delegated_answer",
+            serde_json::json!({ "chat": "c", "agent": "codex" }),
+        ),
+        ("merged_pr", pr.clone()),
+        ("conflicting_prs", serde_json::json!([pr])),
+    ] {
+        let mut told = serde_json::json!({ "type": "user_message", "text": "", "queued": false });
+        told[from] = what;
+        let told = serde_json::from_value(told).unwrap();
+        d.events.chat(&home, &run, told);
+    }
+    let created = ChatEvent::ToolCall {
+        tool_use_id: "t".into(),
+        name: "mcp__linear__save_issue".into(),
+        input: serde_json::json!({ "title": "The login leaks the address", "team": "Platform" }),
+        parent_tool_use_id: None,
+    };
+    d.chats.on_event(&run, created);
+    // Nothing was read of the plan yet: the failure has it read again.
+    std::fs::write(f.root.join("plan-claude"), "100").unwrap();
+    fails(d, &run, Some(ModelUnavailable::UsageLimit));
+    let went_on = decided(d, &routine, &run).await;
+    let astra = (
+        AgentKind::Codex,
+        "gpt-6.3-astra".into(),
+        Some("high".into()),
+    );
+    assert_eq!(runs_on(d, &run), astra);
+    let why = "Used GPT-6.3 Astra: Claude's weekly limit is reached";
+    assert_eq!(went_on.fallback.as_deref(), Some(why));
+    assert_eq!(went_on.stopped, None);
+    assert_eq!(routines::history(d, &routine).unwrap().runs.len(), 1);
+    assert_eq!(notices(d, &run), [why]);
+    let changes = d.store.last_events_of_type(&run, "agent_changed", 5);
+    assert_eq!(changes.unwrap().len(), 1);
+    // Never shown stopped, nor told of as such.
+    let (alerts, statuses, ends) = told();
+    assert_eq!((alerts, ends), (0, vec![RoutineNotification::Silent]));
+    assert_eq!(statuses[0], ChatStatus::Starting, "{statuses:?}");
+    // Its first agent is stopped; the next one has the conversation, and what became of it.
+    assert_eq!(asked_of(&f.root, &run, "session.stop").len(), 1);
+    let starts = asked_of(&f.root, &run, "session.start");
+    assert_eq!(starts.len(), 2);
+    let next = &starts[1];
+    assert_eq!(next["agent"], "codex");
+    assert_eq!(next["resume_session_id"], serde_json::Value::Null);
+    assert_eq!(next["permission_mode"], starts[0]["permission_mode"]);
+    assert_eq!(next["automation"], starts[0]["automation"]);
+    assert!(next["automation"].is_object(), "guarded as before");
+    let prompt = next["prompt"].as_str().unwrap();
+    for part in [
+        "Hunt a flaw",
+        "Three of the five files read.",
+        "[Agent tool] mcp__linear__save_issue",
+        "It has changed nothing in the repos.",
+    ] {
+        assert!(prompt.contains(part), "{prompt}");
+    }
+
+    // Once: the next failure stops it, with the model after offered.
+    works(d, &run);
+    told();
+    let mut lines = d.events.subscribe();
+    fails(d, &run, Some(ModelUnavailable::Overloaded));
+    let stopped = decided(d, &routine, &run).await;
+    assert_eq!(runs_on(d, &run), astra);
+    assert_eq!(stopped.fallback.as_deref(), Some(why));
+    let large = model(AgentKind::Vibe, "mistral-large", None);
+    let stop = stopped.stopped.unwrap();
+    assert_eq!(stop.next, large);
+    assert_eq!(
+        stop.why,
+        "This run had already changed models once, so it did not go on by itself again."
+    );
+    let mut line = None;
+    while let Ok(envelope) = lines.try_recv() {
+        if let Event::Registry {
+            event: RegistryEvent::RoutineUpserted { routine, .. },
+        } = &envelope.event
+        {
+            line = routine.last_run.clone();
+        }
+    }
+    assert!(line.unwrap().stopped.is_some(), "its line says so too");
+    let said = format!("Codex's service is not available. {}", stop.why);
+    assert_eq!(notices(d, &run).last(), Some(&said));
+    let shown = vec![ChatStatus::Starting, ChatStatus::Idle];
+    assert_eq!(told(), (1, shown, vec![RoutineNotification::Silent]));
+    assert!(d.workspaces.get(&home).unwrap().unread);
+
+    // The user sends it on, in the same chat, whose tab they had closed. A start that fails leaves
+    // it waiting for them.
+    d.chats.close(&run, false).await.unwrap();
+    std::fs::write(f.root.join("start-fails"), "").unwrap();
+    assert!(again().await.is_err());
+    let waits = routines::get(d, &routine).unwrap().last_run.unwrap();
+    assert!(waits.stopped.is_some());
+    std::fs::remove_file(f.root.join("start-fails")).unwrap();
+    let sent_on = again().await.unwrap();
+    assert_eq!((&sent_on.chat_id, sent_on.closed), (&run, false));
+    assert_eq!(sent_on.stopped, None);
+    assert_eq!(
+        sent_on.fallback.as_deref(),
+        Some(
+            "Used mistral-large: Claude's weekly limit is reached, Codex's service is not available"
+        )
+    );
+    assert_eq!(runs_on(d, &run).0, AgentKind::Vibe);
+    let prompt = asked_of(&f.root, &run, "session.start");
+    let prompt = prompt.last().unwrap()["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("It may have left changes in the repos"),
+        "{prompt}"
+    );
+    let error = again().await.unwrap_err().to_string();
+    assert_eq!(error, "this run does not wait for another model");
+    // Its last model runs out too: with none after it, it shows stopped at once.
+    works(d, &run);
+    told();
+    fails(d, &run, Some(ModelUnavailable::SignedOut));
+    let failed = RoutineNotification::Failed;
+    assert_eq!(told(), (1, vec![ChatStatus::Idle], vec![failed]));
+
+    // The one a run goes on with does not start: it is told of as failed.
+    plan(&f, AgentKind::Claude, "10").await;
+    let run = at_work(d, &routine).await;
+    let mut events = d.events.subscribe();
+    std::fs::write(f.root.join("start-fails"), "").unwrap();
+    fails(d, &run, Some(ModelUnavailable::UsageLimit));
+    decided(d, &routine, &run).await;
+    let mut alerts = 0;
+    while let Ok(envelope) = events.try_recv() {
+        if let Event::Registry {
+            event: RegistryEvent::ChatUpserted { chat },
+        } = &envelope.event
+        {
+            alerts += usize::from(chat.routine_notification == Some(failed));
+        }
+    }
+    assert_eq!(
+        (d.chats.resolve(&run).unwrap().status, alerts),
+        (ChatStatus::Error, 1)
+    );
+    std::fs::remove_file(f.root.join("start-fails")).unwrap();
+
+    // What waited in its chat had its agent try again, for nothing, before that was decided.
+    let run = at_work(d, &routine).await;
+    let gives_out = |d: &Arc<Daemon>| fails(d, &run, Some(ModelUnavailable::UsageLimit));
+    let doing = waits_on(&f, "agent.usage", gives_out).await;
+    d.chats.on_event(&run, ChatEvent::TurnStarted);
+    fails(d, &run, Some(ModelUnavailable::UsageLimit));
+    let went_on = decided(d, &routine, &run).await;
+    assert_eq!((runs_on(d, &run), went_on.stopped), (astra, None));
+    assert_eq!(asked_of(&f.root, &run, "session.start").len(), 2);
+    doing.shutdown_background();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_changed_the_repos_stops_and_waits_for_the_user_to_send_it_on() {
+    use chauffeur_protocol::access::Access;
+    use chauffeur_protocol::events::ModelUnavailable;
+    use chauffeur_protocol::routines::RoutineRunAgainParams;
+    use chauffeurd::routines;
+    let f = fixture(49860);
+    let d = &f.daemon;
+    let routine = falling_back(&f).await;
+    let home = routines::get(d, &routine).unwrap().workspace_id;
+    let tree = PathBuf::from(&d.workspaces.get(&home).unwrap().worktrees[0].path);
+    let branch = git(&tree, &["branch", "--show-current"]);
+    let again = |chat: &str| {
+        let (routine, chat) = (routine.clone(), chat.to_string());
+        Box::pin(routines::run_again(
+            d,
+            RoutineRunAgainParams { routine, chat },
+        ))
+    };
+    let writes = async |chat: &str| {
+        let says = serde_json::json!({ "chat": chat, "text": "I take it from here" });
+        called(d, Access::Token, "chat.send", says, "/id").await;
+        works(d, chat);
+    };
+    let on_repo_a = async |name: &str| {
+        let params = CreateWorkspaceParams {
+            repos: vec!["repo-a".into()],
+            name: Some(name.into()),
+            ..Default::default()
+        };
+        d.workspaces.create(params).await.unwrap().workspace
+    };
+    let old = on_repo_a("old").await;
+    d.workspaces.archive(&old.id, true).await.unwrap();
+    let mut earlier = None;
+    let changes = [
+        "a file",
+        "a commit elsewhere",
+        "a workspace",
+        "a worktree",
+        "a worktree made with git",
+        "a branch",
+        "a branch moved",
+        "a branch of a workspace archived before",
+    ];
+    for (n, change) in changes.into_iter().enumerate() {
+        let run = at_work(d, &routine).await;
+        match change {
+            "a file" => std::fs::write(tree.join("draft.txt"), "wip").unwrap(),
+            // Pushed on a branch of its own, back where it was since.
+            "a commit elsewhere" => {
+                git(&tree, &["checkout", "-q", "-b", "docs"]);
+                git(&tree, &["commit", "-q", "--allow-empty", "-m", "docs"]);
+                git(&tree, &["push", "-q", "origin", "docs"]);
+                git(&tree, &["checkout", "-q", &branch]);
+            }
+            "a workspace" => {
+                let child =
+                    serde_json::json!({ "repos": ["repo-a"], "parent": home, "name": "part" });
+                called(d, Access::Agent, "workspace.create", child, "/workspace/id").await;
+            }
+            "a worktree" => {
+                let side = serde_json::json!({ "workspace": home, "name": "side" });
+                called(d, Access::Agent, "worktree.add", side, "/path").await;
+            }
+            "a worktree made with git" => {
+                let path = tree.with_file_name("scratch");
+                let made = ["worktree", "add", "-q", "-b", "scratch"];
+                git(&tree, &[&made[..], &[path.to_str().unwrap()]].concat());
+            }
+            "a branch" => drop(git(&tree, &["branch", "delivery"])),
+            "a branch moved" => drop(git(&tree, &["branch", "-f", "delivery", "docs"])),
+            _ => drop(git(&tree, &["branch", "-D", &old.branch])),
+        }
+        fails(d, &run, Some(ModelUnavailable::UsageLimit));
+        let stopped = decided(d, &routine, &run).await;
+        assert_eq!(runs_on(d, &run).0, AgentKind::Claude, "{change}");
+        assert_eq!(stopped.fallback, None);
+        let astra = model(AgentKind::Codex, "gpt-6.3-astra", Some("high"));
+        assert_eq!(stopped.stopped.unwrap().next, astra, "{change}");
+        assert_eq!(
+            notices(d, &run),
+            [
+                "Claude's usage limit is reached. This run had already made changes, so it did not go on by itself."
+            ]
+        );
+        assert_eq!(asked_of(&f.root, &run, "session.start").len(), 1);
+        // Only the last run can go on.
+        if let Some(earlier) = earlier.replace(run.clone()) {
+            let runs = routines::history(d, &routine).unwrap().runs;
+            assert_eq!(runs.len(), n + 1);
+            assert!(runs[1..].iter().all(|run| run.stopped.is_none()));
+            let error = again(&earlier).await.unwrap_err().to_string();
+            assert!(error.contains("another run started since"), "{error}");
+            // Nor beside one the user has at work again.
+            writes(&earlier).await;
+            let error = again(&run).await.unwrap_err().to_string();
+            assert!(error.contains("an earlier run still works"), "{error}");
+            end_turn(d, &earlier);
+        }
+    }
+    // The user is back: nothing resumes it on its own model, though another try could do.
+    let last = earlier.unwrap();
+    works(d, &last);
+    std::fs::write(tree.join("draft.txt"), "wip again").unwrap();
+    fails(d, &last, Some(ModelUnavailable::Overloaded));
+    assert!(decided(d, &routine, &last).await.stopped.is_some());
+    d.chats.use_api_reachable(true);
+    assert_eq!(d.chats.resume_failed_turns().unwrap(), 0);
+    // They went on with it themselves: nothing is left to send on.
+    writes(&last).await;
+    end_turn(d, &last);
+    let shown = routines::get(d, &routine).unwrap().last_run.unwrap();
+    assert_eq!((shown.chat_id, shown.stopped), (last.clone(), None));
+    let error = again(&last).await.unwrap_err().to_string();
+    assert_eq!(error, "this run does not wait for another model");
+    // Unless its model gives out on them too.
+    writes(&last).await;
+    fails(d, &last, Some(ModelUnavailable::UsageLimit));
+    again(&last).await.unwrap();
+    assert_eq!(runs_on(d, &last).0, AgentKind::Codex);
+    end_turn(d, &last);
+    // Where nothing could be read as a run started (a repository with no commit was left there),
+    // all of it may be its doing.
+    git(&tree, &["init", "-q", "nested"]);
+    let run = at_work(d, &routine).await;
+    std::fs::remove_dir_all(tree.join("nested")).unwrap();
+    fails(d, &run, Some(ModelUnavailable::UsageLimit));
+    assert!(decided(d, &routine, &run).await.stopped.is_some());
+    // What an earlier run left there, or took away, is not this one's doing.
+    assert!(tree.join("draft.txt").exists());
+    let side = serde_json::json!({ "workspace": home, "target": "side" });
+    called(d, Access::Agent, "worktree.remove", side, "/removed/0").await;
+    // Nor what goes on meanwhile in the other workspaces of the repo, which share its branches, and
+    // in the user's own clone: on the branch they are on, one they left since, one archived since.
+    let (other, gone) = (on_repo_a("other").await, on_repo_a("gone").await);
+    let run = at_work(d, &routine).await;
+    let commit = |at: &Path| git(at, &["commit", "-q", "--allow-empty", "-m", "theirs"]);
+    let theirs = PathBuf::from(&other.worktrees[0].path);
+    commit(&theirs);
+    git(&theirs, &["checkout", "-q", "-b", "aside"]);
+    commit(&theirs);
+    git(&theirs, &["checkout", "-q", &other.branch]);
+    commit(Path::new(&gone.worktrees[0].path));
+    d.workspaces.archive(&gone.id, true).await.unwrap();
+    commit(&f.root.join("clones/repo-a"));
+    fails(d, &run, Some(ModelUnavailable::UsageLimit));
+    decided(d, &routine, &run).await;
+    assert_eq!(runs_on(d, &run).0, AgentKind::Codex);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_run_left_to_itself_goes_on_and_only_for_lack_of_its_model() {
+    use chauffeur_protocol::access::Access;
+    use chauffeur_protocol::events::ModelUnavailable::{Overloaded, SignedOut, UsageLimit};
+    use chauffeurd::{proposals, routines};
+    let f = fixture(49870);
+    let d = &f.daemon;
+    let routine = falling_back(&f).await;
+    let info = || routines::get(d, &routine).unwrap();
+    // Nothing is held back meanwhile: it shows stopped at once, on its model, with no other offered.
+    let stays = |chat: &str| {
+        let shown = d.chats.resolve(chat).unwrap();
+        assert_eq!(
+            (shown.agent, shown.status),
+            (AgentKind::Claude, ChatStatus::Idle)
+        );
+        assert!(shown.last_turn_error.is_some());
+        assert!(notices(d, chat).is_empty());
+        let last = info().last_run;
+        assert!(last.is_none_or(|run| run.stopped.is_none()));
+    };
+
+    // The chat that writes the routine is an ordinary one.
+    let refines = info().refine_chat.unwrap();
+    works(d, &refines);
+    fails(d, &refines, Some(UsageLimit));
+    stays(&refines);
+
+    // Another error, a lost network say: another model would change nothing.
+    let run = at_work(d, &routine).await;
+    fails(d, &run, None);
+    stays(&run);
+
+    // The user wrote there: it is their conversation.
+    let run = at_work(d, &routine).await;
+    let says = serde_json::json!({ "chat": run, "text": "Look at the login too" });
+    called(d, Access::Token, "chat.send", says, "/id").await;
+    fails(d, &run, Some(UsageLimit));
+    stays(&run);
+
+    // They have it at work again before that is decided.
+    let run = at_work(d, &routine).await;
+    let mut events = d.events.subscribe();
+    fails(d, &run, Some(UsageLimit));
+    d.chats.on_event(&run, ChatEvent::TurnStarted);
+    line_told(&mut events).await;
+    let shown = d.chats.resolve(&run).unwrap();
+    assert_eq!(
+        (shown.agent, shown.status),
+        (AgentKind::Claude, ChatStatus::Working)
+    );
+    end_turn(d, &run);
+
+    // They write there before that is decided, at once or for later.
+    for mode in ["steer", "queue"] {
+        let run = at_work(d, &routine).await;
+        let mut events = d.events.subscribe();
+        fails(d, &run, Some(UsageLimit));
+        let says =
+            serde_json::json!({ "chat": run, "text": "Look at the login too", "mode": mode });
+        called(d, Access::Token, "chat.send", says, "/id").await;
+        line_told(&mut events).await;
+        stays(&run);
+        assert_eq!(asked_of(&f.root, &run, "session.start").len(), 1, "{mode}");
+        d.chats.queue_set(&run, &[]).unwrap();
+        // Its agent took the message, and cannot answer it either.
+        works(d, &run);
+        fails(d, &run, Some(UsageLimit));
+        assert_eq!(runs_on(d, &run).0, AgentKind::Claude, "{mode}");
+        end_turn(d, &run);
+    }
+
+    // A subagent of its in the background still asks: that comes first.
+    let run = at_work(d, &routine).await;
+    let asks = ChatEvent::PermissionRequest {
+        request_id: "may".into(),
+        tool_name: "Bash".into(),
+        input: serde_json::json!({ "command": "ls" }),
+        title: None,
+        agent: None,
+    };
+    d.chats.on_event(&run, asks);
+    fails(d, &run, Some(UsageLimit));
+    let status = d.chats.resolve(&run).unwrap().status;
+    assert_eq!(status, ChatStatus::NeedsInput);
+    let answered = ChatEvent::RequestResolved {
+        request_id: "may".into(),
+        outcome: "allow".into(),
+        rules: None,
+    };
+    d.chats.on_event(&run, answered);
+    stays(&run);
+
+    // What it proposes waits for the user, whatever its agent is at; their yes sends it on.
+    let run = at_work(d, &routine).await;
+    proposals::propose(d, &run, flaw("A flaw")).unwrap();
+    fails(d, &run, Some(UsageLimit));
+    stays(&run);
+    decide(d, &routine, true, None).await.unwrap();
+    works(d, &run);
+    fails(d, &run, Some(SignedOut));
+    let went_on = decided(d, &routine, &run).await;
+    assert_eq!(runs_on(d, &run).0, AgentKind::Codex);
+    assert_eq!(
+        went_on.fallback.as_deref(),
+        Some("Used GPT-6.3 Astra: Claude is signed out")
+    );
+    let prompt = asked_of(&f.root, &run, "session.start");
+    let prompt = prompt.last().unwrap()["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Yes, fix it"), "{prompt}");
+    assert_eq!(guarded(d, &run).await, Some(false), "still let out");
+    end_turn(d, &run);
+
+    // So does their no, with what the run wrote to undo.
+    let run = at_work(d, &routine).await;
+    let home = info().workspace_id;
+    let tree = PathBuf::from(&d.workspaces.get(&home).unwrap().worktrees[0].path);
+    std::fs::write(tree.join("draft.txt"), "wip").unwrap();
+    proposals::propose(d, &run, flaw("Another flaw")).unwrap();
+    end_turn(d, &run);
+    decide(d, &routine, false, None).await.unwrap();
+    works(d, &run);
+    fails(d, &run, Some(UsageLimit));
+    assert!(decided(d, &routine, &run).await.stopped.is_some());
+    std::fs::remove_file(tree.join("draft.txt")).unwrap();
+
+    // None of the others is available: it stops, and says so.
+    plan(&f, AgentKind::Codex, "out").await;
+    plan(&f, AgentKind::Vibe, "100").await;
+    let run = at_work(d, &routine).await;
+    fails(d, &run, Some(UsageLimit));
+    let stopped = decided(d, &routine, &run).await;
+    assert_eq!(runs_on(d, &run).0, AgentKind::Claude);
+    assert_eq!((stopped.fallback, stopped.stopped), (None, None));
+    assert_eq!(
+        notices(d, &run),
+        [
+            "Claude's usage limit is reached, Codex is signed out, Vibe's weekly limit is reached. No other model of this automation is available."
+        ]
+    );
+
+    // Nothing to fall back on: as any chat, resumed once the user is back when that may do.
+    fall_back(d, &routine, Vec::new()).await;
+    let run = at_work(d, &routine).await;
+    fails(d, &run, Some(Overloaded));
+    stays(&run);
+    d.chats.use_api_reachable(true);
+    assert_eq!(d.chats.resume_failed_turns().unwrap(), 1);
+}
+
+/// What `does` has the daemon do comes to wait on a request to the agents' side, on a runtime of its
+/// own: it ends with it.
+async fn waits_on(
+    f: &Fixture,
+    request: &str,
+    does: impl FnOnce(&Arc<Daemon>),
+) -> tokio::runtime::Runtime {
+    let doing = tokio::runtime::Runtime::new().unwrap();
+    let hangs = f.root.join("hangs");
+    let log = f.root.join("sidecar.log");
+    let asked = || {
+        let log = std::fs::read_to_string(&log).unwrap();
+        log.matches(&format!("\"method\":\"{request}\"")).count()
+    };
+    let before = asked();
+    std::fs::write(&hangs, request).unwrap();
+    {
+        let _in = doing.enter();
+        does(&f.daemon);
+    }
+    eventually(request, || asked() > before).await;
+    std::fs::remove_file(&hangs).unwrap();
+    doing
+}
+
+/// Kills the daemon in the middle of what it was doing, and has the next one take over. Returns the
+/// killed one: dropped, it would end in order.
+fn killed(f: &mut Fixture, doing: tokio::runtime::Runtime) -> Arc<Daemon> {
+    doing.shutdown_background();
+    let next = Daemon::open(f.daemon.paths.clone()).unwrap();
+    next.chats.sidecar.use_binary(plans_sidecar(&f.root));
+    next.chats.recover_after_restart();
+    std::mem::replace(&mut f.daemon, next)
+}
+
+/// Once a run is over, the user writes in its chat, and the daemon is killed as its agent starts:
+/// the next one resumes that turn, as in any chat.
+async fn what_follows_resumes(f: &mut Fixture, run: &str) -> Arc<Daemon> {
+    f.daemon.chats.close(run, false).await.unwrap();
+    let doing = waits_on(f, "session.start", |d| {
+        let (d, run) = (d.clone(), run.to_string());
+        tokio::spawn(async move { d.chats.send(&run, "And the login?").await });
+    });
+    let doing = doing.await;
+    let before = killed(f, doing);
+    let resumes = "Chauffeur restarted and interrupted the agent: the agent resumes its turn";
+    assert_eq!(notices(&f.daemon, run).pop().as_deref(), Some(resumes));
+    end_turn(&f.daemon, run);
+    before
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_as_the_next_model_of_a_run_is_chosen_does_not_put_it_back_on_the_first() {
+    use chauffeur_protocol::events::ModelUnavailable::{Overloaded, UsageLimit};
+    let mut f = fixture(49890);
+    let root = f.root.clone();
+    let routine = falling_back(&f).await;
+    let why = "Used GPT-6.3 Astra: Claude's weekly limit is reached";
+    let went_on = async |d: &Arc<Daemon>, run: &str, starts: usize| {
+        let went_on = decided(d, &routine, run).await;
+        assert_eq!(runs_on(d, run).0, AgentKind::Codex);
+        assert_eq!(
+            (went_on.fallback.as_deref(), went_on.stopped),
+            (Some(why), None)
+        );
+        assert_eq!(notices(d, run), [why]);
+        let asked = asked_of(&root, run, "session.start");
+        assert_eq!(asked.len(), starts);
+        let last = asked.last().unwrap();
+        assert_eq!(last["agent"], "codex");
+        let prompt = last["prompt"].as_str().unwrap();
+        for part in [
+            "from a conversation the developer held with Claude Code",
+            "Hunt a flaw",
+            "so you take the run up",
+        ] {
+            assert!(prompt.contains(part), "{prompt}");
+        }
+        works(d, run);
+        end_turn(d, run);
+    };
+    let begins = async |f: &Fixture| {
+        plan(f, AgentKind::Claude, "10").await;
+        let run = at_work(&f.daemon, &routine).await;
+        std::fs::write(f.root.join("plan-claude"), "100").unwrap();
+        run
+    };
+
+    // The agents' process alone went: what the daemon was at goes on.
+    let run = begins(&f).await;
+    fails(&f.daemon, &run, Some(UsageLimit));
+    f.daemon.chats.on_sidecar_exit();
+    went_on(&f.daemon, &run, 2).await;
+    let mut before = vec![what_follows_resumes(&mut f, &run).await];
+
+    // The daemon is killed as the model is chosen, then as its agent starts.
+    for (request, starts) in [("agent.usage", 2), ("session.start", 3)] {
+        let run = begins(&f).await;
+        let gives_out = |d: &Arc<Daemon>| fails(d, &run, Some(UsageLimit));
+        let doing = waits_on(&f, request, gives_out).await;
+        before.push(killed(&mut f, doing));
+        went_on(&f.daemon, &run, starts).await;
+    }
+
+    // Or it stops in order, and the agents' side first.
+    let run = begins(&f).await;
+    let gives_out = |d: &Arc<Daemon>| fails(d, &run, Some(UsageLimit));
+    let doing = waits_on(&f, "session.start", gives_out).await;
+    f.daemon.shutdown.cancel();
+    f.daemon.chats.sidecar.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    before.push(killed(&mut f, doing));
+    went_on(&f.daemon, &run, 3).await;
+
+    // The next agent was at work already: its turn is resumed, as any cut turn is.
+    let run = begins(&f).await;
+    let begun = |d: &Arc<Daemon>| {
+        let (d, run) = (d.clone(), run.clone());
+        fails(&d, &run, Some(UsageLimit));
+        tokio::spawn(async move {
+            while runs_on(&d, &run).0 != AgentKind::Codex {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            works(&d, &run);
+        });
+    };
+    let doing = waits_on(&f, "session.start", begun).await;
+    before.push(killed(&mut f, doing));
+    let starts = || asked_of(&root, &run, "session.start");
+    eventually("its turn to resume", || starts().len() == 3).await;
+    let last = starts().pop().unwrap();
+    assert_eq!(last["agent"], "codex");
+    assert_eq!(last["resume_session_id"], format!("session-of-{run}"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(starts().len(), 3);
+    end_turn(&f.daemon, &run);
+
+    // Told not to resume what a restart cuts, it waits for a message, as any chat does; then it is
+    // cut as any chat is.
+    let resumes = |d: &Daemon, on: bool| {
+        d.settings
+            .update(|doc| doc["resume_interrupted_turns"] = toml_edit::value(on))
+            .unwrap()
+    };
+    resumes(&f.daemon, false);
+    let run = begins(&f).await;
+    let gives_out = |d: &Arc<Daemon>| fails(d, &run, Some(UsageLimit));
+    let doing = waits_on(&f, "agent.usage", gives_out).await;
+    before.push(killed(&mut f, doing));
+    let d = &f.daemon;
+    let shown = d.chats.resolve(&run).unwrap();
+    assert_eq!(
+        (shown.agent, shown.status),
+        (AgentKind::Claude, ChatStatus::Idle)
+    );
+    let cut = "Chauffeur restarted and interrupted the agent";
+    let waits = format!("{cut}; send a message to resume");
+    assert_eq!(notices(d, &run), [waits]);
+    resumes(d, true);
+    before.push(what_follows_resumes(&mut f, &run).await);
+
+    // One the user sent on is over as well.
+    let home = chauffeurd::routines::get(&f.daemon, &routine).unwrap();
+    let home = f.daemon.workspaces.get(&home.workspace_id).unwrap();
+    let draft = Path::new(&home.worktrees[0].path).join("draft.txt");
+    let again = |d: &Arc<Daemon>, run: &str| {
+        let params = chauffeur_protocol::routines::RoutineRunAgainParams {
+            routine: routine.clone(),
+            chat: run.into(),
+        };
+        let d = d.clone();
+        tokio::spawn(async move { Box::pin(chauffeurd::routines::run_again(&d, params)).await })
+    };
+    let run = begins(&f).await;
+    std::fs::write(&draft, "wip").unwrap();
+    fails(&f.daemon, &run, Some(UsageLimit));
+    decided(&f.daemon, &routine, &run).await;
+    again(&f.daemon, &run).await.unwrap().unwrap();
+    works(&f.daemon, &run);
+    end_turn(&f.daemon, &run);
+    before.push(what_follows_resumes(&mut f, &run).await);
+
+    // As they send one on, nothing else resumes it, and a restart does not lose their click.
+    let run = begins(&f).await;
+    std::fs::write(&draft, "wip again").unwrap();
+    fails(&f.daemon, &run, Some(Overloaded));
+    decided(&f.daemon, &routine, &run).await;
+    let clicked = |d: &Arc<Daemon>| drop(again(d, &run));
+    let doing = waits_on(&f, "session.stop", clicked).await;
+    f.daemon.chats.use_api_reachable(true);
+    assert_eq!(f.daemon.chats.resume_failed_turns().unwrap(), 0);
+    before.push(killed(&mut f, doing));
+    let starts = || asked_of(&root, &run, "session.start");
+    eventually("their click to be carried out", || starts().len() == 2).await;
+    let last = starts().pop().unwrap();
+    assert_eq!(last["agent"], "codex");
+    let prompt = last["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("the user has you take the run up"),
+        "{prompt}"
+    );
+    decided(&f.daemon, &routine, &run).await;
+    works(&f.daemon, &run);
+    end_turn(&f.daemon, &run);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_going_on_with_a_model_of_the_same_agent_keeps_its_session_unless_it_moves_to_this_machine()
+ {
+    use chauffeur_protocol::events::ModelUnavailable::{NotOffered, UsageLimit};
+    let f = fixture(49880);
+    let d = &f.daemon;
+    let models = f.root.join("ollama-models");
+    let manifest = models.join("manifests/registry.ollama.ai/library/qwen3/latest");
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    std::fs::write(&manifest, r#"{"layers":[{"size":621}]}"#).unwrap();
+    d.ollama
+        .use_binary(fake_ollama(&f.root), &ollama_address(25660), models);
+    let routine = falling_back(&f).await;
+    let changed = |chat: &str| {
+        let changes = d.store.last_events_of_type(chat, "agent_changed", 5);
+        changes.unwrap().len()
+    };
+
+    let opus = model(AgentKind::Claude, "claude-opus-5-6", None);
+    fall_back(d, &routine, vec![opus]).await;
+    // Its session never began: the next model is told all it was asked.
+    let run = Box::pin(chauffeurd::routines::run_now(d, &routine)).await;
+    let run = run.unwrap().chat_id;
+    fails(d, &run, Some(NotOffered));
+    decided(d, &routine, &run).await;
+    let starts = asked_of(&f.root, &run, "session.start");
+    let prompt = starts[1]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Hunt a flaw"), "{prompt}");
+    end_turn(d, &run);
+
+    let run = at_work(d, &routine).await;
+    fails(d, &run, Some(NotOffered));
+    let went_on = decided(d, &routine, &run).await;
+    assert_eq!(
+        went_on.fallback.as_deref(),
+        Some("Used Opus 5.6: Claude does not offer Sonnet 5.6")
+    );
+    let opus = (AgentKind::Claude, "claude-opus-5-6".into(), None);
+    assert_eq!(runs_on(d, &run), opus);
+    let starts = asked_of(&f.root, &run, "session.start");
+    assert_eq!(starts[1]["resume_session_id"], format!("session-of-{run}"));
+    assert_eq!(starts[1]["model"], "claude-opus-5-6");
+    let prompt = starts[1]["prompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with("Chauffeur: the model this run was on"),
+        "{prompt}"
+    );
+    assert_eq!(changed(&run), 0);
+    end_turn(d, &run);
+
+    // Codex takes OpenAI or this machine as a thread starts: it is given the conversation again. A
+    // plan used up is no matter here.
+    let astra = model(AgentKind::Codex, "gpt-6.3-astra", None);
+    let local = model(AgentKind::Codex, "ollama/qwen3", None);
+    plan(&f, AgentKind::Claude, "100").await;
+    fall_back(d, &routine, vec![astra, local]).await;
+    let run = at_work(d, &routine).await;
+    std::fs::write(f.root.join("plan-codex"), "100").unwrap();
+    fails(d, &run, Some(UsageLimit));
+    decided(d, &routine, &run).await;
+    let here = (AgentKind::Codex, "ollama/qwen3".into(), None);
+    assert_eq!(runs_on(d, &run), here);
+    let starts = asked_of(&f.root, &run, "session.start");
+    assert_eq!(starts[1]["resume_session_id"], serde_json::Value::Null);
+    let prompt = starts[1]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Three of the five files read."), "{prompt}");
+    assert_eq!(changed(&run), 0);
+    d.ollama.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_routine_made_from_a_chat_runs_by_hand_then_catches_up_its_schedule_once() {
     use chauffeur_protocol::routines::{
@@ -26329,6 +27484,7 @@ async fn routine_completion_events_carry_the_run_versions_notification_decision(
                     fork_point: None,
                     remedy: None,
                     waiting: None,
+                    unavailable: None,
                 },
             );
             let mut chat_decisions = Vec::new();
@@ -26410,6 +27566,7 @@ async fn saving_a_routine_schedule_resets_its_due_cursor_only_when_the_active_sc
         notifications: RoutineNotifications::ChatOpen,
         notify_on_failure: true,
         run_model: None,
+        fallbacks: None,
         schedule: None,
         preview: None,
     };
@@ -29069,6 +30226,7 @@ async fn a_codex_update_renews_idle_chats_and_lets_a_working_chat_finish() {
             fork_point: None,
             remedy: None,
             waiting: None,
+            unavailable: None,
         },
     );
     for id in [&idle, &working] {

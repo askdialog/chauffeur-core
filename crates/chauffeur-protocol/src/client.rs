@@ -446,6 +446,12 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         RoutineRun(crate::routines::RoutineParams) -> crate::routines::RoutineRun,
+        /// Goes on with the last run, stopped because its model was no longer available, in the
+        /// same chat, on the next model it says (`stopped`).
+        #[serde(rename = "routine.run_again")]
+        #[access(User)]
+        #[relay(Local)]
+        RoutineRunAgain(crate::routines::RoutineRunAgainParams) -> crate::routines::RoutineRun,
         /// Activates the routine (it runs on its schedule) or pauses it.
         #[serde(rename = "routine.set_active")]
         #[access(User)]

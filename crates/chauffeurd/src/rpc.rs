@@ -464,6 +464,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::RoutineEdit(_)
         | ClientCall::RoutineUpdateSettings(_)
         | ClientCall::RoutineRun(_)
+        | ClientCall::RoutineRunAgain(_)
         | ClientCall::RoutineSetActive(_)
         | ClientCall::RoutineDecide(_)
         | ClientCall::RoutineHistory(_)
@@ -1748,6 +1749,9 @@ fn handle_routine(
             }
             ClientCall::RoutineRun(params) => {
                 answer(|| crate::routines::run_now(daemon, &params.routine)).await
+            }
+            ClientCall::RoutineRunAgain(params) => {
+                answer(|| crate::routines::run_again(daemon, params)).await
             }
             ClientCall::RoutineDecide(params) => {
                 answer(|| crate::proposals::decide(daemon, params)).await

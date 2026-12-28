@@ -1,44 +1,31 @@
 import type { AgentModels, ChildModelRule, LoadoutEntry } from "@chauffeur/protocol";
 import { ArrowRight, ChevronDown, ChevronRight, Plus, X } from "lucide-react";
 import { useState } from "react";
-import { type ChildDraft, modelKey } from "@/lib/childModelDraft";
-import { modelName, moveEntry, searchModels } from "@/lib/models";
-import { EntryFields, ModelField, ModelOptions, ModelSummary, OrderButtons } from "./ModelFields";
+import type { ChildDraft } from "@/lib/childModelDraft";
+import { AGENT_SHORT_NAMES, modelName } from "@/lib/models";
+import { Fallbacks } from "./Fallbacks";
+import { EntryFields, ModelField, ModelOptions } from "./ModelFields";
 import { Button, IconButton, Toggle } from "./ui";
 
-function Fallbacks({ primary, entries = [], catalog, change }: {
+function ChildFallbacks({ primary, entries = [], catalog, change }: {
   primary: LoadoutEntry;
   entries?: LoadoutEntry[];
   catalog: AgentModels[] | null;
   change: (entries: LoadoutEntry[]) => void;
 }) {
-  const used = [primary, ...entries].map(({ agent, model }) => modelKey(catalog, agent, model));
-  const next = searchModels(catalog, "").find(({ agent, model }) => !used.includes(modelKey(catalog, agent, model.id)));
+  const [next] = entries;
+  const agent = AGENT_SHORT_NAMES[primary.agent];
   return (
     <>
-      {entries.map((entry, index) => (
-        <div key={index} className="mt-2 border-t border-line pt-2">
-          <div className="flex items-center justify-between text-[12px] text-muted">
-            Fallback {index + 1}
-            <OrderButtons name={`fallback ${index + 1}`} index={index} length={entries.length}
-              move={(to) => change(moveEntry(entries, index, to))}
-              remove={() => change(entries.filter((_, i) => i !== index))} />
-          </div>
-          <EntryFields label="Model" catalog={catalog} entry={entry} change={(value) => {
-            if (value) change(entries.map((old, i) => i === index ? value : old));
-          }} />
-        </div>
-      ))}
-      <Button size="sm" variant="ghost" className="mt-1 text-accent" data-testid="add-fallback" disabled={!next}
-        onClick={() => next && change([...entries, { agent: next.agent, model: next.model.id, fast: false }])}>
-        <Plus size={12} /> Add fallback
-      </Button>
-      {entries.length > 0 && (
+      <Fallbacks primary={primary} entries={entries} catalog={catalog} change={change}
+        field={(entry, set) => <EntryFields label="Model" catalog={catalog} entry={entry} change={(value) => value && set(value)} />} />
+      {next && (
         <details className="mt-1 text-[11.5px] text-muted">
           <summary className="cursor-pointer">Preview in child chat</summary>
-          <div className="mt-1 flex flex-wrap items-center gap-1 text-fg">
-            <ModelSummary entry={entries[0]} catalog={catalog} /> · {modelName(catalog, primary)} quota reached. Using fallback.
-          </div>
+          {/* Two models of one agent share its limits. */}
+          <p className="mt-1 text-fg">
+            Used {modelName(catalog, next)}: {next.agent === primary.agent ? `${agent} does not offer ${modelName(catalog, primary)}` : `${agent}'s weekly limit is reached`}
+          </p>
           If the model is unavailable at launch, fallbacks are tried in order.
         </details>
       )}
@@ -77,7 +64,7 @@ export function ChildModelRules({ value, catalog, change, inherit, chat }: {
             <ModelOptions prefix="child" entry={primary} catalog={catalog}
               change={(entry) => change({ ...value, default: entry })} />
           </div>
-          <Fallbacks primary={primary} entries={value.fallbacks} catalog={catalog}
+          <ChildFallbacks primary={primary} entries={value.fallbacks} catalog={catalog}
             change={(entries) => change({ ...value, default: primary, fallbacks: entries.length ? entries : undefined })} />
         </>}
       </div>
@@ -106,7 +93,7 @@ export function ChildModelRules({ value, catalog, change, inherit, chat }: {
                 <div className="mt-2 flex items-end gap-3">
                   <ModelOptions entry={entry} catalog={catalog} change={({ effort, fast }) => replace(index, { effort, fast })} />
                 </div>
-                <Fallbacks primary={entry} entries={rule.fallbacks} catalog={catalog}
+                <ChildFallbacks primary={entry} entries={rule.fallbacks} catalog={catalog}
                   change={(entries) => replace(index, { fallbacks: entries.length ? entries : undefined })} />
               </>}
             </div>

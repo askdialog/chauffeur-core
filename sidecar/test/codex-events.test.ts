@@ -214,6 +214,8 @@ describe("mapping recorded Codex sessions", () => {
       type: "turn_ended",
       outcome: "error",
       error: "The 'gpt-does-not-exist' model is not supported when using Codex with a ChatGPT account.",
+      // Codex has no code for it: the account's own sentence says so.
+      unavailable: "not_offered",
     });
   });
 });
@@ -224,6 +226,32 @@ describe("mapping details", () => {
     expect(shellScript(`/bin/bash -c "echo 'a b' | wc -c"`)).toBe("echo 'a b' | wc -c");
     expect(shellScript("git status")).toBe("git status");
     expect(shellScript("/bin/zsh -lc 'a' extra")).toBe("/bin/zsh -lc 'a' extra");
+  });
+
+  // As Codex 0.180.0 reports each of the API's answers, recorded against a stand-in API.
+  test("says when a turn failed because its model can take no more work", () => {
+    const failed = (codexErrorInfo: unknown, status = "failed") => {
+      const turn = { id: "u", items: [], status, error: { message: "API error", codexErrorInfo, additionalDetails: null, misalignment: null } };
+      return new CodexEventMapper().map({ method: "turn/completed", params: { threadId: "t", turn } } as unknown as ServerNotification).at(-1);
+    };
+    for (const [info, unavailable] of [
+      ["usageLimitExceeded", "usage_limit"],
+      ["rateLimitExceeded", "usage_limit"],
+      [{ responseTooManyFailedAttempts: { httpStatusCode: 429 } }, "usage_limit"],
+      ["unauthorized", "signed_out"],
+      [{ httpConnectionFailed: { httpStatusCode: 401 } }, "signed_out"],
+      ["modelNotFound", "not_offered"],
+      ["serverOverloaded", "overloaded"],
+      ["internalServerError", "overloaded"],
+      [{ responseStreamConnectionFailed: { httpStatusCode: 503 } }, "overloaded"],
+    ] as const) {
+      expect(failed(info)).toMatchObject({ outcome: "error", unavailable });
+    }
+    for (const info of [{ httpConnectionFailed: { httpStatusCode: null } }, { responseStreamDisconnected: { httpStatusCode: null } }, "contextWindowExceeded", "badRequest", "other", null]) {
+      expect(failed(info)).not.toHaveProperty("unavailable");
+    }
+    // Stopped by the user while it retried.
+    expect(failed("serverOverloaded", "interrupted")).not.toHaveProperty("unavailable");
   });
 
   test("keeps the human part of wrapped API errors", () => {

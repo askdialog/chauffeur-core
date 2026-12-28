@@ -1,11 +1,7 @@
-import type { AgentKind, AgentModels, ChildModelRule, ChildModelSettings, LoadoutEntry } from "@chauffeur/protocol";
-import { findModel } from "./models";
+import type { AgentModels, ChildModelRule, ChildModelSettings, LoadoutEntry } from "@chauffeur/protocol";
+import { modelKey } from "./models";
 
 export type ChildDraft = Omit<ChildModelSettings, "rules"> & { rules: Partial<ChildModelRule>[] };
-
-export function modelKey(catalog: AgentModels[] | null, agent: AgentKind, model?: string) {
-  return JSON.stringify([agent, model && (findModel(catalog, agent, model)?.id ?? model)]);
-}
 
 export function validateChildren(draft: ChildDraft, catalog: AgentModels[] | null): ChildModelSettings | string {
   const repeats = (primary: LoadoutEntry, fallbacks: LoadoutEntry[] = []) => {

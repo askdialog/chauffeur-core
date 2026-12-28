@@ -1,6 +1,7 @@
 //! Thin async wrapper over the `git` CLI. The CLI, not a library, so that the user's credentials,
 //! SSH config, hooks and repo features (sparse checkout, LFS) behave exactly as in a terminal.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -394,6 +395,22 @@ impl Git {
     pub async fn snapshot(&self, worktree: &Path, ref_name: &str) -> anyhow::Result<String> {
         let head = self.rev_parse(worktree, "HEAD").await?;
         let index_tree = self.run(worktree, &["write-tree"]).await?;
+        let tree = self.files_tree(worktree).await?;
+        let message = format!("chauffeur snapshot\n\nhead {head}\nindex-tree {index_tree}\n");
+        let commit = self
+            .run(
+                worktree,
+                &["commit-tree", &tree, "-p", &head, "-m", &message],
+            )
+            .await?;
+        self.run(worktree, &["update-ref", ref_name, &commit])
+            .await?;
+        Ok(commit)
+    }
+
+    /// The tree of a worktree's files as they stand, untracked ones included, ignored ones not.
+    /// Its index is left as it is.
+    async fn files_tree(&self, worktree: &Path) -> anyhow::Result<String> {
         let scratch = tempfile_path("chauffeur-index");
         let scratch_str = scratch.to_string_lossy().to_string();
         let git_dir = self.run(worktree, &["rev-parse", "--git-dir"]).await?;
@@ -404,21 +421,48 @@ impl Git {
         let envs = [("GIT_INDEX_FILE", scratch_str.as_str())];
         let result = async {
             self.run_with(worktree, &["add", "--all"], &envs).await?;
-            let tree = self.run_with(worktree, &["write-tree"], &envs).await?;
-            let message = format!("chauffeur snapshot\n\nhead {head}\nindex-tree {index_tree}\n");
-            let commit = self
-                .run(
-                    worktree,
-                    &["commit-tree", &tree, "-p", &head, "-m", &message],
-                )
-                .await?;
-            self.run(worktree, &["update-ref", ref_name, &commit])
-                .await?;
-            anyhow::Ok(commit)
+            self.run_with(worktree, &["write-tree"], &envs).await
         }
         .await;
         let _ = std::fs::remove_file(&scratch);
         result
+    }
+
+    /// What a worktree is at: its files, and the last move of its HEAD (a commit, a checkout, even
+    /// one it came back from). The same twice: nothing was changed there in between.
+    pub async fn state(&self, worktree: &Path) -> anyhow::Result<String> {
+        let files = self.files_tree(worktree).await?;
+        let moved = ["reflog", "-1", "--date=unix", "--format=%gd %gs"];
+        let moved = self.run(worktree, &moved).await?;
+        Ok(format!("{files} {moved}"))
+    }
+
+    /// The local branches of a clone, each with its commit.
+    pub async fn local_branches(&self, clone: &Path) -> anyhow::Result<BTreeMap<String, String>> {
+        let format = "--format=%(objectname) %(refname)";
+        let listed = self
+            .run(clone, &["for-each-ref", format, "refs/heads"])
+            .await?;
+        let named = |line: &str| {
+            let (commit, name) = line.split_once(" refs/heads/")?;
+            Some((name.to_string(), commit.to_string()))
+        };
+        Ok(listed.lines().filter_map(named).collect())
+    }
+
+    /// The branches a worktree left or came to since `since`, in Unix seconds.
+    pub async fn branches_since(&self, worktree: &Path, since: i64) -> anyhow::Result<Vec<String>> {
+        let since = format!("--since={since}");
+        let moves = ["reflog", "show", "HEAD", &since, "--format=%gs"];
+        let moves = self.run(worktree, &moves).await?;
+        let ends = |line: &str| {
+            let moved = line
+                .strip_prefix("checkout: moving from ")
+                .or_else(|| line.strip_prefix("Branch: renamed "))?;
+            let (from, to) = moved.split_once(" to ")?;
+            Some([from, to].map(|name| name.trim_start_matches("refs/heads/").to_string()))
+        };
+        Ok(moves.lines().filter_map(ends).flatten().collect())
     }
 
     /// Recreates a snapshot's working tree and index in `worktree`, whose HEAD must be the
@@ -687,6 +731,77 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         clone
+    }
+
+    #[tokio::test]
+    async fn a_worktree_s_state_tells_every_change_even_one_committed_on_another_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let clone = failing_clone(&dir.path().canonicalize().unwrap());
+        std::fs::remove_file(clone.join(".git/hooks/post-checkout")).unwrap();
+        std::fs::write(clone.join(".gitignore"), "ignored\n").unwrap();
+        std::fs::write(clone.join("dirty"), "as it was").unwrap();
+        let git = Git::new(ShellEnv::new());
+        let state = async || git.state(&clone).await.unwrap();
+        let start = state().await;
+        std::fs::write(clone.join("ignored"), "built").unwrap();
+        assert_eq!(state().await, start);
+        let status = git.run(&clone, &["status", "--porcelain"]).await.unwrap();
+        assert_eq!(
+            status, "?? .gitignore\n?? dirty",
+            "the index is left as it is"
+        );
+        std::fs::write(clone.join("dirty"), "changed again").unwrap();
+        assert_ne!(state().await, start);
+        std::fs::write(clone.join("dirty"), "as it was").unwrap();
+        assert_eq!(state().await, start);
+        let author = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        for args in [
+            &["checkout", "-q", "-b", "side"][..],
+            &["commit", "-q", "--allow-empty", "-m", "on the side"],
+            &["checkout", "-q", "main"],
+        ] {
+            let args: Vec<&str> = author.iter().chain(args).copied().collect();
+            git.run(&clone, &args).await.unwrap();
+        }
+        assert_ne!(state().await, start, "nothing shows but the way back");
+    }
+
+    #[tokio::test]
+    async fn a_worktree_tells_the_branches_it_was_on_since_a_moment() {
+        let dir = tempfile::tempdir().unwrap();
+        let clone = failing_clone(&dir.path().canonicalize().unwrap());
+        std::fs::remove_file(clone.join(".git/hooks/post-checkout")).unwrap();
+        let git = Git::new(ShellEnv::new());
+        let at = async |time: i64, args: &[&str]| {
+            let time = format!("@{time} +0000");
+            let envs = [
+                ("GIT_COMMITTER_DATE", time.as_str()),
+                ("GIT_COMMITTER_NAME", "t"),
+                ("GIT_COMMITTER_EMAIL", "t@t"),
+            ];
+            git.run_with(&clone, args, &envs).await.unwrap();
+        };
+        at(1_000_000_100, &["checkout", "-q", "-b", "before"]).await;
+        at(1_000_000_200, &["checkout", "-q", "-b", "team/docs"]).await;
+        at(1_000_000_300, &["branch", "-m", "team/guide"]).await;
+        at(1_000_000_400, &["branch", "never-on"]).await;
+        at(1_000_000_500, &["checkout", "-q", "--detach"]).await;
+        let since = async |time| {
+            let told = git.branches_since(&clone, time).await.unwrap();
+            ["before", "team/docs", "team/guide", "never-on"]
+                .map(|name| told.iter().any(|one| one == name))
+        };
+        assert_eq!(since(1_000_000_200).await, [true, true, true, false]);
+        assert_eq!(since(1_000_000_201).await, [false, true, true, false]);
+        assert_eq!(since(1_000_000_501).await, [false; 4]);
+        let branches = git.local_branches(&clone).await.unwrap();
+        let names: Vec<&str> = branches.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            ["before", "main", "never-on", "team/guide", "theirs"]
+        );
+        let head = git.rev_parse(&clone, "HEAD").await.unwrap();
+        assert_eq!(branches["team/guide"], head);
     }
 
     #[tokio::test]

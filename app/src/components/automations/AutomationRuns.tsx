@@ -4,7 +4,7 @@
 import type { ChatInfo, RoutineInfo, RoutineRun, WorkspaceInfo } from "@chauffeur/protocol";
 import { ArrowUpRight, ChevronRight, MessageCircleQuestion } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { type RunState, runText } from "@/lib/automations";
+import { type RunState, runText, waitingToGoOn } from "@/lib/automations";
 import { opening } from "@/lib/bannerText";
 import { emptyChatView, openRequests, type QuestionItem, withOpenRequests } from "@/lib/chat";
 import { formatDuration } from "@/lib/format";
@@ -19,6 +19,7 @@ import { QuestionPrompt } from "../chat/QuestionPrompt";
 import { useAppChatHost } from "../chat/useAppChatHost";
 import { Button, Spinner } from "../ui";
 import { RunIcon } from "./common";
+import { RunAgainButton } from "./RunAgain";
 import { type HistoryLoad, ReadError } from "./routineHistory";
 
 export type ShownRun = { run: RoutineRun; chat: ChatInfo | undefined; state: RunState };
@@ -58,7 +59,9 @@ export function AutomationRuns({
       {runs.map((shown) => shown.state === "waits" && <WaitingRun key={shown.run.chat_id} routine={routine} workspace={workspace} session={session} now={now} {...shown} />)}
       {others.length > 0 && (
         <ul className="overflow-hidden rounded-lg border border-line bg-panel">
-          {others.slice(0, count).map(({ run, chat, state }) => (
+          {others.slice(0, count).map(({ run, chat, state }) => {
+            const stopped = waitingToGoOn(run, chat);
+            return (
             <li key={run.chat_id} className="border-b border-line first:rounded-t-[7px] last:rounded-b-[7px] last:border-b-0">
               <button
                 type="button"
@@ -69,14 +72,24 @@ export function AutomationRuns({
               >
                 <span className="w-[122px] shrink-0 text-[12px] text-muted">{dayText(run.started_at, now)}</span>
                 <RunIcon state={state} size={14} />
-                <span className="min-w-0 flex-1 truncate text-fg">{runText(state, run.last_text, chat?.last_turn_error)}</span>
+                <span className="min-w-0 flex-1 py-1.5">
+                  <span className="block truncate text-fg">{runText(state, run.last_text, chat?.last_turn_error)}</span>
+                  {run.fallback && <span className="block truncate text-[12px] text-muted" title={run.fallback}>{run.fallback}</span>}
+                </span>
                 <span className="shrink-0 text-[11.5px] text-faint">
                   {run.trigger === "manual" && "by hand · "}v{run.version}
                 </span>
                 <ChevronRight size={14} className="shrink-0 text-faint" />
               </button>
+              {stopped && (
+                <div className="flex items-center gap-3 pr-3.5 pb-2.5 pl-[170px] text-[12px] text-muted" data-testid="stopped-run">
+                  <span className="min-w-0 flex-1">{stopped.why}</span>
+                  <RunAgainButton routine={routine} chat={run.chat_id} next={stopped.next} />
+                </div>
+              )}
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
       {others.length > count && (
@@ -119,6 +132,7 @@ function WaitingRun({
           <ArrowUpRight size={12} /> Open
         </Button>
       </div>
+      {run.fallback && <p className="mt-1.5 text-[12px] text-muted">{run.fallback}</p>}
       {said && <p className="mt-1.5 text-muted selectable">{said}</p>}
       <Cards workspace={workspace}>
         {requests.map((item) =>

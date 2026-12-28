@@ -10,7 +10,7 @@ import type {
   SDKResultSuccess,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { ChatEvent, ImageInput, JsonValue, NoticeLevel, TurnOutcome } from "../../protocol.ts";
+import type { ChatEvent, ImageInput, JsonValue, ModelUnavailable, NoticeLevel, TurnOutcome } from "../../protocol.ts";
 import { ApiRetries } from "./api-retries.ts";
 import { ClaudeTasks } from "./tasks.ts";
 
@@ -95,6 +95,8 @@ export class ClaudeEventMapper {
   private lastMessage: string | undefined;
   /** The main thread's last message in the turn is Claude's own: an API error comes as one too, marked. */
   private answered = false;
+  /** The error the main thread's last message in the turn tells of. */
+  private lastError: SDKAssistantMessage["error"];
   private rateLimitStatus: string | undefined;
   private readonly reported = new Set<string>();
   /** Tool use id → the file a tool read, which names the images of its result. */
@@ -115,6 +117,7 @@ export class ClaudeEventMapper {
         if (message.parent_tool_use_id === null) {
           this.lastMessage = message.uuid;
           this.answered = !message.error;
+          this.lastError = message.error;
         }
         return this.mapAssistant(message);
       case "user":
@@ -366,6 +369,7 @@ export class ClaudeEventMapper {
     const outcome: TurnOutcome = interrupted ? "interrupted" : failed ? "error" : "success";
     // A finished turn's transcript ends on a whole exchange: a fork can stop there.
     const forkPoint = outcome === "success" && this.session && this.lastMessage ? { session_id: this.session.id, up_to: this.lastMessage } : undefined;
+    const unavailable = outcome === "error" ? modelUnavailable(this.lastError, result) : undefined;
     const event: ChatEvent = {
       type: "turn_ended",
       outcome,
@@ -375,9 +379,11 @@ export class ClaudeEventMapper {
       context_tokens: this.contextTokens(result),
       error: outcome === "error" ? resultError(result) : null,
       ...(forkPoint ? { fork_point: forkPoint } : {}),
+      ...(unavailable ? { unavailable } : {}),
     };
     this.lastMessage = undefined;
     this.answered = false;
+    this.lastError = undefined;
     this.streaming.clear();
     this.streamedBlocks.clear();
     this.unstreamedBlocks.clear();
@@ -444,6 +450,29 @@ export function notice(level: NoticeLevel, message: string, badge?: string): Cha
 /** `785k`. */
 function thousands(tokens: number): string {
   return tokens < 1000 ? String(tokens) : `${Math.round(tokens / 1000)}k`;
+}
+
+/** Why the turn's model can take no more work, when that is what failed it. */
+function modelUnavailable(error: SDKAssistantMessage["error"], result: SDKResultMessage): ModelUnavailable | undefined {
+  switch (error) {
+    case "rate_limit":
+    case "billing_error":
+      return "usage_limit";
+    case "authentication_failed":
+    case "oauth_org_not_allowed":
+    case "account_on_hold":
+    case "verification_required":
+    case "cloud_credential_error":
+      return "signed_out";
+    case "model_not_found":
+      return "not_offered";
+    case "overloaded":
+    case "server_error":
+      // Claude Code says it of a connection that failed too, which leaves no HTTP status.
+      return "api_error_status" in result && (result.api_error_status ?? 0) >= 500 ? "overloaded" : undefined;
+    default:
+      return undefined;
+  }
 }
 
 function resultError(result: SDKResultMessage): string {

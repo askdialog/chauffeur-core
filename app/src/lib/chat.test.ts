@@ -73,7 +73,7 @@ describe("reduceChat", () => {
     expect(view.costUsd).toBe(0.25);
     expect(view.items.some(i => i.kind === "assistant" && i.text === "prior reply")).toBe(true);
     expect(view.items.filter(i => i.kind === "turn").every(i => !i.forkable)).toBe(true);
-    expect(view.items.at(-1)).toMatchObject({ kind: "notice", message: expect.stringContaining("Switched from Claude Code to Codex") });
+    expect(view.items.at(-1)).toMatchObject({ kind: "notice", message: "Switched from Claude Code to Codex. The conversation is handed over as text." });
     const next = reduceChat(view, p({ type: "turn_ended", outcome: "success", duration_ms: 1, cost_usd: 0.1, context_tokens: null, error: null, fork_point: { session_id: "codex-1", up_to: "u2" } }));
     expect(next.items.at(-1)).toMatchObject({ kind: "turn", forkable: true });
     expect(next.costUsd).toBeCloseTo(0.35);

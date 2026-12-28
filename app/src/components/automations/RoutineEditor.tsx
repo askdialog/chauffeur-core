@@ -1,15 +1,18 @@
 // An automation's settings, each saved as a new version of its file, then the file itself, folded:
 // edited as text, or put back as one of its versions was.
 
-import type { RoutineInfo, RoutineUpdateSettingsParams } from "@chauffeur/protocol";
+import type { LoadoutEntry, RoutineInfo, RoutineModel, RoutineUpdateSettingsParams } from "@chauffeur/protocol";
 import { Bell, Check, ChevronRight, Clock, Cpu, Pencil, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { AGENT_SHORT_NAMES } from "@/lib/models";
+import { modelsText, sameModel, sameModels } from "@/lib/automations";
+import { fromEntry, type ModelChoice, modelKey, modelName } from "@/lib/models";
 import { errorMessage } from "@/lib/rpc";
 import { sameSchedule, scheduleText, whenText } from "@/lib/routines";
 import { client, upsertRoutine } from "@/state/app";
+import { Fallbacks } from "../Fallbacks";
 import { ModelPicker } from "../ModelPicker";
 import { Button, Spinner } from "../ui";
+import { useModelNames } from "./common";
 import { type HistoryLoad, ReadError } from "./routineHistory";
 import { policyText, RoutineNotifications } from "./RoutineNotifications";
 import { RoutineScheduleFields } from "./RoutineScheduleFields";
@@ -21,6 +24,12 @@ const sections = [
 ] as const;
 type Section = (typeof sections)[number]["key"];
 type Candidate = { params: RoutineUpdateSettingsParams; result?: RoutineInfo; error?: string };
+
+/** The most models an automation falls back on. */
+const MOST_FALLBACKS = 3;
+/** An automation's model in the terms of the settings' fields, and back: it has no Fast. */
+const entryOf = ({ agent, model, effort }: RoutineModel): LoadoutEntry => ({ agent, model: model ?? "", effort, fast: false });
+const modelOf = ({ agent, model, effort }: Pick<ModelChoice, "agent" | "model" | "effort">): RoutineModel => ({ agent, model: model || undefined, effort: effort ?? undefined });
 
 export function RoutineEditor({
   routine,
@@ -46,13 +55,15 @@ export function RoutineEditor({
   const textarea = useRef<HTMLTextAreaElement>(null);
   const policy = routine.spec.notifications ?? "every_run";
   const failures = routine.spec.notify_on_failure ?? false;
-  const { agent, model, effort } = routine.spec;
+  const catalog = useModelNames();
   const choice = params?.run_model ?? routine.spec;
+  const fallbacks = params?.fallbacks ?? routine.spec.fallbacks;
+  const keys = [choice, ...fallbacks].map(({ agent, model }) => modelKey(catalog, agent, model));
+  const twice = fallbacks.find((_, index) => keys.indexOf(keys[index + 1]!) <= index);
   const changed =
     params &&
-    (choice.agent !== agent ||
-      choice.model !== model ||
-      choice.effort !== effort ||
+    (!sameModel(choice, routine.spec) ||
+      !sameModels(fallbacks, routine.spec.fallbacks) ||
       params.notifications !== policy ||
       params.notify_on_failure !== failures ||
       (params.schedule && !sameSchedule(params.schedule, routine.spec.schedule)));
@@ -60,7 +71,7 @@ export function RoutineEditor({
   const preview = params && candidate?.params === params ? candidate : null;
 
   useEffect(() => {
-    if (!params || !changed || stale) return;
+    if (!params || !changed || stale || twice) return;
     let valid = true;
     const timer = setTimeout(() => {
       client.call("routine.update_settings", { ...params, preview: true }).then(
@@ -76,7 +87,7 @@ export function RoutineEditor({
       valid = false;
       clearTimeout(timer);
     };
-  }, [params, changed, stale, attempt]);
+  }, [params, changed, stale, twice, attempt]);
 
   function edit(which: Section, button: HTMLButtonElement) {
     opener.current = button;
@@ -152,20 +163,39 @@ export function RoutineEditor({
       }}
     >
       {section === "model" ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="w-full max-w-[280px]">
-            <ModelPicker
-              field
-              offersFast={false}
-              disabled={locked}
-              value={{ agent: choice.agent, model: choice.model ?? null, effort: choice.effort ?? null, fast: false }}
-              onChange={({ agent, model, effort }) =>
-                change({ ...params, run_model: { agent, model: model ?? undefined, effort: effort ?? undefined } })
-              }
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="w-full max-w-[280px]">
+              <ModelPicker
+                field
+                offersFast={false}
+                disabled={locked}
+                value={{ ...fromEntry(entryOf(choice)), model: choice.model ?? null }}
+                onChange={(next) => change({ ...params, run_model: modelOf(next) })}
+              />
+            </div>
+            <span className="text-muted">Applies to future runs.</span>
+          </div>
+          <div role="group" aria-label="If it is not available, use" className="w-full max-w-[280px]">
+            If it is not available, use
+            <Fallbacks
+              primary={entryOf(choice)}
+              entries={fallbacks.map(entryOf)}
+              catalog={catalog}
+              most={MOST_FALLBACKS}
+              change={(entries) => change({ ...params, fallbacks: entries.map((entry) => modelOf(fromEntry(entry))) })}
+              field={(entry, set) => (
+                <ModelPicker
+                  field
+                  offersFast={false}
+                  disabled={locked}
+                  value={{ ...fromEntry(entry), model: entry.model || null }}
+                  onChange={(next) => set(entryOf(modelOf(next)))}
+                />
+              )}
             />
           </div>
-          <span className="text-muted">Applies to future runs.</span>
-        </div>
+        </>
       ) : section === "schedule" ? (
         <>
           <RoutineScheduleFields
@@ -189,6 +219,10 @@ export function RoutineEditor({
         <p role="alert" className="text-attention">
           Version {routine.version} was saved while you were editing. Cancel and reopen these settings to edit the latest
           version.
+        </p>
+      ) : twice ? (
+        <p role="alert" className="text-attention">
+          {modelName(catalog, { agent: twice.agent, model: twice.model ?? null })} is there twice: choose another model for one of them.
         </p>
       ) : (
         changed &&
@@ -235,24 +269,24 @@ export function RoutineEditor({
       >
         {sections.map(({ key: which, label, Icon }) => (
           <div key={which}>
-            <div className="flex min-h-[42px] flex-wrap items-center gap-2 px-3 py-1.5">
-              <span className="flex w-[136px] items-center gap-2 font-medium">
+            <div className="flex min-h-[42px] items-center gap-2 px-3 py-1.5">
+              <span className="flex w-[136px] shrink-0 items-center gap-2 font-medium">
                 <Icon size={13} className="text-muted" />
                 {label}
               </span>
               <Button
                 size="sm"
-                className="max-w-full whitespace-normal text-left tabular-nums aria-expanded:border-accent"
+                className="h-auto min-h-6 min-w-0 !whitespace-normal py-0.5 text-left tabular-nums aria-expanded:border-accent"
                 aria-label={`Edit ${which}`}
                 aria-expanded={section === which}
                 disabled={locked || raw != null}
                 title={raw ? "Save or discard your file changes to edit settings" : `Edit ${which}`}
                 onClick={(e) => edit(which, e.currentTarget)}
               >
-                {which === "model" && [AGENT_SHORT_NAMES[agent], model ?? "Default", effort].filter(Boolean).join(" · ")}
+                {which === "model" && modelsText(catalog, routine.spec)}
                 {which === "schedule" && scheduleText(routine.spec.schedule)}
                 {which === "notifications" && policyText[policy] + (failures ? " · also on failure" : "")}{" "}
-                <Pencil size={11} />
+                <Pencil size={11} className="shrink-0" />
               </Button>
             </div>
             {section === which && form}

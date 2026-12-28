@@ -68,6 +68,17 @@ domTest("adding a fallback pins the inherited default and preserves exceptions",
   expect(update).toHaveBeenCalledWith({ child_models: { enabled: true, rules: [rule], default: sol, fallbacks: [luna] } });
 });
 
+domTest("what a child's chat would say is previewed as the daemon words it", import.meta.path, async ({ render }) => {
+  const says = async (primary: LoadoutEntry) => {
+    const { panel } = await setup("child-model-switch", { child_models: { enabled: true, rules: [], default: primary, fallbacks: [luna] } });
+    await render(<div key={primary.agent}>{panel}</div>);
+    return document.querySelector("details")?.textContent;
+  };
+  expect(await says({ agent: "claude", model: "opus", fast: false })).toContain("Used luna: Claude's weekly limit is reached");
+  // Two models of one agent share its limits.
+  expect(await says(sol)).toContain("Used luna: Codex does not offer sol");
+});
+
 domTest("returning to new chats clears child options and fallbacks", import.meta.path, async ({ render, click }) => {
   const { panel, update } = await setup("child-fast", { child_models: { enabled: true, default: luna, fallbacks: [nova], rules: [] } });
   await render(panel);

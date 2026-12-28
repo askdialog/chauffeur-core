@@ -449,6 +449,11 @@ async fn tell(
     Ok(())
 }
 
+/// Whether a message of a run's chat is the user's answer to what it proposed.
+pub(crate) fn is_answer(text: &str) -> bool {
+    text.ends_with(ACCEPTED) || text.ends_with(UNDO)
+}
+
 /// Whether the run left changes or commits in its worktrees: unknown counts, to be undone.
 async fn left_something(d: &Daemon, chat: &ChatInfo) -> bool {
     let git = crate::git::Git::new(d.shell_env.clone());

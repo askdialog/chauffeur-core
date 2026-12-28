@@ -14,6 +14,7 @@ import {
   loadoutIn,
   modelName,
   moveEntry,
+  nextFallback,
   searchModels,
   shownEffort,
   supportsUltracode,
@@ -203,6 +204,25 @@ describe("search", () => {
     expect(searchModels(catalog, "").map((h) => h.model.id)).toEqual([SOL.id, "medium", "ollama/qwen3.8", "ollama/glm-4.7-flash", "ollama/gemma4:e2b"]);
     expect([SOL.id, "ollama/qwen3.8", null].map(isLocalModel)).toEqual([false, true, false]);
   });
+});
+
+test("the next model to fall back on is a favorite of another agent first, whose limits are its own", () => {
+  const entry = (agent: AgentModels["agent"], id: string) => ({ agent, model: id, fast: false });
+  const opus = entry("claude", OPUS.id);
+  const sonnet = { ...entry("claude", SONNET.id), effort: "high" };
+  const luna = { ...entry("codex", "gpt-6-luna"), effort: "medium", fast: true };
+  expect(nextFallback([sonnet, luna], CATALOG, [opus])).toEqual(luna);
+  // No agent left to try: another of its models, the favorites first.
+  expect(nextFallback([sonnet, luna], CATALOG, [opus, luna])).toEqual(sonnet);
+  // The same model by the id it resolves to is one tried already.
+  expect(nextFallback([sonnet], CATALOG, [entry("claude", "claude-sonnet-5-5"), luna])).toMatchObject({ agent: "claude", model: OPUS.id });
+  // Without favorites, each agent's default before the rest; one its catalog lost is not offered.
+  const defaultLast = CATALOG.map((agent) => ({ ...agent, models: agent.models.toReversed() }));
+  expect(nextFallback([], defaultLast, [opus])).toMatchObject({ agent: "codex", model: SOL.id });
+  expect(nextFallback([entry("codex", "retired")], CATALOG, [opus])).toMatchObject({ model: SOL.id });
+  const all = CATALOG.flatMap(({ agent, models }) => models.map(({ id }) => entry(agent, id)));
+  expect(nextFallback([luna], CATALOG, all)).toBeNull();
+  expect(nextFallback([luna], null, [opus])).toBeNull();
 });
 
 test("reordering shortcuts leaves a chosen default intact unless the remote host lacks it", () => {

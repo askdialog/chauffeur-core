@@ -10,7 +10,7 @@
 
 import { splitCommands } from "../../guard/worktree-guard.ts";
 import { DELEGATE_TOOL } from "../delegate-tool.ts";
-import type { ChatEvent, ImageInput, JsonValue, TurnOutcome } from "../../protocol.ts";
+import type { ChatEvent, ImageInput, JsonValue, ModelUnavailable, TurnOutcome } from "../../protocol.ts";
 import { notice, TOOL_OUTPUT_LIMIT, toolImages, toolOutput, truncate, withImages } from "../claude/events.ts";
 import type { FileUpdateChange, ServerNotification, ThreadItem, TokenUsageBreakdown, Turn } from "./protocol.ts";
 import { estimateTokenCost } from "./pricing.ts";
@@ -301,6 +301,7 @@ export class CodexEventMapper {
     this.fileChanges.clear();
     this.summaryParts.clear();
     const outcome: TurnOutcome = turn.status === "interrupted" ? "interrupted" : turn.status === "failed" ? "error" : "success";
+    const unavailable = outcome === "error" ? modelUnavailable(turn.error) : undefined;
     const usage = this.lastUsage;
     this.lastUsage = undefined;
     events.push(...this.reading(usage?.totalTokens ?? 0));
@@ -315,6 +316,7 @@ export class CodexEventMapper {
       error: outcome === "error" ? errorText(turn.error?.message ?? "Codex failed the turn") : null,
       // A fork from a finished turn copies the thread through it.
       ...(outcome === "success" && threadId && turn.id ? { fork_point: { session_id: threadId, up_to: turn.id } } : {}),
+      ...(unavailable ? { unavailable } : {}),
     });
     this.turnId = null;
     this.estimatedCost = null;
@@ -462,6 +464,36 @@ function changeJson(change: FileUpdateChange): JsonValue {
   const kind: Record<string, JsonValue> = { type: change.kind.type };
   if (change.kind.type === "update" && change.kind.move_path) kind.move_path = change.kind.move_path;
   return { path: change.path, kind, diff: change.diff };
+}
+
+/** Why the turn's model can take no more work, when that is what failed it. */
+function modelUnavailable(error: Turn["error"]): ModelUnavailable | undefined {
+  const info = error?.codexErrorInfo;
+  switch (info) {
+    case "usageLimitExceeded":
+    case "rateLimitExceeded":
+      return "usage_limit";
+    case "unauthorized":
+      return "signed_out";
+    case "modelNotFound":
+      return "not_offered";
+    case "serverOverloaded":
+    case "internalServerError":
+      return "overloaded";
+    case "other":
+      // What a ChatGPT account answers for a model it does not have: Codex has no code for it.
+      return /model is not supported/i.test(error?.message ?? "") ? "not_offered" : undefined;
+    default:
+      return typeof info === "object" ? statusUnavailable(Object.values(info ?? {})[0]) : undefined;
+  }
+}
+
+/** The same from the API's last HTTP status; a connection that failed leaves none. */
+function statusUnavailable(detail: unknown): ModelUnavailable | undefined {
+  const status = (detail as { httpStatusCode?: number | null } | undefined)?.httpStatusCode ?? 0;
+  if (status === 401) return "signed_out";
+  if (status === 429) return "usage_limit";
+  return status >= 500 ? "overloaded" : undefined;
 }
 
 /** Codex wraps API errors as JSON in the message: keep the human part. */

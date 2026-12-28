@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VibeSession } from "../src/agents/vibe/session.ts";
 import type { SessionStartParams } from "../src/protocol.ts";
+import { RpcError } from "../src/rpc/peer.ts";
 import { FakeAcp, SESSION_ID } from "./support/acp-fakes.ts";
 import { memoryDir } from "./support/claude-options.ts";
 import { FakeHost, flush } from "./support/fakes.ts";
@@ -315,6 +316,24 @@ test("a missing key at start marks Vibe signed out", async () => {
   });
   await expect(session.start()).rejects.toThrow("Missing API key");
   expect(host.events).toEqual([{ type: "account_lost", message: "Missing API key for mistral provider." }]);
+});
+
+test("a turn that failed because its model can take no more work says so, when Vibe tells it apart", async () => {
+  // As Vibe 3.1.3 answers: it gives a code to a limit and to a refused login only.
+  for (const [error, unavailable] of [
+    [new RpcError(-31001, "Rate limit exceeded for mistral (model: devstral)."), "usage_limit"],
+    [new RpcError(-32000, "Missing API key for mistral provider."), "signed_out"],
+    [new RpcError(-31002, "Invalid API key (from env var MISTRAL_API_KEY). Please check your API key and try again."), "signed_out"],
+    [new RpcError(-32603, "Connection error."), undefined],
+  ] as const) {
+    const { session, acp, host } = await started();
+    acp.failures.set("session/prompt", error);
+    session.send("Work");
+    await flush();
+    const ended = host.events.at(-1);
+    expect(ended).toMatchObject({ type: "turn_ended", outcome: "error", error: error.message });
+    expect(ended).toEqual(unavailable ? expect.objectContaining({ unavailable }) : expect.not.objectContaining({ unavailable: expect.anything() }));
+  }
 });
 
 test("Vibe dying on its own ends the turn and the session", async () => {

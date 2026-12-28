@@ -12,6 +12,7 @@ import type { ForkPoint } from "./ForkPoint";
 import type { ImageInput } from "./ImageInput";
 import type { McpServer } from "./McpServer";
 import type { MergedPr } from "./MergedPr";
+import type { ModelUnavailable } from "./ModelUnavailable";
 import type { NoticeLevel } from "./NoticeLevel";
 import type { PermissionMode } from "./PermissionMode";
 import type { PlanStep } from "./PlanStep";
@@ -154,7 +155,12 @@ remedy?: TurnRemedy,
  * The messages sent while the agent worked that it had not read when its turn ended, by
  * id: they wait for the next one. Absent when none waits, and from older events.
  */
-waiting?: Array<string>, } | { "type": "status_changed", status: ChatStatus, } | { "type": "notice", level: NoticeLevel, message: string, 
+waiting?: Array<string>, 
+/**
+ * The turn failed because its model can take no more work. Absent from every other
+ * failure, a lost network included: no other model would answer either.
+ */
+unavailable?: ModelUnavailable, } | { "type": "status_changed", status: ChatStatus, } | { "type": "notice", level: NoticeLevel, message: string, 
 /**
  * A short label shown beside the message: the category of a call auto mode blocked
  * (`Credential materialization`). Absent from most notices, and from older events.

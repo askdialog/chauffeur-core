@@ -21,7 +21,7 @@ use chauffeur_protocol::model::{
 use globset::{Glob, GlobSetBuilder};
 
 use crate::git::{Git, validate_branch_name};
-use crate::models::ChildRoute;
+use crate::models::ModelRoute;
 use crate::paths::{AGENT_WORKTREES_DIR, NOTES_DIR};
 use crate::procs::{self, ScriptSpec};
 use crate::repos::{ResolvedRepo, parse_repo_ref, repo_folder};
@@ -102,7 +102,7 @@ pub struct UnreadTickets {
 
 /// What `create` decided, handed to `finish_create` (inline or in the background).
 struct Creation {
-    route: ChildRoute,
+    route: ModelRoute,
     shared: Option<crate::workspace_share::SharedWorkspaceCopy>,
     row: WorkspaceRow,
     params: CreateWorkspaceParams,
@@ -926,7 +926,7 @@ impl WorkspaceManager {
         };
         let mut route = match &parent {
             Some(parent) => Box::pin(self.apply_child_model(&parent.id, &mut params)).await?,
-            None => ChildRoute::Ordinary,
+            None => ModelRoute::Ordinary,
         };
         // Read before anything exists: a link that cannot be read refuses the creation.
         let design = match &params.design {
@@ -1569,12 +1569,12 @@ impl WorkspaceManager {
         &self,
         parent_id: &str,
         params: &mut CreateWorkspaceParams,
-    ) -> Result<ChildRoute> {
+    ) -> Result<ModelRoute> {
         let d = self.d();
         let settings = d.settings.get();
         let children = &settings.child_models;
         if !children.enabled || params.agent.is_some() || params.model.is_some() {
-            return Ok(ChildRoute::Ordinary);
+            return Ok(ModelRoute::Ordinary);
         }
         let chat = params
             .parent_chat_id
@@ -1600,12 +1600,24 @@ impl WorkspaceManager {
         } else if let Some(default) = &children.default {
             (default.clone(), children.fallbacks.as_deref())
         } else {
-            return Ok(ChildRoute::Ordinary);
+            return Ok(ModelRoute::Ordinary);
         };
-        let (entry, route) = d
-            .models
-            .child_target(&d, primary, fallbacks.unwrap_or_default())
-            .await;
+        let mut choices = vec![primary];
+        choices.extend(fallbacks.unwrap_or_default().iter().cloned());
+        let (at, route) = match d.models.first_available(&d, &choices).await {
+            Ok(found) => (
+                found.at,
+                ModelRoute::Selected(crate::models::used(&found.name, &found.passed)),
+            ),
+            Err(why) => (
+                0,
+                ModelRoute::Unavailable(format!(
+                    "No child model is available ({}). Choose another model and send the task again.",
+                    why.join(", ")
+                )),
+            ),
+        };
+        let entry = choices.swap_remove(at);
         params.agent = Some(entry.agent);
         params.model = Some(entry.model);
         params.effort = params.effort.take().or(entry.effort);

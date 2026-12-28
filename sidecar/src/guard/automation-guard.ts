@@ -59,8 +59,8 @@ const lifted = (guard: AutomationGuard): boolean => guard.lifted_by.some((file) 
 const MOVES_HEAD = new Set(["commit", "merge", "rebase", "cherry-pick", "revert", "am", "reset", "pull", "checkout", "switch", "branch", "update-ref"]);
 const movesHead = ({ program, args }: SimpleCommand): boolean => program === "git" && MOVES_HEAD.has(gitSubcommand(args).name ?? "");
 
-/** An MCP tool that opens or merges a pull request, or commits to a repository, by its name. */
-const TOOL_SENDS = /((create|open|merge|enable).*(pull|merge)_?request|(pull|merge)_?request.*merge|push_?files?|create_?or_?update_?file)/i;
+/** An MCP tool that opens or merges a pull request, or commits to a repository, by its name: the plural (`open_pull_requests`) lists them. */
+const TOOL_SENDS = /((create|open|merge|enable).*(pull|merge)_?request(?!s)|(pull|merge)_?request.*merge|push_?files?|create_?or_?update_?file)/i;
 /** What only talks about one. */
 const TOOL_TALKS = /(review|comment)/i;
 
