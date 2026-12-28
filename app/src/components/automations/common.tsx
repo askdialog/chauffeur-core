@@ -99,7 +99,7 @@ export function LineField({
 export function CouldNotRun({ routine, children }: { routine: RoutineInfo; children?: ReactNode }) {
   const why = routine.error ?? "";
   return (
-    <div className="mb-3 flex items-center gap-2.5 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2" data-testid="could-not-run">
+    <div className="mb-3 flex items-center gap-2.5 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2" role="alert" data-testid="could-not-run">
       <Unplug size={16} className="shrink-0 text-danger" />
       <p className="min-w-0 flex-1 text-[13px] text-muted wrap-anywhere selectable">
         <span className="font-semibold text-fg">{routine.spec.name} could not run.</span> {why.charAt(0).toUpperCase() + why.slice(1)}

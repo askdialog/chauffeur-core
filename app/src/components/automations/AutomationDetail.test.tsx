@@ -319,6 +319,28 @@ domTest("a run that waits comes first and is answered on the spot", import.meta.
   expect(useApp.getState().page).toBe("automations");
 });
 
+domTest("a request answered since does not show while the conversation is still being read", import.meta.path, async ({ render }) => {
+  const chat = inRuns({ status: "needs_input", last_activity_at: "2026-12-10T09:01:05Z" });
+  const daemon = await automationDaemon({ routines: [routine], chats: [chat], history: { runs: [runOf("run", { status: "needs_input" })], versions: [] } });
+  const Detail = await detail();
+  await render(<Detail routine={routine} />);
+  const card = () => document.querySelector('[data-testid="waiting-run"]')!.textContent;
+  await act(async () => {
+    daemon.say(chat, permission);
+    await Bun.sleep(30);
+  });
+  expect(card()).toContain("Loading what it asks…");
+  expect(card()).not.toContain("make reindex");
+  await act(async () => {
+    daemon.say(chat, { type: "request_resolved", request_id: "may", outcome: "allowed" } as ChatEvent);
+    daemon.say(chat, question);
+    daemon.replayed(routine.workspace_id);
+    await Bun.sleep(30);
+  });
+  expect(card()).toContain("Which team takes CHK-212?");
+  expect(card()).not.toContain("Loading");
+});
+
 domTest("a permission a run asks for is allowed there too", import.meta.path, async ({ render }) => {
   const { asked } = await waiting(render, permission);
   const card = document.querySelector('[data-testid="waiting-run"]')!;

@@ -38,6 +38,8 @@ function restart() {
   relaunching = true;
   relaunchApp().catch((error) => {
     relaunching = false;
+    // The same plan again would change nothing, and restart nothing.
+    set({ plan: null });
     toast(`Could not reopen Chauffeur: ${errorMessage(error)}`, "error");
   });
 }

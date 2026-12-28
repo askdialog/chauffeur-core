@@ -112,9 +112,9 @@ export function AutomationDetail({ routine: told }: { routine: RoutineInfo }) {
           <Button
             size="sm"
             busy={busy === "run"}
-            disabled={!ready || busy !== null}
+            disabled={!ready || !!workspace.moved_to || busy !== null}
             onClick={() => act("run", runNow(routine))}
-            title={archived ? "Restore its workspace to run it" : undefined}
+            title={archived ? "Restore its workspace to run it" : workspace?.moved_to ? `Its workspace is on ${workspace.moved_to}: bring it back to run it` : undefined}
           >
             <Play size={12} /> Run now
           </Button>

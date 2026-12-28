@@ -457,7 +457,10 @@ pub(crate) fn is_answer(text: &str) -> bool {
 /// Whether the run left changes or commits in its worktrees: unknown counts, to be undone.
 async fn left_something(d: &Daemon, chat: &ChatInfo) -> bool {
     let git = crate::git::Git::new(d.shell_env.clone());
-    for tree in d.store.worktrees_of(&chat.workspace_id).unwrap_or_default() {
+    let Ok(trees) = d.store.worktrees_of(&chat.workspace_id) else {
+        return true;
+    };
+    for tree in trees {
         if tree.removed {
             continue;
         }

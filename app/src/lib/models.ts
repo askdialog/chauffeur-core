@@ -62,9 +62,9 @@ export function modelName(catalog: AgentModels[] | null, choice: Pick<ModelChoic
   return `${AGENT_NAMES[choice.agent]} default`;
 }
 
-/** What tells a model from another, named by its id or by the one it resolves to. */
+/** What tells a model from another, named by its id or by the one it resolves to; empty, it is its agent's default. */
 export function modelKey(catalog: AgentModels[] | null, agent: AgentKind, model?: string): string {
-  return JSON.stringify([agent, model && (findModel(catalog, agent, model)?.id ?? model)]);
+  return JSON.stringify([agent, model === undefined ? undefined : (findModel(catalog, agent, model)?.id ?? model)]);
 }
 
 /** The effort shown for a choice: its own, else the model's default when the agent says. */

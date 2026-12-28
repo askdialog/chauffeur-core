@@ -112,6 +112,8 @@ struct Known {
 pub struct Reads {
     /// By workspace.
     known: Mutex<HashMap<String, Known>>,
+    /// By workspace: when the last read that was reported began.
+    reported: Mutex<HashMap<String, Instant>>,
     /// When `overview` last looked for what changed; held while it does.
     looked: tokio::sync::Mutex<Option<Instant>>,
 }
@@ -135,6 +137,17 @@ impl Reads {
             read_at: now(),
         };
         known.insert(workspace.to_string(), read);
+    }
+
+    /// Runs `report` for a whole read that began at `at`, unless a later one was reported: it would
+    /// bring back a pull request merged since, to be told as merged again. One read at a time.
+    fn report(&self, workspace: &str, at: Instant, report: impl FnOnce()) {
+        let mut reported = self.reported.lock().unwrap();
+        let last = reported.entry(workspace.to_string()).or_insert(at);
+        if *last <= at {
+            *last = at;
+            report();
+        }
     }
 }
 
@@ -351,13 +364,15 @@ pub async fn status(daemon: &Arc<Daemon>, workspace: &str) -> Result<Vec<PrInfo>
     daemon.pr_reads.keep(&row.id, &prs, began);
     // Only a whole read is reported: what stands in for an answer that did not come is no news.
     if !unread(&prs) {
-        daemon.events.report(Activity::PrsRead {
-            workspace: &row.id,
-            prs: &prs,
+        daemon.pr_reads.report(&row.id, began, || {
+            daemon.events.report(Activity::PrsRead {
+                workspace: &row.id,
+                prs: &prs,
+            });
+            daemon.search.record_pull_requests(&row.id, &prs);
+            crate::merged_prs::on_read(daemon, &row.id, &prs);
+            crate::pr_conflicts::on_read(daemon, &row.id, &prs, began);
         });
-        daemon.search.record_pull_requests(&row.id, &prs);
-        crate::merged_prs::on_read(daemon, &row.id, &prs);
-        crate::pr_conflicts::on_read(daemon, &row.id, &prs, began);
     }
     Ok(prs)
 }
@@ -1926,6 +1941,25 @@ mod tests {
         let before = began - Duration::from_secs(5);
         assert_eq!(kept("OPEN", before), "MERGED", "it only ended later");
         assert_eq!(kept("CLOSED", began + Duration::from_secs(5)), "CLOSED");
+    }
+
+    #[test]
+    fn a_read_is_reported_unless_one_that_began_after_it_was() {
+        let reads = Reads::default();
+        let began = Instant::now();
+        let later = began + Duration::from_secs(5);
+        let reported = |workspace: &str, at: Instant| {
+            let mut told = false;
+            reads.report(workspace, at, || told = true);
+            told
+        };
+        // One that began later and failed is kept, not reported: the first is still news.
+        reads.keep("w", &[pr("web", "OPEN")], later);
+        assert!(reported("w", began));
+        assert!(reported("w", later));
+        assert!(!reported("w", began), "overtaken");
+        assert!(!reported("w", began), "nor the next time");
+        assert!(reported("w", later) && reported("other", began));
     }
 
     #[test]

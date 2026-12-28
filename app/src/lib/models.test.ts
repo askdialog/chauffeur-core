@@ -216,6 +216,9 @@ test("the next model to fall back on is a favorite of another agent first, whose
   expect(nextFallback([sonnet, luna], CATALOG, [opus, luna])).toEqual(sonnet);
   // The same model by the id it resolves to is one tried already.
   expect(nextFallback([sonnet], CATALOG, [entry("claude", "claude-sonnet-5-5"), luna])).toMatchObject({ agent: "claude", model: OPUS.id });
+  // So is an agent's default model, left unnamed.
+  expect(nextFallback([sonnet, opus], CATALOG, [entry("claude", ""), luna])).toEqual(sonnet);
+  expect(nextFallback([opus], CATALOG, [entry("claude", ""), luna, sonnet])).not.toMatchObject({ model: OPUS.id });
   // Without favorites, each agent's default before the rest; one its catalog lost is not offered.
   const defaultLast = CATALOG.map((agent) => ({ ...agent, models: agent.models.toReversed() }));
   expect(nextFallback([], defaultLast, [opus])).toMatchObject({ agent: "codex", model: SOL.id });
