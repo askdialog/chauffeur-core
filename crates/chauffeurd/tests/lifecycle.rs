@@ -13630,6 +13630,35 @@ async fn a_restart_brings_the_answers_owed_and_closes_the_delegated_chats_left_o
     eventually("the parent to be told", || told().contains(&cut)).await;
 }
 
+/// Waiting on a workspace gives its chats as the list does: the phone reads them from it, with
+/// when each one last said something and what still runs behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_on_a_workspace_gives_its_chats_as_the_list_does() {
+    use chauffeur_protocol::model::{ChatInfo, TurnOutcome};
+    // Ports of a block no other test of this file takes.
+    let f = fixture(61000);
+    let d = &f.daemon;
+    d.chats
+        .sidecar
+        .use_binary(fake_sidecar(&f.root, &f.root.join("sidecar.log")));
+    let params = CreateWorkspaceParams {
+        name: Some("waited".into()),
+        ..Default::default()
+    };
+    let ws = d.workspaces.create(params).await.unwrap().workspace;
+    let first = new_chat(d, &ws.id).await;
+    let closed = new_chat(d, &ws.id).await;
+    d.chats.on_event(&first.id, ChatEvent::TurnStarted);
+    end_turn_as(d, &first.id, TurnOutcome::Success);
+    d.chats.close(&closed.id, true).await.unwrap();
+
+    let waited = d.workspaces.wait(&ws.slug, Some(Duration::ZERO)).await;
+    let chats = waited.unwrap().chats;
+    assert!(chats.iter().all(|chat| chat.last_activity_at.is_some()));
+    let told = |chats: &[ChatInfo]| serde_json::to_value(chats).unwrap();
+    assert_eq!(told(&chats), told(&d.chats.list(&ws.id, true).unwrap()));
+}
+
 /// What an agent does from its shell with the chats it delegates counts as its own doing, not as
 /// the user's (docs/adr/delegated-chats-close-once-answered.md).
 #[tokio::test(flavor = "multi_thread")]
