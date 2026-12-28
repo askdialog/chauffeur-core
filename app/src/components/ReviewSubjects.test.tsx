@@ -37,6 +37,22 @@ const info = (state: ReviewSubject["state"]): ReviewsInfo => ({
 
 const noSource = async () => {};
 
+domTest("the number beside This week says what it counts, and the page opens on as many", import.meta.path, async ({ render, until }) => {
+  const { client } = await import("@/state/app");
+  const { ReviewsPage } = await import("./ReviewsPage");
+  const two = { ...info("open"), subjects: [subject("open"), { ...subject("open"), id: "other" }, { ...subject("later"), id: "put off" }] };
+  const rpc = spyOn(client, "call").mockImplementation(async (method) => (method === "reviews.info" ? two : {}));
+  try {
+    await render(<ReviewsPage onOpenSource={noSource} />);
+    await until(() => document.querySelector('[data-testid="reviews-week-title"]') !== null);
+    const number = document.querySelector<HTMLElement>('[data-testid="reviews-tab-week"] [title]');
+    expect([number?.textContent, number?.title]).toEqual(["2", "2 proposals to decide"]);
+    expect(document.querySelector('[data-testid="reviews-week-title"]')?.textContent).toBe("2 left to decide");
+  } finally {
+    rpc.mockRestore();
+  }
+});
+
 domTest("a refused decision shows the daemon's reason on its card, which stays open", import.meta.path, async ({ render, click, until }) => {
   const { client } = await import("@/state/app");
   const { ReviewsPage } = await import("./ReviewsPage");

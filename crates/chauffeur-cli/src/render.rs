@@ -11,7 +11,7 @@ use chauffeur_protocol::board::{Board, BoardStepStatus};
 use chauffeur_protocol::client::{
     ContextUsageResult, EnvReloadResult, GithubConnecting, GithubStatus, GitlabConnecting,
     GitlabStatus, MemoryTakeUp, OllamaInstalling, OllamaPull, OllamaRunning, OllamaStatus,
-    OpenRequest, ProcessInfo, SubagentMessagesResult,
+    OpenRequest, PrInfo, ProcessInfo, SubagentMessagesResult,
 };
 use chauffeur_protocol::events::{
     ChatEvent, CompactionBy, ContextCategoryKind, Event, EventEnvelope, RegistryEvent, TaskKind,
@@ -232,8 +232,54 @@ pub fn update(status: &UpdateStatus) -> String {
             "Chauffeur {version} is available (this is {}): `chauffeur update --install`",
             status.current
         ),
-        (_, None) => format!("Chauffeur {} is up to date", status.current),
+        (_, None) => match (&status.check_error, &status.releases_url) {
+            (Some(error), _) => sanitized(format!("could not check for updates: {error}")),
+            (None, None) => format!(
+                "Chauffeur {} was built without a release repository: it has no updates",
+                status.current
+            ),
+            (None, Some(_)) => format!("Chauffeur {} is up to date", status.current),
+        },
     }
+}
+
+/// `chauffeur prs`: each repo's branch, and where its pull request stands; one that could not be
+/// read says so rather than that there is none.
+pub fn pull_requests(prs: &[PrInfo]) -> String {
+    let lines: Vec<String> = prs.iter().map(pull_request).collect();
+    sanitized(lines.join("\n"))
+}
+
+fn pull_request(pr: &PrInfo) -> String {
+    let read = match (&pr.url, &pr.state) {
+        (Some(url), Some(state)) => match &pr.checks {
+            Some(checks) => format!("{state} checks {checks} {url}"),
+            None => format!("{state} {url}"),
+        },
+        _ => "no PR".to_string(),
+    };
+    let told = match &pr.read_failure {
+        None => read,
+        Some(failure) => match &failure.read_at {
+            None => format!("PR not read: {}", failure.error),
+            Some(at) => format!(
+                "{read} (as of {}; not read since: {})",
+                short_time(at),
+                failure.error
+            ),
+        },
+    };
+    format!(
+        "{:<24} {} ← {}  ahead {}{}  {told}",
+        match &pr.group {
+            Some(group) => format!("{} ({group})", pr.repo),
+            None => pr.repo.clone(),
+        },
+        pr.branch,
+        pr.base_branch,
+        pr.ahead,
+        if pr.dirty { ", dirty" } else { "" },
+    )
 }
 
 pub fn github(status: &GithubStatus) -> String {
@@ -1512,6 +1558,61 @@ mod tests {
             memory_take_up(&m),
             "Memory, what was learned before: taken up in all 3 repos (40 conversations read)"
         );
+    }
+
+    #[test]
+    fn a_pull_request_not_read_is_told_apart_from_none() {
+        let pr = |more: serde_json::Value| -> PrInfo {
+            let mut pr = serde_json::json!({
+                "repo": "web", "branch": "jc/filter", "base_branch": "main", "ahead": 1, "dirty": false, "is_draft": false,
+            });
+            let all = pr.as_object_mut().unwrap();
+            all.extend(more.as_object().unwrap().clone());
+            serde_json::from_value(pr).unwrap()
+        };
+        let told = |more: serde_json::Value| {
+            let line = pull_requests(&[pr(more)]);
+            line.split_once("ahead 1  ").unwrap().1.to_string()
+        };
+        let open = serde_json::json!({ "url": "https://example.com/7", "state": "OPEN", "checks": "SUCCESS" });
+        assert_eq!(told(serde_json::json!({})), "no PR");
+        assert_eq!(
+            told(open.clone()),
+            "OPEN checks SUCCESS https://example.com/7"
+        );
+        let never =
+            serde_json::json!({ "error": "no network", "since": "2026-12-27T10:00:00.000Z" });
+        assert_eq!(
+            told(serde_json::json!({ "read_failure": never })),
+            "PR not read: no network"
+        );
+        let mut before = never;
+        before["read_at"] = "2026-12-27T09:59:00.000Z".into();
+        let mut known = open;
+        known["read_failure"] = before;
+        assert_eq!(
+            told(known),
+            "OPEN checks SUCCESS https://example.com/7 (as of 2026-12-27 09:59 UTC; not read since: no network)"
+        );
+    }
+
+    #[test]
+    fn chauffeur_is_up_to_date_only_once_github_said_so() {
+        let mut status = UpdateStatus {
+            current: "0.54.1".into(),
+            releases_url: Some("https://github.com/acme/chauffeur/releases".into()),
+            ..Default::default()
+        };
+        assert_eq!(update(&status), "Chauffeur 0.54.1 is up to date");
+        status.check_error = Some("no network".into());
+        assert_eq!(update(&status), "could not check for updates: no network");
+        status.available = Some("0.55.0".into());
+        assert!(update(&status).starts_with("Chauffeur 0.55.0 is available"));
+        let never_looks = UpdateStatus {
+            current: "0.54.1".into(),
+            ..Default::default()
+        };
+        assert!(update(&never_looks).ends_with("it has no updates"));
     }
 
     #[test]

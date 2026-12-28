@@ -206,6 +206,8 @@ pub struct Daemon {
     /// GitHub through `gh`, Chauffeur's own when the user has none.
     pub github: github::Github,
     pub gitlab: gitlab::Gitlab,
+    /// What was last read of the workspaces' pull requests.
+    pub pr_reads: prs::Reads,
     /// Search of every workspace, by keywords and by meaning.
     pub search: search::Search,
     pub usage: usage::Usage,
@@ -291,6 +293,7 @@ impl Daemon {
             ollama: ollama::Ollama::new(weak.clone()),
             github: github::Github::new(weak.clone()),
             gitlab: gitlab::Gitlab::new(weak.clone()),
+            pr_reads: prs::Reads::default(),
             usage: usage::Usage::default(),
             updates: update::Updates::new(),
             shares: Arc::new(share::Shares::new(

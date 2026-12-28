@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use chauffeur_protocol::client::MergeMethod;
+use chauffeur_protocol::client::{Forge, MergeMethod};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 
@@ -14,25 +14,20 @@ use crate::shellenv::ShellEnv;
 /// What a feature that needs `glab` says when there is none.
 pub const NOT_CONNECTED: &str = "GitLab is not connected: connect it in Settings › GitHub / GitLab, or with `chauffeur gitlab login`";
 
-/// `glab api <path>` in the clone, `:id` standing for its project; `None` when glab fails or does
-/// not answer JSON.
-async fn api(env: &ShellEnv, clone: &Path, path: &str) -> Option<Value> {
-    let output = crate::github::cli_output(
-        tokio::process::Command::new("glab")
-            .args(["api", path])
-            .current_dir(clone)
-            .env_clear()
-            .envs(env.vars()),
-    )
-    .await
-    .ok()
-    .filter(|output| output.status.success())?;
-    serde_json::from_slice(&output.stdout).ok()
+/// `glab api <path>` in the clone, `:id` standing for its project; why there is no answer when glab
+/// fails.
+async fn api(env: &ShellEnv, clone: &Path, path: &str) -> Result<Value, String> {
+    crate::prs::forge_read(Forge::Gitlab, env, clone, &["api", path]).await
 }
 
 /// The merge requests from the branch `head` in `state` (`all`, `merged`, `open`), newest first,
-/// as `gh pr list --json` would give them; `None` when glab fails.
-pub async fn list(env: &ShellEnv, clone: &Path, head: &str, state: &str) -> Option<Vec<Value>> {
+/// as `gh pr list --json` would give them; why there is no answer when glab fails.
+pub async fn list(
+    env: &ShellEnv,
+    clone: &Path,
+    head: &str,
+    state: &str,
+) -> Result<Vec<Value>, String> {
     let state = match state {
         "open" => "opened",
         "merged" => "merged",
@@ -44,8 +39,8 @@ pub async fn list(env: &ShellEnv, clone: &Path, head: &str, state: &str) -> Opti
         utf8_percent_encode(head, NON_ALPHANUMERIC)
     );
     match api(env, clone, &path).await? {
-        Value::Array(mrs) => Some(mrs.iter().map(as_pull_request).collect()),
-        _ => None,
+        Value::Array(mrs) => Ok(mrs.iter().map(as_pull_request).collect()),
+        _ => Err("GitLab CLI answered something else than a list".into()),
     }
 }
 
@@ -63,7 +58,7 @@ pub async fn merged_into(
             "projects/:id/merge_requests?state=merged&target_branch={}&order_by=updated_at&sort=desc&per_page={MERGED_PAGE}&page={page}",
             utf8_percent_encode(target, NON_ALPHANUMERIC)
         );
-        let Value::Array(mrs) = api(env, clone, &path).await? else {
+        let Value::Array(mrs) = api(env, clone, &path).await.ok()? else {
             return None;
         };
         let last = mrs.len() < MERGED_PAGE as usize;
@@ -82,7 +77,7 @@ const MERGED_PAGE: u32 = 100;
 /// The project's open merge requests, in `list`'s shape; their pipelines are not in it.
 pub async fn open(env: &ShellEnv, clone: &Path) -> Option<Vec<Value>> {
     let path = "projects/:id/merge_requests?state=opened&per_page=100";
-    match api(env, clone, path).await? {
+    match api(env, clone, path).await.ok()? {
         Value::Array(mrs) => Some(mrs.iter().map(as_pull_request).collect()),
         _ => None,
     }
@@ -92,7 +87,8 @@ pub async fn open(env: &ShellEnv, clone: &Path) -> Option<Vec<Value>> {
 /// description, its size and its pipeline; `None` when glab fails. Only what GitLab says can be
 /// merged now is `MERGEABLE`: a status this does not know is not.
 pub async fn whole(env: &ShellEnv, clone: &Path, number: u64) -> Option<Value> {
-    let mr = api(env, clone, &format!("projects/:id/merge_requests/{number}")).await?;
+    let path = format!("projects/:id/merge_requests/{number}");
+    let mr = api(env, clone, &path).await.ok()?;
     let mut whole = as_pull_request(&mr);
     let status = mr["detailed_merge_status"].as_str().unwrap_or("");
     if whole["mergeable"] == "MERGEABLE" && status != "mergeable" && blocker(status).is_none() {
@@ -126,7 +122,7 @@ pub async fn checks(env: &ShellEnv, clone: &Path, number: u64) -> Value {
     let pipeline = api(env, clone, &format!("projects/:id/merge_requests/{number}"))
         .await
         .map(|mr| mr["head_pipeline"]["status"].clone())
-        .unwrap_or(Value::Null);
+        .unwrap_or_default();
     pipeline_rollup(pipeline.as_str())
 }
 
@@ -201,7 +197,7 @@ pub async fn merge_rights(
     env: &ShellEnv,
     clone: &Path,
 ) -> Option<(Vec<MergeMethod>, Option<bool>)> {
-    let project = api(env, clone, "projects/:id").await?;
+    let project = api(env, clone, "projects/:id").await.ok()?;
     Some(parse_merge_rights(&project))
 }
 

@@ -19,9 +19,14 @@ existing dark surfaces, system typography, Lucide icons and restrained accent co
 
 - Normal reading text, including secondary text and placeholders, needs 4.5:1 contrast on its
   actual surface. Decorative marks and disabled controls are distinct from secondary reading text.
+  A tone (`accent`, `danger`…) is for text, icons and lines, on a tint of itself up to 15%. White
+  goes on a `-strong` tone, and on its `-hover` under the mouse.
 - Keep a visible keyboard focus. A field's visible label must name its control; hints describe it.
 - A modal contains focus, makes its background inert and restores its trigger when closed.
   Nested dialogs and portalled pickers belong to the active interaction.
+- A toast never covers a message field, its Send button, a dialog's text areas and buttons, or a
+  request that waits for an answer. A new field outside a dialog carries `data-keep-clear`, a request
+  `data-request-state="open"`.
 - Standard icon buttons are at least 24 × 24 px. Smaller inline controls need adequate spacing
   or an equivalent full-sized control; 44 px is a touch enhancement, not the desktop baseline.
 - The native desktop minimum is 900 × 560. Test this size and 1280 × 800, including short split

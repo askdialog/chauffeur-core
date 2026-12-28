@@ -487,6 +487,7 @@ export type { PrInfo } from "./PrInfo";
 export type { PrMerging } from "./PrMerging";
 export type { PrNotReady } from "./PrNotReady";
 export type { PrOverviewResult } from "./PrOverviewResult";
+export type { PrReadFailure } from "./PrReadFailure";
 export type { PrRef } from "./PrRef";
 export type { PrStatusResult } from "./PrStatusResult";
 export type { Preview } from "./Preview";

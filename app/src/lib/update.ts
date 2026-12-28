@@ -31,9 +31,10 @@ export function updateCard(status: UpdateStatus | null, dismissed: string | null
   }
 }
 
-/** What Check for Updates… says when nothing newer is published (an update under way still counts as one). */
-export function upToDate(status: UpdateStatus): string | null {
-  return status.available ? null : `Chauffeur ${status.current} is up to date.`;
+/** What Check for Updates… says once the releases were read, nothing newer among them; or when this build has none to read. */
+export function nothingNewer(status: UpdateStatus): string {
+  if (!status.releases_url) return `Chauffeur ${status.current} was built without a release repository: it has no updates.`;
+  return `Chauffeur ${status.current} is up to date.`;
 }
 
 /** Whether an update is under way: the card then follows it every second. */

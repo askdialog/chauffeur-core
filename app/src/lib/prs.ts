@@ -1,7 +1,8 @@
 // The workspace's pull requests, as the app offers to merge them, one at a time.
 
-import type { MergeMethod, PrInfo } from "@chauffeur/protocol";
+import type { MergeMethod, PrInfo, PrReadFailure } from "@chauffeur/protocol";
 import { forgeWords, type ForgeWords } from "./forge";
+import { clockTime } from "./format";
 
 /** `detail` names a change as its forge does: `one commit per PR` on GitHub, per MR on GitLab. */
 export const MERGE_METHODS: Array<{ id: MergeMethod; label: string; detail: (short: string) => string }> = [
@@ -43,6 +44,33 @@ export function mergeBlocker(pr: PrInfo, prs: PrInfo[], words: ForgeWords = forg
   if (pr.merge_blocker) return pr.merge_blocker;
   if (pr.mergeable !== "MERGEABLE") return `${words.name} is still checking for conflicts`;
   return null;
+}
+
+/** Whether the forge could never be asked if the worktree has a PR. */
+export const prUnknown = (pr: PrInfo): boolean => !!pr.read_failure && !pr.read_failure.read_at;
+
+/** What a worktree says in the place of its PR: that it has none, or that it could not be read. */
+export function noPrText(pr: PrInfo, words: ForgeWords): string {
+  return prUnknown(pr) ? `${words.short} not read` : `no ${words.short}`;
+}
+
+/** Why the forge did not answer for a PR, and as of when what is told of it is; null when it answered. */
+export function readFailureText({ read_failure: failure }: PrInfo): string | null {
+  if (!failure) return null;
+  return `${failure.read_at ? `As of ${clockTime(failure.read_at)}, not read since` : "Could not be read"}: ${failure.error}`;
+}
+
+/** How long the forge gives no answer before the app says so by itself: cut for a moment, nothing changes. */
+const LASTING_MS = 2 * 60_000;
+
+/** The failure to tell a user who asked for nothing, if any. */
+export function lastingFailure(prs: PrInfo[], now: number): PrReadFailure | undefined {
+  return prs.flatMap((pr) => pr.read_failure ?? []).find((failure) => now - Date.parse(failure.since) >= LASTING_MS);
+}
+
+/** How long until the header reads its PRs again: soon while the forge may just be cut for a moment, since none it could not read is offered to merge. */
+export function readAgainIn(prs: PrInfo[], now: number): number {
+  return prs.some((pr) => pr.read_failure) && !lastingFailure(prs, now) ? 10_000 : 60_000;
 }
 
 /** `web`, or `abc-3214 · web` for a PR of an agent's worktree. */

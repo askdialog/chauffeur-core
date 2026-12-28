@@ -32,7 +32,7 @@ export function PinButton({ pin, open, left, top, onOpen }: { pin: DrawnPin; ope
       type="button"
       className={cx(
         "pointer-events-auto absolute flex h-5 min-w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full px-1 text-[10.5px] font-semibold text-white shadow-md ring-2 ring-white",
-        pin.stale ? "bg-faint" : "bg-accent",
+        pin.stale ? "bg-faint" : "bg-accent-strong",
         open && "scale-110",
       )}
       style={{ left, top }}

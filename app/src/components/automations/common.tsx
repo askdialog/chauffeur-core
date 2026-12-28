@@ -77,6 +77,7 @@ export function LineField({
         onSubmit();
       }}
       className="flex h-11 items-center gap-2 rounded-lg border border-line-strong bg-panel pr-2 pl-3 focus-within:border-accent"
+      data-keep-clear
     >
       <span className="shrink-0 text-accent">{icon}</span>
       <input

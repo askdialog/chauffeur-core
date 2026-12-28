@@ -208,7 +208,7 @@ export function ThreadView({
   return (
     <div className="flex flex-col gap-2" data-testid="comment-thread">
       <div className="flex items-center gap-1.5 text-[11px] text-muted">
-        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">{thread.number}</span>
+        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-strong px-1 text-[10px] font-semibold text-white">{thread.number}</span>
         <span className="truncate" title={thread.comment.pin?.element?.selector}>
           {placeOf(thread.comment)}
         </span>
@@ -397,7 +397,7 @@ export function CommentsPanel({
                     onClick={() => onOpen(thread)}
                     data-testid="comments-entry"
                   >
-                    <span className="mt-[1px] inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">
+                    <span className="mt-[1px] inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-accent-strong px-1 text-[10px] font-semibold text-white">
                       {thread.number}
                     </span>
                     <span className="min-w-0 flex-1">

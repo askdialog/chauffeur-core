@@ -40,7 +40,8 @@ export function setReporter(next: Reporter | null) {
   reporter = next;
 }
 
-export function toast(message: string, level: "info" | "error" = "info", action?: Toast["action"]) {
+/** Shows a message; returns its id, to take it back (`dismissToast`). */
+export function toast(message: string, level: "info" | "error" = "info", action?: Toast["action"]): number {
   const id = ++toastId;
   const mode = level === "error" ? reporter?.mode() ?? null : null;
   const report: ReportState | undefined = mode === "ask" ? "ask" : mode === "always" ? "sending" : undefined;
@@ -50,6 +51,7 @@ export function toast(message: string, level: "info" | "error" = "info", action?
   // One with an action lingers longer, to leave time to use it, but never stays for good.
   if (report !== "ask") dismissLater(id, level === "error" ? 8000 : action ? 10000 : 4000);
   if (report === "sending") void send(id);
+  return id;
 }
 
 export function dismissToast(id: number) {

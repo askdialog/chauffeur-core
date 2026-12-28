@@ -16,9 +16,10 @@ import {
   Telescope,
   X as XIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { workspaceName, workspaceRepoNames, workspaceRepos } from "@/lib/format";
 import { openExternal } from "@/lib/native";
+import { lastingFailure, readAgainIn } from "@/lib/prs";
 import { routineOfWorkspace } from "@/lib/routines";
 import { errorMessage, isNotImplemented } from "@/lib/rpc";
 import { ticketsCollapsed, ticketsEditable, ticketTooltip, ticketUnread, withoutTicket, withTicket } from "@/lib/tickets";
@@ -477,16 +478,18 @@ function CopyText({ value, title, children }: { value: string; title: string; ch
 
 /**
  * `pr.status` of the workspace: on open, when a turn ends (the agent may have committed or
- * opened a PR), on demand, and every minute while the workspace is ready and the window shows; once
- * when it shows again.
+ * opened a PR), on demand, and again and again (`readAgainIn`) while the workspace is ready and the
+ * window shows; once when it shows again. A forge that does not answer is an error once that lasts, or
+ * at once on demand, until it answers.
  */
-function usePrStatus(workspace: WorkspaceInfo, session: WorkspaceSession): PrStatus {
+export function usePrStatus(workspace: WorkspaceInfo, session: WorkspaceSession): PrStatus {
   const [state, setState] = useState<{ prs: PrInfo[] | null; error: string | null; loading: boolean }>({
     prs: null,
     error: null,
     loading: false,
   });
   const [nonce, setNonce] = useState(0);
+  const asked = useRef(false);
   const turnsEnded = useWorkspaceSelector(session, (s) => s.turnsEnded);
   // An exploration has no branch, so no pull request to follow.
   const active = !workspace.explore && (workspace.state === "ready" || workspace.state === "archived");
@@ -504,15 +507,20 @@ function usePrStatus(workspace: WorkspaceInfo, session: WorkspaceSession): PrSta
     let timer: ReturnType<typeof setTimeout> | null = null;
     const load = async () => {
       setState((s) => ({ ...s, loading: true }));
+      let read: PrInfo[] = [];
       try {
-        const result = await client.call("pr.status", { workspace: workspace.id });
-        if (!cancelled) setState({ prs: result.prs, error: null, loading: false });
-        recordPrs(workspace.id, result.prs);
+        const { prs } = await client.call("pr.status", { workspace: workspace.id });
+        const [wanted, lasting] = [asked.current, lastingFailure(prs, Date.now())];
+        const failure = prs.find((pr) => pr.read_failure)?.read_failure;
+        if (!cancelled) setState((s) => ({ prs, error: (wanted || s.error ? failure : lasting)?.error ?? null, loading: false }));
+        recordPrs(workspace.id, prs);
+        read = prs;
       } catch (error) {
         if (!cancelled) setState({ prs: null, error: errorMessage(error), loading: false });
         if (isNotImplemented(error)) return;
       }
-      if (!cancelled && poll) timer = setTimeout(load, 60_000);
+      if (!cancelled) asked.current = false;
+      if (!cancelled && poll) timer = setTimeout(load, readAgainIn(read, Date.now()));
     };
     void load();
     return () => {
@@ -520,7 +528,11 @@ function usePrStatus(workspace: WorkspaceInfo, session: WorkspaceSession): PrSta
       if (timer) clearTimeout(timer);
     };
   }, [workspace.id, active, poll, paused, turnsEnded, nonce]);
-  return { ...state, refresh: () => setNonce((n) => n + 1) };
+  const refresh = () => {
+    asked.current = true;
+    setNonce((n) => n + 1);
+  };
+  return { ...state, refresh };
 }
 
 /**

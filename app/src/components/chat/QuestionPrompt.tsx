@@ -476,7 +476,7 @@ function Box({ checked, round }: { checked: boolean; round: boolean }) {
       className={cx(
         "inline-flex h-3 w-3 shrink-0 items-center justify-center self-center border",
         round ? "rounded-full" : "rounded-[3px]",
-        checked ? "border-accent bg-accent text-white" : "border-faint",
+        checked ? "border-accent-strong bg-accent-strong text-white" : "border-faint",
       )}
     >
       {checked && <Check size={8} strokeWidth={3} />}

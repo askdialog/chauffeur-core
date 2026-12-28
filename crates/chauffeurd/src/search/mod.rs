@@ -390,7 +390,7 @@ impl Search {
                         }))
                     }
                     Ok(None) => {}
-                    Err(()) => failed = true,
+                    Err(_) => failed = true,
                 }
             }
             // Kept even when `gh` failed: a workspace it always fails on (a repo deleted on

@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import type { RoutineInfo, WorkspaceInfo } from "@chauffeur/protocol";
+import type { PrInfo, RoutineInfo, WorkspaceInfo } from "@chauffeur/protocol";
 import { act } from "react";
 import { domTest } from "@/test/dom";
 
@@ -155,4 +155,31 @@ domTest("a workspace is moved only to a section the sidebar shows, and told whic
   await render(<Sidebar />);
   // Pinned, it is still filed in a section that does not show.
   expect(await sectionsOf("triage")).toEqual(["Checkout", "Routines (current)", "No section"]);
+});
+
+domTest("a row tells pull requests that could not be read from none, once GitHub is cut for more than a moment", import.meta.path, async ({ render }) => {
+  const { useApp } = await import("@/state/app");
+  const { recordPrs } = await import("@/state/workspacePrs");
+  const { Sidebar } = await import("./Sidebar");
+  const workspace = (id: string) =>
+    ({ id, slug: id, title: null, path: id, branch: id, parent_id: null, state: "ready", activity: "idle", tickets: [], worktrees: [], created_at: "2026-01-01", pinned: false, position: 0, running_tasks: 0, section_id: null }) as unknown as WorkspaceInfo;
+  const pr = (more: Partial<PrInfo> = {}) => ({ repo: "web", group: null, branch: "b", number: null, url: null, state: null, title: null, merge_methods: [], ...more }) as PrInfo;
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const cut = (minutes: number, read_at?: string) => ({ error: "no network", since: ago(minutes), read_at });
+  useApp.setState({
+    workspacesLoaded: true,
+    appearance: { sidebar_pr_status: true } as never,
+    workspaces: Object.fromEntries(["none", "moment", "unknown", "known"].map((id) => [id, workspace(id)])),
+  });
+  recordPrs("none", [pr()]);
+  recordPrs("moment", [pr({ read_failure: cut(1) })]);
+  recordPrs("unknown", [pr({ read_failure: cut(5) })]);
+  recordPrs("known", [pr({ number: 7n, url: "https://example.com/7", state: "OPEN", checks: "SUCCESS", read_failure: cut(5, ago(6)) })]);
+  await render(<Sidebar />);
+  const mark = (id: string, testId: string) => document.querySelector<HTMLElement>(`[data-workspace="${id}"] [data-testid="${testId}"]`);
+  expect(["none", "moment", "unknown", "known"].filter((id) => mark(id, "row-prs-unread"))).toEqual(["unknown"]);
+  expect(mark("unknown", "row-prs-unread")?.title).toBe("Its PRs could not be read: no network");
+  // What GitHub last said stands, and its tooltip says as of when.
+  expect(mark("known", "row-prs")?.textContent).toBe("#7");
+  expect(mark("known", "row-prs")?.title).toContain("not read since: no network");
 });

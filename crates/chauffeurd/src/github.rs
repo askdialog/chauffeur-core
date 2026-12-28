@@ -36,7 +36,7 @@ const LOGIN_KEY: &str = "gh_login";
 const CLI_AT_ONCE: usize = 3;
 /// What such a call may take: one that stalls (a connection the machine's sleep cut) never ends by
 /// itself, and would keep its turn, and whoever waits for its answer, for good.
-const CLI_LIMIT: Duration = Duration::from_secs(120);
+pub(crate) const CLI_LIMIT: Duration = Duration::from_secs(120);
 
 /// Runs a short forge CLI call (a read, a merge, a comment) to its end: it waits while
 /// [`CLI_AT_ONCE`] others run, and is stopped past [`CLI_LIMIT`]. Long ones (a sign-in, a download,
@@ -55,6 +55,14 @@ pub(crate) async fn cli_output_within(
         .acquire()
         .await
         .expect("the forge CLI turns are never closed");
+    output_within(command, limit).await
+}
+
+/// As `cli_output_within`, without waiting for a turn: for a call the user waits for.
+pub(crate) async fn output_within(
+    command: &mut Command,
+    limit: Duration,
+) -> std::io::Result<std::process::Output> {
     command.stdin(Stdio::null()).kill_on_drop(true);
     match tokio::time::timeout(limit, crate::git::output(command)).await {
         Ok(output) => output,

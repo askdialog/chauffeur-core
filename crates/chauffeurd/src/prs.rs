@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use chauffeur_protocol::client::{
     Forge, MergeMethod, MergeOutcome, MergePending, MergePrsParams, MergeReadyParams, PrCheck,
-    PrDescribeParams, PrDescription, PrHoldup, PrInfo, PrMerging, PrNotReady, PrRef, WorkspacePrs,
+    PrDescribeParams, PrDescription, PrHoldup, PrInfo, PrMerging, PrNotReady, PrReadFailure, PrRef,
+    WorkspacePrs,
 };
 use chauffeur_protocol::model::{WorkspaceState, WorktreeOrigin};
 use futures_util::StreamExt;
@@ -19,7 +20,7 @@ use serde_json::Value;
 use crate::events::Activity;
 use crate::git::Git;
 use crate::shellenv::ShellEnv;
-use crate::store::{Store, WorktreeRow};
+use crate::store::{Store, WorktreeRow, now};
 use crate::{Daemon, Error, Result};
 
 /// A workspace's `status` read lately, or being read.
@@ -68,7 +69,8 @@ fn status_cache() -> &'static Mutex<HashMap<String, (Instant, StatusCell)>> {
 /// `status` for `pr.status`: the Office and the workspace view ask for the same workspaces within
 /// seconds of each other, and each read runs git and `gh` in every worktree. The calls that arrive
 /// while one reads wait for its answer, which then serves for `STATUS_FRESH`, until a turn of the
-/// workspace ends or a merge (`forget_status`).
+/// workspace ends or a merge (`forget_status`). A forge that did not answer is asked again at the
+/// next call.
 pub async fn cached_status(daemon: &Arc<Daemon>, workspace: &str) -> Result<Vec<PrInfo>> {
     let id = daemon.workspaces.row(workspace)?.id;
     let cell = {
@@ -80,7 +82,11 @@ pub async fn cached_status(daemon: &Arc<Daemon>, workspace: &str) -> Result<Vec<
             .1
             .clone()
     };
-    cell.get_or_try_init(|| status(daemon, &id)).await.cloned()
+    let prs = cell.get_or_try_init(|| status(daemon, &id)).await?;
+    if unread(prs) {
+        forget_status(&id);
+    }
+    Ok(prs.clone())
 }
 
 /// The next `cached_status` of the workspace reads it again.
@@ -88,18 +94,53 @@ pub fn forget_status(workspace: &str) {
     status_cache().lock().unwrap().remove(workspace);
 }
 
-/// What `overview` last knew of a workspace: its PRs, when they were read, and the open PRs of its
-/// repos they were read against (`open_signature`).
+/// What was last read of a workspace's PRs, whoever asked for it.
+#[derive(Clone)]
 struct Known {
     prs: Vec<PrInfo>,
+    /// The open PRs of its repos `overview` last had it read against (`open_signature`).
     open: String,
+    /// When their read began.
     at: Instant,
+    /// RFC 3339: when it ended.
+    read_at: String,
 }
 
+/// The workspaces' PRs as last read: the header, the sidebar and a merge read each for itself, and
+/// all say the same.
 #[derive(Default)]
-struct Overview {
-    at: Option<Instant>,
-    known: HashMap<String, Known>,
+pub struct Reads {
+    /// By workspace.
+    known: Mutex<HashMap<String, Known>>,
+    /// When `overview` last looked for what changed; held while it does.
+    looked: tokio::sync::Mutex<Option<Instant>>,
+}
+
+impl Reads {
+    fn of(&self, workspace: &str) -> Option<Known> {
+        self.known.lock().unwrap().get(workspace).cloned()
+    }
+
+    /// Keeps what a read that began at `at` gave, answered or not; not over a later one's.
+    fn keep(&self, workspace: &str, prs: &[PrInfo], at: Instant) {
+        let mut known = self.known.lock().unwrap();
+        let before = known.get(workspace);
+        if before.is_some_and(|before| before.at > at) {
+            return;
+        }
+        let read = Known {
+            prs: prs.to_vec(),
+            open: before.map(|before| before.open.clone()).unwrap_or_default(),
+            at,
+            read_at: now(),
+        };
+        known.insert(workspace.to_string(), read);
+    }
+}
+
+/// Whether the forge did not answer for one of `prs`: it is as of before, or unknown.
+fn unread(prs: &[PrInfo]) -> bool {
+    prs.iter().any(|pr| pr.read_failure.is_some())
 }
 
 /// A workspace is read again after this even when its open PRs look the same: a PR found under the
@@ -107,6 +148,9 @@ struct Overview {
 const OVERVIEW_FULL: Duration = Duration::from_secs(300);
 /// Calls within this of the last one get its answer: several windows of the app ask together.
 const OVERVIEW_FRESH: Duration = Duration::from_secs(10);
+/// A workspace the forge did not answer for is read again once it lists the open PRs, no more often
+/// than this.
+const OVERVIEW_UNREAD: Duration = Duration::from_secs(60);
 /// Workspaces read again in a round only because `OVERVIEW_FULL` passed: with a round every 20 s
 /// or so, 45 workspaces are each read every five minutes, more a little less often.
 const OVERVIEW_AGED: usize = 3;
@@ -118,8 +162,8 @@ const OVERVIEW_READS: usize = 4;
 /// API quota, so the open PRs of each repo are listed in one call, and only the workspaces whose open
 /// PRs changed (a PR opened, its checks, review or conflicts, a merge or a close) are read again.
 pub async fn overview(daemon: &Arc<Daemon>) -> Result<Vec<WorkspacePrs>> {
-    static STATE: OnceLock<tokio::sync::Mutex<Overview>> = OnceLock::new();
-    let mut state = STATE.get_or_init(Default::default).lock().await;
+    let reads = &daemon.pr_reads;
+    let mut looked = reads.looked.lock().await;
     let rows: Vec<_> = daemon
         .store
         .list_workspaces()?
@@ -127,7 +171,7 @@ pub async fn overview(daemon: &Arc<Daemon>) -> Result<Vec<WorkspacePrs>> {
         .filter(|row| row.state == WorkspaceState::Ready && !row.explore)
         .filter(|row| crate::cloud_transfer_driver::moved_to(daemon, &row.id).is_none())
         .collect();
-    if !state.at.is_some_and(|at| at.elapsed() < OVERVIEW_FRESH) {
+    if !looked.is_some_and(|at| at.elapsed() < OVERVIEW_FRESH) {
         let mut worktrees = HashMap::new();
         for row in &rows {
             let mine: Vec<WorktreeRow> = daemon
@@ -158,42 +202,41 @@ pub async fn overview(daemon: &Arc<Daemon>) -> Result<Vec<WorkspacePrs>> {
             .await
             .into_iter()
             .collect();
-        let signatures = rows.iter().map(|row| {
-            let known = state.known.get(&row.id);
-            let open = open_signature(&worktrees[&row.id], known, &listings);
-            (row.id.clone(), open)
-        });
-        let due = due_reads(signatures.collect(), &state.known);
+        let due = {
+            let known = reads.known.lock().unwrap();
+            let signatures = rows.iter().map(|row| {
+                let open = open_signature(&worktrees[&row.id], known.get(&row.id), &listings);
+                (row.id.clone(), open)
+            });
+            due_reads(signatures.collect(), &known)
+        };
         let read: Vec<_> = futures_util::stream::iter(due)
             .map(|(id, open)| async move {
                 // A read the header or the Office made seconds ago may predate the change the
                 // signature shows: kept with it, it would stand until `OVERVIEW_FULL`.
                 forget_status(&id);
-                let prs = cached_status(daemon, &id).await;
-                (id, open, prs)
+                let read = cached_status(daemon, &id).await.map(drop);
+                (id, open, read)
             })
             .buffer_unordered(OVERVIEW_READS)
             .collect()
             .await;
-        for (id, open, prs) in read {
-            match prs {
-                Ok(prs) => {
-                    let open = open.unwrap_or_default();
-                    let at = Instant::now();
-                    state.known.insert(id, Known { prs, open, at });
-                }
-                Err(error) => {
-                    tracing::warn!(%error, workspace = %id, "could not read the workspace's pull requests")
-                }
+        let mut known = reads.known.lock().unwrap();
+        for (id, open, read) in read {
+            if let Err(error) = read {
+                tracing::warn!(%error, workspace = %id, "could not read the workspace's pull requests");
+            } else if let Some(known) = known.get_mut(&id) {
+                known.open = open.unwrap_or_default();
             }
         }
-        state.known.retain(|id, _| worktrees.contains_key(id));
-        state.at = Some(Instant::now());
+        known.retain(|id, _| worktrees.contains_key(id));
+        *looked = Some(Instant::now());
     }
+    let known = reads.known.lock().unwrap();
     Ok(rows
         .iter()
         .filter_map(|row| {
-            let known = state.known.get(&row.id)?;
+            let known = known.get(&row.id)?;
             Some(WorkspacePrs {
                 workspace: row.id.clone(),
                 prs: known.prs.clone(),
@@ -203,9 +246,9 @@ pub async fn overview(daemon: &Arc<Daemon>) -> Result<Vec<WorkspacePrs>> {
 }
 
 /// The workspaces to read this round, with their open PRs' signature (none when a listing
-/// failed): every one never read or whose open PRs changed and, of those past `OVERVIEW_FULL`,
-/// only the `OVERVIEW_AGED` oldest. Workspaces first read in the same round would otherwise all be
-/// read again together every five minutes.
+/// failed): every one never read, not answered for, or whose open PRs changed and, of those past
+/// `OVERVIEW_FULL`, only the `OVERVIEW_AGED` oldest. Workspaces first read in the same round would
+/// otherwise all be read again together every five minutes.
 fn due_reads(
     signatures: Vec<(String, Option<String>)>,
     known: &HashMap<String, Known>,
@@ -216,6 +259,13 @@ fn due_reads(
         match known.get(&id) {
             None => due.push((id, open)),
             Some(known) if open.as_ref().is_some_and(|open| *open != known.open) => {
+                due.push((id, open))
+            }
+            Some(known)
+                if open.is_some()
+                    && unread(&known.prs)
+                    && known.at.elapsed() >= OVERVIEW_UNREAD =>
+            {
                 due.push((id, open))
             }
             // A failed listing tells nothing: what was read stands until its time is up.
@@ -296,13 +346,11 @@ pub async fn status(daemon: &Arc<Daemon>, workspace: &str) -> Result<Vec<PrInfo>
     });
     let futures = worktrees
         .iter()
-        .map(|w| repo_status(forge, &daemon.store, &git, &daemon.shell_env, w));
-    let read = futures_util::future::join_all(futures).await;
-    // A gh call that failed reads as no PR: only a whole read is reported, or a hook would take
-    // the workspace for one without PRs.
-    let complete = read.iter().all(|(_, read)| *read);
-    let prs: Vec<PrInfo> = read.into_iter().map(|(info, _)| info).collect();
-    if complete {
+        .map(|w| repo_status(daemon, forge, &git, w));
+    let prs: Vec<PrInfo> = futures_util::future::join_all(futures).await;
+    daemon.pr_reads.keep(&row.id, &prs, began);
+    // Only a whole read is reported: what stands in for an answer that did not come is no news.
+    if !unread(&prs) {
         daemon.events.report(Activity::PrsRead {
             workspace: &row.id,
             prs: &prs,
@@ -314,14 +362,9 @@ pub async fn status(daemon: &Arc<Daemon>, workspace: &str) -> Result<Vec<PrInfo>
     Ok(prs)
 }
 
-/// The worktree's PR, and whether the forge answered (a failed `gh` or `glab` call reads as no PR).
-async fn repo_status(
-    forge: Forge,
-    store: &Store,
-    git: &Git,
-    env: &ShellEnv,
-    worktree: &WorktreeRow,
-) -> (PrInfo, bool) {
+/// The worktree's PR; as last read, with why, when the forge does not answer (`read_failure`).
+async fn repo_status(daemon: &Daemon, forge: Forge, git: &Git, worktree: &WorktreeRow) -> PrInfo {
+    let (store, env) = (&daemon.store, &daemon.shell_env);
     let dir = Path::new(&worktree.path);
     let mut info = PrInfo {
         repo: worktree.repo.clone(),
@@ -344,6 +387,7 @@ async fn repo_status(
         merge_methods: Vec::new(),
         can_merge: None,
         merge_blocker: None,
+        read_failure: None,
     };
     if !worktree.removed && dir.exists() {
         let base = format!("{}/{}", git.base_remote(dir).await, worktree.base_branch);
@@ -360,11 +404,17 @@ async fn repo_status(
     }
     // A detached checkout (an exploration's) has no branch, so no pull request.
     if worktree.branch.is_empty() {
-        return (info, true);
+        return info;
     }
     let found = find_pr_checked(forge, store, git, env, worktree, "all", STATUS_FIELDS).await;
-    let answered = found.is_ok();
-    if let Ok(Some((mut pr, _))) = found {
+    let found = match found {
+        Ok(found) => found,
+        Err(error) => {
+            let last = daemon.pr_reads.of(&worktree.workspace_id);
+            return unanswered(forge, info, last, error);
+        }
+    };
+    if let Some((mut pr, _)) = found {
         let clone = Path::new(&worktree.clone_path);
         if forge == Forge::Gitlab
             && pr["state"].as_str() == Some("OPEN")
@@ -391,7 +441,37 @@ async fn repo_status(
             info.can_merge = repo.can_merge;
         }
     }
-    (info, answered)
+    info
+}
+
+/// What stands in for the answer the forge did not give of a worktree's PR: the one it last gave, if
+/// any, from what was `last` read of its workspace. `read` is what the worktree itself says now.
+fn unanswered(forge: Forge, read: PrInfo, last: Option<Known>, error: String) -> PrInfo {
+    let last = last.and_then(|known| {
+        let mut prs = known.prs.into_iter();
+        Some((prs.find(|pr| pr_ref(pr) == pr_ref(&read))?, known.read_at))
+    });
+    let (last, since, read_at) = match last {
+        None => (read.clone(), now(), None),
+        Some((pr, read_at)) => match pr.read_failure.clone() {
+            None => (pr, now(), Some(read_at)),
+            Some(failure) => (pr, failure.since, failure.read_at),
+        },
+    };
+    // For a client that does not know `read_failure`, and would offer to merge it.
+    let open = last.state.as_deref() == Some("OPEN");
+    PrInfo {
+        base_branch: read.base_branch,
+        ahead: read.ahead,
+        dirty: read.dirty,
+        merge_blocker: open.then(|| format!("{} no longer answers", forge_name(forge))),
+        read_failure: Some(PrReadFailure {
+            error,
+            since,
+            read_at,
+        }),
+        ..last
+    }
 }
 
 /// What the header shows of a PR.
@@ -453,7 +533,7 @@ pub async fn find_pr(
         .flatten()
 }
 
-/// [`find_pr`], telling a `gh` call that failed (`Err`) from no PR (`Ok(None)`).
+/// [`find_pr`], telling a `gh` call that failed (`Err`, why) from no PR (`Ok(None)`).
 pub(crate) async fn find_pr_checked(
     forge: Forge,
     store: &Store,
@@ -462,16 +542,14 @@ pub(crate) async fn find_pr_checked(
     worktree: &WorktreeRow,
     state: &str,
     fields: &str,
-) -> std::result::Result<Option<(Value, Found)>, ()> {
+) -> std::result::Result<Option<(Value, Found)>, String> {
     let branch = worktree.branch.as_str();
     if branch.is_empty() {
         return Ok(None);
     }
     let clone = Path::new(&worktree.clone_path);
     let fields = format!("{fields},{IDENTITY_FIELDS}");
-    let prs = pr_list(forge, env, clone, branch, state, &fields)
-        .await
-        .ok_or(())?;
+    let prs = pr_list(forge, env, clone, branch, state, &fields).await?;
     let push = push_target(git, clone, branch).await;
     if let Some(pr) = prs.into_iter().find(|pr| {
         head_is_ours(pr, &push) && pr["headRefName"].as_str().is_none_or(|head| head == branch)
@@ -481,9 +559,7 @@ pub(crate) async fn find_pr_checked(
     let Some(name) = pushed_name(store, git, clone, worktree).await else {
         return Ok(None);
     };
-    let prs = pr_list(forge, env, clone, &name, state, &fields)
-        .await
-        .ok_or(())?;
+    let prs = pr_list(forge, env, clone, &name, state, &fields).await?;
     let local = format!("refs/heads/{branch}");
     let mut ours = Vec::new();
     for pr in prs {
@@ -609,7 +685,7 @@ pub(crate) async fn open_prs(
             let args = [
                 "pr", "list", "--state", "open", "--limit", "200", "--json", fields,
             ];
-            gh_json(env, clone, &args).await
+            gh_json(env, clone, &args).await.ok()
         }
         Forge::Gitlab => crate::mrs::open(env, clone).await,
     }
@@ -638,7 +714,7 @@ pub(crate) async fn merged_heads(
                 "--json",
                 "headRefName,headRefOid,baseRefName",
             ];
-            gh_json(env, clone, &args).await?
+            gh_json(env, clone, &args).await.ok()?
         }
         Forge::Gitlab => crate::mrs::merged_into(env, clone, base, limit).await?,
     };
@@ -659,7 +735,7 @@ pub(crate) async fn merged_heads(
 }
 
 /// The PRs from the branch `head`: `gh pr list`, or a GitLab's merge requests in the same shape;
-/// `None` when the forge's CLI fails.
+/// why there is no answer when the forge's CLI fails.
 pub(crate) async fn pr_list(
     forge: Forge,
     env: &ShellEnv,
@@ -667,43 +743,105 @@ pub(crate) async fn pr_list(
     head: &str,
     state: &str,
     fields: &str,
-) -> Option<Vec<Value>> {
+) -> std::result::Result<Vec<Value>, String> {
     match forge {
         Forge::Github => gh_pr_list(env, clone, head, state, fields).await,
         Forge::Gitlab => crate::mrs::list(env, clone, head, state).await,
     }
 }
 
-/// `gh pr list --head <head>`; `None` when gh fails or answers something else than a list.
+/// `gh pr list --head <head>`.
 async fn gh_pr_list(
     env: &ShellEnv,
     clone: &Path,
     head: &str,
     state: &str,
     fields: &str,
-) -> Option<Vec<Value>> {
+) -> std::result::Result<Vec<Value>, String> {
     let args = [
         "pr", "list", "--head", head, "--state", state, "--limit", "10", "--json", fields,
     ];
     gh_json(env, clone, &args).await
 }
 
-/// A `gh` call in `clone` whose answer is a JSON array; none when it fails.
-async fn gh_json(env: &ShellEnv, clone: &Path, args: &[&str]) -> Option<Vec<Value>> {
+/// A `gh` call in `clone` whose answer is a JSON array; why there is none when it fails.
+async fn gh_json(
+    env: &ShellEnv,
+    clone: &Path,
+    args: &[&str],
+) -> std::result::Result<Vec<Value>, String> {
+    match forge_read(Forge::Github, env, clone, args).await? {
+        Value::Array(prs) => Ok(prs),
+        _ => Err("GitHub CLI answered something else than a list".into()),
+    }
+}
+
+/// The JSON a read of the forge's CLI answers in `clone`: an empty list for a repo that is not on
+/// the forge, which has nothing of the clone's. Its error says why there is no answer, for the user.
+pub(crate) async fn forge_read(
+    forge: Forge,
+    env: &ShellEnv,
+    clone: &Path,
+    args: &[&str],
+) -> std::result::Result<Value, String> {
+    // Started from a folder that is gone, the CLI would pass for one that is not installed.
+    if !clone.is_dir() {
+        return Err(format!("the clone is no longer in {}", clone.display()));
+    }
+    let cli = match forge {
+        Forge::Github => "gh",
+        Forge::Gitlab => "glab",
+    };
     let output = crate::github::cli_output(
-        tokio::process::Command::new("gh")
+        tokio::process::Command::new(cli)
             .args(args)
             .current_dir(clone)
             .env_clear()
             .envs(env.vars()),
     )
-    .await
-    .ok()
-    .filter(|output| output.status.success())?;
-    match serde_json::from_slice(&output.stdout) {
-        Ok(Value::Array(prs)) => Some(prs),
-        _ => None,
+    .await;
+    match cli_answer(forge, output) {
+        Ok(stdout) => serde_json::from_slice(&stdout).map_err(|error| error.to_string()),
+        // Both CLIs' words when no remote of the clone is on a host they know.
+        Err(why) if why.contains("none of the git remotes") || why.contains("no git remotes") => {
+            Ok(Value::Array(Vec::new()))
+        }
+        Err(why) => Err(why),
     }
+}
+
+/// What a `gh` or `glab` call printed. Its error says why it failed, for the user: not installed,
+/// signed out, or in the CLI's words, what failed then what it says to do about it.
+pub(crate) fn cli_answer(
+    forge: Forge,
+    output: std::io::Result<std::process::Output>,
+) -> std::result::Result<Vec<u8>, String> {
+    let (name, not_connected) = match forge {
+        Forge::Github => ("GitHub CLI", crate::github::NOT_CONNECTED),
+        Forge::Gitlab => ("GitLab CLI", crate::mrs::NOT_CONNECTED),
+    };
+    let output = output.map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => not_connected.to_string(),
+        _ => format!("{name}: {error}"),
+    })?;
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    // `gh` exits with 4 when it needs a login.
+    if output.status.code() == Some(4) {
+        return Err(not_connected.into());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let said: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(2)
+        .collect();
+    Err(match said[..] {
+        [] => format!("{name} failed without saying why"),
+        _ => said.join(": "),
+    })
 }
 
 /// A local branch of a clone and what it tracks: the remote and the branch there.
@@ -1215,6 +1353,17 @@ pub async fn merge(daemon: &Arc<Daemon>, params: &MergePrsParams) -> Result<Vec<
     crate::workspaces::read_only(&row, "it has no pull request")?;
     let statuses = status(daemon, &row.id).await?;
     let targets = if params.prs.is_empty() {
+        // All or none: the one that could not be read may be open, and to merge before the others.
+        for pr in &statuses {
+            if let Some(failure) = &pr.read_failure {
+                // What `pr.status` answered a moment ago is older than this.
+                forget_status(&row.id);
+                return Err(Error::Unavailable(format!(
+                    "Could not read {}'s pull request in {}: {}",
+                    row.slug, pr.repo, failure.error
+                )));
+            }
+        }
         merge_order(&statuses)
     } else {
         params.prs.clone()
@@ -1247,16 +1396,20 @@ pub async fn merge(daemon: &Arc<Daemon>, params: &MergePrsParams) -> Result<Vec<
             });
             continue;
         }
-        let pr = statuses
-            .iter()
-            .find(|pr| pr_ref(pr) == *target && pr.state.as_deref() == Some("OPEN"));
+        let pr = statuses.iter().find(|pr| pr_ref(pr) == *target);
+        // What the forge last said is no reason to merge: it may be merged, closed or changed since.
+        let unread = pr.and_then(|pr| pr.read_failure.as_ref());
+        let open = pr.filter(|pr| unread.is_none() && pr.state.as_deref() == Some("OPEN"));
         let worktree = worktrees
             .iter()
             .find(|w| w.repo == repo && w.branch == branch && !w.removed);
-        let (Some(pr), Some(worktree)) = (pr, worktree) else {
+        let (Some(pr), Some(worktree)) = (open, worktree) else {
             failed = true;
             outcomes.push(MergeOutcome {
-                error: Some(format!("{repo} has no open pull request on {branch}")),
+                error: Some(match unread {
+                    Some(failure) => format!("could not read its pull request: {}", failure.error),
+                    None => format!("{repo} has no open pull request on {branch}"),
+                }),
                 repo,
                 branch,
                 merged: false,
@@ -1295,14 +1448,20 @@ pub async fn merge(daemon: &Arc<Daemon>, params: &MergePrsParams) -> Result<Vec<
                 Err(e) => error = Some(format!("could not point it at {onto}: {e}")),
             }
         } else if error.is_none()
-            && let Some(below) = statuses
-                .iter()
-                .find(|other| pr_ref(other) == below && other.state.as_deref() == Some("OPEN"))
+            && let Some(below) = statuses.iter().find(|other| pr_ref(other) == below)
         {
-            error = Some(format!(
-                "stacked on #{}, which is not merged",
-                below.number.unwrap_or_default()
-            ));
+            error = match &below.read_failure {
+                Some(failure) => Some(format!(
+                    "could not read the pull request it is stacked on: {}",
+                    failure.error
+                )),
+                None => (below.state.as_deref() == Some("OPEN")).then(|| {
+                    format!(
+                        "stacked on #{}, which is not merged",
+                        below.number.unwrap_or_default()
+                    )
+                }),
+            };
         }
         let mut pending = None;
         if error.is_none() {
@@ -1535,6 +1694,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn known(prs: Vec<PrInfo>, open: &str, at: Instant) -> Known {
+        Known {
+            prs,
+            open: open.into(),
+            at,
+            read_at: now(),
+        }
+    }
+
     fn pr(repo: &str, state: &str) -> PrInfo {
         PrInfo {
             repo: repo.into(),
@@ -1555,6 +1723,7 @@ mod tests {
             merge_methods: Vec::new(),
             can_merge: None,
             merge_blocker: None,
+            read_failure: None,
         }
     }
 
@@ -1653,11 +1822,7 @@ mod tests {
         // A PR found under the name the branch was pushed under is followed by its number.
         let mut found = pr("web", "OPEN");
         found.number = Some(12);
-        let known = Known {
-            prs: vec![found],
-            open: String::new(),
-            at: Instant::now(),
-        };
+        let known = known(vec![found], "", Instant::now());
         assert_ne!(
             signature(json!([open(12, "facets", "PENDING")]), Some(&known)),
             signature(json!([open(12, "facets", "SUCCESS")]), Some(&known))
@@ -1673,18 +1838,13 @@ mod tests {
     #[test]
     fn workspaces_read_together_are_read_again_a_few_at_a_time() {
         let ago = |seconds: u64| Instant::now() - Duration::from_secs(seconds);
-        let known = |open: &str, at: Instant| Known {
-            prs: Vec::new(),
-            open: open.into(),
-            at,
-        };
         let mut read = HashMap::new();
         for (id, seconds) in [("a", 400), ("b", 360), ("c", 330), ("d", 320), ("e", 310)] {
-            read.insert(id.to_string(), known("same", ago(seconds)));
+            read.insert(id.to_string(), known(Vec::new(), "same", ago(seconds)));
         }
-        read.insert("fresh".to_string(), known("same", ago(5)));
-        read.insert("changed".to_string(), known("before", ago(5)));
-        read.insert("unlisted".to_string(), known("same", ago(5)));
+        read.insert("fresh".to_string(), known(Vec::new(), "same", ago(5)));
+        read.insert("changed".to_string(), known(Vec::new(), "before", ago(5)));
+        read.insert("unlisted".to_string(), known(Vec::new(), "same", ago(5)));
         let signatures = ["a", "b", "c", "d", "e", "fresh", "changed", "new"]
             .map(|id| {
                 let open = if id == "changed" { "after" } else { "same" };
@@ -1698,6 +1858,74 @@ mod tests {
             .map(|(id, _)| id)
             .collect();
         assert_eq!(due, ["changed", "new", "a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_workspace_github_did_not_answer_for_is_read_again_once_it_lists_the_open_prs() {
+        let cut = |seconds: u64| {
+            let failure = PrReadFailure {
+                error: "no network".into(),
+                since: now(),
+                read_at: None,
+            };
+            let unread = PrInfo {
+                read_failure: Some(failure),
+                ..pr("web", "OPEN")
+            };
+            let at = Instant::now() - Duration::from_secs(seconds);
+            known(vec![unread], "same", at)
+        };
+        let known = HashMap::from([("before".to_string(), cut(90)), ("just now".into(), cut(5))]);
+        let due = |open: Option<&str>| -> Vec<String> {
+            let signatures = ["before", "just now"].map(|id| (id.into(), open.map(String::from)));
+            due_reads(signatures.into(), &known)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        };
+        assert!(due(None).is_empty(), "it still does not answer");
+        assert_eq!(due(Some("same")), ["before"], "and not at each round");
+    }
+
+    #[test]
+    fn the_answer_that_stands_in_is_the_last_one_given_of_that_branch() {
+        let told =
+            |last: Option<Known>| unanswered(Forge::Github, pr("web", ""), last, "cut".into());
+        let at = Instant::now();
+        let answered = known(vec![pr("api", "OPEN"), pr("web", "MERGED")], "", at);
+        let first = told(Some(answered.clone()));
+        let failure = first.read_failure.clone().unwrap();
+        assert_eq!(first.state.as_deref(), Some("MERGED"));
+        assert_eq!(failure.read_at, Some(answered.read_at), "as of then");
+        assert_eq!(
+            first.merge_blocker, None,
+            "merged, nothing offers to merge it"
+        );
+        // Still cut: since the first failure, and as of the same answer.
+        let again = told(Some(known(vec![first], "", at)));
+        assert_eq!(again.read_failure, Some(failure));
+        // The worktree has changed branch since, or was never read.
+        let other = PrInfo {
+            branch: "other".into(),
+            ..pr("web", "OPEN")
+        };
+        for never in [None, Some(known(vec![other], "", at))] {
+            assert_eq!(told(never).read_failure.unwrap().read_at, None);
+        }
+    }
+
+    #[test]
+    fn a_read_never_takes_the_place_of_one_that_began_after_it() {
+        let reads = Reads::default();
+        let began = Instant::now();
+        let kept = |state: &str, at: Instant| {
+            reads.keep("w", &[pr("web", state)], at);
+            reads.of("w").unwrap().prs[0].state.clone().unwrap()
+        };
+        assert_eq!(kept("MERGED", began), "MERGED");
+        let before = began - Duration::from_secs(5);
+        assert_eq!(kept("OPEN", before), "MERGED", "it only ended later");
+        assert_eq!(kept("CLOSED", began + Duration::from_secs(5)), "CLOSED");
     }
 
     #[test]
@@ -1978,20 +2206,59 @@ refs/heads/local-only\0.\0refs/heads/main";
 
     /// A `gh` that answers `[]` after a moment, logging how many copies of it run at its start.
     fn counting_gh(dir: &Path) -> ShellEnv {
-        let script = dir.join("gh");
-        std::fs::write(
-            &script,
-            "#!/bin/sh\nrunning=\"$(dirname \"$0\")/running\"\nmkdir -p \"$running\"\n\
+        fake_gh(
+            dir,
+            "running=\"$(dirname \"$0\")/running\"\nmkdir -p \"$running\"\n\
              touch \"$running/$$\"\nls \"$running\" | wc -l >> \"$(dirname \"$0\")/counts\"\n\
-             sleep 0.3\nrm \"$running/$$\"\necho '[]'\n",
+             sleep 0.3\nrm \"$running/$$\"\necho '[]'",
         )
-        .unwrap();
+    }
+
+    fn fake_gh(dir: &Path, script: &str) -> ShellEnv {
+        let gh = dir.join("gh");
+        std::fs::write(&gh, format!("#!/bin/sh\n{script}\n")).unwrap();
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let env = ShellEnv::new();
         let path = format!("{}:/usr/bin:/bin", dir.display());
         env.set_vars([("PATH".to_string(), path)].into());
         env
+    }
+
+    #[tokio::test]
+    async fn a_read_that_fails_says_why_and_a_repo_on_no_forge_has_no_pull_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = fake_gh(
+            dir.path(),
+            r#"case "$1" in
+  cut) echo "error connecting to api.github.com" >&2
+       echo "check your internet connection or https://githubstatus.com" >&2; exit 1 ;;
+  signed-out) echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4 ;;
+  mute) exit 1 ;;
+  elsewhere) echo "none of the git remotes configured for this repository point to a known GitHub host." >&2; exit 1 ;;
+esac"#,
+        );
+        let read = async |case: &str| gh_json(&env, dir.path(), &[case]).await;
+        assert_eq!(
+            read("cut").await.unwrap_err(),
+            "error connecting to api.github.com: \
+             check your internet connection or https://githubstatus.com"
+        );
+        assert_eq!(
+            read("signed-out").await.unwrap_err(),
+            crate::github::NOT_CONNECTED
+        );
+        assert!(read("mute").await.is_err());
+        assert_eq!(read("elsewhere").await, Ok(Vec::new()));
+        let none = ShellEnv::new();
+        none.set_vars([("PATH".to_string(), "/nowhere".to_string())].into());
+        assert_eq!(
+            gh_json(&none, dir.path(), &["cut"]).await.unwrap_err(),
+            crate::github::NOT_CONNECTED
+        );
+        let gone = dir.path().join("gone");
+        let why = gh_json(&env, &gone, &["cut"]).await.unwrap_err();
+        assert!(why.starts_with("the clone is no longer in"), "{why}");
     }
 
     #[tokio::test]
@@ -2003,7 +2270,7 @@ refs/heads/local-only\0.\0refs/heads/main";
         assert!(
             answers
                 .iter()
-                .all(|answer| answer.as_deref() == Some(&[][..]))
+                .all(|answer| answer.as_deref() == Ok(&[][..]))
         );
         let counts = std::fs::read_to_string(dir.path().join("counts")).unwrap();
         let most = counts

@@ -118,10 +118,11 @@ import { DevServicesDialog } from "./DevServicesDialog";
 import { WorkspaceShareDialog } from "./WorkspaceShareDialog";
 import { SectionIcon } from "./SectionIcon";
 import { SectionReposDialog, type SectionReposAction } from "./SectionReposDialog";
-import { useInbox } from "@/state/inbox";
+import { useInboxCount } from "@/state/inbox";
 import { chatIdsOf, pendingCount, shareIndicator } from "@/lib/workspaceShare";
 import { useWorkspaceShares } from "@/state/workspaceShares";
 import { PR_STATUS_LABEL, prSummary, prSummaryTitle, type PrStatusKind } from "@/lib/prSummary";
+import { lastingFailure, prUnknown, readFailureText } from "@/lib/prs";
 import { useForge } from "@/state/gitlab";
 import { useWorkspacePrs } from "@/state/workspacePrs";
 import { TransferDialog } from "./TransferDialog";
@@ -1548,7 +1549,7 @@ const PR_GLYPH: Record<PrStatusKind, [typeof GitPullRequest, string]> = {
 /**
  * The workspace's pull requests: the most urgent state's glyph and the number of its PR, `+N` for
  * the others. A click opens the PR on GitHub, or with several a menu of them; the row itself is not
- * selected.
+ * selected. A question mark when it shows none and GitHub, for more than a moment, could not say.
  */
 function RowPrs({ workspaceId }: { workspaceId: string }) {
   const shown = useApp((s) => !!s.appearance?.sidebar_pr_status);
@@ -1556,10 +1557,20 @@ function RowPrs({ workspaceId }: { workspaceId: string }) {
   const summary = useMemo(() => prSummary(prs), [prs]);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const words = forgeWords(useForge());
-  if (!shown || !summary) return null;
+  if (!shown) return null;
+  if (!summary) {
+    const failure = lastingFailure((prs ?? []).filter(prUnknown), Date.now());
+    const title = failure && `Its ${words.shorts} could not be read: ${failure.error}`;
+    return title ? (
+      <span role="img" aria-label={title} title={title} data-testid="row-prs-unread" className="inline-flex shrink-0 items-center text-[10.5px] leading-none text-faint">
+        <GitPullRequest size={12} />?
+      </span>
+    ) : null;
+  }
   const [Glyph, tone] = PR_GLYPH[summary.kind];
   const first = summary.prs[0]!.pr;
   const others = summary.prs.length - 1;
+  const unread = (prs ?? []).map(readFailureText).find(Boolean);
   const open = (event: React.MouseEvent | React.KeyboardEvent) => {
     event.stopPropagation();
     event.preventDefault();
@@ -1587,7 +1598,7 @@ function RowPrs({ workspaceId }: { workspaceId: string }) {
         role="link"
         tabIndex={0}
         aria-label={`${words.shorts}: ${PR_STATUS_LABEL[summary.kind]}`}
-        title={`${others === 0 ? "Open it" : "Open one"} on ${words.name}\n${prSummaryTitle(summary, words.number)}`}
+        title={[`${others === 0 ? "Open it" : "Open one"} on ${words.name}`, prSummaryTitle(summary, words.number), unread].filter(Boolean).join("\n")}
         onClick={open}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") open(event);
@@ -1691,7 +1702,7 @@ function PageEntry({
 
 /** What waits for the user, every workspace together (docs/adr/inbox.md). */
 function InboxEntry({ selected }: { selected: boolean }) {
-  const count = useInbox().length;
+  const count = useInboxCount();
   return (
     <PageEntry page="inbox" icon={Inbox} label="Inbox" title={`What waits for you, in every workspace (${labelOf("inbox.show")})`} selected={selected} lit={count > 0}>
       {count > 0 && (

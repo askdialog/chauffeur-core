@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { PowerState, UpdateStatus } from "@chauffeur/protocol";
-import { idleForRestart, plannedRestart, restartWarning, updateCard, upToDate, updating, waitingForIdle } from "./update";
+import { idleForRestart, nothingNewer, plannedRestart, restartWarning, updateCard, updating, waitingForIdle } from "./update";
 
 const status = (over: Partial<UpdateStatus>): UpdateStatus => ({
   current: "0.9.0",
@@ -94,9 +94,8 @@ describe("restart when idle", () => {
   });
 });
 
-describe("upToDate", () => {
-  test("says the version when nothing newer is published, and nothing when an update is offered", () => {
-    expect(upToDate(status({ current: "0.40.0", available: null }))).toBe("Chauffeur 0.40.0 is up to date.");
-    expect(upToDate(status({ available: "0.41.0" }))).toBeNull();
-  });
+test("up to date only once the releases were read", () => {
+  const releases_url = "https://github.com/acme/chauffeur/releases";
+  expect(nothingNewer(status({ current: "0.40.0", available: null, releases_url }))).toBe("Chauffeur 0.40.0 is up to date.");
+  expect(nothingNewer(status({ current: "0.40.0", available: null, releases_url: null }))).toBe("Chauffeur 0.40.0 was built without a release repository: it has no updates.");
 });

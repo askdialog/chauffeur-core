@@ -1065,7 +1065,7 @@ pub struct PowerState {
 }
 
 /// A newer packaged Chauffeur and where its installation stands (`update.status`). A build from
-/// source, or a daemon that could not ask GitHub (no `gh`, no network, no access), has none.
+/// source has none.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Default)]
 #[ts(export)]
 pub struct UpdateStatus {
@@ -1077,9 +1077,14 @@ pub struct UpdateStatus {
     /// Why the last installation failed.
     pub error: Option<String>,
     /// The page of this build's published releases; none for a build without a release
-    /// repository (`CHAUFFEUR_RELEASE_REPO`).
+    /// repository (`CHAUFFEUR_RELEASE_REPO`), which looks for no updates.
     #[serde(default)]
     pub releases_url: Option<String>,
+    /// Why the last look for a newer version failed (no `gh`, no network, no access): `available`
+    /// is then as of the one before. None once GitHub answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub check_error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq, Default)]

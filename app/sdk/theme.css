@@ -18,12 +18,15 @@
   --color-fg: #e4e4e7;
   --color-muted: #a0a0a8;
   --color-faint: #91919b;
-  --color-accent: #7b83f6;
-  --color-accent-strong: #6670f0;
+  /* A tone (accent, working, attention, danger, success) is a text, an icon or a line: it reads at 4.5:1
+     on a 15% tint of itself. White is written on a -strong one, and on its -hover under the mouse. */
+  --color-accent: #8d94f7;
+  --color-accent-strong: #5a61db;
+  --color-accent-hover: #6068e6;
   --color-working: #58a6ff;
   --color-attention: #f0b545;
-  --color-danger: #f06363;
+  --color-danger: #f27474;
   --color-success: #4cc38a;
-  --color-success-strong: #238636;
-  --color-success-hover: #2ea043;
+  --color-success-strong: #1f7a31;
+  --color-success-hover: #238636;
 }

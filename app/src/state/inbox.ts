@@ -6,7 +6,7 @@ import { useMemo } from "react";
 import { create } from "zustand";
 import { bannerText, plainText } from "@/lib/bannerText";
 import { workspaceName } from "@/lib/format";
-import { canPutOff, type ChatInboxItem, conversationOf, type InboxItem, inboxOf, isBack, minutesText, type ProposalItem, remindedOf, reminderKey } from "@/lib/inbox";
+import { canPutOff, type ChatInboxItem, conversationOf, inboxCount, type InboxItem, inboxOf, isBack, minutesText, type ProposalItem, remindedOf, reminderKey } from "@/lib/inbox";
 import { momentText } from "@/lib/later";
 import { excerpt } from "@/lib/mentions";
 import { errorMessage } from "@/lib/rpc";
@@ -30,6 +30,7 @@ import {
 import { type Listed, useReadListed, useSaid } from "./said";
 
 export const useInbox = () => useApp(inboxOf);
+export const useInboxCount = () => useApp(inboxCount);
 
 // --- what an item says ---
 

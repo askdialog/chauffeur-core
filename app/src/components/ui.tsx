@@ -28,10 +28,10 @@ export function Button({ variant = "secondary", size = "md", busy, className, ch
           : size === "sm"
             ? "h-6 gap-1.5 rounded-md px-2 text-[12px]"
             : "h-7 gap-1.5 rounded-md px-2.5 text-[12.5px]",
-        variant === "primary" && "bg-accent-strong text-white hover:bg-accent",
+        variant === "primary" && "bg-accent-strong text-white hover:bg-accent-hover",
         variant === "secondary" && "bg-raised text-fg border border-line hover:bg-hover hover:border-line-strong",
         variant === "ghost" && "text-muted hover:text-fg hover:bg-hover",
-        variant === "danger" && "bg-danger/15 text-danger border border-danger/30 hover:bg-danger/25",
+        variant === "danger" && "bg-danger/10 text-danger border border-danger/30 hover:bg-danger/15 hover:border-danger/50",
         variant === "success" && "bg-success-strong text-white hover:bg-success-hover",
         className,
       )}
@@ -288,7 +288,11 @@ export function Modal({
           )}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
-        {footer && <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-4 py-2.5">{footer}</div>}
+        {footer && (
+          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-4 py-2.5" data-keep-clear>
+            {footer}
+          </div>
+        )}
       </div>
     </div>,
     document.body,

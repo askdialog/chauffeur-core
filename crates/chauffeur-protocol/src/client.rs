@@ -3941,9 +3941,30 @@ pub struct PrInfo {
     #[serde(default)]
     pub can_merge: Option<bool>,
     /// What else the forge says stands in the way of merging it now, in a few words ("threads to
-    /// resolve"): GitLab's merge status beyond checks, review and conflicts; none otherwise.
+    /// resolve"): GitLab's merge status beyond checks, review and conflicts; or that the forge no
+    /// longer answers, for a client that does not read `read_failure`; none otherwise.
     #[serde(default)]
     pub merge_blocker: Option<String>,
+    /// The forge did not answer when last asked; none when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub read_failure: Option<PrReadFailure>,
+}
+
+/// The forge could not be asked for a worktree's pull request: no network, signed out, no access.
+/// What it last answered stands meanwhile.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct PrReadFailure {
+    /// Why, for the user.
+    pub error: String,
+    /// RFC 3339: the first of the reads that failed in a row.
+    pub since: String,
+    /// RFC 3339: when it last answered. The pull request told, or that there is none, is as of
+    /// then; absent when it never did: whether there is one is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub read_at: Option<String>,
 }
 
 /// How a pull request is merged.

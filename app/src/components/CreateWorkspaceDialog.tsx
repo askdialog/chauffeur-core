@@ -1148,7 +1148,7 @@ function SharePreviewCard({ preview }: { preview: WorkspaceSharePreview }) {
   const pushed = preview.last_push_at ? relativeTime(new Date(preview.last_push_at).toISOString()) : "";
   return (
     <div className="flex items-start gap-2.5" data-testid="share-preview">
-      <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full bg-accent/25 text-[11px] font-semibold text-accent">
+      <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full bg-accent/15 text-[11px] font-semibold text-accent">
         {owner.slice(0, 1).toUpperCase()}
       </span>
       <div className="min-w-0 text-[12.5px]">
