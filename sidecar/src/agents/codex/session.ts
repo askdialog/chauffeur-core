@@ -26,7 +26,6 @@ import {
   type RequestResponse,
   type SessionStartParams,
   type SessionStartResult,
-  type TurnRemedy,
 } from "../../protocol.ts";
 import { RpcError, type RpcId } from "../../rpc/peer.ts";
 import { CODEX_APP_SERVER_VERSION, SIDECAR_VERSION } from "../../version.ts";
@@ -229,7 +228,7 @@ export class CodexSession implements AgentSession {
       });
       server = this.deps.spawn({
         executable,
-        args: appServerArgs(hook),
+        args: appServerArgs(hook, !!this.params.automation),
         cwd: this.params.cwd,
         env,
         log: this.host.log,
@@ -670,7 +669,7 @@ export class CodexSession implements AgentSession {
           if (wait.signal.aborted) this.endTurnLocally("interrupted", null);
           // OpenAI offers a new model only to a Codex recent enough for it.
           else if (error instanceof ModelMissing) {
-            this.endTurnLocally("error", `${model} is not in this Codex's model catalog: a newer Codex may offer it. Update Codex, then resend your message, or select another model before resending.`, false, "update_codex");
+            this.endTurnLocally("error", `${model} is not in this Codex's model catalog: a newer Codex may offer it. Update Codex, then resend your message, or select another model before resending.`, false, { remedy: "update_codex", unavailable: "not_offered" });
           } else {
             this.endTurnLocally("error", `Codex could not confirm ${model} in its model catalog. Resend your message to retry, or select another model before resending.`);
           }
@@ -1139,11 +1138,11 @@ export class CodexSession implements AgentSession {
     this.emit({ type: "turn_started" });
   }
 
-  private endTurnLocally(outcome: "error" | "interrupted", error: string | null, force = false, remedy?: TurnRemedy): void {
+  private endTurnLocally(outcome: "error" | "interrupted", error: string | null, force = false, more: Pick<TurnEnded, "remedy" | "unavailable"> = {}): void {
     this.busy = false;
     this.activeTurnId = null;
     this.turnStarting = false;
-    const event: ChatEvent = { type: "turn_ended", outcome, duration_ms: null, cost_usd: null, context_tokens: null, error, ...(remedy ? { remedy } : {}) };
+    const event: ChatEvent = { type: "turn_ended", outcome, duration_ms: null, cost_usd: null, context_tokens: null, error, ...more };
     if (force) this.host.emit(event);
     else this.emit(event);
   }

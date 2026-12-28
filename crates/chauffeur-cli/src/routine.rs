@@ -2,6 +2,7 @@
 //! Inside a routine's workspace, the routine is that workspace's by default.
 use crate::client::Client;
 use chauffeur_protocol::client::{ClientCall, EmptyParams};
+use chauffeur_protocol::model::AgentKind;
 use chauffeur_protocol::routines::*;
 use clap::Subcommand;
 use std::io::Read;
@@ -41,6 +42,9 @@ pub enum Action {
         routine: String,
     },
     /// Save a new version of a routine's file, read from a file or stdin (`-`).
+    ///
+    /// Its `fallbacks`, three at most, are the models to use in that order when its own is not
+    /// available: `fallbacks = [{ agent = "codex", model = "gpt-6.3-astra", effort = "high" }]`.
     Edit {
         #[arg(env = "CHAUFFEUR_WORKSPACE_ID")]
         routine: String,
@@ -162,9 +166,24 @@ fn line(routine: &RoutineInfo) -> String {
     )
 }
 
+/// "claude claude-sonnet-5-6", or the agent alone on its default model.
+fn model(agent: AgentKind, model: Option<&str>) -> String {
+    let parts: Vec<&str> = std::iter::once(agent.as_str()).chain(model).collect();
+    parts.join(" ")
+}
+
 fn details(routine: &RoutineInfo) -> String {
     let mut out = line(routine);
     out.push_str(&format!("\n  workspace {}", routine.workspace_id));
+    let spec = &routine.spec;
+    if !spec.fallbacks.is_empty() {
+        let then = spec.fallbacks.iter();
+        let then = then.map(|f| model(f.agent, f.model.as_deref()));
+        let models: Vec<String> = std::iter::once(model(spec.agent, spec.model.as_deref()))
+            .chain(then)
+            .collect();
+        out.push_str(&format!("\n  runs on {}", models.join(", then ")));
+    }
     if let Some(run) = &routine.last_run {
         out.push_str(&format!(
             "\n  last run {} ({}), chat {}",
@@ -172,6 +191,9 @@ fn details(routine: &RoutineInfo) -> String {
             run.status.map(|s| s.as_str()).unwrap_or("deleted"),
             run.chat_id
         ));
+        for said in run_models(run) {
+            out.push_str(&format!("\n    {said}"));
+        }
     }
     if let Some(error) = &routine.error {
         out.push_str(&format!("\n  last scheduled run failed: {error}"));
@@ -223,6 +245,19 @@ fn run_line(run: &RoutineRun) -> String {
     )
 }
 
+/// What a run says of its model, when it is not the routine's first or it stopped for lack of it.
+fn run_models(run: &RoutineRun) -> Vec<String> {
+    let next = run.stopped.as_ref().map(|stopped| {
+        let next = &stopped.next;
+        format!(
+            "{} The app runs it again with {}.",
+            stopped.why,
+            model(next.agent, next.model.as_deref())
+        )
+    });
+    run.fallback.iter().cloned().chain(next).collect()
+}
+
 fn print_or<T: serde::Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) {
     match json {
         true => println!(
@@ -237,6 +272,7 @@ fn history_text(result: &RoutineHistory) -> String {
     let mut out = Vec::new();
     for run in &result.runs {
         out.push(run_line(run));
+        out.extend(run_models(run).iter().map(|said| format!("    {said}")));
         if let Some(text) = &run.last_text {
             out.extend(text.lines().map(|l| format!("    {l}")));
         }
@@ -448,4 +484,48 @@ pub async fn run(client: &mut Client, action: Action, json: bool) -> anyhow::Res
     let result: RoutineInfo = client.call(call).await?;
     print_or(json, &result, || line(&result));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_routine_and_its_runs_say_which_models_they_use_and_why() {
+        let run = serde_json::json!({
+            "chat_id": "c1", "version": 2, "trigger": "schedule", "started_at": "2026-12-27T08:00:00Z",
+            "status": "idle", "closed": false, "last_text": "Nothing new.",
+            "fallback": "Used GPT-6.3 Astra: Claude's weekly limit is reached",
+            "stopped": { "why": "This run had already made changes.", "next": { "agent": "vibe" } },
+        });
+        let mut routine = serde_json::json!({
+            "id": "r1", "workspace_id": "w1", "refine_chat": null, "source_chat": null, "state": "active",
+            "version": 2, "file": "name = 'Triage'", "next_run_at": null, "pending": false,
+            "last_run": run, "error": null, "created_at": "2026-12-01T08:00:00Z",
+            "spec": {
+                "name": "Triage", "prompt": "Triage", "model": "claude-sonnet-5-6",
+                "fallbacks": [{ "agent": "codex", "model": "gpt-6.3-astra" }, { "agent": "vibe" }],
+            },
+        });
+        let shown = |routine: &serde_json::Value| {
+            details(&serde_json::from_value(routine.clone()).unwrap())
+        };
+        let says = shown(&routine);
+        for part in [
+            "\n  runs on claude claude-sonnet-5-6, then codex gpt-6.3-astra, then vibe\n",
+            "\n    Used GPT-6.3 Astra: Claude's weekly limit is reached\n",
+            "\n    This run had already made changes. The app runs it again with vibe.\n",
+        ] {
+            assert!(says.contains(part), "{says}");
+        }
+        let history = serde_json::json!({ "versions": [], "runs": [run] });
+        let history = history_text(&serde_json::from_value(history).unwrap());
+        assert!(
+            history.contains("    Used GPT-6.3 Astra: Claude's weekly limit is reached\n"),
+            "{history}"
+        );
+        routine["spec"]["fallbacks"] = serde_json::json!([]);
+        routine["last_run"] = serde_json::Value::Null;
+        assert!(!shown(&routine).contains("runs on"));
+    }
 }

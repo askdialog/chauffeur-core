@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { ChatInfo, ReviewSubject, RoutineInfo, RoutineRun, WorkspaceInfo } from "@chauffeur/protocol";
-import { couldNotRun, firstWords, lastResult, listed, nextRun, reviewResult, runState, runText, stateLabel, writerState } from "./automations";
+import type { AgentModels, ChatInfo, ReviewSubject, RoutineInfo, RoutineRun, WorkspaceInfo } from "@chauffeur/protocol";
+import { couldNotRun, firstWords, lastResult, listed, modelsText, nextRun, reviewResult, runState, runText, sameModels, stateLabel, waitingToGoOn, writerState } from "./automations";
 
 /** Sunday 27 December 2026, 09:00, the user's time. */
 const NOW = new Date(2026, 11, 27, 9);
@@ -10,6 +10,45 @@ const chat = (more: Partial<ChatInfo> = {}) => ({ id: "c", status: "idle", runni
 const routine = (more: Partial<RoutineInfo> = {}) =>
   ({ id: "r", workspace_id: "w", state: "active", pending: false, error: null, last_run: null, next_run_at: null, spec: { name: "Triage", prompt: "" }, ...more }) as RoutineInfo;
 const subject = (state: ReviewSubject["state"]) => ({ state }) as ReviewSubject;
+
+describe("the models of an automation", () => {
+  const model = (id: string, name: string, more = {}) => ({ id, name, resolved: null, description: "", efforts: [], default_effort: null, supports_fast: false, is_default: false, ...more });
+  const CATALOG: AgentModels[] = [
+    { agent: "claude", error: null, models: [model("claude-sonnet-5-6", "Sonnet 5.6", { is_default: true })] },
+    { agent: "codex", error: null, models: [model("gpt-6.3-astra", "GPT-6.3 Astra")] },
+  ];
+  const sonnet = { agent: "claude" as const, model: "claude-sonnet-5-6" };
+  const astra = { agent: "codex" as const, model: "gpt-6.3-astra", effort: "high" };
+
+  test("they are named as in the menu, in the order they are tried", () => {
+    expect(modelsText(CATALOG, { ...sonnet, fallbacks: [] })).toBe("Sonnet 5.6");
+    expect(modelsText(CATALOG, { ...sonnet, effort: "xhigh", fallbacks: [astra] })).toBe("Sonnet 5.6 · Extra high, then GPT-6.3 Astra");
+    expect(modelsText(CATALOG, { agent: "claude", fallbacks: [astra, { agent: "vibe" }] })).toBe("Sonnet 5.6, then GPT-6.3 Astra, then Mistral Vibe default");
+    // One its agent does not offer any more has no other name.
+    expect(modelsText(CATALOG, { agent: "claude", model: "claude-opus-4", fallbacks: [] })).toBe("claude-opus-4");
+  });
+
+  test("until the menu is read, their agents name them, never an identifier", () => {
+    expect(modelsText(null, { ...sonnet, effort: "low", fallbacks: [astra] })).toBe("Claude · Low, then Codex");
+  });
+
+  test("two lists are the same in the same order only", () => {
+    expect(sameModels([sonnet, astra], [{ ...sonnet }, { ...astra }])).toBe(true);
+    for (const other of [[astra, sonnet], [sonnet], [sonnet, { ...astra, effort: "low" }], [sonnet, { ...astra, effort: undefined }]]) {
+      expect(sameModels([sonnet, astra], other)).toBe(false);
+    }
+  });
+
+  test("a run waits to go on with the next only while it is stopped", () => {
+    const stopped = { why: "It had already made changes.", next: astra };
+    expect(waitingToGoOn(run({ stopped }), chat({ last_turn_error: "Its limit is reached" }))).toEqual(stopped);
+    // The user wrote there since, or its agent works again.
+    expect(waitingToGoOn(run({ stopped }), chat({ status: "working" }))).toBeNull();
+    expect(waitingToGoOn(run({ stopped }), chat())).toBeNull();
+    expect(waitingToGoOn(run(), chat({ last_turn_error: "Its limit is reached" }))).toBeNull();
+    expect(waitingToGoOn(null, undefined)).toBeNull();
+  });
+});
 
 describe("where a run stands", () => {
   test("it waits, works, failed or is done, as its conversation says", () => {

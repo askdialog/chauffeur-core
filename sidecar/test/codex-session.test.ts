@@ -569,6 +569,7 @@ describe("turns and messages", () => {
     expect(server.sent("turn/start")).toEqual([]);
     expect(host.events.at(-1)).toMatchObject({ type: "turn_ended", outcome: "error", error: expect.stringContaining("could not confirm gpt-6.2-sol") });
     expect(host.events.at(-1)).not.toHaveProperty("remedy");
+    expect(host.events.at(-1)).not.toHaveProperty("unavailable");
 
     server.handlers["model/list"] = () => ({ data: [{ model: "gpt-6.2-sol" }], nextCursor: null });
     session.send("go", [], "retry");
@@ -589,6 +590,7 @@ describe("turns and messages", () => {
       outcome: "error",
       error: expect.stringContaining("gpt-6.2-sol is not in this Codex's model catalog"),
       remedy: "update_codex",
+      unavailable: "not_offered",
     });
     expect(server.sent("turn/start")).toEqual([]);
     server.models = [{ model: "gpt-6-luna" }];
@@ -966,6 +968,13 @@ describe("approvals", () => {
     expect(await no).toEqual({ decision: "decline" });
     await flush();
     expect(server.sent("turn/steer")).toEqual([expect.objectContaining({ input: [expect.objectContaining({ text: "I declined that: Keep the build folder" })] })]);
+  });
+
+  test("a routine's run has its MCP tools go by the hook too, with its guard", async () => {
+    const automation = { protected_branches: ["main"], trees: [], lifted_by: [] };
+    const { server, hookSetup } = await started({ automation });
+    expect(hookSetup).toEqual({ clones: [], automation });
+    expect(server.options.args[1]).toContain('matcher="^(Bash|apply_patch|mcp__.*)$"');
   });
 
   test("the hook is given the workspace's board, and a patch of it is refused rather than put to the user", async () => {

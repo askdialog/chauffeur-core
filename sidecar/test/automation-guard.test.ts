@@ -121,7 +121,9 @@ describe("the guard of a routine's run", () => {
     for (const tool of ["mcp__github__merge_pull_request", "mcp__claude_ai_Linear__MergePullRequest", "mcp__claude_ai_Linear__EnablePullRequestAutoMerge"]) {
       expect([tool, automationToolRefusal(tool, guard) !== undefined]).toEqual([tool, true]);
     }
-    for (const tool of ["Bash", "mcp__chauffeur__propose_change", "mcp__slack__send_message", "mcp__linear__create_issue", "mcp__github__get_pull_request", "mcp__github__create_pull_request_review", "mcp__linear__PostPullRequestComment"]) {
+    for (const tool of ["Bash", "mcp__chauffeur__propose_change", "mcp__slack__send_message", "mcp__linear__create_issue", "mcp__github__get_pull_request", "mcp__github__create_pull_request_review", "mcp__linear__PostPullRequestComment",
+      // The plural reads: Codex and Vibe do not say which tools their servers mark read-only.
+      "mcp__forge__open_pull_requests", "mcp__gitlab__list_open_merge_requests", "mcp__gitlab__list_merge_requests", "mcp__linear__ListMergedPullRequests"]) {
       expect([tool, automationToolRefusal(tool, guard)]).toEqual([tool, undefined]);
     }
     expect(automationToolRefusal("mcp__github__create_pull_request", guard, true)).toBeUndefined();
@@ -169,11 +171,11 @@ describe("a run in a real repository", () => {
       }
       return undefined;
     };
-    const readOnly = async (tool: string) => tool === "mcp__forge__open_pull_requests";
+    const readOnly = async (tool: string) => tool === "mcp__forge__find_open_pull_request";
     const run = buildHooks(host, undefined, undefined, undefined, undefined, undefined, readOnly, guard);
     expect(await ask(run, "Bash", { command: "gh pr create --fill" })).toBe(PROPOSE_DENIAL);
     expect(await ask(run, "mcp__github__create_pull_request", {})).toBe(PROPOSE_DENIAL);
-    expect(await ask(run, "mcp__forge__open_pull_requests", {})).toBeUndefined();
+    expect(await ask(run, "mcp__forge__find_open_pull_request", {})).toBeUndefined();
     expect(await ask(run, "Bash", { command: "git status" })).toBeUndefined();
     expect(await ask(buildHooks(host), "Bash", { command: "gh pr create --fill" })).toBeUndefined();
 
@@ -183,6 +185,11 @@ describe("a run in a real repository", () => {
     const payload = JSON.stringify({ tool_name: "Bash", tool_input: { command: "git push" }, cwd: join(dir, "web") });
     expect(preToolUseAnswer(payload, setup)).toContain("propose_change");
     expect(preToolUseAnswer(payload, { clones: [] })).toBeUndefined();
+    // An MCP tool is told by its name: a `command` of its own is none of the shell's.
+    const tool = (name: string) => JSON.stringify({ tool_name: name, tool_input: { command: "git push" }, cwd: join(dir, "web") });
+    expect(preToolUseAnswer(tool("mcp__github__create_pull_request"), setup)).toContain("propose_change");
+    expect(preToolUseAnswer(tool("mcp__github__merge_pull_request"), setup)).toContain("merging a pull request");
+    expect(preToolUseAnswer(tool("mcp__linear__save_issue"), setup)).toBeUndefined();
 
     const context = { mode: "bypass_permissions" as const, readOnly: false, designDir: undefined, cwd: "/w", roots: ["/w"], clones: [] };
     const push = { name: "bash", kind: "execute", title: "git push", command: "git push", paths: [] } as never;

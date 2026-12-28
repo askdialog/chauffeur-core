@@ -160,6 +160,34 @@ test("Codex keeps the reset count independent of capped details and preserves ex
   expect(server?.closed).toBe(true);
 });
 
+test("Codex is signed out without a login only: an API key or another provider has no plan to read", async () => {
+  const read = (account: unknown, requiresOpenaiAuth: boolean, refusal: string) =>
+    readCodexUsage({
+      spawn: (options) => {
+        const server = new FakeAppServer(options);
+        server.account = { account, requiresOpenaiAuth, workspaceRouting: null };
+        server.handlers["account/rateLimits/read"] = () => {
+          throw new Error(refusal);
+        };
+        return server;
+      },
+      resolveExecutable: () => "/usr/local/bin/codex",
+      baseEnv: {},
+      hookCommand: () => HOOK,
+    }, silentLogger);
+  const nothing = { plan: null, windows: [], extra_usage: null };
+  // What Codex 0.180.0 answers to an API key.
+  const noPlan = "chatgpt authentication required to read rate limits";
+  expect(await read({ type: "apiKey" }, true, noPlan)).toEqual({ ...nothing, signed_out: null });
+  expect(await read({ type: "amazonBedrock", usesCodexManagedCredentials: false }, false, noPlan)).toEqual({ ...nothing, signed_out: null });
+  expect(await read(null, false, noPlan)).toEqual({ ...nothing, signed_out: null });
+  expect(await read(null, true, noPlan)).toEqual({ ...nothing, signed_out: "Codex is not logged in" });
+  const chatgpt = { type: "chatgpt", email: null, planType: "plus", workspaceName: null };
+  expect(await read(chatgpt, true, "401 Unauthorized")).toEqual({ ...nothing, signed_out: "401 Unauthorized" });
+  // A read that failed otherwise says nothing of the login.
+  await expect(read(chatgpt, true, "no answer")).rejects.toThrow("no answer");
+});
+
 test("Codex without a `codex` to run reads as not installed, without starting anything", async () => {
   const result = await readCodexUsage({
     spawn: () => {

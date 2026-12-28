@@ -1,10 +1,10 @@
 // What the list of the automations and the page of one share.
 
-import type { RoutineInfo } from "@chauffeur/protocol";
+import type { AgentModels, RoutineInfo } from "@chauffeur/protocol";
 import { ArrowLeft, Check, CircleDashed, CircleDot, CircleSlash, type LucideIcon, MessageCircleQuestion, Pencil, Unplug, X } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import type { Result } from "@/lib/automations";
-import { showPage } from "@/state/app";
+import { loadModels, showPage, useApp } from "@/state/app";
 import { cx, Spinner } from "../ui";
 
 const ICONS: Record<Exclude<Result["state"], "works">, [LucideIcon, string]> = {
@@ -22,6 +22,15 @@ export function RunIcon({ state, size, className }: { state: Result["state"]; si
   if (state === "works") return <Spinner size={size} className={cx("shrink-0 text-working", className)} />;
   const [Icon, tone] = ICONS[state];
   return <Icon size={size} className={cx("shrink-0", tone, className)} />;
+}
+
+/** The names of this machine's models, where a run runs: read once something shows them. */
+export function useModelNames(): AgentModels[] | null {
+  const catalog = useApp((s) => s.models);
+  useEffect(() => {
+    if (!catalog) void loadModels();
+  }, [catalog]);
+  return catalog;
 }
 
 /** Starts the header of a page the list leads to. */

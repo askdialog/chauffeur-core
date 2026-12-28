@@ -225,6 +225,20 @@ CREATE TABLE IF NOT EXISTS routine_runs (
     trigger TEXT NOT NULL,
     started_at TEXT NOT NULL
 );
+-- Which of its models a run is on, for a routine that has others to fall back on
+-- (docs/adr/routine-fallback-models.md).
+CREATE TABLE IF NOT EXISTS routine_run_models (
+    chat_id TEXT PRIMARY KEY,
+    model TEXT NOT NULL,
+    -- What the repos held as it started, to tell whether it changed anything.
+    before TEXT,
+    -- Whether it went on by itself with another one already.
+    went_on INTEGER NOT NULL DEFAULT 0,
+    -- The one it can go on with if the user says so, once it stopped, and why.
+    offered TEXT,
+    -- What becomes of it, while it is between two models: a restart takes it up.
+    under_way TEXT
+);
 -- What the runs propose to change (docs/adr/automations-propose.md), one at a time: it waits for
 -- the user, then, answered with no `decided_at` yet, for their answer to reach the run.
 CREATE TABLE IF NOT EXISTS routine_proposals (

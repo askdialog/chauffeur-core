@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import type { Board, BoardStep, BoardUpdateParams, ChatEvent, RoutineHistory, RoutineInfo, RoutineRun } from "@chauffeur/protocol";
+import type { AgentModels, Board, BoardStep, BoardUpdateParams, ChatEvent, RoutineHistory, RoutineInfo, RoutineModel, RoutineRun, RoutineUpdateSettingsParams } from "@chauffeur/protocol";
 import { act } from "react";
 import { automationDaemon, chatOf, routineOf, workspaceOf } from "@/test/automationDaemon";
 import { cornersOf, deferred, domTest } from "@/test/dom";
@@ -172,6 +172,108 @@ domTest("changing the model previews the next runs' agent and effort and saves o
   expect(requests).toEqual([true, false]);
 });
 
+const named = (id: string, name: string, more = {}) => ({ id, name, resolved: null, description: "", efforts: [], default_effort: null, supports_fast: false, is_default: false, ...more });
+const MODELS: AgentModels[] = [
+  { agent: "claude", error: null, models: [named("claude-sonnet-5-6", "Sonnet 5.6", { is_default: true }), named("claude-opus-5-6", "Opus 5.6")] },
+  { agent: "codex", error: null, models: [named("gpt-6.3-astra", "GPT-6.3 Astra", { is_default: true })] },
+  { agent: "vibe", error: null, models: [named("mistral-large", "Mistral Large", { is_default: true })] },
+];
+const ASTRA = { agent: "codex" as const, model: "gpt-6.3-astra", effort: "high" };
+const LARGE = { agent: "vibe" as const, model: "mistral-large" };
+const pill = () => document.querySelector('[aria-label="Edit model"]')?.textContent?.trim();
+
+domTest("the model's line names its models as the menu does, read as the page opens", import.meta.path, async ({ render, until }) => {
+  const own = routineOf("Review", { spec: { model: "claude-sonnet-5-6", fallbacks: [ASTRA] } });
+  const read = deferred<{ agents: AgentModels[] }>();
+  await automationDaemon({ routines: [own], history, answer: (method) => (method === "models.list" ? read.promise : undefined) });
+  const Detail = await detail();
+  await render(<Detail routine={own} />);
+  expect(pill()).toBe("Claude, then Codex");
+  read.resolve({ agents: MODELS });
+  await until(() => pill() === "Sonnet 5.6, then GPT-6.3 Astra");
+});
+
+/** The model's settings of `routine`, open, and what they ask the daemon to save. */
+async function models(render: (children: React.ReactNode) => Promise<void>, click: (selector: string) => Promise<void>, fallbacks: RoutineModel[]) {
+  const own = routineOf("Review", { spec: { model: "claude-sonnet-5-6", fallbacks } });
+  const saved: RoutineModel[][] = [];
+  await automationDaemon({
+    routines: [own],
+    history,
+    state: { models: MODELS, loadout: [{ ...ASTRA, fast: true }] },
+    answer: (method, params: RoutineUpdateSettingsParams) => {
+      if (method === "models.list") return { agents: MODELS };
+      if (method !== "routine.update_settings") return;
+      if (!params.preview) saved.push(params.fallbacks!);
+      return { ...own, file: params.preview ? "preview TOML" : "saved TOML", spec: { ...own.spec, fallbacks: params.fallbacks } };
+    },
+  });
+  const Detail = await detail();
+  await render(<Detail routine={own} />);
+  await click('[aria-label="Edit model"]');
+  const group = document.querySelector('[role="group"][aria-label="If it is not available, use"]')!;
+  return { group, saved, shown: () => [...group.querySelectorAll('[data-testid="model-picker"]')].map((one) => one.textContent), focused: () => document.activeElement };
+}
+const save = () => document.querySelector<HTMLButtonElement>('[data-testid="routine-save"]')!;
+
+domTest("the models to fall back on are added one after the other, three at most, then saved", import.meta.path, async ({ render, click, until }) => {
+  const { group, saved, shown, focused } = await models(render, click, []);
+  expect(shown()).toEqual([]);
+  // The favorite of another agent first, with its effort; an automation has no Fast.
+  await click('[data-testid="add-fallback"]');
+  expect(shown()).toEqual(["GPT-6.3 AstraHigh"]);
+  expect(focused()?.textContent).toBe("GPT-6.3 AstraHigh");
+  await click('[data-testid="add-fallback"]');
+  expect(focused()?.textContent).toBe("Mistral Large");
+  await click('[data-testid="add-fallback"]');
+  expect(shown()).toEqual(["GPT-6.3 AstraHigh", "Mistral Large", "Opus 5.6"]);
+  expect(focused()?.textContent).toBe("Opus 5.6");
+  expect(group.querySelector('[data-testid="add-fallback"]')).toBeNull();
+  await until(() => file() === "preview TOML" && !save().disabled);
+  await tap(save());
+  expect(saved).toEqual([[ASTRA, LARGE, { agent: "claude", model: "claude-opus-5-6" }]]);
+});
+
+domTest("they are put in order and taken out from the keyboard, which stays with them", import.meta.path, async ({ render, click, until }) => {
+  const opus = { agent: "claude" as const, model: "claude-opus-5-6" };
+  const { group, saved, shown, focused } = await models(render, click, [ASTRA, LARGE, opus]);
+  const button = (label: string) => group.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+  const press = async (label: string) => {
+    act(() => button(label)!.focus());
+    await tap(button(label));
+  };
+  await press("Move fallback 3 up");
+  expect(shown()).toEqual(["GPT-6.3 AstraHigh", "Opus 5.6", "Mistral Large"]);
+  expect(focused()).toBe(button("Move fallback 2 up"));
+  // First, it only goes down.
+  await press("Move fallback 2 up");
+  expect(shown()).toEqual(["Opus 5.6", "GPT-6.3 AstraHigh", "Mistral Large"]);
+  expect(focused()).toBe(button("Move fallback 1 down"));
+  await press("Remove fallback 3");
+  expect(focused()).toBe(button("Remove fallback 2"));
+  await press("Remove fallback 1");
+  expect(shown()).toEqual(["GPT-6.3 AstraHigh"]);
+  await until(() => !save().disabled);
+  await press("Remove fallback 1");
+  expect(shown()).toEqual([]);
+  expect(focused()).toBe(group.querySelector('[data-testid="add-fallback"]'));
+  await until(() => !save().disabled);
+  await tap(save());
+  expect(saved).toEqual([[]]);
+});
+
+domTest("a model there twice is said, and can not be saved, whatever the daemon would take", import.meta.path, async ({ render, click }) => {
+  await models(render, click, [ASTRA, LARGE]);
+  // The first model, changed for one it falls back on.
+  await click('[data-testid="model-picker"]');
+  await tap([...document.querySelectorAll<HTMLElement>('[data-popover] [role="option"]')].find((one) => one.textContent!.includes("Astra")));
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe("GPT-6.3 Astra is there twice: choose another model for one of them.");
+  // Longer than what a preview waits for.
+  await act(() => Bun.sleep(250));
+  expect(body()).not.toContain("Previewing changes");
+  expect(save().disabled).toBe(true);
+});
+
 const runOf = (chat_id: string, more: Partial<RoutineRun> = {}): RoutineRun => ({ chat_id, version: 3, trigger: "schedule", started_at: "2026-12-10T09:00:00Z", status: "idle", closed: false, ...more });
 const inRuns = (more: Parameters<typeof chatOf>[2] = {}) => chatOf("run", routine.workspace_id, more);
 const question: ChatEvent = {
@@ -189,7 +291,8 @@ const lines = () => [...document.querySelectorAll('[data-testid="run"]')].map((l
 /** The page on a run that waits, its conversation read by the session. */
 async function waiting(render: (children: React.ReactNode) => Promise<void>, event: ChatEvent) {
   const chat = inRuns({ status: "needs_input", last_activity_at: "2026-12-10T09:01:05Z" });
-  const runs = [runOf("run", { status: "needs_input", last_text: "Ten tickets sorted, **one** to place." }), runOf("before", { last_text: "Nothing to report." })];
+  const fallback = "Used GPT-6.3 Astra: Claude's weekly limit is reached";
+  const runs = [runOf("run", { status: "needs_input", last_text: "Ten tickets sorted, **one** to place.", fallback }), runOf("before", { last_text: "Nothing to report." })];
   const daemon = await automationDaemon({ routines: [routine], chats: [chat], history: { runs, versions: [] }, answer: (method) => (method === "chat.respond" ? {} : undefined) });
   const Detail = await detail();
   await render(<Detail routine={routine} />);
@@ -204,7 +307,7 @@ async function waiting(render: (children: React.ReactNode) => Promise<void>, eve
 domTest("a run that waits comes first and is answered on the spot", import.meta.path, async ({ render, click }) => {
   const { useApp, asked } = await waiting(render, question);
   const card = document.querySelector('[data-testid="waiting-run"]')!;
-  expect(card.textContent).toContain("Ten tickets sorted, one to place.");
+  expect(card.textContent).toContain("Used GPT-6.3 Astra: Claude's weekly limit is reachedTen tickets sorted, one to place.");
   expect(card.textContent).toContain("Which team takes CHK-212?");
   expect(card.textContent).toContain("1m 5s");
   expect(lines()).toEqual([expect.stringContaining("Nothing to report.")]);
@@ -303,6 +406,60 @@ domTest("the other runs say what came of them, and open their conversation, reop
   await tap(closed);
   expect(asked("chat.reopen")).toEqual([{ chat: "closed" }]);
   expect(useApp.getState()).toMatchObject({ selectedChat: { [routine.workspace_id]: "closed" } });
+});
+
+domTest("a run says which model it used instead of its first, and one that stopped is run again with the next", import.meta.path, async ({ render, until }) => {
+  const limit = "You've hit your weekly limit";
+  const stopped = { why: "This run had already made changes, so it did not go on by itself.", next: ASTRA };
+  const runs = [runOf("stopped", { stopped }), runOf("astra", { last_text: "Two new errors.", fallback: "Used GPT-6.3 Astra: Claude's weekly limit is reached" })];
+  const chats = [chatOf("stopped", routine.workspace_id, { last_turn_error: limit }), chatOf("astra", routine.workspace_id)];
+  const answered = deferred<RoutineRun>();
+  const { useApp, asked } = await automationDaemon({
+    routines: [routine],
+    chats,
+    history: { runs, versions: [] },
+    state: { models: MODELS },
+    answer: (method) => (method === "routine.run_again" ? answered.promise : undefined),
+  });
+  const Detail = await detail();
+  await render(<Detail routine={routine} />);
+  await until(() => lines().length === 2);
+  expect(lines()[1]).toContain("Two new errors.Used GPT-6.3 Astra: Claude's weekly limit is reached");
+  const row = document.querySelector('[data-testid="stopped-run"]')!;
+  expect(row.textContent).toContain(stopped.why);
+  const again = button("Run again with GPT-6.3 Astra")!;
+  await tap(again);
+  expect(asked("routine.run_again")).toEqual([{ routine: routine.id, chat: "stopped" }]);
+  expect(again.disabled).toBe(true);
+  // It is there no more once the run goes on, whatever was last read of it.
+  await act(async () => {
+    answered.resolve(runs[0]!);
+    useApp.setState({ chats: { ...useApp.getState().chats, stopped: { ...chats[0]!, status: "working", last_turn_error: undefined } } });
+  });
+  expect(document.querySelector('[data-testid="stopped-run"]')).toBeNull();
+  expect(lines()[0]).toContain("Running");
+});
+
+domTest("its conversation offers it too, and says when it could not", import.meta.path, async ({ render }) => {
+  const last_run = runOf("stopped", { stopped: { why: "It had already made changes.", next: ASTRA } });
+  const own = { ...routine, last_run };
+  const chat = chatOf("stopped", routine.workspace_id, { last_turn_error: "You've hit your weekly limit" });
+  const { useToasts } = await import("@/state/toasts");
+  await automationDaemon({
+    routines: [own],
+    chats: [chat],
+    state: { models: MODELS },
+    answer: (method) => {
+      if (method === "routine.run_again") throw new Error("another run started since");
+    },
+  });
+  const { StoppedRun } = await import("./RunAgain");
+  await render(<StoppedRun chat={chatOf("other", routine.workspace_id, { last_turn_error: "stopped too" })} />);
+  expect(body()).toBe("");
+  await render(<StoppedRun chat={chat} />);
+  await tap(button("Run again with GPT-6.3 Astra"));
+  expect(useToasts.getState().toasts.map((toast) => toast.message)).toEqual(["Could not run Review again: another run started since"]);
+  expect(button("Run again with GPT-6.3 Astra")!.disabled).toBe(false);
 });
 
 domTest("older runs are shown on demand", import.meta.path, async ({ render, click }) => {

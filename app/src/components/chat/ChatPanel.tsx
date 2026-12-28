@@ -74,6 +74,7 @@ import {
 import { CatalogContext, useCatalog, useRemoteCatalog, useWorkspaceCatalog } from "@/state/catalog";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import { AGENTS, AGENT_NAMES, designChoice, effectiveLoadout, isLocalModel, newChatChoice, type ModelChoice } from "@/lib/models";
+import { StoppedRun } from "../automations/RunAgain";
 import { ExploreModePicker } from "../ExploreModePicker";
 import { ModelPicker } from "../ModelPicker";
 import { PermissionPicker } from "../PermissionPicker";
@@ -1441,6 +1442,7 @@ export function ChatConversation({
           </button>
         </div>
       )}
+      {!readOnly && <StoppedRun chat={chat} />}
       {banner && !readOnly && <BriefBar banner={banner} onRegenerate={() => void regenerateBrief()} />}
       {setup}
       <TasksPanel

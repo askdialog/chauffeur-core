@@ -82,6 +82,22 @@ impl RoutineNotifications {
     }
 }
 
+/// What a run works with. No model or no effort: the agent's default.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct RoutineModel {
+    pub agent: AgentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// The most models a routine falls back on.
+pub const MAX_FALLBACKS: usize = 3;
+
 /// A routine's file, as TOML.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -101,6 +117,10 @@ pub struct RoutineSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub effort: Option<String>,
+    /// What to use instead, in this order, when the model is not available: three at most, chosen
+    /// by the user (docs/adr/routine-fallback-models.md).
+    #[serde(default)]
+    pub fallbacks: Vec<RoutineModel>,
     #[serde(default)]
     pub permission_mode: PermissionMode,
     /// The declared sessions a run needs: one that does not hold holds the run back until the
@@ -151,6 +171,25 @@ pub struct RoutineRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_text: Option<String>,
+    /// It is not on the routine's first model: the one it used and why, as the user reads it
+    /// ("Used GPT-6.3 Astra: Claude's weekly limit is reached").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fallback: Option<String>,
+    /// Set while the routine's last run waits for the user to send it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stopped: Option<RoutineStop>,
+}
+
+/// A run stopped because its model was no longer available, which `routine.run_again` sends on.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct RoutineStop {
+    /// Why it did not go on by itself, as the user reads it.
+    pub why: String,
+    /// The model it goes on with.
+    pub next: RoutineModel,
 }
 
 /// What a run says of the change it proposes: each part short, in the user's language.
@@ -293,24 +332,25 @@ pub struct RoutineEditParams {
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
 #[ts(export)]
 #[ts(optional_fields)]
-pub struct RoutineModel {
-    pub agent: AgentKind,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, TS, Clone, Debug)]
-#[ts(export)]
-#[ts(optional_fields)]
 pub struct RoutineUpdateSettingsParams {
     // Omit to keep the current choice. Missing model or effort inside resets it to the agent default.
     pub run_model: Option<RoutineModel>,
+    // Omit to keep the current ones. Empty: none.
+    pub fallbacks: Option<Vec<RoutineModel>>,
     pub routine: String,
     pub expected_version: u32,
     pub notifications: RoutineNotifications,
     pub notify_on_failure: bool,
     pub schedule: Option<RoutineSchedule>,
     pub preview: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct RoutineRunAgainParams {
+    pub routine: String,
+    /// The run that stopped, by its chat: refused once another one started or it goes on.
+    pub chat: String,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

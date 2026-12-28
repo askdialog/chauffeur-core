@@ -365,7 +365,7 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
           ...view.items.map((item) => item.kind === "turn" ? { ...item, forkable: false } : item),
           {
             kind: "notice", key: key("provider"), ts, depth: 0, level: "info",
-            message: `Switched from ${AGENT_NAMES[event.from]} to ${AGENT_NAMES[event.to]}. The conversation will be handed over as text with your next message.`,
+            message: `Switched from ${AGENT_NAMES[event.from]} to ${AGENT_NAMES[event.to]}. The conversation is handed over as text.`,
           },
         ],
       };

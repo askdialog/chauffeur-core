@@ -246,7 +246,7 @@ impl ChatManager {
                     chat: from.id,
                     tool_use: None,
                 };
-                let route = ChildRoute::Ordinary;
+                let route = ModelRoute::Ordinary;
                 let started = Box::pin(self.create_in(params, Some(delegation), None, route));
                 serde_json::to_value(started.await?)?
             }

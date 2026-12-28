@@ -3,4 +3,4 @@ import type { RoutineModel } from "./RoutineModel";
 import type { RoutineNotifications } from "./RoutineNotifications";
 import type { RoutineSchedule } from "./RoutineSchedule";
 
-export type RoutineUpdateSettingsParams = { run_model?: RoutineModel, routine: string, expected_version: number, notifications: RoutineNotifications, notify_on_failure: boolean, schedule?: RoutineSchedule, preview?: boolean, };
+export type RoutineUpdateSettingsParams = { run_model?: RoutineModel, fallbacks?: Array<RoutineModel>, routine: string, expected_version: number, notifications: RoutineNotifications, notify_on_failure: boolean, schedule?: RoutineSchedule, preview?: boolean, };

@@ -10,7 +10,7 @@
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { errorMessage } from "../../log.ts";
-import { ErrorCode, type Attachment, type ChatEvent, type PermissionMode, type RequestResponse, type SessionStartParams, type SessionStartResult } from "../../protocol.ts";
+import { ErrorCode, type Attachment, type ChatEvent, type ModelUnavailable, type PermissionMode, type RequestResponse, type SessionStartParams, type SessionStartResult } from "../../protocol.ts";
 import { RpcError, type RpcId } from "../../rpc/peer.ts";
 import { settlesWithin } from "../../util/settles-within.ts";
 import { SIDECAR_VERSION, VIBE_VERSION } from "../../version.ts";
@@ -53,6 +53,8 @@ export interface VibeSessionDeps {
 /** Vibe's mode in which every tool call it gates asks the client. */
 export const VIBE_ASK_MODE = "ask";
 const VIBE_SMART_APPROVE = "smart-approve";
+/** Vibe's error code for a limit reached. A credit used up, a service down and a lost network share the internal error's. */
+const VIBE_RATE_LIMITED = -31001;
 
 type State = "new" | "starting" | "running" | "stopping" | "ended";
 
@@ -457,7 +459,7 @@ export class VibeSession implements AgentSession {
     this.userInterrupted = false;
     this.beginTurn();
     const startedAt = Date.now();
-    let outcome: { response?: PromptResponse; error?: string };
+    let outcome: { response?: PromptResponse; error?: string; unavailable?: ModelUnavailable };
     try {
       await this.applySettings();
       let prompt = await this.promptBlocks(messages);
@@ -472,8 +474,10 @@ export class VibeSession implements AgentSession {
         prompt = this.refusalBlocks();
       }
     } catch (error) {
-      if (isSignedOut(error)) this.loseAccount(errorMessage(error));
-      outcome = { error: errorMessage(error) };
+      const signedOut = isSignedOut(error);
+      if (signedOut) this.loseAccount(errorMessage(error));
+      const limited = error instanceof RpcError && error.code === VIBE_RATE_LIMITED;
+      outcome = { error: errorMessage(error), ...(signedOut ? { unavailable: "signed_out" } : limited ? { unavailable: "usage_limit" } : {}) };
     } finally {
       await Promise.all(this.worktreeObservations);
       this.shellInputs.clear();

@@ -273,6 +273,15 @@ impl AgentKind {
             Self::Vibe => "Mistral Vibe",
         }
     }
+
+    /// Its name within a sentence: "Claude's weekly limit".
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::Codex => "Codex",
+            Self::Vibe => "Vibe",
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq, Default)]

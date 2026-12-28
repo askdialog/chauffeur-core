@@ -26,6 +26,47 @@ pub(crate) const AGENTS: [AgentKind; 3] = AgentKind::ALL;
 /// A plan window used this far leaves no room for a delegated chat's task.
 const SPENT_PERCENT: f64 = 95.0;
 
+/// Why an agent can take no new work now, as its last reading says.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Spent {
+    NotInstalled,
+    SignedOut,
+    /// A window of its plan (`5h`, `7d`) is used up to `SPENT_PERCENT`: which one, how far.
+    Limit(String, f64),
+}
+
+/// What follows the agent's name: "has used 97% of its 5h limit".
+impl std::fmt::Display for Spent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotInstalled => f.write_str("is not installed"),
+            Self::SignedOut => f.write_str("is signed out"),
+            Self::Limit(label, percent) => {
+                write!(f, "has used {percent:.0}% of its {label} limit")
+            }
+        }
+    }
+}
+
+impl Spent {
+    /// A sentence that stays the same while it lasts, no figure in it: "Claude's weekly limit is
+    /// reached".
+    pub fn said(&self, agent: AgentKind) -> String {
+        let name = agent.short_name();
+        let Self::Limit(label, percent) = self else {
+            return format!("{name} {self}");
+        };
+        let limit = match label.as_str() {
+            "5h" => "5-hour limit",
+            "7d" => "weekly limit",
+            "month" => "monthly limit",
+            _ => "usage limit",
+        };
+        let nearly = if *percent < 100.0 { "nearly " } else { "" };
+        format!("{name}'s {limit} is {nearly}reached")
+    }
+}
+
 #[derive(Default)]
 pub struct Usage {
     entries: Mutex<HashMap<AgentKind, Entry>>,
@@ -59,22 +100,22 @@ impl Usage {
         self.set_account(daemon, agent, AccountStatus::SignedOut, Some(message));
     }
 
-    /// Why `agent` cannot take new work now, from the last reading (never read again here): it is
-    /// not installed, signed out, or one of its plan's own windows (`5h`, `7d`, not a model's) is
-    /// used up to `SPENT_PERCENT` and not reset yet. None when it can, or nothing is known.
     /// Why the agent's CLI is not installed here, as the last read said; none when it is.
     pub fn missing(&self, agent: AgentKind) -> Option<String> {
         self.entries.lock().unwrap().get(&agent)?.missing.clone()
     }
 
-    pub fn spent(&self, agent: AgentKind) -> Option<String> {
+    /// Why `agent` cannot take new work now, from the last reading (never read again here): it is
+    /// not installed, signed out, or one of its plan's own windows (`5h`, `7d`, not a model's) is
+    /// used up to `SPENT_PERCENT` and not reset yet. None when it can, or nothing is known.
+    pub fn spent(&self, agent: AgentKind) -> Option<Spent> {
         let entries = self.entries.lock().unwrap();
         let entry = entries.get(&agent)?;
         if entry.missing.is_some() {
-            return Some("is not installed".into());
+            return Some(Spent::NotInstalled);
         }
         if entry.account == AccountStatus::SignedOut {
-            return Some("is signed out".into());
+            return Some(Spent::SignedOut);
         }
         let (reading, _) = entry.last.as_ref()?;
         let now = chrono::Utc::now();
@@ -87,12 +128,7 @@ impl Usage {
                     chrono::DateTime::parse_from_rfc3339(at).is_ok_and(|at| at > now)
                 })
             })
-            .map(|window| {
-                format!(
-                    "has used {:.0}% of its {} limit",
-                    window.used_percent, window.label
-                )
-            })
+            .map(|window| Spent::Limit(window.label.clone(), window.used_percent))
     }
 
     /// Starts logging an agent's CLI in; the sidecar reports the end with `agent.login_ended`.
@@ -288,5 +324,46 @@ impl Usage {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn why_an_agent_takes_no_work_is_said_in_plain_words() {
+        for (agent, spent, said) in [
+            (
+                AgentKind::Claude,
+                ("7d", 100.0),
+                "Claude's weekly limit is reached",
+            ),
+            (
+                AgentKind::Codex,
+                ("5h", 96.4),
+                "Codex's 5-hour limit is nearly reached",
+            ),
+            (
+                AgentKind::Vibe,
+                ("month", 104.0),
+                "Vibe's monthly limit is reached",
+            ),
+            (
+                AgentKind::Codex,
+                ("30d", 100.0),
+                "Codex's usage limit is reached",
+            ),
+        ] {
+            assert_eq!(Spent::Limit(spent.0.into(), spent.1).said(agent), said);
+        }
+        assert_eq!(
+            Spent::SignedOut.said(AgentKind::Claude),
+            "Claude is signed out"
+        );
+        assert_eq!(
+            Spent::NotInstalled.said(AgentKind::Vibe),
+            "Vibe is not installed"
+        );
     }
 }

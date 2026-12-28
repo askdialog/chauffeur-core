@@ -25,6 +25,8 @@ export function readCodexUsage(deps: CodexSessionDeps, log: Logger): Promise<Age
   return probeCodex(deps, log, homedir(), "read its usage", async (server) => {
     const { account, requiresOpenaiAuth } = await server.request("account/read", { refreshToken: false });
     if (account === null && requiresOpenaiAuth) return { plan: null, windows: [], extra_usage: null, signed_out: CODEX_SIGNED_OUT };
+    // An API key, or another provider's login: no plan to read, which Codex would refuse as if it were signed out.
+    if (account?.type !== "chatgpt") return { plan: null, windows: [], extra_usage: null, signed_out: null };
     try {
       return codexUsageResult(await server.request("account/rateLimits/read", { excludeResetCreditDetails: false }));
     } catch (error) {

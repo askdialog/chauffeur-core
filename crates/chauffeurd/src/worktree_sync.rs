@@ -234,7 +234,7 @@ fn group_of(workspace: &Path, worktree: &Path) -> String {
 }
 
 /// A path as git reports it (symlinks resolved), so that two spellings of one folder compare equal.
-fn canonical(path: &Path) -> PathBuf {
+pub(crate) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 

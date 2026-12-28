@@ -28,6 +28,7 @@ export const routineOf = (id: string, more: Partial<Omit<RoutineInfo, "spec">> &
     prompt: "Check changes",
     repos: [],
     agent: "claude",
+    fallbacks: [],
     permission_mode: "auto",
     sessions: [],
     notifications: "every_run",
@@ -75,6 +76,8 @@ export async function automationDaemon({ answer, routines = [], workspaces, chat
         return board ?? { steps: [], note: { text: "", version: 0 } };
       case "reviews.info":
         return null;
+      case "models.list":
+        return { agents: [] };
       default:
         throw new Error(`Unexpected RPC ${method}`);
     }

@@ -62,6 +62,11 @@ export function modelName(catalog: AgentModels[] | null, choice: Pick<ModelChoic
   return `${AGENT_NAMES[choice.agent]} default`;
 }
 
+/** What tells a model from another, named by its id or by the one it resolves to. */
+export function modelKey(catalog: AgentModels[] | null, agent: AgentKind, model?: string): string {
+  return JSON.stringify([agent, model && (findModel(catalog, agent, model)?.id ?? model)]);
+}
+
 /** The effort shown for a choice: its own, else the model's default when the agent says. */
 export function shownEffort(catalog: AgentModels[] | null, choice: ModelChoice): string | null {
   if (choice.effort) return choice.effort;
@@ -183,6 +188,19 @@ export function searchModels(catalog: AgentModels[] | null, query: string): Sear
   // The local ones are a group of their own in the picker, after every agent's.
   const local = (hit: SearchHit) => isLocalModel(hit.model.id);
   return [...hits.filter((hit) => !local(hit)), ...hits.filter(local).sort((a, b) => triedRank(a.model.id) - triedRank(b.model.id))];
+}
+
+/**
+ * The model to fall back on next, when those already `tried` are not available: of an agent not
+ * tried yet when there is one, whose limits and login are its own; a favorite before the others,
+ * and an agent's default before the rest of its models.
+ */
+export function nextFallback(favorites: LoadoutEntry[], catalog: AgentModels[] | null, tried: Pick<LoadoutEntry, "agent" | "model">[]): LoadoutEntry | null {
+  const known = tried.map(({ agent, model }) => modelKey(catalog, agent, model));
+  const offered = [...favorites, ...defaultLoadout(catalog), ...searchModels(catalog, "").map(({ agent, model }) => ({ agent, model: model.id, fast: false }))].filter(
+    ({ agent, model }) => findModel(catalog, agent, model) && !known.includes(modelKey(catalog, agent, model)),
+  );
+  return offered.find(({ agent }) => !tried.some((one) => one.agent === agent)) ?? offered[0] ?? null;
 }
 
 export function moveEntry<T>(list: T[], from: number, to: number): T[] {

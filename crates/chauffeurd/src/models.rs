@@ -10,17 +10,37 @@ use chauffeur_protocol::sidecar::{
     AgentModelsParams, AgentModelsResult, DelegateTier, SidecarCall,
 };
 
+use crate::usage::Spent;
 use crate::{Daemon, Result};
 
 const TTL: Duration = Duration::from_secs(60 * 60);
 const LOADOUT_KEY: &str = "loadout";
 
+/// How a chat's model was chosen: a sub-workspace's and a routine's run may have others to fall
+/// back on.
 #[derive(Default)]
-pub(crate) enum ChildRoute {
+pub(crate) enum ModelRoute {
     #[default]
     Ordinary,
+    /// The first available of several, and what the chat says of it when it is not the first.
     Selected(Option<String>),
+    /// None of them is: what the chat says.
     Unavailable(String),
+}
+
+/// The first of several models that can take new work.
+pub(crate) struct Available {
+    /// Its place among them.
+    pub at: usize,
+    /// Its name, as the user knows it.
+    pub name: String,
+    /// Why each one before it cannot: "Claude's weekly limit is reached".
+    pub passed: Vec<String>,
+}
+
+/// What the user reads of a model used in place of the first one; none for the first.
+pub(crate) fn used(name: &str, passed: &[String]) -> Option<String> {
+    (!passed.is_empty()).then(|| format!("Used {name}: {}", passed.join(", ")))
 }
 
 #[derive(Default)]
@@ -74,52 +94,47 @@ impl ModelCatalog {
             .or(wide)
     }
 
-    /// Choose once before creating the chat. A failed catalog read is not proof
-    /// that a model disappeared. The last usage reading is the same one delegate uses.
-    pub(crate) async fn child_target(
+    /// The first of `choices` that can take new work now, or why none can. A failed catalog read is
+    /// not proof that a model disappeared. The last usage reading is the same one delegate uses.
+    pub(crate) async fn first_available(
         &self,
         daemon: &Arc<Daemon>,
-        primary: LoadoutEntry,
-        fallbacks: &[LoadoutEntry],
-    ) -> (LoadoutEntry, ChildRoute) {
+        choices: &[LoadoutEntry],
+    ) -> std::result::Result<Available, Vec<String>> {
         // A CLI-only daemon may have no readings yet. A slow usage probe should
         // not block workspace creation for the full timeout of every agent.
         let usage = tokio::time::timeout(Duration::from_secs(5), daemon.usage.get(daemon, false));
         let (catalogs, _) = tokio::join!(self.list(daemon, false), Box::pin(usage));
-        let mut skipped = Vec::new();
-        for entry in std::iter::once(&primary).chain(fallbacks) {
-            let name = format!(
-                "{} / {}",
-                crate::chats::agent_name(entry.agent),
-                entry.model
-            );
+        let mut passed = Vec::new();
+        for (at, entry) in choices.iter().enumerate() {
             let catalog = catalogs.iter().find(|c| c.agent == entry.agent);
-            let why = if crate::ollama::is_local(&entry.model) {
-                daemon.usage.missing(entry.agent)
+            let known = catalog.and_then(|c| known_model(&c.models, &entry.model));
+            let local = crate::ollama::is_local(&entry.model);
+            let spent = if local {
+                daemon
+                    .usage
+                    .missing(entry.agent)
+                    .map(|_| Spent::NotInstalled)
             } else {
                 daemon.usage.spent(entry.agent)
             };
-            if let Some(reason) = why {
-                skipped.push(format!("{name} {reason}"));
-            } else if catalog.is_some_and(|c| {
-                (c.error.is_none() || crate::ollama::is_local(&entry.model))
-                    && !c
-                        .models
-                        .iter()
-                        .any(|m| m.id == entry.model || m.resolved.as_deref() == Some(&entry.model))
-            }) {
-                skipped.push(format!("{name} is missing from the catalog"));
+            let why = if let Some(spent) = spent {
+                spent.said(entry.agent)
+            } else if !entry.model.is_empty()
+                && known.is_none()
+                && catalog.is_some_and(|c| c.error.is_none() || local)
+            {
+                not_offered(entry.agent, &entry.model)
             } else {
-                let notice = (!skipped.is_empty())
-                    .then(|| format!("Using {name} because {}.", skipped.join(", ")));
-                return (entry.clone(), ChildRoute::Selected(notice));
+                let name = known.map_or_else(|| model_name(entry), |model| model.name.clone());
+                return Ok(Available { at, name, passed });
+            };
+            // Two models of an agent share its limits: said once.
+            if !passed.contains(&why) {
+                passed.push(why);
             }
         }
-        let notice = format!(
-            "No child model is available ({}). Choose another model and send the task again.",
-            skipped.join(", ")
-        );
-        (primary, ChildRoute::Unavailable(notice))
+        Err(passed)
     }
 
     /// The model a delegated chat of `tier` runs on: the newest of the tier's that `agent` offers,
@@ -194,13 +209,32 @@ impl ModelCatalog {
     }
 }
 
-/// The model picker looks up the catalog id before looking up its resolved id.
-fn resolved_model<'a>(catalog: &'a [AgentModel], id: &'a str) -> &'a str {
+/// An agent's model, by its catalog id before the one it resolves to; its default for an empty id.
+fn known_model<'a>(catalog: &'a [AgentModel], id: &str) -> Option<&'a AgentModel> {
+    if id.is_empty() {
+        return catalog.iter().find(|m| m.is_default);
+    }
     catalog
         .iter()
         .find(|m| m.id == id)
         .or_else(|| catalog.iter().find(|m| m.resolved.as_deref() == Some(id)))
-        .map_or(id, |m| m.resolved.as_deref().unwrap_or(&m.id))
+}
+
+/// How a model its agent's catalog does not name is named.
+fn model_name(entry: &LoadoutEntry) -> String {
+    match entry.model.as_str() {
+        "" => format!("{}'s default model", entry.agent.short_name()),
+        model => model.to_string(),
+    }
+}
+
+/// Why a model its agent's catalog lacks cannot be used.
+pub(crate) fn not_offered(agent: AgentKind, model: &str) -> String {
+    format!("{} does not offer {model}", agent.short_name())
+}
+
+fn resolved_model<'a>(catalog: &'a [AgentModel], id: &'a str) -> &'a str {
+    known_model(catalog, id).map_or(id, |m| m.resolved.as_deref().unwrap_or(&m.id))
 }
 
 /// The models of a tier, by their id in the agent's catalog, the newest first. Kept by hand: the

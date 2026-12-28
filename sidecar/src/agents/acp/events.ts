@@ -10,7 +10,7 @@
 
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import type { ChatEvent, JsonValue, TurnOutcome } from "../../protocol.ts";
+import type { ChatEvent, JsonValue, ModelUnavailable, TurnOutcome } from "../../protocol.ts";
 import { TOOL_OUTPUT_LIMIT, toolOutput, truncate } from "../claude/events.ts";
 import type { ContentBlock, PromptResponse, SessionUpdate, StopReason, ToolCallContent, ToolCallFields, ToolKind } from "./protocol.ts";
 
@@ -91,7 +91,7 @@ export class AcpEventMapper {
    * The turn's end, from `session/prompt`'s answer (or its failure): the open text, a result for
    * every call left open, then `turn_ended`.
    */
-  endTurn(outcome: { response?: PromptResponse; error?: string; interrupted?: boolean }, durationMs: number | null): ChatEvent[] {
+  endTurn(outcome: { response?: PromptResponse; error?: string; unavailable?: ModelUnavailable; interrupted?: boolean }, durationMs: number | null): ChatEvent[] {
     const events = this.closeOpen("The turn ended before this call did.");
     const usage = outcome.response?.usage;
     const turnOutcome: TurnOutcome = outcome.interrupted || outcome.response?.stopReason === "cancelled" ? "interrupted" : outcome.error ? "error" : "success";
@@ -104,6 +104,7 @@ export class AcpEventMapper {
       ...(usage?.totalTokens ? { tokens: usage.totalTokens } : {}),
       context_tokens: this.contextTokens,
       error: outcome.error ?? stopped,
+      ...(outcome.unavailable ? { unavailable: outcome.unavailable } : {}),
     });
     return events;
   }

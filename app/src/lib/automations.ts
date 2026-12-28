@@ -3,13 +3,34 @@
 // Pure, from what the clients already hold. The app says "automation" for what the code, the
 // protocol and the CLI call a routine.
 
-import type { ChatInfo, ReviewsInfo, RoutineInfo, RoutineRun, WorkspaceInfo } from "@chauffeur/protocol";
+import type { AgentModels, ChatInfo, ReviewsInfo, RoutineInfo, RoutineModel, RoutineRun, RoutineSpec, RoutineStop, WorkspaceInfo } from "@chauffeur/protocol";
 import { opening } from "./bannerText";
 import { chatTabStatus } from "./chatTabs";
 import { isAfter } from "./inbox";
+import { AGENT_SHORT_NAMES, effortLabel, modelName } from "./models";
 import { plural } from "./reviews";
 import { isOpen } from "./reviewSubjects";
 import { dayText } from "./routines";
+
+/**
+ * The models of an automation in the order they are tried, named as in the menu that chooses them:
+ * "Sonnet 5.6 · High, then GPT-6.3 Astra". By their agents until that menu is read.
+ */
+export function modelsText(catalog: AgentModels[] | null, spec: RoutineModel & Pick<RoutineSpec, "fallbacks">): string {
+  const name = ({ agent, model }: RoutineModel) => (catalog ? modelName(catalog, { agent, model: model ?? null }) : AGENT_SHORT_NAMES[agent]);
+  const own = spec.effort ? `${name(spec)} · ${effortLabel(spec.effort)}` : name(spec);
+  return [own, ...spec.fallbacks.map(name)].join(", then ");
+}
+
+export const sameModel = (a: RoutineModel, b: RoutineModel): boolean => a.agent === b.agent && a.model === b.model && a.effort === b.effort;
+
+/** The same models, tried in the same order. */
+export const sameModels = (a: RoutineModel[], b: RoutineModel[]): boolean => a.length === b.length && a.every((model, index) => sameModel(model, b[index]!));
+
+/** What a run that stopped for lack of its model waits to go on with; nothing once it works again. */
+export function waitingToGoOn(run: RoutineRun | null | undefined, chat: ChatInfo | undefined): RoutineStop | null {
+  return run?.stopped && runState(run, chat) === "failed" ? run.stopped : null;
+}
 
 /** Waiting for the user, at work, stopped by an error, done, or its conversation deleted. */
 export type RunState = "waits" | "works" | "failed" | "done" | "deleted";

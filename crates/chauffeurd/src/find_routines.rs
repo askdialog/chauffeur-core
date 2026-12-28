@@ -664,6 +664,7 @@ fn suggestions_from(
             repos = newest.repos.clone();
         }
         let spec = RoutineSpec {
+            fallbacks: Vec::new(),
             notifications: Default::default(),
             notify_on_failure: false,
             name: cut(name, 80),

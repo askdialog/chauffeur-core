@@ -147,6 +147,8 @@ describe("the Codex PreToolUse hook", () => {
     expect(flag).toBe("-c");
     expect(value).toBe(`hooks.PreToolUse=[{matcher="^(Bash|apply_patch)$", hooks=[{type="command", command="'/Apps/My \\"Sidecar\\"/bin' codex-hook pre-tool-use"}]}]`);
     expect(appServerArgs(undefined)).toEqual([]);
+    // Every MCP call would start it: only a routine's run has a guard on them.
+    expect(appServerArgs("hook", true)).toEqual(["-c", `hooks.PreToolUse=[{matcher="^(Bash|apply_patch|mcp__.*)$", hooks=[{type="command", command="hook"}]}]`]);
   });
 });
 

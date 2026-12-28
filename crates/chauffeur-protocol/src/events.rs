@@ -440,6 +440,21 @@ pub enum TurnRemedy {
     ReinstallCodex,
 }
 
+/// Why a model can take no more work, as its agent's own error says: another model may.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ModelUnavailable {
+    /// The plan's limit is reached, or its credit used up.
+    UsageLimit,
+    /// The agent's login was refused.
+    SignedOut,
+    /// The agent does not offer it, or no longer.
+    NotOffered,
+    /// Its service is overloaded or failing on its side, after every retry of the agent's.
+    Overloaded,
+}
+
 /// What happens in a chat, independent of the agent behind it.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -658,6 +673,11 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         waiting: Option<Vec<String>>,
+        /// The turn failed because its model can take no more work. Absent from every other
+        /// failure, a lost network included: no other model would answer either.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        unavailable: Option<ModelUnavailable>,
     },
     StatusChanged {
         status: ChatStatus,

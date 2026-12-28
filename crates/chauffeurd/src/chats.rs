@@ -35,7 +35,7 @@ use chauffeur_protocol::sidecar::{
 };
 
 use crate::events::Activity;
-use crate::models::ChildRoute;
+use crate::models::ModelRoute;
 use crate::sidecar::Sidecar;
 use crate::store::{WorkspaceRow, now};
 use crate::{Daemon, Error, Result, attachments, design};
@@ -422,13 +422,13 @@ impl ChatManager {
     }
 
     pub async fn create(&self, params: CreateChatParams) -> Result<ChatInfo> {
-        self.create_first(params, ChildRoute::Ordinary).await
+        self.create_first(params, ModelRoute::Ordinary).await
     }
 
     pub(crate) async fn create_first(
         &self,
         params: CreateChatParams,
-        route: ChildRoute,
+        route: ModelRoute,
     ) -> Result<ChatInfo> {
         self.create_in(params, None, None, route).await
     }
@@ -475,7 +475,7 @@ impl ChatManager {
         params: CreateChatParams,
         parent: Option<Delegation>,
         admitted: Option<&crate::workspace_execution::Admission>,
-        route: ChildRoute,
+        route: ModelRoute,
     ) -> Result<ChatInfo> {
         let d = self.d();
         let workspace = d.workspaces.row(&params.workspace)?;
@@ -519,7 +519,7 @@ impl ChatManager {
             .filter(|model| !model.is_empty());
         // A routed child already checked its own catalog at creation.
         let owner = match (&route, named) {
-            (ChildRoute::Ordinary, Some(model)) => {
+            (ModelRoute::Ordinary, Some(model)) => {
                 model_owner(&d.models.list(&d, false).await, model)
             }
             _ => None,
@@ -647,7 +647,7 @@ impl ChatManager {
             self.spawn_brief(&chat.id);
         }
         let images = params.images.unwrap_or_default();
-        if self.child_unavailable(&chat, &workspace, route, prompt.as_deref(), &images)? {
+        if self.model_unavailable(&chat, &workspace, route, prompt.as_deref(), &images)? {
             return self.current(&chat.id);
         }
         if creating {
@@ -2055,15 +2055,8 @@ impl ChatManager {
                 }
                 self.live.lock().unwrap().remove(&chat.id);
             }
-            chat.forked_from_agent = Some(previous);
-            chat.agent_session_id = None;
+            self.leave_session(&mut chat, previous)?;
             chat.status = ChatStatus::Idle;
-            self.stale_briefing.lock().unwrap().remove(&chat.id);
-            self.effective_modes.lock().unwrap().remove(&chat.id);
-            self.mcp_servers.lock().unwrap().remove(&chat.id);
-            self.plan_tasks.lock().unwrap().remove(&chat.id);
-            self.progress.lock().unwrap().remove(&chat.id);
-            d.store.kv_delete(&format!("{PROGRESS_KEY}{}", chat.id))?;
         }
         // A session not running cannot tell how the new model or mode works out: as asked until
         // its next start says otherwise. A running one reports it while being configured.
@@ -2101,6 +2094,106 @@ impl ChatManager {
         Ok(chat)
     }
 
+    /// The chat no longer resumes its session, one of `from`'s: its next agent starts afresh, given
+    /// the conversation as text.
+    fn leave_session(&self, chat: &mut ChatInfo, from: AgentKind) -> Result<()> {
+        chat.forked_from_agent = Some(from);
+        chat.agent_session_id = None;
+        self.stale_briefing.lock().unwrap().remove(&chat.id);
+        self.effective_modes.lock().unwrap().remove(&chat.id);
+        self.mcp_servers.lock().unwrap().remove(&chat.id);
+        self.plan_tasks.lock().unwrap().remove(&chat.id);
+        self.progress.lock().unwrap().remove(&chat.id);
+        self.d()
+            .store
+            .kv_delete(&format!("{PROGRESS_KEY}{}", chat.id))
+    }
+
+    /// Has a run go on with another model, in the same chat: its agent's session ends, with what it
+    /// left running, and the next one takes the conversation up. The chat says why (`said`), once.
+    /// `by_itself`, never a chat someone wrote in.
+    pub(crate) async fn go_on_with(
+        &self,
+        chat_id: &str,
+        to: &LoadoutEntry,
+        said: Option<String>,
+        prompt: &str,
+        by_itself: bool,
+    ) -> Result<()> {
+        let d = self.d();
+        let lock = self.agent_lock(chat_id);
+        let _guard = lock.lock().await;
+        let mut chat = self.current(chat_id)?;
+        let admission = d.execution.admit(&chat.workspace_id)?;
+        // The user may have closed it, or written there, in the meantime: a message is in the log
+        // before it waits for this lock to reach the agent.
+        if chat.closed
+            || matches!(
+                chat.status,
+                ChatStatus::Working | ChatStatus::NeedsInput | ChatStatus::Closed
+            )
+            || (by_itself && crate::routines::taken_up(&d, chat_id)?)
+        {
+            return Err(Error::Conflict(
+                "its conversation was closed, or someone wrote there".into(),
+            ));
+        }
+        self.end_session(chat_id, "Its agent was replaced").await;
+        let from = chat.agent;
+        // Codex takes a thread's provider, OpenAI or Ollama, only as the thread starts.
+        let local = |model: Option<&str>| model.is_some_and(crate::ollama::is_local);
+        let model = Some(to.model.clone()).filter(|model| !model.is_empty());
+        // A restart cut this change once it was made.
+        let made = from == to.agent && chat.model == model;
+        if from != to.agent
+            || local(chat.model.as_deref()) != local(model.as_deref())
+            || (chat.agent_session_id.is_none() && !made)
+        {
+            self.leave_session(&mut chat, from)?;
+        }
+        chat.agent = to.agent;
+        chat.model = model;
+        chat.effort = to.effort.clone();
+        chat.fast = to.fast;
+        chat.ultracode = false;
+        d.store.update_chat(&chat)?;
+        if from != to.agent {
+            d.events.chat(
+                &chat.workspace_id,
+                &chat.id,
+                ChatEvent::AgentChanged { from, to: to.agent },
+            );
+        }
+        if let Some(said) = said.filter(|_| !made) {
+            self.notice(&chat, NoticeLevel::Info, said);
+        }
+        d.events.registry(RegistryEvent::ChatUpserted {
+            chat: self.as_seen(chat.clone()),
+        });
+        let (prompt, told) = self.with_notes(&chat, prompt);
+        let prompt = self.with_handoff(&chat, prompt, i64::MAX)?;
+        self.start_session_admitted(&chat, Some(prompt), Vec::new(), admission)
+            .await?;
+        crate::user_changes::told(&chat.id, told);
+        Ok(())
+    }
+
+    /// A run that might have gone on with another model does not: it is shown stopped and told of,
+    /// as it was not when its turn failed.
+    pub(crate) fn run_stopped(&self, chat_id: &str) {
+        let Ok(chat) = self.current(chat_id) else {
+            return;
+        };
+        if chat.status != ChatStatus::Starting {
+            return;
+        }
+        if let Err(error) = self.d().store.set_workspace_attention(&chat.workspace_id) {
+            tracing::warn!(%error, chat = chat_id, "could not mark a stopped run's workspace unread");
+        }
+        let told = self.routine_notification(chat_id, TurnOutcome::Error);
+        self.set_status_with_notification(&chat, ChatStatus::Idle, told);
+    }
+
     /// Ingests an event the sidecar reported for a chat.
     pub fn on_event(&self, chat_id: &str, event: ChatEvent) {
         let d = self.d();
@@ -2125,13 +2218,30 @@ impl ChatManager {
                 ..
             }
         );
+        // A run whose model can take no more work may have another to go on with: it is shown at
+        // work, and nothing is told, until that is known.
+        let no_model = match &event {
+            ChatEvent::TurnEnded {
+                outcome: TurnOutcome::Error,
+                unavailable,
+                ..
+            } => unavailable.filter(|_| {
+                let open = self.pending.lock().unwrap();
+                open.get(chat_id).is_none_or(HashSet::is_empty)
+                    && crate::routines::may_go_on(&d, chat_id)
+            }),
+            _ => None,
+        };
         let notification = match &mut event {
             ChatEvent::TurnEnded {
                 outcome,
                 routine_notification,
                 ..
             } => {
-                *routine_notification = self.routine_notification(chat_id, *outcome);
+                *routine_notification = match no_model {
+                    Some(_) => Some(RoutineNotification::Silent),
+                    None => self.routine_notification(chat_id, *outcome),
+                };
                 *routine_notification
             }
             _ => None,
@@ -2218,7 +2328,10 @@ impl ChatManager {
                     if *outcome == TurnOutcome::Success {
                         self.send_next_queued(chat.id.clone());
                     }
-                    Some(settled(open, false))
+                    Some(match no_model {
+                        Some(_) => ChatStatus::Starting,
+                        None => settled(open, false),
+                    })
                 }
                 _ => None,
             }
@@ -2256,6 +2369,9 @@ impl ChatManager {
             d.events.registry(RegistryEvent::ChatUpserted {
                 chat: self.as_seen(chat),
             });
+        }
+        if let Some(cause) = no_model {
+            crate::routines::go_on(&d, chat_id, cause);
         }
     }
 
@@ -2759,7 +2875,9 @@ impl ChatManager {
         for chat_id in with_tasks {
             self.end_tasks(&chat_id, "The agent process stopped");
         }
-        self.turns_cut("The agent process stopped", NoticeLevel::Error);
+        // What is under way for a run between two models goes on.
+        let but = crate::routines::between_models(&d);
+        self.turns_cut("The agent process stopped", NoticeLevel::Error, &but);
     }
 
     /// At daemon start: sessions of the previous daemon are gone.
@@ -2786,26 +2904,35 @@ impl ChatManager {
             .flatten()
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default();
+        let between_models = match d.settings.get().resume_interrupted_turns {
+            true => crate::routines::between_models(&d),
+            false => HashSet::new(),
+        };
         self.turns_cut(
             "Chauffeur restarted and interrupted the agent",
             NoticeLevel::Warning,
+            &between_models,
         );
         self.close_answered();
+        crate::routines::take_up(&d, &between_models);
     }
 
-    /// The agents' sessions went away under their chats (`why` says how, to the user). A chat cut
-    /// while working resumes its turn on its own (`resume_interrupted_turns`), unless it was
-    /// resumed so already since its last turn; one waiting for the user waits for a message.
-    fn turns_cut(&self, why: &str, level: NoticeLevel) {
+    /// The agents' sessions went away under their chats (`why` says how, to the user), `but` some
+    /// that are left as they are. A chat cut while working resumes its turn on its own
+    /// (`resume_interrupted_turns`), unless it was resumed so already since its last turn; one
+    /// waiting for the user waits for a message.
+    fn turns_cut(&self, why: &str, level: NoticeLevel, but: &HashSet<String>) {
         let d = self.d();
         // First, while the chats still read as they were: a call that waits sees none answer.
         let owed = self.take_over_answers_owed();
         let resume = d.settings.get().resume_interrupted_turns;
         for chat in d.store.all_chats().unwrap_or_default() {
-            if !matches!(
-                chat.status,
-                ChatStatus::Working | ChatStatus::Starting | ChatStatus::NeedsInput
-            ) {
+            if but.contains(&chat.id)
+                || !matches!(
+                    chat.status,
+                    ChatStatus::Working | ChatStatus::Starting | ChatStatus::NeedsInput
+                )
+            {
                 continue;
             }
             let again = self.forget_auto_resume(&chat.id);
@@ -2968,7 +3095,8 @@ impl ChatManager {
     }
 
     /// The idle chats whose last turn failed on an error that trying again could cure, with no
-    /// message of the user's since and not resumed yet for the last one.
+    /// message of the user's since and not resumed yet for the last one. Not a run that waits for
+    /// the user to send it on with another model, nor one on its way there.
     fn failed_turns(&self) -> Result<Vec<FailedTurn>> {
         let d = self.d();
         let mut found = Vec::new();
@@ -3000,6 +3128,7 @@ impl ChatManager {
             if !is_retryable(error)
                 || asked > failed.seq.unwrap_or(0)
                 || d.store.kv_get(&key)?.as_deref() == Some(&asked.to_string())
+                || crate::routines::waits_to_be_sent_on(&d, &chat)?
             {
                 continue;
             }
@@ -3181,16 +3310,16 @@ impl ChatManager {
     }
 
     /// Keep a blocked task in history, including attachments, without scheduling a turn.
-    fn child_unavailable(
+    fn model_unavailable(
         &self,
         chat: &ChatInfo,
         workspace: &WorkspaceRow,
-        route: ChildRoute,
+        route: ModelRoute,
         prompt: Option<&str>,
         images: &[ImageInput],
     ) -> Result<bool> {
         match route {
-            ChildRoute::Unavailable(reason) => {
+            ModelRoute::Unavailable(reason) => {
                 if prompt.is_some() || !images.is_empty() {
                     self.record_first_message(
                         chat,
@@ -3203,7 +3332,7 @@ impl ChatManager {
                 self.notice(chat, NoticeLevel::Error, reason);
                 return Ok(true);
             }
-            ChildRoute::Selected(Some(message)) => self.notice(chat, NoticeLevel::Info, message),
+            ModelRoute::Selected(Some(message)) => self.notice(chat, NoticeLevel::Info, message),
             _ => {}
         }
         Ok(false)
@@ -3217,10 +3346,10 @@ impl ChatManager {
         chat: &ChatInfo,
         text: Option<String>,
         images: &[ImageInput],
-        route: ChildRoute,
+        route: ModelRoute,
     ) -> Result<()> {
         let workspace = self.d().workspaces.row(&chat.workspace_id)?;
-        if self.child_unavailable(chat, &workspace, route, text.as_deref(), images)? {
+        if self.model_unavailable(chat, &workspace, route, text.as_deref(), images)? {
             return Ok(());
         }
         if let Some(text) = text {
@@ -3726,21 +3855,7 @@ impl ChatManager {
     /// Ends a chat's agent session, its turn, background tasks and open requests with it, and
     /// empties its queue: the chat is left idle, its conversation kept for a resume.
     async fn stop_agent(&self, chat_id: &str, why: &str) {
-        if self.is_live(chat_id) {
-            if let Err(error) = self
-                .sidecar
-                .call(SidecarCall::SessionStop(SessionParams {
-                    chat_id: chat_id.to_string(),
-                }))
-                .await
-            {
-                tracing::warn!(%error, chat = chat_id, "could not stop a chat's session");
-            }
-            self.live.lock().unwrap().remove(chat_id);
-        }
-        self.pending.lock().unwrap().remove(chat_id);
-        self.stale_briefing.lock().unwrap().remove(chat_id);
-        self.end_tasks(chat_id, why);
+        self.end_session(chat_id, why).await;
         let Ok(chat) = self.current(chat_id) else {
             return;
         };
@@ -3764,6 +3879,25 @@ impl ChatManager {
         ) {
             self.set_status(&chat, ChatStatus::Idle);
         }
+    }
+
+    /// Ends a chat's agent session, with its background tasks and open requests.
+    async fn end_session(&self, chat_id: &str, why: &str) {
+        if self.is_live(chat_id) {
+            if let Err(error) = self
+                .sidecar
+                .call(SidecarCall::SessionStop(SessionParams {
+                    chat_id: chat_id.to_string(),
+                }))
+                .await
+            {
+                tracing::warn!(%error, chat = chat_id, "could not stop a chat's session");
+            }
+            self.live.lock().unwrap().remove(chat_id);
+        }
+        self.pending.lock().unwrap().remove(chat_id);
+        self.stale_briefing.lock().unwrap().remove(chat_id);
+        self.end_tasks(chat_id, why);
     }
 
     fn set_closed(&self, chat_id: &str, closed: bool) -> Result<ChatInfo> {
@@ -3799,7 +3933,7 @@ impl ChatManager {
                 },
                 None,
                 Some(admission),
-                ChildRoute::Ordinary,
+                ModelRoute::Ordinary,
             )
             .await?;
         }
@@ -4673,7 +4807,7 @@ impl ChatManager {
                         tool_use: params.tool_use_id.filter(|id| !id.is_empty()),
                     }),
                     None,
-                    ChildRoute::Ordinary,
+                    ModelRoute::Ordinary,
                 ))
                 .await?
             }
@@ -5797,11 +5931,7 @@ fn left_unread(turn_ended: &EventEnvelope) -> &[String] {
 /// the `delegate` tool's result would have read (the sidecar's `answer`), saying why it comes as a
 /// message.
 fn late_answer(result: &ToolDelegateResult) -> String {
-    let name = match result.agent {
-        AgentKind::Codex => "Codex",
-        AgentKind::Claude => "Claude",
-        AgentKind::Vibe => "Vibe",
-    };
+    let name = result.agent.short_name();
     let titled = result
         .title
         .as_deref()

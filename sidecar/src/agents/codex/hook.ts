@@ -8,14 +8,14 @@
 // Codex sends the Claude-compatible hook payload on stdin (`tool_input.command`: the shell command,
 // or the patch's text for `apply_patch`) and honours a `permissionDecision: "deny"` answer in every
 // approval mode. A review fix's chat (`--unattended <base64 JSON of its protected branches>`) gets
-// the unattended guard on its shell commands, and a routine's run (`--automation <base64 JSON>`) the
-// automations' one; their MCP tool calls are not seen here.
+// the unattended guard on its shell commands, its MCP tool calls not being seen here; a routine's
+// run (`--automation <base64 JSON>`) the automations' one, on its MCP tools as well.
 
 import { DESIGN_READ_ONLY_DENIAL, READ_ONLY_DENIAL, writesOutsideTheCheckout } from "../../guard/read-only-guard.ts";
 import { ADD_REPO_DENIAL, runsChauffeurAddRepo, runsGitWorktreeAdd, WORKTREE_ADD_DENIAL } from "../../guard/worktree-guard.ts";
 import { boardPatchRefusal } from "../../guard/board-guard.ts";
 import { cloneCommandRefusal, withRealPaths } from "../../guard/clone-guard.ts";
-import { automationGuard, automationRefusal } from "../../guard/automation-guard.ts";
+import { automationGuard, automationRefusal, automationToolRefusal } from "../../guard/automation-guard.ts";
 import { unattendedRefusal } from "../../guard/unattended-guard.ts";
 import { dirname, isAbsolute, resolve } from "node:path";
 import type { AutomationGuard, SourceClone } from "../../protocol.ts";
@@ -39,8 +39,11 @@ export interface HookSetup {
   automation?: AutomationGuard;
 }
 
-/** The tools the hook is registered on (Codex's `matcher`, a regex on the tool's name). */
-export const HOOK_MATCHER = "^(Bash|apply_patch)$";
+/**
+ * The tools the hook is registered on (Codex's `matcher`, a regex on the tool's name): the MCP ones
+ * in a routine's run only, since each call starts a process.
+ */
+export const hookMatcher = (routineRun: boolean): string => `^(Bash|apply_patch${routineRun ? "|mcp__.*" : ""})$`;
 
 /** The tool name Codex reports for a file edit made with `apply_patch`, whatever the matcher said. */
 const APPLY_PATCH = "apply_patch";
@@ -64,6 +67,10 @@ export function preToolUseAnswer(payload: string, { guard, clones, board, unatte
     const patch = input.tool_input?.command;
     if (typeof patch !== "string" || !board) return undefined;
     return denial(boardPatchRefusal(board, patch, cwd));
+  }
+  // Nor is an MCP tool, whatever arguments it takes.
+  if (typeof input.tool_name === "string" && input.tool_name.startsWith("mcp__")) {
+    return denial(automation && automationToolRefusal(input.tool_name, automation));
   }
   const command = commandText(input.tool_input?.command);
   if (command === undefined) return undefined;
