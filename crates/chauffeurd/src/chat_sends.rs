@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::chats::Sender;
 use crate::{Daemon, Error, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -20,21 +21,23 @@ pub struct Receipt {
 /// A message of the user's.
 pub async fn send(daemon: &Daemon, params: &SendParams) -> Result<ChatInfo> {
     daemon.chats.took_part(&params.chat)?;
-    accept(daemon, params).await
+    accept(daemon, params, Sender::User).await
 }
 
-/// A message, be it the user's or not.
-pub(crate) async fn accept(daemon: &Daemon, params: &SendParams) -> Result<ChatInfo> {
+/// A message, `from` the user or not.
+pub(crate) async fn accept(daemon: &Daemon, params: &SendParams, from: Sender) -> Result<ChatInfo> {
     let Some(id) = params.client_id.as_deref() else {
-        return daemon
+        let sent = daemon
             .chats
-            .send_with(
+            .send_from(
                 &params.chat,
                 &params.text,
                 params.images.as_deref().unwrap_or_default(),
                 params.mode.unwrap_or_default(),
+                from,
             )
             .await;
+        return daemon.chats.kept(&params.chat, sent);
     };
     uuid::Uuid::parse_str(id)
         .map_err(|_| Error::BadRequest("The send identifier must be a UUID".into()))?;
@@ -52,20 +55,27 @@ pub(crate) async fn accept(daemon: &Daemon, params: &SendParams) -> Result<ChatI
                 "This send identifier belongs to a different message; create a new send".into(),
             ));
         }
-        if !receipt.accepted {
+        // The daemon stopped before it could confirm one that its chat shows.
+        if !receipt.accepted && !daemon.chats.holds(&chat.id, id)? {
             return Err(Error::Conflict("This message's confirmation is unknown; inspect the conversation before sending a new message".into()));
         }
         return daemon.chats.resolve(&chat.id);
     }
-    let info = daemon
+    let from = match from {
+        Sender::User => Sender::Named(id.into()),
+        from => from,
+    };
+    let sent = daemon
         .chats
-        .send_with(
+        .send_from(
             &chat.id,
             &params.text,
             params.images.as_deref().unwrap_or_default(),
             params.mode.unwrap_or_default(),
+            from,
         )
-        .await?;
+        .await;
+    let info = daemon.chats.kept(&chat.id, sent)?;
     daemon.store.durable(|connection| {
         connection.execute(
             "UPDATE chat_send_receipts SET accepted=1 WHERE chat_id=?1 AND id=?2",

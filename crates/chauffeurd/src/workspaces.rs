@@ -1614,7 +1614,7 @@ impl WorkspaceManager {
             Err(why) => (
                 0,
                 ModelRoute::Unavailable(format!(
-                    "No child model is available ({}). Choose another model and send the task again.",
+                    "No child model is available ({}). Choose another model, then try again.",
                     why.join(", ")
                 )),
             ),

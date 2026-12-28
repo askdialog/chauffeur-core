@@ -205,6 +205,7 @@ fn claude_md(config: &WorkspaceConfig) -> String {
 
 fn agents_md(config: &WorkspaceConfig) -> String {
     let mut out = header(config);
+    let mut copied: BTreeMap<String, &str> = BTreeMap::new();
     for repo in config.repos {
         let file = ["AGENTS.md", "CLAUDE.md"]
             .iter()
@@ -220,8 +221,16 @@ fn agents_md(config: &WorkspaceConfig) -> String {
             repo.folder(),
             file.file_name().unwrap().to_string_lossy()
         ));
+        if let Some(same) = copied.get(&text) {
+            out.push_str(&format!(
+                "Word for word those of `{same}` above; the paths they give are in `{}/` here.\n",
+                repo.folder()
+            ));
+            continue;
+        }
         out.push_str(&text);
         out.push('\n');
+        copied.insert(text, &repo.repo);
     }
     out
 }
@@ -726,6 +735,30 @@ mod tests {
         assert!(claude_md.contains("Skills written for plain git"));
         let agents_md = std::fs::read_to_string(root.path().join("AGENTS.md")).unwrap();
         assert!(agents_md.contains("# ecom"));
+    }
+
+    #[test]
+    fn instructions_two_repos_share_are_copied_once_and_each_repo_still_has_its_heading() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = "# Rules\n\nRead `docs/SPEC.md` first.\n";
+        let mut repos = Vec::new();
+        for (name, text) in [("web", shared), ("api", "# Api\n"), ("site", shared)] {
+            let path = root.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("CLAUDE.md"), text).unwrap();
+            repos.push(repo(name, &path));
+        }
+        generate(root.path(), &repos);
+        let agents_md = std::fs::read_to_string(root.path().join("AGENTS.md")).unwrap();
+        assert_eq!(agents_md.matches("Read `docs/SPEC.md` first.").count(), 1);
+        assert!(agents_md.contains("## Instructions of `web` (from `web/CLAUDE.md`)\n\n# Rules"));
+        assert!(agents_md.contains("## Instructions of `api` (from `api/CLAUDE.md`)\n\n# Api"));
+        assert!(agents_md.ends_with(
+            "## Instructions of `site` (from `site/CLAUDE.md`)\n\nWord for word those of `web` above; the paths they give are in `site/` here.\n"
+        ), "{agents_md}");
+        // Claude Code imports each file, whose own imports are read from its folder.
+        let claude_md = std::fs::read_to_string(root.path().join("CLAUDE.md")).unwrap();
+        assert!(claude_md.contains("@web/CLAUDE.md\n@api/CLAUDE.md\n@site/CLAUDE.md"));
     }
 
     #[test]

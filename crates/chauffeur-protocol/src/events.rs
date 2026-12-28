@@ -433,10 +433,10 @@ pub struct ConflictingPr {
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum TurnRemedy {
-    /// Update the Codex CLI (`codex.update`), then resend the message.
+    /// Update the Codex CLI (`codex.update`), then try again (`chat.retry`).
     UpdateCodex,
-    /// Reinstall the Codex CLI, missing or failing to run (`codex.reinstall`), then resend the
-    /// message.
+    /// Reinstall the Codex CLI, missing or failing to run (`codex.reinstall`), then try again
+    /// (`chat.retry`).
     ReinstallCodex,
 }
 
@@ -470,7 +470,8 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         attachments: Option<Vec<Attachment>>,
-        /// Identifies the message for `user_message_delivered`; absent from older events.
+        /// Identifies the message for `user_message_delivered` and `ChatInfo::undelivered`;
+        /// absent from older events.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         message_id: Option<String>,
@@ -494,7 +495,8 @@ pub enum ChatEvent {
         #[ts(optional)]
         conflicting_prs: Option<Vec<ConflictingPr>>,
     },
-    /// The agent took in a message sent while it was working.
+    /// The agent has a message: the one that starts its turn, or one sent while it was working,
+    /// once it took it in.
     UserMessageDelivered {
         message_id: String,
     },
@@ -502,6 +504,16 @@ pub enum ChatEvent {
     /// it never reached the agent.
     UserMessageWithdrawn {
         message_id: String,
+    },
+    /// Ephemeral, from the sidecar to the daemon: the session will not give the agent this message,
+    /// having ended or failed the turn it was for. The daemon keeps it on `ChatInfo::undelivered`
+    /// rather than in the chat's log.
+    UserMessageUndelivered {
+        message_id: String,
+        /// The agent stopped as it was handed it, and may have read it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        in_doubt: bool,
     },
     /// The chat's queue: messages held until the agent finishes its turn, then sent one by one.
     QueueChanged {
@@ -1028,6 +1040,7 @@ impl ChatEvent {
             | ChatEvent::ShareComments { .. }
             | ChatEvent::PermissionModeEffective { .. }
             | ChatEvent::McpStatus { .. }
+            | ChatEvent::UserMessageUndelivered { .. }
             | ChatEvent::AccountLost { .. } => true,
             ChatEvent::AssistantText {
                 parent_tool_use_id, ..

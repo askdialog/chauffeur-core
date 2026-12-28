@@ -42,7 +42,8 @@ queued: boolean,
  */
 attachments?: Array<Attachment>, 
 /**
- * Identifies the message for `user_message_delivered`; absent from older events.
+ * Identifies the message for `user_message_delivered` and `ChatInfo::undelivered`;
+ * absent from older events.
  */
 message_id?: string, 
 /**
@@ -63,7 +64,11 @@ merged_pr?: MergedPr,
  * The pull requests this message asks to bring up to date, sent by Chauffeur once it saw
  * them conflict with their base: shown to people; the agent reads it in the text.
  */
-conflicting_prs?: Array<ConflictingPr>, } | { "type": "user_message_delivered", message_id: string, } | { "type": "user_message_withdrawn", message_id: string, } | { "type": "queue_changed", messages: Array<QueuedMessage>, } | { "type": "session_started", agent_session_id: string, model: string | null, } | { "type": "agent_changed", from: AgentKind, to: AgentKind, } | { "type": "turn_started" } | { "type": "text_delta", message_id: string, text: string, 
+conflicting_prs?: Array<ConflictingPr>, } | { "type": "user_message_delivered", message_id: string, } | { "type": "user_message_withdrawn", message_id: string, } | { "type": "user_message_undelivered", message_id: string, 
+/**
+ * The agent stopped as it was handed it, and may have read it.
+ */
+in_doubt?: boolean, } | { "type": "queue_changed", messages: Array<QueuedMessage>, } | { "type": "session_started", agent_session_id: string, model: string | null, } | { "type": "agent_changed", from: AgentKind, to: AgentKind, } | { "type": "turn_started" } | { "type": "text_delta", message_id: string, text: string, 
 /**
  * Set when a subagent writes it: see `assistant_text`.
  */

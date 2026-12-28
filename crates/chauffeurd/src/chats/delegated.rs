@@ -19,8 +19,9 @@ pub(crate) enum AgentCall {
 }
 
 impl ChatManager {
-    /// The user took part in a chat: they wrote in it, its agent asks them something, or they
-    /// opened it again. A delegated one stays among the tabs once it has answered.
+    /// The user took part in a chat: they wrote in it, had its agent given what it did not get, were
+    /// asked something, or opened it again. A delegated one stays among the tabs once it has
+    /// answered.
     pub fn took_part(&self, key: &str) -> Result<()> {
         let chat = self.resolve(key)?;
         if chat.parent_chat.is_some() {
@@ -263,7 +264,8 @@ impl ChatManager {
                     d.store
                         .set_chat_title(&params.chat, Some(&title_of(text)))?;
                 }
-                serde_json::to_value(crate::chat_sends::accept(&d, &params).await?)?
+                let sent = crate::chat_sends::accept(&d, &params, Sender::Task);
+                serde_json::to_value(sent.await?)?
             }
             ClientCall::WorkspaceWait(params) if own(&params.workspace)?.is_some() => {
                 let timeout = params.timeout_secs.map(std::time::Duration::from_secs);

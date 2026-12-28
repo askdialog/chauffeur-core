@@ -27,7 +27,7 @@ import {
   type SessionStartParams,
   type SessionStartResult,
 } from "../../protocol.ts";
-import { RpcError, type RpcId } from "../../rpc/peer.ts";
+import { isUnanswered, RpcError, type RpcId } from "../../rpc/peer.ts";
 import { CODEX_APP_SERVER_VERSION, SIDECAR_VERSION } from "../../version.ts";
 import type { AgentSession, SessionChanges, SessionHost } from "../agent.ts";
 import { type CloneMemory, memoriesGiven, memoriesPrompt, readCloneMemories } from "../clone-memory.ts";
@@ -57,8 +57,10 @@ import {
   designThreadConfig,
   LOCAL_CONTEXT_WINDOW,
   localModelName,
+  longDocNote,
   modeSettings,
   OPTED_OUT_NOTIFICATIONS,
+  projectDocMaxBytes,
   SANDBOX_NOTE,
   sandboxNetworkOpen,
   sandboxPolicy,
@@ -102,7 +104,7 @@ export interface CodexSessionDeps {
 
 type State = "new" | "starting" | "running" | "stopping" | "ended";
 
-/** A user message waiting for a turn; the id is the daemon's, for `user_message_delivered`. */
+/** A user message waiting for a turn; the id is the daemon's, to say what becomes of it. */
 type Message = { text: string; attachments: Attachment[]; id?: string | undefined };
 
 const MODEL_CATALOG_WAIT_MS = 2_000;
@@ -140,6 +142,8 @@ export class CodexSession implements AgentSession {
   private activeTurnId: string | null = null;
   /** A `turn/start` is in flight. */
   private turnStarting = false;
+  /** Its messages, until Codex says it has them; `asked` once it was given them. */
+  private opening: { messages: Message[]; asked: boolean } | undefined;
   private readonly completedTurns = new Set<string>();
   /** Between our `turn_started` and `turn_ended`. */
   private busy = false;
@@ -269,7 +273,7 @@ export class CodexSession implements AgentSession {
     this.emit({ type: "session_started", agent_session_id: this.threadId, model: model || null });
     this.mcp.start();
     if (this.params.prompt || this.params.prompt_attachments.length > 0) {
-      this.queue.unshift({ text: this.params.prompt ?? "", attachments: this.params.prompt_attachments });
+      this.queue.unshift({ text: this.params.prompt ?? "", attachments: this.params.prompt_attachments, id: this.params.prompt_message_id });
     }
     this.flushQueue();
     return {
@@ -396,7 +400,7 @@ export class CodexSession implements AgentSession {
     this.compaction?.abort.abort();
     this.modelCatalogWait?.abort();
     if (running && this.busy) this.endTurnLocally("interrupted", null);
-    this.queue.length = 0;
+    this.loseMessages();
     this.mcp.stop();
     const server = this.server;
     if (server && !(await settlesWithin((async () => { await server.close(); await server.exited; })(), this.deps.stopTimeoutMs ?? 15_000))) {
@@ -500,11 +504,13 @@ export class CodexSession implements AgentSession {
     const socket = await this.daemonSocket(server, repoConfig);
     const design = this.params.design_dir;
     const { approvalPolicy, sandbox, approvalsReviewer } = modeSettings(this.mode, this.params.read_only, !!design);
+    const docMaxBytes = projectDocMaxBytes(this.mapper.local);
+    const longDoc = longDocNote(this.params.cwd, docMaxBytes);
     // A thread that may not leave its sandbox is not told to ask. The board's paragraph (the
     // daemon's, none in a design chat) goes with its tools: to a thread given them, never to one
     // started without them.
     const instructions = (board: boolean) => {
-      const text = [this.params.append_system_prompt, board ? this.params.board_notice : undefined, memoriesPrompt(this.memories, "codex"), this.params.read_only || design ? undefined : SANDBOX_NOTE]
+      const text = [this.params.append_system_prompt, longDoc, board ? this.params.board_notice : undefined, memoriesPrompt(this.memories, "codex"), this.params.read_only || design ? undefined : SANDBOX_NOTE]
         .filter(Boolean)
         .join("\n\n");
       return text ? { developerInstructions: text } : {};
@@ -534,6 +540,7 @@ export class CodexSession implements AgentSession {
           ...(design ? designThreadConfig(design, !!this.params.browser) : {}),
           ...playwrightOff,
         }),
+        project_doc_max_bytes: docMaxBytes,
         // Codex has no metadata for a local model: it would assume a hosted model's window.
         ...(this.mapper.local ? { model_context_window: LOCAL_CONTEXT_WINDOW } : {}),
       },
@@ -654,6 +661,8 @@ export class CodexSession implements AgentSession {
     const server = this.server;
     if (!server || this.state !== "running") return;
     this.turnStarting = true;
+    const opening = { messages, asked: false };
+    this.opening = opening;
     // Announced now, as Claude does when it hands a message over: by the time `session.send`
     // (or `session.start` with a prompt) answers, the chat is working.
     this.beginTurn();
@@ -666,12 +675,13 @@ export class CodexSession implements AgentSession {
         await this.confirmModel(server, model, wait.signal);
       } catch (error) {
         if (this.state === "running") {
+          this.loseOpening(false);
           if (wait.signal.aborted) this.endTurnLocally("interrupted", null);
           // OpenAI offers a new model only to a Codex recent enough for it.
           else if (error instanceof ModelMissing) {
-            this.endTurnLocally("error", `${model} is not in this Codex's model catalog: a newer Codex may offer it. Update Codex, then resend your message, or select another model before resending.`, false, { remedy: "update_codex", unavailable: "not_offered" });
+            this.endTurnLocally("error", `${model} is not in this Codex's model catalog: a newer Codex may offer it. Update Codex or select another model, then try again.`, false, { remedy: "update_codex", unavailable: "not_offered" });
           } else {
-            this.endTurnLocally("error", `Codex could not confirm ${model} in its model catalog. Resend your message to retry, or select another model before resending.`);
+            this.endTurnLocally("error", `Codex could not confirm ${model} in its model catalog. Try again, or select another model first.`);
           }
         }
         return;
@@ -700,7 +710,9 @@ export class CodexSession implements AgentSession {
         : {}),
     };
     try {
+      opening.asked = true;
       const { turn } = await server.request("turn/start", params);
+      this.opening = undefined;
       this.firstTurn = false;
       this.modelCatalog = undefined;
       this.delivered(messages);
@@ -711,7 +723,13 @@ export class CodexSession implements AgentSession {
       this.modeChanged = false;
       if (!this.activeTurnId && !this.completedTurns.has(turn.id)) this.activeTurnId = turn.id;
     } catch (error) {
-      if (!this.activeTurnId) this.endTurnLocally("error", `Codex could not start the turn: ${errorMessage(error)}`);
+      // Refused, though a turn runs: Codex has them.
+      if (this.activeTurnId) this.delivered(this.opening?.messages ?? []);
+      else {
+        this.loseOpening(isUnanswered(error));
+        this.endTurnLocally("error", `Codex could not start the turn: ${errorMessage(error)}`);
+      }
+      this.opening = undefined;
     } finally {
       this.turnStarting = false;
     }
@@ -881,12 +899,35 @@ export class CodexSession implements AgentSession {
       this.steering.delete(message);
       this.delivered([message]);
     } catch (error) {
+      // Told of already, by the session's end.
+      if (!this.steering.delete(message)) return;
+      if (isUnanswered(error)) return this.lose([message], true);
       // Usually the turn ended meanwhile: run the message as the next turn.
       this.host.log.debug(`steer failed, queuing: ${errorMessage(error)}`);
-      this.steering.delete(message);
       this.queue.push(message);
       this.flushQueue();
     }
+  }
+
+  /** Codex will not have read these, or may have (`inDoubt`): its session ends, or its turn did not start. */
+  private lose(messages: Iterable<Message>, inDoubt: boolean): void {
+    for (const { id } of messages) {
+      if (id) this.host.emit({ type: "user_message_undelivered", message_id: id, ...(inDoubt && { in_doubt: true }) });
+    }
+  }
+
+  /** The messages of a turn that does not start, and what waits behind them: read alone, it would go first. */
+  private loseOpening(inDoubt: boolean): void {
+    this.lose(this.opening?.messages ?? [], inDoubt);
+    this.opening = undefined;
+    this.lose(this.queue.splice(0), false);
+  }
+
+  /** The session ends: those Codex was given and has not said it has may have been read. */
+  private loseMessages(): void {
+    this.loseOpening(this.opening?.asked === true);
+    this.lose(this.steering, true);
+    this.steering.clear();
   }
 
   private delivered(messages: Message[]): void {
@@ -1129,6 +1170,7 @@ export class CodexSession implements AgentSession {
     this.cancelRequests("detach");
     this.host.emit(notice("error", `Codex session ended: codex app-server ${reason}`));
     if (this.busy) this.endTurnLocally("error", `codex app-server ${reason}`, true);
+    this.loseMessages();
     this.host.ended();
   }
 

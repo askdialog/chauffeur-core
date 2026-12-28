@@ -2,7 +2,7 @@
 // whose order is drawn from a seed, each held to the rules of `Chat`. A run that breaks one is told
 // step by step; `play(<its seed>)` plays it again.
 import { afterAll, beforeAll, jest, test } from "bun:test";
-import { ClaudeSession } from "../src/agents/claude/session.ts";
+import { ClaudeSession, RECALL_MS } from "../src/agents/claude/session.ts";
 import type { ChatEvent, SessionStartParams } from "../src/protocol.ts";
 import { FakeHost } from "./support/fakes.ts";
 import { type Cut, SteppedClaudeCode } from "./support/stepped-claude-code.ts";
@@ -37,8 +37,11 @@ class Chat {
   /** The number of the turn it shows. */
   turn: number | undefined;
   private turns = 0;
-  /** The messages sent, with the moments each was told read, or taken back. */
-  private readonly messages = new Map<string, { read: number[]; withdrawn: number[] }>();
+  /**
+   * The messages sent, with the moment each was sent when it opened a turn, those it was told read or
+   * taken back, and whether it was in doubt each time it was told not read.
+   */
+  private readonly messages = new Map<string, { opened: number | undefined; read: number[]; withdrawn: number[]; lost: boolean[] }>();
   /** The moments Esc was pressed on a turn it showed. */
   private readonly escs: number[] = [];
   /** The messages "Send now" was pressed for. */
@@ -61,7 +64,8 @@ class Chat {
   }
 
   sends(id: string): void {
-    this.messages.set(id, { read: [], withdrawn: [] });
+    const opens = !this.turn && this.waiting().length === 0;
+    this.messages.set(id, { opened: opens ? this.trace.length : undefined, read: [], withdrawn: [], lost: [] });
   }
 
   wantsNow(): void {
@@ -88,6 +92,7 @@ class Chat {
     const now = this.trace.length;
     if (event.type === "user_message_delivered") this.messages.get(event.message_id)?.read.push(now);
     if (event.type === "user_message_withdrawn") this.messages.get(event.message_id)?.withdrawn.push(now);
+    if (event.type === "user_message_undelivered") this.messages.get(event.message_id)?.lost.push(event.in_doubt === true);
     if (event.type === "turn_started") {
       if (this.turn) this.problems.push("a turn opens in another");
       this.turn = ++this.turns;
@@ -103,20 +108,24 @@ class Chat {
   /** A turn is stopped by an Esc pressed once the chat showed it, or for a message wanted now. */
   isStopped({ turn, asked }: Cut): void {
     this.trace.push(`    Claude Code stops the turn of ${turn}${asked ? ` for ${asked}` : ""}`);
-    const meant = this.escs.some((at) => turn.length === 0 || turn.some((id) => (this.messages.get(id)?.read[0] ?? Infinity) <= at));
+    const meant = this.escs.some((at) => turn.length === 0 || turn.some((id) => (this.messages.get(id)?.opened ?? this.messages.get(id)?.read[0] ?? Infinity) <= at));
     if (!meant && !(asked && this.wanted.has(asked))) this.problems.push(`the turn of ${turn} is stopped, which nobody asked`);
   }
 
-  /** Every turn has ended, every request has its answer, and each message was read once or taken back. */
+  /**
+   * Every turn has ended, every request has its answer, and each message was read once or taken back;
+   * or, the session stopped, told not read, which is then in doubt if it was after all.
+   */
   ends(read: string[]): void {
     if (this.turn) this.problems.push("a turn never ends");
     if (this.unanswered) this.problems.push(`no answer to ${[...this.asked]}`);
     for (const [id, told] of this.messages) {
-      const times = `is told read ${told.read.length} times and taken back ${told.withdrawn.length} times`;
-      if (told.read.length + told.withdrawn.length > 1) this.problems.push(`${id} ${times}`);
-      if (this.ending !== "stopped" && (told.read.length + told.withdrawn.length === 0 || told.read.length !== read.filter((text) => text === id).length)) {
-        this.problems.push(`${id} ${times}, and was read ${read.filter((text) => text === id).length} times`);
-      }
+      const stopped = this.ending === "stopped";
+      const times = `is told read ${told.read.length} times, taken back ${told.withdrawn.length} times and not read ${told.lost.length} times`;
+      const wasRead = read.filter((text) => text === id).length;
+      if (told.read.length + told.withdrawn.length + told.lost.length !== 1) this.problems.push(`${id} ${times}`);
+      if (!stopped && (told.lost.length > 0 || told.read.length !== wasRead)) this.problems.push(`${id} ${times}, and was read ${wasRead} times`);
+      if (told.lost[0] === false && wasRead > 0) this.problems.push(`${id} was read, and is told that it was not`);
     }
   }
 }
@@ -228,6 +237,9 @@ async function play(seed: number): Promise<void> {
   }
   if (ending === "stopped") {
     await act("stop", () => session.stop());
+    // Claude Code goes on for a while, and may be too busy to hear what it is asked.
+    for (let left = draw(12); left > 0; left--) await claudeCode();
+    await act("time passes", () => jest.advanceTimersByTime(RECALL_MS));
     // What Claude Code had said by then is gone through first.
     for (let left = 100; left > 0 && chat.unanswered; left--) await settled();
   } else {
@@ -264,6 +276,6 @@ afterAll(() => {
   jest.useRealTimers();
 });
 
-test("in any order, a message is read once or taken back, a turn that opens ends, and one is stopped only when asked", async () => {
+test("in any order, a message is read once, taken back or said unread, a turn that opens ends, and one is stopped only when asked", async () => {
   for (let seed = 0; seed < RUNS; seed++) await play(seed);
 }, 60_000);

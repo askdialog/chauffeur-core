@@ -725,13 +725,20 @@ methods! {
         #[access(Any, phone)]
         #[relay(Act)]
         ChatInterrupt(InterruptParams) -> ChatInfo,
-        /// Takes back a message sent while the agent works, before the agent read it: logged as
-        /// `user_message_withdrawn`, it never reaches the agent. `withdrawn` is false once the
-        /// agent has read it (or the agent cannot take it back: Codex reads a steer at once).
+        /// Takes back a message the agent has not read: one sent while it works, or one it did not
+        /// get. Logged as `user_message_withdrawn`, it never reaches the agent. `withdrawn` is
+        /// false once the agent has read it (or the agent cannot take it back: Codex reads a steer
+        /// at once).
         #[serde(rename = "chat.withdraw_message")]
         #[access(Any, phone)]
         #[relay(Act)]
         ChatWithdrawMessage(WithdrawMessageParams) -> WithdrawMessageResult,
+        /// Hands the agent the messages it did not get (`ChatInfo::undelivered`), each as it was
+        /// sent, starting its session if needed. Nothing when none is left.
+        #[serde(rename = "chat.retry")]
+        #[access(Any, phone)]
+        #[relay(Act)]
+        ChatRetry(RetryParams) -> ChatInfo,
         #[serde(rename = "chat.respond")]
         #[access(Any, phone)]
         #[relay(Act)]
@@ -3322,8 +3329,9 @@ pub struct ChatForkParams {
 #[ts(optional_fields)]
 pub struct SendParams {
     pub chat: String,
-    /// UUID retained across retries. Accepted sends are confirmed without executing again;
-    /// an uncertain handoff is refused until the user inspects the conversation.
+    /// UUID retained across retries, and the message's own in its chat. One accepted, or that the
+    /// chat has, is confirmed without executing again; an uncertain handoff is refused until the
+    /// user inspects the conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
     pub text: String,
@@ -3446,6 +3454,17 @@ pub struct WithdrawMessageParams {
 #[ts(export)]
 pub struct WithdrawMessageResult {
     pub withdrawn: bool,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct RetryParams {
+    pub chat: String,
+    /// A message in doubt (`UndeliveredMessage::in_doubt`) to send again too, which the agent may
+    /// then read twice; the others in doubt stay where they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

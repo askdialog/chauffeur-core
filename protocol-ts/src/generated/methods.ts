@@ -317,6 +317,7 @@ import type { ReposPageResult } from "./ReposPageResult";
 import type { ResizeTerminalParams } from "./ResizeTerminalParams";
 import type { RespondParams } from "./RespondParams";
 import type { RetitleWorkspaceParams } from "./RetitleWorkspaceParams";
+import type { RetryParams } from "./RetryParams";
 import type { ReviewDecideParams } from "./ReviewDecideParams";
 import type { ReviewFollowUpParams } from "./ReviewFollowUpParams";
 import type { ReviewPrepareFixParams } from "./ReviewPrepareFixParams";
@@ -596,6 +597,7 @@ export type ClientMethods = {
   "chat.send_confirmed": [SendParams, ChatInfo];
   "chat.interrupt": [InterruptParams, ChatInfo];
   "chat.withdraw_message": [WithdrawMessageParams, WithdrawMessageResult];
+  "chat.retry": [RetryParams, ChatInfo];
   "chat.respond": [RespondParams, ChatInfo];
   "chat.stop_task": [StopTaskParams, ChatInfo];
   "chat.shell": [ShellParams, ShellResult];
@@ -1056,6 +1058,7 @@ export const METHOD_NAMES = [
   "chat.send_confirmed",
   "chat.interrupt",
   "chat.withdraw_message",
+  "chat.retry",
   "chat.respond",
   "chat.stop_task",
   "chat.shell",
@@ -1289,6 +1292,7 @@ export const PHONE_METHODS = [
   "chat.send_confirmed",
   "chat.interrupt",
   "chat.withdraw_message",
+  "chat.retry",
   "chat.respond",
   "chat.configure",
   "design.canvas",

@@ -1,5 +1,5 @@
 import { expect, spyOn } from "bun:test";
-import type { ChatEvent, ChatInfo, OpenRequest, WorkspaceInfo } from "@chauffeur/protocol";
+import type { ChatEvent, ChatInfo, OpenRequest, SendParams, WorkspaceInfo } from "@chauffeur/protocol";
 import { EditorView } from "@codemirror/view";
 import { type ChatView, emptyChatView, reduceChat } from "@/lib/chat";
 import { domTest, pressTab } from "@/test/dom";
@@ -40,10 +40,16 @@ async function conversation(render: (children: React.ReactNode) => Promise<void>
   const asked: Record<string, ChatEvent> = {};
   const answers: unknown[] = [];
   const sent: string[] = [];
+  /** Each message asked for, and what the next ones fail with. */
+  const sends: { asked: SendParams[]; fails: Error | null } = { asked: [], fails: null };
   spyOn(client, "subscribe").mockImplementation(() => ({ lastSeq: null, close: () => {} }));
-  spyOn(client, "call").mockImplementation((async (method: string, params: { workspace: string; text: string }) => {
+  spyOn(client, "call").mockImplementation((async (method: string, params: { workspace: string } & SendParams) => {
     if (method === "chat.respond") answers.push(params);
-    if (method === "chat.send") sent.push(params.text);
+    if (method === "chat.send") {
+      sends.asked.push(params);
+      if (sends.fails) throw sends.fails;
+      sent.push(params.text);
+    }
     if (method === "workspace.wait") return { workspace: child(params.workspace), chats: [], last_text: null, timed_out: false, open_requests: [{ chat_id: `${params.workspace}-chat`, request: asked[params.workspace] } as OpenRequest] };
     if (method === "chat.list") return { chats: [] };
     if (method === "commands.list") return { commands: [] };
@@ -68,7 +74,7 @@ async function conversation(render: (children: React.ReactNode) => Promise<void>
   const prompt = () => document.querySelector<HTMLElement>('[data-testid="question-prompt"]');
   await show();
   return {
-    answers, sent, composer, prompt, drafts, useApp,
+    answers, sent, sends, composer, prompt, drafts, useApp,
     beside: (shown: boolean) => { tasksBeside = shown; return show(); },
     /** The chat's own agent asks. */
     ask: (...events: ChatEvent[]) => { own = events; return show(); },
@@ -269,6 +275,57 @@ domTest("beside the Tasks view, which shows them, the children's requests leave 
   await beside(false);
   expect(prompt()?.textContent).toContain("Both at once?");
   expect(document.querySelector('[data-testid="child-requests"]')?.textContent).toContain("rm -rf build");
+});
+
+domTest("a message whose answer was lost goes again as the same one, unless the user changed it; one refused, as another", file, async ({ render }) => {
+  const { drafts, press, sends, type } = await conversation(render);
+  const { useToasts } = await import("@/state/toasts");
+  const { DISCONNECTED, RpcCallError } = await import("@/lib/rpc");
+  const { ErrorCode } = await import("@chauffeur/protocol");
+  const fails = (code: number, message: string) => (sends.fails = new RpcCallError("chat.send", { code, message }));
+  const enter = async () => {
+    await press("Enter");
+    return sends.asked.at(-1)?.client_id;
+  };
+  await type("yes");
+  fails(DISCONNECTED, "the connection to the daemon was lost");
+  const first = await enter();
+  expect(drafts.text("main")).toBe("yes");
+  expect(useToasts.getState().toasts.at(-1)?.message).toContain("Your message is not confirmed");
+  sends.fails = null;
+  expect(await enter()).toBe(first);
+  expect(drafts.text("main")).toBe("");
+  // The same word, said later, is another message.
+  await type("yes");
+  const second = await enter();
+  expect(second).not.toBe(first);
+
+  // From a workspace on another machine, gone as it was sent; the user goes on writing.
+  await type("fix it");
+  fails(ErrorCode.UNAVAILABLE, "studio does not answer");
+  const third = await enter();
+  await type(", please");
+  sends.fails = null;
+  expect(await enter()).not.toBe(third);
+  expect(sends.asked.at(-1)?.text).toBe("fix it, please");
+  await type("and this");
+  fails(ErrorCode.BAD_REQUEST, "too many files");
+  const refused = await enter();
+  expect(await enter()).not.toBe(refused);
+});
+
+domTest("a message that was not sent waits in its chat for the user who looks elsewhere", file, async ({ render }) => {
+  const { drafts, press, type } = await conversation(render);
+  const { act } = await import("react");
+  const { client } = await import("@/state/app");
+  const answer = Promise.withResolvers<never>();
+  spyOn(client, "call").mockImplementation((async (method: string) => (method === "chat.send" ? answer.promise : {})) as never);
+  await type("fix it");
+  await press("Enter");
+  expect(drafts.text("main")).toBe("");
+  await render(null);
+  await act(async () => answer.reject(new Error("refused")));
+  expect(drafts.text("main")).toBe("fix it");
 });
 
 domTest("the Tasks view that a child's question opens by itself leaves the composer as it was, the user writing in it", file, async ({ render }) => {

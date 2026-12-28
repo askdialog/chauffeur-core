@@ -47,6 +47,44 @@ describe("composer drafts", () => {
     expect(drafts.files("chat-a")).toEqual([]);
   });
 
+  test("a message that was not sent comes back before what was written since, composer shown or not", () => {
+    const drafts = new Drafts(null);
+    const file = { id: "1", name: "logs.zip", mediaType: "application/zip", data: "UEs=", previewUrl: null, size: 2 };
+    drafts.putBack("chat-a", "fix it", [file]);
+    expect([drafts.text("chat-a"), drafts.files("chat-a")]).toEqual(["fix it", [file]]);
+    drafts.setText("chat-b", "and the header");
+    drafts.putBack("chat-b", "fix it", []);
+    expect(drafts.text("chat-b")).toBe("fix it\nand the header");
+  });
+
+  test("a message whose answer was lost is the same one until the user changes it", () => {
+    const file = { id: "1", name: "logs.zip", mediaType: "application/zip", data: "UEs=", previewUrl: null, size: 2 };
+    const send = { id: "a", mode: "steer" as const };
+    const back = (since = "") => {
+      const drafts = new Drafts(null);
+      drafts.setText("chat", since);
+      drafts.putBack("chat", "yes", [file], send);
+      return drafts;
+    };
+    const untouched = back();
+    // As its composer writes it back.
+    untouched.setText("chat", "yes");
+    untouched.setFiles("chat", [file]);
+    expect(untouched.unanswered("chat")).toEqual(send);
+    // Typed again, the same word is another message.
+    const again = back();
+    again.setText("chat", "");
+    again.setText("chat", "yes");
+    expect(again.unanswered("chat")).toBeUndefined();
+    const bare = back();
+    bare.setFiles("chat", []);
+    expect(bare.unanswered("chat")).toBeUndefined();
+    expect(back("and more").unanswered("chat")).toBeUndefined();
+    const refused = new Drafts(null);
+    refused.putBack("chat", "yes", []);
+    expect(refused.unanswered("chat")).toBeUndefined();
+  });
+
   test("a broken store starts empty", () => {
     const storage = memory();
     storage.setItem("chauffeur.drafts", "not json");

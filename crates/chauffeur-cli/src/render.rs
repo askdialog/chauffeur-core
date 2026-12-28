@@ -1190,6 +1190,7 @@ fn chat_event(event: &ChatEvent, chat_hint: &str) -> Option<String> {
         | ChatEvent::PermissionModeEffective { .. }
         | ChatEvent::McpStatus { .. }
         | ChatEvent::AccountLost { .. }
+        | ChatEvent::UserMessageUndelivered { .. }
         | ChatEvent::UserMessageDelivered { .. } => return None,
         ChatEvent::UserMessageWithdrawn { .. } => {
             "· message taken back before the agent read it".to_string()
@@ -1771,6 +1772,7 @@ mod tests {
             brand: None,
             last_turn_error: None,
             open_requests: Vec::new(),
+            undelivered: Vec::new(),
         };
         assert!(!chat_line(&chat).contains('\x1b'));
         assert!(chat_line(&chat).ends_with("fix [31mred[0m"));

@@ -391,14 +391,16 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
 
     case "permission_mode_effective":
     case "mcp_status":
+    case "user_message_undelivered":
     case "account_lost":
     case "design_participants":
     case "design_share":
     case "suggestions":
     case "share_comments":
-      // The daemon keeps these on the chat (`permission_mode_effective`, `mcp_servers`), the
-      // agent's login (`usage.get`), the share (`design.share_state`), the suggestions
-      // (`chat.suggestions`) or the guests' comments (`chat.share_comments`), never in the log.
+      // The daemon keeps these on the chat (`permission_mode_effective`, `mcp_servers`,
+      // `undelivered`), the agent's login (`usage.get`), the share (`design.share_state`), the
+      // suggestions (`chat.suggestions`) or the guests' comments (`chat.share_comments`), never in
+      // the log.
       return view;
 
     case "permission_check": {

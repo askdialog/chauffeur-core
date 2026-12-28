@@ -4,8 +4,9 @@ import type { SendMode } from "./SendMode";
 
 export type SendParams = { chat: string, 
 /**
- * UUID retained across retries. Accepted sends are confirmed without executing again;
- * an uncertain handoff is refused until the user inspects the conversation.
+ * UUID retained across retries, and the message's own in its chat. One accepted, or that the
+ * chat has, is confirmed without executing again; an uncertain handoff is refused until the
+ * user inspects the conversation.
  */
 client_id?: string, text: string, 
 /**

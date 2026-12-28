@@ -7,6 +7,7 @@ import type { DesignBrief } from "./DesignBrief";
 import type { McpServer } from "./McpServer";
 import type { PermissionMode } from "./PermissionMode";
 import type { RoutineNotification } from "./RoutineNotification";
+import type { UndeliveredMessage } from "./UndeliveredMessage";
 
 export type ChatInfo = { 
 /**
@@ -101,4 +102,10 @@ last_turn_error?: string,
 /**
  * The ids of the requests it waits on: each one that comes or is answered is told.
  */
-open_requests?: Array<string>, };
+open_requests?: Array<string>, 
+/**
+ * The messages it shows that its agent did not get: it could not start, or stopped before it
+ * read them. They go before the next one, or on `chat.retry`, never by themselves. Without
+ * those on their way.
+ */
+undelivered?: Array<UndeliveredMessage>, };

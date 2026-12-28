@@ -12,7 +12,7 @@ runs on, over the socket declared for that machine, and returns that daemon's an
 `relay::Relay` sits in front of the daemon's own call handling (`server.rs`): a call is sent to
 the other machine when
 
-- its method is a chat's: `chat.create`, `chat.list`, `chat.send`, `chat.interrupt`,
+- its method is a chat's: `chat.create`, `chat.list`, `chat.send`, `chat.retry`, `chat.interrupt`,
   `chat.respond` (permissions, questions, MCP confirmations), `chat.stop_task`,
   `chat.context_usage`, `chat.subagent_messages`, `chat.queue_set`, `chat.queue_send`,
   `chat.configure`, `chat.rename`, `chat.move`, `chat.close`, `chat.reopen`, `chat.delete`,

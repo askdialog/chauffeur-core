@@ -127,6 +127,7 @@ describe("starting", () => {
       config: {
         "sandbox_workspace_write.writable_roots": ["/extra"],
         "hooks.state": { "/<session-flags>/config.toml:pre_tool_use:0:0": { trusted_hash: "sha256:abc" } },
+        project_doc_max_bytes: 256 * 1024,
       },
       // Chauffeur's repo tools, which the thread keeps when resumed; no `delegate` unless asked.
       dynamicTools: codexChauffeurTools(),
@@ -143,6 +144,28 @@ describe("starting", () => {
     });
     // The chat keeps the model's `ollama/` id.
     expect(host.events).toEqual([{ type: "session_started", agent_session_id: THREAD_ID, model: "ollama/qwen3.8" }]);
+  });
+
+  test("the repos' instructions are read whole; the agent is told when they are longer than a thread is given", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "codex-agents-md-"));
+    try {
+      const opened = async (kilobytes: number, params: Partial<SessionStartParams>) => {
+        writeFileSync(join(cwd, "AGENTS.md"), "x".repeat(kilobytes * 1024));
+        const { server } = await started({ cwd, ...params });
+        const [thread] = [...server.sent("thread/start"), ...server.sent("thread/resume")];
+        return [thread.config.project_doc_max_bytes / 1024, /first \d+ KB of AGENTS.md.* \d+ KB long/.exec(thread.developerInstructions)?.[0]];
+      };
+      // As a workspace of a few repos may have it, past the 32 KB Codex reads by itself.
+      expect(await opened(56, {})).toEqual([256, undefined]);
+      const told = "first 256 KB of AGENTS.md, the instructions of this folder and its repos, which is 300 KB long";
+      expect(await opened(300, {})).toEqual([256, told]);
+      expect(await opened(300, { resume_session_id: "thread-old" })).toEqual([256, told]);
+      // A local model's window would be full of them.
+      const local = "first 32 KB of AGENTS.md, the instructions of this folder and its repos, which is 56 KB long";
+      expect(await opened(56, { model: "ollama/qwen3.8" })).toEqual([32, local]);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   test("a local model's thread takes no repo layer: its Codex trusts none", async () => {
@@ -361,7 +384,7 @@ describe("starting", () => {
 
   test("warns when the guard hook cannot be trusted", async () => {
     const { server, host } = await started({}, { prepare: (s) => (s.handlers["hooks/list"] = () => ({ data: [] })) });
-    expect(server.sent("thread/start")[0].config).toEqual({});
+    expect(server.sent("thread/start")[0].config).toEqual({ project_doc_max_bytes: 256 * 1024 });
     expect(host.events[0]).toMatchObject({ type: "notice", level: "warning", message: expect.stringContaining("guards are not active") });
   });
 
@@ -486,6 +509,7 @@ describe("each repo's own Codex config", () => {
         "sandbox_workspace_write.writable_roots": [alpha, beta],
         // Chauffeur's own hook trust stays; the repo's hooks are not handed over.
         "hooks.state": { "/<session-flags>/config.toml:pre_tool_use:0:0": { trusted_hash: "sha256:abc" } },
+        project_doc_max_bytes: 256 * 1024,
         mcp_servers: { notes: { command: "notes-mcp" } },
       });
       expect(host.events.filter((event) => event.type === "notice")).toEqual([

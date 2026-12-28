@@ -150,6 +150,19 @@ fn save_one(folder: &Path, image: &ImageInput, accept: Accept) -> Result<Attachm
     })
 }
 
+/// Whether two messages carry the same files, wherever each was saved.
+pub fn same(one: &[Attachment], other: &[Attachment]) -> bool {
+    let holds = |file: &Attachment| std::fs::read(&file.path).ok();
+    one.len() == other.len()
+        && one.iter().zip(other).all(|(one, other)| {
+            let alike = one.name == other.name
+                && one.media_type == other.media_type
+                && one.size == other.size;
+            one.path == other.path
+                || (alike && holds(one).is_some_and(|bytes| holds(other) == Some(bytes)))
+        })
+}
+
 /// The media type from the first bytes; never trust a name or a declared type for that.
 pub fn sniff(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {

@@ -231,15 +231,8 @@ impl Sidecar {
             if let Some(pid) = reader_process.pid {
                 kill_group(pid);
             }
-            let waiters: Vec<_> = reader_process.pending.lock().unwrap().drain().collect();
-            for (_, waiter) in waiters {
-                let _ = waiter.send(Err(RpcError {
-                    code: codes::UNAVAILABLE,
-                    message: "the agent sidecar exited".into(),
-                    data: None,
-                    failure: None,
-                }));
-            }
+            // Those that wait learn that no answer comes.
+            reader_process.pending.lock().unwrap().clear();
             tracing::warn!("agent sidecar exited");
             if let Some(daemon) = weak.upgrade() {
                 daemon.chats.on_sidecar_exit();
@@ -288,10 +281,10 @@ impl Sidecar {
         let result = match tokio::time::timeout(wait, rx).await {
             Ok(Ok(Ok(value))) => Ok(value),
             Ok(Ok(Err(error))) => Err(Error::Unavailable(error.message)),
-            Ok(Err(_)) => Err(Error::Unavailable("the agent sidecar exited".into())),
+            Ok(Err(_)) => Err(Error::Unanswered("the agent sidecar exited".into())),
             Err(_) => {
                 process.pending.lock().unwrap().remove(&id);
-                Err(Error::Unavailable(format!(
+                Err(Error::Unanswered(format!(
                     "the agent sidecar did not answer in {} s",
                     wait.as_secs()
                 )))

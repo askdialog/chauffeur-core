@@ -459,6 +459,25 @@ pub struct ChatInfo {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub open_requests: Vec<String>,
+    /// The messages it shows that its agent did not get: it could not start, or stopped before it
+    /// read them. They go before the next one, or on `chat.retry`, never by themselves. Without
+    /// those on their way.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<UndeliveredMessage>>", optional)]
+    pub undelivered: Vec<UndeliveredMessage>,
+}
+
+/// A message of a chat that its agent did not get.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct UndeliveredMessage {
+    /// From its `user_message` event.
+    pub message_id: String,
+    /// The agent stopped as it was handed the message, and may have read it: it goes again only
+    /// when the user says so (`chat.retry` naming it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub in_doubt: bool,
 }
 
 /// Steps done out of all, in an agent's plan or a workspace's board.

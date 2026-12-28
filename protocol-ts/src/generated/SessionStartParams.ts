@@ -104,6 +104,10 @@ prompt?: string,
  */
 prompt_attachments: Array<Attachment>, 
 /**
+ * The first message's id, as `SessionSendParams::message_id`; none when it is Chauffeur's own.
+ */
+prompt_message_id?: string, 
+/**
  * Ask the agent for a suggested next message after each turn (Claude's prompt suggestions;
  * `prompt_suggestions` in settings.toml).
  */

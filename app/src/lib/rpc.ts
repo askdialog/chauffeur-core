@@ -8,6 +8,7 @@
 //   every attempt (the daemon may have restarted on another port).
 
 import {
+  ErrorCode,
   PROTOCOL_VERSION,
   type ClientMethods,
   type DaemonNotifications,
@@ -76,6 +77,11 @@ export class RpcCallError extends Error {
 /** The daemon answered with this error code. */
 export function hasCode(error: unknown, code: number): boolean {
   return error instanceof RpcCallError && error.code === code;
+}
+
+/** No answer came, the connection lost here or to another machine: what was asked may be done. */
+export function isUnanswered(error: unknown): boolean {
+  return hasCode(error, DISCONNECTED) || hasCode(error, ErrorCode.UNAVAILABLE);
 }
 
 /** True for the errors the daemon returns for methods that other people are still building. */

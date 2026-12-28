@@ -372,8 +372,12 @@ fn begin(d: &Daemon, proposal: &RoutineProposal, accepted: bool, note: Option<&s
     Ok(())
 }
 
-/// The change waits for the user again: their answer did not reach its run.
+/// The change waits for the user again: their answer did not reach its run, and must not go to it
+/// with the next one.
 fn take_back(d: &Daemon, proposal: &str, chat: &str) -> Result<()> {
+    if let Err(error) = d.chats.take_back_answers(chat) {
+        tracing::warn!(%error, chat, "could not take back an answer from its run's chat");
+    }
     guard_again(d, chat)?;
     d.store.take_back(proposal)
 }

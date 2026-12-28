@@ -362,6 +362,19 @@ r = json.loads(sys.stdin.read())["event"]["event"]
 assert r["exit_code"] == 4 and not r["timed_out"], r
 assert r["output"].split("\n")[:2] == [sys.argv[1], "e2e-one"], r' "$(cd "$CHAUFFEUR_WORKSPACES_DIR/e2e-one" && pwd -P)"
 c --json chats e2e-one | python3 -c 'import sys,json; c=json.load(sys.stdin)["chats"][0]; assert c["status"] == "idle" and not c.get("agent_session_id"), c'
+echo "== send. a message whose agent cannot start stays in its chat, a restart included, and the command says so"
+c new --name e2e-unsent --repo alpha >/dev/null
+UNSENT=$(c --json chat e2e-unsent | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])')
+c daemon stop >/dev/null
+CHAUFFEUR_SIDECAR="$T/no-sidecar" c daemon start >/dev/null
+refuses "do not send it again" c send "$UNSENT" "Fix the crash"
+c daemon stop >/dev/null
+c daemon start >/dev/null
+c --json chats e2e-unsent | python3 -c '
+import sys, json
+c = json.load(sys.stdin)["chats"][0]
+assert c["status"] == "error" and [m.get("in_doubt", False) for m in c["undelivered"]] == [False], c'
+c archive e2e-unsent --force >/dev/null
 # A design chat: on Claude Code unless Codex is asked for, its permission mode fixed; deleted like any chat.
 DESIGN=$(c --json chat e2e-one --design | python3 -c '
 import sys,json; c=json.load(sys.stdin)

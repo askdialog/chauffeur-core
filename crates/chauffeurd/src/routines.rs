@@ -1502,7 +1502,7 @@ async fn run(
     }
     if expired.is_empty() {
         // Record the run before its first turn can finish, including an immediate startup failure.
-        if let Err(error) = d.chats.send(&chat.id, &prompt).await {
+        if let Err(error) = d.chats.send_task(&chat.id, &prompt).await {
             d.chats.mark_run_failed(&chat);
             tracing::warn!(%error, chat = chat.id, "the routine prompt could not start the agent");
         }
@@ -1593,7 +1593,7 @@ fn start_once_logged_in(
                 return;
             }
         }
-        if let Err(error) = d.chats.send(&chat, &prompt).await {
+        if let Err(error) = d.chats.send_task(&chat, &prompt).await {
             if let Ok(Some(chat)) = d.store.chat(&chat) {
                 d.chats.mark_run_failed(&chat);
             }

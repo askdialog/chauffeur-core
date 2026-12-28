@@ -3,6 +3,7 @@
 // A composer shown while its draft is written from elsewhere (a design chat's comments, "Keep
 // these") is told, so that it takes the text.
 
+import type { SendMode } from "@chauffeur/protocol";
 import type { PendingImage } from "./images";
 
 const KEY = "chauffeur.drafts";
@@ -11,11 +12,18 @@ const MAX = 200;
 
 type Store = Pick<Storage, "getItem" | "setItem">;
 
+/** A message the daemon was asked to send, and how: asked for again under its `id`, it goes once. */
+export type Send = { id: string; mode: SendMode };
+
+const idsOf = (files: PendingImage[]) => files.map((file) => file.id).join();
+
 export class Drafts {
   private texts: Record<string, string>;
   private attached = new Map<string, PendingImage[]>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Map<string, Set<(text: string) => void>>();
+  /** The drafts that are a message sent without an answer, as it was. */
+  private lost = new Map<string, Send & { text: string; files: string }>();
 
   constructor(private storage: Store | null) {
     try {
@@ -31,6 +39,7 @@ export class Drafts {
 
   setText(key: string, text: string) {
     if ((this.texts[key] ?? "") === text) return;
+    if (this.lost.get(key)?.text !== text) this.lost.delete(key);
     delete this.texts[key];
     if (text) this.texts[key] = text;
     for (const listener of this.listeners.get(key) ?? []) listener(text);
@@ -57,8 +66,26 @@ export class Drafts {
   }
 
   setFiles(key: string, files: PendingImage[]) {
+    if (this.lost.get(key)?.files !== idsOf(files)) this.lost.delete(key);
     if (files.length) this.attached.set(key, files);
     else this.attached.delete(key);
+  }
+
+  /**
+   * Puts back a message that was not sent, before anything written since. `send`: its answer was
+   * lost, and the daemon may have it all the same.
+   */
+  putBack(key: string, text: string, files: PendingImage[], send?: Send) {
+    const since = this.text(key) || this.files(key).length > 0;
+    this.setText(key, [text, this.text(key)].filter(Boolean).join("\n"));
+    this.setFiles(key, [...files, ...this.files(key)]);
+    if (send && !since) this.lost.set(key, { ...send, text, files: idsOf(files) });
+  }
+
+  /** What this draft was sent as, when its answer was lost and the user left it as it was. */
+  unanswered(key: string): Send | undefined {
+    const lost = this.lost.get(key);
+    return lost && { id: lost.id, mode: lost.mode };
   }
 
   flush() {
