@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { restoreContexts } from "../src/agents/context-restore.ts";
@@ -95,6 +96,26 @@ test("a hard-linked plugin file whose content is not its digest is not carried",
   rmSync(blob);
   linkSync(elsewhere, blob);
   await expect(captureVibeContext(home, SESSION)).rejects.toThrow("unsafe");
+});
+
+test("a plugin's file is known by its folder: macOS may give another of its links for its name", async () => {
+  const home = vibeHome("first");
+  const later = restoreParams(home, await captureVibeContext(vibeHome("later"), SESSION));
+  // Its two names are looked up at once here, which is when macOS takes one for the other.
+  const again = () => captureVibeContext(home, SESSION).then((bundle) => bundle.files.length);
+  expect(await Promise.all(Array.from({ length: 100 }, again))).toEqual(Array(100).fill(10));
+  const names = [`blobs/${sha(SKILL).slice(0, 2)}/${sha(SKILL)}`, `packages/73/${PLUGIN}/skills/worktree/SKILL.md`];
+  let restored = false;
+  const looks = Array.from({ length: 20 }, async () => {
+    while (!restored) for (const name of names) await realpath(join(home, "logs/session/plugins", name));
+  });
+  try {
+    for (let time = 0; time < 5; time++) await restoreContexts(later);
+  } finally {
+    restored = true;
+  }
+  await Promise.all(looks);
+  expect(readFileSync(join(home, `logs/session/unified/${SESSION}/CURRENT`), "utf8")).toBe('{"generation":"later"}\n');
 });
 
 test("a carried conversation is checked whole: paths, digests, blobs' content", async () => {
