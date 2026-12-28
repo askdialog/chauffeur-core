@@ -57,8 +57,8 @@ function Dialog() {
   };
   const suggestions = find?.suggestions ?? [];
   return (
-    <Modal open onClose={() => showFindRoutines(false)} title="Find automations" width={760} height={640}>
-      <div className="flex h-full min-h-0 flex-col gap-3 text-[12.5px]" data-testid="find-routines">
+    <Modal open onClose={() => showFindRoutines(false)} title="Find automations" width={760}>
+      <div className="space-y-3 text-[12.5px]" data-testid="find-routines">
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -97,9 +97,8 @@ function Dialog() {
             </Button>
           </div>
           <p className="text-[11.5px] text-faint">
-            Reads only what you wrote, in every workspace, archived ones included, then proposes an automation for a request that
-            comes back worded differently, or that names a time window (“the last 3 days”, “every morning”). Nothing runs until you
-            create an automation and activate it.
+            It reads only what you wrote, archived workspaces included, and proposes an automation for what you keep asking, or
+            ask at set times (“every morning”, “the last 3 days”). Nothing runs until you create one and activate it.
           </p>
         </form>
         {running ? (
@@ -115,11 +114,9 @@ function Dialog() {
         ) : find?.last_found === 0 && suggestions.length === 0 ? (
           <p className="text-muted">The last analysis found nothing worth an automation.</p>
         ) : null}
-        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
-          {suggestions.map((suggestion) => (
-            <SuggestionCard key={suggestion.id} suggestion={suggestion} />
-          ))}
-        </div>
+        {suggestions.map((suggestion) => (
+          <SuggestionCard key={suggestion.id} suggestion={suggestion} />
+        ))}
       </div>
     </Modal>
   );
