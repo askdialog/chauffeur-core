@@ -130,7 +130,7 @@ describe("starting", () => {
         project_doc_max_bytes: 256 * 1024,
       },
       // Chauffeur's repo tools, which the thread keeps when resumed; no `delegate` unless asked.
-      dynamicTools: codexChauffeurTools(),
+      dynamicTools: codexChauffeurTools({ runCommand: true }),
     });
     expect(host.events).toEqual([{ type: "session_started", agent_session_id: THREAD_ID, model: "gpt-6-luna" }]);
   });
@@ -370,7 +370,7 @@ describe("starting", () => {
     const { server, result, host } = await started({ resume_session_id: "thread-old" }, { prepare });
     expect(server.sent("thread/start")).toHaveLength(1);
     // A new thread: the board's tools, and the paragraph with them.
-    expect(server.sent("thread/start")[0]).toMatchObject({ dynamicTools: codexChauffeurTools(), developerInstructions: `${BOARD_NOTE}\n\n${SANDBOX_NOTE}` });
+    expect(server.sent("thread/start")[0]).toMatchObject({ dynamicTools: codexChauffeurTools({ runCommand: true }), developerInstructions: `${BOARD_NOTE}\n\n${SANDBOX_NOTE}` });
     expect(result.agent_session_id).not.toBe("thread-old");
     expect(host.events[0]).toMatchObject({ type: "session_started", agent_session_id: result.agent_session_id });
   });
@@ -1362,9 +1362,9 @@ describe("repo tools", () => {
   test("delegate is offered when the daemon says so, and waits for the subagent's answer", async () => {
     const plain = await started();
     const tools = (spec: unknown) => (spec as Array<{ tools: Array<{ name: string }> }>)[0]?.tools.map((t) => t.name);
-    expect(tools(plain.server.sent("thread/start")[0]?.dynamicTools)).toEqual(["list_repos", "add_repo", "read_board", "update_board"]);
+    expect(tools(plain.server.sent("thread/start")[0]?.dynamicTools)).toEqual(["list_repos", "add_repo", "propose_run_command", "read_board", "update_board"]);
     const { server, host } = await started({ delegate: true });
-    expect(tools(server.sent("thread/start")[0]?.dynamicTools)).toEqual(["list_repos", "add_repo", "delegate", "read_board", "update_board"]);
+    expect(tools(server.sent("thread/start")[0]?.dynamicTools)).toEqual(["list_repos", "add_repo", "delegate", "propose_run_command", "read_board", "update_board"]);
 
     const call = server.ask(toolCall(9, "delegate", { agent: "claude", prompt: "Review the diff" }));
     await flush();

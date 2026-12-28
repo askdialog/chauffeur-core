@@ -1,9 +1,9 @@
 // Codex's side of Chauffeur's tools: the repo tools (story 48), but in a delegated chat
-// `delegate` (story 49), in an exploration `session_ensure` (session-tool.ts), and the board's
-// tools (board-tools.ts), and Chauffeur's browser tools in a chat given the browser
-// (browser/tools.ts): dynamic tools in the `chauffeur` namespace given at `thread/start`
+// `delegate` (story 49), in an exploration `session_ensure` (session-tool.ts), elsewhere
+// `propose_run_command` (run-command-tool.ts), and the board's tools (board-tools.ts), and
+// Chauffeur's browser tools in a chat given the browser (browser/tools.ts): dynamic tools in the `chauffeur` namespace given at `thread/start`
 // (Codex's experimental API) and kept by the thread when resumed. Codex calls them with
-// `item/tool/call`, answered once the tool is done (for `add_repo`, once the user answered; for
+// `item/tool/call`, answered once the tool is done (for the tools that ask, once the user answered; for
 // `delegate`, once the delegated chat did), never put to the user by Codex.
 
 import { DELEGATE, DELEGATE_DESCRIPTION, DELEGATE_SCHEMA, delegate, type DelegateHost } from "../delegate-tool.ts";
@@ -30,9 +30,16 @@ import {
   recordAnswer,
 } from "../propose-tool.ts";
 import { FINISH_RUN, FINISH_RUN_DESCRIPTION, FINISH_RUN_SCHEMA, finishRun, type FinishToolHost } from "../finish-tool.ts";
+import {
+  PROPOSE_RUN_COMMAND,
+  PROPOSE_RUN_COMMAND_DESCRIPTION,
+  PROPOSE_RUN_COMMAND_SCHEMA,
+  proposeRunCommand,
+  type RunCommandHost,
+} from "../run-command-tool.ts";
 import { SESSION_ENSURE, SESSION_ENSURE_DESCRIPTION, SESSION_ENSURE_SCHEMA, sessionEnsure, type SessionToolHost } from "../session-tool.ts";
 import {
-  type AddRepoOptions,
+  type AskToolOptions,
   ADD_REPO,
   ADD_REPO_DESCRIPTION,
   ADD_REPO_SCHEMA,
@@ -52,9 +59,11 @@ import { BROWSER_TOOL_NAMES, BROWSER_TOOLS, type BrowserCall, browserToolSchema,
 
 /**
  * The tools a thread starts with: `delegate` but in a delegated chat, `session_ensure` in an
- * exploration, the board's, and the browser's in a chat given it.
+ * exploration, `propose_run_command` elsewhere, the board's, and the browser's in a chat given it.
  */
-export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure?: boolean; run?: boolean; browser?: boolean } = {}): DynamicToolSpec[] {
+export function codexChauffeurTools(
+  options: { delegate?: boolean; sessionEnsure?: boolean; runCommand?: boolean; run?: boolean; browser?: boolean } = {},
+): DynamicToolSpec[] {
   return [
     {
       type: "namespace",
@@ -68,6 +77,9 @@ export function codexChauffeurTools(options: { delegate?: boolean; sessionEnsure
           : []),
         ...(options.sessionEnsure
           ? [{ type: "function" as const, name: SESSION_ENSURE, description: SESSION_ENSURE_DESCRIPTION, inputSchema: SESSION_ENSURE_SCHEMA }]
+          : []),
+        ...(options.runCommand
+          ? [{ type: "function" as const, name: PROPOSE_RUN_COMMAND, description: PROPOSE_RUN_COMMAND_DESCRIPTION, inputSchema: PROPOSE_RUN_COMMAND_SCHEMA }]
           : []),
         ...(options.run
           ? [
@@ -127,9 +139,9 @@ function hasChauffeurTool(dynamicTools: unknown, toolName: string): boolean {
  */
 export async function codexToolCall(
   params: DynamicToolCallParams,
-  host: RepoToolsHost & DelegateHost & SessionToolHost & BoardToolsHost & ProposeToolsHost & FinishToolHost & { browser?: BrowserCall },
+  host: RepoToolsHost & RunCommandHost & DelegateHost & SessionToolHost & BoardToolsHost & ProposeToolsHost & FinishToolHost & { browser?: BrowserCall },
   requests: PendingRequests,
-  options: AddRepoOptions & { detach?: AbortSignal } = {},
+  options: AskToolOptions & { detach?: AbortSignal } = {},
 ): Promise<DynamicToolCallResponse> {
   if ((params.namespace === CHAUFFEUR_TOOLS || params.namespace === DESIGN_BROWSER) && isBrowserTool(params.tool)) {
     return browserCall(host.browser, params, options.signal);
@@ -138,6 +150,7 @@ export async function codexToolCall(
   if (params.namespace !== CHAUFFEUR_TOOLS) answer = { text: `Chauffeur has no tool ${params.tool}.`, error: true };
   else if (params.tool === LIST_REPOS) answer = await listRepos(host);
   else if (params.tool === ADD_REPO) answer = await addRepo(host, requests, params.arguments, options);
+  else if (params.tool === PROPOSE_RUN_COMMAND) answer = await proposeRunCommand(host, requests, params.arguments, options);
   else if (params.tool === SESSION_ENSURE) answer = await sessionEnsure(host, params.arguments, { signal: options.signal });
   else if (params.tool === PROPOSE_CHANGE) answer = await proposeChange(host, params.arguments);
   else if (params.tool === RECORD_ANSWER) answer = await recordAnswer(host, params.arguments);

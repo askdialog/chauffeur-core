@@ -529,6 +529,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
                     &params.workspace,
                     &params.repo,
                     params.name.as_deref(),
+                    params.command.as_deref(),
                 )
             })
             .await
@@ -564,11 +565,18 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             })
             .await
         }
+        ClientCall::ProcessSaveCommand(params) => {
+            to_value(crate::run_commands::save(daemon, &params)?)
+        }
         ClientCall::ProcessSetup(params) => to_value(
             daemon
                 .workspaces
                 .retry_setup(&params.workspace, &params.process)?,
         ),
+        ClientCall::SetupSeen(params) => {
+            crate::setups::seen(daemon, &params)?;
+            to_value(EmptyParams {})
+        }
         ClientCall::ProcessStop(params) => {
             apart(move || async move {
                 to_value(

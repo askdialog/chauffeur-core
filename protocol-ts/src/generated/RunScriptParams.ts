@@ -4,4 +4,8 @@ export type RunScriptParams = { workspace: string, repo: string,
 /**
  * Name of the run script; the repo's default one when absent.
  */
-name?: string, };
+name?: string, 
+/**
+ * The command the user read: refused when the script has become another one since.
+ */
+command?: string, };

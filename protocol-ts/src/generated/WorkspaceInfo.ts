@@ -2,6 +2,7 @@
 import type { Activity } from "./Activity";
 import type { BackupStatus } from "./BackupStatus";
 import type { ChatProgress } from "./ChatProgress";
+import type { FailedSetup } from "./FailedSetup";
 import type { TicketRef } from "./TicketRef";
 import type { WorkspaceState } from "./WorkspaceState";
 import type { WorktreeInfo } from "./WorktreeInfo";
@@ -95,4 +96,14 @@ idle_since?: string,
 /**
  * Its encrypted backups, while it runs on a GCP worker (or ran there last).
  */
-backup?: BackupStatus, };
+backup?: BackupStatus, 
+/**
+ * The setup scripts that failed in it, each until it passes, one of the same repo passes
+ * anywhere, or the user has seen it (`setup.seen`).
+ */
+failed_setups?: Array<FailedSetup>, 
+/**
+ * While it runs on another machine: the places of its port block that this machine passes to
+ * that one, where what answers there opens here. Another program may hold one of them.
+ */
+relayed_ports?: Array<number>, };

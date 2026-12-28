@@ -6,8 +6,10 @@ import type {
   EventEnvelope,
   LoginSessionInfo,
   OutputStream,
+  ProcessesResult,
   ProcessInfo,
   ProcessKind,
+  RunCommand,
   TransferInfo,
   WorkspaceState,
 } from "@chauffeur/protocol";
@@ -40,6 +42,15 @@ export type ProcessView = {
   command: string;
   running: boolean;
   exitCode: number | null;
+  /** RFC 3339, as `endedAt`. */
+  startedAt: string | null;
+  endedAt: string | null;
+  /** Someone stopped it: how it exited says nothing then. */
+  stopped: boolean;
+  /** Where a run script answers in a browser: its place in the workspace's port block. */
+  portOffset: number | null;
+  /** Its output is over: the user closed it, or the daemon that kept it is gone. */
+  closed: boolean;
   output: ProcessOutput;
 };
 
@@ -49,6 +60,8 @@ export type WorkspaceLive = {
   processes: Record<string, ProcessView>;
   /** Order processes were first seen in. */
   processOrder: string[];
+  /** What runs its repos, from `process.list`; null until read. */
+  commands: RunCommand[] | null;
   /** Bumped on every `turn_ended`: views that depend on the files refresh on it. */
   turnsEnded: number;
   /** Bumped when worktrees are added or removed. */
@@ -118,6 +131,7 @@ export const emptyWorkspaceLive: WorkspaceLive = {
   log: [],
   processes: {},
   processOrder: [],
+  commands: null,
   turnsEnded: 0,
   worktreesChanged: 0,
   sessions: {},
@@ -182,6 +196,11 @@ function apply(state: WorkspaceLive, envelope: EventEnvelope): WorkspaceLive {
         command: e.command,
         running: true,
         exitCode: null,
+        startedAt: envelope.ts,
+        endedAt: null,
+        stopped: false,
+        portOffset: null,
+        closed: false,
         output: existing?.output ?? NO_OUTPUT,
       };
       return {
@@ -202,6 +221,11 @@ function apply(state: WorkspaceLive, envelope: EventEnvelope): WorkspaceLive {
           command: "",
           running: true,
           exitCode: null,
+          startedAt: null,
+          endedAt: null,
+          stopped: false,
+          portOffset: null,
+          closed: false,
           output: outputOf([{ stream: e.stream, line: e.line }]),
         };
         return {
@@ -213,17 +237,16 @@ function apply(state: WorkspaceLive, envelope: EventEnvelope): WorkspaceLive {
       const output = appendLine(process.output, { stream: e.stream, line: e.line });
       return { ...state, processes: { ...state.processes, [e.process_id]: { ...process, output } } };
     }
-    case "process_exited": {
-      const process = state.processes[e.process_id];
-      if (!process) return state;
-      return {
-        ...state,
-        processes: {
-          ...state.processes,
-          [e.process_id]: { ...process, running: false, exitCode: e.exit_code },
-        },
-      };
-    }
+    case "process_exited":
+      return withProcess(state, e.process_id, {
+        running: false,
+        exitCode: e.exit_code,
+        endedAt: envelope.ts,
+        stopped: e.stopped,
+        portOffset: null,
+      });
+    case "process_listening":
+      return withProcess(state, e.process_id, { portOffset: e.port_offset });
     case "session_changed":
       return { ...state, sessions: { ...state.sessions, [e.session.name]: e.session } };
     case "terminal_output":
@@ -235,6 +258,12 @@ function apply(state: WorkspaceLive, envelope: EventEnvelope): WorkspaceLive {
     case "board_updated":
       return { ...state, board: { status: "ready", board: e.board } };
   }
+}
+
+/** Changes a process, when it is known. */
+export function withProcess(state: WorkspaceLive, id: string, change: Partial<ProcessView>): WorkspaceLive {
+  const process = state.processes[id];
+  return process ? { ...state, processes: { ...state.processes, [id]: { ...process, ...change } } } : state;
 }
 
 /** The sessions `session.list` read, in place of those known. */
@@ -269,6 +298,11 @@ export function mergeProcessList(state: WorkspaceLive, processes: ProcessInfo[])
       command: info.command,
       running: info.running,
       exitCode: info.exit_code,
+      startedAt: info.started_at ?? existing?.startedAt ?? null,
+      endedAt: info.ended_at ?? existing?.endedAt ?? null,
+      stopped: info.stopped,
+      portOffset: info.port_offset ?? null,
+      closed: existing?.closed ?? false,
       output,
     };
     if (!existing) order.push(info.id);
@@ -276,4 +310,16 @@ export function mergeProcessList(state: WorkspaceLive, processes: ProcessInfo[])
   }
   if (!changed) return state;
   return { ...state, processes: merged, processOrder: order };
+}
+
+/**
+ * Takes in the workspace's whole `process.list`. `known` are the processes there were when it was
+ * asked for: one it leaves out went with the daemon that ran it, which had no time to say so.
+ */
+export function listedProcesses(state: WorkspaceLive, listed: ProcessesResult, known: string[]): WorkspaceLive {
+  const there = new Set(listed.processes.map((process) => process.id));
+  const next = known
+    .filter((id) => !there.has(id))
+    .reduce((live, id) => withProcess(live, id, { running: false, stopped: live.processes[id].stopped || live.processes[id].running, portOffset: null, closed: true }), state);
+  return { ...mergeProcessList(next, listed.processes), commands: listed.commands };
 }

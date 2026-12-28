@@ -106,6 +106,14 @@ const events: EventEnvelope[] = [
     },
     title: "Add analytics to this workspace?",
   }),
+  // The agent proposes what runs a repo (docs/adr/run-button-replaces-processes.md).
+  p({
+    type: "permission_request",
+    request_id: "r4",
+    tool_name: "mcp__chauffeur__propose_run_command",
+    input: { repo: "alpha", command: "npm run dev -- --port $CHAUFFEUR_PORT" },
+    title: "Run alpha with this command?",
+  }),
   p({ type: "status_changed", status: "needs_input" }),
   p({
     type: "question",

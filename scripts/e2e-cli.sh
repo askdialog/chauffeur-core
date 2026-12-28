@@ -268,6 +268,30 @@ assert r["workspaces"][0]["path"].endswith("/e2e-routine-src"), r'
 c activity --since 1h | has "^- .*  Triage the new tickets$"
 refuses "\"yesterday\" is not a time" c activity --since yesterday
 c routine rm Triage | has "its workspace stays"
+echo "== run. a command the user keeps runs and says where it answers"
+cp "$CHAUFFEUR_HOME/settings.toml" "$T/settings-before-run.toml"
+c new --repo alpha --name e2e-run >/dev/null
+bun scripts/app-call.ts process.save_command '{"workspace":"e2e-run","repo":"alpha","command":"exec python3 -m http.server $((CHAUFFEUR_PORT + 1)) --bind 127.0.0.1","keep":"me"}' | python3 -c 'import sys,json; r=json.load(sys.stdin); assert (r["name"], r["default"], r["keep"]) == ("dev", True, "me"), r'
+grep -q '^\[repos.alpha.scripts.run.dev\]$' "$CHAUFFEUR_HOME/settings.toml"
+c run e2e-run alpha >/dev/null
+run_state() { c --json ps e2e-run | python3 -c 'import sys,json; [p]=[p for p in json.load(sys.stdin)["processes"] if p["name"] == "alpha:dev"]; print(p["id"] if sys.argv[1] == "id" else (p.get("port_offset"), p["running"], p["stopped"]))' "$1"; }
+for _ in $(seq 1 100); do [ "$(run_state at)" = "(1, True, False)" ] && break; sleep 0.1; done
+[ "$(run_state at)" = "(1, True, False)" ] || { echo "the run command does not say where it answers: $(run_state at)"; exit 1; }
+c stop "$(run_state id)" >/dev/null
+[ "$(run_state at)" = "(None, False, True)" ] || { echo "a run command stopped by the user: $(run_state at)"; exit 1; }
+echo "== setup. one that fails is told by its workspace until the user has seen it"
+printf '\n[repos.beta.scripts]\nsetup = "echo why; exit 3"\n' >> "$CHAUFFEUR_HOME/settings.toml"
+sleep 1.5   # the daemon reads settings.toml again within a second
+c new --repo beta --name e2e-setup >/dev/null
+failed_setups() { c --json show e2e-setup | python3 -c 'import sys,json; print([(s["repo"], s["exit_code"], s["tail"]) for s in json.load(sys.stdin).get("failed_setups", [])])'; }
+for _ in $(seq 1 100); do [ "$(failed_setups)" != "[]" ] && break; sleep 0.1; done
+[ "$(failed_setups)" = "[('beta', 3, ['why'])]" ] || { echo "a setup that failed: $(failed_setups)"; exit 1; }
+bun scripts/app-call.ts setup.seen '{"repo":"beta","command":"echo why; exit 3","exit_code":3}' >/dev/null
+[ "$(failed_setups)" = "[]" ] || { echo "a setup the user has seen: $(failed_setups)"; exit 1; }
+mv "$T/settings-before-run.toml" "$CHAUFFEUR_HOME/settings.toml"
+sleep 1.5
+c archive e2e-run --force
+c archive e2e-setup --force
 echo "== sessions. a declared login is checked, renewed through its link, then holds"
 c new --name e2e-sessions >/dev/null
 c --json session ls --workspace e2e-sessions | python3 -c '

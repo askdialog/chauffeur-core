@@ -23,6 +23,7 @@ import { BROWSER_TOOL_NAMES, FILE_UPLOAD } from "../../browser/tools.ts";
 import type { ClaudePlaywright } from "../../browser/user-playwright.ts";
 import { FINISH_RUN_TOOL } from "../finish-tool.ts";
 import { PROPOSE_CHANGE_TOOL, RECORD_ANSWER_TOOL } from "../propose-tool.ts";
+import { PROPOSE_RUN_COMMAND_TOOL } from "../run-command-tool.ts";
 import { SESSION_ENSURE_TOOL } from "../session-tool.ts";
 import { READ_BOARD_TOOL, UPDATE_BOARD_TOOL } from "../board-tools.ts";
 import { readOnlyAllowedDomains } from "../../guard/read-only-guard.ts";
@@ -197,8 +198,8 @@ export interface OptionDeps {
 export const BROWSER_TOOL_RULES = BROWSER_TOOL_NAMES.filter((name) => name !== FILE_UPLOAD).map((name) => `mcp__${CHAUFFEUR_TOOLS}__${name}`);
 
 /**
- * Chauffeur's own tools, allowed by the chat: `add_repo` asks the user itself, and a subagent
- * chat asks for what its own agent does.
+ * Chauffeur's own tools, allowed by the chat: `add_repo` and `propose_run_command` ask the user
+ * themselves, and a subagent chat asks for what its own agent does.
  */
 export const CHAUFFEUR_TOOL_RULES = [
   LIST_REPOS_TOOL,
@@ -206,6 +207,7 @@ export const CHAUFFEUR_TOOL_RULES = [
   DELEGATE_TOOL,
   UPDATE_PLAN_TOOL,
   SESSION_ENSURE_TOOL,
+  PROPOSE_RUN_COMMAND_TOOL,
   PROPOSE_CHANGE_TOOL,
   RECORD_ANSWER_TOOL,
   FINISH_RUN_TOOL,

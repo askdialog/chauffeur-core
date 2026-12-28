@@ -20,7 +20,7 @@ import { type ReactNode, useId, useState } from "react";
 import { relativeTime } from "@/lib/format";
 import { canPutOff, type InboxItem, runOf } from "@/lib/inbox";
 import { runNow } from "@/state/automations";
-import { itemName, lineOf, markItemSeen, openItem, startReview, useAsksPermission, useItemText } from "@/state/inbox";
+import { itemName, lineOf, markItemSeen, startReview, useAsksPermission, useItemText } from "@/state/inbox";
 import { LogInButton } from "../automations/LoginExpired";
 import { Badge, Button, cx, IconButton } from "../ui";
 
@@ -28,13 +28,14 @@ type Props = {
   item: InboxItem;
   selected: boolean;
   onPick: () => void;
+  onOpen: () => void;
   /** Goes to where the item's agent is answered. */
   onAnswer: () => void;
   /** Asks when it comes back. */
   onLater: () => void;
 };
 
-export function InboxRow({ item, selected, onPick, onAnswer, onLater }: Props) {
+export function InboxRow({ item, selected, onPick, onOpen, onAnswer, onLater }: Props) {
   const text = useItemText(item);
   const { icon, tone, action } = lookOf(item, useAsksPermission(item));
   const automations = item.kind === "login" ? item.routines.length : "routine" in item && item.routine ? 1 : 0;
@@ -44,7 +45,7 @@ export function InboxRow({ item, selected, onPick, onAnswer, onLater }: Props) {
     if (item.kind === "request") return onAnswer();
     if (item.kind === "proposal") return onPick();
     const starts = item.kind === "blocked" ? item.routine && runNow(item.routine) : item.kind === "review_start" && startReview();
-    if (!starts) return openItem(item);
+    if (!starts) return onOpen();
     setBusy(true);
     return starts.finally(() => setBusy(false));
   };
@@ -125,6 +126,7 @@ function lookOf(item: InboxItem, permission: boolean): Look {
     case "request":
       return { icon: permission ? <ShieldQuestion size={15} /> : <MessageCircleQuestion size={15} />, tone: "bg-attention/12 text-attention", action: "Answer" };
     case "failed":
+    case "setup":
       return { icon: <TriangleAlert size={15} />, tone: "bg-danger/12 text-danger", action: "Open" };
     case "blocked":
       return { icon: <CircleAlert size={15} />, tone: "bg-danger/12 text-danger", action: "Run again" };

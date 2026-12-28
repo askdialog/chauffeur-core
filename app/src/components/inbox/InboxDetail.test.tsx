@@ -9,7 +9,7 @@ import { domTest } from "@/test/dom";
 // The conversation needs a browser's editor, and its session a daemon: what the detail reads of them.
 const useSession = create<{ chats: Record<string, ChatView>; live: boolean; partial: boolean; relay: null }>(() => ({ chats: {}, live: false, partial: false, relay: null }));
 void mock.module("../chat/ChatPanel", () => ({ ChatConversation: ({ loading }: { loading: boolean }) => <p>{loading ? "Loading the conversation…" : "The conversation"}</p> }));
-void mock.module("@/state/session", () => ({ useWorkspaceSession: () => useSession, useWorkspaceSelector: (_: unknown, select: (s: ReturnType<typeof useSession.getState>) => unknown) => useSession(select as never) }));
+void mock.module("@/state/session", () => ({ getSession: () => undefined, useWorkspaceSession: () => useSession, useWorkspaceSelector: (_: unknown, select: (s: ReturnType<typeof useSession.getState>) => unknown) => useSession(select as never) }));
 void mock.module("@/state/catalog", () => ({ CatalogContext: { Provider: ({ children }: { children: React.ReactNode }) => children }, useWorkspaceCatalog: () => null }));
 
 const envelope = (event: ChatEvent, i: number) => ({ seq: i + 1, ts: "2026-12-27T14:00:00Z", event: { scope: "chat", workspace_id: "a", chat_id: "p", event } }) as unknown as EventEnvelope;

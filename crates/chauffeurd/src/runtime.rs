@@ -106,7 +106,7 @@ async fn run(paths: Paths, extensions: Vec<crate::extensions::Registration>) -> 
         });
     }
     let served = crate::server::serve(daemon.clone()).await;
-    daemon.chats.sidecar.shutdown().await;
+    tokio::join!(daemon.chats.sidecar.shutdown(), daemon.procs.stop_runs());
     daemon.workers.shutdown();
     daemon.transfer_controller.shutdown(&daemon).await;
     daemon.ollama.shutdown().await;

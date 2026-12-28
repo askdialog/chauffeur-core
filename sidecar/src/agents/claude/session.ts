@@ -46,6 +46,7 @@ import { buildHooks, type Confinement, type WriteFolder, writeRefusal } from "./
 import { type CloneMemory, memoriesGiven, readCloneMemories } from "../clone-memory.ts";
 import { buildClaudeOptions, effortLevel, PERMISSION_MODES } from "./options.ts";
 import { claudeDesignBrowser, claudeRepoTools } from "./repo-tools.ts";
+import { proposesRunCommands } from "../run-command-tool.ts";
 import { DESIGN_BROWSER } from "../design-browser.ts";
 import { claudePlaywright } from "../../browser/user-playwright.ts";
 import { PendingRequests } from "../pending.ts";
@@ -313,6 +314,7 @@ export class ClaudeSession implements AgentSession {
           : claudeRepoTools(this.host, this.requests, {
               delegate: this.params.delegate,
               sessionEnsure: this.params.read_only,
+              runCommand: proposesRunCommands(this.params),
               run: !!this.params.automation,
               detach: (toolUseId) => this.turnCalls.detachSignal(toolUseId),
             }),

@@ -37,6 +37,7 @@ pub fn spawn(daemon: Arc<Daemon>) {
                 let keep = moved.get(workspace) == Some(machine);
                 if !keep {
                     relay.cancel();
+                    daemon.relay.set_ports(workspace, None);
                 }
                 keep
             });
@@ -46,6 +47,8 @@ pub fn spawn(daemon: Arc<Daemon>) {
                 }
                 let relay = daemon.shutdown.child_token();
                 listen(&daemon, &workspace, &machine, &relay).await;
+                // What it serves opens here only on those ports: its clients are told which.
+                daemon.workspaces.publish(&workspace);
                 relayed.insert(workspace, (machine, relay));
             }
             tokio::select! {
@@ -57,11 +60,12 @@ pub fn spawn(daemon: Arc<Daemon>) {
 }
 
 /// Listens on each port of `workspace`'s block here, passing connections to `machine`, until
-/// `relay` is cancelled.
+/// `relay` is cancelled. A port another program holds is left to it: `Relay::ports` lacks it.
 async fn listen(daemon: &Daemon, workspace: &str, machine: &Machine, relay: &CancellationToken) {
     let Ok(Some(block)) = daemon.store.port_block(workspace) else {
         return;
     };
+    let mut ports = Vec::new();
     for offset in 0..block.size {
         let port = block.base + offset;
         let listener = match TcpListener::bind(("127.0.0.1", port)).await {
@@ -71,6 +75,7 @@ async fn listen(daemon: &Daemon, workspace: &str, machine: &Machine, relay: &Can
                 continue;
             }
         };
+        ports.push(offset);
         let workspace = workspace.to_owned();
         let machine = machine.clone();
         let relay = relay.clone();
@@ -99,6 +104,7 @@ async fn listen(daemon: &Daemon, workspace: &str, machine: &Machine, relay: &Can
             }
         });
     }
+    daemon.relay.set_ports(workspace, Some(ports));
 }
 
 /// A connection to port `offset` of `workspace`'s block on `machine`, as its daemon serves it.
@@ -294,5 +300,44 @@ where
             let _ = sink.send(Frame::Closed).await;
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_port_another_program_holds_here_is_not_said_to_be_relayed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| dir.path().join(name);
+        let paths = crate::paths::Paths::new(folder("home"), folder("w"), folder("repos"));
+        paths.ensure().unwrap();
+        std::fs::write(&paths.settings, "linear_enabled = false\n").unwrap();
+        let daemon = Daemon::open(paths).unwrap();
+        let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let block = crate::store::PortBlock {
+            owner: "w".into(),
+            workspace_id: "w".into(),
+            base: held.local_addr().unwrap().port(),
+            size: 1,
+        };
+        daemon.store.insert_port_block(&block).unwrap();
+        let machine = Machine {
+            name: "vm".into(),
+            socket: folder("vm.sock"),
+        };
+        let relay = |token: &CancellationToken| {
+            let (daemon, machine, token) = (daemon.clone(), machine.clone(), token.clone());
+            async move { listen(&daemon, "w", &machine, &token).await }
+        };
+        let token = CancellationToken::new();
+        relay(&token).await;
+        assert!(daemon.relay.ports("w").is_empty());
+        drop(held);
+        relay(&token).await;
+        assert_eq!(daemon.relay.ports("w"), [0]);
+        token.cancel();
+        daemon.shutdown.cancel();
     }
 }

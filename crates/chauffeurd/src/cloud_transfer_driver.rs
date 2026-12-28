@@ -2220,7 +2220,7 @@ async fn run(
         } else {
             Ok(TransferPreparation::NeedsAttention {
                 scripts: setup,
-                message: format!("Required tools could not be installed: {}; inspect Processes before starting work", failures.join("; ")),
+                message: format!("Required tools could not be installed: {}; read the workspace's log before starting work", failures.join("; ")),
             })
         }
     }
@@ -2229,7 +2229,7 @@ async fn run(
         Ok(preparation) => preparation,
         Err(error) => {
             let message = format!(
-                "The workspace moved, but preparation could not be confirmed: {error:#}; inspect Processes on the destination"
+                "The workspace moved, but preparation could not be confirmed: {error:#}; read the workspace's log"
             );
             report.line(message.clone());
             TransferPreparation::NeedsAttention {

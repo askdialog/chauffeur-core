@@ -1,11 +1,11 @@
-// Chauffeur's tools for a Vibe session: `list_repos`, `add_repo`, the board's `read_board` and
-// `update_board` (quick local writes, well within Vibe's cap) and, but in a delegated chat,
-// `delegate`, served by the sidecar's MCP server (acp/tools-server.ts). Vibe cancels a tool a
+// Chauffeur's tools for a Vibe session: `list_repos`, `add_repo`, but in an exploration
+// `propose_run_command`, the board's `read_board` and `update_board` (quick local writes, well
+// within Vibe's cap) and, but in a delegated chat, `delegate`, served by the sidecar's MCP server (acp/tools-server.ts). Vibe cancels a tool a
 // program of its code mode calls after 60 s, whatever the server's timeout, so the tools that wait
 // (for the user's answer, for a delegated chat) answer within ANSWER_WITHIN_MS: `delegate` leaves
 // the delegated chat to work on, its answer coming as a new message (as when a turn ends before it
-// answered), and `add_repo` says the user has not answered yet, their answer coming as a message
-// the session sends (`followUp`).
+// answered), and those that ask the user say they have not answered yet, the answer coming as a
+// message the session sends (`followUp`).
 
 import {
   type BoardToolsHost,
@@ -31,6 +31,13 @@ import {
   type RepoToolsHost,
   type ToolText,
 } from "../repo-tools.ts";
+import {
+  PROPOSE_RUN_COMMAND,
+  PROPOSE_RUN_COMMAND_DESCRIPTION,
+  PROPOSE_RUN_COMMAND_SCHEMA,
+  proposeRunCommand,
+  type RunCommandHost,
+} from "../run-command-tool.ts";
 import type { ServedTool } from "../acp/tools-server.ts";
 import {
   PROPOSE_CHANGE,
@@ -60,6 +67,7 @@ export const ANSWER_WITHIN_MS = 45_000;
 
 export interface VibeToolsOptions {
   delegate: boolean;
+  runCommand?: boolean;
   /** A routine's run: it puts its change to the user, and says how it went. */
   run?: boolean;
   /** Aborted by the user's interrupt or the session's stop: a delegated chat is interrupted too. */
@@ -69,30 +77,43 @@ export interface VibeToolsOptions {
   answerWithinMs?: number;
 }
 
-export function vibeChauffeurTools(host: RepoToolsHost & DelegateHost & BoardToolsHost & ProposeToolsHost & FinishToolHost & { browser?: BrowserCall }, requests: PendingRequests, options: VibeToolsOptions): ServedTool[] {
+export function vibeChauffeurTools(
+  host: RepoToolsHost & RunCommandHost & DelegateHost & BoardToolsHost & ProposeToolsHost & FinishToolHost & { browser?: BrowserCall },
+  requests: PendingRequests,
+  options: VibeToolsOptions,
+): ServedTool[] {
   const within = options.answerWithinMs ?? ANSWER_WITHIN_MS;
+  /** The user's answer to what `tool` asks, or word that it is to come; meanwhile the agent does what needs no `what`. */
+  const answered = async (tool: string, what: string, asking: Promise<ToolText>): Promise<ToolText> => {
+    const answer = await answerWithin(asking, within);
+    if (answer) return answer;
+    void asking.then((said) => options.followUp(`Chauffeur: the user answered your ${tool} call. ${said.text}`));
+    return {
+      text:
+        `The user has not answered yet. Their answer will come to you as a new message: go on with what does not ` +
+        `need ${what}, and do not call ${tool} again for it meanwhile.`,
+      error: false,
+    };
+  };
   const tools: ServedTool[] = [
     { name: LIST_REPOS, description: LIST_REPOS_DESCRIPTION, inputSchema: NO_INPUT_SCHEMA, run: () => listRepos(host) },
     {
       name: ADD_REPO,
       description: ADD_REPO_DESCRIPTION,
       inputSchema: ADD_REPO_SCHEMA,
-      run: async (input) => {
-        const asking = addRepo(host, requests, input, { signal: options.interrupted() });
-        const answered = await answerWithin(asking, within);
-        if (answered) return answered;
-        void asking.then((said) => options.followUp(`Chauffeur: the user answered your add_repo call. ${said.text}`));
-        return {
-          text:
-            "The user has not answered yet. Their answer will come to you as a new message: go on with what does not " +
-            "need the repo, and do not call add_repo again for it meanwhile.",
-          error: false,
-        };
-      },
+      run: (input) => answered(ADD_REPO, "the repo", addRepo(host, requests, input, { signal: options.interrupted() })),
     },
     { name: READ_BOARD, description: READ_BOARD_DESCRIPTION, inputSchema: NO_INPUT_SCHEMA, run: () => readBoard(host) },
     { name: UPDATE_BOARD, description: UPDATE_BOARD_DESCRIPTION, inputSchema: UPDATE_BOARD_ANY_OF_SCHEMA, run: (input) => updateBoard(host, input) },
   ];
+  if (options.runCommand) {
+    tools.push({
+      name: PROPOSE_RUN_COMMAND,
+      description: PROPOSE_RUN_COMMAND_DESCRIPTION,
+      inputSchema: PROPOSE_RUN_COMMAND_SCHEMA,
+      run: (input) => answered(PROPOSE_RUN_COMMAND, "it", proposeRunCommand(host, requests, input, { signal: options.interrupted() })),
+    });
+  }
   if (options.run) {
     tools.push(
       { name: PROPOSE_CHANGE, description: PROPOSE_CHANGE_DESCRIPTION, inputSchema: PROPOSE_CHANGE_SCHEMA, run: (input) => proposeChange(host, input) },

@@ -34,6 +34,8 @@ import {
   type ToolDelegateResult,
   type ToolDelegateStarted,
   type ToolListReposResult,
+  type ToolSaveRunCommandParams,
+  type ToolSaveRunCommandResult,
   type Board,
   type BoardOp,
   type LoginSessionInfo,
@@ -52,6 +54,7 @@ export interface DaemonLink {
   observeWorktree(chatId: string, path: string): Promise<void>;
   listRepos(chatId: string): Promise<ToolListReposResult>;
   addRepo(chatId: string, repo: string): Promise<ToolAddRepoResult>;
+  saveRunCommand(params: ToolSaveRunCommandParams): Promise<ToolSaveRunCommandResult>;
   sessionEnsure(chatId: string, name: string): Promise<LoginSessionInfo>;
   propose(chatId: string, what: ProposedChange): Promise<void>;
   recordAnswer(chatId: string, accepted: boolean, note?: string): Promise<void>;
@@ -368,6 +371,7 @@ export class SessionManager {
       observeWorktree: (path) => daemon().observeWorktree(chatId, path),
       listRepos: () => daemon().listRepos(chatId),
       addRepo: (repo) => daemon().addRepo(chatId, repo),
+      saveRunCommand: (command) => daemon().saveRunCommand({ ...command, chat_id: chatId }),
       sessionEnsure: (name) => daemon().sessionEnsure(chatId, name),
       propose: (what) => daemon().propose(chatId, what),
       recordAnswer: (accepted, note) => daemon().recordAnswer(chatId, accepted, note),

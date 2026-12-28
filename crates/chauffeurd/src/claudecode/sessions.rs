@@ -12,6 +12,8 @@ use std::time::SystemTime;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::procs::alive;
+
 /// A file tool's call, as a transcript line spells it.
 static CALLS: LazyLock<Vec<String>> = LazyLock::new(|| {
     FILE_TOOLS
@@ -448,11 +450,6 @@ fn started(pid: i64) -> Option<String> {
         .collect::<Vec<_>>()
         .join(" ");
     (out.status.success() && !text.is_empty()).then_some(text)
-}
-
-fn alive(pid: i32) -> bool {
-    // SAFETY: signal 0 only checks that the process exists.
-    pid > 0 && unsafe { libc::kill(pid, 0) == 0 }
 }
 
 #[cfg(test)]

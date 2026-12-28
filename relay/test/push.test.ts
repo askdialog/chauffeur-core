@@ -256,8 +256,11 @@ const sending = (sends: any[], status: (url: string) => number = () => 200) => (
 }) as unknown as typeof fetch;
 
 test("what comes back to the Inbox pushes by the kind it had, once, and not when it was dealt with", async () => {
+  const setup = { process_id: "p", repo: "api", command: "uv sync", exit_code: 2, started_at: "2026-12-27T14:00:00Z", ended_at: "2026-12-27T14:00:14Z", tail: ["error: too old"], retrying: false };
+  const workspaces: Partial<WorkspaceInfo>[] = [{ id: "asks", activity: "needs_input", unread: true }, { id: "done", unread: true }, { id: "seen" }, { id: "quiet" }, { id: "away", state: "archived", unread: true }, { id: "stopped", unread: true }, { id: "bare", state: "ready", failed_setups: [setup] }];
+  const [bare] = inboxItems({ workspaces: { bare: workspaces.at(-1) } as never, chats: {}, routines: {}, reviews: null, mentions: [], inboxLater: [] }, new Date());
   const mac = inbox({
-    workspaces: [{ id: "asks", activity: "needs_input", unread: true }, { id: "done", unread: true }, { id: "seen" }, { id: "quiet" }, { id: "away", state: "archived", unread: true }, { id: "stopped", unread: true }],
+    workspaces,
     chats: [{ id: "a", workspace_id: "asks", status: "needs_input", open_requests: ["r"] }, { id: "d", workspace_id: "done" }, { id: "s", workspace_id: "seen" }, { id: "q", workspace_id: "quiet" }, { id: "x", workspace_id: "stopped", last_turn_error: "529" }],
     routines: [{ id: "digest", workspace_id: "w", error: "Log in", spec: { name: "Digest" } }],
     reviews: { counted_week: "2026-12-20", subjects: [{ id: "s", state: "open", weight: { value: 30 } }] },
@@ -270,17 +273,17 @@ test("what comes back to the Inbox pushes by the kind it had, once, and not when
   await Bun.sleep(20);
   // While nothing came, only the list of what is put off is read.
   expect(mac.calls).toEqual(["events.subscribe", "inbox.later"]);
-  mac.comes(["request:a", "finished:done", "finished:seen", "finished:away", "reminder:away", "reminder:quiet:q", "reminder:gone", "failed:x", "review", "mention:m"]);
+  mac.comes(["request:a", "finished:done", "finished:seen", "finished:away", "reminder:away", "reminder:quiet:q", "reminder:gone", "failed:x", bare!.key, "review", "mention:m"]);
   await Bun.sleep(50);
   const about = sends.map(({ kind, workspace_id, chat_id }) => [kind, workspace_id, chat_id]);
-  expect(about).toHaveLength(5);
-  expect(about).toEqual(expect.arrayContaining([["approval", "asks", "a"], ["completed", "done", "d"], ["completed", "quiet", "q"], ["error", "stopped", "x"], ["review", undefined, undefined]]));
+  expect(about).toHaveLength(6);
+  expect(about).toEqual(expect.arrayContaining([["approval", "asks", "a"], ["completed", "done", "d"], ["completed", "quiet", "q"], ["error", "stopped", "x"], ["error", "bare", undefined], ["review", undefined, undefined]]));
   expect(mac.left()).toEqual([]);
   // Another change of the same list tells nothing again; what stays on the Mac is not in the push.
   mac.comes([]);
   await Bun.sleep(50);
-  expect(sends).toHaveLength(5);
-  expect(JSON.stringify(sends)).not.toMatch(/reminder|529|Log in/);
+  expect(sends).toHaveLength(6);
+  expect(JSON.stringify(sends)).not.toMatch(/reminder|529|Log in|uv sync|too old/);
   observer.stop();
 });
 

@@ -23,9 +23,11 @@ import {
 import { type ChatView, emptyChatView, reduceChat } from "@/lib/chat";
 import {
   emptyWorkspaceLive,
+  listedProcesses,
   listedSessions,
   mergeProcessList,
   reduceWorkspace,
+  withProcess,
   type WorkspaceLive,
 } from "@/lib/workspaceLive";
 import { client, forgetFileIndex, reviewerCommented, useApp } from "./app";
@@ -61,6 +63,8 @@ export class WorkspaceSession {
   private viewedTerminal: string | null = null;
   /** Bumped by each `board.get` sent, each `board_updated` and each `board.update` answered: only the latest of them is shown. */
   private boardTurn = 0;
+  /** Bumped by each `process.list` sent: only the latest is shown. */
+  private processesTurn = 0;
   /** The board's note being edited in the Tasks view, kept while the view is hidden (`setNoteDraft`). */
   noteDraft: NoteDraft | null = null;
   /** Its steps being edited there, by id, kept as the note is (`setStepDraft`). */
@@ -170,6 +174,7 @@ export class WorkspaceSession {
     this.stopHead();
     this.state = { ...emptyWorkspaceLive, terminals: this.state.terminals };
     this.boardTurn += 1;
+    this.processesTurn += 1;
     this.follow();
     this.schedule();
   }
@@ -189,6 +194,7 @@ export class WorkspaceSession {
       if (e.type === "replayed") {
         this.readHead();
         this.readBoard();
+        void this.readProcesses();
       }
       if (e.type === "board_updated") this.boardTurn += 1;
       // Its machine does not answer: no `replayed` comes until it does, `board.get` says why.
@@ -283,8 +289,31 @@ export class WorkspaceSession {
     this.schedule();
   }
 
+  /**
+   * Reads what runs the workspace's repos, and what runs: once the history is out (it ends before
+   * what a daemon that died was running does), then as what declares the commands may have changed.
+   */
+  async readProcesses(): Promise<void> {
+    const turn = ++this.processesTurn;
+    const known = this.state.processOrder;
+    try {
+      const listed = await client.call("process.list", { workspace: this.workspaceId });
+      if (turn !== this.processesTurn) return;
+      this.state = listedProcesses(this.state, listed, known);
+      this.schedule();
+    } catch {
+      // Its machine does not answer: what was read stands, and it is read again once it does.
+    }
+  }
+
   mergeProcesses(processes: ProcessInfo[]) {
     this.state = mergeProcessList(this.state, processes);
+    this.schedule();
+  }
+
+  /** The user is done with a script that ended: its output shows no more, nor that it stopped. */
+  closeOutput(process: string) {
+    this.state = withProcess(this.state, process, { closed: true });
     this.schedule();
   }
 

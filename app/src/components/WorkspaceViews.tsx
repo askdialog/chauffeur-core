@@ -1,11 +1,11 @@
-// The workspace's views (Chat, Tasks, Diff, Files, Terminal, Processes): the tab bar and the view area,
+// The workspace's views (Chat, Tasks, Diff, Files, Terminal): the tab bar and the view area,
 // split as in VS Code into the main pane and at most one side pane, on the right or at the bottom.
 // A tab goes to the side from its right-click menu, by dragging it to the area's right or bottom
 // edge, or with ⌘\ (the last side view, Terminal at first). Every view keeps one place in the React
 // tree whatever pane shows it, only its box moves: a terminal moved between panes keeps its xterm
 // instance, its shell and its scrollback. While the main pane shows a design chat (story 47), the
 // side pane waits (it does not open over the canvas) and ⌘\ hides or shows the design chat's chat
-// column instead. ⌥⌘1–7 show a view as clicking its tab does (focused in the side pane when that one
+// column instead. ⌥⌘1–4 and 6–8 show a view as clicking its tab does (focused in the side pane when that one
 // shows it), ⌃` the Terminal and from there the Chat.
 
 import type { WorkspaceInfo } from "@chauffeur/protocol";
@@ -37,7 +37,6 @@ import { ChatPanel } from "./chat/ChatPanel";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { DiffPanel } from "./DiffPanel";
 import { FilesPanel } from "./FilesPanel";
-import { ProcessesPanel } from "./ProcessesPanel";
 import { SecurityAuditCard } from "./SecurityAuditCard";
 import { TasksOpener, useTasks } from "./tasks/TasksProvider";
 import { TasksView } from "./tasks/TasksView";
@@ -55,7 +54,6 @@ const TABS: Array<{ id: ViewId; label: string }> = [
   { id: "diff", label: "Diff" },
   { id: "files", label: "Files" },
   { id: "terminal", label: "Terminal" },
-  { id: "processes", label: "Processes" },
   ...WORKSPACE_EXTENSION_VIEWS.map(({ id, label }) => ({ id, label })),
 ];
 const LABEL = Object.fromEntries(TABS.map((t) => [t.id, t.label])) as Record<ViewId, string>;
@@ -104,14 +102,12 @@ export function WorkspaceViews({
   const chats = useApp((s) => openChats(chatsOf(s.chats, id), s.heldTab).length);
   const chatActivity = useApp((s) => chatsIndicator(openChats(chatsOf(s.chats, id))));
   const terminals = useWorkspaceSelector(session, (s) => s.terminals);
-  const processes = useWorkspaceSelector(session, (s) => Object.values(s.processes).filter((p) => p.running).length);
   const badges: Partial<Record<ViewId, { badge: ViewBadge; title: string }>> = {
     chat: { badge: viewBadge(chats, chatActivity), title: plural(chats, "chat", "open") },
     terminal: {
       badge: viewBadge(Object.keys(terminals).length, terminalsIndicator(terminals)),
       title: plural(Object.keys(terminals).length, "terminal", "open"),
     },
-    processes: { badge: viewBadge(processes), title: plural(processes, "process", "running") },
   };
   // The Chat tab counts the open chats before the Chat view first shows (it lists them too).
   useEffect(() => void loadChats(id), [id]);
@@ -320,7 +316,7 @@ export function WorkspaceViews({
       const focusView = (again: boolean) => {
         const slot = area.current?.querySelector<HTMLElement>(`[data-view="${view}"]`);
         if (!slot) return again && requestAnimationFrame(() => focusView(false));
-        if (view === "diff" || view === "processes") slot.focus({ preventScroll: true });
+        if (view === "diff") slot.focus({ preventScroll: true });
         else focusPane(slot);
       };
       requestAnimationFrame(() => focusView(true));
@@ -412,7 +408,6 @@ export function WorkspaceViews({
         {shown("tasks") && slot("tasks", <TasksView workspace={workspace} session={session} />)}
         {shown("diff") && slot("diff", <DiffPanel workspace={workspace} session={session} />)}
         <WorkspaceExtensionViews extensions={extensions} workspace={workspace} main={main} side={side} slot={slot} />
-        {shown("processes") && slot("processes", <ProcessesPanel workspace={workspace} session={session} />)}
         {filesMounted && workspace.state !== "creating" && slot("files", <FilesPanel workspace={workspace} session={session} visible={shown("files")} />)}
         {terminalMounted &&
           slot(
@@ -513,7 +508,7 @@ export function WorkspaceViews({
 }
 
 function plural(n: number, noun: string, state: string): string {
-  return `${n} ${n === 1 ? noun : noun === "process" ? "processes" : `${noun}s`} ${state}`;
+  return `${n} ${n === 1 ? noun : `${noun}s`} ${state}`;
 }
 
 /** After a view tab's label: what is open in the view, faint, and a terminal's activity in colour. */

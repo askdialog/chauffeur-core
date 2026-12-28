@@ -1,4 +1,4 @@
-// What a view's tab (Chat, Tasks, Terminal, Processes) shows after its label: that something is
+// What a view's tab (Chat, Tasks, Terminal) shows after its label: that something is
 // open in it, and how many once there are several (Tasks says it from the first). The text stays
 // faint; an activity mark (a command running or finished in a terminal, an agent working or waiting
 // for the user) keeps its colour and takes the place of the faint dot, beside it.

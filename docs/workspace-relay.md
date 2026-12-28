@@ -94,7 +94,7 @@ read-only copy's. Back here, its own show again.
 ## In the app
 
 A moved workspace is used as a local one: its chats (send, interrupt, answer its questions and
-permissions, new chat, rename, close, delete, fork: `tabActions`), its Terminal, Processes,
+permissions, new chat, rename, close, delete, fork: `tabActions`), its Run button, its Terminal,
 Diff and Files tabs, its pull requests ("Create PRs", merge). The model picker inside it shows
 that machine's catalog (`state/catalog.tsx`). Stay off: design chats (they work against this
 machine's files), opening it in an editor, "Show in Finder" and "Open in default app" on its
@@ -115,8 +115,9 @@ machine's socket: `GET /tunnel/{workspace}/{offset}`, a WebSocket of the connect
 served on the Unix socket only, for ports of the workspace's block only. Its dev servers open in
 this machine's browser at the ports the header shows, without declaring anything; nothing
 listens beyond loopback. The listeners open within 5 s of the move and close within 5 s of its
-return; a port something else holds here is skipped (logged). A connection to a port nothing
-listens on there is closed at once, as a local one would be refused.
+return; a port something else holds here is skipped: logged, and left out of
+`WorkspaceInfo::relayed_ports`, for the Run button not to open what holds it. A connection to a port
+nothing listens on there is closed at once, as a local one would be refused.
 
 ## Idle reminders
 

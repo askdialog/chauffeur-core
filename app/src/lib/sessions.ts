@@ -1,18 +1,17 @@
 import type { LoginSessionInfo } from "@chauffeur/protocol";
+import { hourText } from "./clock";
+import { momentText } from "./later";
 
-/** What a session's state reads as, beside its label. */
-export function sessionStateText(session: LoginSessionInfo, now = Date.now()): string {
-  if (session.logging_in) return "Login running…";
+/** What a session's state reads as, after its label: `signed in until 18:20`. */
+export function sessionStateText(session: LoginSessionInfo, now = new Date(), hour = hourText): string {
+  if (session.logging_in) return "login running…";
   switch (session.state) {
-    case "holds": {
-      if (!session.expires_at) return "Signed in";
-      const minutes = Math.round((Date.parse(session.expires_at) - now) / 60_000);
-      if (minutes < 1) return "Ends now";
-      return minutes < 60 ? `Ends in ${minutes} min` : `Ends in ${Math.round(minutes / 60)} h`;
-    }
+    case "holds":
+      if (!session.expires_at) return "signed in";
+      return `signed in until ${momentText(new Date(session.expires_at), now, hour).replace(/^(at|on) /, "")}`;
     case "expired":
-      return "Expired";
+      return "signed out";
     case "unchecked":
-      return "Not checked yet";
+      return "not checked yet";
   }
 }

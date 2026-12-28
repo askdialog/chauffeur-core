@@ -13,7 +13,11 @@ export type WorkspaceEvent = { "type": "state_changed", state: WorkspaceState, e
 /**
  * Why it went down, as said to the user: "vm does not answer (…)".
  */
-error: string | null, } | { "type": "replayed" } | { "type": "worktree_added", worktree: WorktreeInfo, } | { "type": "session_changed", session: LoginSessionInfo, } | { "type": "worktree_removed", worktree_id: string, } | { "type": "process_started", process_id: string, kind: ProcessKind, repo: string | null, name: string, command: string, } | { "type": "process_output", process_id: string, stream: OutputStream, line: string, } | { "type": "process_exited", process_id: string, exit_code: number | null, } | { "type": "terminal_output", terminal_id: string, data: string, 
+error: string | null, } | { "type": "replayed" } | { "type": "worktree_added", worktree: WorktreeInfo, } | { "type": "session_changed", session: LoginSessionInfo, } | { "type": "worktree_removed", worktree_id: string, } | { "type": "process_started", process_id: string, kind: ProcessKind, repo: string | null, name: string, command: string, } | { "type": "process_output", process_id: string, stream: OutputStream, line: string, } | { "type": "process_exited", process_id: string, exit_code: number | null, 
+/**
+ * Someone stopped it (`ProcessInfo::stopped`).
+ */
+stopped: boolean, } | { "type": "process_listening", process_id: string, port_offset: number | null, } | { "type": "terminal_output", terminal_id: string, data: string, 
 /**
  * Offset of this chunk's first byte in the terminal's whole output.
  */

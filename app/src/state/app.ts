@@ -286,7 +286,8 @@ export type Page = "inbox" | "automations" | "reviews" | "sharing";
 /** What the sidebar is opened over the page for: its workspaces, or a card at its foot (`FootCard`), by its id. */
 export type SidebarOver = "list" | { card: string };
 
-export type TerminalRequest = { command: string; nonce: number };
+/** A command to run in a new terminal, or a script whose output is to be shown. */
+export type TerminalRequest = ({ command: string } | { output: string }) & { nonce: number };
 
 const SELECTED_KEY = "chauffeur.selected";
 /** Named when ⌘B hid the sidebar: whoever had it hidden finds its rail. */
@@ -746,6 +747,14 @@ export function requestTerminal(workspaceId: string, command: string) {
   set((s) => ({
     terminalRequest: { ...s.terminalRequest, [workspaceId]: { command, nonce: ++terminalNonce } },
     ...viewShown(s, workspaceId, "terminal"),
+  }));
+}
+
+/** Has a workspace's Terminal tab show a script's output; with `show`, shows that tab too. */
+export function requestOutput(workspaceId: string, process: string, show: boolean) {
+  set((s) => ({
+    terminalRequest: { ...s.terminalRequest, [workspaceId]: { output: process, nonce: ++terminalNonce } },
+    ...(show ? viewShown(s, workspaceId, "terminal") : {}),
   }));
 }
 
@@ -1436,29 +1445,42 @@ export function toggleDesignChat(hidden = !get().designChatHidden) {
  * (reopened if closed). Nothing is sent. `target` null starts a new chat for it.
  */
 export async function sendToChat(workspaceId: string, target: ChatInfo | null, message: string): Promise<void> {
-  let chat = target;
-  if (!chat) {
-    try {
-      const { loadout, models } = get();
-      const choice = initialChoice(effectiveLoadout(loadout, models), get().chatDefault);
-      chat = await client.call("chat.create", {
-        workspace: workspaceId,
-        agent: choice.agent,
-        model: choice.model ?? undefined,
-        effort: choice.effort ?? undefined,
-        fast: choice.fast || undefined,
-      });
-      upsertChats([chat]);
-    } catch (error) {
-      toast(`Could not start a chat: ${errorMessage(error)}`, "error");
-      return;
-    }
-  }
+  const chat = target ?? (await newChat(workspaceId));
+  if (!chat) return;
   // Before the chat shows: its composer reads its draft when it mounts.
   drafts.setText(chat.id, appendDraft(drafts.text(chat.id), message));
   if (chat.closed) await reopenChat(chat.id);
   else selectChat(workspaceId, chat.id);
   set((s) => viewShown(s, workspaceId, "chat"));
+}
+
+/** Starts a chat with the agent and the model new chats have; null when it could not, the user having been told. */
+async function newChat(workspaceId: string): Promise<ChatInfo | null> {
+  try {
+    const { loadout, models } = get();
+    const choice = initialChoice(effectiveLoadout(loadout, models), get().chatDefault);
+    const chat = await client.call("chat.create", {
+      workspace: workspaceId,
+      agent: choice.agent,
+      model: choice.model ?? undefined,
+      effort: choice.effort ?? undefined,
+      fast: choice.fast || undefined,
+    });
+    upsertChats([chat]);
+    return chat;
+  } catch (error) {
+    toast(`Could not start a chat: ${errorMessage(error)}`, "error");
+    return null;
+  }
+}
+
+/** Asks something of the agent in a new chat, which the workspace then shows; false when it could not. */
+export async function askInNewChat(workspaceId: string, message: string): Promise<boolean> {
+  const chat = await newChat(workspaceId);
+  if (!chat) return false;
+  selectChat(workspaceId, chat.id);
+  set((s) => viewShown(s, workspaceId, "chat"));
+  return sendNow(chat, message);
 }
 
 /**

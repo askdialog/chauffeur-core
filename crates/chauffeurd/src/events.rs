@@ -167,6 +167,7 @@ pub fn is_ephemeral(event: &Event) -> bool {
                 | WorkspaceEvent::SessionChanged { .. }
                 | WorkspaceEvent::TerminalOutput { .. }
                 | WorkspaceEvent::TerminalActivity { .. }
+                | WorkspaceEvent::ProcessListening { .. }
                 // Whole at each step; `cloud.transfer.status` reads the last one.
                 | WorkspaceEvent::Transfer { .. }
                 | WorkspaceEvent::Share { .. }

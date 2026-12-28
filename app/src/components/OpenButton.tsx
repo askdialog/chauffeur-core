@@ -118,7 +118,7 @@ export function OpenButton({
         className="inline-flex items-center gap-1.5 rounded-l-md px-2 font-medium hover:bg-hover"
       >
         {app ? <AppIcon kind={app.kind} /> : <FolderOpen size={12} />}
-        {app ? app.name : "Open"}
+        <span className="@max-[760px]:hidden">{app ? app.name : "Open"}</span>
       </button>
       <button
         type="button"

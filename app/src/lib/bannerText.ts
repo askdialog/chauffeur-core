@@ -3,7 +3,7 @@
 
 import type { OpenRequest, WaitResult } from "@chauffeur/protocol";
 import type { Attention } from "./attention";
-import { shortToolName, toolSummary } from "./chat";
+import { runCommandProposal, shortToolName, toolSummary } from "./chat";
 
 /** macOS shows about four lines of a banner's body. */
 const LENGTH = 180;
@@ -27,6 +27,8 @@ function requestText(request: OpenRequest["request"]): string {
       return `${plainText(request.questions[0]?.question ?? "")}${more > 0 ? ` (+${more})` : ""}`;
     }
     case "permission_request": {
+      const run = runCommandProposal({ toolName: request.tool_name, input: request.input });
+      if (run) return `Run ${run.repo}: ${run.command}`;
       const about = toolSummary(request.tool_name, request.input) || plainText(request.title ?? "");
       return about ? `${shortToolName(request.tool_name)}: ${about}` : shortToolName(request.tool_name);
     }

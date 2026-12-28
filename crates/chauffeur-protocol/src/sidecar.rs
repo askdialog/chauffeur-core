@@ -172,6 +172,10 @@ methods! {
         /// as `workspace.add_repo` does. Refused in a design chat.
         #[serde(rename = "tool.add_repo")]
         ToolAddRepo(ToolAddRepoParams) -> ToolAddRepoResult,
+        /// The agent's `propose_run_command` tool, once the user said yes: keeps the command as they
+        /// left it, as `process.save_command` does, and runs it. Refused in a design chat.
+        #[serde(rename = "tool.save_run_command")]
+        ToolSaveRunCommand(ToolSaveRunCommandParams) -> ToolSaveRunCommandResult,
         /// An exploration's `session_ensure` tool, its way to a declared login without the CLI
         /// (docs/adr/session-ensure-tool-in-explorations.md): `session.ensure` for the chat's
         /// workspace, its request asked in the chat. Refused in a design chat.
@@ -1201,6 +1205,27 @@ pub struct ToolRepo {
 pub struct ToolAddRepoParams {
     pub chat_id: String,
     pub repo: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct ToolSaveRunCommandParams {
+    pub chat_id: String,
+    pub repo: String,
+    /// `dev` for a repo's first command, else named after what it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub command: String,
+    pub keep: crate::client::KeepFor,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ToolSaveRunCommandResult {
+    pub name: String,
+    /// The repo's settings file it was written in, when it is kept for the team.
+    pub file: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

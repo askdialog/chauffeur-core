@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { ChatInfo, InboxLater, Mentioned, ReviewSubject, RoutineInfo, RoutineProposal, RoutineRun, RoutineRunState, WorkspaceInfo } from "@chauffeur/protocol";
-import { canPutOff, dockLabel, filtersOf, groupOf, inboxCount, type InboxItem, inboxItems, type InboxSource, laterChoices, laterUntil, minutesText, remindedOf, reminderKey, runOf, shownItem } from "./inbox";
+import type { ChatInfo, FailedSetup, InboxLater, Mentioned, ReviewSubject, RoutineInfo, RoutineProposal, RoutineRun, RoutineRunState, WorkspaceInfo } from "@chauffeur/protocol";
+import { canPutOff, dockLabel, eventOf, filtersOf, groupOf, inboxCount, type InboxItem, inboxItems, type InboxSource, laterChoices, laterUntil, minutesText, remindedOf, reminderKey, runOf, shownItem } from "./inbox";
 
 const NOW = new Date("2026-12-27T15:00:00Z");
 const ws = (id: string, more: Partial<WorkspaceInfo> = {}) =>
@@ -150,6 +150,62 @@ describe("what waits for the user", () => {
   test("the automation a conversation belongs to is named", () => {
     const [item] = items({ workspaces: [ws("a", { activity: "needs_input" })], routines: [routine("r", "a")] });
     expect(item).toMatchObject({ kind: "request", routine: { id: "r" } });
+  });
+});
+
+describe("a repo's setup that fails", () => {
+  const setup = (repo: string, more: Partial<FailedSetup> = {}): FailedSetup => ({
+    process_id: `${repo}-setup`,
+    repo,
+    command: "uv sync --frozen",
+    exit_code: 2,
+    started_at: "2026-12-27T13:59:46Z",
+    ended_at: "2026-12-27T14:00:00Z",
+    tail: ["error: too old"],
+    retrying: false,
+    ...more,
+  });
+  const at = (ended_at: string) => ({ ended_at });
+
+  test("is one line for the repo, about the last workspace of all it failed in", () => {
+    const list = items({
+      workspaces: [
+        ws("first", { failed_setups: [setup("api", at("2026-12-27T10:00:00Z"))] }),
+        ws("last", { failed_setups: [setup("api"), setup("web", at("2026-12-27T09:00:00Z"))] }),
+        ws("middle", { failed_setups: [setup("api", at("2026-12-27T12:00:00Z"))] }),
+        ws("fine"),
+      ],
+    });
+    expect(list).toMatchObject([
+      { kind: "setup", setup: { repo: "api" }, last: { id: "last" }, workspaces: 3, at: "2026-12-27T14:00:00Z" },
+      { kind: "setup", setup: { repo: "web" }, last: { id: "last" }, workspaces: 1 },
+    ]);
+    expect(list.map(groupOf)).toEqual(["waiting", "waiting"]);
+  });
+
+  test("is about no workspace put away, nor one where an agent works: it may be at it", () => {
+    const failed_setups = [setup("api")];
+    expect(items({ workspaces: [ws("a", { state: "archiving", failed_setups }), ws("b", { activity: "working", failed_setups }), ws("c", { running_tasks: 1, failed_setups })] })).toEqual([]);
+    const older = ws("older", { failed_setups: [setup("api", at("2026-12-27T10:00:00Z"))] });
+    expect(items({ workspaces: [ws("b", { activity: "working", failed_setups }), older] })).toMatchObject([{ last: { id: "older" }, workspaces: 2 }]);
+  });
+
+  test("put off, stays away while it fails the same way, however many workspaces more; another failure is news", () => {
+    const [item] = items({ workspaces: [ws("a", { failed_setups: [setup("api")] })] });
+    const inboxLater = [{ key: item!.key, at: eventOf(item!), until: "2026-12-28T08:00:00Z" }];
+    const next = (more: Partial<FailedSetup>) => items({ workspaces: [ws("a", { failed_setups: [setup("api")] }), ws("b", { failed_setups: [setup("api", { ended_at: "2026-12-27T14:50:00Z", ...more })] })], inboxLater });
+    expect(next({})).toEqual([]);
+    expect(next({ exit_code: 1 })).toMatchObject([{ setup: { exit_code: 1 } }]);
+    expect(next({ command: "uv sync" })).toHaveLength(1);
+    // Back at its moment.
+    expect(items({ workspaces: [ws("a", { failed_setups: [setup("api")] })], inboxLater }, new Date("2026-12-28T08:00:00Z"))).toHaveLength(1);
+  });
+
+  test("goes with the agents' items, and is no conversation to answer", () => {
+    const [item] = items({ workspaces: [ws("a", { failed_setups: [setup("api")] })] });
+    expect("workspace" in item!).toBe(false);
+    expect(filtersOf([item!, ...items({ mentions: [mention("m")] })])).toEqual(["agents", "team"]);
+    expect(canPutOff(item!)).toBe(true);
   });
 });
 

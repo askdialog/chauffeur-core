@@ -1655,7 +1655,7 @@ async fn an_exploration_checks_out_the_base_branches_and_changes_nothing() {
     assert!(worktree.unwrap_err().to_string().contains("read-only"));
     assert!(
         d.workspaces
-            .run_script(&ws.slug, "repo-a", None)
+            .run_script(&ws.slug, "repo-a", None, None)
             .await
             .is_err()
     );
@@ -6000,6 +6000,7 @@ async fn each_request_a_chat_waits_on_is_told_as_it_comes_and_goes() {
             request_id: "first".into(),
             outcome: "allowed".into(),
             rules: None,
+            run_command: None,
         },
     );
     assert_eq!(last(), (ChatStatus::NeedsInput, vec!["second".into()]));
@@ -7153,6 +7154,7 @@ async fn a_chat_works_while_its_agent_runs_a_turn_not_while_only_a_background_su
         request_id: id.into(),
         outcome: "allowed".into(),
         rules: None,
+        run_command: None,
     };
 
     // The turn starts a background subagent and ends: the chat rests, its task runs on.
@@ -7192,7 +7194,14 @@ async fn a_chat_works_while_its_agent_runs_a_turn_not_while_only_a_background_su
     d.chats.on_event(&chat.id, request("r1"));
     assert_eq!(status(), ChatStatus::NeedsInput);
     d.chats
-        .respond(&chat.id, "r1", RequestResponse::Allow { always: false })
+        .respond(
+            &chat.id,
+            "r1",
+            RequestResponse::Allow {
+                always: false,
+                run_command: None,
+            },
+        )
         .await
         .unwrap();
     d.chats.on_event(&chat.id, resolved("r1"));
@@ -7205,7 +7214,14 @@ async fn a_chat_works_while_its_agent_runs_a_turn_not_while_only_a_background_su
     d.chats.on_event(&chat.id, ended());
     assert_eq!(status(), ChatStatus::NeedsInput);
     d.chats
-        .respond(&chat.id, "r2", RequestResponse::Allow { always: false })
+        .respond(
+            &chat.id,
+            "r2",
+            RequestResponse::Allow {
+                always: false,
+                run_command: None,
+            },
+        )
         .await
         .unwrap();
     d.chats.on_event(&chat.id, resolved("r2"));
@@ -11067,6 +11083,7 @@ async fn a_codex_chat_s_next_session_keeps_the_rules_allowed_always() {
             request_id: "r1".into(),
             outcome: "allowed".into(),
             rules: Some(vec!["Bash(git commit -m x) in /w".into()]),
+            run_command: None,
         },
     );
     // Closed when idle, then resumed by the next message: Codex forgot, the chat did not.
@@ -12011,6 +12028,7 @@ async fn a_chat_is_forked_into_a_new_tab_with_its_conversation() {
             request_id: "r1".into(),
             outcome: "allowed".into(),
             rules: Some(vec!["Bash(npm test:*)".into()]),
+            run_command: None,
         },
     );
     d.chats.on_event(
@@ -12818,6 +12836,7 @@ async fn an_agent_delegates_a_task_to_a_subagent_chat_and_gets_its_answer() {
             request_id: "r1".into(),
             outcome: "allowed".into(),
             rules: None,
+            run_command: None,
         },
     );
     d.chats.on_event(
@@ -14116,6 +14135,7 @@ async fn a_delegated_chat_closes_once_answered_unless_the_user_took_part_in_it()
                     request_id: format!("q-{child}"),
                     outcome: "answered".into(),
                     rules: None,
+                    run_command: None,
                 },
             );
         },
@@ -15617,6 +15637,7 @@ async fn mcp_confirmations_wait_for_user_input_and_forward_typed_responses() {
             request_id: "consent-1".into(),
             outcome: "allowed".into(),
             rules: None,
+            run_command: None,
         },
     );
     assert_eq!(
@@ -24008,7 +24029,7 @@ async fn web_previews_are_detected_declared_by_their_place_and_listed_with_their
     let scripts = Path::new(&workspace.path).join("repo-a/.chauffeur/settings.toml");
     let run = |command: &str| {
         std::fs::write(&scripts, format!("[scripts]\nrun = {command:?}\n")).unwrap();
-        d.workspaces.run_script(&workspace.id, "repo-a", None)
+        d.workspaces.run_script(&workspace.id, "repo-a", None, None)
     };
     let detect = || async { services::detect(d, &workspace.id).await.unwrap().previews };
     assert!(detect().await.is_empty(), "nothing answers yet");
@@ -26865,6 +26886,413 @@ async fn retrying_setup_uses_its_original_worktree_and_never_runs_it_twice() {
     assert!(d.workspaces.retry_setup(&other.id, &original.id).is_err());
 }
 
+/// A workspace of repo-a alone, or of the repos given.
+async fn workspace_of(
+    d: &Daemon,
+    name: &str,
+    repos: &[&str],
+) -> chauffeur_protocol::model::WorkspaceInfo {
+    let params = CreateWorkspaceParams {
+        name: Some(name.into()),
+        repos: repos.iter().map(|repo| repo.to_string()).collect(),
+        ..Default::default()
+    };
+    d.workspaces.create(params).await.unwrap().workspace
+}
+
+/// A setup that fails is told by its workspace, with why, until one of the same repo passes in any
+/// workspace. Once the user has seen how it fails, only another failure is told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_setup_is_told_until_one_of_its_repo_passes_or_the_user_has_seen_it() {
+    let f = fixture(48100);
+    let d = &f.daemon;
+    let script = f.root.join("markers/setup");
+    let setup = |does: &str| std::fs::write(&script, does).unwrap();
+    let command = format!(". {}", script.display());
+    d.settings
+        .update(|doc| {
+            doc["repos"]["repo-a"]["scripts"]["setup"] = toml_edit::value(command.as_str());
+        })
+        .unwrap();
+    let failed = |id: &str| d.workspaces.get(id).unwrap().failed_setups;
+    let kept = |id: &str| {
+        let count = "SELECT count(*) FROM failed_setups WHERE workspace_id = ?1";
+        let read = d
+            .store
+            .with(|c| c.query_row(count, [id], |r| r.get::<_, i64>(0)));
+        read.unwrap()
+    };
+    let setup_of = |id: &str| d.procs.list(id).first().unwrap().id.clone();
+
+    setup("echo 'Using CPython 3.12.7'; echo 'error: too old'; exit 2");
+    let first = workspace_of(d, "first", &["repo-a"]).await;
+    eventually("the first setup fails", || failed(&first.id).len() == 1).await;
+    let told = failed(&first.id).remove(0);
+    assert_eq!(
+        (told.repo.as_str(), &told.command, told.exit_code),
+        ("repo-a", &command, Some(2))
+    );
+    assert_eq!(told.tail, ["Using CPython 3.12.7", "error: too old"]);
+    assert_eq!(told.process_id, setup_of(&first.id));
+    assert!(told.started_at < told.ended_at && !told.retrying);
+    let second = workspace_of(d, "second", &["repo-a"]).await;
+    eventually("the second one too", || failed(&second.id).len() == 1).await;
+
+    let seen = chauffeur_protocol::client::SetupSeenParams {
+        repo: "repo-a".into(),
+        command: command.clone(),
+        exit_code: Some(2),
+    };
+    chauffeurd::setups::seen(d, &seen).unwrap();
+    assert!(failed(&first.id).is_empty() && failed(&second.id).is_empty());
+    let third = workspace_of(d, "third", &["repo-a"]).await;
+    eventually("the third one too", || kept(&third.id) == 1).await;
+    assert!(
+        failed(&third.id).is_empty(),
+        "it fails as the user has seen"
+    );
+
+    setup("echo 'no space left'; exit 3");
+    let again = d.workspaces.retry_setup(&third.id, &setup_of(&third.id));
+    let again = again.unwrap().id;
+    let is_told = |id: &str, process: &str| failed(id).iter().any(|s| s.process_id == process);
+    eventually("it fails another way", || is_told(&third.id, &again)).await;
+    assert_eq!(failed(&third.id)[0].exit_code, Some(3));
+
+    // Stopped by hand, it failed at nothing: what was known stands.
+    setup("sleep 30");
+    let slow = d.workspaces.retry_setup(&third.id, &again).unwrap();
+    assert!(failed(&third.id)[0].retrying);
+    d.procs.stop(&slow.id).await.unwrap();
+    assert!(!failed(&third.id)[0].retrying);
+    assert!(is_told(&third.id, &again));
+
+    // Seen too, the second way it fails does not bring the first one back.
+    let seen = chauffeur_protocol::client::SetupSeenParams {
+        exit_code: Some(3),
+        ..seen
+    };
+    chauffeurd::setups::seen(d, &seen).unwrap();
+    for (name, id) in [
+        ("first", &first.id),
+        ("second", &second.id),
+        ("third", &third.id),
+    ] {
+        assert!(failed(id).is_empty(), "{name}");
+    }
+
+    setup("true");
+    d.workspaces
+        .retry_setup(&first.id, &setup_of(&first.id))
+        .unwrap();
+    let all = [&first.id, &second.id, &third.id];
+    eventually("none fails any more", || all.iter().all(|id| kept(id) == 0)).await;
+    assert!(failed(&third.id).is_empty());
+    // It fails again as it did when the user saw it: that is news.
+    setup("exit 2");
+    d.workspaces
+        .retry_setup(&second.id, &setup_of(&second.id))
+        .unwrap();
+    eventually("it is told again", || failed(&second.id).len() == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_setup_is_kept_with_its_output_across_a_restart_and_runs_again() {
+    let setup = "[ -e fixed ] || { for i in 1 2 3 4 5; do echo line $i; done; exit 4; }";
+    let scripts = format!("\n[repos.repo-a.scripts]\nsetup = \"{setup}\"\n");
+    let f = fixture_with(48140, &scripts);
+    let ws = workspace_of(&f.daemon, "kept", &["repo-a"]).await;
+    let failed = |d: &Daemon| d.workspaces.get(&ws.id).unwrap().failed_setups;
+    eventually("the setup fails", || !failed(&f.daemon).is_empty()).await;
+
+    let d = Daemon::open(f.daemon.paths.clone()).unwrap();
+    let told = failed(&d).remove(0);
+    assert_eq!(told.tail, ["line 3", "line 4", "line 5"]);
+    let listed = d.workspaces.processes(&ws.id).unwrap().processes;
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0].tail.len(), listed[0].running), (5, false));
+    assert_eq!(
+        (&listed[0].id, listed[0].exit_code),
+        (&told.process_id, Some(4))
+    );
+
+    std::fs::write(Path::new(&ws.path).join("repo-a/fixed"), "").unwrap();
+    d.workspaces.retry_setup(&ws.id, &told.process_id).unwrap();
+    eventually("it passes", || failed(&d).is_empty()).await;
+    // Archived, a workspace leaves nothing to set up.
+    std::fs::remove_file(Path::new(&ws.path).join("repo-a/fixed")).unwrap();
+    let passed = d.procs.list(&ws.id).pop().unwrap().id;
+    d.workspaces.retry_setup(&ws.id, &passed).unwrap();
+    eventually("it fails again", || !failed(&d).is_empty()).await;
+    d.workspaces.archive(&ws.id, true).await.unwrap();
+    assert!(failed(&d).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_script_says_where_it_answers_and_whether_someone_stopped_it() {
+    let f = fixture(48180);
+    let d = &f.daemon;
+    let ws = workspace_of(d, "shop", &["repo-a"]).await;
+    let scripts = Path::new(&ws.path).join("repo-a/.chauffeur/settings.toml");
+    let run = |command: &str| {
+        std::fs::write(&scripts, format!("[scripts]\nrun = {command:?}\n")).unwrap();
+        d.workspaces.run_script(&ws.id, "repo-a", None, None)
+    };
+    let mut events = d.events.subscribe();
+
+    // On `::1` alone, as Node's dev servers given `localhost` on macOS.
+    let web = "exec python3 -m http.server $((CHAUFFEUR_PORT + 1)) --bind ::1";
+    let web = run(web).await.unwrap();
+    assert!(web.started_at.is_some() && web.port_offset.is_none());
+    let offset = |id: &str| d.procs.get(id).unwrap().port_offset;
+    eventually("it answers", || offset(&web.id) == Some(1)).await;
+    let mut told = Vec::new();
+    while let Ok(envelope) = events.try_recv() {
+        if let Event::Workspace {
+            event: WorkspaceEvent::ProcessListening { port_offset, .. },
+            ..
+        } = &envelope.event
+        {
+            told.push(*port_offset);
+            assert_eq!(envelope.seq, None, "nothing is stored of it");
+        }
+    }
+    assert_eq!(told, [Some(1)]);
+    let web = d.procs.stop(&web.id).await.unwrap();
+    assert!(web.stopped && web.port_offset.is_none() && web.ended_at.is_some());
+
+    // One that ends well when asked to stop did not end by itself.
+    let tidy = run("trap 'exit 0' TERM; echo up; while :; do sleep 0.05; done");
+    let tidy = tidy.await.unwrap();
+    eventually("it is up", || {
+        !d.procs.get(&tidy.id).unwrap().tail.is_empty()
+    })
+    .await;
+    let tidy = d.procs.stop(&tidy.id).await.unwrap();
+    assert_eq!((tidy.exit_code, tidy.stopped), (Some(0), true));
+    let failed = run("echo boom; exit 3").await.unwrap();
+    let failed = d.procs.wait(&failed.id).await.unwrap();
+    assert_eq!((failed.exit_code, failed.stopped), (Some(3), false));
+    assert_eq!(failed.tail, ["boom"]);
+
+    // A stopping daemon takes along what the user ran: nobody could stop it after.
+    let left = run("sleep 30").await.unwrap();
+    d.procs.stop_runs().await;
+    let left = d.procs.get(&left.id).unwrap();
+    assert!(!left.running && left.stopped);
+}
+
+/// What runs is what the user read, and it runs once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_script_runs_as_the_user_read_it_and_never_twice() {
+    use chauffeur_protocol::client::KeepFor;
+    use chauffeur_protocol::events::ProcessKind;
+    use chauffeur_protocol::sidecar::ToolSaveRunCommandParams;
+    use chauffeurd::Error;
+    let f = fixture(48260);
+    let d = &f.daemon;
+    let ws = workspace_of(d, "shop", &["repo-a"]).await;
+    let scripts = Path::new(&ws.path).join("repo-a/.chauffeur/settings.toml");
+    let changed = "echo changed; sleep 30";
+    let says = format!("[scripts.run.dev]\ncommand = {changed:?}\n");
+    std::fs::write(&scripts, says).unwrap();
+    let run = |read| {
+        d.workspaces
+            .run_script(&ws.id, "repo-a", Some("dev"), Some(read))
+    };
+    let running = || {
+        let all = d.procs.list(&ws.id).into_iter();
+        all.filter(|p| p.running && p.kind == ProcessKind::Run)
+            .collect::<Vec<_>>()
+    };
+
+    // Another conversation changed it since the user read it.
+    let refused = run("sleep 30").await;
+    assert!(
+        matches!(&refused, Err(Error::Conflict(why)) if why.contains(changed)),
+        "{refused:?}"
+    );
+    assert!(running().is_empty());
+
+    let (one, other) = tokio::join!(run(changed), run(changed));
+    let (first, refused) = match (one, other) {
+        (Ok(first), refused) => (first, refused),
+        (refused, started) => (started.unwrap(), refused),
+    };
+    assert!(
+        matches!(&refused, Err(Error::Conflict(why)) if why.contains("already runs")),
+        "{refused:?}"
+    );
+
+    // Proposed by an agent and approved: left as it runs when it is the same, else in its place.
+    let chat = new_chat(d, &ws.id).await;
+    let approved = |command: &str| {
+        d.chats.tool_save_run_command(ToolSaveRunCommandParams {
+            chat_id: chat.id.clone(),
+            repo: "repo-a".into(),
+            name: Some("dev".into()),
+            command: command.into(),
+            keep: KeepFor::Team,
+        })
+    };
+    approved(changed).await.unwrap();
+    assert_eq!(
+        running().iter().map(|p| &p.id).collect::<Vec<_>>(),
+        [&first.id]
+    );
+    approved("sleep 31").await.unwrap();
+    let now = running();
+    assert_eq!(
+        now.iter().map(|p| p.command.as_str()).collect::<Vec<_>>(),
+        ["sleep 31"]
+    );
+    assert!(d.procs.get(&first.id).unwrap().stopped);
+    d.procs.stop(&now[0].id).await.unwrap();
+}
+
+/// A server that stops may leave its port to another program before anyone looks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_another_program_takes_over_is_the_run_scripts_no_more() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let f = fixture(48300);
+    let d = &f.daemon;
+    let ws = workspace_of(d, "shop", &["repo-a"]).await;
+    let folder = Path::new(&ws.path).join("repo-a");
+    // The script outlives its server, as one that watches files does.
+    let script = "python3 -m http.server $CHAUFFEUR_PORT --bind 127.0.0.1 & echo $! > server; wait; echo down; sleep 60";
+    std::fs::write(
+        folder.join(".chauffeur/settings.toml"),
+        format!("[scripts]\nrun = {script:?}\n"),
+    )
+    .unwrap();
+    let web = d.workspaces.run_script(&ws.id, "repo-a", None, None);
+    let web = web.await.unwrap();
+    let offset = || d.procs.get(&web.id).unwrap().port_offset;
+    eventually("it answers", || offset() == Some(0)).await;
+
+    let server = std::fs::read_to_string(folder.join("server")).unwrap();
+    let mut kill = std::process::Command::new("kill");
+    assert!(kill.arg(server.trim()).status().unwrap().success());
+    let port = ws.port_base;
+    let other = loop {
+        if let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            break listener;
+        }
+        tokio::task::yield_now().await;
+    };
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = other.accept().await {
+            let _ = stream.read(&mut [0u8; 256]).await;
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
+        }
+    });
+    eventually("nobody is sent there", || offset().is_none()).await;
+    d.procs.stop(&web.id).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_command_is_kept_for_the_user_or_for_the_team() {
+    use chauffeur_protocol::client::{KeepFor, SaveRunCommandParams};
+    let f = fixture(48220);
+    let d = &f.daemon;
+    let ws = workspace_of(d, "shop", &["repo-a", "repo-b"]).await;
+    let save_in = |workspace: &str, repo: &str, name: Option<&str>, command: &str, keep| {
+        let params = SaveRunCommandParams {
+            workspace: workspace.into(),
+            repo: repo.into(),
+            name: name.map(Into::into),
+            command: command.into(),
+            keep,
+        };
+        chauffeurd::run_commands::save(d, &params)
+    };
+    let save = |repo: &str, name: Option<&str>, command: &str, keep| {
+        save_in(&ws.id, repo, name, command, keep)
+    };
+    let commands = || {
+        let commands = d.workspaces.processes(&ws.id).unwrap().commands.into_iter();
+        let shown = commands.map(|c| format!("{}:{} {:?} {}", c.repo, c.name, c.keep, c.default));
+        shown.collect::<Vec<_>>()
+    };
+    let repo_b = Path::new(&ws.path).join("repo-b");
+    assert!(commands().is_empty());
+
+    let mine = save("repo-b", None, " echo mine ", KeepFor::Me).unwrap();
+    assert_eq!(
+        (mine.name.as_str(), mine.command.as_str()),
+        ("dev", "echo mine")
+    );
+    let settings = std::fs::read_to_string(d.settings.path()).unwrap();
+    assert!(
+        settings
+            .trim_end()
+            .ends_with("\n[repos.repo-b.scripts.run.dev]\ncommand = \"echo mine\"\ndefault = true"),
+        "{settings}"
+    );
+    assert_eq!(git(&repo_b, &["status", "--porcelain"]), "");
+
+    // The team's file is the team's alone: what they had elsewhere comes along, even what the user
+    // replaced for themself, and it says which one they start with.
+    let conductor = repo_b.join(".conductor/settings.toml");
+    std::fs::create_dir_all(conductor.parent().unwrap()).unwrap();
+    std::fs::write(&conductor, "[scripts.run.dev]\ncommand = \"theirs\"\n").unwrap();
+    save("repo-b", None, "npm run admin", KeepFor::Team).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo_b.join(".chauffeur/settings.toml")).unwrap(),
+        "[scripts.run.dev]\ncommand = \"theirs\"\ndefault = true\n\n[scripts.run.admin]\ncommand = \"npm run admin\"\n"
+    );
+    std::fs::remove_dir_all(conductor.parent().unwrap()).unwrap();
+    assert_eq!(git(&repo_b, &["status", "--porcelain"]), "?? .chauffeur/");
+    assert_eq!(
+        commands(),
+        ["repo-b:admin Team false", "repo-b:dev Me true"],
+        "the first one kept stays the one the repo starts with"
+    );
+    // Kept again under its name: it takes its place.
+    save("repo-b", Some("admin"), "echo team", KeepFor::Team).unwrap();
+    let ran = d
+        .workspaces
+        .run_script(&ws.id, "repo-b", Some("admin"), None);
+    let ran = d.procs.wait(&ran.await.unwrap().id).await.unwrap();
+    assert_eq!(ran.tail, ["team"]);
+    assert_eq!(commands().len(), 2);
+
+    // What repo-a's file already says stays.
+    save("repo-a", None, "echo a", KeepFor::Team).unwrap();
+    let file = Path::new(&ws.path).join("repo-a/.chauffeur/settings.toml");
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(
+        text.contains("setup = ") && text.contains("archive = "),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("[scripts.run.dev]\ncommand = \"echo a\"\ndefault = true\n"),
+        "{text}"
+    );
+
+    // The clone's own file wins over the user's settings: saved in vain, it is said.
+    let local = f.root.join("clones/repo-b/.chauffeur");
+    std::fs::create_dir_all(&local).unwrap();
+    let wins = "[scripts.run.dev]\ncommand = \"local\"\n";
+    std::fs::write(local.join("settings.local.toml"), wins).unwrap();
+    let hidden = save("repo-b", Some("dev"), "echo other", KeepFor::Me).unwrap_err();
+    assert!(
+        hidden.to_string().contains("settings.local.toml"),
+        "{hidden}"
+    );
+
+    let unknown = save("repo-z", None, "echo z", KeepFor::Me).unwrap_err();
+    assert_eq!(unknown.to_string(), "repo repo-z in shop not found");
+    let reads = CreateWorkspaceParams {
+        name: Some("reads".into()),
+        explore: true,
+        ..Default::default()
+    };
+    let reads = d.workspaces.create(reads).await.unwrap().workspace;
+    let refused = save_in(&reads.id, "repo-b", None, "echo b", KeepFor::Me).unwrap_err();
+    assert!(refused.to_string().contains("read-only"), "{refused}");
+}
+
 /// The user's first message of a chat, as the agent got it.
 fn first_prompt(d: &Daemon, chat_id: &str) -> String {
     use chauffeur_protocol::events::ChatEvent;
@@ -28057,6 +28485,7 @@ async fn only_a_run_left_to_itself_goes_on_and_only_for_lack_of_its_model() {
         request_id: "may".into(),
         outcome: "allow".into(),
         rules: None,
+        run_command: None,
     };
     d.chats.on_event(&run, answered);
     stays(&run);
@@ -30587,7 +31016,14 @@ login = "true"
     );
     let allowed = d
         .chats
-        .respond(&chat.id, &request, RequestResponse::Allow { always: false })
+        .respond(
+            &chat.id,
+            &request,
+            RequestResponse::Allow {
+                always: false,
+                run_command: None,
+            },
+        )
         .await
         .unwrap_err();
     assert!(allowed.to_string().contains("logging in"), "{allowed}");

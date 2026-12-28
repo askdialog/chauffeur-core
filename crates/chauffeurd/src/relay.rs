@@ -18,7 +18,7 @@ use chauffeur_protocol::client::{
 };
 use chauffeur_protocol::events::EventEnvelope;
 use chauffeur_protocol::methods::Method;
-use chauffeur_protocol::model::{Activity, ChatProgress};
+use chauffeur_protocol::model::{Activity, ChatProgress, FailedSetup};
 use chauffeur_protocol::rpc::{Incoming, Request, RpcError};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
@@ -51,6 +51,8 @@ pub struct Relay {
     /// What the machine a moved workspace runs on says of its chats, by workspace id
     /// (`relay_events::watch`): shown instead of this daemon's own, which no longer change.
     remote: Mutex<HashMap<String, RemoteState>>,
+    /// The places of each moved workspace's port block passed on from here (`relay_ports`).
+    ports: Mutex<HashMap<String, Vec<u16>>>,
 }
 
 /// A moved workspace's chats as the machine it runs on sees them.
@@ -61,6 +63,7 @@ pub struct RemoteState {
     pub seen_at: Option<String>,
     pub running_tasks: u32,
     pub board_progress: Option<ChatProgress>,
+    pub failed_setups: Vec<FailedSetup>,
 }
 
 /// A machine a moved workspace runs on: its name in `[transfer]` or a GCP worker's, and its
@@ -252,6 +255,21 @@ impl Relay {
             Some(state) => remote.insert(workspace.to_owned(), state.clone()) != Some(state),
             None => remote.remove(workspace).is_some(),
         }
+    }
+
+    /// The places of a moved workspace's port block that this machine passes on.
+    pub fn ports(&self, workspace: &str) -> Vec<u16> {
+        let ports = self.ports.lock().unwrap();
+        ports.get(workspace).cloned().unwrap_or_default()
+    }
+
+    /// Keeps them, or forgets a workspace this machine relays no more.
+    pub(crate) fn set_ports(&self, workspace: &str, ports: Option<Vec<u16>>) {
+        let mut all = self.ports.lock().unwrap();
+        match ports {
+            Some(ports) => all.insert(workspace.to_owned(), ports),
+            None => all.remove(workspace),
+        };
     }
 
     pub(crate) fn remote_workspaces(&self) -> Vec<String> {

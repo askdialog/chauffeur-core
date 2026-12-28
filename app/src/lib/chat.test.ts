@@ -22,6 +22,8 @@ import {
   permissionTitle,
   repoProposal,
   repoProposalOutcome,
+  runCommandOutcome,
+  runCommandProposal,
   ruleLabel,
   type QuestionItem,
   reduceChat,
@@ -888,6 +890,51 @@ describe("the context reading", () => {
 
 describe("repo proposals", () => {
   const request = (input: unknown, toolName = "mcp__chauffeur__add_repo") => ({ toolName, input: input as never });
+
+  test("a propose_run_command request proposes its command, kept as the user answered", () => {
+    const tool = "mcp__chauffeur__propose_run_command";
+    expect(runCommandProposal(request({ repo: "web", command: "npm run dev" }, tool))).toEqual({ repo: "web", command: "npm run dev", name: null });
+    expect(runCommandProposal(request({ repo: "web", command: "npm run admin", name: "admin" }, tool))).toMatchObject({ name: "admin" });
+    expect(runCommandProposal(request({ repo: "web" }, tool))).toBeNull();
+    expect(runCommandProposal(request({ repo: "web", command: "npm run dev" }))).toBeNull();
+    const kept = (keep: "me" | "team") => ({ command: "npm run dev", keep });
+    expect(runCommandOutcome({ state: "open", outcome: null })).toBeNull();
+    expect(runCommandOutcome({ state: "resolved", outcome: "allowed", runCommand: kept("me") })).toBe("approved");
+    expect(runCommandOutcome({ state: "resolved", outcome: "allowed", runCommand: kept("me"), kept: true })).toBe("kept for you");
+    expect(runCommandOutcome({ state: "resolved", outcome: "allowed", runCommand: kept("team"), kept: true })).toBe("kept for the team");
+    expect(runCommandOutcome({ state: "resolved", outcome: "denied" })).toBe("not now");
+  });
+
+  test("a proposed run command shows as its card alone, whichever comes first, unless it could not run", () => {
+    const name = "mcp__chauffeur__propose_run_command";
+    const input = { repo: "web", command: "npm run dev" };
+    const call = () => p({ type: "tool_call", tool_use_id: "t", name, input, parent_tool_use_id: null });
+    const card = () => p({ type: "permission_request", request_id: "r", tool_name: name, input, title: "Run web with this command?" });
+    const result = (is_error: boolean) => p({ type: "tool_result", tool_use_id: "t", output: "…", is_error });
+    const shown = (...events: EventEnvelope[]) => buildChatView(events).items.filter((item) => !(item.kind === "tool" && item.asked)).map((item) => item.kind);
+    expect(shown(call(), card())).toEqual(["permission"]);
+    expect(shown(card(), call(), result(false))).toEqual(["permission"]);
+    expect(shown(call(), card(), result(true))).toEqual(["tool", "permission"]);
+    // Refused without asking.
+    expect(shown(call(), result(true))).toEqual(["tool"]);
+  });
+
+  test("a proposed run command is approved, then kept once its own call says that it was", () => {
+    const name = "mcp__chauffeur__propose_run_command";
+    const [dev, admin] = ["npm run dev", "npm run admin"];
+    const call = (id: string, command: string) => p({ type: "tool_call", tool_use_id: id, name, input: { repo: "acme/Web", command: ` ${command}` }, parent_tool_use_id: null });
+    const card = (id: string, command: string) => p({ type: "permission_request", request_id: id, tool_name: name, input: { repo: "web", command }, title: "Run web with this command?" });
+    const yes = (id: string) => p({ type: "request_resolved", request_id: id, outcome: "allowed", run_command: { command: "npm start", keep: "team" } });
+    const result = (id: string, is_error = false) => p({ type: "tool_result", tool_use_id: id, output: "…", is_error });
+    const said = (...events: EventEnvelope[]) => buildChatView(events).items.flatMap((item) => (item.kind === "permission" ? [runCommandOutcome(item)] : []));
+    const both = [call("a", dev), call("b", admin), card("1", dev), card("2", admin), yes("1"), yes("2")];
+    expect(said(...both)).toEqual(["approved", "approved"]);
+    expect(said(...both, result("a"))).toEqual(["kept for the team", "approved"]);
+    expect(said(...both, result("a", true), result("b"))).toEqual(["approved", "kept for the team"]);
+    expect(said(card("1", dev), call("a", dev), yes("1"), result("a"))).toEqual(["kept for the team"]);
+    // A call that ends before the user answers says nothing of it.
+    expect(said(call("a", dev), card("1", dev), result("a"), yes("1"))).toEqual(["approved"]);
+  });
 
   test("an add_repo request proposes its repo, with the agent's reason and the repo's description", () => {
     expect(repoProposal(request({ repo: "analytics", reason: " Les dashboards ", description: "Dashboards" }))).toEqual({

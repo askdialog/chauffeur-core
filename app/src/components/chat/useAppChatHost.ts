@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { client, reopenChat, selectChat, setTab, useApp } from "@/state/app";
+import { getSession } from "@/state/session";
 import type { ChatHost } from "./chatHost";
 
 export function useAppChatHost(): ChatHost {
@@ -23,6 +24,8 @@ export function useAppChatHost(): ChatHost {
         setTab(chat.workspace_id, "chat");
       },
       isExplore: (workspaceId) => explorations.includes(workspaceId),
+      movedTo: (workspaceId) => useApp.getState().workspaces[workspaceId]?.moved_to ?? null,
+      runCommands: (workspaceId) => getSession(workspaceId)?.state.commands ?? [],
       waitingFor: null,
     }),
     [chats, explorations, status],

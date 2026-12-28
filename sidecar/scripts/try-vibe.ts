@@ -56,6 +56,9 @@ const host: SessionHost = {
   addRepo: async () => {
     throw new Error("not in this script");
   },
+  saveRunCommand: async () => {
+    throw new Error("not in this script");
+  },
   delegate: async () => {
     throw new Error("not in this script");
   },

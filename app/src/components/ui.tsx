@@ -140,6 +140,8 @@ export function workspaceStatus(workspace: WorkspaceInfo): {
   tone: "working" | "attention" | "danger" | "idle" | "muted";
   pulse: boolean;
   label: string;
+  /** The script the label is about, when a setup that failed is all there is to say. */
+  failedSetup?: string;
 } {
   switch (workspace.state) {
     case "creating":
@@ -150,8 +152,13 @@ export function workspaceStatus(workspace: WorkspaceInfo): {
       return { tone: "muted", pulse: false, label: "Archived" };
     case "cleanup_failed":
       return { tone: "danger", pulse: false, label: "Cleanup failed" };
-    case "ready":
-      return activityStatus(shownActivity(workspace));
+    case "ready": {
+      const activity = shownActivity(workspace);
+      const failed = workspace.failed_setups?.at(-1);
+      // What its agents are at comes first.
+      if (activity === "idle" && failed) return { tone: "danger", pulse: false, label: "Setup failed", failedSetup: failed.process_id };
+      return activityStatus(activity);
+    }
   }
 }
 

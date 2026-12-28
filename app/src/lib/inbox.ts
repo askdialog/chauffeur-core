@@ -5,7 +5,7 @@
 // Nothing enters without something to do about it, and an item leaves once it is dealt with. The
 // user puts one off until a moment, or asks to be reminded of a conversation where nothing waits.
 
-import type { ChatInfo, InboxLater, Mentioned, ReviewsInfo, RoutineInfo, RoutineProposal, RoutineRun, WorkspaceInfo } from "@chauffeur/protocol";
+import type { ChatInfo, FailedSetup, InboxLater, Mentioned, ReviewsInfo, RoutineInfo, RoutineProposal, RoutineRun, WorkspaceInfo } from "@chauffeur/protocol";
 import { type AwaitedLogin, awaitedLogins } from "./awaitedLogins";
 import { isOpen } from "./reviewSubjects";
 import { shownActivity } from "./workspaceActivity";
@@ -34,9 +34,15 @@ export type ChatInboxItem = Common & {
 export type ProposalItem = Common & { kind: "proposal"; routine: RoutineInfo; proposal: RoutineProposal };
 /** A login automations go without: asked once for them all (docs/adr/a-run-says-what-it-did.md). */
 export type LoginItem = Common & { kind: "login" } & Pick<AwaitedLogin, "login" | "routines">;
+/**
+ * A repo's setup that fails (docs/adr/run-button-replaces-processes.md): one line for the repo, as one cause
+ * fails it in workspace after workspace. `last` is where it did last, among `workspaces` of them.
+ */
+export type SetupItem = Common & { kind: "setup"; setup: FailedSetup; last: WorkspaceInfo; workspaces: number };
 export type InboxItem =
   | ChatInboxItem
   | LoginItem
+  | SetupItem
   | (Common & { kind: "routine"; routine: RoutineInfo })
   | ProposalItem
   | (Common & { kind: "review"; open: number; minutes: number })
@@ -48,6 +54,7 @@ const GROUP: Record<InboxItem["kind"], InboxGroup> = {
   failed: "waiting",
   blocked: "waiting",
   login: "waiting",
+  setup: "waiting",
   routine: "waiting",
   review_start: "waiting",
   proposal: "decide",
@@ -112,6 +119,7 @@ export function inboxItems(source: InboxSource, now: Date): InboxItem[] {
     const since = routines.map((routine) => routine.last_run!.started_at).sort();
     items.push({ kind: "login", key: `login:${digestOf(key)}`, at: since[0]!, login, routines });
   }
+  items.push(...failedSetups(Object.values(source.workspaces)));
   const review = reviewItem(source.reviews);
   if (review) items.push(review);
   const unstarted = source.reviews?.not_started;
@@ -244,6 +252,23 @@ function undecidedFixes(reviews: InboxSource["reviews"]): Set<string> {
   return new Set((reviews?.subjects ?? []).filter(isOpen).flatMap((subject) => subject.code_fix?.workspace_id ?? []));
 }
 
+/** One line per repo, about the last workspace where its setup failed and no agent works: one there may be at it. */
+function failedSetups(workspaces: WorkspaceInfo[]): SetupItem[] {
+  const byRepo = new Map<string, { setup: FailedSetup; workspace: WorkspaceInfo }[]>();
+  for (const workspace of workspaces) {
+    if (workspace.state !== "ready") continue;
+    for (const setup of workspace.failed_setups ?? []) byRepo.set(setup.repo, [...(byRepo.get(setup.repo) ?? []), { setup, workspace }]);
+  }
+  return [...byRepo].flatMap(([repo, all]) => {
+    const [last] = all.filter(({ workspace }) => shownActivity(workspace) !== "working").sort((a, b) => Date.parse(b.setup.ended_at) - Date.parse(a.setup.ended_at));
+    if (!last) return [];
+    const { setup, workspace } = last;
+    // How it fails is part of the item: failing the same way elsewhere is no news, another way is.
+    const key = `setup:${repo}:${digestOf(`${setup.exit_code} ${setup.command}`)}`;
+    return [{ kind: "setup", key, at: setup.ended_at, setup, last: workspace, workspaces: new Set(all.map((one) => one.workspace.id)).size }];
+  });
+}
+
 function reviewItem(reviews: InboxSource["reviews"]): InboxItem | null {
   const open = (reviews?.subjects ?? []).filter(isOpen);
   if (open.length === 0) return null;
@@ -273,6 +298,12 @@ function byGroupThenNewest(a: InboxItem, b: InboxItem): number {
   const group = INBOX_GROUPS.indexOf(groupOf(a)) - INBOX_GROUPS.indexOf(groupOf(b));
   return group || newestOf(b).localeCompare(newestOf(a)) || a.key.localeCompare(b.key);
 }
+
+/**
+ * What Later keeps of when the item's last event was: anything after it brings the item back. A setup that
+ * fails the same way in one more workspace is no event.
+ */
+export const eventOf = (item: InboxItem): string | null => (item.kind === "setup" ? null : item.at);
 
 /** An item that comes back is news, however old what it is about. */
 const newestOf = ({ at, reminder }: InboxItem): string => (reminder && !isAfter(at, reminder.until) ? reminder.until : at) ?? "";
@@ -320,6 +351,7 @@ export type InboxFilter = (typeof INBOX_FILTERS)[number];
 
 export function filterOf(item: InboxItem): InboxFilter {
   if (item.kind === "mention") return "team";
+  if (item.kind === "setup") return "agents";
   return !("workspace" in item) || item.routine ? "automations" : "agents";
 }
 

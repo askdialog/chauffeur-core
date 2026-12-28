@@ -184,12 +184,18 @@ mod tests {
             "daemon.shutdown",
             "update.install",
             "repos.create",
+            "process.save_command",
+            "setup.seen",
         ] {
             let params = match method {
                 "terminal.list" => json!({"workspace":"w"}),
                 "slack.receive" => json!({"focused":false,"ack":null}),
                 "slack.context" => json!({"link":"chauffeur://slack/test"}),
                 "repos.create" => json!({"owner":"o","name":"n","private":true}),
+                "process.save_command" => {
+                    json!({"workspace":"w","repo":"r","command":"c","keep":"me"})
+                }
+                "setup.seen" => json!({"repo":"r","command":"c","exit_code":1}),
                 _ => json!({}),
             };
             let call = call(method, params);

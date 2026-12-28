@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { createContext, memo, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ElicitationCard } from "./ElicitationCard";
+import { RunCommandCard } from "./RunCommandCard";
 import { SessionRequestCard } from "./SessionRequestCard";
 import { ShareCommentCards } from "./ShareComments";
 import { NotReceivedMark, UndeliveredContext } from "./Undelivered";
@@ -62,6 +63,7 @@ import {
   repoProposal,
   repoProposalOutcome,
   ruleLabel,
+  runCommandProposal,
 } from "@/lib/chat";
 import { isAgentCall, type SubagentTarget } from "@/lib/subagent";
 import { foldedOutput, shellEnding } from "@/lib/shell";
@@ -191,6 +193,8 @@ export function RequestCard({
 }) {
   if (item.kind === "elicitation") return <ElicitationCard item={item} readOnly={readOnly} respond={respond} />;
   if (item.kind === "session") return <SessionRequestCard item={item} readOnly={readOnly} respond={respond} />;
+  const runCommand = runCommandProposal(item);
+  if (runCommand) return <RunCommandCard item={item} proposal={runCommand} readOnly={readOnly} respond={respond} />;
   const proposal = repoProposal(item);
   return proposal ? (
     <AddRepoCard item={item} proposal={proposal} readOnly={readOnly} respond={respond} />

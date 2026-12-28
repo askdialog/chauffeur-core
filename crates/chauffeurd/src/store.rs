@@ -378,6 +378,20 @@ CREATE TABLE IF NOT EXISTS news_read (
     id TEXT PRIMARY KEY,
     read_at TEXT NOT NULL
 );
+-- The setup scripts that failed, the last of each worktree, until one of its repo passes.
+CREATE TABLE IF NOT EXISTS failed_setups (
+    process_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    worktree TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    name TEXT NOT NULL,
+    command TEXT NOT NULL,
+    exit_code INTEGER,
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL,
+    output TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS failed_setups_by_workspace ON failed_setups(workspace_id);
 CREATE TABLE IF NOT EXISTS sections (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

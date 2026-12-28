@@ -8,7 +8,7 @@ import { emptyChatView, openRequests, withOpenRequests } from "@/lib/chat";
 import { relativeTime, workspaceRepos } from "@/lib/format";
 import type { WorkspaceInfo } from "@chauffeur/protocol";
 import { runText } from "@/lib/automations";
-import { type ChatInboxItem, type InboxItem, type LoginItem, minutesText, type ProposalItem, runOf } from "@/lib/inbox";
+import { type ChatInboxItem, type InboxItem, type LoginItem, minutesText, type ProposalItem, runOf, type SetupItem } from "@/lib/inbox";
 import { AGENT_NAMES } from "@/lib/models";
 import { isOpen } from "@/lib/reviewSubjects";
 import { openAutomation, useApp } from "@/state/app";
@@ -22,6 +22,7 @@ import { AutoFocusContext } from "../chat/autoFocus";
 import { ChatConversation } from "../chat/ChatPanel";
 import { Proposal } from "../Proposal";
 import { Button, cx, EmptyState } from "../ui";
+import { SetupBrief } from "./SetupBrief";
 
 type Shown = {
   /** False while the selection only passes by: nothing of the conversation is loaded. */
@@ -45,7 +46,7 @@ export function InboxDetail({ item, ready, autoFocus, onAsked, onLater }: { item
       </div>
       {!("workspace" in item || item.kind === "proposal") ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
-          <Brief item={item} />
+          {item.kind === "setup" ? <SetupBrief item={item} /> : <Brief item={item} />}
         </div>
       ) : (
         <AutoFocusContext.Provider value={autoFocus}>
@@ -72,6 +73,7 @@ const OPENS: Record<InboxItem["kind"], string> = {
   finished: "Open workspace",
   reminder: "Open workspace",
   login: "Open automation",
+  setup: "Open workspace",
   routine: "Open automation",
   proposal: "Open automation",
   review_start: "Open reviews",
@@ -141,7 +143,7 @@ function Conversation({ known, chatId, onAsked }: { known: WorkspaceInfo; chatId
 }
 
 /** An item that is no conversation: enough to know whether to open it now. */
-function Brief({ item }: { item: Exclude<InboxItem, ChatInboxItem | ProposalItem> }): ReactNode {
+function Brief({ item }: { item: Exclude<InboxItem, ChatInboxItem | ProposalItem | SetupItem> }): ReactNode {
   const subjects = useApp((s) => s.reviews?.subjects);
   if (item.kind === "mention") {
     return (

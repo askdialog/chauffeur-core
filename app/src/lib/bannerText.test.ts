@@ -38,6 +38,8 @@ describe("bannerText", () => {
     const mcp = ask({ type: "permission_request", tool_name: "mcp__linear__create_issue", input: {}, title: "Create the ticket" } as never);
     expect(bannerText("needs_input", "c", { last_text: null, open_requests: [bash] })).toBe("Bash: make reindex ENV=staging");
     expect(bannerText("needs_input", "c", { last_text: null, open_requests: [mcp] })).toBe("linear create_issue: Create the ticket");
+    const run = ask({ type: "permission_request", tool_name: "mcp__chauffeur__propose_run_command", input: { repo: "web", command: "cd app\nnpm run dev" }, title: "Run web with this command?" } as never);
+    expect(bannerText("needs_input", "c", { last_text: null, open_requests: [run] })).toBe("Run web: cd app npm run dev");
   });
 
   test("a confirmation and an expired login say what they are about", () => {
