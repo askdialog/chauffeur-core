@@ -63,7 +63,7 @@ async function fixture(saveHook?: (value: ResumeConfig | null) => Promise<void>)
     manager.pair(JSON.stringify(invitation));
     const hostRaw = await hostConnecting;
     const secured = await securePairing(hostRaw, hostKey, invitation, "host");
-    const channel = new JsonChannel(secured.connection); cleanup.push(() => channel.close());
+    const channel = new JsonChannel(secured.connection, "host"); cleanup.push(() => channel.close());
     const bridge = createBridge(channel, connect);
     await until(() => states.at(-1)?.status === "approval", "phone asks for Mac approval");
     expect(saved).toBeNull();
@@ -76,9 +76,39 @@ async function fixture(saveHook?: (value: ResumeConfig | null) => Promise<void>)
     restartRelay: () => { const port = relay.server.port!; relay.stop(); relay = startRelay({ adminToken, port }); },
     restartHost: () => { host.stop(); host = new TrustedHost(hostOptions); host.start(); },
     restartPhone: async () => { manager.shutdown(); manager = makeManager(); await manager.start(); },
+    health: () => host.health(),
     revoke: (id: string) => host.revoke(id),
   };
 }
+
+test("the daemon gets only the reason and duration once per ended session", async () => {
+  const f = await fixture();
+  await f.pair();
+  await until(() => f.states.at(-1)?.status === "authorized", "phone connected");
+  f.restartRelay();
+  const sessions: { reason: string; durationMs: number }[] = [];
+  await until(() => {
+    sessions.push(...f.health().endedSessions);
+    return sessions.length > 0;
+  }, "phone disconnected");
+  expect(sessions).toEqual([{ reason: "stream_RelayDisconnected", durationMs: expect.any(Number) }]);
+  expect(f.health().endedSessions).toEqual([]);
+}, 10_000);
+
+test("the host reports no error when the phone goes into the background", async () => {
+  const f = await fixture();
+  await f.pair();
+  await until(() => f.health().connectedDevices === 1, "phone connected");
+  await until(() => f.states.at(-1)?.status === "authorized", "phone authorized");
+  f.manager.setForeground(false);
+  const sessions: unknown[] = [];
+  await until(() => {
+    const health = f.health();
+    sessions.push(...health.endedSessions);
+    return health.connectedDevices === 0;
+  }, "phone disconnected");
+  expect(sessions).toEqual([]);
+}, 10_000);
 
 test("pairs once, reconnects after host/phone restarts and foregrounding, then revokes", async () => {
   const f = await fixture(); const profile = await f.pair();

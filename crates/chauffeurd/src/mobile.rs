@@ -332,6 +332,15 @@ impl MobileHost {
                         && response.status().is_success()
                         && let Ok(value) = response.json::<serde_json::Value>().await
                     {
+                        if let Some(sessions) = value["endedSessions"].as_array() {
+                            for session in sessions {
+                                if let Some(reason) = session["reason"].as_str()
+                                    && let Some(duration_ms) = session["durationMs"].as_u64()
+                                {
+                                    tracing::info!(reason, duration_ms, "phone session ended");
+                                }
+                            }
+                        }
                         if value["daemonAvailable"] == true {
                             let code = value["refused"].as_str();
                             let time = value["retryAt"]
