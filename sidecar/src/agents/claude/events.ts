@@ -107,6 +107,9 @@ export class ClaudeEventMapper {
   /** Tool use ids whose automatic permission check (auto mode) is reported running. */
   private readonly checking = new Set<string>();
 
+  /** `onUnknown` hears once of each kind of message a newer Claude Code sends and nothing here reads. */
+  constructor(private readonly onUnknown?: (kind: string) => void) {}
+
   map(message: SDKMessage, context: MapContext = {}): ChatEvent[] {
     switch (message.type) {
       case "system":
@@ -422,9 +425,9 @@ export class ClaudeEventMapper {
   }
 
   private unexpected(kind: string): ChatEvent[] {
-    if (this.reported.has(kind) || IGNORED_TYPES.has(kind)) return [];
+    if (!this.reported.has(kind) && !IGNORED_TYPES.has(kind)) this.onUnknown?.(kind);
     this.reported.add(kind);
-    return [notice("info", `Chauffeur does not display Claude "${kind}" messages yet`)];
+    return [];
   }
 }
 

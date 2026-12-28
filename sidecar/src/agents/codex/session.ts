@@ -115,7 +115,7 @@ function isCompactCommand(message: Message): boolean {
 }
 
 export class CodexSession implements AgentSession {
-  private readonly mapper = new CodexEventMapper();
+  private readonly mapper = new CodexEventMapper((kind) => this.host.log.info(`Codex sent a "${kind}" event, unknown here: not shown`));
   private readonly requests: PendingRequests;
   /** The rules the user allowed always in this chat (see always.ts). */
   private readonly always: CodexAlwaysAllowed;

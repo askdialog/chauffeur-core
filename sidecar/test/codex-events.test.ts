@@ -221,6 +221,15 @@ describe("mapping recorded Codex sessions", () => {
 });
 
 describe("mapping details", () => {
+  test("an event of an unknown type is told to the log once, and never shown", () => {
+    const unknown: string[] = [];
+    const mapper = new CodexEventMapper((kind) => unknown.push(kind));
+    const item = { type: "brandNew", id: "i" };
+    const events = [{ method: "brand/new", params: {} }, { method: "brand/new", params: {} }, { method: "item/completed", params: { item, threadId: "t", turnId: "u", completedAtMs: 2 } }];
+    expect(events.flatMap((event) => mapper.map(event as unknown as ServerNotification))).toEqual([]);
+    expect(unknown).toEqual(["brand/new", "item/brandNew"]);
+  });
+
   test("unwraps the shell Codex runs commands in", () => {
     expect(shellScript("/bin/zsh -lc 'git status'")).toBe("git status");
     expect(shellScript(`/bin/bash -c "echo 'a b' | wc -c"`)).toBe("echo 'a b' | wc -c");
@@ -270,13 +279,10 @@ describe("mapping details", () => {
     expect(mapper.map(notification)).toEqual([]);
   });
 
-  test("retried errors are notices, unknown notifications are reported once", () => {
+  test("retried errors are notices", () => {
     const mapper = new CodexEventMapper();
     const retry = { method: "error", params: { error: { message: "overloaded", codexErrorInfo: null, additionalDetails: null, misalignment: null }, willRetry: true, threadId: "t", turnId: "u" } };
     expect(mapper.map(retry as ServerNotification)).toEqual([{ type: "notice", level: "warning", message: "Codex error, retrying: overloaded" }]);
-    const brandNew = { method: "brand/new", params: {} } as unknown as ServerNotification;
-    expect(mapper.map(brandNew)).toHaveLength(1);
-    expect(mapper.map(brandNew)).toEqual([]);
   });
 
   test("auto review's denials are notices, its approvals are not", () => {

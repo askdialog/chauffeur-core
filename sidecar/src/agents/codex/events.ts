@@ -125,6 +125,9 @@ export class CodexEventMapper {
   local = false;
   private readonly reported = new Set<string>();
 
+  /** `onUnknown` hears once of each kind of event a newer Codex sends and nothing here reads. */
+  constructor(private readonly onUnknown?: (kind: string) => void) {}
+
   map(message: ServerNotification): ChatEvent[] {
     switch (message.method) {
       case "turn/started":
@@ -330,9 +333,9 @@ export class CodexEventMapper {
   }
 
   private unexpected(kind: string): ChatEvent[] {
-    if (this.reported.has(kind)) return [];
+    if (!this.reported.has(kind)) this.onUnknown?.(kind);
     this.reported.add(kind);
-    return [notice("info", `Chauffeur does not display Codex "${kind}" events yet`)];
+    return [];
   }
 }
 

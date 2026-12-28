@@ -420,9 +420,12 @@ describe("mapping fabricated messages", () => {
     ]);
   });
 
-  test("reports an unknown message type once", () => {
-    const events = mapAll([{ type: "brand_new" }, { type: "brand_new" }, { type: "system", subtype: "hook_started" }] as unknown as SDKMessage[]);
-    expect(events).toEqual([{ type: "notice", level: "info", message: 'Chauffeur does not display Claude "brand_new" messages yet' }]);
+  test("a message of an unknown type is told to the log once, and never shown", () => {
+    const unknown: string[] = [];
+    const mapper = new ClaudeEventMapper((kind) => unknown.push(kind));
+    const messages = [{ type: "brand_new" }, { type: "brand_new" }, { type: "system", subtype: "newer" }, { type: "system", subtype: "hook_started" }];
+    expect(messages.flatMap((message) => mapper.map(message as unknown as SDKMessage))).toEqual([]);
+    expect(unknown).toEqual(["brand_new", "system/newer"]);
   });
 });
 
