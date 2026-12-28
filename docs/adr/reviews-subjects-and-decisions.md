@@ -1,7 +1,7 @@
 # Reviews are subjects to decide, each arriving with its fix prepared
 
 - **Date:** 2026-11-27 (also 2026-11-29, 2026-12-01 and 2026-12-02)
-- **Status:** accepted
+- **Status:** Mac interface and answers in part superseded by [review-proposals-in-the-inbox](review-proposals-in-the-inbox.md)
 
 ## Context
 

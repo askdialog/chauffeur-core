@@ -80,3 +80,40 @@ domTest("what came of a run, what a login stops and why a review did not start a
   expect(call.mock.calls.map(([method]) => method)).toContain("reviews.start");
   mock.restore();
 });
+
+domTest("a weekly proposal explains the time, the moments and the exact change for each answer", import.meta.path, async ({ render, click }) => {
+  const { InboxDetail } = await import("./InboxDetail");
+  const show = async (fix: object, code_fix?: object) => {
+    const subject = {
+      id: "one", title: "Quick checks", summary: "You ask for a check", fix, code_fix,
+      measure: { counting: { kind: "user_messages" }, weeks: [{ count: 1 }, { count: 9 }] },
+      weight: { value: 45, cost_reason: "Five minutes each" },
+      evidence: [{ id: "e", at: "2026-12-20", workspace: "Shop", quote: "Please check", human: true }],
+    };
+    const item = { key: "subject:one", kind: "subject", subject, at: null } as InboxItem;
+    await render(<InboxDetail item={item} ready autoFocus={false} onAsked={() => {}} onLater={() => {}} />);
+    return document.body.textContent!;
+  };
+  const instruction = await show({ kind: "instruction", agents: ["codex"], line: "Check each time." });
+  for (const word of ["What keeps coming back", "9 times last week, 1 the week before", "What it costs you", "45 min", "Five minutes each", "What would change", "Check each time.", "Codex", "Yes, add it"]) expect(instruction).toContain(word);
+  expect(instruction).not.toContain("Please check");
+  await click("article button[aria-expanded]");
+  expect(document.body.textContent).toContain("Dec 20 · ShopYou · Please check");
+  const permission = await show({ kind: "permission", rule: "Read", agent: "claude" });
+  expect(permission).toContain("Claude may use Read without asking");
+  expect(permission).toContain("Yes, allow it");
+  const external = await show({ kind: "external", system: "Tracker", steps: ["Add a status"] });
+  for (const word of ["Tracker", "Add a status", "Copy", "I did it"]) expect(external).toContain(word);
+  const code = { kind: "code", brief: "Add a check" };
+  const yes = () => document.querySelector<HTMLButtonElement>('[aria-label="Your answer"] button')!;
+  expect(await show(code)).toContain("Prepare it");
+  expect(yes().disabled).toBe(true);
+  expect(await show(code, { state: "preparing", agent: "claude", pull_requests: [] })).toContain("Claude is preparing");
+  expect(yes().disabled).toBe(true);
+  const failed = await show(code, { state: "failed", reason: "Tests failed", workspace_id: "work", pull_requests: [] });
+  expect(failed).toContain("Tests failed");
+  expect(failed).toContain("Open workspace");
+  const draft = await show(code, { state: "draft_ready", pull_requests: [{ number: 42, repo: "shop", draft: true, url: "https://example.com/42" }] });
+  for (const word of ["shop #42 · Draft", "Yes, mark it ready", "You merge it yourself"]) expect(draft).toContain(word);
+  expect(yes().disabled).toBe(false);
+});

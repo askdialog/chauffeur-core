@@ -16,11 +16,14 @@ import {
   shownItem,
   shownKey,
 } from "@/lib/inbox";
+import { needsDraft } from "@/lib/reviewSubjects";
 import { fromVimEditor } from "@/lib/keys";
 import { labelOf, pressed } from "@/lib/shortcuts";
 import { canLeaveInbox, leaveInbox, loadReviews, useApp } from "@/state/app";
 import { answerPermission, decideProposal, itemName, markItemSeen, openItem, useInbox, useProposesRun, useReadItems } from "@/state/inbox";
 import { useTransfers } from "@/state/transfers";
+import { decideReview } from "@/state/reviews";
+import { ReviewProposal } from "../ReviewProposal";
 import { LaterMenu } from "../LaterMenu";
 import { cx, EmptyState, Kbd, Modal } from "../ui";
 import { useAtLeast } from "../useAtLeast";
@@ -93,10 +96,13 @@ export function InboxPage() {
     opened.current = true;
   }, []);
 
-  /** A setup lives nowhere but here: without room beside the list, it opens over it. */
+  /** Without room beside the list, items that live only here open over it. */
   const [alone, setAlone] = useState<string | null>(null);
-  const setup = shown.find((one) => one.kind === "setup" && one.key === alone);
-  const open = (one: InboxItem) => (one.kind === "setup" && !beside ? setAlone(one.key) : openItem(one));
+  const single = shown.find((one) => one.key === alone);
+  useEffect(() => {
+    if (beside || !single) setAlone(null);
+  }, [beside, single]);
+  const open = (one: InboxItem) => ((one.kind === "setup" || one.kind === "subject") && !beside ? setAlone(one.key) : openItem(one));
 
   const [replying, setReplying] = useState<string | null>(null);
   const pick = (next: InboxItem | undefined) => {
@@ -127,6 +133,8 @@ export function InboxPage() {
       if (!permission || sent.current === permission) return;
       sent.current = permission;
       if (!(await answerPermission(item, permission, yes))) sent.current = null;
+    } else if (item?.kind === "subject") {
+      if (beside) await decideReview(item.subject, yes);
     } else if (item?.kind === "proposal") {
       // Read beside the list, never from its line alone.
       if (!beside || sent.current === item.key) return;
@@ -292,7 +300,7 @@ export function InboxPage() {
                 </section>
               )}
             </div>
-            {item && <KeyHints item={item} deferred={deferred} permission={permission !== null} proposal={beside && item.kind === "proposal"} inside={inside} back={canLeave} />}
+            {item && <KeyHints item={item} deferred={deferred} permission={permission !== null} proposal={beside && (item.kind === "proposal" || item.kind === "subject")} inside={inside} back={canLeave} />}
           </div>
           {beside && item && (
             <div
@@ -308,10 +316,15 @@ export function InboxPage() {
               <InboxDetail key={key} item={item} ready={rested === key} autoFocus={replying === item.key} onAsked={setAsked} onLater={(button) => askWhen(item, button)} />
             </div>
           )}
+          {single?.kind === "subject" && !beside && (
+            <Modal open onClose={() => setAlone(null)} title="Weekly review" width={560}>
+              <ReviewProposal subject={single.subject} onLater={(button) => askWhen(single, button)} />
+            </Modal>
+          )}
           {later && <LaterMenu item={later.item} anchor={later.under} onClose={() => setLater(null)} />}
-          {setup?.kind === "setup" && !beside && (
-            <Modal open onClose={() => setAlone(null)} title={itemName(setup)} width={480}>
-              <SetupBrief item={setup} />
+          {single?.kind === "setup" && !beside && (
+            <Modal open onClose={() => setAlone(null)} title={itemName(single)} width={480}>
+              <SetupBrief item={single} />
             </Modal>
           )}
         </div>
@@ -351,7 +364,7 @@ function KeyHints({ item, deferred, permission, proposal, inside, back }: { item
         [["↵"], "Open"],
         !deferred && permission && [["A"], runs ? "Save and run" : "Allow once"],
         !deferred && permission && [["D"], runs ? "Not now" : "Deny"],
-        !deferred && proposal && [["A"], "Accept"],
+        !deferred && proposal && (item.kind !== "subject" || !needsDraft(item.subject)) && [["A"], "Accept"],
         !deferred && proposal && [["D"], "Decline"],
         !deferred && answersIn(item) && [["R"], "Reply"],
         !deferred && ["finished", "failed", "setup", "mention", "reminder"].includes(item.kind) && [["A"], "Mark as seen"],

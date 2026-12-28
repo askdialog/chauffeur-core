@@ -57,8 +57,8 @@ export function ReviewSettings() {
         )}
       </Lines>
       <p className="text-[12px] leading-relaxed text-muted" data-testid="weekly-review-settings">
-        A review proposes, and changes nothing by itself. One that was missed runs when Chauffeur is back. The daily one also reads the last 7 days and the latest
-        weekly review; the weekly one reads 4 weeks, then archives the daily ones, which Report history keeps.
+        A review proposes, and changes nothing by itself: its proposals arrive in your Inbox. One that was missed runs when Chauffeur is back. The daily one also
+        reads the last 7 days and the latest weekly review; the weekly one reads 4 weeks, then archives the daily ones, which stay under Past reviews.
       </p>
     </div>
   );

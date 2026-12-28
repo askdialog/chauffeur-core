@@ -1,16 +1,15 @@
 // The item of the Inbox shown beside the list: its conversation, to read what led there and
 // answer, or what there is to know before opening it.
 
-import { ArrowUpRight, ClipboardCheck } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { type ReactNode, useLayoutEffect } from "react";
 import { goWithout } from "@/lib/awaitedLogins";
 import { emptyChatView, openRequests, withOpenRequests } from "@/lib/chat";
 import { relativeTime, workspaceRepos } from "@/lib/format";
 import type { WorkspaceInfo } from "@chauffeur/protocol";
 import { runText } from "@/lib/automations";
-import { type ChatInboxItem, type InboxItem, type LoginItem, minutesText, type ProposalItem, runOf, type SetupItem } from "@/lib/inbox";
+import { type ChatInboxItem, type InboxItem, type LoginItem, type ProposalItem, runOf, type SetupItem } from "@/lib/inbox";
 import { AGENT_NAMES } from "@/lib/models";
-import { isOpen } from "@/lib/reviewSubjects";
 import { openAutomation, useApp } from "@/state/app";
 import { CatalogContext, useWorkspaceCatalog } from "@/state/catalog";
 import { itemName, openItem, startReview } from "@/state/inbox";
@@ -21,6 +20,7 @@ import { LogInButton, LoginStarted } from "../automations/LoginExpired";
 import { AutoFocusContext } from "../chat/autoFocus";
 import { ChatConversation } from "../chat/ChatPanel";
 import { Proposal } from "../Proposal";
+import { ReviewProposal } from "../ReviewProposal";
 import { Button, cx, EmptyState } from "../ui";
 import { SetupBrief } from "./SetupBrief";
 
@@ -39,14 +39,15 @@ export function InboxDetail({ item, ready, autoFocus, onAsked, onLater }: { item
   return (
     <>
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line pr-2 pl-4">
-        <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium text-fg">{itemName(item)}</h2>
+        {/* A proposal says its own title under it: here, who makes it. */}
+        <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium text-fg">{item.kind === "subject" ? "Weekly review" : itemName(item)}</h2>
         <Button size="sm" variant="ghost" onClick={() => openItem(item)}>
           <ArrowUpRight size={12} /> {item.kind === "login" && item.routines.length > 1 ? "Open automations" : OPENS[item.kind]}
         </Button>
       </div>
       {!("workspace" in item || item.kind === "proposal") ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
-          {item.kind === "setup" ? <SetupBrief item={item} /> : <Brief item={item} />}
+          {item.kind === "setup" ? <SetupBrief item={item} /> : <Brief item={item} onLater={onLater} />}
         </div>
       ) : (
         <AutoFocusContext.Provider value={autoFocus}>
@@ -76,8 +77,8 @@ const OPENS: Record<InboxItem["kind"], string> = {
   setup: "Open workspace",
   routine: "Open automation",
   proposal: "Open automation",
-  review_start: "Open reviews",
-  review: "Open the review",
+  review_start: "Open automation",
+  subject: "Open automation",
   mention: "Open the thread",
 };
 
@@ -143,8 +144,8 @@ function Conversation({ known, chatId, onAsked }: { known: WorkspaceInfo; chatId
 }
 
 /** An item that is no conversation: enough to know whether to open it now. */
-function Brief({ item }: { item: Exclude<InboxItem, ChatInboxItem | ProposalItem | SetupItem> }): ReactNode {
-  const subjects = useApp((s) => s.reviews?.subjects);
+function Brief({ item, onLater }: { onLater: Shown["onLater"]; item: Exclude<InboxItem, ChatInboxItem | ProposalItem | SetupItem> }): ReactNode {
+  if (item.kind === "subject") return <ReviewProposal subject={item.subject} onLater={onLater} />;
   if (item.kind === "mention") {
     return (
       <>
@@ -175,25 +176,6 @@ function Brief({ item }: { item: Exclude<InboxItem, ChatInboxItem | ProposalItem
       </>
     );
   }
-  const open = (subjects ?? []).filter(isOpen);
-  return (
-    <>
-      <p className="text-[13px] text-fg">
-        {item.open === 1 ? "1 proposal waits" : `${item.open} proposals wait`} for your decision: about {minutesText(item.minutes)} a week to gain.
-      </p>
-      <ul className="mt-3 overflow-hidden rounded-lg border border-line bg-panel">
-        {open.map((subject) => (
-          <li key={subject.id} className="border-b border-line px-3 py-2 last:border-b-0">
-            <span className="block text-[13px] text-fg">{subject.title}</span>
-            <span className="block text-[12px] text-muted">About {minutesText(subject.weight.value)} a week</span>
-          </li>
-        ))}
-      </ul>
-      <Button variant="primary" className="mt-3" onClick={() => openItem(item)}>
-        <ClipboardCheck size={13} /> Decide
-      </Button>
-    </>
-  );
 }
 
 /** A login automations go without, and what each did meanwhile. */

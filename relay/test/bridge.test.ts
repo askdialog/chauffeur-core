@@ -300,6 +300,7 @@ test("the phone reaches the weekly review's four calls with their own params onl
   const key = "0190f1c2-0000-7000-8000-000000000000";
   expect(allowedRequest("reviews.info", {})).toBe(true);
   expect(allowedRequest("reviews.info", { refresh: true })).toBe(false);
+  expect(allowedRequest("reviews.decide", { subject_ids: ["s"], fix: { kind: "code", repos: ["repo"], brief: "Fix it" }, action: "apply", note: null, idempotency_key: key })).toBe(true);
   expect(allowedRequest("reviews.decide", { subject_ids: ["s"], action: "apply", note: null, idempotency_key: key })).toBe(true);
   expect(allowedRequest("reviews.decide", { subject_ids: ["s"], action: "decline", note: "Not now", idempotency_key: key })).toBe(true);
   for (const params of [

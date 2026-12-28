@@ -5,7 +5,7 @@
 // Nothing enters without something to do about it, and an item leaves once it is dealt with. The
 // user puts one off until a moment, or asks to be reminded of a conversation where nothing waits.
 
-import type { ChatInfo, FailedSetup, InboxLater, Mentioned, ReviewsInfo, RoutineInfo, RoutineProposal, RoutineRun, WorkspaceInfo } from "@chauffeur/protocol";
+import type { ChatInfo, FailedSetup, InboxLater, Mentioned, ReviewSubject, ReviewsInfo, RoutineInfo, RoutineProposal, RoutineRun, WorkspaceInfo } from "@chauffeur/protocol";
 import { type AwaitedLogin, awaitedLogins } from "./awaitedLogins";
 import { isOpen } from "./reviewSubjects";
 import { shownActivity } from "./workspaceActivity";
@@ -45,7 +45,7 @@ export type InboxItem =
   | SetupItem
   | (Common & { kind: "routine"; routine: RoutineInfo })
   | ProposalItem
-  | (Common & { kind: "review"; open: number; minutes: number })
+  | (Common & { kind: "subject"; subject: ReviewSubject })
   | (Common & { kind: "review_start"; error: string })
   | (Common & { kind: "mention"; mention: Mentioned });
 
@@ -58,7 +58,7 @@ const GROUP: Record<InboxItem["kind"], InboxGroup> = {
   routine: "waiting",
   review_start: "waiting",
   proposal: "decide",
-  review: "decide",
+  subject: "decide",
   finished: "look",
   reminder: "look",
   mention: "look",
@@ -71,6 +71,7 @@ export type InboxSource = {
   chats: Record<string, ChatInfo>;
   routines: Record<string, RoutineInfo>;
   /** Null until read. */
+  answeringReviews?: ReadonlySet<string>;
   reviews: Pick<ReviewsInfo, "subjects" | "counted_week" | "not_started"> | null;
   mentions: Mentioned[];
   /** What the user put off or asked to be reminded of, in the order they did, and until when. */
@@ -83,8 +84,8 @@ let known: { source: InboxSource; lists: Lists } | null = null;
 
 /** What waits for the user in this state of the app: worked out once for all who show or count it. */
 export function inboxListsOf(source: InboxSource): Lists {
-  const { workspaces, chats, routines, reviews, mentions, inboxLater } = source;
-  const now = { workspaces, chats, routines, reviews, mentions, inboxLater };
+  const { workspaces, chats, routines, reviews, answeringReviews, mentions, inboxLater } = source;
+  const now = { workspaces, chats, routines, reviews, answeringReviews, mentions, inboxLater };
   if (!known || (Object.keys(now) as (keyof InboxSource)[]).some((key) => known!.source[key] !== now[key])) {
     known = { source: now, lists: inboxLists(now, new Date()) };
   }
@@ -129,8 +130,9 @@ function inboxLists(source: InboxSource, now: Date): Lists {
     items.push({ kind: "login", key: `login:${digestOf(key)}`, at: since[0]!, login, routines });
   }
   items.push(...failedSetups(Object.values(source.workspaces)));
-  const review = reviewItem(source.reviews);
-  if (review) items.push(review);
+  for (const subject of source.reviews?.subjects ?? []) {
+    if (isOpen(subject) && !source.answeringReviews?.has(subject.id)) items.push({ kind: "subject", key: `subject:${subject.id}`, at: subject.first_proposed, subject });
+  }
   const unstarted = source.reviews?.not_started;
   if (unstarted) items.push({ kind: "review_start", key: "review_start", at: unstarted.at, error: unstarted.error });
   for (const mention of source.mentions) {
@@ -173,7 +175,11 @@ function inboxLists(source: InboxSource, now: Date): Lists {
     }
   }
   later.sort((a, b) => Date.parse(a.entry.until) - Date.parse(b.entry.until));
-  return { items: waiting.sort(byGroupThenNewest), later };
+  waiting.sort(byGroupThenNewest);
+  // Keep the other items in date order and fill the review slots by weight.
+  const proposals = waiting.filter((item) => item.kind === "subject").sort((a, b) => b.subject.weight.value - a.subject.weight.value);
+  let next = 0;
+  return { items: waiting.map((item) => item.kind === "subject" ? proposals[next++]! : item), later };
 }
 
 /** Whether its moment came. The daemon's word holds over a clock that is late, as a phone's may be. */
@@ -288,15 +294,6 @@ function failedSetups(workspaces: WorkspaceInfo[]): SetupItem[] {
   });
 }
 
-function reviewItem(reviews: InboxSource["reviews"]): InboxItem | null {
-  const open = (reviews?.subjects ?? []).filter(isOpen);
-  if (open.length === 0) return null;
-  const minutes = open.reduce((sum, subject) => sum + subject.weight.value, 0);
-  // The weekly count is as of its Sunday at 18:00, local time.
-  const at = reviews?.counted_week ? new Date(`${reviews.counted_week}T18:00:00`) : null;
-  return { kind: "review", key: "review", at: at && !Number.isNaN(at.getTime()) ? at.toISOString() : null, open: open.length, minutes };
-}
-
 /** A text in a few characters, to tell one from another. */
 function digestOf(text: string): string {
   let hash = 5381;
@@ -393,7 +390,7 @@ export function shownItem(items: InboxItem[], last: InboxItem | null, index: num
   const still = own && (own.find((item) => item.key === last.key) ?? own[0]);
   if (still) return still;
   // The key may now tell of another conversation of the workspace: not where the user is writing.
-  if (inside && last) return last;
+  if (inside && last && last.kind !== "subject") return last;
   return items.find((item) => item.key === last?.key) ?? items[Math.min(index, items.length - 1)] ?? null;
 }
 

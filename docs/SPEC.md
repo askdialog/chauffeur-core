@@ -35,13 +35,13 @@ Only a design can be created without a repo. Its creation form warns that the ag
 sidebar, with its count, the Inbox (⌘I) gathers what waits for me in every workspace: conversations
 asking for an answer or a permission, agents stopped by an error, automations that could not start or are
 blocked, a login they go without, asked once for them all, a daily review that could not start, and
-setups that fail, one line per repo (story 27) ("Waiting for you"); a change an automation proposes, and the weekly review's open proposals as one item
+setups that fail, one line per repo (story 27) ("Waiting for you"); a change an automation proposes, and one line for each open proposal of the weekly review
 ("To decide"); work finished and not seen, and mentions not read ("To look at"). The item picked shows beside the list, its conversation live, and
 is answered there; it leaves once dealt with and the next one takes its place, except while I write in it.
 J/K move, ↵ opens, A allows once or marks as seen, D denies, R replies, L puts it off until a moment I pick
 (in 30 minutes, 1 hour or 3 hours, tomorrow at nine (this morning, before five) or Monday at nine, or my own) or until something new happens to
 it. On the Mac, the foldable Later group below the list shows postponed items and upcoming reminders in
-order of return without adding to the Inbox count. A and D answer only a permission its conversation shows, alone. At its moment it is back, marked
+order of return without adding to the Inbox count. A and D answer a proposal shown beside the list or a permission its conversation shows alone. At its moment it is back, marked
 `Reminder`, and I am notified as I was of it the first time, on the Mac and on my phone, unless I dealt with it
 meanwhile. "Remind me…", in the menu of a workspace or of a chat's tab, offers the same moments for a
 conversation where nothing waits: it then comes to look at; a reminder to come shows there, and is cancelled there.
@@ -71,7 +71,7 @@ does, when it runs, what its last run gave (what it says of itself: done, in par
 declared" when it says nothing; or that it waits for me, works, failed, or is started again soon) and when, its
 next run (after the one under way, or as soon as it can when it could not start or this machine is asleep or
 offline), and has the switch that turns it on or off; the weekly review's shows how many proposals are left to
-decide, opens Reviews, and its switch is the daily review's setting. Above them, in red, one that could not
+decide, opens Weekly review, and its switch is the daily review's setting. Above them, in red, one that could not
 run says why, and a login that expired says which ones go without it, with Log in; a field opens the New
 automation dialog on what I wrote in it, and "Find some in my recent work"
 opens Find automations (story 57), with how many suggestions wait. An automation opens on its own page: its
@@ -197,7 +197,7 @@ of reports and proposes one to three experiments with observable success measure
 daily review's enablement and model, waits for ongoing daily reports, catches up after sleep,
 and lives in the same Daily reviews section. Archived or deleted reviews are not recreated.
 Once a weekly review has given its report, the daemon archives the daily reviews up to its Sunday,
-without force: Report history keeps them. One the user still has a use for (at work, waiting for
+without force. They stay in Past reviews. One the user still has a use for (at work, waiting for
 them, pinned, continued, shared, with a terminal, a child workspace or a file of its own) stays, and
 goes with a later week's; a weekly review that failed archives nothing (decided with Justin
 2026-12-27, see
@@ -220,28 +220,33 @@ states the gap. With none left, the review reads the conversations alone, never 
 forge that does not answer is not a repo gone: the review waits for it (an error report of
 2026-12-14: one repo held the whole review back).
 
-Reviews opens from the weekly review's line in Automations. Its Overview presents patterns and up to three experiments; pattern detail links original
-observations, confidence, counterexamples and gaps; Experiments records dated user decisions
-and measured results; Report history opens live or archived source conversations. Observations
-are conservatively counted once per original chat/local day, never per repeated report mention.
-Missing or shortened coverage remains explicit. A tool-free projection of the last 28 days of
-stored reports builds these views with the configured review model, on demand when the view
-is stale; automatic refresh follows the existing schedule's enablement, while manual refresh
-remains available. Failed refreshes preserve prior insights. Explicit follow-up is written only
+Weekly review opens from its row in Automations or its link in Settings. On the Mac one page
+shows Settings, Your answers (newest first, with dates, writes or pull requests and Undo where
+possible) and Past reviews, opening live and archived report conversations. It links to the Inbox
+when proposals wait and offers Try again after a failed analysis. Opening the page starts no
+analysis (decided with Justin 2026-12-28, see
+[review-proposals-in-the-inbox](adr/review-proposals-in-the-inbox.md)).
+
+Observations are conservatively counted once per original chat/local day, never per repeated report mention.
+Missing or shortened coverage remains explicit. After the weekly report, the desktop daemon
+uses the configured review model without tools to analyse the last 28 days of reports. Only
+the latest Sunday triggers this analysis during catch-up. On upgrade it also analyses the latest
+completed weekly report in that window if it was never analysed. A failure is retried after
+2, 10 and 30 minutes without delaying daily reviews. Then the daemon counts the subjects it has,
+prepares code fixes and notifies the phone as after a successful analysis. The error stays in
+`reviews.info` until success. On restart, a saved analysis clears its leftover error. Disabling
+reviews forgets pending analyses and retries. Manual refresh remains available, automatic refresh by the app
+is off and cloud workers never analyse reports (see
+[review-proposals-in-the-inbox](adr/review-proposals-in-the-inbox.md)).
+Explicit follow-up is written only
 by the daemon, is idempotent, survives refresh/restart, overrides model-derived status and enters
 future reviews' history. A note-only update records no status and never adopts or pins a model-derived
 status. Source coverage is sampled across local days and chats, with incomplete periods shown as
 unknown or lower bounds. Streaming reports do not trigger repeated projection calls. An observed
 effect requires a dated source and a measurement note.
-The sidebar lists no review conversation: Report history is their one list (decided with Justin 2026-11-15, see
+The sidebar lists no review conversation. Past reviews lists them all (decided with Justin 2026-11-15, see
 [reviews-without-sidebar-conversations](adr/reviews-without-sidebar-conversations.md)), and the weekly review's
 line in Automations says when one works or needs the user.
-A pattern or an experiment offers "Fix with Claude or Codex…": it opens the New workspace dialog with the
-problem, its sessions and the experiment's success measure as the prompt, and records a "Decided" follow-up
-naming the workspace once it is created (decided with Justin 2026-11-15, see
-[reviews-fix-with-an-agent](adr/reviews-fix-with-an-agent.md)).
-Settings explain the shared daily/weekly enablement, model, cadence and windows, without adding
-new controls (approved by Justin 2026-11-14, see [reviews-interface](adr/reviews-interface.md)).
 
 Reviews become subjects to decide, each arriving with its fix prepared (decided with Justin
 2026-11-27, 2026-11-29 and 2026-12-01, see [reviews-subjects-and-decisions](adr/reviews-subjects-and-decisions.md)):
@@ -251,15 +256,12 @@ postpones, a one-line answer being the decision. A code subject's fix is a draft
 agent the review starts prepares, the first review after the update included; Apply marks it ready
 for review, Decline closes it, archives its workspace and stops its agent; nothing is merged by a
 review. A postponed subject comes back at the next weekly review. The weekly review stays on Sunday
-at 18:00. The Reviews screen opens on This week: one row per subject, heaviest first, with its kind,
-this week's measure and its fix's state, Apply (Allow for a permission, I did it for an external one,
-Prepare now for a code fix not started), Decline and Later on the row, the row unfolding into the whole
-card (evidence, measure by week, weight, the fix, the agent of a code fix, the risk); personal
-instructions alone are selected and applied together, with one diff; a refusal of the daemon shows
-on the card, which stays as it was; a line typed on a card is the decision's note (↵ declines with
-it); decided subjects are listed below with Undo, Reopen or Decide now; then What moved. Patterns,
-Experiments and Report history are its other tabs. J/K, ↵, A, D, L, R and X act on the list, never
-while typing. In the daemon:
+at 18:00. The Inbox lists every open proposal, heaviest first, with no cap (decided
+on 2026-11-27, confirmed on 2026-12-01 and 2026-12-28). Each shows what keeps coming back, the count or moments seen and their
+conversations, the time it costs and why, and what would change. I answer yes or no with an
+optional note. I can prepare a draft if no agent started. Later uses the Inbox reminder menu and the first proposal date, so a new count leaves reminders alone.
+A refusal brings the line back with the reason. A saved answer offers Undo where possible.
+In the daemon:
 - The projection also returns subjects, with no cap, kept in `review_subjects` under a stable id
   across refreshes (an earlier id is reused for the same id or title). Evidence names only source
   events the daemon supplied, at most one per chat and local day; a subject with none, or whose fix
@@ -267,7 +269,8 @@ while typing. In the daemon:
   repos the daemon knows, external with steps), is dropped. While a decision on a subject stands
   (postponed ones included), a refresh keeps the fix and measure it was taken on. A subject never
   decided and not proposed for 90 days is forgotten. Patterns, experiments and `reviews.follow_up`
-  stay beside them; failing to keep or read subjects never fails the projection nor `reviews.info`.
+  stay beside them; failing to read subjects never fails `reviews.info`, and an analysis whose
+  subjects cannot be kept has failed.
 - A measure is counted by the daemon, never taken from the model: the user's own messages (as
   activity and Find routines read them: not an agent's, not pasted text, a fork's copy of a message
   counted once) containing one of its phrases as whole words, case-insensitively, or made of nothing
@@ -279,6 +282,8 @@ while typing. In the daemon:
 - Weight, what subjects are sorted by: occurrences × minutes each, in minutes a week. Occurrences
   are the measure's last week when counted, otherwise the evidence's chat-days (a lower bound);
   minutes each is the model's estimate, 1–240, with its reason, not checked.
+- For a single subject the Mac sends the displayed `fix` with `reviews.decide`. This field is optional
+  for older clients. A different fix causes a conflict before any write. Undo retires its retry key.
 - `reviews.decide` records apply, decline, later or done on one or several subjects, with an
   optional note (a decline's is its reason) and an idempotency key; `reviews.undo` undoes a decision,
   a second undo changing nothing. Only instructions may be applied together; a permission is
@@ -323,8 +328,15 @@ while typing. In the daemon:
     read: one or more, the fix is draft ready; none, it
     failed (the turn's error, or "ended without a draft"); a forge that cannot be read changes
     nothing; a workspace archived before its draft was found fails it, and so do drafts all found
-    closed. A pull request's state is kept as last read: closed, merged by the user (Apply then
-    records the decision, marking nothing), or open again. A failed fix is not prepared
+    closed. At startup, at the weekly review and on workspace reads, the daemon
+    updates the draft, closed and merged states of recorded GitHub pull requests, including
+    decided fixes. It reads outside the decision lock, ignores older reads and updates only
+    matching repos, numbers and URLs it saw. This never decides, archives or stops anything.
+    When all recorded pull requests have merged or closed, the Inbox and phone count no
+    open proposal. Your answers shows the unanswered proposal at the latest observed end
+    date, "Merged on GitHub" if any merged, otherwise "Closed on GitHub", with no Undo.
+    Reopening a pull request brings it back to To decide.
+    A failed fix is not prepared
     again: the user carries on with its agent. A refresh keeps the fix a code fix was prepared on
     (its row saved and the subject read with the subjects' writes held), and a subject with a code
     fix is never forgotten.
@@ -418,6 +430,8 @@ while typing. In the daemon:
   call for the phone's (`Access::Phone`) from the mobile host it runs, by process, or from a phone
   session's connection, which says so, and refuses to apply a permission subject from it, "Allow
   this on your Mac" (`PERMISSIONS_STAY_ON_THE_MAC`, a cautious default awaiting Justin).
+- An open subject with an open pull request or a draft being prepared stays listed even when
+  the next analysis omits it. Keep a finished fix for 28 days from its latest observed closure or merge.
 - `reviews.info` returns the subjects of the latest refresh and any applied, postponed, or decided
   in the last 28 days, heaviest first, with their series and decisions, and what moved at the latest
   weekly count: new (first proposed since), up or down (its last two weeks), withdrawn, returned
@@ -629,7 +643,7 @@ On macOS, a Codex chat's sandbox (every mode but Bypass, which has none) has no 
 - The settings window (⌘,, story 45) changes: the default repos, branch prefix and clone folders, Linear's key (the user's secrets, as `chauffeur linear login` does through the daemon) and switches, and starting at login (the daemon writes or removes its LaunchAgent or systemd unit, effective at the next login; `chauffeur daemon install` also hands the running daemon over at once). A setting an agent gets when its session starts (prompt suggestions, Chauffeur's browser) reaches an open chat at its next message: a session at rest closes, one starting or working closes once it rests, and one whose agent left a subagent or a command running keeps the old value until that work ends. A daemon with another `CHAUFFEUR_HOME` keeps keys and the login file in its own folder.
 - Settings (⌘,) has nine pages without tabs: Essentials, Agents & models, Code, Connections, Instructions, Notifications, Appearance & keyboard, This Mac and About (decided with Justin 2026-12-28, see [settings in nine pages](adr/settings-in-nine-pages.md)). Essentials says where everything stands in at most eight lines, what waits for me first, with what settles it: an agent signed out, GitHub or GitLab disconnected, a Linear key refused, Slack signed out, notifications hidden by macOS. What does not answer says so, and is never told disconnected. A setting is a line: its name, one short sentence and its control, or a panel in the page's place when it takes more. What few people change is folded under Advanced at the foot of its page, which says how many settings it holds and how many I modified.
 - A setting I changed is marked and offers its first value ("Back to “60% of this Mac”"), and Modified gathers them from every page. The daemon gives the first values with the settings (`settings.get`'s `defaults`, the distribution's own included). What I make my own has none: the default model, favorites, accounts, keys, code folders, the main organization, machines, instructions, saved messages, brands. Durations and sizes are chosen among the usual ones; another value written in `settings.toml` shows and stays.
-- Settings' search knows everyday words as well as technical names: it opens the setting's page, unfolds Advanced and shows it; a page's name lists all it holds. Every link to a former tab leads where its settings went; to one that is not here (Slack, outside members), to the account. The daily and weekly reviews are set on the Settings tab of their page, in Automations, and extensions in their own window; each keeps a line here.
+- Settings' search knows everyday words as well as technical names: it opens the setting's page, unfolds Advanced and shows it; a page's name lists all it holds. Every link to a former tab leads where its settings went; to one that is not here (Slack, outside members), to the account. The daily and weekly reviews are set in Automations › Weekly review, and extensions in their own window; each keeps a line here.
 - Agents & models holds the defaults for new chats and workspaces and for sub-workspaces, and the CLI's under Advanced; the reviews' is with their settings. Each choice includes reasoning and Fast where available. Ultracode (Claude plans multi-agent workflows on its own) is none of these defaults: a switch of each Claude chat in the model picker, off unless turned on there, on the models that take `xhigh` (decided with Justin 2026-12-23; see docs/adr/ultracode-per-chat.md). Favorite order sets shortcuts. New chats use the saved chat default, initially the first favorite, preserved before editing favorites. A separate CLI model applies to `chauffeur new` without a model. Daily and weekly reviews inherit the app's new-chat default unless overridden.
 - Child workspaces can use a default for all parents, including when there is no initiating chat. Explicit child agent or model choices win over a parent-model exception (catalog id or resolved id), then an agent-wide exception, then the child default. With routing off or no match, the usual selection applies. A routed or explicitly chosen first chat opens even without a prompt. Each child choice may have ordered fallback models. The daemon selects once at creation and explains skipped choices in the chat. If all are unavailable, it preserves the task without running it. See [child workspace model rules](adr/child-workspace-model-rules.md) and [settings navigation and model defaults](adr/settings-navigation-and-model-defaults.md).
 

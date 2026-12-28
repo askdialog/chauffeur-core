@@ -316,6 +316,19 @@ fn weight(s: &Stored) -> ReviewWeight {
     }
 }
 
+fn resolved_at(fix: &ReviewCodeFix) -> Option<&str> {
+    let mut last = None;
+    for pr in &fix.pull_requests {
+        let at = pr.merged_at.as_deref().or(pr.closed_at.as_deref())?;
+        last = last.max(Some(at));
+    }
+    last
+}
+
+pub(super) fn is_open(s: &ReviewSubject) -> bool {
+    s.state == ReviewSubjectState::Open && s.code_fix.as_ref().and_then(resolved_at).is_none()
+}
+
 /// The subjects to show, heaviest first: those of the latest refresh, and any applied, postponed,
 /// back from a decline, or decided in the last 28 days.
 pub(super) fn list(store: &Store, now: DateTime<Local>) -> Result<Vec<ReviewSubject>> {
@@ -336,7 +349,15 @@ pub(super) fn list(store: &Store, now: DateTime<Local>) -> Result<Vec<ReviewSubj
             .map(|d| d.undone_at.as_deref().unwrap_or(&d.recorded_at))
             .chain(s.withdrawal.as_ref().map(|w| w.at.as_str()))
             .any(|at| at >= recent.as_str());
-        if latest.as_deref() != Some(s.last_proposed.as_str())
+        let keep_fix = fixes.get(&s.id).is_some_and(|fix| match resolved_at(fix) {
+            Some(at) => at >= recent.as_str(),
+            None => {
+                state == ReviewSubjectState::Open
+                    && (fix.state == ReviewCodeFixState::Preparing || !fix.pull_requests.is_empty())
+            }
+        });
+        if !keep_fix
+            && latest.as_deref() != Some(s.last_proposed.as_str())
             && !matches!(
                 state,
                 ReviewSubjectState::Applied | ReviewSubjectState::Later
@@ -668,7 +689,7 @@ pub(super) fn decide(
     let _writing = WRITES.lock().unwrap();
     if uuid::Uuid::parse_str(&params.idempotency_key).is_err() {
         return Err(Error::BadRequest(
-            "The decision request ID is invalid; reload Reviews and try again".into(),
+            "The decision request ID is invalid; reopen the Inbox and try again".into(),
         ));
     }
     let note = params
@@ -723,9 +744,16 @@ pub(super) fn decide(
     for id in &decision.subject_ids {
         chosen.push(subjects.get(id).ok_or_else(|| {
             Error::NotFound(format!(
-                "The subject {id} is no longer in Reviews; refresh Reviews and decide again"
+                "The subject {id} is no longer available. Reopen the Inbox and decide again"
             ))
         })?);
+    }
+    if let [s] = chosen.as_slice()
+        && params.fix.is_some_and(|fix| fix != s.fix)
+    {
+        return Err(Error::Conflict(
+            "This proposal has changed: read it again before you answer.".into(),
+        ));
     }
     let kinds: Vec<ReviewSubjectKind> = chosen.iter().map(|s| s.fix.kind()).collect();
     match decision.action {
@@ -900,7 +928,9 @@ pub(super) fn undo(store: &Store, files: Files, decision_id: &str, at: &str) -> 
     let mut decision = decisions(store)?
         .into_iter()
         .find(|d| d.id == decision_id)
-        .ok_or_else(|| Error::NotFound("This decision is not in Reviews; reload Reviews".into()))?;
+        .ok_or_else(|| {
+            Error::NotFound("This answer is unavailable. Reopen Automations › Weekly review".into())
+        })?;
     if decision.undone_at.is_some() {
         return Ok(());
     }
@@ -1134,6 +1164,7 @@ mod tests {
             store,
             &no_files,
             ReviewDecideParams {
+                fix: None,
                 subject_ids: ids.iter().map(|s| s.to_string()).collect(),
                 action,
                 note: note.map(String::from),
@@ -1384,11 +1415,27 @@ mod tests {
         )
         .unwrap();
         let params = ReviewDecideParams {
+            fix: None,
             subject_ids: vec!["french".into(), "french".into()],
             action: ReviewDecisionAction::Later,
             note: Some("  After the release  ".into()),
             idempotency_key: uuid::Uuid::new_v4().to_string(),
         };
+        let stale = ReviewDecideParams {
+            fix: Some(permission("Bash(ls)", AgentKind::Claude)),
+            ..params.clone()
+        };
+        assert!(matches!(
+            decide(
+                &store,
+                &no_files,
+                stale,
+                "2026-11-29T19:00:00.000Z",
+                Origin::Mac
+            ),
+            Err(Error::Conflict(_))
+        ));
+        assert!(decisions(&store).unwrap().is_empty());
         decide(
             &store,
             &no_files,
@@ -1912,6 +1959,7 @@ mod tests {
         weekly(&store, &no_files, sunday(12, 6)).unwrap();
         let second = uuid::Uuid::new_v4().to_string();
         let params = ReviewDecideParams {
+            fix: None,
             subject_ids: vec!["merged".into()],
             action: ReviewDecisionAction::Decline,
             note: None,
@@ -2015,6 +2063,7 @@ mod tests {
             &d.store,
             &no_files,
             ReviewDecideParams {
+                fix: None,
                 subject_ids: vec!["french".into()],
                 action: ReviewDecisionAction::Decline,
                 note: None,
@@ -2169,6 +2218,7 @@ mod tests {
                 store,
                 &move || Ok(homes.clone()),
                 ReviewDecideParams {
+                    fix: None,
                     subject_ids: ids.iter().map(|s| s.to_string()).collect(),
                     action,
                     note: None,

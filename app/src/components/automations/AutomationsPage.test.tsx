@@ -233,6 +233,7 @@ domTest("the weekly review says what is left to decide, and its switch is the on
   const Page = await page();
   await render(<Page />);
   await until(() => result("Weekly review")!.includes("5 proposals to decide"));
+  expect(asked("reviews.refresh")).toEqual([]);
   expect(row("Weekly review").textContent).toContain("Built in");
   expect(row("Weekly review").textContent).toContain("next: none");
   // Changed in another window, which this one has not heard of.

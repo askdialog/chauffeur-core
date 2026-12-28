@@ -7,7 +7,6 @@ import {
   Check,
   CircleAlert,
   CircleQuestionMark,
-  ClipboardCheck,
   Clock,
   Contrast,
   Lightbulb,
@@ -47,7 +46,7 @@ export function InboxRow({ item, until, selected, onPick, onOpen, onAnswer, onLa
   const act = (): unknown => {
     if (seen) return markItemSeen(item);
     if (item.kind === "request") return onAnswer();
-    if (item.kind === "proposal") return onPick();
+    if (item.kind === "proposal" || item.kind === "subject") return onPick();
     const starts = item.kind === "blocked" ? item.routine && runNow(item.routine) : item.kind === "review_start" && startReview();
     if (!starts) return onOpen();
     setBusy(true);
@@ -152,10 +151,9 @@ function lookOf(item: InboxItem, permission: boolean): Look {
       return { icon: <Unplug size={15} />, tone: "bg-danger/12 text-danger", action: "Log in" };
     case "review_start":
       return { icon: <Unplug size={15} />, tone: "bg-danger/12 text-danger", action: "Try again" };
+    case "subject":
     case "proposal":
       return { icon: <Lightbulb size={15} />, tone: "bg-accent/12 text-accent", action: "Decide" };
-    case "review":
-      return { icon: <ClipboardCheck size={15} />, tone: "bg-accent/12 text-accent", action: "Decide" };
     case "finished": {
       const action = "Mark as seen";
       const state = runOf(item)?.state;

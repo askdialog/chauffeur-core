@@ -48,7 +48,6 @@ import {
 import { AGENT_SHORT_NAMES, designChoice, effectiveLoadout, initialChoice, modelName, type ModelChoice } from "@/lib/models";
 import { childChoice, childWorkspaceRule, creationModelFields } from "@/lib/childWorkspaceModel";
 import { toImageInputs } from "@/lib/images";
-import { fixNote } from "@/lib/reviews";
 import {
   branchErrorOf,
   branchPrefix,
@@ -84,24 +83,6 @@ import { suggestSpotlightExclusion } from "@/state/spotlight";
 
 // The Office's, loaded with it: offered only from the 3D view.
 const DesignPicker = lazy(() => import("./DesignPicker").then((m) => ({ default: m.DesignPicker })));
-
-/** A fix started from Reviews becomes a recorded decision, once its workspace exists; it never blocks the creation. */
-async function recordReviewFix(workspace: string, agent: string) {
-  const review = useApp.getState().createReview;
-  if (!review?.experimentId) return;
-  try {
-    await client.call("reviews.follow_up", {
-      experiment_id: review.experimentId,
-      status: "decided",
-      note: fixNote(workspace, agent),
-      source_seq: null,
-      idempotency_key: crypto.randomUUID(),
-    });
-    toast(`Decision recorded for ${review.title}`);
-  } catch (error) {
-    toast(`The fix started, but its decision was not recorded: ${errorMessage(error)}`, "error");
-  }
-}
 
 export function CreateWorkspaceDialog() {
   const open = useApp((s) => s.createOpen);
@@ -339,7 +320,6 @@ function CreateForm({ onClose }: { onClose: () => void }) {
       // As from the section's own plus: the new workspace shows in the sidebar.
       if (sectionField.section?.folded) void foldSection(sectionField.section.id, false);
       void suggestSpotlightExclusion();
-      void recordReviewFix(workspaceName(result.workspace), AGENT_SHORT_NAMES[choice.agent]);
       if (useApp.getState().officeShown && !designChat) {
         // From the Office, the user stays there: the workspace's island appears with its first
         // robot, its chat beside the scene. Without a first prompt, that chat waits for one.

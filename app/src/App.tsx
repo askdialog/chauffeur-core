@@ -32,7 +32,6 @@ import {
   goToWorkspace,
   leaveInbox,
   openCreate,
-  openReviewConversation,
   openSettings,
   openSwitcher,
   type Page,
@@ -170,7 +169,7 @@ function MainPage({ page }: { page: Page }) {
     case "automations":
       return <AutomationsPage />;
     case "reviews":
-      return <ReviewsPage onOpenSource={openReviewConversation} />;
+      return <ReviewsPage />;
     case "sharing":
       return <SharingPage />;
     default:

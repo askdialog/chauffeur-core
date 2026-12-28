@@ -145,7 +145,7 @@ pub(crate) fn phone_reviews(mut value: Value) -> Result<Value> {
         info.insert("followups".into(), Value::Array(Vec::new()));
     }
     if too_large_for_a_phone(&value) {
-        return Err(Error::Unavailable("The weekly review is too large to show on the phone: open Reviews on your Mac. A decision sent was recorded there.".into()));
+        return Err(Error::Unavailable("The weekly review is too large to show on the phone: open the Inbox on your Mac. A decision sent was recorded there.".into()));
     }
     Ok(value)
 }

@@ -80,6 +80,7 @@ import { canStep, EMPTY_NAV, step, visit, type NavHistory } from "@/lib/navHisto
 import { filedAsRoutine, routineOfWorkspace } from "@/lib/routines";
 import { followWindowCover } from "@/lib/windowCover";
 import { shownWorkspace, workspaceInFront } from "@/lib/workspaceInFront";
+import { SnapshotGate } from "@/lib/reviews";
 import { isReviewConversation, neighbourOf, orderedWorkspaces } from "@/lib/workspaceOrder";
 import type { DesignOption } from "@/lib/designs";
 import type { LinkedTicket, RepoChoice } from "@/lib/newWorkspace";
@@ -162,8 +163,6 @@ export type AppState = {
   createPrefill: string;
   /** Repos a caller chose for the next "New workspace" (`prefillCreate`), read once by the dialog. */
   createRepos: string[] | null;
-  /** The experiment whose fix the create dialog starts: a decision is recorded once the workspace exists. */
-  createReview: { experimentId: string | null; title: string } | null;
   /** The create dialog opens on an exploration rather than a workspace. */
   createExplore: boolean;
   /** The create dialog makes a child workspace of this one. */
@@ -266,10 +265,10 @@ export type AppState = {
   /** The user's mentions in shares' comments, newest first, as the daemon last told them. */
   mentions: Mentioned[];
   mentionsConnection: ShareConnection;
-  /** What the Reviews page shows, as last read; null until then. The Inbox counts its open subjects. */
+  /** The weekly review, as last read; null until then. The Inbox lists its open subjects. */
   reviews: ReviewsInfo | null;
-  /** The tab a link asks the Reviews page to show, until it does. */
-  reviewsTab: "settings" | null;
+  answeringReviews: ReadonlySet<string>;
+  reviewsError: string | null;
   /** The daily review's settings, which switch the weekly review too; null until read from the daemon. */
   dailyReview: DailyReviewSettings | null;
   /** The items of the Inbox the user put off and their reminders, until when; those that came lately too. */
@@ -335,7 +334,6 @@ export const useApp = create<AppState>(() => ({
   createWorkspaceShare: "",
   createPrefill: "",
   createRepos: null,
-  createReview: null,
   createExplore: false,
   createParent: null,
   switcherOpen: false,
@@ -391,7 +389,8 @@ export const useApp = create<AppState>(() => ({
   designShares: {},
   mentions: [],
   reviews: null,
-  reviewsTab: null,
+  answeringReviews: new Set(),
+  reviewsError: null,
   dailyReview: null,
   inboxLater: [],
   mentionsConnection: { state: "off" },
@@ -943,7 +942,7 @@ export function fileFailed(verb: "show" | "open", path: string, error: unknown) 
 /** Opens the create dialog, for an exploration, or for a child workspace of `parent`. */
 export function openCreate(open = true, explore = false, parent: string | null = null, workspaceShare = "") {
   if (open && inBrowserOffice) return toast(IN_THE_APP);
-  set({ createWorkspaceShare: workspaceShare, createOpen: open, createExplore: explore, createParent: parent, switcherOpen: false, createPrefill: "", createReview: null });
+  set({ createWorkspaceShare: workspaceShare, createOpen: open, createExplore: explore, createParent: parent, switcherOpen: false, createPrefill: "" });
 }
 
 /** Prefills a new workspace, appending context when the user already has a form open. */
@@ -964,22 +963,6 @@ export function prefillCreate(prompt: string, options: { repos?: string[] } = {}
     settingsOpen: false,
     officeShown: false, linearMapShown: false,
   }));
-}
-
-/** Opens a new workspace for the fix of a review's problem; `experimentId` is the experiment to record a decision on. */
-export function startReviewFix(prompt: string, experimentId: string | null, title: string) {
-  if (inBrowserOffice) return toast(IN_THE_APP);
-  set({
-    createOpen: true,
-    createWorkspaceShare: "",
-    createPrefill: prompt,
-    createReview: { experimentId, title },
-    createExplore: false,
-    createParent: null,
-    switcherOpen: false,
-    settingsOpen: false,
-    officeShown: false, linearMapShown: false,
-  });
 }
 
 /** What the create dialog was filled with. */
@@ -1045,10 +1028,10 @@ export function openSettings(open = true, link: string | null = null) {
   set({ settingsOpen: open, settingsSection: open ? link : null, switcherOpen: false });
 }
 
-/** Shows the Reviews page on its settings. */
+/** Opens the weekly review from Settings. */
 export function showReviewSettings() {
   showPage("reviews");
-  set({ settingsOpen: false, settingsSection: null, reviewsTab: "settings" });
+  set({ settingsOpen: false, settingsSection: null });
 }
 
 /** The notification sound in force; a file picked again is fetched again. */
@@ -1271,13 +1254,44 @@ async function loadMentions() {
 
 // --- the Inbox (docs/adr/inbox.md); its items and actions are in `state/inbox.ts` ---
 
-/** What the weekly review leaves to decide. */
-export async function loadReviews() {
+const reviewGate = new SnapshotGate();
+let reviewTimer: ReturnType<typeof setTimeout> | undefined;
+
+function pollReviews() {
+  clearTimeout(reviewTimer);
+  const info = get().reviews;
+  if (info?.running || info?.subjects?.some((s) => s.code_fix?.state === "preparing")) {
+    reviewTimer = setTimeout(loadReviews, 3000);
+  }
+}
+
+async function readReviews() {
+  const ticket = reviewGate.issue();
   try {
-    set({ reviews: await client.call("reviews.info", {}) });
+    const reviews = await client.call("reviews.info", {});
+    if (reviewGate.accept(ticket)) set({ reviews, reviewsError: null });
   } catch (error) {
-    // The Reviews page says why when it is opened.
-    console.warn("the reviews", errorMessage(error));
+    if (reviewGate.isLatest(ticket)) set({ reviewsError: errorMessage(error) });
+  } finally {
+    pollReviews();
+  }
+}
+
+export function loadReviews() {
+  reviewGate.whenFree(readReviews);
+}
+
+/** Each reply replaces the whole list. Keep reads behind writes, even when two answers follow quickly. */
+export async function changeReviews(send: () => Promise<ReviewsInfo>): Promise<ReviewsInfo> {
+  while (reviewGate.mutating) await new Promise<void>((resolve) => reviewGate.whenFree(resolve));
+  const ticket = reviewGate.beginMutation();
+  try {
+    const reviews = await send();
+    if (reviewGate.accept(ticket)) set({ reviews, reviewsError: null });
+    return reviews;
+  } finally {
+    reviewGate.endMutation();
+    pollReviews();
   }
 }
 
@@ -2000,6 +2014,7 @@ function onRegistry(envelope: EventEnvelope) {
     const all = get().workspaces;
     const before = all[workspace.id];
     set((s) => ({ workspaces: { ...s.workspaces, [workspace.id]: workspace } }));
+    if (isReviewConversation(workspace) && before?.activity === "working" && workspace.activity !== "working") void loadReviews();
     // The daemon archives the daily reviews the weekly one read, many at once: nothing to say, and
     // the one being read stays shown, archived.
     const byItself = isReviewConversation(workspace) && !archivingHere.has(workspace.id);

@@ -130,7 +130,7 @@ domTest("each kind of item says what it is about", import.meta.path, async () =>
   const hunt = { id: "hunt", workspace_id: "w", error: null, spec: { name: "Security hunt" }, proposal: { id: "p", chat_id: "run", created_at: "2026-12-27T09:00:00Z", what } } as unknown as RoutineInfo;
   const failing = { id: "digest", workspace_id: "d", error: "Log in to Search Console", spec: { name: "Digest" } } as unknown as RoutineInfo;
   const mention = { id: "m", seen: false, at: Date.parse("2026-12-27T13:00:00Z"), author: { name: "Sam", email: "" }, text: "What about this?", share_title: "Checkout" } as unknown as Mentioned;
-  const reviews = { counted_week: "2026-12-20", subjects: [{ id: "s", state: "open", weight: { value: 30 } }], not_started: { error: "The daily review for 2026-12-26 could not start: agent unavailable", at: "2026-12-27T13:00:00Z" } } as unknown as ReviewsInfo;
+  const reviews = { counted_week: "2026-12-20", subjects: [{ id: "s", title: "Shorter replies", summary: "You ask for fewer words", state: "open", weight: { value: 30 } }], not_started: { error: "The daily review for 2026-12-26 could not start: agent unavailable", at: "2026-12-27T13:00:00Z" } } as unknown as ReviewsInfo;
   const ran = { trigger: "schedule", started_at: "2026-12-27T09:00:00Z", state: "blocked" };
   const triage = { id: "triage", workspace_id: "t", error: null, spec: { name: "Triage" }, last_run: { ...ran, chat_id: "sorts", summary: "The tickets cannot be read." } } as unknown as RoutineInfo;
   const costs = { id: "costs", workspace_id: "c", error: null, spec: { name: "Costs" }, last_run: { ...ran, chat_id: "adds", logins: [{ name: "aws", label: "AWS (staging)" }] } } as unknown as RoutineInfo;
@@ -141,8 +141,8 @@ domTest("each kind of item says what it is about", import.meta.path, async () =>
   expect(said).toEqual({
     Digest: ["Log in to Search Console", null],
     "Security hunt": ["GET /orders/:id opens without a session.", { workspace: "w", chat: "run" }],
-    "Weekly review": ["1 proposal, about 30 min a week to gain", null],
-    Reviews: ["The daily review for 2026-12-26 could not start: agent unavailable", null],
+    "Shorter replies": ["You ask for fewer words", null],
+    "Weekly review": ["The daily review for 2026-12-26 could not start: agent unavailable", null],
     Triage: ["Blocked: The tickets cannot be read.", { workspace: "t", chat: "sorts" }],
     "AWS (staging)": ["Expired: Costs goes without it", null],
     Chauffeur: ["Sam mentioned you on Checkout: What about this?", { mention: "m" }],

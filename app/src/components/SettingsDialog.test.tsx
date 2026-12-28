@@ -111,7 +111,7 @@ domTest("the links the app and its cards had before still lead to their setting"
   await act(async () => openSettings(true, "extensions"));
   expect(document.querySelector('[role="dialog"]')?.textContent).toStartWith("Extensions");
   await act(async () => openSettings(true, "daily-review"));
-  expect(useApp.getState()).toMatchObject({ settingsOpen: false, page: "reviews", reviewsTab: "settings" });
+  expect(useApp.getState()).toMatchObject({ settingsOpen: false, page: "reviews" });
 });
 
 domTest("Slack's own panel is for members: its link leads the others to the account that makes one, and losing it closes the panel", file, async ({ render, until }) => {

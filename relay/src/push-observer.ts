@@ -43,7 +43,7 @@ function pushTarget(event: EventEnvelope["event"]): Target {
 }
 
 /** What comes back to the Inbox goes by the kind it had: the relay says a sentence of its own for each. A mention stays on the Mac. */
-const INBOX_KINDS: Record<InboxItem["kind"], PushKind | null> = { request: "approval", failed: "error", setup: "error", blocked: "approval", login: "session", routine: "error", review_start: "error", finished: "completed", proposal: "completed", reminder: "completed", review: "review", mention: null };
+const INBOX_KINDS: Record<InboxItem["kind"], PushKind | null> = { request: "approval", failed: "error", setup: "error", blocked: "approval", login: "session", routine: "error", review_start: "error", finished: "completed", proposal: "completed", reminder: "completed", subject: "review", mention: null };
 function inboxTarget(item: InboxItem): Target {
   const about = conversationOf(item);
   if (about) return { workspaces: [about.workspace], subject: about.chat ?? about.workspace, chat: about.chat ?? undefined };
