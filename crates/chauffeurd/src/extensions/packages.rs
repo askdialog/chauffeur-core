@@ -96,6 +96,17 @@ impl SignedRelease {
         }
         Ok(release)
     }
+
+    /// The release and its package for this computer, when this Chauffeur can run it.
+    pub fn metadata(
+        &self,
+        catalogue: &Catalogue,
+    ) -> Result<(ExtensionRelease, ExtensionReleaseTarget)> {
+        let release = self.verify(catalogue)?;
+        compatible(&release, env!("CARGO_PKG_VERSION"))?;
+        let target = target(&release)?;
+        Ok((release, target))
+    }
 }
 
 pub fn compatible(release: &ExtensionRelease, core: &str) -> Result<()> {
@@ -105,18 +116,27 @@ pub fn compatible(release: &ExtensionRelease, core: &str) -> Result<()> {
         )
     })?;
     let core = semver::Version::parse(core).map_err(|error| Error::Internal(error.into()))?;
-    if !requirement.matches(&core)
-        || release.host_api != chauffeur_extension_api::HOST_API_VERSION
-        || release.ui_api != chauffeur_extension_api::UI_API_VERSION
-    {
-        return Err(Error::Unavailable(format!(
-            "{} {} needs another Chauffeur version ({}); update Chauffeur before installing it",
-            slug(release.id),
-            release.version,
-            release.requires_core
-        )));
+    let (host_api, ui_api) = (
+        chauffeur_extension_api::HOST_API_VERSION,
+        chauffeur_extension_api::UI_API_VERSION,
+    );
+    if requirement.matches(&core) && release.host_api == host_api && release.ui_api == ui_api {
+        return Ok(());
     }
-    Ok(())
+    // Of the two, the one behind is what the user can update.
+    let chauffeur_is_behind = release.host_api > host_api
+        || release.ui_api > ui_api
+        || requirement.comparators.iter().any(|bound| {
+            matches!(bound.op, semver::Op::Greater | semver::Op::GreaterEq) && !bound.matches(&core)
+        });
+    let package = format!("{} {}", super::name(release.id), release.version);
+    Err(Error::Unavailable(if chauffeur_is_behind {
+        format!("{package} needs a newer Chauffeur than {core}; update Chauffeur")
+    } else {
+        format!(
+            "{package} does not work with Chauffeur {core} yet; its next version installs by itself once published, or with Reinstall if automatic updates are off"
+        )
+    }))
 }
 
 pub fn target(release: &ExtensionRelease) -> Result<ExtensionReleaseTarget> {
@@ -214,10 +234,7 @@ impl Installed {
         &self,
         catalogue: &Catalogue,
     ) -> Result<(ExtensionRelease, ExtensionReleaseTarget)> {
-        let release = self.release.verify(catalogue)?;
-        compatible(&release, env!("CARGO_PKG_VERSION"))?;
-        let target = target(&release)?;
-        Ok((release, target))
+        self.release.metadata(catalogue)
     }
     pub fn root(&self, catalogue: &Catalogue, packages: &Path) -> Result<PathBuf> {
         let (_, target) = self.metadata(catalogue)?;
@@ -264,9 +281,7 @@ pub fn expand(
     packages: &Path,
 ) -> Result<Installed> {
     use std::os::unix::fs::PermissionsExt;
-    let metadata = release.verify(catalogue)?;
-    compatible(&metadata, env!("CARGO_PKG_VERSION"))?;
-    let target = target(&metadata)?;
+    let (_, target) = release.metadata(catalogue)?;
     if std::fs::metadata(archive)?.len() != u64::from(target.bytes)
         || digest(archive)? != target.sha256
     {
@@ -392,6 +407,38 @@ mod tests {
         assert!(release.verify(&catalogue).is_ok());
         release.json = release.json.replace("1.0.0", "1.0.1");
         assert!(release.verify(&catalogue).is_err());
+    }
+    #[test]
+    fn a_refused_package_says_which_of_the_two_must_be_updated() {
+        let refusal = |requires: &str, host_api: u32| {
+            compatible(
+                &ExtensionRelease {
+                    manifest_version: 1,
+                    id: ExtensionId::LinearMap,
+                    version: "0.1.0".into(),
+                    requires_core: requires.into(),
+                    host_api,
+                    ui_api: 1,
+                    state_format: 1,
+                    targets: vec![],
+                },
+                "1.0.0",
+            )
+            .map_err(|error| error.to_string())
+        };
+        assert_eq!(refusal(">=0.51.1, <2.0.0", 1), Ok(()));
+        for refused in [refusal(">=0.51.1, <1.0.0", 1), refusal(">=0.51.1", 0)] {
+            assert_eq!(
+                refused.unwrap_err(),
+                "Linear Map 0.1.0 does not work with Chauffeur 1.0.0 yet; its next version installs by itself once published, or with Reinstall if automatic updates are off"
+            );
+        }
+        for refused in [refusal(">=1.1.0, <2.0.0", 1), refusal(">=0.51.1", 2)] {
+            assert_eq!(
+                refused.unwrap_err(),
+                "Linear Map 0.1.0 needs a newer Chauffeur than 1.0.0; update Chauffeur"
+            );
+        }
     }
     #[test]
     fn packages_cannot_name_absolute_parent_or_windows_paths() {

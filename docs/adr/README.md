@@ -243,3 +243,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [The phone keeps several Macs, one session at a time](several-macs-on-the-phone.md) | 2026-12-27 | accepted |
 | [The sidebar folds to a rail, which keeps what needs the user](sidebar-rail.md) | 2026-12-27 | accepted |
 | [A Tasks view that fills itself replaces the Board tab](tasks-replace-the-board-tab.md) | 2026-12-27 | accepted |
+| [After an update, an extension that can no longer run gives way to the one Chauffeur brings](extensions-after-a-chauffeur-update.md) | 2026-12-28 | accepted |

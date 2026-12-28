@@ -43,12 +43,16 @@ Downloads use the user's authenticated GitHub CLI; no public mirror or anonymous
 
 The DMG and Linux bundle carry signed initial packages for offline first launch. Subsequent
 versions live in daemon-owned storage outside the signed app. A Core upgrade preserves a newer
-compatible extension and explicit removal choices. Removing an extension keeps its cached package
-and data; a cached version can be installed again offline.
+compatible extension and explicit removal choices. An installed version the new Core cannot run
+gives way to the one it brings, or to a newer one already downloaded, whatever the update policy;
+without one, it stays stopped and Settings → Extensions says why
+([the decision](adr/extensions-after-a-chauffeur-update.md)). Removing an extension keeps its cached
+package and data; a cached version can be installed again offline.
 
 A downloaded update waits for admitted operations and mounted views to finish. Database views
 retain their lease while hidden, preserving SQL drafts; close the view/workspace or restart the
-app to release it. Office views and browser subscriptions also pin their engine. Core's journal
+app to release it. Office views and browser subscriptions also pin their engine. Nothing pins an
+engine that does not run, refused by this Core or stopped by a failed start. Core's journal
 records the pending/current/previous revisions and a switch in progress. Before starting a
 candidate, Core snapshots extension SQLite and Office preferences. A failed or interrupted switch
 restores state and the last working engine. `state_format = 1` requires backward-readable schema

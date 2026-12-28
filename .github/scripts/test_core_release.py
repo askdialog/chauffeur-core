@@ -38,6 +38,16 @@ class CoreReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Synchronize'):
                 core.validate(root)
 
+    def test_core_can_release_the_version_this_checkout_declares(self):
+        # A version pull request fails here, before it merges, rather than once the packages build.
+        self.assertTrue(core.assets(core.version(ROOT)))
+
+    def test_only_three_plain_numbers_name_a_release_and_1_0_0_is_one(self):
+        self.assertIn(Path('target/release/Chauffeur-Core-1.0.0.dmg'), core.assets('1.0.0'))
+        for value in ('1.0', 'v1.0.0', '1.0.0-beta.1', '01.0.0'):
+            with self.subTest(value), self.assertRaisesRegex(ValueError, 'Invalid Core version'):
+                core.assets(value)
+
     def github(self, *, draft=None):
         """A fake `gh`: the releases of the repository, answering 404 to a draft looked up by tag."""
         releases = [draft] if draft else []
