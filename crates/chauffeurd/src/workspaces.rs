@@ -3847,7 +3847,9 @@ impl WorkspaceManager {
                 }
             }
         };
-        let chats = d.store.chats_of(&row.id)?;
+        // As the list gives them: the store knows neither when a chat last said something nor what
+        // still runs behind it, and the phone reads both here.
+        let chats = d.chats.list(&row.id, true)?;
         let last_text = match chats.iter().find(|chat| !chat.closed).or(chats.first()) {
             Some(chat) => d.chats.last_text(&chat.id)?,
             None => None,
