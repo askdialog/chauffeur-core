@@ -447,7 +447,9 @@ async fn next(d: &Arc<Daemon>, id: &str, cause: ModelUnavailable) -> Result<bool
     let choices = choices(&parse(&file)?);
     let rest = model.on.at + 1;
     // It reads the plans again: which limit is reached shows from then on.
-    let found = d.models.first_available(d, &choices[rest..], &[]).await;
+    let remaining = &choices[rest..];
+    let silent = Services::default().silent(d, remaining).await?;
+    let found = d.models.first_available(d, remaining, &silent).await;
     let why = why(d, &choices[model.on.at], &model.on.name, cause);
     let mut passed = model.on.passed.clone();
     passed.push(why.clone());

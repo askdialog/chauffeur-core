@@ -1,7 +1,7 @@
 # A repo declares the logins its work needs; Chauffeur checks them and renews one on approval
 
 - **Date:** 2026-11-18
-- **Status:** accepted; a login that a routine's run needs no longer holds it back nor asks in its chat, superseded by [a-run-says-what-it-did](a-run-says-what-it-did.md)
+- **Status:** accepted; an unattended run goes without a missing login and asks outside its chat, superseded by [a-run-says-what-it-did](a-run-says-what-it-did.md)
 
 ## Context
 

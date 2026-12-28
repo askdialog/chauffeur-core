@@ -345,9 +345,15 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
         return Ok(());
     }
     let started = start_due(d, now, &settings, day, week).await;
+    // Advancing either cursor means the failure belongs to a different review.
+    let same_review = d.store.kv_get(CURSOR)? == Some(day.to_string())
+        && d.store.kv_get(WEEKLY_CURSOR)? == Some(week.to_string());
     let failed = started.as_ref().err().map(|error| FailedStart {
         due,
-        tries: failed.map_or(0, |failed| failed.tries) + 1,
+        tries: failed
+            .filter(|_| same_review)
+            .map_or(0, |failed| failed.tries)
+            + 1,
         at: now.with_timezone(&Utc).to_rfc3339(),
         error: error.to_string(),
     });

@@ -57,6 +57,9 @@ export function dayText(rfc3339: string, now: Date): string {
 
 const NEAR_DAYS: Record<number, string> = { [-1]: "Yesterday", 0: "Today", 1: "Tomorrow" };
 
+/** Such a text after other words: "Proposed today, 09:00", but "Proposed Mon 4 Jan, 09:00". */
+export const afterWords = (text: string): string => (/^(Yesterday|Today|Tomorrow|After|As|None)\b/.test(text) ? text[0]!.toLowerCase() + text.slice(1) : text);
+
 /** A moment's parts, local time; `days` counts the midnights from now. */
 function momentOf(rfc3339: string, now: Date) {
   const at = new Date(rfc3339);

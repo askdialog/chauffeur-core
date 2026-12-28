@@ -289,7 +289,7 @@ domTest("the pages keep on the rail what their entries say", import.meta.path, a
   await act(async () => useApp.setState({ workspaces: listed(ws("seo"), ws("w", { unread: true })), routines: { seo: broken }, page: "reviews" }));
   // The automation that could not start waits too.
   expect(button("inbox").textContent).toBe("2");
-  expect(button("automations").getAttribute("aria-label")).toBe("Automations, an automation could not start");
+  expect(button("automations").getAttribute("aria-label")).toBe("Automations, an automation needs attention");
   expect(button("automations").getAttribute("aria-current")).toBe("page");
   await tap(button("inbox"));
   expect(useApp.getState().page).toBe("inbox");

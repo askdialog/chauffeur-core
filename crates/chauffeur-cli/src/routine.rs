@@ -191,7 +191,7 @@ fn details(routine: &RoutineInfo) -> String {
             run_state(run),
             run.chat_id
         ));
-        for said in run_says(run) {
+        for said in run_says(run, &routine.workspace_id) {
             out.push_str(&format!("\n    {said}"));
         }
     }
@@ -267,10 +267,10 @@ fn run_state(run: &RoutineRun) -> String {
 
 /// What came of a run, the logins it goes without, and its models when it is not on the routine's
 /// first or stopped for lack of it.
-fn run_says(run: &RoutineRun) -> Vec<String> {
+fn run_says(run: &RoutineRun, workspace: &str) -> Vec<String> {
     let without = run.logins.iter().map(|login| {
         format!(
-            "Goes without {} until you log in: `chauffeur session login {}`.",
+            "Goes without {} until you log in: `chauffeur session login {} --workspace {workspace}`.",
             login.label, login.name
         )
     });
@@ -298,11 +298,15 @@ fn print_or<T: serde::Serialize>(json: bool, value: &T, text: impl FnOnce() -> S
     }
 }
 
-fn history_text(result: &RoutineHistory) -> String {
+fn history_text(result: &RoutineHistory, workspace: &str) -> String {
     let mut out = Vec::new();
     for run in &result.runs {
         out.push(run_line(run));
-        out.extend(run_says(run).iter().map(|said| format!("    {said}")));
+        out.extend(
+            run_says(run, workspace)
+                .iter()
+                .map(|said| format!("    {said}")),
+        );
         if let Some(text) = &run.last_text {
             out.extend(text.lines().map(|l| format!("    {l}")));
         }
@@ -428,10 +432,16 @@ pub async fn run(client: &mut Client, action: Action, json: bool) -> anyhow::Res
             return Ok(());
         }
         Action::History { routine } => {
+            let params = RoutineParams { routine };
             let result: RoutineHistory = client
-                .call(ClientCall::RoutineHistory(RoutineParams { routine }))
+                .call(ClientCall::RoutineHistory(params.clone()))
                 .await?;
-            print_or(json, &result, || history_text(&result));
+            let mut workspace = String::new();
+            if !json && result.runs.iter().any(|run| !run.logins.is_empty()) {
+                let info: RoutineInfo = client.call(ClientCall::RoutineGet(params)).await?;
+                workspace = info.workspace_id;
+            }
+            print_or(json, &result, || history_text(&result, &workspace));
             return Ok(());
         }
         Action::Run { routine } => {
@@ -549,7 +559,7 @@ mod tests {
             assert!(says.contains(part), "{says}");
         }
         let history = serde_json::json!({ "versions": [], "runs": [run] });
-        let history = history_text(&serde_json::from_value(history).unwrap());
+        let history = history_text(&serde_json::from_value(history).unwrap(), "w1");
         assert!(
             history.contains("    Used GPT-6.3 Astra: Claude's weekly limit is reached\n"),
             "{history}"
@@ -570,7 +580,7 @@ mod tests {
                 .unwrap()
                 .extend(more.as_object().unwrap().clone());
             let history = serde_json::json!({ "versions": [], "runs": [run] });
-            history_text(&serde_json::from_value(history).unwrap())
+            history_text(&serde_json::from_value(history).unwrap(), "w1")
         };
         let partial = shown(serde_json::json!({
             "state": "partial", "summary": "The code is read, not the costs.",
@@ -578,7 +588,7 @@ mod tests {
         }));
         for part in [
             " on schedule, v2, partly done  chat c1\n    The code is read, not the costs.\n",
-            "\n    Goes without AWS (staging) until you log in: `chauffeur session login aws`.\n",
+            "\n    Goes without AWS (staging) until you log in: `chauffeur session login aws --workspace w1`.\n",
         ] {
             assert!(partial.contains(part), "{partial}");
         }

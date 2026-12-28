@@ -108,7 +108,7 @@ describe("where a run stands", () => {
 
 test("one that is started again says when", () => {
   const retried = run({ state: "retries", summary: "no route to host", again_at: at(27, 9, 10) });
-  expect(lastResult(routine({ last_run: retried }), undefined, null, NOW)).toEqual({ state: "retries", text: "Did not start: no route to host", when: "Next try: Today, 09:10" });
+  expect(lastResult(routine({ last_run: retried }), undefined, null, NOW)).toEqual({ state: "retries", text: "Did not start: no route to host", when: "Next try: today, 09:10" });
 });
 
 describe("the list's last result", () => {
@@ -188,7 +188,7 @@ test("its header says what matters most: a run that waits or works, a start that
 test("a change proposed is what the automation says first, and what its next run waits for", () => {
   const what = { title: "An order opens without being logged in", evidence: "", impact: "", change: "", question: "" };
   const proposing = routine({ last_run: run(), pending: true, next_run_at: at(28, 8), proposal: { id: "p", chat_id: "c", created_at: at(27, 8, 40), what } });
-  expect(lastResult(proposing, chat(), "I wait for your answer.", NOW)).toEqual({ state: "decide", text: what.title, when: "Proposed Today, 08:40" });
+  expect(lastResult(proposing, chat(), "I wait for your answer.", NOW)).toEqual({ state: "decide", text: what.title, when: "Proposed today, 08:40" });
   expect(nextRun(proposing, NOW)).toBe("After your answer");
   expect(nextRun({ ...proposing, state: "paused" }, NOW)).toBe("None");
   expect(stateLabel(proposing, ["done"])).toEqual({ label: "Proposes a change", tone: "attention" });
@@ -259,7 +259,7 @@ describe("the weekly review", () => {
 
   test("one that could not start says so before what an earlier one left to decide", () => {
     const unstarted = { ...reviews("open"), not_started: { error: "The daily review for 2026-12-26 could not start: agent unavailable", at: at(26, 18, 42) } };
-    expect(reviewResult(unstarted, quiet, NOW)).toEqual({ state: "failed", text: "Could not start", when: "Last tried Yesterday, 18:42" });
+    expect(reviewResult(unstarted, quiet, NOW)).toEqual({ state: "failed", text: "Could not start", when: "Last tried yesterday, 18:42" });
   });
 
   test("a review that asks comes first, then one at work", () => {

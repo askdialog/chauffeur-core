@@ -22,6 +22,6 @@ An automation runs while nobody watches. When its model could take no more work,
 - Every workspace of a repo has the same local branches. One that moved is another's when a worktree outside the run's workspace is on it, was on it since the run started, or was there until it was archived since. One that nothing tells is the run's.
 - A run never goes on by itself once the user wrote in its conversation, for at once or for later and even as the next model is chosen, nor while the change it proposes waits for an answer.
 - A restart as the next model is chosen has it chosen again. A run that offers "Run again with …" waits for that click alone, which a restart does not lose: the user's return, which resumes other failed turns, does not put it back on its own model.
-- With none of its models available, a run does not start and says why. It is tried again every minute.
+- With none of its models available, a run does not start and says why. A scheduled start now follows the bounded retries in [a-run-says-what-it-did](a-run-says-what-it-did.md). The user is told once, however many occurrences it lasts.
 - Sub-workspaces' fallbacks ([settings-navigation-and-model-defaults](settings-navigation-and-model-defaults.md)) go through the same code, once, at their creation, as before. Their chat says it in the same words.
 - Not done: other chats, and sending a stopped run on from the CLI or the phone.

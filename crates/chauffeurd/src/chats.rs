@@ -1307,7 +1307,13 @@ impl ChatManager {
         };
         self.notice(chat, NoticeLevel::Error, error.to_string());
         if !self.is_live(&chat.id) {
-            self.set_status(chat, ChatStatus::Error);
+            // Ollama can fail before Starting, leaving no status change to schedule the next try.
+            if chat.status == ChatStatus::Error && self.going_on.lock().unwrap().contains(&chat.id)
+            {
+                self.run_failed_for_good(chat);
+            } else {
+                self.set_status(chat, ChatStatus::Error);
+            }
         }
         Err(error)
     }

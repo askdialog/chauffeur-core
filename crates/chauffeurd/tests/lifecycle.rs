@@ -25939,6 +25939,48 @@ async fn daily_reviews_retry_failed_and_interrupted_starts_in_the_same_chat() {
 }
 
 #[tokio::test]
+async fn a_new_review_has_its_own_tries_on_the_same_day() {
+    let f = fixture(46906);
+    let d = &f.daemon;
+    d.chats.sidecar.use_binary(daily_review_sidecar(
+        &f.root,
+        &f.root.join("review-sidecar.log"),
+    ));
+    worked_in(d, "sessions", &["repo-a"]).await;
+    let now = chrono::Local::now()
+        .date_naive()
+        .and_hms_opt(18, 0, 0)
+        .unwrap()
+        .and_local_timezone(chrono::Local)
+        .unwrap();
+    let date = now.date_naive().to_string();
+    for key in ["daily_review.next_day", "weekly_review.next_day"] {
+        d.store.kv_set(key, &date).unwrap();
+    }
+    std::fs::write(f.root.join("fail-review-start"), "").unwrap();
+    for minutes in [0, 2, 12] {
+        assert!(
+            chauffeurd::daily_review::run_due(d, now + chrono::Duration::minutes(minutes))
+                .await
+                .is_err()
+        );
+    }
+    // The failed daily was archived. Its tombstone lets the weekly start.
+    rusqlite::Connection::open(&d.paths.db)
+        .unwrap()
+        .execute(
+            "UPDATE daily_reviews SET workspace_id = NULL WHERE day = ?1",
+            [&date],
+        )
+        .unwrap();
+    let error = chauffeurd::daily_review::run_due(d, now + chrono::Duration::minutes(42))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("weekly review"), "{error}");
+    assert!(chauffeurd::reviews::info(d).unwrap().not_started.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_review_that_cannot_start_is_tried_later_each_time_then_waits_for_the_user() {
     use chauffeur_protocol::events::RegistryEvent;
     use chrono::{Days, Local, TimeZone};
@@ -27957,7 +27999,8 @@ async fn a_run_starts_on_the_first_of_its_models_that_is_available_and_says_why(
     );
     end_turn(d, &third.chat_id);
 
-    // None is: it does not start, says why once, and starts as soon as one is back.
+    // With no available model it waits until its next try, even if a model comes back.
+    runs_daily(d, &routine, &[]).await;
     plan(&f, AgentKind::Vibe, "97").await;
     let mut events = d.events.subscribe();
     let none = "none of its models is available: Claude's weekly limit is reached, Codex is signed out, Vibe's weekly limit is nearly reached";
@@ -27970,27 +28013,57 @@ async fn a_run_starts_on_the_first_of_its_models_that_is_available_and_says_why(
     }
     assert_eq!(info().error.as_deref(), Some(none));
     assert_eq!(routines::history(d, &routine).unwrap().runs.len(), 3);
-    let mut alerts = 0;
-    while let Ok(envelope) = events.try_recv() {
-        if let Event::Registry {
-            event:
-                RegistryEvent::RoutineUpserted {
-                    routine_notification: Some(RoutineNotification::Failed),
-                    ..
-                },
-        } = &envelope.event
-        {
-            alerts += 1;
+    let mut alerts = || {
+        let told = std::iter::from_fn(|| events.try_recv().ok());
+        told.filter(|envelope| {
+            matches!(
+                envelope.event,
+                Event::Registry {
+                    event: RegistryEvent::RoutineUpserted {
+                        routine_notification: Some(RoutineNotification::Failed),
+                        ..
+                    }
+                }
+            )
+        })
+        .count()
+    };
+    assert_eq!(alerts(), 1);
+    plan(&f, AgentKind::Codex, "10").await;
+    for minute in [4, 12] {
+        let at = tomorrow + chrono::Duration::minutes(minute);
+        routines::run_due(d, at).await.unwrap();
+        if minute == 4 {
+            assert_eq!(info().error.as_deref(), Some(none));
         }
     }
-    assert_eq!(alerts, 1);
-    plan(&f, AgentKind::Codex, "10").await;
-    let at = tomorrow + chrono::Duration::minutes(4);
-    routines::run_due(d, at).await.unwrap();
     let last = info().last_run.unwrap();
     assert_eq!(runs_on(d, &last.chat_id), astra);
     assert_eq!(info().error, None);
     end_turn(d, &last.chat_id);
+
+    // Once all three retries failed, only a new occurrence can start. It is said once for them all.
+    plan(&f, AgentKind::Codex, "out").await;
+    let later = tomorrow + chrono::Duration::days(1);
+    for minute in [0, 2, 12, 42] {
+        routines::run_due(d, later + chrono::Duration::minutes(minute))
+            .await
+            .unwrap();
+    }
+    assert!(!info().pending);
+    assert_eq!(alerts(), 1);
+    plan(&f, AgentKind::Codex, "10").await;
+    routines::run_due(d, later + chrono::Duration::hours(1))
+        .await
+        .unwrap();
+    assert_eq!(info().last_run.unwrap().chat_id, last.chat_id);
+    assert_eq!(info().error.as_deref(), Some(none));
+    routines::run_due(d, later + chrono::Duration::days(1))
+        .await
+        .unwrap();
+    let fresh = info().last_run.unwrap();
+    assert_ne!(fresh.chat_id, last.chat_id);
+    end_turn(d, &fresh.chat_id);
 
     // An agent's own default is named too. What two models of one agent share is said once.
     let default_of = |agent| chauffeur_protocol::routines::RoutineModel {
@@ -28035,6 +28108,22 @@ async fn a_run_starts_on_the_first_of_its_models_that_is_available_and_says_why(
         assert_eq!(run.fallback.as_deref(), why);
         end_turn(d, &run.chat_id);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_skips_a_silent_service_when_its_model_runs_out() {
+    let f = fixture(49851);
+    let d = &f.daemon;
+    let routine = falling_back(&f).await;
+    let run = at_work(d, &routine).await;
+    d.chats.use_apis_down(&[AgentKind::Codex]);
+    fails(
+        d,
+        &run,
+        Some(chauffeur_protocol::events::ModelUnavailable::UsageLimit),
+    );
+    decided(d, &routine, &run).await;
+    assert_eq!(runs_on(d, &run).0, AgentKind::Vibe);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -29088,8 +29177,15 @@ async fn a_run_whose_agent_does_not_start_is_started_again_later_each_time_then_
         assert_eq!(start["resume_session_id"], serde_json::Value::Null);
     }
 
+    // A newer run supersedes the pending retry.
+    Box::pin(routines::run_now(d, &routine)).await.unwrap();
+    assert_eq!(line().state, Some(State::Retries));
+
     // It starts at last: it is then told as any other.
     let run = Box::pin(routines::run_now(d, &routine)).await.unwrap();
+    let previous = &routines::history(d, &routine).unwrap().runs[1];
+    assert_eq!(previous.state, Some(State::Blocked));
+    assert_eq!(previous.again_at, None);
     std::fs::remove_file(&fail).unwrap();
     look(3).await;
     assert_eq!(line().state, Some(State::Works));
@@ -29105,6 +29201,45 @@ async fn a_run_whose_agent_does_not_start_is_started_again_later_each_time_then_
     assert_eq!(line().state, Some(State::Blocked));
     let said = format!("Claude did not start: {why}");
     assert_eq!(line().summary, Some(said));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_run_retries_even_when_ollama_fails_before_the_session_starts() {
+    use chauffeur_protocol::routines::{RoutineCreateByHandParams, RoutineRunState};
+    use chauffeurd::routines;
+    let f = fixture(49995);
+    let d = &f.daemon;
+    d.chats
+        .sidecar
+        .use_binary(fake_sidecar(&f.root, &f.root.join("sidecar.log")));
+    let broken = fake_tool(&f.root, "broken-ollama", "exit 1");
+    d.ollama
+        .use_binary(broken, &ollama_address(25631), f.root.join("models"));
+    let made = RoutineCreateByHandParams {
+        name: "Check".into(),
+        repos: vec!["repo-a".into()],
+        description: "Check the code".into(),
+        agent: AgentKind::Claude,
+        model: None,
+        effort: None,
+    };
+    let routine = Box::pin(routines::create_by_hand(d, made)).await.unwrap();
+    let mut file = routine.file.parse::<toml_edit::DocumentMut>().unwrap();
+    file["agent"] = toml_edit::value("codex");
+    file["model"] = toml_edit::value("ollama/qwen3.8");
+    let edit = chauffeur_protocol::routines::RoutineEditParams {
+        routine: routine.id.clone(),
+        file: file.to_string(),
+    };
+    Box::pin(routines::edit(d, edit)).await.unwrap();
+    let first = Box::pin(routines::run_now(d, &routine.id)).await.unwrap();
+    assert_eq!(first.state, Some(RoutineRunState::Retries));
+    routines::run_due(d, chrono::Local::now() + chrono::Duration::minutes(3))
+        .await
+        .unwrap();
+    let second = last_run(d, &routine.id);
+    assert_eq!(second.state, Some(RoutineRunState::Retries));
+    assert!(second.again_at > first.again_at);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -29469,7 +29604,7 @@ async fn a_login_made_is_no_longer_asked_for_and_the_run_goes_on_once_none_lacks
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_is_taken_up_three_times_at_most_whatever_held_it_up() {
+async fn a_login_after_three_retries_takes_up_the_run_only_once() {
     use chauffeur_protocol::routines::{RoutineRunState as State, RunOutcome};
     use chauffeurd::routines;
     let marker = tempfile::tempdir().unwrap();
@@ -29492,7 +29627,7 @@ async fn a_run_is_taken_up_three_times_at_most_whatever_held_it_up() {
     };
     let mut events = d.events.subscribe();
 
-    // Its agent does not start twice: the login it lacks is still asked for, meanwhile and after.
+    // Its agent does not start three times: the login it lacks is still asked for, meanwhile and after.
     let fail = f.root.join("start-fails");
     std::fs::write(&fail, "").unwrap();
     let run = Box::pin(routines::run_now(d, &routine)).await.unwrap();
@@ -29500,17 +29635,18 @@ async fn a_run_is_taken_up_three_times_at_most_whatever_held_it_up() {
     let starts = || asked_of(&f.root, &run, "session.start").len();
     assert_eq!(stands(), (Some(State::Retries), 1));
     look(3).await;
-    std::fs::remove_file(&fail).unwrap();
     look(14).await;
-    assert_eq!(starts(), 3);
+    std::fs::remove_file(&fail).unwrap();
+    look(45).await;
+    assert_eq!(starts(), 4);
     assert_eq!(stands(), (Some(State::Works), 1));
     // The user is told of it once, however many times the run asks.
     ensures(d, &run, "vault").await.unwrap_err();
     assert_eq!(told_since(&mut events), [Told::Login]);
-    for (minutes, taken_up) in [(25, 4), (40, 4)] {
+    for (minutes, taken_up) in [(56, 5), (70, 5)] {
         ensures(d, &run, "vault").await.unwrap_err();
         ends_as(d, &run, RunOutcome::Partial, "The code is read.");
-        assert_eq!(line().logins.is_empty(), minutes == 40);
+        assert_eq!(line().logins.is_empty(), minutes == 70);
         std::fs::write(&on, "").unwrap();
         look(minutes).await;
         assert_eq!(starts(), taken_up);
@@ -29529,6 +29665,21 @@ async fn a_run_is_taken_up_three_times_at_most_whatever_held_it_up() {
     }
     assert_eq!(stands(), (Some(State::Blocked), 0));
     assert_eq!(told_since(&mut events), [Told::Blocked]);
+
+    // Started once, then not at all once logged in: the starts that failed are what is counted.
+    std::fs::remove_file(&fail).unwrap();
+    let lacking = Box::pin(routines::run_now(d, &routine)).await.unwrap();
+    ensures(d, &lacking.chat_id, "vault").await.unwrap_err();
+    ends_as(d, &lacking.chat_id, RunOutcome::Partial, "Half is read.");
+    std::fs::write(&fail, "").unwrap();
+    std::fs::write(&on, "").unwrap();
+    for minutes in [1, 4, 15, 46] {
+        look(minutes).await;
+    }
+    let summary = line().summary.unwrap();
+    assert!(summary.contains("after 4 tries"), "{summary}");
+    std::fs::remove_file(&on).unwrap();
+
     reschedule(d, &routine, "", "every_minutes = 1").await;
     Box::pin(routines::run_now(d, &routine)).await.unwrap();
     assert_eq!(stands(), (Some(State::Blocked), 0));
