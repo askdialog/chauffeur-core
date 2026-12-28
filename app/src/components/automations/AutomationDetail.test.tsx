@@ -229,6 +229,7 @@ domTest("the models to fall back on are added one after the other, three at most
   expect(shown()).toEqual(["GPT-6.3 AstraHigh", "Mistral Large", "Opus 5.6"]);
   expect(focused()?.textContent).toBe("Opus 5.6");
   expect(group.querySelector('[data-testid="add-fallback"]')).toBeNull();
+  expect(document.querySelector('[data-testid="model-picker"] .lucide-zap')).toBeNull();
   await until(() => file() === "preview TOML" && !save().disabled);
   await tap(save());
   expect(saved).toEqual([[ASTRA, LARGE, { agent: "claude", model: "claude-opus-5-6" }]]);
