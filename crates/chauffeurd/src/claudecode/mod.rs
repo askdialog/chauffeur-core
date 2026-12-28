@@ -11,6 +11,7 @@ mod history;
 mod mcp;
 pub(crate) mod moved;
 mod place;
+mod recent;
 pub(crate) mod resume;
 mod sessions;
 mod setup;
@@ -25,6 +26,8 @@ use chauffeur_protocol::claudecode::{
     ClaudeCodeWorkspacePlan,
 };
 use chauffeur_protocol::model::WorkspaceState;
+
+pub(crate) use recent::{Conversation, recent_conversations};
 
 use crate::conductor::{remote_of, same_folder};
 use crate::git::Git;
@@ -125,29 +128,10 @@ pub async fn import(
     // included): no branch is released from under it.
     let mut running_folders: Vec<PathBuf> =
         running.values().flatten().map(|cwd| real(cwd)).collect();
-    // The transcripts Claude keeps for a Chauffeur workspace's own folder (archived ones too): its
-    // chats', and the sessions an import copied there, which still name the folder they first ran
-    // in. A session run in a folder inside a workspace is left out by its folder, below.
-    let workspaces: BTreeSet<String> = d
-        .store
-        .list_workspaces()?
-        .iter()
-        .flat_map(|row| {
-            let path = Path::new(&row.path);
-            [project_key(path), project_key(&real(path))]
-        })
-        .collect();
-    // Chauffeur's own chats are Claude Code sessions too, run through the Agent SDK (as other apps'
-    // are): only sessions of Claude Code itself, in a terminal or an editor, come.
-    let workspaces_dir = real(&d.paths.workspaces_dir);
+    let own = OwnChats::of(d)?;
     read.retain(|session| {
         session.folder.as_deref().is_some_and(|folder| {
-            !real(folder).starts_with(&workspaces_dir)
-                && !workspaces.contains(&session.project)
-                && !session
-                    .entrypoint
-                    .as_deref()
-                    .is_some_and(|e| e.starts_with("sdk"))
+            !own.hold(folder, &session.project, session.entrypoint.as_deref())
         })
     });
     // A session kept in several folders (resumed from a renamed one) is read from a copy whose
@@ -636,6 +620,39 @@ fn midnight(date: &str) -> Result<chrono::DateTime<chrono::Utc>> {
         .and_then(|at| at.and_local_timezone(chrono::Local).earliest())
         .map(|at| at.with_timezone(&chrono::Utc))
         .ok_or_else(refused)
+}
+
+/// Chauffeur's own chats, which are Claude Code sessions too, run through the Agent SDK (as other
+/// apps' are): only sessions of Claude Code itself, in a terminal or an editor, are imported.
+struct OwnChats {
+    workspaces_dir: PathBuf,
+    /// The folders of Claude Code's `projects` kept for a workspace's own (archived ones too): its
+    /// chats', and the sessions an import copied there, which still name the folder they first ran
+    /// in. A session run in a folder inside a workspace is known by that folder.
+    projects: BTreeSet<String>,
+}
+
+impl OwnChats {
+    fn of(d: &Daemon) -> Result<Self> {
+        let workspaces = d.store.list_workspaces()?;
+        Ok(OwnChats {
+            workspaces_dir: real(&d.paths.workspaces_dir),
+            projects: workspaces
+                .iter()
+                .flat_map(|row| {
+                    let path = Path::new(&row.path);
+                    [project_key(path), project_key(&real(path))]
+                })
+                .collect(),
+        })
+    }
+
+    /// A session of `folder`, kept in `project`, is one of them, or another app's.
+    fn hold(&self, folder: &Path, project: &str, entrypoint: Option<&str>) -> bool {
+        real(folder).starts_with(&self.workspaces_dir)
+            || self.projects.contains(project)
+            || entrypoint.is_some_and(|e| e.starts_with("sdk"))
+    }
 }
 
 /// A path as the file system names it: its nearest existing folder resolved (`/tmp` →

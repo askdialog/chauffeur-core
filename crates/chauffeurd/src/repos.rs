@@ -16,15 +16,17 @@ use tokio::sync::Mutex;
 
 use crate::git::Git;
 use crate::paths::Paths;
-use crate::settings::{LiveSettings, UserSettings, expand_home};
+use crate::settings::{LiveSettings, RepoOverride, UserSettings, expand_home};
 use crate::shellenv::ShellEnv;
 use crate::store::{CachedRepo, Store};
 use crate::{Daemon, Error, Result};
 
+mod found;
 mod gitlab;
 mod picker;
 mod renames;
 
+pub(crate) use found::{clone_holding, clones_under};
 pub use renames::Renames;
 use renames::{Asked, Rename};
 
@@ -237,15 +239,27 @@ impl RepoRegistry {
             }
         }
         let its_own = |(name, _): &(&String, _)| settings.current_repo(name) == **name;
-        for (name, over) in settings.repos.iter().filter(its_own) {
+        // Those of the main organization; another owner's come below, with the default ones.
+        let short = |(name, _): &(&String, _)| !name.contains('/');
+        for (name, over) in settings.repos.iter().filter(its_own).filter(short) {
+            let clone = over.path.as_ref().and_then(|_| self.find_clone(name));
+            // A folder with no remote is nobody's on the forge.
+            let only_here = clone
+                .as_deref()
+                .is_some_and(|clone| origin_url(clone).is_none());
+            let owner = if only_here { "" } else { main_owner(settings) };
             let entry = by_key.entry(name.clone()).or_insert_with(|| RepoInfo {
                 name: name.clone(),
                 key: name.clone(),
-                full_name: format!("{}/{}", main_owner(settings), name),
-                owner: main_owner(settings).to_string(),
+                full_name: if only_here {
+                    name.clone()
+                } else {
+                    format!("{owner}/{name}")
+                },
+                owner: owner.to_string(),
                 owner_is_org: false,
                 private: false,
-                local: false,
+                local: only_here,
                 clone_path: None,
                 default_branch: None,
                 description: None,
@@ -255,14 +269,15 @@ impl RepoRegistry {
                 former_names: Vec::new(),
             });
             if over.path.is_some() {
-                entry.clone_path = self.find_clone(name).map(display);
-                entry.local = false;
+                entry.clone_path = clone.map(display);
+                entry.local &= only_here;
             }
             if over.default_branch.is_some() {
                 entry.default_branch = over.default_branch.clone();
             }
         }
-        for key in &settings.default_repos {
+        let owned = settings.repos.keys().filter(|name| name.contains('/'));
+        for key in settings.default_repos.iter().chain(owned) {
             let Ok((owner, name)) = parse_repo_ref(settings.forge, key) else {
                 continue;
             };
@@ -275,7 +290,11 @@ impl RepoRegistry {
                 },
                 settings,
             );
-            by_key.entry(info.key.clone()).or_insert(info);
+            let table = owned_table(settings, &info.full_name);
+            let entry = by_key.entry(info.key.clone()).or_insert(info);
+            if let Some(branch) = table.and_then(|table| table.default_branch.clone()) {
+                entry.default_branch = Some(branch);
+            }
         }
         let mut repos: Vec<RepoInfo> = by_key.into_values().collect();
         for repo in &mut repos {
@@ -558,31 +577,53 @@ impl RepoRegistry {
                 && origin_is(clone, forge_host(&settings), &format!("{owner}/{name}")))
     }
 
-    /// An existing local clone of `owner/name`, a repo outside the main organization: the one
-    /// Chauffeur made (`~/chauffeur/repos/<owner>/<name>`), else a clone of that name under the
-    /// clone roots whose `origin` is that repo (a folder name alone may be another owner's).
+    /// An existing local clone of `owner/name`, a repo outside the main organization: the one the
+    /// settings name (`[repos."<owner>/<name>"] path`), the one Chauffeur made
+    /// (`~/chauffeur/repos/<owner>/<name>`), else a clone of that name under the clone roots whose
+    /// `origin` is that repo (a folder name alone may be another owner's).
     pub fn find_owned_clone(&self, owner: &str, name: &str) -> Option<PathBuf> {
+        self.owned_clone(owner, name).ok().flatten()
+    }
+
+    fn owned_clone(&self, owner: &str, name: &str) -> Result<Option<PathBuf>> {
         let settings = self.settings.get();
-        validate_owner(settings.forge, owner).ok()?;
-        validate_repo_name(name).ok()?;
+        validate_owner(settings.forge, owner)?;
+        validate_repo_name(name)?;
         let full_name = format!("{owner}/{name}");
+        let table = owned_table(&settings, &full_name);
+        // None when its origin says nothing of it: there is none, or it goes by another host.
+        let is_it = |clone: &Path| {
+            let origin = origin_repo(&settings, clone)?;
+            Some(
+                settings
+                    .renames
+                    .now(&origin)
+                    .eq_ignore_ascii_case(&full_name),
+            )
+        };
+        if let Some(path) = table.and_then(|table| table.path.as_deref()) {
+            let path = expand_home(path);
+            // The user chose this folder. Another repo there now is not taken for it, nor is
+            // another clone used, or made, without a word.
+            if is_it(&path) == Some(false) {
+                return Err(Error::Conflict(format!(
+                    "The origin at {} does not match {full_name}: restore its clone there or change its path in settings.toml",
+                    path.display()
+                )));
+            }
+            return Ok(Some(path));
+        }
         let folders = settings.renames.folders(&full_name);
         for folder in &folders {
             let own = self.paths.repos_dir.join(owner).join(folder);
             if own.join(".git").is_dir() && settings.is_clone_of(&own, folder, &full_name) {
-                return Some(own);
+                return Ok(Some(own));
             }
         }
-        let clones = folders
+        let mut clones = folders
             .iter()
             .flat_map(|name| self.clones_in(&settings, name));
-        clones.into_iter().find(|clone| {
-            let origin = origin_repo(&settings, clone).unwrap_or_default();
-            settings
-                .renames
-                .now(&origin)
-                .eq_ignore_ascii_case(&full_name)
-        })
+        Ok(clones.find(|clone| is_it(clone) == Some(true)))
     }
 
     /// Resolves a repo (`name`, or `owner/name` outside the main organization) to a local clone,
@@ -731,7 +772,7 @@ impl RepoRegistry {
         // GitHub's own case, when listed: the folder Chauffeur clones into follows it.
         let full_name = cached.as_ref().map_or(asked, |r| r.full_name.clone());
         let (owner, name) = full_name.rsplit_once('/').unwrap_or((owner, name));
-        let clone_path = match self.find_owned_clone(owner, name) {
+        let clone_path = match self.owned_clone(owner, name)? {
             Some(path) => still_a_clone(&full_name, path)?,
             None => {
                 let target = self.paths.repos_dir.join(owner).join(name);
@@ -739,8 +780,12 @@ impl RepoRegistry {
                 target
             }
         };
-        let default_branch =
-            default_branch(git, &clone_path, cached.and_then(|c| c.default_branch)).await;
+        let settings = self.settings.get();
+        let table = owned_table(&settings, &full_name);
+        let default_branch = match table.and_then(|table| table.default_branch.clone()) {
+            Some(branch) => branch,
+            None => default_branch(git, &clone_path, cached.and_then(|c| c.default_branch)).await,
+        };
         Ok(ResolvedRepo {
             name: name.to_string(),
             full_name: full_name.clone(),
@@ -780,18 +825,14 @@ impl RepoRegistry {
 }
 
 /// A clone's default branch, when the settings name none: its fork's parent's (the remote its base
-/// is read from), else the one GitHub listed (`listed`, the clone's own repo's), else `origin`'s,
-/// else `main`.
+/// is read from), else the one GitHub listed (`listed`, the clone's own repo's), else the clone's.
 async fn default_branch(git: &Git, clone: &Path, listed: Option<String>) -> String {
     if let Some(branch) = git.parent_default_branch(clone).await {
         return branch;
     }
     match listed {
         Some(branch) => branch,
-        None => git
-            .remote_default_branch(clone)
-            .await
-            .unwrap_or_else(|| "main".into()),
+        None => git.default_branch(clone).await,
     }
 }
 
@@ -808,6 +849,17 @@ fn main_owner(settings: &UserSettings) -> &str {
         Forge::Github => &settings.github_org,
         Forge::Gitlab => &settings.gitlab_group,
     }
+}
+
+/// What the settings say of another owner's repo (`[repos."<owner>/<name>"]`), under the name it has
+/// or had.
+fn owned_table<'a>(settings: &'a UserSettings, full_name: &str) -> Option<&'a RepoOverride> {
+    let is_it = |repo: &str| {
+        let now = settings.renames.now(repo);
+        now.eq_ignore_ascii_case(full_name)
+    };
+    let mut tables = settings.repos.iter();
+    tables.find(|(repo, _)| is_it(repo)).map(|(_, table)| table)
 }
 
 /// The host a clone's `origin` names: github.com, or the GitLab's.
@@ -984,7 +1036,7 @@ pub(crate) fn forge_repo(settings: &UserSettings, url: &str) -> Option<(String, 
 }
 
 /// The repo a clone's `origin` is on the user's forge, `owner/name`.
-fn origin_repo(settings: &UserSettings, clone: &Path) -> Option<String> {
+pub(crate) fn origin_repo(settings: &UserSettings, clone: &Path) -> Option<String> {
     let (owner, name) = forge_repo(settings, &origin_url(clone)?)?;
     Some(format!("{owner}/{name}"))
 }
@@ -1107,20 +1159,29 @@ async fn fetch_repos(
 }
 
 async fn gh_output(args: &[&str], env: &ShellEnv) -> anyhow::Result<Vec<u8>> {
+    let output = gh_ran(args, env).await?;
+    succeeded(args, &output)?;
+    Ok(output.stdout)
+}
+
+async fn gh_ran(args: &[&str], env: &ShellEnv) -> anyhow::Result<std::process::Output> {
     // It lists by pages, and an account may reach thousands of repos.
     const LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
     let mut gh = Command::new("gh");
     let gh = gh.args(args).env_clear().envs(env.vars());
-    let output = crate::github::cli_output_within(gh, LIMIT)
+    crate::github::cli_output_within(gh, LIMIT)
         .await
-        .with_context(|| format!("running gh {}", args[..2].join(" ")))?;
+        .with_context(|| format!("running gh {}", args[..2].join(" ")))
+}
+
+fn succeeded(args: &[&str], output: &std::process::Output) -> anyhow::Result<()> {
     anyhow::ensure!(
         output.status.success(),
         "gh {} failed: {}",
         args[..2].join(" "),
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    Ok(output.stdout)
+    Ok(())
 }
 
 async fn fetch_owner_repos(owner: &str, env: &ShellEnv) -> anyhow::Result<Vec<CachedRepo>> {
@@ -1906,6 +1967,60 @@ esac"#
             );
             assert!(error.to_string().contains(stderr), "{error}");
         }
+    }
+
+    #[test]
+    fn an_adopted_clone_follows_its_old_origin_only_until_the_name_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, settings) = registry(dir.path(), &[]);
+        let clone = dir.path().join("tool");
+        git_repo(&clone, "");
+        registry.adopt("friend/new", &clone).unwrap();
+        git_repo(&clone, "git@github.com:Friend/Tool.git");
+        for taken in [false, true] {
+            registry.store.with(|c| c.execute(
+                "INSERT OR REPLACE INTO repo_renames (was, now, taken) VALUES ('friend/tool', 'friend/new', ?1)",
+                [taken],
+            )).unwrap();
+            settings.rename_repos(registry.store.renames().unwrap());
+            assert_eq!(
+                registry.existing_clone("friend/new").as_ref(),
+                (!taken).then_some(&clone)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_adopted_clone_cannot_be_replaced_by_another_owners_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, _) = registry(dir.path(), &[cached("friend/tool")]);
+        let clone = dir.path().join("code/tool");
+        let env = ShellEnv::new();
+        env.set_vars(std::collections::BTreeMap::from([
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("HOME".into(), dir.path().to_string_lossy().into_owned()),
+        ]));
+        let git = Git::new(env.clone());
+        git_repo(&clone, "");
+        registry.adopt("friend/tool", &clone).unwrap();
+        assert_eq!(
+            registry
+                .resolve("friend/tool", &git, &env)
+                .await
+                .unwrap()
+                .clone_path,
+            clone
+        );
+        // An SSH alias of the host, as of someone with two accounts, names no other repo.
+        git_repo(&clone, "git@github-work:friend/tool.git");
+        assert_eq!(registry.existing_clone("friend/tool"), Some(clone.clone()));
+        git_repo(&clone, "git@github.com:other/tool.git");
+        let error = registry
+            .resolve("friend/tool", &git, &env)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("friend/tool"), "{error}");
+        assert!(registry.existing_clone("friend/tool").is_none());
     }
 
     #[tokio::test]

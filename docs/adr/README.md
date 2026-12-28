@@ -244,6 +244,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [The sidebar folds to a rail, which keeps what needs the user](sidebar-rail.md) | 2026-12-27 | accepted |
 | [A Tasks view that fills itself replaces the Board tab](tasks-replace-the-board-tab.md) | 2026-12-27 | accepted |
 | [After an update, an extension that can no longer run gives way to the one Chauffeur brings](extensions-after-a-chauffeur-update.md) | 2026-12-28 | accepted |
+| [The first launch takes three steps, and ends on a first answer](first-launch-in-three-steps.md) | 2026-12-28 | accepted |
 | [What an agent did not get goes with the next message, or on "Try again", never by itself](messages-an-agent-did-not-get.md) | 2026-12-28 | accepted |
 | [The phone is for everyone](phone-for-everyone.md) | 2026-12-28 | accepted |
 | [Settings in nine pages without tabs, what few people change folded](settings-in-nine-pages.md) | 2026-12-28 | accepted |

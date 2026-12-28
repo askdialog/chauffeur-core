@@ -1240,6 +1240,11 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         call @ (ClientCall::SpotlightStatus(_)
         | ClientCall::SpotlightExclude(_)
         | ClientCall::SpotlightDismiss(_)) => handle_spotlight(daemon, call).await,
+        call @ (ClientCall::FirstRunGet(_)
+        | ClientCall::FirstRunSet(_)
+        | ClientCall::FirstRunLook(_)
+        | ClientCall::FirstRunFolder(_)
+        | ClientCall::FirstRunRepos(_)) => handle_first_run(daemon, call).await,
         ClientCall::PowerGet(_) => to_value(daemon.power.state()),
         ClientCall::ErrorsReport(params) => {
             apart(move || async move {
@@ -1544,6 +1549,28 @@ fn handle_local_tools(
             ClientCall::CodexUpdate(_) => to_value(daemon.codex_cli.update(daemon).await?),
             ClientCall::CodexReinstall(_) => to_value(daemon.codex_cli.reinstall(daemon).await?),
             _ => unreachable!("only Ollama and Codex CLI calls reach this handler"),
+        }
+    })
+}
+
+/// The first launch.
+#[inline(never)]
+fn handle_first_run(
+    daemon: &Arc<Daemon>,
+    call: ClientCall,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>> {
+    Box::pin(async move {
+        match call {
+            ClientCall::FirstRunGet(_) => to_value(crate::first_run::get(daemon)?),
+            ClientCall::FirstRunSet(params) => to_value(crate::first_run::set(daemon, params)?),
+            ClientCall::FirstRunLook(_) => to_value(crate::first_run::look(daemon).await?),
+            ClientCall::FirstRunFolder(params) => {
+                to_value(crate::first_run::folder(daemon, params).await?)
+            }
+            ClientCall::FirstRunRepos(params) => {
+                to_value(crate::first_run::choose_repos(daemon, params).await?)
+            }
+            _ => unreachable!("only calls of the first launch reach this handler"),
         }
     })
 }

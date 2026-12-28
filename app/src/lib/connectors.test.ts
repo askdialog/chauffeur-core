@@ -195,5 +195,7 @@ describe("connectors", () => {
     expect(signedOutSince(null, [usage("claude", "signed_out")])).toEqual([]);
     expect(signedOutSince(before, [usage("claude", "signed_out"), usage("codex", "signed_out")]).map((u) => u.agent)).toEqual(["claude", "codex"]);
     expect(signedOutSince([usage("claude", "signed_out")], [usage("claude", "signed_out")])).toEqual([]);
+    // One never used, installed since: no chat of it stops.
+    expect(signedOutSince(before, [{ ...usage("codex", "signed_out"), used: false }])).toEqual([]);
   });
 });

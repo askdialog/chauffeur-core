@@ -57,3 +57,8 @@ test("what does not answer, or not yet, is not told disconnected", () => {
   ];
   for (const [change, text] of said) expect(connectionsText(standing({ ...none, ...change }))).toBe(text);
 });
+
+test("Essentials only warns about agents that were in use", () => {
+  const usage = [{ ...agent("claude", "signed_out"), used: false }, { ...agent("codex", "signed_out"), used: true }];
+  expect(needsOf(standing({ usage })).map(({ title }) => title)).toEqual(["Codex is signed out"]);
+});

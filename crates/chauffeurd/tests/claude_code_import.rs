@@ -1949,21 +1949,14 @@ async fn adopting(org: &str) {
     for w in &plan.workspaces {
         assert_eq!(w.outcome, ClaudeCodeOutcome::Imported, "{plan:?}");
     }
-    // Alpha's clone becomes Chauffeur's: named in the settings for a repo of the main
-    // organization, its folder among the clone folders for one named with its owner. Its checkout
-    // is released.
+    // Alpha's clone becomes Chauffeur's, named in the settings for it alone: the folder it is in
+    // may hold other owners' repos. Its checkout is released.
     let settings = f.daemon.settings.get();
-    if org.is_empty() {
-        assert_eq!(settings.clone_roots.len(), 1, "{:?}", settings.clone_roots);
-    } else {
-        assert!(
-            settings.clone_roots.is_empty(),
-            "{:?}",
-            settings.clone_roots
-        );
-        let path = settings.repos.get("alpha").and_then(|r| r.path.clone());
-        assert_eq!(path.as_deref(), Some(alpha.to_str().unwrap()));
-    }
+    let roots = &settings.clone_roots;
+    assert!(roots.is_empty(), "{roots:?}");
+    let table = settings.repos.get(&named("alpha"));
+    let path = table.and_then(|table| table.path.as_deref());
+    assert_eq!(path, Some(alpha.to_str().unwrap()));
     assert!(!is_branch(&alpha, alpha_branch));
     // The other clone of alpha stays on its branch, as beta's: Chauffeur keeps its own clone.
     assert!(is_branch(&alpha2, alpha2_branch));

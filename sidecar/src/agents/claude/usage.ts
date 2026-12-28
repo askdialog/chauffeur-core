@@ -86,7 +86,7 @@ export async function claudeUsage(deps: ClaudeSessionDeps): Promise<AgentUsageRe
   } catch (error) {
     const message = errorMessage(error);
     // Logged in once, but its token is refused now.
-    if (refusedCredentials(message)) return { plan: null, windows: [], extra_usage: null, signed_out: message };
+    if (refusedCredentials(message)) return { plan: null, windows: [], extra_usage: null, signed_out: message, expired: true };
     throw new Error(`Claude Code could not read its usage: ${message}`);
   } finally {
     clearTimeout(timer);

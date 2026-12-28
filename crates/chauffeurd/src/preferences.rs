@@ -819,11 +819,12 @@ fn check_repos(repos: &[RepoSetting]) -> Result<Vec<RepoSetting>> {
         if name.is_empty() {
             continue;
         }
-        if !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-            || name.starts_with('.')
-        {
+        let is_name = |part: &str| {
+            let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+            !part.is_empty() && !part.starts_with('.') && part.chars().all(plain)
+        };
+        // Another owner's is named with it: `owner/name`.
+        if !name.split('/').all(is_name) {
             return Err(Error::BadRequest(format!("\"{name}\" is not a repo name")));
         }
         if out.iter().any(|r| r.name == name) {
@@ -1281,6 +1282,23 @@ default_branch = "develop"
         let mut doc: toml_edit::DocumentMut = "repos = []\n".parse().unwrap();
         set_repo_tables(&mut doc, &[row("web", Some("~/code/web"), None)]);
         assert_eq!(doc.to_string(), "[repos.web]\npath = \"~/code/web\"\n");
+    }
+
+    #[test]
+    fn a_repo_is_named_alone_or_with_its_owner() {
+        let named = |name: &str| {
+            check_repos(&[RepoSetting {
+                name: name.into(),
+                path: None,
+                default_branch: None,
+            }])
+        };
+        for name in ["web", "next.js", "friend/tool", "team/shop/api"] {
+            assert!(named(name).is_ok(), "{name}");
+        }
+        for name in ["../web", "friend//tool", "/web", "friend/", "my web"] {
+            assert!(named(name).is_err(), "{name}");
+        }
     }
 
     #[test]

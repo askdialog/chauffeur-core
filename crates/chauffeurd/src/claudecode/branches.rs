@@ -23,7 +23,6 @@ use super::{Holder, ready_workspace, runs_in};
 use crate::conductor::{self, Changes, same_folder};
 use crate::git::Git;
 use crate::repos::repo_folder;
-use crate::settings::expand_home;
 use crate::store::WorkspaceRow;
 use crate::{Daemon, Error, Result};
 
@@ -341,7 +340,7 @@ async fn make_on_new_branch(
         )));
     };
     if chosen.adopt {
-        adopt(d, &repo, &chosen.clone)?;
+        d.repos.adopt(&repo, &chosen.clone)?;
     }
     let changed = found
         .changed
@@ -661,7 +660,7 @@ async fn prepare(
             .and_then(|s| s.chauffeur.clone())
             .unwrap_or_else(|| clone.clone());
         if source.is_some_and(|s| s.adopt) {
-            adopt(d, repo, &chauffeur)?;
+            d.repos.adopt(repo, &chauffeur)?;
         }
         let shared = same_folder(&chauffeur, &clone);
         if !shared {
@@ -684,58 +683,6 @@ async fn prepare(
         }
     }
     Ok(())
-}
-
-/// Chauffeur's clone of `repo` when it has none: the user's. A repo of the main organization gets
-/// it named in the settings (`[repos.<name>] path`), for it alone; a repo named with its owner,
-/// which Chauffeur finds by its folder's name and origin, gets its folder among the clone
-/// folders (Chauffeur's own clones of such repos are read first).
-fn adopt(d: &Daemon, repo: &str, clone: &Path) -> Result<PathBuf> {
-    let name = repo_folder(repo);
-    let text = clone.to_string_lossy().into_owned();
-    let written = if repo == name {
-        d.settings.update(|doc| {
-            let repos = conductor::implicit_table(doc.as_table_mut(), "repos");
-            conductor::implicit_table(repos, name).insert("path", toml_edit::value(text.as_str()));
-        })
-    } else {
-        let named = clone
-            .file_name()
-            .is_some_and(|folder| folder.to_string_lossy() == name);
-        let Some(root) = clone.parent().filter(|_| named) else {
-            return Err(Error::BadRequest(format!(
-                "Chauffeur has no clone of {repo}, and {} is not named {name}, as its clone folders need: rename the folder, or clone {repo} into a folder named {name}, then run the import again",
-                clone.display()
-            )));
-        };
-        let known = d
-            .settings
-            .get()
-            .clone_roots
-            .iter()
-            .any(|r| same_folder(&expand_home(r), root));
-        let root = root.to_string_lossy().into_owned();
-        d.settings.update(|doc| {
-            if known {
-                return;
-            }
-            if let Some(roots) = doc
-                .entry("clone_roots")
-                .or_insert_with(|| toml_edit::value(toml_edit::Array::new()))
-                .as_array_mut()
-            {
-                roots.push(root.as_str());
-            }
-        })
-    };
-    written.map_err(|e| {
-        Error::Internal(e.context(format!("naming {repo}'s clone in the settings")))
-    })?;
-    d.repos.existing_clone(repo).ok_or_else(|| {
-        Error::not_found(format!(
-            "{repo}'s clone at {text} (its origin must be {repo}'s)"
-        ))
-    })
 }
 
 /// Frees the branch where `holder` has it checked out, its HEAD detached on the same commit, after

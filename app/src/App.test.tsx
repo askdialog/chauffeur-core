@@ -54,3 +54,50 @@ domTest("without a workspace to show, the app opens on the Inbox", import.meta.p
   await show({ workspacesLoaded: false, connection: { status: "connecting", attempt: 3 } as never });
   expect(main()).toContain("Workspaces unavailable while disconnected");
 });
+
+domTest("an empty Chauffeur opens on the first steps, over the whole window, until there is a workspace", import.meta.path, async ({ render, until }) => {
+  Object.assign(globalThis, {
+    CSS: window.CSS,
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+  });
+  void mock.module("@/components/WorkspaceView", () => ({ WorkspaceView: () => <p>The conversation</p> }));
+  const { firstRunDaemon } = await import("@/test/firstRunDaemon");
+  const { daemon, useApp } = await firstRunDaemon();
+  const { client } = await import("@/state/app");
+  spyOn(client, "start").mockImplementation(() => {});
+  spyOn(client, "subscribe").mockReturnValue({ lastSeq: null, close: () => {} } as never);
+  const { App } = await import("@/App");
+  const main = () => document.querySelector("main")!.textContent!;
+  const sidebar = () => document.querySelector("[data-sidebar]");
+  await render(<App />);
+  await until(() => main().includes("Which agent works for you?"));
+  expect(sidebar()).toBeNull();
+
+  // Put off, the app is there, with the way back.
+  daemon.state = { ...daemon.state, phase: "later" };
+  const { loadFirstRun } = await import("@/state/firstRun");
+  await act(async () => void loadFirstRun());
+  await until(() => !!sidebar());
+  expect(main()).toContain("Welcome to Chauffeur");
+  expect(main()).toContain("Finish setting up");
+  expect(main()).not.toContain("worktree");
+  // Taken up again from a folded sidebar opened over the page, they are in reach.
+  await act(async () => useApp.setState({ sidebarFolded: true, sidebarOver: "list" }));
+  await act(async () => document.querySelector<HTMLElement>('[data-testid="finish-setup"]')!.click());
+  await until(() => main().includes("Which agent works for you?"));
+  expect(document.querySelector("main")!.inert).toBe(false);
+  await act(async () => useApp.setState({ sidebarFolded: false }));
+
+  // A first workspace, whoever made it: the steps are over, and the daemon is asked by the app itself.
+  daemon.state = { ...daemon.state, phase: "steps" };
+  await act(async () => void loadFirstRun());
+  await until(() => !sidebar());
+  daemon.state = { ...daemon.state, phase: "tips" };
+  const first = { id: "first", slug: "first", title: null, state: "ready", activity: "idle", unread: false, running_tasks: 0, tickets: [], worktrees: [], position: 0, created_at: "2026-12-27T08:00:00Z" } as unknown as WorkspaceInfo;
+  await act(async () => useApp.setState({ workspaces: { first }, selectedId: "first" }));
+  await until(() => main() === "The conversation");
+  expect(sidebar()).not.toBeNull();
+});

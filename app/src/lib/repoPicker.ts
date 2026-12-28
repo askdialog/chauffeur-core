@@ -129,10 +129,10 @@ export function repoSections(
 }
 
 /** `owner/name` from a pasted GitHub URL (`https://github.com/o/n`, `github.com/o/n.git`,
- *  `git@github.com:o/n`) or a typed `owner/name`; null otherwise. */
+ *  `git@github.com:o/n`), who signs in there left out, or a typed `owner/name`; null otherwise. */
 export function githubRepoRef(text: string): string | null {
   const trimmed = text.trim();
-  const url = trimmed.match(/^(?:https?:\/\/)?(?:www\.)?github\.com[/:]([^/\s]+)\/([^/\s#?]+)/i)
+  const url = trimmed.match(/^(?:https?:\/\/(?:[^/\s@]+@)?)?(?:www\.)?github\.com[/:]([^/\s]+)\/([^/\s#?]+)/i)
     ?? trimmed.match(/^git@github\.com:([^/\s]+)\/([^/\s#?]+)/i)
     ?? trimmed.match(/^([^/\s:]+)\/([^/\s#?]+)$/);
   if (!url) return null;
@@ -141,6 +141,9 @@ export function githubRepoRef(text: string): string | null {
   if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]*)$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(name) || name.startsWith(".")) return null;
   return `${owner}/${name}`;
 }
+
+/** An address rather than a part of a repo's name. It may hold a password: it is never searched for on the forge. */
+export const isAddress = (text: string): boolean => /[:@]|\/.*\//.test(text);
 
 export function mergeRepos(...lists: RepoInfo[][]): RepoInfo[] {
   const repos = new Map<string, RepoInfo>();
@@ -169,7 +172,7 @@ export function repoPickerSearch(owner: string, filter: string) {
     filter,
     pasted,
     query: pasted ?? filter,
-    remoteQuery: owner ? filter.trim() : "",
+    remoteQuery: owner && !isAddress(filter) ? filter.trim() : "",
     remoteEnabled: !pasted && (!!owner || !filter.trim()),
     showScopeHint: !owner && !!filter.trim() && !pasted,
   };

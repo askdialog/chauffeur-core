@@ -183,7 +183,7 @@ test("Codex is signed out without a login only: an API key or another provider h
   expect(await read(null, false, noPlan)).toEqual({ ...nothing, signed_out: null });
   expect(await read(null, true, noPlan)).toEqual({ ...nothing, signed_out: "Codex is not logged in" });
   const chatgpt = { type: "chatgpt", email: null, planType: "plus", workspaceName: null };
-  expect(await read(chatgpt, true, "401 Unauthorized")).toEqual({ ...nothing, signed_out: "401 Unauthorized" });
+  expect(await read(chatgpt, true, "401 Unauthorized")).toEqual({ ...nothing, signed_out: "401 Unauthorized", expired: true });
   // A read that failed otherwise says nothing of the login.
   await expect(read(chatgpt, true, "no answer")).rejects.toThrow("no answer");
 });

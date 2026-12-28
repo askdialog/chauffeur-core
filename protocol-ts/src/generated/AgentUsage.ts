@@ -26,4 +26,17 @@ account: AccountStatus,
 /**
  * Why it is signed out.
  */
-account_error: string | null, };
+account_error: string | null, 
+/**
+ * Signed out by its service, which refuses the login it still has: it expired, or was revoked.
+ */
+expired?: boolean, 
+/**
+ * The agent's CLI is not installed on this machine: why.
+ */
+not_installed?: string, 
+/**
+ * A chat ran on it, or the next one starts on it: signed out, it stops the user. None is in
+ * use before the first chat.
+ */
+used?: boolean, };

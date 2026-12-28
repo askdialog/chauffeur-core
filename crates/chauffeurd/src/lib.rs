@@ -59,6 +59,7 @@ pub mod extensions;
 pub mod file_comments;
 pub mod files;
 pub mod find_routines;
+pub mod first_run;
 pub mod genconfig;
 pub mod git;
 pub mod github;
@@ -168,6 +169,7 @@ pub struct Daemon {
     spotlight_seen: std::sync::atomic::AtomicBool,
     pub settings: Arc<settings::LiveSettings>,
     pub(crate) review_insights: reviews::ReviewInsights,
+    pub(crate) first_run_lock: std::sync::Mutex<()>,
     pub(crate) review_settings_lock: tokio::sync::Mutex<()>,
     pub store: store::Store,
     pub remote: remote::RemoteTrust,
@@ -312,6 +314,7 @@ impl Daemon {
             paths,
             spotlight_seen: Default::default(),
             review_insights: Default::default(),
+            first_run_lock: Default::default(),
             review_settings_lock: tokio::sync::Mutex::new(()),
             settings,
             store,

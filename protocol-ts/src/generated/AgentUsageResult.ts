@@ -26,6 +26,10 @@ reset_credits?: ResetCredits,
  */
 signed_out: string | null, 
 /**
+ * With `signed_out`: it has a login, which its service refuses (expired, revoked).
+ */
+expired?: boolean, 
+/**
  * The agent's CLI is not installed on this machine: why. Its limits are then empty.
  */
 not_installed?: string, };

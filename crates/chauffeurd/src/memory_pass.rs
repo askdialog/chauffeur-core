@@ -1720,6 +1720,9 @@ for line in sys.stdin:
             reset_credits: None,
             account: AccountStatus::SignedIn,
             account_error: None,
+            expired: false,
+            not_installed: None,
+            used: true,
         };
         let hours = |h| Some(now - chrono::Duration::hours(h));
         assert!(unreachable(Some(&usage(Some("no answer after 30 s"), hours(1))), now).is_some());

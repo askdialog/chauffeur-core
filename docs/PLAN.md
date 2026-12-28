@@ -41,7 +41,7 @@ Work outside these stages has its own page:
 - **Mobile companion**: its own repository; Core integration: [`mobile.md`](mobile.md).
 - **Cloud workspaces** (transfers, GCP workers, backups, and the slices behind them): [`cloud/README.md`](cloud/README.md).
 - **Office**: its stages are in the Office extension's repository.
-- **Import from Conductor** (story 55): `chauffeur import conductor`, a daemon method (`conductor.import`) with its dry run, release warning and e2e step; the app's first-launch screen is still to come ([decision](adr/conductor-import.md)).
+- **Import from Conductor** (story 55): `chauffeur import conductor`, a daemon method (`conductor.import`) with its dry run, release warning and e2e step; the app's first launch offers Claude Code's past work, not Conductor's yet ([decision](adr/conductor-import.md)).
 - **Slack message imports**: [`../slack/README.md`](../slack/README.md); local form, authenticated service and direct desktop delivery implemented; direct delivery requires updated service and desktop ([decision](adr/slack-direct-desktop.md)).
 - **Decisions** settled with Justin: [`adr/`](adr/README.md). Every document and its status: [`README.md`](README.md).
 

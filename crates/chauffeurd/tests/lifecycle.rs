@@ -10689,6 +10689,10 @@ async fn an_agent_whose_credentials_were_refused_is_signed_out_until_it_logs_in(
         claude.account_error.as_deref(),
         Some("Claude Code's login was refused")
     );
+    assert!(
+        claude.expired,
+        "it was signed in: it only has to sign in again"
+    );
     assert_eq!(
         account(AgentKind::Codex).await.account,
         AccountStatus::Unknown
@@ -10702,10 +10706,9 @@ async fn an_agent_whose_credentials_were_refused_is_signed_out_until_it_logs_in(
             error: None,
         },
     );
-    assert_eq!(
-        account(AgentKind::Claude).await.account,
-        AccountStatus::SignedIn
-    );
+    let claude = account(AgentKind::Claude).await;
+    assert_eq!(claude.account, AccountStatus::SignedIn);
+    assert!(!claude.expired);
     let changes: Vec<AccountStatus> = d
         .store
         .events_after(

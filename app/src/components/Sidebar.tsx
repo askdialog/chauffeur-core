@@ -115,6 +115,8 @@ import { WorkerStillOnCard } from "./WorkerStillOnCard";
 import { RetitleWorkspaceDialog } from "./RetitleWorkspaceDialog";
 import { PromoteDialog } from "./PromoteDialog";
 import { DevServicesDialog } from "./DevServicesDialog";
+import { FinishSetup } from "./first-run/FinishSetup";
+import { GettingStartedCard, useTipsShown } from "./first-run/GettingStarted";
 import { WorkspaceShareDialog } from "./WorkspaceShareDialog";
 import { SectionIcon } from "./SectionIcon";
 import { SectionReposDialog, type SectionReposAction } from "./SectionReposDialog";
@@ -500,15 +502,19 @@ export function Sidebar() {
 
 /** What the foot of the sidebar tells the user, above its last buttons; on its rail, as icons (`FootCard`). */
 export function SidebarNotices() {
+  // "Getting started" asks for the notifications itself, and one thing at a time.
+  const tips = useTipsShown();
   return (
     <>
-      <BannerPermissionCard />
+      <FinishSetup />
+      <GettingStartedCard />
+      {!tips && <BannerPermissionCard />}
       <MemoryWarningCard />
       <WorkerStillOnCard />
       <UsageMeter />
       <UpdateCard />
       <SlackSignedOutCard />
-      <SignInBanner />
+      {!tips && <SignInBanner />}
     </>
   );
 }

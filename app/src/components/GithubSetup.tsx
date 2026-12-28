@@ -1,4 +1,5 @@
 import { type ReactNode, useState } from "react";
+import type { GithubConnecting } from "@chauffeur/protocol";
 import { Check, ClipboardCopy, GitBranch } from "lucide-react";
 import { client } from "@/state/app";
 import { refreshGithub, useGithubStatus } from "@/state/github";
@@ -19,7 +20,6 @@ export function GithubSetup({ manage = false, compact = false, localReposSelecte
   const [error, setError] = useState<string | null>(null);
   const [gitAsked, setGitAsked] = useState(false);
   const [changingOrg, setChangingOrg] = useState(false);
-  const [copied, setCopied] = useState(false);
   const step = status ? githubStep(status) : null;
 
   async function run(action: () => Promise<unknown>, failure: string) {
@@ -33,12 +33,6 @@ export function GithubSetup({ manage = false, compact = false, localReposSelecte
     } finally {
       setBusy(false);
     }
-  }
-
-  async function copyAndOpen(code: string, url: string) {
-    await navigator.clipboard.writeText(code).catch(() => {});
-    setCopied(true);
-    await openExternal(url);
   }
 
   if (!status) return loadError ? <p className="text-[12px] text-danger selectable">Could not read GitHub's state: {loadError}</p> : null;
@@ -114,34 +108,7 @@ export function GithubSetup({ manage = false, compact = false, localReposSelecte
             {connecting?.error ? "Try again" : "Connect GitHub"}
           </Button>
         )}
-        {connecting && (
-          <div className="space-y-2" data-testid="github-connecting">
-            <p className={cx("flex items-center gap-2 text-[12px]", connecting.error ? "text-danger selectable" : "text-muted")}>
-              {!connecting.error && !connecting.code && <Spinner />}
-              {connectingLabel(connecting)}
-            </p>
-            {!connecting.error && connecting.phase === "downloading" && connecting.total > 0 && (
-              <div className="h-1 overflow-hidden rounded bg-line">
-                <div className="h-full bg-accent transition-[width]" style={{ width: `${Math.min(100, (connecting.completed * 100) / connecting.total)}%` }} />
-              </div>
-            )}
-            {!connecting.error && connecting.code && (
-              <div className="flex flex-wrap items-center gap-2">
-                <code className="rounded-md border border-line-strong bg-hover px-3 py-1.5 font-mono text-[18px] tracking-[0.15em] text-fg selectable" data-testid="github-code">
-                  {connecting.code}
-                </code>
-                <Button variant="primary" onClick={() => void copyAndOpen(connecting.code ?? "", connecting.url ?? "https://github.com/login/device")}>
-                  <ClipboardCopy size={13} /> {copied ? "Copied: open GitHub again" : "Copy the code and open GitHub"}
-                </Button>
-              </div>
-            )}
-            {!connecting.error && (
-              <Button size="sm" variant="ghost" onClick={() => void run(() => client.call("github.cancel", {}), "Could not cancel")}>
-                Cancel
-              </Button>
-            )}
-          </div>
-        )}
+        {connecting && <GithubConnection connecting={connecting} onCancel={() => void run(() => client.call("github.cancel", {}), "Could not cancel")} />}
       </Item>
 
       {status.account && (
@@ -177,6 +144,44 @@ export function GithubSetup({ manage = false, compact = false, localReposSelecte
       )}
 
       {error && <p className="text-[12px] text-danger selectable">{error}</p>}
+    </div>
+  );
+}
+
+/** A connection under way: getting `gh`, then the code to enter on GitHub; or why the last one failed. */
+export function GithubConnection({ connecting, onCancel }: { connecting: GithubConnecting; onCancel: () => void }) {
+  const [copied, setCopied] = useState(false);
+  async function copyAndOpen(code: string, url: string) {
+    await navigator.clipboard.writeText(code).catch(() => {});
+    setCopied(true);
+    await openExternal(url);
+  }
+  return (
+    <div className="space-y-2" data-testid="github-connecting">
+      <p className={cx("flex items-center gap-2 text-[12px]", connecting.error ? "text-danger selectable" : "text-muted")}>
+        {!connecting.error && !connecting.code && <Spinner />}
+        {connectingLabel(connecting)}
+      </p>
+      {!connecting.error && connecting.phase === "downloading" && connecting.total > 0 && (
+        <div className="h-1 overflow-hidden rounded bg-line">
+          <div className="h-full bg-accent transition-[width]" style={{ width: `${Math.min(100, (connecting.completed * 100) / connecting.total)}%` }} />
+        </div>
+      )}
+      {!connecting.error && connecting.code && (
+        <div className="flex flex-wrap items-center gap-2">
+          <code className="rounded-md border border-line-strong bg-hover px-3 py-1.5 font-mono text-[18px] tracking-[0.15em] text-fg selectable" data-testid="github-code">
+            {connecting.code}
+          </code>
+          <Button variant="primary" onClick={() => void copyAndOpen(connecting.code ?? "", connecting.url ?? "https://github.com/login/device")}>
+            <ClipboardCopy size={13} /> {copied ? "Copied: open GitHub again" : "Copy the code and open GitHub"}
+          </Button>
+        </div>
+      )}
+      {!connecting.error && (
+        <Button size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+      )}
     </div>
   );
 }

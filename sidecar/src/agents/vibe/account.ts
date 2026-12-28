@@ -139,7 +139,7 @@ export function readVibeUsage(deps: VibeSessionDeps, log: Logger): Promise<Agent
       const session = await connection.request<NewSessionResponse>("session/new", { cwd: folder, mcpServers: [] });
       account = await connection.request<AccountView>("_account/read", { sessionId: session.sessionId });
     } catch (error) {
-      if (isSignedOut(error)) return signedOut(errorMessage(error));
+      if (isSignedOut(error)) return { ...signedOut(errorMessage(error)), expired: true };
       throw error;
     }
     return vibeUsage(account);

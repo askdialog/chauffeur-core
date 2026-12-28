@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { RepoInfo } from "@chauffeur/protocol";
+import type { BlockedOrganization, RepoInfo } from "@chauffeur/protocol";
 import { mergeRepos } from "@/lib/repoPicker";
 import { errorMessage } from "@/lib/rpc";
 import { client, rememberRepos } from "@/state/app";
@@ -11,13 +11,16 @@ type PageState = {
   error: string | null;
   refreshedAt: string | null;
   truncated: boolean;
+  /** The organizations whose repos GitHub keeps from Chauffeur. */
+  blocked: BlockedOrganization[];
 };
 
-const EMPTY: PageState = { repos: [], loading: false, nextCursor: null, error: null, refreshedAt: null, truncated: false };
+const EMPTY: PageState = { repos: [], loading: false, nextCursor: null, error: null, refreshedAt: null, truncated: false, blocked: [] };
 
-type RepoPageQuery = { owner: string; query: string; source: string; enabled: boolean; revision: number };
+/** `asksBlocked` has GitHub asked which organizations block Chauffeur, beside the first page. */
+type RepoPageQuery = { owner: string; query: string; source: string; enabled: boolean; revision: number; asksBlocked?: boolean };
 
-export function useRepoPages({ owner, query, source, enabled, revision }: RepoPageQuery) {
+export function useRepoPages({ owner, query, source, enabled, revision, asksBlocked = false }: RepoPageQuery) {
   const [state, setState] = useState<PageState>(EMPTY);
   const actions = useRef({ more: () => {}, refresh: () => {}, retry: () => {} });
 
@@ -34,7 +37,7 @@ export function useRepoPages({ owner, query, source, enabled, revision }: RepoPa
       attempted = cursor;
       setState((current) => ({ ...current, loading: true, error: null }));
       try {
-        const result = await client.call("repos.page", { owner: owner || undefined, query, cursor: cursor ?? undefined, refresh });
+        const result = await client.call("repos.page", { owner: owner || undefined, query, cursor: cursor ?? undefined, refresh, blocked: (asksBlocked && !cursor) || undefined });
         if (!live) return;
         if (result.github_error) {
           setState((current) => ({ ...current, error: result.github_error ?? null }));
@@ -49,6 +52,7 @@ export function useRepoPages({ owner, query, source, enabled, revision }: RepoPa
           error: null,
           refreshedAt: result.refreshed_at ?? null,
           truncated: result.truncated,
+          blocked: cursor ? current.blocked : (result.blocked ?? []),
         }));
       } catch (error) {
         if (live) setState((current) => ({ ...current, error: errorMessage(error) }));
@@ -68,7 +72,7 @@ export function useRepoPages({ owner, query, source, enabled, revision }: RepoPa
       live = false;
       clearTimeout(timer);
     };
-  }, [owner, query, source, enabled, revision]);
+  }, [owner, query, source, enabled, revision, asksBlocked]);
 
   return {
     ...state,
