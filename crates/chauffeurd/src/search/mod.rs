@@ -5,12 +5,14 @@
 //! The index follows the event log as events are logged; a background task gives the history
 //! its vectors in small batches, resting as long as each batch took, never starting Ollama on
 //! battery, and with a short `keep_alive` so that the Ollama the daemon started still stops once
-//! idle. Keywords work alone without Ollama, the model, or before the history is indexed.
+//! idle. Keywords work alone without Ollama, the model, or before the history is indexed; `setup`
+//! brings what is missing, in one click.
 
 mod embedding;
 mod index;
+mod setup;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -47,8 +49,11 @@ const RRF_K: f64 = 60.0;
 /// Candidates taken from each list before fusing.
 const CANDIDATES: usize = 100;
 const MAX_HITS: usize = 50;
-/// How often the battery is read.
+/// How often the battery is read, and while the user looks at a history that waits for the charger.
 const BATTERY_READ: Duration = Duration::from_secs(60);
+const BATTERY_WATCHED: Duration = Duration::from_secs(5);
+/// Batches between two looks at what was written meanwhile: about ten seconds of reading.
+const BATCHES_PER_SYNC: usize = 10;
 /// Workspaces whose pull requests are looked for on GitHub per pass, the history once.
 const LOOKUPS_PER_PASS: usize = 5;
 /// After `gh` failed, the lookups wait this long.
@@ -67,6 +72,9 @@ pub struct Search {
     wake: tokio::sync::Notify,
     /// What the background task last found: ready, or waiting for the charger.
     state: Mutex<SemanticState>,
+    /// Search by meaning being turned on, until the history is read once.
+    setup: Mutex<Option<setup::Setup>>,
+    assumed_free_space: Mutex<BTreeMap<PathBuf, u64>>,
     /// Ollama is being started for a search.
     starting: AtomicBool,
     battery: Mutex<Option<(Instant, bool)>>,
@@ -86,6 +94,8 @@ impl Search {
             opening: Mutex::new(()),
             wake: tokio::sync::Notify::new(),
             state: Mutex::new(SemanticState::Ready),
+            setup: Mutex::new(None),
+            assumed_free_space: Mutex::new(BTreeMap::new()),
             starting: AtomicBool::new(false),
             battery: Mutex::new(None),
             assumed_battery: Mutex::new(None),
@@ -225,12 +235,13 @@ impl Search {
         }
     }
 
-    async fn on_battery(&self) -> bool {
+    /// Read again once older than `fresh`.
+    async fn on_battery(&self, fresh: Duration) -> bool {
         if let Some(assumed) = *self.assumed_battery.lock().unwrap() {
             return assumed;
         }
         if let Some((at, on_battery)) = *self.battery.lock().unwrap()
-            && at.elapsed() < BATTERY_READ
+            && at.elapsed() < fresh
         {
             return on_battery;
         }
@@ -247,8 +258,16 @@ impl Search {
     /// One pass of the background task: the keywords up to date with the store (with `full`,
     /// the archived workspaces' notes and the deletions too), then the vectors.
     pub async fn pass(&self, full: bool) -> Result<()> {
-        self.sync(full).await?;
-        self.embed_pending(&self.d()).await;
+        let d = self.d();
+        if let Err(error) = self.sync(full).await {
+            self.unread(self.why_unread(&d, &error));
+            return Err(error);
+        }
+        if d.settings.get().search.semantic {
+            d.ollama.look().await;
+        }
+        self.go_on_once_online(&d).await;
+        self.embed_pending(&d).await;
         Ok(())
     }
 
@@ -278,9 +297,10 @@ impl Search {
 
     /// Gives the pieces of text waiting their vectors, the newest first, until none waits or it
     /// should stop: on battery, Ollama is not started and one batch at most goes to one running.
+    /// A long history takes an hour or more: what is written meanwhile is indexed along the way.
     async fn embed_pending(&self, d: &Arc<Daemon>) {
-        let available = self.availability(d);
-        if available != SemanticState::Ready {
+        if self.availability(d) != SemanticState::Ready {
+            self.cannot_read(d);
             return;
         }
         let model = d.settings.get().search.embedding_model.clone();
@@ -291,32 +311,47 @@ impl Search {
             .await
         {
             tracing::warn!(%error, "could not prepare the search index for the embedding model");
+            self.unread(self.why_unread(d, &error));
             return;
         }
+        // The daemon stops, or the user turned it off or chose another model.
+        let stopped = || {
+            d.shutdown.is_cancelled()
+                || d.settings.get().search.embedding_model != model
+                || self.availability(d) != SemanticState::Ready
+        };
         let mut batches = 0;
         loop {
-            if d.shutdown.is_cancelled() || d.settings.get().search.embedding_model != model {
+            if stopped() {
                 return;
+            }
+            if batches > 0
+                && batches % BATCHES_PER_SYNC == 0
+                && let Err(error) = self.sync(false).await
+            {
+                tracing::warn!(%error, "could not index what was written while the history is read");
             }
             let pending = match self.blocking(true, |index| Ok(index.pending(BATCH)?)).await {
                 Ok(pending) => pending,
                 Err(error) => {
                     tracing::warn!(%error, "could not read the text waiting for search vectors");
+                    self.unread(self.why_unread(d, &error));
                     return;
                 }
             };
             if pending.is_empty() {
                 *self.state.lock().unwrap() = SemanticState::Ready;
+                self.end_setup(d);
                 return;
             }
-            let on_battery = self.on_battery().await;
+            let on_battery = self.on_battery(BATTERY_READ).await;
             let running = d.ollama.answers().await;
             if on_battery && (!running || batches > 0) {
                 *self.state.lock().unwrap() = SemanticState::OnBattery;
                 return;
             }
             if !running && let Err(error) = d.ollama.ensure().await {
-                tracing::warn!(%error, "could not start ollama for search");
+                self.unread(setup::does_not_start(d, error));
                 return;
             }
             *self.state.lock().unwrap() = SemanticState::Ready;
@@ -333,16 +368,22 @@ impl Search {
                 Ok(vectors) => vectors,
                 Err(error) => {
                     tracing::warn!(%error, model, "could not embed text for search");
+                    self.unread(self.why_unread(d, &error));
                     return;
                 }
             };
+            if stopped() {
+                return;
+            }
             if let Err(error) = self
                 .blocking(true, move |index| index.store_vectors(&pending, &vectors))
                 .await
             {
                 tracing::warn!(%error, "could not keep search vectors");
+                self.unread(self.why_unread(d, &error));
                 return;
             }
+            self.reads();
             batches += 1;
             // Rest as long as the batch took: the machine stays at half its GPU at most.
             tokio::select! {
@@ -423,12 +464,35 @@ impl Search {
 
     pub async fn status(&self) -> Result<SearchStatus> {
         let d = self.d();
-        let (total, embedded) = self.blocking(false, |index| Ok(index.counts()?)).await?;
+        d.ollama.look().await;
+        let ((total, embedded), (messages, messages_read), vectors) = self
+            .blocking(false, |index| {
+                Ok((index.counts()?, index.messages()?, index.vectors_size()?))
+            })
+            .await?;
+        let mut semantic = self.semantic_state(&d);
+        // The charger may be plugged in since: whoever looks is told now, not a minute later.
+        if semantic == SemanticState::OnBattery && !self.on_battery(BATTERY_WATCHED).await {
+            semantic = SemanticState::Ready;
+            *self.state.lock().unwrap() = semantic;
+            self.wake();
+        }
+        let model = d.settings.get().search.embedding_model.clone();
+        let (program, model_size) = self.missing(&d);
+        let kept = match semantic {
+            SemanticState::Disabled => d.ollama.removable(&self.downloads(&d)) + vectors,
+            _ => 0,
+        };
         Ok(SearchStatus {
-            semantic: self.semantic_state(&d),
-            model: d.settings.get().search.embedding_model.clone(),
+            semantic,
+            model,
             embedded,
             total,
+            messages_read,
+            messages,
+            download_size: model_size.map(|size| size + program),
+            kept,
+            setup: self.setup_state(&d),
         })
     }
 
@@ -674,6 +738,7 @@ fn group_similar(
 pub fn spawn(daemon: Arc<Daemon>) {
     let mut events = daemon.events.subscribe();
     tokio::spawn(async move {
+        daemon.search.resume_setup().await;
         let mut last_full: Option<Instant> = None;
         loop {
             let full = last_full.is_none_or(|at| at.elapsed() >= FULL_SYNC);

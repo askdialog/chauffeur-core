@@ -498,7 +498,7 @@ const LIST = {
     page: "machine",
     title: "Search by meaning",
     hint: `Finds a message without its exact words, on this ${MACHINE}.`,
-    words: "semantic ollama history find",
+    words: "semantic ollama words find history",
     first: daemon((s) => s.search.semantic, (semantic) => ({ search: { semantic } }), onOff),
   },
   "keep-awake-min-battery": {
@@ -515,7 +515,7 @@ const LIST = {
     advanced: true,
     title: "Search model",
     hint: "Changing it reads your whole history again.",
-    words: "embedding ollama embeddinggemma semantic meaning",
+    words: "embedding search model ollama embeddinggemma semantic meaning",
     first: daemon((s) => s.search.embedding_model, (embedding_model) => ({ search: { embedding_model } }), String),
   },
   "spotlight-row": {

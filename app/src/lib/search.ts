@@ -1,12 +1,16 @@
 // ⌘K's search of every workspace (docs/adr/local-hybrid-search.md): its filters as the daemon
-// takes them, which workspaces listed by name they keep, what the footer says of search by
-// meaning, and the excerpts' highlights.
+// takes them, which workspaces listed by name they keep, what it says at its bottom, and the
+// excerpts' highlights.
 
-import type { SearchFilters, SearchStatus, WorkspaceInfo } from "@chauffeur/protocol";
+import type { SearchFilters, SemanticState, WorkspaceInfo } from "@chauffeur/protocol";
 import { workspaceRepoNames } from "@/lib/format";
 
-/** Under the field before anything is typed, once nothing is missing for search by meaning. */
-export const SEARCH_HINT = "Describe it in your own words: messages, notes, pull requests, archived ones too. Nothing leaves this machine.";
+/** At the bottom of ⌘K, once search by meaning needs nothing: what to type, then what is still to come. */
+export function searchHint(searching: boolean, semantic: SemanticState | undefined): string | null {
+  if (searching) return semantic === "starting" ? "Results by meaning in a moment…" : null;
+  const how = semantic === "disabled" ? "Type words you remember" : "Describe it in your own words";
+  return `${how}: messages, notes, pull requests, archived ones too. Nothing leaves this machine.`;
+}
 
 /**
  * An excerpt without the marks of the markdown it is cut from: in two lines, a link's address or a
@@ -85,33 +89,4 @@ export function filterOptions(workspaces: WorkspaceInfo[]): { repos: string[]; t
   }
   const sorted = (values: Set<string>) => [...values].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   return { repos: sorted(repos), tickets: sorted(tickets) };
-}
-
-/** The download of the embedding models we measured. */
-const MODEL_SIZES: Record<string, string> = { embeddinggemma: "621 MB", "qwen3-embedding:0.6b": "639 MB" };
-
-/**
- * What the footer says of search by meaning, and what it offers to do; none when it works and
- * the whole history has its meaning.
- */
-export function semanticLine(status: SearchStatus): { text: string; action: "download" | "settings" | null } | null {
-  const size = MODEL_SIZES[status.model];
-  switch (status.semantic) {
-    case "disabled":
-      return { text: "Keywords only: search by meaning is off.", action: "settings" };
-    case "no_ollama":
-      return { text: "Keywords only: search by meaning needs Ollama, installed from Settings › Agents & models.", action: "settings" };
-    case "no_model":
-      return { text: `Keywords only: search by meaning needs ${status.model}${size ? ` (${size})` : ""}.`, action: "download" };
-    case "starting":
-      return { text: "Keywords only for now: search by meaning is starting…", action: null };
-    case "on_battery":
-      return { text: `Search by meaning covers ${indexed(status)} of the history; the rest is indexed on the charger.`, action: null };
-    case "ready":
-      return status.embedded < status.total ? { text: `Indexing by meaning: ${indexed(status)} done.`, action: null } : null;
-  }
-}
-
-function indexed(status: SearchStatus): string {
-  return `${status.total === 0 ? 100 : Math.floor((status.embedded * 100) / status.total)}%`;
 }
