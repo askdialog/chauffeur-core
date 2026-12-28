@@ -9,10 +9,17 @@ metadata() {
 }
 project_id=$(metadata project/project-id)
 relay_domain=$(metadata instance/attributes/chauffeur-relay-domain)
+# This relay's own secrets, whose names gcp.sh gave the machine: its account reads no other's.
 secret_id=$(metadata instance/attributes/chauffeur-relay-secret)
-[[ "$secret_id" == chauffeur-relay-admin-paris ]] || exit 1
+[[ "$secret_id" =~ ^[A-Za-z0-9_-]{1,255}$ ]] || exit 1
 voice_secret=$(metadata instance/attributes/chauffeur-voice-secret 2>/dev/null || true)
-[[ -z "$voice_secret" || "$voice_secret" == chauffeur-mistral-api-key ]] || exit 1
+[[ "$voice_secret" =~ ^[A-Za-z0-9_-]{0,255}$ ]] || exit 1
+relay_memory=$(metadata instance/attributes/chauffeur-relay-memory 2>/dev/null || true)
+relay_memory=${relay_memory:-256m}
+[[ "$relay_memory" =~ ^[1-9][0-9]*[mg]$ ]] || exit 1
+relay_cpus=$(metadata instance/attributes/chauffeur-relay-cpus 2>/dev/null || true)
+relay_cpus=${relay_cpus:-0.5}
+[[ "$relay_cpus" =~ ^[0-9]+(\.[0-9]+)?$ ]] || exit 1
 artifact_uri=$(metadata instance/attributes/chauffeur-relay-artifact)
 artifact_sha=$(metadata instance/attributes/chauffeur-relay-sha256)
 # The share service (crates/chauffeur-design-share/deploy/gcp.sh sets these) runs beside the
@@ -82,6 +89,32 @@ SystemMaxUse=100M
 MaxRetentionSec=7day
 JOURNAL
 systemctl restart systemd-journald
+if [[ -z "$share_image" ]]; then
+  # A machine that is the relay's alone keeps strangers within bounds before the relay hears of them.
+  # One address has 500 connections at once and opens 50 a second, 500 at first: an office behind one
+  # address, not a flood.
+  apt-get install -y --no-install-recommends nftables
+  nft -f - <<'NFT' || echo 'The firewall refused the limits per address: the relay starts without them.' >&2
+table inet chauffeur_relay
+delete table inet chauffeur_relay
+table inet chauffeur_relay {
+  set open { type ipv4_addr; size 65535; flags dynamic; }
+  set opening { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 1m; }
+  chain input {
+    type filter hook input priority filter; policy accept;
+    tcp dport { 80, 443 } ct state new update @opening { ip saddr limit rate over 50/second burst 500 packets } drop
+    tcp dport { 80, 443 } ct state new add @open { ip saddr ct count over 500 } drop
+  }
+}
+NFT
+  # What the kernel holds for one that sends and never reads: up to 10 MB each by default, and a
+  # connection the relay has closed would hold it for as long as its other end likes.
+  cat > /etc/sysctl.d/90-chauffeur-relay.conf <<'SYSCTL'
+net.ipv4.tcp_rmem = 4096 87380 524288
+net.ipv4.tcp_wmem = 4096 16384 524288
+SYSCTL
+  sysctl --quiet --load /etc/sysctl.d/90-chauffeur-relay.conf
+fi
 install -d -m 0755 /opt/chauffeur-relay
 artifact_tmp=$(mktemp -d)
 relay_env=""
@@ -103,24 +136,31 @@ if [[ -n "$voice_secret" ]]; then
   printf 'MISTRAL_API_KEY=%s\n' "$voice_key" >> "$relay_env"
   unset voice_key
 fi
-# Preserve separately provisioned APNS and mobile enrollment settings without sourcing shell.
+# Preserve separately provisioned APNS and mobile enrollment settings without sourcing shell; on the
+# machine's first start, take those gcp.sh was given.
 if [[ -e /etc/chauffeur-relay.env ]]; then
   [[ -f /etc/chauffeur-relay.env && ! -L /etc/chauffeur-relay.env && $(stat -c '%u:%a' /etc/chauffeur-relay.env) == 0:600 ]] || exit 1
-  while IFS='=' read -r name value || [[ -n "$name" ]]; do
-    case "$name" in
-      APNS_TEAM_ID|APNS_KEY_ID) [[ "$value" =~ ^[A-Z0-9]{10}$ ]] || exit 1 ;;
-      APNS_TOPIC) [[ "$value" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$ ]] || exit 1 ;;
-      APNS_KEY_FILE) [[ "$value" =~ ^/[A-Za-z0-9_./-]+$ && ${#value} -le 1024 ]] || exit 1 ;;
-      APNS_ENVIRONMENT) [[ "$value" == production || "$value" == sandbox ]] || exit 1 ;;
-      MOBILE_GOOGLE_CLIENT_ID) [[ "$value" =~ ^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$ ]] || exit 1 ;;
-      MOBILE_GOOGLE_WORKSPACE) [[ "$value" =~ ^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}$ ]] || exit 1 ;;
-      MOBILE_INVITED_EMAILS) [[ "$value" =~ ^[a-zA-Z0-9_.+@,-]*$ ]] || exit 1 ;;
-      MOBILE_REQUIRE_GOOGLE) [[ "$value" == true || "$value" == false ]] || exit 1 ;;
-      *) continue ;;
-    esac
-    printf '%s=%s\n' "$name" "$value" >> "$relay_env"
-  done < /etc/chauffeur-relay.env
+  cp /etc/chauffeur-relay.env "$artifact_tmp/settings"
+else
+  metadata instance/attributes/chauffeur-relay-settings > "$artifact_tmp/settings" 2>/dev/null || true
 fi
+while IFS='=' read -r name value || [[ -n "$name" ]]; do
+  case "$name" in
+    APNS_TEAM_ID|APNS_KEY_ID) [[ "$value" =~ ^[A-Z0-9]{10}$ ]] || exit 1 ;;
+    APNS_TOPIC) [[ "$value" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$ ]] || exit 1 ;;
+    APNS_KEY_FILE) [[ "$value" =~ ^/[A-Za-z0-9_./-]+$ && ${#value} -le 1024 ]] || exit 1 ;;
+    APNS_ENVIRONMENT) [[ "$value" == production || "$value" == sandbox ]] || exit 1 ;;
+    MOBILE_ACCESS) [[ "$value" == everyone ]] || exit 1 ;;
+    MOBILE_GOOGLE_CLIENT_ID) [[ "$value" =~ ^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$ ]] || exit 1 ;;
+    MOBILE_GOOGLE_WORKSPACE) [[ "$value" =~ ^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}$ ]] || exit 1 ;;
+    MOBILE_INVITED_EMAILS) [[ "$value" =~ ^[a-zA-Z0-9_.+@,-]*$ ]] || exit 1 ;;
+    MOBILE_REQUIRE_GOOGLE) [[ "$value" == true || "$value" == false ]] || exit 1 ;;
+    RELAY_MAX_ROOMS|RELAY_MAX_CONNECTIONS|RELAY_PUSHES_PER_MINUTE|RELAY_ACCOUNT_VOICE_PER_MINUTE|RELAY_ACCOUNT_VOICE_PER_DAY|RELAY_VOICE_PER_DAY|MISTRAL_SESSION_SECONDS)
+      [[ "$value" =~ ^[1-9][0-9]{0,8}$ ]] || exit 1 ;;
+    *) continue ;;
+  esac
+  printf '%s=%s\n' "$name" "$value" >> "$relay_env"
+done < "$artifact_tmp/settings"
 chmod 0600 "$relay_env"
 mv -f "$relay_env" /etc/chauffeur-relay.env
 relay_env=""
@@ -128,7 +168,11 @@ relay_env=""
 docker pull oven/bun:1.4.3
 # Existing units can carry APNS key-file mounts; retain those operator provisions.
 if [[ ! -e /etc/systemd/system/chauffeur-relay.service ]]; then
-cat > /etc/systemd/system/chauffeur-relay.service <<'SERVICE'
+# What an operator adds without a restart or another mount: the blocked accounts, Apple's key.
+install -d -m 0755 /etc/chauffeur-relay
+[[ -e /etc/chauffeur-relay/blocked ]] || printf '# Google accounts this relay refuses: one identifier (sub) a line.\n' > /etc/chauffeur-relay/blocked
+chmod 0644 /etc/chauffeur-relay/blocked
+cat > /etc/systemd/system/chauffeur-relay.service <<SERVICE
 [Unit]
 Description=Chauffeur opaque E2E relay
 After=docker.service network-online.target
@@ -137,7 +181,7 @@ Wants=network-online.target
 
 [Service]
 ExecStartPre=-/usr/bin/docker rm -f chauffeur-relay
-ExecStart=/usr/bin/docker run --rm --name chauffeur-relay --log-driver none --network host --read-only --cap-drop ALL --security-opt no-new-privileges --user 65532:65532 --pids-limit 128 --memory 256m --cpus 0.5 --env-file /etc/chauffeur-relay.env --mount type=bind,source=/opt/chauffeur-relay,target=/app,readonly --workdir /app oven/bun:1.4.3 bun main.ts
+ExecStart=/usr/bin/docker run --rm --name chauffeur-relay --log-driver none --network host --read-only --cap-drop ALL --security-opt no-new-privileges --user 65532:65532 --pids-limit 128 --ulimit nofile=65536:65536 --memory $relay_memory --cpus $relay_cpus --env MOBILE_BLOCKED_ACCOUNTS_FILE=/config/blocked --env-file /etc/chauffeur-relay.env --mount type=bind,source=/opt/chauffeur-relay,target=/app,readonly --mount type=bind,source=/etc/chauffeur-relay,target=/config,readonly --workdir /app oven/bun:1.4.3 bun main.ts
 ExecStop=/usr/bin/docker stop chauffeur-relay
 Restart=always
 RestartSec=5
@@ -151,6 +195,21 @@ fi
 # Caddy's configuration is written aside and replaces the live one only once it validates: a run
 # that stops halfway leaves the sites served as they were.
 caddyfile="$artifact_tmp/Caddyfile"
+# Alone on its machine, the relay takes small requests that come at once: a stranger's connection
+# that says nothing, or a byte at a time, is closed. An open WebSocket is held to none of this. The
+# share service, beside other relays, takes whole files.
+caddy_limits=""
+if [[ -z "$share_image" ]]; then
+  caddy_limits='
+    servers {
+        max_header_size 16KB
+        timeouts {
+            read_header 10s
+            read_body 10s
+            idle 1m
+        }
+    }'
+fi
 if $ip_mode; then
   # Serve ACME HTTP-01 without stopping the relay during renewals. Public IP
   # certificates require Certbot >=5.4 and Let's Encrypt's shortlived profile.
@@ -162,7 +221,7 @@ if $ip_mode; then
   # explicitly so the HTTP-01 challenge is served before the HTTPS redirect.
   cat > "$caddyfile" <<CADDY
 {
-    default_sni $relay_domain
+    default_sni $relay_domain$caddy_limits
 }
 http://$relay_domain {
     handle /.well-known/acme-challenge/* {
@@ -228,7 +287,8 @@ TIMER
   systemctl daemon-reload
   systemctl enable --now chauffeur-relay-certificate.timer
 else
-  cat > "$caddyfile" <<CADDY
+  [[ -z "$caddy_limits" ]] || printf '{%s\n}\n' "$caddy_limits" > "$caddyfile"
+  cat >> "$caddyfile" <<CADDY
 $relay_domain {
     reverse_proxy 127.0.0.1:8080
 }

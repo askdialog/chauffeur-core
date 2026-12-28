@@ -608,7 +608,7 @@ On macOS, a Codex chat's sandbox (every mode but Bypass, which has none) has no 
 - Design and workspace shares: `[design_share] url`, `""` by default. Empty, sharing a design or a workspace and importing a shared workspace are off, and the Share dialog says so. `[design_share] link_urls`, `[]` by default: the service's other addresses whose share links the daemon takes as its own (see docs/adr/share-hosts-per-kind.md).
 - The Office: `[office] url`, `""` by default, and `[office] board_repos`, `[]` by default.
 - Google sign-in (the Office and shares): `[office] google_client_id` and `google_client_secret`, `""` by default; while they are empty, Sign in with Google says to set them. `[office] google_hosted_domain`: empty, any Google account signs in; a domain restricts sign-in to that Google Workspace.
-- The mobile companion: `[mobile] relay`, `""` by default: no relay is reached until it names one.
+- The mobile companion: `[mobile] relay`, `""` by default: no relay is reached until it names one. A relay admits its operator's people, or every Google account, each with a share of it (see docs/adr/phone-for-everyone.md).
 - Slack: `[slack] url`, `""` by default: the Slack integration is off until it names a Slack service (`slack/README.md`).
 - Updates and the GCP workers' bundle: a build names its release repository at build time (`CHAUFFEUR_RELEASE_REPO`, `owner/repo`). Without it, the build checks for no updates (story 50) and a worker needs `[workers] bundle`.
 - Error reports: only a build given `CHAUFFEUR_SENTRY_DSN` at build time reports errors; otherwise nothing is sent and the setting is hidden.

@@ -5,22 +5,29 @@ const MAX_RESPONSE = 16 * 1024;
 
 type Transport = (url: string, init: RequestInit) => Promise<Response>;
 
+/** The provider's spending limit is reached: it gives no session until that starts again. */
+export class VoiceBudgetSpent extends Error {}
+
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Mint only the fixed transcription model's WebSocket credential, never provider diagnostics. */
-export function mistralSessions(apiKey: string, transport: Transport = fetch) {
+/**
+ * Mint only the fixed transcription model's WebSocket credential, never provider diagnostics. It can
+ * be used again and again until it expires: `seconds` asks for a life shorter than the provider's.
+ */
+export function mistralSessions(apiKey: string, transport: Transport = fetch, seconds?: number) {
   return async (signal: AbortSignal): Promise<string> => {
     const response = await transport(SESSION_URL, {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ purpose: "realtime", model: MODEL }),
+      body: JSON.stringify({ purpose: "realtime", model: MODEL, ttl_seconds: seconds }),
       redirect: "error",
       signal,
     });
     if (response.status !== 201 || !response.body) {
       await response.body?.cancel();
+      if (response.status === 402) throw new VoiceBudgetSpent();
       throw new Error("Voice provider unavailable");
     }
     const reader = response.body.getReader();

@@ -1,7 +1,7 @@
 # Invitation-only mobile access
 
 - **Date:** 2026-11-19
-- **Status:** accepted
+- **Status:** accepted; a second relay, open to everyone, added by [phone-for-everyone](phone-for-everyone.md)
 
 ## Context
 

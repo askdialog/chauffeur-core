@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Explicit rollout on the existing Paris relay; no provisioning or IAM changes.
+# Explicit rollout on one existing relay; no provisioning or IAM changes. Every name is given, and
+# has to be what that machine says of itself: a rollout meant for one relay stops at another's.
 set -euo pipefail
 set +x
 umask 077
@@ -7,10 +8,15 @@ project_id=${GCP_PROJECT:?Set GCP_PROJECT}
 zone=${GCP_ZONE:?Set GCP_ZONE}
 instance=${GCP_INSTANCE:?Set GCP_INSTANCE}
 bucket=${RELAY_ARTIFACTS_BUCKET:?Set RELAY_ARTIFACTS_BUCKET}
+relay_domain=${RELAY_DOMAIN:?Set RELAY_DOMAIN to the address or the hostname this relay serves}
+admin_secret=${RELAY_ADMIN_SECRET:?Set RELAY_ADMIN_SECRET}
+# Empty for a relay without dictation.
+voice_secret=${RELAY_VOICE_SECRET?Set RELAY_VOICE_SECRET, empty for a relay without dictation}
 expected_sha=${EXPECTED_RELAY_SHA256:?Set EXPECTED_RELAY_SHA256 from the reviewed VM metadata}
-[[ "$project_id" == dialog-chauffeur && "$zone" == europe-west9-a && "$instance" == chauffeur-relay && "$bucket" == dialog-chauffeur-relay-artifacts-paris ]] || {
-  echo 'Refusing a target outside the approved existing Chauffeur deployment.' >&2; exit 1;
-}
+# They go into commands on the machine: names only.
+for name in "$project_id" "$zone" "$instance" "$bucket" "$relay_domain" "$admin_secret" ${voice_secret:+"$voice_secret"}; do
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$ ]] || { echo "Unexpected name: $name" >&2; exit 1; }
+done
 [[ "$expected_sha" =~ ^[a-f0-9]{64}$ ]] || exit 1
 [[ $# == 0 ]] || exit 1
 for program in gcloud bun python3 shasum; do command -v "$program" >/dev/null; done
@@ -28,17 +34,19 @@ bash "$script_dir/package.sh" "$stage/relay.tar.gz"
 sha=$(shasum -a 256 "$stage/relay.tar.gz" | cut -d ' ' -f 1)
 artifact_uri="gs://$bucket/relay-$sha.tar.gz"
 gcloud compute instances describe "$instance" --project="$project_id" --zone="$zone" --format=json > "$stage/instance.json"
-python3 - "$stage" "$expected_sha" <<'PY'
+python3 - "$stage" "$project_id" "$instance" "$bucket" "$expected_sha" "$relay_domain" "$admin_secret" "$voice_secret" <<'PY'
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
+project, instance, bucket, sha, domain, admin_secret, voice_secret = sys.argv[2:]
 vm = json.loads((root / 'instance.json').read_text())
-assert [s['email'] for s in vm['serviceAccounts']] == ['chauffeur-relay@dialog-chauffeur.iam.gserviceaccount.com'], 'Unexpected VM account'
+assert vm['name'] == instance, 'Unexpected VM'
+assert [s['email'] for s in vm['serviceAccounts']] == [f'{instance}@{project}.iam.gserviceaccount.com'], 'Unexpected VM account'
 m = {i['key']: i['value'] for i in vm['metadata']['items']}
-assert m['chauffeur-relay-sha256'] == sys.argv[2], 'Deployment changed since review'
-assert m['chauffeur-relay-artifact'] == 'gs://dialog-chauffeur-relay-artifacts-paris/relay-' + sys.argv[2] + '.tar.gz', 'Unexpected artifact'
-assert m['chauffeur-relay-domain'] == '34.163.232.64', 'Unexpected relay address'
-assert m['chauffeur-relay-secret'] == 'chauffeur-relay-admin-paris', 'Unexpected operator secret'
-assert m.get('chauffeur-voice-secret', '') in ('', 'chauffeur-mistral-api-key'), 'Unexpected voice secret'
+assert m['chauffeur-relay-sha256'] == sha, 'Deployment changed since review'
+assert m['chauffeur-relay-artifact'] == f'gs://{bucket}/relay-{sha}.tar.gz', 'Unexpected artifact'
+assert m['chauffeur-relay-domain'] == domain, 'Unexpected relay address'
+assert m['chauffeur-relay-secret'] == admin_secret, 'Unexpected operator secret'
+assert m.get('chauffeur-voice-secret', '') in ('', voice_secret), 'Unexpected voice secret'
 assert m.get('startup-script'), 'Missing original startup script'
 (root / 'old-startup.sh').write_text(m['startup-script'])
 (root / 'old-voice-secret').write_text(m.get('chauffeur-voice-secret', ''))
@@ -49,9 +57,9 @@ cat > "$stage/remote.sh" <<'REMOTE'
 set -euo pipefail
 set +x
 umask 077
-action=$1; project_id=$2; artifact_uri=$3; sha=$4; rollout_id=$5
-[[ "$project_id" == dialog-chauffeur && "$sha" =~ ^[a-f0-9]{64}$ && "$rollout_id" =~ ^voice-[A-Za-z0-9-]+$ ]] || exit 1
-[[ "$artifact_uri" == "gs://dialog-chauffeur-relay-artifacts-paris/relay-$sha.tar.gz" ]] || exit 1
+action=$1; project_id=$2; artifact_uri=$3; sha=$4; rollout_id=$5; voice_secret=${6:-}
+[[ "$sha" =~ ^[a-f0-9]{64}$ && "$rollout_id" =~ ^voice-[A-Za-z0-9-]+$ ]] || exit 1
+[[ "$artifact_uri" == gs://*"/relay-$sha.tar.gz" ]] || exit 1
 [[ $EUID == 0 ]] || exit 1
 root=/var/lib/chauffeur-relay-rollouts
 backup="$root/$rollout_id"
@@ -107,8 +115,11 @@ systemctl is-active --quiet chauffeur-relay
 install -d -m 0700 "$root"
 mkdir -m 0700 "$backup"
 # Fetch only on the VM, as its existing service account. Never pass the key in argv.
-voice_key=$(gcloud secrets versions access latest --secret=chauffeur-mistral-api-key --project="$project_id" 2>/dev/null)
-[[ "$voice_key" =~ ^[A-Za-z0-9_-]{16,255}$ ]] || { echo 'Voice secret is missing or invalid.' >&2; exit 1; }
+voice_key=
+if [[ -n "$voice_secret" ]]; then
+  voice_key=$(gcloud secrets versions access latest --secret="$voice_secret" --project="$project_id" 2>/dev/null)
+  [[ "$voice_key" =~ ^[A-Za-z0-9_-]{16,255}$ ]] || { echo 'Voice secret is missing or invalid.' >&2; exit 1; }
+fi
 gcloud storage cp "$artifact_uri" "$backup/relay.tar.gz" --quiet >/dev/null
 printf '%s  %s\n' "$sha" "$backup/relay.tar.gz" | sha256sum --check --status
 # Do not extract archive paths or accept symlinks, extra files, or oversized bundles.
@@ -127,7 +138,7 @@ install -m 0644 "$main" "$backup/main.ts"
 install -m 0600 "$env_file" "$backup/relay.env"
 # Preserve every existing Docker env-file entry; do not execute or source it.
 awk '!/^MISTRAL_API_KEY=/' "$env_file" > "$env_file.voice-new"
-printf 'MISTRAL_API_KEY=%s\n' "$voice_key" >> "$env_file.voice-new"
+[[ -z "$voice_key" ]] || printf 'MISTRAL_API_KEY=%s\n' "$voice_key" >> "$env_file.voice-new"
 unset voice_key
 chmod 0600 "$env_file.voice-new"
 install -m 0644 "$backup/new-main.ts" "$main.voice-new"
@@ -142,7 +153,7 @@ REMOTE
 remote() {
   # Every interpolated argument is fixed or validated to contain no shell syntax.
   gcloud compute ssh "$instance" --project="$project_id" --zone="$zone" --tunnel-through-iap --quiet \
-    --command="sudo bash -s -- $1 $project_id $artifact_uri $sha $rollout_id" < "$stage/remote.sh"
+    --command="sudo bash -s -- $1 $project_id $artifact_uri $sha $rollout_id $voice_secret" < "$stage/remote.sh"
 }
 restore_metadata() {
   gcloud compute instances add-metadata "$instance" --project="$project_id" --zone="$zone" --quiet \
@@ -171,7 +182,7 @@ remote_attempted=true
 remote apply
 metadata_attempted=true
 gcloud compute instances add-metadata "$instance" --project="$project_id" --zone="$zone" --quiet \
-  --metadata="chauffeur-relay-artifact=$artifact_uri,chauffeur-relay-sha256=$sha,chauffeur-voice-secret=chauffeur-mistral-api-key" \
+  --metadata="chauffeur-relay-artifact=$artifact_uri,chauffeur-relay-sha256=$sha${voice_secret:+,chauffeur-voice-secret=$voice_secret}" \
   --metadata-from-file="startup-script=$stage/startup.sh" >/dev/null
 remote finalize
 completed=true
