@@ -13511,8 +13511,22 @@ async fn a_restart_brings_the_answers_owed_and_closes_the_delegated_chats_left_o
         .with(|c| c.execute(forget, [&old, &old_written, &old_lost]))
         .unwrap();
 
+    // One the parent waits for as the stopping daemon ends its agent: that end is no answer.
+    let stopped = delegate(&daemon, "Fonts").await;
+    let wait = {
+        let (daemon, of_parent) = (daemon.clone(), of_parent(&stopped));
+        tokio::spawn(async move { daemon.chats.tool_delegate_wait(of_parent).await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
     let paths = daemon.paths.clone();
     daemon.shutdown.cancel();
+    end_turn_as(
+        &daemon,
+        &stopped,
+        chauffeur_protocol::model::TurnOutcome::Interrupted,
+    );
+    wait.await.unwrap().unwrap();
     drop(daemon);
     let next = Daemon::open(paths).unwrap();
     next.chats.sidecar.use_binary(fake_sidecar(&root, &log));
@@ -13568,11 +13582,11 @@ async fn a_restart_brings_the_answers_owed_and_closes_the_delegated_chats_left_o
     ] {
         assert!(open(chat), "{why}");
     }
-    let mut both = [quick, told_already];
-    both.sort();
+    let mut due = [quick, told_already, stopped];
+    due.sort();
     let mut read = told();
     read.sort();
-    assert_eq!(read, both, "each told once");
+    assert_eq!(read, due, "each told once");
 
     // The calls went with the daemon: both answers come as messages, once.
     for chat in [&waited, &background] {
@@ -13581,7 +13595,7 @@ async fn a_restart_brings_the_answers_owed_and_closes_the_delegated_chats_left_o
         eventually("the parent to have the answer", || told().contains(chat)).await;
         eventually("the chat to close", || !open(chat)).await;
     }
-    assert_eq!(told().len(), 4);
+    assert_eq!(told().len(), 5);
 
     // The same when only the agents' process went.
     let cut = delegate(&next, "Types").await;
@@ -13595,7 +13609,25 @@ async fn a_restart_brings_the_answers_owed_and_closes_the_delegated_chats_left_o
     next.chats.on_event(&cut, ChatEvent::TurnStarted);
     answers(&next, &cut);
     eventually("the parent to have the answer", || told().contains(&cut)).await;
-    assert_eq!(told().len(), 5);
+    assert_eq!(told().len(), 6);
+
+    // A turn cut for good is no answer to the call that waits either: its parent is told so. The
+    // chats at work after it leave that call the time to look.
+    next.settings
+        .update(|doc| doc["resume_interrupted_turns"] = toml_edit::value(false))
+        .unwrap();
+    let cut = delegate(&next, "Colors").await;
+    for _ in 0..12 {
+        session(&next, &new_chat(&next, &ws.id).await.id);
+    }
+    let wait = {
+        let (next, of_parent) = (next.clone(), of_parent(&cut));
+        tokio::spawn(async move { next.chats.tool_delegate_wait(of_parent).await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    next.chats.on_sidecar_exit();
+    assert!(wait.await.unwrap().is_err(), "nobody hears that call");
+    eventually("the parent to be told", || told().contains(&cut)).await;
 }
 
 /// What an agent does from its shell with the chats it delegates counts as its own doing, not as
@@ -27230,17 +27262,9 @@ async fn a_restart_as_the_next_model_of_a_run_is_chosen_does_not_put_it_back_on_
 
     // The next agent was at work already: its turn is resumed, as any cut turn is.
     let run = begins(&f).await;
-    let begun = |d: &Arc<Daemon>| {
-        let (d, run) = (d.clone(), run.clone());
-        fails(&d, &run, Some(UsageLimit));
-        tokio::spawn(async move {
-            while runs_on(&d, &run).0 != AgentKind::Codex {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            works(&d, &run);
-        });
-    };
-    let doing = waits_on(&f, "session.start", begun).await;
+    let gives_out = |d: &Arc<Daemon>| fails(d, &run, Some(UsageLimit));
+    let doing = waits_on(&f, "session.start", gives_out).await;
+    works(&f.daemon, &run);
     before.push(killed(&mut f, doing));
     let starts = || asked_of(&root, &run, "session.start");
     eventually("its turn to resume", || starts().len() == 3).await;

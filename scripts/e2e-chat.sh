@@ -111,7 +111,9 @@ print(results[-1] if results else "no result of a command naming " + sys.argv[1]
 # A chat of <agent> on <model>, in a workspace of its own, knows what the clone's memory says, and
 # the daemon kept how much of it the session was given.
 check_clone_memory() {
-  local slug=$1 agent=$2 model=$3
+  local slug=$1 agent=$2 model=$3 size
+  # Longer at each step that adds a note to it.
+  size=$(python3 -c 'import sys; print(len(open(sys.argv[1], encoding="utf-8").read().strip()))' "$ALPHA_MEMORY/memory/MEMORY.md")
   c new --name "$slug" >/dev/null
   c chat "$slug" --agent "$agent" --model "$model" --prompt \
     "What is the e2e memory word of repo alpha? Reply with that single word and nothing else." >/dev/null
@@ -120,7 +122,7 @@ import sys,json; t=json.load(sys.stdin)["last_text"]; print(t)
 assert "zebrafish" in (t or "").lower(), "the chat did not know what the memory of its repo says"'
   sqlite3 "$CHAUFFEUR_HOME/chauffeur.db" "SELECT m.agent, m.repo, m.chars, m.cut FROM memory_given m JOIN chats c ON c.id = m.chat_id JOIN workspaces w ON w.id = c.workspace_id WHERE w.slug = '$slug'" | python3 -c '
 import sys; rows=[line.strip() for line in sys.stdin if line.strip()]; print(rows)
-assert rows == [sys.argv[1] + "|alpha|49|0"], rows' "$agent"
+assert rows == [f"{sys.argv[1]}|alpha|{sys.argv[2]}|0"], rows' "$agent" "$size"
   c archive "$slug" --force >/dev/null
 }
 
