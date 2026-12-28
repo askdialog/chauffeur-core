@@ -132,7 +132,7 @@ impl ErrorReports {
         };
         if mode == Mode::Never {
             return Err(Error::Conflict(
-                "error reports are turned off: turn them on in Settings › General".into(),
+                "error reports are turned off: turn them on in Settings › About".into(),
             ));
         }
         let failure = params.failure.as_deref().and_then(|id| {

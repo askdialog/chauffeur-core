@@ -58,7 +58,7 @@ import { Badge, Button, IconButton, Kbd, Modal, Spinner, cx, inputClass } from "
 
 type OpenSource = (workspaceId: string, chatId: string, sourceSeq?: number) => Promise<void>;
 type Filter = "all" | ReviewSubjectKind;
-export type ReviewsTab = "week" | "patterns" | "experiments" | "history";
+export type ReviewsTab = "week" | "patterns" | "experiments" | "history" | "settings";
 
 // What the user typed on the cards, the refusals shown and the requests under way outlive the page:
 // opening an evidence conversation unmounts it, and an answer may arrive meanwhile. A request still

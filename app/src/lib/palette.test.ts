@@ -95,10 +95,10 @@ describe("interface colours from the theme", () => {
     expect(contrast(vars["--color-muted"], vars["--color-hover"])).toBeGreaterThanOrEqual(4.5);
   });
 
-  test("the switch's hint says what it needs first: a theme file, a dark one", () => {
-    expect(interfaceHint("", null)).toContain("Choose a terminal theme file above first");
-    expect(interfaceHint("~/.cache/wal/colors.json", SOLARIZED_LIGHT)).toContain("this theme is light");
-    expect(interfaceHint("~/.cache/wal/colors.json", WALLUST)).toContain("accent");
+  test("the switch says what it needs first, a theme file, a dark one, and nothing more once it has it", () => {
+    expect(interfaceHint("", null)).toContain("Choose the terminal's colors first");
+    expect(interfaceHint("~/.cache/wal/colors.json", SOLARIZED_LIGHT)).toContain("it is light");
+    expect(interfaceHint("~/.cache/wal/colors.json", WALLUST)).toBeUndefined();
   });
 
   test("a light theme leaves the interface its own colours", () => {

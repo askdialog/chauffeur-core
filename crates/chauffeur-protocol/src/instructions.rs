@@ -1,6 +1,6 @@
 //! The user's global instructions (docs/adr/memory-in-the-agents-own-files.md): Claude Code's
 //! `CLAUDE.md` and Codex's `AGENTS.md`, the agents' own files, read and written by the daemon in
-//! Settings › Global instructions. Chauffeur keeps no copy of them.
+//! Settings › Instructions. Chauffeur keeps no copy of them.
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 

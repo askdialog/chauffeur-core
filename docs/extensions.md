@@ -1,6 +1,6 @@
 # Official extensions
 
-Settings → Extensions manages Database, Office and Linear Map
+The Extensions button of the sidebar manages Database, Office and Linear Map
 ([linear-map-extension](adr/linear-map-extension.md), proposed). All are installed and enabled by default.
 Updates are automatic by default, with a separate switch for each extension; turning this off
 keeps manual updates available. Disabling or removing an extension preserves its data and policy.
@@ -21,9 +21,9 @@ The engine's private SQLite is brokered by Core; the engine never opens Core's s
 
 Core restarts an engine that exits on its own, or that stopped reading its requests (its queue
 full) and misses a ping, at most three times in ten minutes; past that it stays stopped and
-Settings → Extensions says why. Notifications are never replayed: one an engine cannot take is
+the extensions' window says why. Notifications are never replayed: one an engine cannot take is
 dropped, and none is built or sent while it is stopped or not reading. The stall is logged once,
-shown in Settings → Extensions until the engine reads again or is restarted, and its recovery is
+shown in the extensions' window until the engine reads again or is restarted, and its recovery is
 logged once. Office hears only the Core events it draws (chats and workspaces created, changed
 or removed); terminal output and the other high-rate events never reach an engine.
 
@@ -45,7 +45,7 @@ The DMG and Linux bundle carry signed initial packages for offline first launch.
 versions live in daemon-owned storage outside the signed app. A Core upgrade preserves a newer
 compatible extension and explicit removal choices. An installed version the new Core cannot run
 gives way to the one it brings, or to a newer one already downloaded, whatever the update policy;
-without one, it stays stopped and Settings → Extensions says why
+without one, it stays stopped and the extensions' window says why
 ([the decision](adr/extensions-after-a-chauffeur-update.md)). Removing an extension keeps its cached
 package and data; a cached version can be installed again offline.
 

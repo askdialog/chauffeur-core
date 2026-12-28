@@ -275,7 +275,7 @@ impl Extensions {
         let _lease = entry.gate.read().await;
         if !matches!(call, ClientCall::OfficeState(_)) && !enabled(daemon, id)? {
             return Err(Error::Unavailable(format!(
-                "{} is disabled; enable it in Settings → Extensions",
+                "{} is disabled; enable it from Extensions, at the foot of the sidebar",
                 name(id)
             )));
         }

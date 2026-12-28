@@ -114,7 +114,7 @@ function SwitcherPanel() {
     if (!known) return;
     try {
       await client.call("ollama.pull", { model: known.model });
-      toast(`Downloading ${known.model}: search by meaning starts once it is there (Settings › Search shows its progress).`);
+      toast(`Downloading ${known.model}: search by meaning starts once it is there (Settings › This Mac shows its progress).`);
     } catch (err) {
       toast(`Could not download ${known.model}: ${errorMessage(err)}`, "error");
     }
@@ -225,7 +225,7 @@ function SwitcherPanel() {
           <div className="flex items-center gap-2 border-t border-line px-3 py-1.5 text-[11.5px] text-muted" data-testid="semantic-status">
             <span className="flex-1">{line?.text ?? SEARCH_HINT}</span>
             {line?.action === "download" && <Button size="sm" onClick={() => void download()}>Download</Button>}
-            {line?.action === "settings" && <Button size="sm" onClick={() => openSettings(true, "search")}>Settings</Button>}
+            {line?.action === "settings" && <Button size="sm" onClick={() => openSettings(true, known?.semantic === "no_ollama" ? "local-models" : "search")}>Settings</Button>}
           </div>
         )}
       </div>

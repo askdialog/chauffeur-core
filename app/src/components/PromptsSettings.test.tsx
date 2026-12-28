@@ -1,6 +1,7 @@
 import { expect, spyOn } from "bun:test";
 import type { Prompt } from "@chauffeur/protocol";
 import { domTest } from "@/test/dom";
+import { settingsWindow } from "@/test/settingsWindow";
 
 const file = import.meta.path;
 
@@ -8,7 +9,7 @@ const names = () => [...document.querySelectorAll<HTMLInputElement>('[data-testi
 const within = (index: number, testId: string) =>
   document.querySelectorAll('[data-testid="prompt"]')[index]?.querySelector<HTMLElement>(`[data-testid="${testId}"]`) ?? null;
 
-domTest("Settings › Prompts adds, renames, edits and deletes prompts through the daemon, each error beside its field", file, async ({ render, click, fill, until }) => {
+domTest("the saved messages: adds, renames, edits and deletes prompts through the daemon, each error beside its field", file, async ({ render, click, fill, until }) => {
   const { RpcCallError } = await import("@/lib/rpc");
   const { client } = await import("@/state/app");
   const { PromptsSettings } = await import("./PromptsSettings");
@@ -104,7 +105,7 @@ domTest("Settings › Prompts adds, renames, edits and deletes prompts through t
   }
 });
 
-domTest("Settings › Prompts reads the folder again each time it opens, and says when it is empty", file, async ({ render, until }) => {
+domTest("the saved messages read their folder again each time they open, and say when it is empty", file, async ({ render, until }) => {
   const { client } = await import("@/state/app");
   const { PromptsSettings } = await import("./PromptsSettings");
   let prompts: Prompt[] = [];
@@ -127,24 +128,10 @@ domTest("Settings › Prompts reads the folder again each time it opens, and say
   }
 });
 
-domTest("openSettings with the prompts section opens Settings › Prompts", file, async ({ render, until }) => {
-  const { client, openSettings, useApp } = await import("@/state/app");
-  const { SettingsDialog } = await import("./SettingsDialog");
-  useApp.setState({ identity: null });
-  const call = spyOn(client, "call").mockImplementation(async (method) => {
-    if (method === "prompts.list") return [];
-    if (method === "settings.get") return { file_error: null };
-    throw new Error(`Unexpected RPC: ${method}`);
-  });
-  try {
-    await render(<SettingsDialog />);
-    openSettings(true, "prompts");
-    await until(() => !!document.querySelector('[data-testid="prompts-settings"]'));
-    expect(document.querySelector('[data-testid="settings-prompts"]')?.getAttribute("aria-current")).toBe("page");
-  } finally {
-    await render(null);
-    call.mockRestore();
-  }
+domTest("the composer's link to the prompts opens them in Settings › Instructions", file, async (dom) => {
+  await settingsWindow(dom, { link: "prompts", answers: { "prompts.list": [] } });
+  await dom.until(() => !!document.querySelector('[data-testid="prompts-empty"]'));
+  expect(document.querySelector('[data-testid="settings-instructions"]')?.getAttribute("aria-current")).toBe("page");
 });
 
 domTest("a prompt's fields stay read-only while its save is on its way, so nothing typed then is replaced", file, async ({ render, click, fill, until }) => {

@@ -30,7 +30,7 @@ export function transferCopy(french: boolean) {
         transferTo: "Transférer vers",
         transferItem: "Transférer…",
         bringBack: "Ramener ici",
-        noMachine: "Aucune machine : ajoutez-en ou créez un worker dans Réglages → Transferts",
+        noMachine: "Aucune machine : ajoutez-en ou créez un worker dans Settings › Connections",
         movedBadge: (machine: string) => `sur ${machine}`,
         movedBadgeTitle: (machine: string) => `Tourne sur ${machine} ; il s'y pilote d'ici`,
         idleTitle: (machine: string, since: string) =>
@@ -47,9 +47,9 @@ export function transferCopy(french: boolean) {
         archivedNotification: (name: string) => `${name} est revenu sur cet ordinateur et s'y archive.`,
         failedNotification: (name: string, error: string) => `Le transfert de ${name} a échoué : ${error}`,
         needsLogin: (worker: string) =>
-          `Aucun agent n'est connecté sur ${worker}. Connectez Claude Code ou Codex dans Réglages → Transferts : le transfert reprend tout seul ensuite.`,
+          `Aucun agent n'est connecté sur ${worker}. Connectez Claude Code ou Codex dans Settings › Connections : le transfert reprend tout seul ensuite.`,
         needsLoginNotification: (name: string, worker: string) =>
-          `Pour transférer ${name}, connectez Claude Code ou Codex sur ${worker} dans Réglages → Transferts. Le transfert reprend tout seul ensuite.`,
+          `Pour transférer ${name}, connectez Claude Code ou Codex sur ${worker} dans Settings › Connections. Le transfert reprend tout seul ensuite.`,
         dialogTitle: (name: string) => `Transférer ${name}`,
         backTitle: (name: string) => `Ramener ${name}`,
         explain:
@@ -174,7 +174,7 @@ export function transferCopy(french: boolean) {
         transferTo: "Transfer to",
         transferItem: "Transfer…",
         bringBack: "Bring back here",
-        noMachine: "No machine: add one or create a worker in Settings → Transfers",
+        noMachine: "No machine: add one or create a worker in Settings › Connections",
         movedBadge: (machine: string) => `on ${machine}`,
         movedBadgeTitle: (machine: string) => `Runs on ${machine}; piloted from here`,
         idleTitle: (machine: string, since: string) =>
@@ -191,9 +191,9 @@ export function transferCopy(french: boolean) {
         archivedNotification: (name: string) => `${name} is back on this computer and is being archived.`,
         failedNotification: (name: string, error: string) => `Could not transfer ${name}: ${error}`,
         needsLogin: (worker: string) =>
-          `No agent is signed in on ${worker}. Sign Claude Code or Codex in from Settings → Transfers: the transfer then resumes by itself.`,
+          `No agent is signed in on ${worker}. Sign Claude Code or Codex in from Settings › Connections: the transfer then resumes by itself.`,
         needsLoginNotification: (name: string, worker: string) =>
-          `To transfer ${name}, sign Claude Code or Codex in on ${worker} from Settings → Transfers. The transfer then resumes by itself.`,
+          `To transfer ${name}, sign Claude Code or Codex in on ${worker} from Settings › Connections. The transfer then resumes by itself.`,
         dialogTitle: (name: string) => `Transfer ${name}`,
         backTitle: (name: string) => `Bring back ${name}`,
         explain:

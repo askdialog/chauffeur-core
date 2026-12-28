@@ -216,7 +216,7 @@ domTest("the menu reads the prompts at each opening, filters them by name and te
   expect(c.sent).toEqual(["/compact Keep the decisions"]);
 });
 
-domTest("with no prompt saved the menu says so and opens Settings › Prompts", file, async ({ render, until, click }) => {
+domTest("with no prompt saved the menu says so and opens them in Settings", file, async ({ render, until, click }) => {
   let reads = 0;
   const c = await setup(render, () => {
     reads += 1;

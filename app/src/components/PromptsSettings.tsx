@@ -1,4 +1,4 @@
-// Settings › Prompts (docs/adr/saved-prompts.md): the user's saved prompts, each a name and a text,
+// Settings › Instructions › Saved messages (docs/adr/saved-prompts.md): the user's saved prompts, each a name and a text,
 // kept by the daemon as one file per prompt in ~/.chauffeur/prompts/. Read again each time the
 // section opens, so a file edited by hand shows its new text.
 
@@ -35,18 +35,14 @@ export function PromptsSettings() {
   return (
     <div ref={section} className="flex flex-col gap-4" data-testid="prompts-settings">
       <div className="flex items-start justify-between gap-3">
-        <div>
-          <div className="mb-1 font-medium text-fg">Prompts</div>
-          <p className="text-[12px] leading-relaxed text-muted">
-            Messages you send often, written once: a short reply or a long instruction. Each one is a Markdown file of ~/.chauffeur/prompts/, which you can also edit by hand.
-          </p>
-        </div>
-        {/* Clear of the scrolling edge, so the outline Settings search draws around it shows whole. */}
-        <Button size="sm" className="mr-1 mt-1" onClick={() => setAdding(true)} data-testid="prompt-new"><Plus size={13} /> New</Button>
+        <p className="text-[12px] leading-relaxed text-muted">
+          A short reply or a long instruction, at hand in any chat. Each one is a Markdown file of ~/.chauffeur/prompts/, which you can also edit by hand.
+        </p>
+        <Button size="sm" className="mt-0.5" onClick={() => setAdding(true)} data-testid="prompt-new"><Plus size={13} /> New</Button>
       </div>
       {loadError ? (
         <div role="alert" className="flex items-center gap-2 text-[12px] text-danger">
-          <span className="selectable">Could not read the prompts: {loadError}</span>
+          <span className="selectable">Could not read the messages: {loadError}</span>
           <Button size="sm" onClick={load}>Retry</Button>
         </div>
       ) : !prompts ? (
@@ -62,7 +58,7 @@ export function PromptsSettings() {
           ))}
           {!adding && prompts.length === 0 && (
             <li className="rounded-md border border-dashed border-line px-3 py-4 text-center text-[12px] text-muted" data-testid="prompts-empty">
-              No prompt saved yet: New adds your first one.
+              No message saved yet: New adds your first one.
             </li>
           )}
         </ul>

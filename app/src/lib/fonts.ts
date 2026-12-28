@@ -1,4 +1,4 @@
-// The fonts the user picked (Settings › Appearance, `[appearance]` in settings.toml), applied to
+// The fonts the user picked (Settings › Appearance & keyboard, `[appearance]` in settings.toml), applied to
 // the page: CSS variables for the interface and the code, options for the terminal.
 
 import type { Appearance } from "@chauffeur/protocol";

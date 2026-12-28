@@ -1,6 +1,6 @@
 # Slack → local new workspace
 
-In any message's **⋯** menu, under Slack's connected apps, the app's message shortcut (callback ID `chauffeur_open`, named in `manifest.json`), the full thread opens directly in the connected desktop's existing ⌘N form, without a Slack modal or browser click. Keep Chauffeur open and signed in under **Settings → Slack**.
+In any message's **⋯** menu, under Slack's connected apps, the app's message shortcut (callback ID `chauffeur_open`, named in `manifest.json`), the full thread opens directly in the connected desktop's existing ⌘N form, without a Slack modal or browser click. Keep Chauffeur open and signed in under **Settings → Connections → Slack**.
 
 The integration is off until configured: `[slack] url` in `settings.toml` (empty by default) names the Slack service's HTTPS origin, which an operator hosts as below. Among connected installations of your Slack account, the last focused desktop receives the import. The app brings its main window to the front and you choose repos/model and submit. Nothing creates a workspace or runs an agent before submission. A draft already open keeps its fields and appends the imported text.
 
@@ -87,7 +87,7 @@ names the one Slack's callbacks use); but the Slack service/image and secret
 file must be installed separately; the existing share/relay deploy does not
 provision Slack secrets. No production deployment is performed by tests.
 
-After initial deployment, each colleague opens **Chauffeur → Settings → Slack**,
+After initial deployment, each colleague opens **Chauffeur → Settings → Connections → Slack**,
 signs in with Slack, authorizes their Slack identity in the browser, and
 returns to Chauffeur. The section displays their name and a sign-out button.
 No bot token, signing secret or server access is needed on a colleague's Mac.

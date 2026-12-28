@@ -1,6 +1,6 @@
 # Piloting a moved workspace
 
-A workspace that moved to a machine of Settings → Transfer runs there; this machine keeps a
+A workspace that moved to a machine of Settings › Connections runs there; this machine keeps a
 read-only copy (`moved_to`). It is piloted from here all the same (decided with Justin
 2026-10-26, `SPEC.md`): this daemon relays the calls about it to the daemon of the machine it
 runs on, over the socket declared for that machine, and returns that daemon's answers. A

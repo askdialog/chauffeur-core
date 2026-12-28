@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use crate::shellenv::ShellEnv;
 
 /// What a feature that needs `glab` says when there is none.
-pub const NOT_CONNECTED: &str = "GitLab is not connected: connect it in Settings › GitHub / GitLab, or with `chauffeur gitlab login`";
+pub const NOT_CONNECTED: &str =
+    "GitLab is not connected: connect it in Settings › Code, or with `chauffeur gitlab login`";
 
 /// `glab api <path>` in the clone, `:id` standing for its project; why there is no answer when glab
 /// fails.

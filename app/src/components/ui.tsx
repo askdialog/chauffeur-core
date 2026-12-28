@@ -181,6 +181,7 @@ export function Modal({
   height,
   dismissable = true,
   side = false,
+  flush = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -192,6 +193,8 @@ export function Modal({
   dismissable?: boolean;
   /** A panel along the window's right edge, its full height, rather than a centred dialog. */
   side?: boolean;
+  /** What it holds goes to its edges, and scrolls by itself. */
+  flush?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
@@ -287,7 +290,7 @@ export function Modal({
             </IconButton>
           )}
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
+        <div className={cx("min-h-0 flex-1", !flush && "overflow-y-auto p-4")}>{children}</div>
         {footer && (
           <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-4 py-2.5" data-keep-clear>
             {footer}

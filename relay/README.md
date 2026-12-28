@@ -85,7 +85,7 @@ devices from issuing further commands, even before the one-second host refresh.
 
 Workspace transfers are also forwarded, the one workspace mutation: their status, the
 declared machines' names, and start or cancel between this Mac and a machine named in its
-Settings → Transfers. Sockets and a named controller, which the daemon accepts on this
+Settings › Connections. Sockets and a named controller, which the daemon accepts on this
 Unix endpoint from the CLI, are refused here; a workspace subscription only passes the
 workspace's `transfer` events ([transfer](../docs/cloud-workspace-transfer.md#on-the-phone)).
 
@@ -242,7 +242,7 @@ mobile socket while its counterpart stays active.
 ## Integrated desktop host
 
 The packaged app includes `chauffeur-mobile-host`, built with `bun run build:host`.
-Enable it in Settings > Mobile with the WSS relay origin and its operator
+Enable it in Settings › Connections with the WSS relay origin and its operator
 credential. Chauffeur's daemon stores that credential in the Mac Keychain (the
 isolated daemon's secrets folder during tests), passes it to its child on stdin,
 and supervises the bridge. No Bun or Google Cloud CLI is required on the installed

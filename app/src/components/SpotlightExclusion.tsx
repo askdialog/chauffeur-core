@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Check, CircleCheck, Search, X } from "lucide-react";
-import { guideSteps, offerExclusion, SPOTLIGHT_COST, SPOTLIGHT_OPTIONAL, SPOTLIGHT_WHY, spotlightLabel } from "@/lib/spotlight";
+import { CircleCheck, Search, X } from "lucide-react";
+import { guideSteps, offerExclusion, SPOTLIGHT_COST, SPOTLIGHT_OPTIONAL, SPOTLIGHT_WHY } from "@/lib/spotlight";
 import {
   closeSpotlightGuide,
   closeSpotlightSuggestion,
@@ -10,7 +10,7 @@ import {
   useSpotlightGuide,
   useSpotlightStatus,
 } from "@/state/spotlight";
-import { Button, Field, Modal, Spinner } from "./ui";
+import { Button, Modal, Spinner } from "./ui";
 
 /** Why Chauffeur recommends it and what it changes: in every place that offers it. */
 function Why({ className = "" }: { className?: string }) {
@@ -77,37 +77,6 @@ export function SpotlightGuide() {
   );
 }
 
-/** Settings › General: always there on a Mac, with the state and the way to exclude. */
-export function SpotlightSettingsRow() {
-  const status = useSpotlightStatus();
-  const label = status ? spotlightLabel(status.state) : null;
-  if (!status || !label) return null;
-  return (
-    <Field label="Spotlight" hint="recommended, optional">
-      <div className="rounded-md border border-line bg-raised px-3 py-2" data-testid="spotlight-row">
-        <div className="flex items-center justify-between gap-3">
-          <span className="flex items-center gap-1.5 text-[12.5px] text-fg" data-testid="spotlight-state">
-            {status.state === "excluded" ? <Check size={13} className="text-success" /> : status.state === "checking" ? <Spinner /> : <Search size={13} />}
-            {label}
-          </span>
-          {status.state === "indexed" && (
-            <Button size="sm" onClick={() => void excludeFromSpotlight()} data-testid="spotlight-exclude">
-              Exclude…
-            </Button>
-          )}
-        </div>
-        <p className="mt-1 text-[11.5px] leading-snug text-faint">
-          {status.state === "excluded"
-            ? "Spotlight leaves your workspaces alone. To undo it, remove the folder from System Settings › Spotlight › Search Privacy."
-            : status.state === "off"
-              ? "Nothing to do: Spotlight indexes nothing on the disk of your workspaces."
-              : `${SPOTLIGHT_WHY} ${SPOTLIGHT_COST} Optional: leaving it as it is works too.`}
-        </p>
-      </div>
-    </Field>
-  );
-}
-
 /** The welcome screen's optional step, for a new user, only while Spotlight indexes the folder.
  *  Shown once: it counts as the one-time offer. */
 export function SpotlightOnboarding() {
@@ -141,7 +110,7 @@ export function SpotlightOnboarding() {
               Skip
             </Button>
           </div>
-          <p className="text-[11.5px] text-faint">Skipping is fine: you can do it later in Settings › General.</p>
+          <p className="text-[11.5px] text-faint">Skipping is fine: you can do it later in Settings › This Mac.</p>
         </>
       )}
     </div>
@@ -168,7 +137,7 @@ export function SpotlightSuggestion() {
         <Button size="sm" variant="ghost" onClick={closeSpotlightSuggestion} data-testid="spotlight-suggestion-skip">
           Not now
         </Button>
-        <span className="text-[11px] text-faint">Fine to skip; it stays in Settings › General.</span>
+        <span className="text-[11px] text-faint">Fine to skip; it stays in Settings › This Mac.</span>
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-// Settings › Brands (docs/adr/brands.md): the brands agents build decks and documents with, the
+// Settings › Instructions › Look of your documents (docs/adr/brands.md): the brands agents build decks and documents with, the
 // default one, a new brand or editing one (its chat in the brand editor, where the user gives what
 // they have), and removing one. Decks made with a removed brand keep their copy.
 
@@ -40,12 +40,9 @@ export function BrandsSettings() {
     act("open the brand", async () => openBrandEditor(brand, await client.call("brands.edit", { id: brand.id })));
   return (
     <div className="flex flex-col gap-4" data-testid="brands-settings">
-      <div>
-        <div className="mb-1 font-medium text-fg">Brands</div>
-        <p className="text-[12px] leading-relaxed text-muted">
-          A brand gives the decks and documents agents make one look: colours, fonts, logos, tone and slide models. Each deck copies its brand, so changing a brand never changes a deck already made.
-        </p>
-      </div>
+      <p className="text-[12px] leading-relaxed text-muted">
+        A brand gives the decks and documents agents make one look: colors, fonts, logos, tone and slide models. Each deck copies its brand, so changing a brand never changes a deck already made.
+      </p>
       {brands && brands.brands.length > 0 && (
         <Field label="Default brand" hint="Chats build their decks and documents with it. With several brands, the agent asks which one before making a deck or a document.">
           <Select

@@ -1,5 +1,5 @@
 //! The macOS app menu, whose items show and catch the keys the UI acts on: the user's bindings
-//! (`[keyboard.bindings]`, sent by the UI) over the defaults, and none while Settings › Keyboard
+//! (`[keyboard.bindings]`, sent by the UI) over the defaults, and none while Settings › Appearance & keyboard
 //! records keys. A macOS menu takes its keys before the web view, so keys it kept would still act
 //! after a rebinding, and would be taken from the recorder. Linux has no menu: the UI's own
 //! shortcuts cover it.

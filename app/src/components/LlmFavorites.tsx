@@ -8,17 +8,14 @@ import { AgentIcon } from "./AgentIcon";
 import { ModelOptions, ModelSummary, OrderButtons } from "./ModelFields";
 import { Button, inputClass } from "./ui";
 
-export function LlmFavorites({ target, busy }: {
-  target: string | null;
-  busy: boolean;
-}) {
+/** The favorites, each with its effort and speed: Settings › Agents & models, and its order the picker's. */
+export function LlmFavorites({ busy }: { busy: boolean }) {
   const catalog = useApp((s) => s.models);
   const saved = useApp((s) => s.loadout);
   const [saving, setSaving] = useState(false);
   const [adding, setAdding] = useState(false);
   const [query, setQuery] = useState("");
-  const optionTarget = target === "favorite-effort" || target === "favorite-fast";
-  const [expanded, setExpanded] = useState(optionTarget ? 0 : -1);
+  const [expanded, setExpanded] = useState(-1);
   const entries = effectiveLoadout(saved, catalog);
   const hits = searchModels(catalog, query);
   const persist = async (next: LoadoutEntry[], open: number) => {
@@ -33,9 +30,9 @@ export function LlmFavorites({ target, busy }: {
     }
   };
   return (
-    <fieldset disabled={busy || saving} className="mt-2 min-w-0" data-testid="llm-favorites">
-      <div className="flex items-center justify-between" data-testid={optionTarget && (!saved || !entries.length) ? target : undefined}>
-        <h3 className="text-[13px] font-medium">Favorites</h3>
+    <fieldset disabled={busy || saving} className="min-w-0" data-testid="favorites">
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <p className="text-[12px] text-muted">Shortcuts in the model picker. Reordering won’t change your defaults.</p>
         <Button size="sm" variant="ghost" disabled={!saved || !catalog?.some(({ models }) => models.length)} onClick={() => {
           setQuery("");
           setAdding(!adding);
@@ -43,7 +40,6 @@ export function LlmFavorites({ target, busy }: {
           <Plus size={12} /> Add
         </Button>
       </div>
-      <p className="mb-2 mt-1 text-[12px] text-muted">Shortcuts in the model picker. Reordering won’t change your defaults.</p>
       {adding && (
         <div className="mb-2 space-y-2 rounded-lg border border-line p-3">
           <input aria-label="Search models to add" placeholder="Search models…" className={inputClass}

@@ -24,7 +24,7 @@ pub struct Catalogue {
     pub repository: &'static str,
     pub public_key: [u8; 32],
     /// Installed on first launch, from the bundled package or a download. When false, the
-    /// extension waits for Install in Settings › Extensions.
+    /// extension waits for Install in the extensions' window.
     pub installed_by_default: bool,
 }
 

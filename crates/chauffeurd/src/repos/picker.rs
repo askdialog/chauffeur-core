@@ -184,10 +184,10 @@ impl RepoRegistry {
             if !settings.github_sources && !super::is_main(&settings, owner) {
                 return Err(Error::BadRequest(match settings.forge {
                     Forge::Github => {
-                        "only the main GitHub owner is enabled: change Sources in Settings › GitHub"
+                        "only the main GitHub owner is enabled: turn on “Repos from all my accounts” in Settings › Code"
                             .into()
                     }
-                    Forge::Gitlab => "only the main GitLab group is enabled: change Sources in Settings › Workspaces".into(),
+                    Forge::Gitlab => "only the main GitLab group is enabled: turn on “Repos from all my accounts” in Settings › Code".into(),
                 }));
             }
         }

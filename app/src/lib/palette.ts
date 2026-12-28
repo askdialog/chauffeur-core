@@ -1,4 +1,4 @@
-// The user's terminal theme (Settings › Appearance, `terminal_theme`): the terminal takes its
+// The user's terminal theme (Settings › Appearance & keyboard, `terminal_theme`): the terminal takes its
 // colours, the code (Files editor, Diff, code in chats) its background, foreground and 16 ANSI
 // colours, mapped onto the syntax colours as terminal editors do. With `theme_interface`, the
 // interface too: its neutral colours and accent only, the colours that carry a meaning (errors,
@@ -91,12 +91,10 @@ export function isLight(background: string): boolean {
   return contrast(background, "#000000") > contrast(background, "#ffffff");
 }
 
-/** The hint under Settings › Appearance's "Also colour the interface": what it takes, or why it
- * cannot (no theme file yet, a light theme). */
-export function interfaceHint(themePath: string, palette: Palette | null | undefined): string {
-  if (!themePath) return "Choose a terminal theme file above first, such as pywal's ~/.cache/wal/colors.json: the interface takes its colours from it.";
-  if (palette && isLight(palette.background)) return "Ignored: this theme is light; Chauffeur's interface is dark only.";
-  return "Its background, panels, text and accent (its blue), text lightened where it would be hard to read; errors, diffs and statuses keep their colours.";
+/** Why the interface does not take the terminal's colours (no theme file yet, a light theme), if it does not. */
+export function interfaceHint(themePath: string, palette: Palette | null | undefined): string | undefined {
+  if (!themePath) return "Choose the terminal's colors first.";
+  if (palette && isLight(palette.background)) return "Not with this theme: it is light, and the app is dark only.";
 }
 
 function channels(hex: string): number[] {

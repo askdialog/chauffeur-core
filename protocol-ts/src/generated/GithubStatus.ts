@@ -35,6 +35,10 @@ download_size: number | null,
  */
 account: string | null, 
 /**
+ * GitHub did not answer: whether an account is connected is not known, and `account` is none.
+ */
+unanswered?: boolean, 
+/**
  * The organizations that account belongs to, by login.
  */
 organizations: Array<string>, 

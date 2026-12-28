@@ -211,13 +211,15 @@ impl Process {
     fn send(&self, frame: Frame) -> Result<()> {
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::Unavailable(
-                "The extension stopped; reinstall it in Settings → Extensions".into(),
+                "The extension stopped; reinstall it from Extensions, at the foot of the sidebar"
+                    .into(),
             ));
         }
         let input = self.input.lock().unwrap();
         let input = input.as_ref().ok_or_else(|| {
             Error::Unavailable(
-                "The extension stopped; reinstall it in Settings → Extensions".into(),
+                "The extension stopped; reinstall it from Extensions, at the foot of the sidebar"
+                    .into(),
             )
         })?;
         input.try_send(frame).map_err(|_| {

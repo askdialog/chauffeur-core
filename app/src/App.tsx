@@ -344,7 +344,7 @@ function ToastReport({ toast: t }: { toast: Toast }) {
         <button
           onClick={() => void sendToastReport(t.id, true)}
           className="text-faint underline-offset-2 hover:text-fg hover:underline"
-          title="Report every error from now on (Settings › General)"
+          title="Report every error from now on (Settings › About)"
           data-testid="toast-always-send"
         >
           Always send

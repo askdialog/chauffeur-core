@@ -58,7 +58,7 @@ export function WeeklyReviewRow() {
   const reviews = useApp((s) => s.reviews);
   const workspaces = useApp((s) => s.workspaces);
   const on = useApp((s) => s.dailyReview?.enabled);
-  // Read as the page opens, and again when the setting changes, here or in Settings: their next run goes with it.
+  // Read as the page opens, and again when the setting changes: their next run goes with it.
   useEffect(() => void loadReviews(), [on]);
   const now = new Date();
   return (
@@ -76,7 +76,7 @@ export function WeeklyReviewRow() {
         on={on ?? false}
         disabled={on === undefined}
         label="Review my sessions every day, and the week on Sunday"
-        title="Reviews your sessions every day at 18:00, and the week on Sunday. As in Settings › Daily review."
+        title="Reviews your sessions every day at 18:00, and the week on Sunday."
         onChange={setReviewsOn}
       />
     </Row>

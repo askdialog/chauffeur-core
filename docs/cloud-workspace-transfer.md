@@ -16,7 +16,7 @@ never replaced, started or stopped by this manager.
 
 ## Machines
 
-The machines a workspace can go to are declared in `settings.toml` (Settings → Transfer in the
+The machines a workspace can go to are declared in `settings.toml` (Settings › Connections in the
 app, decided with Justin 2026-10-26), or are [GCP workers](cloud-workers.md) Chauffeur created,
 named the same way:
 
@@ -166,7 +166,7 @@ for a transfer it never recorded.
 
 ## In the app
 
-- **Settings → Transfers** edits `[transfer]`: the controller's socket and one row per
+- **Settings › Connections** edits `[transfer]`: the controller's socket and one row per
   machine (name, socket), saved whole once a row has both.
 - A workspace's menu has **Transfer…** (a ready workspace that runs here) and, once it
   moved, **Bring back here**. The dialog lists the declared machines (or offers to open
@@ -303,10 +303,10 @@ agent signed in there is enough, Claude Code or Codex, whichever the chats use (
 Justin 2026-10-30, [ADR 0048](adr/0048-one-agent-signed-in-on-a-worker.md)): the driver asks the
 check about both agents with `sign_in_from_caller`, which lists the logged-out ones apart
 (`logged_out`). With both logged out, the transfer fails before anything stops, saying "no agent
-is signed in on w1: sign Claude Code or Codex in from Settings → Transfers (or `chauffeur worker
+is signed in on w1: sign Claude Code or Codex in from Settings › Connections (or `chauffeur worker
 login w1`)", and keeps `needs_login` (the worker and both agents). The app does not show that
 text: its notification, the transfer's header and the batch view say to sign one in, with "Open
-settings" (Settings → Transfers) and "Sign in to Codex on w1" per agent. Once one is signed in,
+settings" (Settings › Connections) and "Sign in to Codex on w1" per agent. Once one is signed in,
 the Mac's daemon resumes the transfer by itself, as Resume would. With one signed in, the
 transfer goes on, its log saying that the other agent's chats wait for a sign-in there.
 

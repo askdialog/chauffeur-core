@@ -49,7 +49,6 @@ function MobileAccess({ member }: { member: boolean }) {
   if (!member && !status?.managed) return <ComingSoon />;
   const hint = status && mobileSetupHint(status);
   return <div className="space-y-4" data-testid="mobile-settings">
-    <h3 className="text-sm font-medium text-fg">Your agents, wherever you are</h3>
     <p className="text-[12.5px] leading-relaxed text-muted">Connect your phone with a QR code and approve it on this computer. Conversations and commands stay encrypted from end to end.</p>
     {error && <p role="alert" className="text-xs text-red">{error}</p>}
     {status && <>

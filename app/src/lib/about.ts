@@ -1,4 +1,4 @@
-// What Chauffeur says of itself. Settings › About Chauffeur: the app's version, the daemon's, and a
+// What Chauffeur says of itself. Settings › About: the app's version, the daemon's, and a
 // newer published one; the app and its daemon differ after a partial install or a daemon left
 // running from an older build. The About window: this build, and where to read more.
 

@@ -10,8 +10,10 @@ existing dark surfaces, system typography, Lucide icons and restrained accent co
   secondary disclosure; a missing prerequisite explains what is needed.
 - A pending question needs room for its recent context. Fold the task list by default in a
   short chat pane or while input is pending, while keeping manual expansion available.
-- In Settings, keep search outside the scrolling section list. Its height is 32 px, with
-  12 px horizontal padding. Searching must not change its dimensions or show unrelated content.
+- In Settings, keep search above the pages. Its height is 32 px. Searching must not change its
+  dimensions or show unrelated content.
+- A setting is one line: its name, one sentence of a dozen words at most, its control. What takes
+  more opens in the page's place, with a way back. What few people change goes under Advanced.
 - Use the shared components in `app/src/components/ui.tsx` and theme tokens in `app/sdk/theme.css`.
   Keep spacing on the existing 4 px scale except where a compact control needs an optical adjustment.
 

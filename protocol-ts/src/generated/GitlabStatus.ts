@@ -34,6 +34,10 @@ download_size: number | null,
  */
 account: string | null, 
 /**
+ * GitLab did not answer: whether an account is connected is not known, and `account` is none.
+ */
+unanswered?: boolean, 
+/**
  * The connection under way, or the last one that failed.
  */
 connecting: GitlabConnecting | null, };

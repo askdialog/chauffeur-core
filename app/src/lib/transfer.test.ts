@@ -69,7 +69,7 @@ describe("transfer", () => {
         copy,
       ),
     ).toEqual({
-      text: "To transfer billing, sign Claude Code or Codex in on w1 from Settings → Transfers. The transfer then resumes by itself.",
+      text: "To transfer billing, sign Claude Code or Codex in on w1 from Settings › Connections. The transfer then resumes by itself.",
       failed: true,
     });
     expect(endedNotification(transfer({ phase: "cancelled" }), "billing", copy)).toBeNull();

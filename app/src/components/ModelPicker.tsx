@@ -3,7 +3,7 @@
 
 import type { AgentKind, AgentModel, LoadoutEntry } from "@chauffeur/protocol";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, GripVertical, Laptop, Plus, RefreshCw, Search, Settings2, Star, Workflow, X, Zap } from "lucide-react";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AGENT_NAMES,
@@ -42,6 +42,7 @@ export function ModelPicker({
   shortcuts = false,
   disabled = false,
   field = false,
+  inherited,
   offersUltracode = false,
   offersFast = true,
 }: {
@@ -49,6 +50,8 @@ export function ModelPicker({
   onChange: (choice: ModelChoice) => void;
   /** Shown as a form field (the settings) rather than the composer's compact button. */
   field?: boolean;
+  /** On the button in the model's place, while the choice is not this setting's own ("Same as new chats"). */
+  inherited?: string;
   /** Shows the Ultracode switch: the choice is one chat's, not a routine's or a setting. */
   offersUltracode?: boolean;
   offersFast?: boolean;
@@ -56,7 +59,7 @@ export function ModelPicker({
   lockedAgent?: AgentKind | null;
   /** Why the other agents' models cannot be picked; by default, a new chat would take them. */
   lockReason?: string;
-  /** Answers ⌃⌘1–9, ⌘⇧/ and ⌘⇧E unless a dialog it is not part of is open. */
+  /** Answers ⌃⌘1–9, ⌘⇧/ and ⌘⇧E closed too, unless a dialog it is not part of is open. */
   shortcuts?: boolean;
   disabled?: boolean;
 }) {
@@ -71,6 +74,11 @@ export function ModelPicker({
   );
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  /** Back to the button, unless a click elsewhere took the focus. */
+  const close = (refocus = true) => {
+    setOpen(false);
+    if (refocus) trigger.current?.focus();
+  };
   const model = findModel(catalog, value.agent, value.model);
   const effort = shownEffort(catalog, value);
 
@@ -86,7 +94,7 @@ export function ModelPicker({
   const latest = useRef({ loadout, value, catalog, pickEntry, toggleFast, onChange });
   latest.current = { loadout, value, catalog, pickEntry, toggleFast, onChange };
   useEffect(() => {
-    if (!shortcuts || disabled) return;
+    if (!(shortcuts || open) || disabled) return;
     const onKey = (event: KeyboardEvent) => {
       const pick = pressed(event, "model.pick");
       if (!pick && !pressed(event, "model.effort") && !pressed(event, "model.fast")) return;
@@ -108,7 +116,7 @@ export function ModelPicker({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [shortcuts, disabled]);
+  }, [shortcuts, open, disabled]);
 
   return (
     <>
@@ -121,6 +129,8 @@ export function ModelPicker({
           if (!open) loader.load(false);
         }}
         title={offersFast ? "Model, effort and speed" : "Model and effort"}
+        aria-haspopup="listbox"
+        aria-expanded={open}
         data-testid="model-picker"
         className={cx(
           "inline-flex items-center gap-1.5 rounded-md transition-colors disabled:opacity-50",
@@ -130,10 +140,14 @@ export function ModelPicker({
           open ? "bg-hover text-fg" : "text-muted hover:bg-hover hover:text-fg",
         )}
       >
-        <AgentIcon agent={value.agent} size={13} />
-        <span className="truncate text-fg">{modelName(catalog, value)}</span>
-        {effort && <span className="shrink-0 text-faint">{effortLabel(effort)}</span>}
-        {value.fast && <Zap size={11} className="shrink-0 text-accent" fill="currentColor" />}
+        {inherited ? <span className="truncate text-fg">{inherited}</span> : (
+          <>
+            <AgentIcon agent={value.agent} size={13} />
+            <span className="truncate text-fg">{modelName(catalog, value)}</span>
+            {effort && <span className="shrink-0 text-faint">{effortLabel(effort)}</span>}
+            {value.fast && <Zap size={11} className="shrink-0 text-accent" fill="currentColor" />}
+          </>
+        )}
         {offersUltracode && value.ultracode && <Workflow size={11} aria-label="Ultracode" className="shrink-0 text-accent" />}
         <ChevronDown size={12} className={cx("shrink-0 text-faint", field && "ml-auto")} />
       </button>
@@ -148,15 +162,15 @@ export function ModelPicker({
           offersUltracode={offersUltracode}
           onPickEntry={(entry) => {
             pickEntry(entry);
-            setOpen(false);
+            close();
           }}
           onPickModel={(agent, picked) => {
             onChange(withModel(value, agent, picked));
-            setOpen(false);
+            close();
           }}
           onChange={onChange}
           onToggleFast={offersFast ? toggleFast : undefined}
-          onClose={() => setOpen(false)}
+          onClose={close}
         />
       )}
     </>
@@ -195,7 +209,7 @@ function PickerPopover({
   onPickModel: (agent: AgentKind, model: AgentModel) => void;
   onChange: (choice: ModelChoice) => void;
   onToggleFast?: () => void;
-  onClose: () => void;
+  onClose: (refocus?: boolean) => void;
 }) {
   const catalog = useCatalog();
   const loader = useCatalogLoader();
@@ -210,14 +224,21 @@ function PickerPopover({
   const [query, setQuery] = useState("");
   const [browsing, setBrowsing] = useState<"all" | "local" | null>(null);
   const [editing, setEditing] = useState(false);
-  const [effortOpen, setEffortOpen] = useState(false);
+  /** The levels, under the pointer or where the keyboard went. */
+  const [effortOpen, setEffortOpen] = useState<false | "hover" | "keys">(false);
   // Opens on the loadout entry in use.
   const [highlight, setHighlight] = useState(() => Math.max(0, loadout.findIndex((entry) => isEntry(catalog, entry, value))));
   const [drag, setDrag] = useState<{ from: number; over: number } | null>(null);
   const panel = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
-  const effortRow = useRef<HTMLDivElement>(null);
+  const effortRow = useRef<HTMLButtonElement>(null);
+  const list = useId();
+  /** The keyboard that was in the levels goes back to their line. */
+  const closeEffort = () => {
+    if (document.activeElement?.closest("[data-efforts]")) effortRow.current?.focus();
+    setEffortOpen(false);
+  };
   const position = usePopoverPosition(anchor, WIDTH, 380);
 
   const searching = browsing !== null || query.trim() !== "";
@@ -260,7 +281,7 @@ function PickerPopover({
       const target = event.target as Node;
       if (panel.current?.contains(target) || anchor.current?.contains(target)) return;
       if ((target as Element).closest?.("[data-popover]")) return;
-      onClose();
+      onClose(false);
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
@@ -281,9 +302,15 @@ function PickerPopover({
 
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const step = event.key === "ArrowDown" ? 1 : -1;
-      if (rows.length > 0) setHighlight((h) => (h + step + rows.length) % rows.length);
+      search.current?.focus();
+      if (rows.length > 0) {
+        const next = (highlight + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
+        setHighlight(next);
+        document.getElementById(`${list}-${next}`)?.scrollIntoView({ block: "nearest" });
+      }
     } else if (event.key === "Enter") {
+      // Elsewhere than in the search, it presses the button it is on.
+      if (event.target !== search.current) return event.stopPropagation();
       activate(rows[highlight]);
     } else {
       return;
@@ -297,7 +324,7 @@ function PickerPopover({
   // around the picker leaves Escape to it, and a chat does not take it as an interrupt.
   const escape = useRef(() => {});
   escape.current = () => {
-    if (effortOpen) setEffortOpen(false);
+    if (effortOpen) closeEffort();
     else if (query) setQuery("");
     else if (browsing) setBrowsing(null);
     else onClose();
@@ -345,6 +372,10 @@ function PickerPopover({
     setDrag(null);
   };
 
+  /** A line of the list that is no model: as they are, gone through from the search. */
+  const inList = (i: number) => ({
+    id: `${list}-${i}`, role: "option", tabIndex: -1, active: highlight === i, onMouseMove: () => highlight !== i && setHighlight(i),
+  });
   const efforts = model?.efforts ?? [];
   const ultracode = supportsUltracode(value.agent, model);
   const effort = shownEffort(catalog, value);
@@ -353,6 +384,7 @@ function PickerPopover({
     <div
       ref={panel}
       data-popover
+      role="group"
       aria-label="Choose a model"
       onKeyDown={onKeyDown}
       className="fixed z-[60] flex flex-col overflow-hidden rounded-xl border border-line-strong bg-sidebar p-1.5 text-[13px] shadow-2xl shadow-black/70"
@@ -378,6 +410,11 @@ function PickerPopover({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search models…"
+            role="combobox"
+            aria-label="Search models"
+            aria-expanded
+            aria-controls={list}
+            aria-activedescendant={rows[highlight] && `${list}-${highlight}`}
             className="h-full min-w-0 flex-1 bg-transparent text-[12.5px] text-fg placeholder:text-faint focus:outline-none"
             data-testid="model-search"
           />
@@ -395,13 +432,17 @@ function PickerPopover({
         </div>
 
         <div
+          id={list}
+          role={rows.length > 0 ? "listbox" : undefined}
+          aria-label="Models"
           className="min-h-0 flex-1 overflow-y-auto py-1"
           onPointerMove={moveDrag}
           onPointerUp={endDrag}
-          onMouseEnter={() => setEffortOpen(false)}
+          onMouseEnter={closeEffort}
         >
           {searching ? (
             <SearchResults
+              list={list}
               rows={rows}
               highlight={highlight}
               setHighlight={setHighlight}
@@ -425,12 +466,14 @@ function PickerPopover({
                     ref={(el) => {
                       rowRefs.current[row.index] = el;
                     }}
+                    id={`${list}-${i}`}
                     role="option"
                     aria-selected={active}
                     aria-disabled={!enabled}
                     title={enabled ? undefined : (lockReason ?? `Start a new chat to use ${AGENT_NAMES[row.entry.agent]}`)}
                     onMouseDown={(e) => e.preventDefault()}
-                    onMouseEnter={() => setHighlight(i)}
+                    // Not `onMouseEnter`: the list scrolled by the keyboard under a still mouse is no hover.
+                    onMouseMove={() => highlight !== i && setHighlight(i)}
                     onClick={() => !drag && activate(row)}
                     className={cx(
                       "group mx-1 flex h-9 items-center gap-2 rounded-md pr-2.5 pl-1",
@@ -475,7 +518,7 @@ function PickerPopover({
               }
               if (row.kind === "add") {
                 return (
-                  <MenuRow key="add" active={highlight === i} onHover={() => setHighlight(i)} onClick={() => activate(row)}>
+                  <MenuRow key="add" {...inList(i)} onClick={() => activate(row)}>
                     <Plus size={13} className="ml-5 text-faint" />
                     <span className="text-muted">Add {modelName(catalog, value)}{effort ? ` ${effortLabel(effort)}` : ""}</span>
                   </MenuRow>
@@ -485,8 +528,7 @@ function PickerPopover({
                 return (
                   <MenuRow
                     key="local"
-                    active={highlight === i}
-                    onHover={() => setHighlight(i)}
+                    {...inList(i)}
                     onClick={() => activate(row)}
                     title="Models that run on this machine: no network, nothing leaves it"
                   >
@@ -497,7 +539,7 @@ function PickerPopover({
                 );
               }
               return (
-                <MenuRow key="browse" active={highlight === i} onHover={() => setHighlight(i)} onClick={() => activate(row)}>
+                <MenuRow key="browse" {...inList(i)} onClick={() => activate(row)}>
                   <span className="ml-5 text-muted">All models</span>
                   <ChevronRight size={13} className="ml-auto text-faint" />
                 </MenuRow>
@@ -508,34 +550,39 @@ function PickerPopover({
 
         {!searching && (
           <div className="shrink-0 border-t border-line py-1">
-            <div ref={effortRow}>
-              <MenuRow
-                disabled={efforts.length === 0}
-                active={effortOpen}
-                onHover={() => efforts.length > 0 && setEffortOpen(true)}
-                onClick={() => setEffortOpen(true)}
-                title={efforts.length === 0 ? `${model?.name ?? "This model"} has no effort levels` : undefined}
-              >
-                <span className="text-fg">Effort</span>
-                <span className="ml-auto text-muted">{effort ? effortLabel(effort) : "Default"}</span>
-                <ChevronRight size={13} className="text-faint" />
-              </MenuRow>
-            </div>
+            <MenuRow
+              ref={effortRow}
+              disabled={efforts.length === 0}
+              active={!!effortOpen}
+              aria-expanded={!!effortOpen}
+              onMouseEnter={() => efforts.length > 0 && !effortOpen && setEffortOpen("hover")}
+              // Without a mouse: Enter or Space.
+              onClick={(event) => setEffortOpen(event.detail === 0 ? "keys" : "hover")}
+              title={efforts.length === 0 ? `${model?.name ?? "This model"} has no effort levels` : undefined}
+              data-testid="model-effort"
+            >
+              <span className="text-fg">Effort</span>
+              <span className="ml-auto text-muted">{effort ? effortLabel(effort) : "Default"}</span>
+              <ChevronRight size={13} className="text-faint" />
+            </MenuRow>
             {effortOpen && efforts.length > 0 && (
               <EffortMenu
                 panel={panel}
                 row={effortRow}
                 efforts={efforts}
                 current={effort}
+                entered={effortOpen === "keys"}
                 onPick={(level) => {
                   onChange({ ...value, effort: level });
-                  setEffortOpen(false);
+                  closeEffort();
                 }}
               />
             )}
             {onToggleFast && (
               <MenuRow
-                onHover={() => setEffortOpen(false)}
+                role="switch"
+                aria-checked={value.fast && !!model?.supports_fast}
+                onMouseEnter={closeEffort}
                 disabled={!model?.supports_fast}
                 onClick={onToggleFast}
                 title={model?.supports_fast ? "Faster responses, more usage" : `${model?.name ?? "This model"} has no fast mode`}
@@ -549,7 +596,9 @@ function PickerPopover({
             )}
             {offersUltracode && value.agent === "claude" && (
               <MenuRow
-                onHover={() => setEffortOpen(false)}
+                role="switch"
+                aria-checked={ultracode && !!value.ultracode}
+                onMouseEnter={closeEffort}
                 disabled={!ultracode}
                 onClick={() => onChange({ ...value, ultracode: !value.ultracode })}
                 title={
@@ -593,6 +642,7 @@ function PickerPopover({
 }
 
 function SearchResults({
+  list,
   rows,
   highlight,
   setHighlight,
@@ -604,6 +654,8 @@ function SearchResults({
   toggleStar,
   loading,
 }: {
+  /** What the lines' ids start with. */
+  list: string;
   rows: Row[];
   highlight: number;
   setHighlight: (index: number) => void;
@@ -656,12 +708,13 @@ function SearchResults({
           <div key={`${row.agent}:${row.model.id}`}>
             {header}
             <div
+              id={`${list}-${i}`}
               role="option"
               aria-selected={active}
               aria-disabled={!enabled}
               title={enabled ? row.model.description : (lockReason ?? `Start a new chat to use ${AGENT_NAMES[row.agent]}`)}
               onMouseDown={(e) => e.preventDefault()}
-              onMouseEnter={() => setHighlight(i)}
+              onMouseMove={() => highlight !== i && setHighlight(i)}
               onClick={() => activate(row)}
               className={cx(
                 "group mx-1 flex items-center gap-2 rounded-md px-2.5 py-1.5",
@@ -708,14 +761,32 @@ function EffortMenu({
   row,
   efforts,
   current,
+  entered,
   onPick,
 }: {
   panel: React.RefObject<HTMLDivElement | null>;
-  row: React.RefObject<HTMLDivElement | null>;
+  row: React.RefObject<HTMLButtonElement | null>;
   efforts: string[];
   current: string | null;
+  /** The keyboard goes in it. */
+  entered: boolean;
   onPick: (effort: string) => void;
 }) {
+  const levels = useRef<HTMLDivElement>(null);
+  // Once placed: an element still hidden cannot take the focus.
+  useEffect(() => {
+    if (!entered) return;
+    const frame = requestAnimationFrame(() => (levels.current?.querySelector<HTMLElement>("[aria-pressed=true]") ?? levels.current?.querySelector("button"))?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [entered]);
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const all = [...event.currentTarget.querySelectorAll("button")];
+    const at = all.findIndex((level) => level === document.activeElement);
+    all[(at + (event.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
+  };
   const [style, setStyle] = useState<React.CSSProperties>({ visibility: "hidden" });
   useLayoutEffect(() => {
     const box = panel.current?.getBoundingClientRect();
@@ -729,12 +800,17 @@ function EffortMenu({
   }, [panel, row, efforts.length]);
   return createPortal(
     <div
+      ref={levels}
+      role="group"
+      aria-label="Effort"
+      onKeyDown={onKeyDown}
       data-popover
+      data-efforts
       className="fixed z-[61] rounded-xl border border-line-strong bg-raised p-1.5 text-[13px] shadow-2xl shadow-black/70"
       style={style}
     >
       {efforts.map((level) => (
-        <MenuRow key={level} onClick={() => onPick(level)}>
+        <MenuRow key={level} aria-pressed={level === current} onClick={() => onPick(level)}>
           <span className={level === current ? "text-fg" : "text-muted"}>{effortLabel(level)}</span>
           {level === current && <Check size={13} className="ml-auto text-fg" />}
         </MenuRow>
@@ -744,37 +820,22 @@ function EffortMenu({
   );
 }
 
-function MenuRow({
-  children,
-  onClick,
-  onHover,
-  active,
-  disabled,
-  title,
-}: {
-  children: ReactNode;
-  onClick: () => void;
-  onHover?: () => void;
-  active?: boolean;
-  disabled?: boolean;
-  title?: string | undefined;
-}) {
+/** Disabled, its title still says why. */
+function MenuRow({ active, disabled, onClick, ...button }: ComponentProps<"button"> & { active?: boolean }) {
   return (
-    <div
-      role="button"
+    <button
+      type="button"
+      tabIndex={disabled ? -1 : undefined}
       aria-disabled={disabled}
-      title={title}
       onMouseDown={(e) => e.preventDefault()}
-      onMouseEnter={onHover}
-      onClick={() => !disabled && onClick()}
+      onClick={(event) => !disabled && onClick?.(event)}
       className={cx(
-        "mx-1 flex h-8 items-center gap-2 rounded-md px-2.5",
+        "mx-1 flex h-8 w-[calc(100%-0.5rem)] items-center gap-2 rounded-md px-2.5 text-left",
         disabled ? "opacity-40" : "hover:bg-hover",
         active && !disabled && "bg-hover",
       )}
-    >
-      {children}
-    </div>
+      {...button}
+    />
   );
 }
 

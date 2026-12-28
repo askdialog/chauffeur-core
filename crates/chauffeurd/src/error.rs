@@ -17,6 +17,9 @@ pub enum Error {
     BadRequestWith(String, serde_json::Value),
     #[error("{0}")]
     Unavailable(String),
+    /// A service refuses the credentials the user gave Chauffeur for it: they give others.
+    #[error("{0}")]
+    Unauthorized(String),
     /// The system keyring holds what was asked but stays locked: the user unlocks it and retries.
     #[error("{0}")]
     Locked(String),
@@ -49,6 +52,7 @@ impl Error {
             Error::Conflict(_) | Error::ConflictWith(..) => codes::CONFLICT,
             Error::BadRequest(_) | Error::BadRequestWith(..) => codes::BAD_REQUEST,
             Error::Unavailable(_) => codes::UNAVAILABLE,
+            Error::Unauthorized(_) => codes::UNAUTHORIZED,
             Error::Locked(_) => codes::LOCKED,
             Error::Internal(_) => codes::INTERNAL,
             Error::Remote(error) => return error.clone(),

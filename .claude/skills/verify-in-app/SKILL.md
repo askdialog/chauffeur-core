@@ -5,7 +5,7 @@ description: See a change of Chauffeur working in the app, on a throwaway daemon
 
 # Verify a change in the app
 
-Tests prove the logic; a UI change is done once it was seen. Never point the dev app or a script at the user's `~/.chauffeur`: it holds their real workspaces and chats, and some actions write (marking a workspace read, renaming, archiving). Nor at their `~/.claude` and `~/.codex`: Apply, on a proposal of a review, and Settings › Global instructions write there, whatever the daemon.
+Tests prove the logic; a UI change is done once it was seen. Never point the dev app or a script at the user's `~/.chauffeur`: it holds their real workspaces and chats, and some actions write (marking a workspace read, renaming, archiving). Nor at their `~/.claude` and `~/.codex`: Apply, on a proposal of a review, and Settings › Instructions write there, whatever the daemon.
 
 ## 1. A throwaway daemon
 

@@ -108,7 +108,7 @@ export async function correctInstructions(routine: RoutineInfo, message: string)
   return true;
 }
 
-/** Switches the daily and weekly reviews on or off, as Settings › Daily review does. */
+/** Switches the daily and weekly reviews on or off, as their own settings do (`ReviewSettings`). */
 export async function setReviewsOn(enabled: boolean) {
   try {
     // The setting is written whole: another window may have changed the rest of it since.

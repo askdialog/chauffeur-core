@@ -338,7 +338,7 @@ on src new --name talky >/dev/null
 on src chat talky --agent codex >/dev/null
 if on src cloud transfer talky --to w1 2>"$T/refused"; then echo "a workspace moved to a worker with no agent signed in"; exit 1; fi
 grep -q "w1 cannot take talky yet; nothing was stopped" "$T/refused"
-grep -q "no agent is signed in on w1: sign Claude Code or Codex in from Settings → Transfers" "$T/refused"
+grep -q "no agent is signed in on w1: sign Claude Code or Codex in from Settings › Connections" "$T/refused"
 refute grep -q "codex login" "$T/refused"
 on src --json cloud transfer talky --status | python3 -c '
 import sys, json

@@ -4,11 +4,11 @@ import { Plus, X } from "lucide-react";
 import { transferCopy } from "@/lib/transfer";
 import { Button, cx, Field, IconButton, inputClass } from "./ui";
 
-// In-memory drafts survive switching settings sections; each daemon's file owns its draft.
+// In-memory drafts survive leaving the panel; each daemon's file owns its draft.
 const drafts = new Map<string, { controller: string; rows: TransferMachine[] }>();
 const cloudDrafts = new Map<string, WorkerConfiguration>();
 
-/** Settings → Transfers: `[transfer]`, the controller's socket and the machines, saved whole. */
+/** Settings › Connections › Other machines: `[transfer]`, the controller's socket and the machines, saved whole. */
 export function TransferSettings({
   settings,
   update,
@@ -51,12 +51,8 @@ export function TransferSettings({
     if (event.key === "Enter") save({});
   };
   return (
-    <section className="space-y-4" data-testid="transfer-settings">
-      <CloudConfiguration settings={settings} update={update} busy={busy} french={french} />
-      <div>
-        <h3 className="text-sm font-medium text-fg">{copy.section}</h3>
-        <p className="mt-2 text-[12.5px] leading-relaxed text-muted">{copy.intro}</p>
-      </div>
+    <section className="space-y-4" data-testid="transfer-machines-settings">
+      <p className="text-[12.5px] leading-relaxed text-muted">{copy.intro}</p>
       <details open={saved.controller.trim().length > 0}>
         <summary className="cursor-pointer text-[12px] text-muted">{copy.controller}</summary>
         <Field label={copy.controller}>
@@ -132,9 +128,11 @@ export function TransferSettings({
   );
 }
 
-function CloudConfiguration({ settings, update, busy, french }: {
-  settings: AppSettings; update: (change: SettingsUpdate) => Promise<boolean>; busy: boolean; french: boolean;
+/** The Google Cloud project the cloud machines are made in. */
+export function CloudConfiguration({ settings, update, busy }: {
+  settings: AppSettings; update: (change: SettingsUpdate) => Promise<boolean>; busy: boolean;
 }) {
+  const french = navigator.language.startsWith("fr");
   const saved = settings.workers;
   const [draft, setDraft] = useState<WorkerConfiguration>(() => cloudDrafts.get(settings.file) ?? saved ?? { project: "", zone: "europe-west9-a" });
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
@@ -144,7 +142,6 @@ function CloudConfiguration({ settings, update, busy, french }: {
   }, [draft, dirty, settings.file]);
   if (!saved) return <p className="text-attention">{french ? "Mettez Chauffeur à jour pour configurer Cloud ici." : "Update Chauffeur to configure Cloud here."}</p>;
   return <div className="space-y-3 border-b border-line pb-4" data-testid="cloud-configuration">
-    <h3 className="text-sm font-medium text-fg">{french ? "Cloud géré" : "Managed Cloud"}</h3>
     <p className="text-[12.5px] leading-relaxed text-muted">{french ? "Choisissez le projet de votre compte Google Cloud. L’enregistrement ne crée aucune VM ; le coût est présenté avant chaque transfert." : "Choose the project for your Google Cloud account. Saving creates no VM; the estimated cost is shown before each transfer."}</p>
     <Field label={french ? "Identifiant du projet Google Cloud" : "Google Cloud project ID"}>
       <input className={inputClass} value={draft.project} placeholder="my-project" disabled={busy} spellCheck={false} onChange={(event) => setDraft({ ...draft, project: event.target.value })} data-testid="worker-project" />

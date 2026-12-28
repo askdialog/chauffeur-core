@@ -1,4 +1,4 @@
-// Debug mode in Settings › General (docs/adr/debug-mode-and-logs-export.md): the daemon stores
+// Debug mode in Settings › About (docs/adr/debug-mode-and-logs-export.md): the daemon stores
 // when it ends; it is on while that time is ahead.
 
 /** "On until 14:05" today, "On until Dec 3, 14:05" another day; null while off. */

@@ -130,6 +130,12 @@ impl Linear {
             .await
             .map_err(|e| Error::Unavailable(format!("Linear: {e}")))?;
         let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(Error::Unauthorized(
+                "Linear refuses the API key: give another one in Settings › Connections, or run `chauffeur linear login`"
+                    .into(),
+            ));
+        }
         let body: Value = response
             .json()
             .await
@@ -1030,6 +1036,37 @@ pub fn briefing_sections(text: &str, identifiers: &[String]) -> HashMap<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chauffeur_protocol::rpc::codes;
+
+    #[tokio::test]
+    async fn a_key_linear_refuses_is_told_from_linear_not_answering() {
+        use axum::http::StatusCode;
+        let root = tempfile::tempdir().unwrap();
+        let dir = |name: &str| root.path().join(name);
+        let paths = crate::paths::Paths::new(dir("home"), dir("workspaces"), dir("repos"));
+        let linear = Linear::new(Secrets::for_paths(&paths));
+        linear.save_key("lin_api_revoked").unwrap();
+        // As Linear answers a key it does not know, then an outage.
+        for (status, body, code) in [
+            (
+                StatusCode::UNAUTHORIZED,
+                json!({ "errors": [{ "message": "Authentication required, not authenticated" }] }),
+                codes::UNAUTHORIZED,
+            ),
+            (
+                StatusCode::OK,
+                json!({ "errors": [{ "message": "Linear is down" }] }),
+                codes::UNAVAILABLE,
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            linear.set_endpoint(&format!("http://{}", listener.local_addr().unwrap()));
+            let app =
+                axum::Router::new().fallback(move || async move { (status, axum::Json(body)) });
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            assert_eq!(linear.viewer().await.unwrap_err().to_rpc().code, code);
+        }
+    }
 
     #[test]
     fn my_projects_are_those_i_lead_belong_to_or_have_an_issue_in() {

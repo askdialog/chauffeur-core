@@ -28,7 +28,7 @@ async function fakeDaemon(state: () => GlobalInstructions, onChange: (params: In
   });
 }
 
-domTest("Settings › Global instructions shows both files in three parts and shares one agent's instruction with the other", file, async ({ render, click, until }) => {
+domTest("Settings › Instructions shows both files in three parts and shares one agent's instruction with the other", file, async ({ render, click, until }) => {
   const { GlobalInstructionsSettings } = await import("./GlobalInstructionsSettings");
   let all = shown();
   const sent: InstructionChangeParams[] = [];
@@ -115,7 +115,7 @@ domTest("adding to one agent sends its file only, and the arrow keys choose wher
   }
 });
 
-domTest("Settings › Global instructions offers no change to a file it cannot read, and says why", file, async ({ render, until }) => {
+domTest("Settings › Instructions offers no change to a file it cannot read, and says why", file, async ({ render, until }) => {
   const { GlobalInstructionsSettings } = await import("./GlobalInstructionsSettings");
   const all: GlobalInstructions = {
     claude: { agent: "claude", path: "~/.claude/CLAUDE.md", problem: "~/.claude/CLAUDE.md is a symbolic link: Chauffeur changes only a regular file" },

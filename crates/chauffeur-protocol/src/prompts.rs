@@ -1,5 +1,5 @@
 //! The user's saved prompts (docs/adr/saved-prompts.md): one Markdown file per prompt in
-//! `~/.chauffeur/prompts/`, managed in Settings › Prompts.
+//! `~/.chauffeur/prompts/`, managed in Settings › Instructions.
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 

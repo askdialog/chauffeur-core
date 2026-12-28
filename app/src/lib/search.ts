@@ -100,7 +100,7 @@ export function semanticLine(status: SearchStatus): { text: string; action: "dow
     case "disabled":
       return { text: "Keywords only: search by meaning is off.", action: "settings" };
     case "no_ollama":
-      return { text: "Keywords only: search by meaning needs Ollama, installed from Settings › Local models.", action: "settings" };
+      return { text: "Keywords only: search by meaning needs Ollama, installed from Settings › Agents & models.", action: "settings" };
     case "no_model":
       return { text: `Keywords only: search by meaning needs ${status.model}${size ? ` (${size})` : ""}.`, action: "download" };
     case "starting":

@@ -75,7 +75,7 @@ fn pmset(d: &Daemon, args: &[&str]) -> Result<()> {
         .map_err(anyhow::Error::from)?;
     if !output.status.success() {
         return Err(Error::Unavailable(format!(
-            "Could not schedule the daily review wake: {}; enable scheduled wake in Settings > Sleep",
+            "Could not schedule the daily review wake: {}; turn “Wake the Mac for it” on again in Automations › Reviews › Settings",
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }

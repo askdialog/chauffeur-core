@@ -1,4 +1,4 @@
-// Settings → Transfers, GCP workers: the daemon creates, installs and deletes them in the
+// Settings › Connections › Cloud machine: the daemon creates, installs and deletes them in the
 // background; this section lists them, read again while one changes, and asks before anything
 // that costs or deletes.
 import type { AgentUsage, WorkerInfo, WorkersResult } from "@chauffeur/protocol";

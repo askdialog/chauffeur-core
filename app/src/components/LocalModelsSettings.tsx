@@ -7,7 +7,7 @@ import { installLabel, isEmbeddingModel, pullLabel, pullPercent, sizeLabel, SUGG
 import { labelOf } from "@/lib/shortcuts";
 import { Button, inputClass } from "./ui";
 
-/** Settings › Local models (story 52): Ollama's state, its models by what they serve (chats, search), downloads and deletes. */
+/** Settings › Agents & models › Models on this Mac (story 52): Ollama's state, its models by what they serve (chats, search), downloads and deletes. */
 export function LocalModelsSettings() {
   const [status, setStatus] = useState<OllamaStatus | null>(null);
   const [name, setName] = useState("");
@@ -98,12 +98,9 @@ export function LocalModelsSettings() {
 
   return (
     <div className="space-y-4" data-testid="local-models-settings">
-      <div>
-        <div className="mb-1 font-medium text-fg">Local models</div>
-        <p className="text-[12px] leading-relaxed text-muted">
-          They run on this Mac, through Ollama: they work without the network, and nothing you write leaves it. Two things use them: chats and the search.
-        </p>
-      </div>
+      <p className="text-[12px] leading-relaxed text-muted">
+        They run on this Mac, through Ollama: they work without the network, and nothing you write leaves it. Two things use them: chats and the search.
+      </p>
       {status && (
         <div role="status" data-testid="ollama-state" className="text-[12px] text-muted">
           {!status.executable ? (
