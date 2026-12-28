@@ -246,6 +246,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A run says what it did, and starts once the Mac is awake](a-run-says-what-it-did.md) | 2026-12-28 | accepted |
 | [An extension has its page, asks the user's agent, and hands results to a chat](extension-pages.md) | 2026-12-28 | accepted |
 | [After an update, an extension that can no longer run gives way to the one Chauffeur brings](extensions-after-a-chauffeur-update.md) | 2026-12-28 | accepted |
+| [Files from the phone](files-from-the-phone.md) | 2026-12-28 | accepted |
 | [The first launch takes three steps, and ends on a first answer](first-launch-in-three-steps.md) | 2026-12-28 | accepted |
 | [What an agent did not get goes with the next message, or on "Try again", never by itself](messages-an-agent-did-not-get.md) | 2026-12-28 | accepted |
 | [The phone is for everyone](phone-for-everyone.md) | 2026-12-28 | accepted |

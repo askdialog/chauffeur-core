@@ -934,6 +934,9 @@ pub struct LoadoutEntry {
 #[ts(export)]
 #[ts(optional_fields)]
 pub struct ImageInput {
+    /// A completed attachment.upload, instead of data or path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<String>,
     /// The name it is shown under, e.g. `Screenshot 2026-10-13 at 10.27.png`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,

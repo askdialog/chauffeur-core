@@ -3874,6 +3874,7 @@ async fn trying_again_gives_exactly_what_did_not_go_with_its_files_and_nothing_t
     let file = f.root.join("trace.txt");
     std::fs::write(&file, "boom").unwrap();
     let file = ImageInput {
+        upload: None,
         name: None,
         media_type: None,
         data: None,
@@ -3940,6 +3941,7 @@ async fn a_message_sent_again_word_for_word_goes_once() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, holds).unwrap();
         let file = ImageInput {
+            upload: None,
             name: None,
             media_type: None,
             data: None,
@@ -33106,4 +33108,160 @@ google_client_secret = "test"
             )
             .is_err()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_phone_sends_a_photo_once_and_reads_it_after_archive() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use tokio::net::UnixStream;
+    use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+
+    async fn request(
+        socket: &mut WebSocketStream<UnixStream>,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let call = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+        socket.send(Message::text(call.to_string())).await.unwrap();
+        let reply = socket.next().await.unwrap().unwrap();
+        serde_json::from_slice(&reply.into_data()).unwrap()
+    }
+
+    let fixture = fixture(47850);
+    let daemon = &fixture.daemon;
+    daemon.chats.sidecar.use_binary(fake_sidecar(
+        &fixture.root,
+        &fixture.root.join("sidecar.log"),
+    ));
+    let workspace = new_workspace(daemon, "photo").await;
+    let chat = new_chat(daemon, &workspace).await.id;
+    let server = tokio::spawn(chauffeurd::server::serve(daemon.clone()));
+    eventually("the phone socket", || daemon.paths.socket.exists()).await;
+    let stream = UnixStream::connect(&daemon.paths.socket).await.unwrap();
+    let (mut phone, _) = tokio_tungstenite::client_async("ws://localhost/ws?client=phone", stream)
+        .await
+        .unwrap();
+    let upload = uuid::Uuid::now_v7();
+    let send = json!({
+        "chat": chat, "client_id": uuid::Uuid::now_v7(), "text": "",
+        "images": [{"upload":upload, "name":"file.txt", "media_type":"text/plain"}]
+    });
+    let mut photo = b"GIF89a".to_vec();
+    photo.resize((256 << 10) + 1, 42);
+    for (offset, bytes) in [(0, &photo[..6]), (6, &photo[6..])] {
+        let refused = request(&mut phone, "chat.send_confirmed", send.clone()).await;
+        assert!(refused["error"]["message"].is_string(), "{refused}");
+        assert!(
+            chauffeurd::chat_sends::receipts(&daemon.store, &chat)
+                .unwrap()
+                .is_empty()
+        );
+        let piece = json!({
+            "upload":upload, "size":photo.len(), "offset":offset, "data":STANDARD.encode(bytes)
+        });
+        let reply = request(&mut phone, "attachment.upload", piece).await;
+        assert_eq!(reply["result"]["received"], offset + bytes.len(), "{reply}");
+    }
+    for _ in 0..2 {
+        let reply = request(&mut phone, "chat.send_confirmed", send.clone()).await;
+        assert_eq!(reply["result"]["id"], chat, "{reply}");
+    }
+    assert_eq!(messages_of(daemon, &chat).len(), 1);
+    let folder = chauffeurd::attachments::dir(&daemon.workspaces.row(&workspace).unwrap().path);
+    let files: Vec<_> = folder
+        .read_dir()
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1);
+    assert_eq!(std::fs::read(&files[0]).unwrap(), photo);
+    let file = files[0].file_name().unwrap().to_str().unwrap();
+    let read = |offset| json!({"workspace":workspace,"file":file,"offset":offset});
+    let info: Value =
+        serde_json::from_slice(&std::fs::read(&daemon.paths.daemon_info).unwrap()).unwrap();
+    let port = &info["port"];
+    let token = std::fs::read_to_string(&daemon.paths.token).unwrap();
+    let http = reqwest::Client::new();
+    let fetch = |name: &str| {
+        http.get(format!(
+            "http://127.0.0.1:{port}/attachments/{workspace}/{name}"
+        ))
+        .bearer_auth(token.trim())
+        .send()
+    };
+    std::os::unix::fs::symlink(&files[0], folder.join("link.gif")).unwrap();
+    assert_eq!(fetch("link.gif").await.unwrap().status(), 404);
+    let link = json!({"workspace":workspace,"file":"link.gif","offset":0});
+    assert!(request(&mut phone, "attachment.read", link).await["error"].is_object());
+    let first = request(&mut phone, "attachment.read", read(0)).await;
+    assert_eq!(first["result"]["mime"], "image/gif", "{first}");
+    assert_eq!(first["result"]["total"], photo.len());
+    assert_eq!(
+        first["result"]["base64"],
+        STANDARD.encode(&photo[..256 << 10])
+    );
+    end_turn(daemon, &chat);
+    daemon.workspaces.archive(&workspace, true).await.unwrap();
+    assert!(!folder.exists());
+    let last = request(&mut phone, "attachment.read", read(256 << 10)).await;
+    assert_eq!(last["result"]["base64"], STANDARD.encode([42]), "{last}");
+    assert_eq!(fetch(file).await.unwrap().bytes().await.unwrap(), photo);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_phone_sends_a_photo_to_another_daemon_and_reads_it_there() {
+    use serde_json::json;
+    let here = fixture(47870);
+    let there = fixture(47890);
+    let local = &here.daemon;
+    let remote = &there.daemon;
+    remote
+        .chats
+        .sidecar
+        .use_binary(fake_sidecar(&there.root, &there.root.join("sidecar.log")));
+    let workspace = new_workspace(remote, "remote-photo").await;
+    let chat = new_chat(remote, &workspace).await.id;
+    let server = tokio::spawn(chauffeurd::server::serve(remote.clone()));
+    let machine = chauffeurd::relay::Machine {
+        name: "remote".into(),
+        socket: remote.paths.socket.clone(),
+    };
+    eventually("the remote socket", || machine.socket.exists()).await;
+
+    let upload = uuid::Uuid::now_v7();
+    let call = |method: &str, params| {
+        serde_json::from_value(json!({"method":method,"params":params})).unwrap()
+    };
+    let piece = call(
+        "attachment.upload",
+        json!({"upload":upload,"size":6,"offset":0,"data":"R0lGODlh"}),
+    );
+    chauffeurd::rpc::handle(local, piece).await.unwrap();
+    let send = call(
+        "chat.send_confirmed",
+        json!({"chat":chat,"text":"","client_id":uuid::Uuid::now_v7(),"images":[{"upload":upload}]}),
+    );
+    local.relay.forward(local, &machine, send).await.unwrap();
+    let folder = chauffeurd::attachments::dir(&remote.workspaces.row(&workspace).unwrap().path);
+    let file = folder
+        .read_dir()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let read = call(
+        "attachment.read",
+        json!({"workspace":workspace,"file":file.to_str().unwrap(),"offset":0}),
+    );
+    let result = local.relay.forward(local, &machine, read).await.unwrap();
+    assert_eq!(
+        result,
+        json!({"mime":"image/gif","total":6,"base64":"R0lGODlh"})
+    );
+    end_turn(remote, &chat);
+    server.abort();
 }

@@ -22,7 +22,7 @@ phone (Expo app) ── Noise XX over WSS ── relay (opaque) ── Mac mobil
 
 - The relay forwards ciphertext only: it cannot read commands, conversations or attachments. It runs where its operator deploys it (`relay/deploy/gcp.sh` provisions one on GCP, on a reserved public IPv4 with a public IP certificate or on a hostname). It admits its operator's own people, or everyone with a Google account, each with a share of it ([decision](adr/phone-for-everyone.md), [how to run one](../relay/README.md#a-relay-for-everyone)). The public desktop [build](releases.md#phone-access) offers a free relay through `[mobile] relay` and `google_access`. Sign in with Google in Settings › Connections › Phone, or choose Use your own relay and enter its address and operator credential. Without build defaults only the latter is offered. Access starts off.
 - Pairing is a five-minute QR shown in a native window of the Mac app, approved on the Mac. Approved devices (16 at most) reconnect with a fresh, mutually pinned Noise handshake; the Mac revokes them from its pairing page.
-- The daemon supervises the bundled `chauffeur-mobile-host` once mobile access is on (Settings › Connections). The host forwards an allowlist of RPCs over the daemon's private Unix socket: no terminals, files or settings, no workspace mutation but creating one and merging a pull request that is ready ([decision](adr/mobile-inbox-and-merging.md)), and the phone never receives the daemon's token.
+- The daemon supervises the bundled `chauffeur-mobile-host` once mobile access is on (Settings › Connections). The host forwards an allowlist of RPCs over the daemon's private Unix socket: no terminals, arbitrary filesystem access or settings, no workspace mutation but creating one and merging a pull request that is ready ([decision](adr/mobile-inbox-and-merging.md)), and the phone never receives the daemon's token.
 - Push (FCM on Android, APNs on iOS) is opt-in per category and carries no conversation content; workspace names only if the user allows it. It carries the identifiers of its conversation and workspace, so that a tap opens them ([decision](adr/phone-notifications-open-their-conversation.md)), and the tag the phone gave this Mac, so that it opens them on the right one ([several Macs](#several-macs)).
 
 ## Delivery notes
@@ -98,12 +98,29 @@ See [the decision](adr/mobile-models-and-workspace-hierarchy.md).
 
 An approved phone also creates a workspace: `workspace.create` with `background`, at least one
 repo cloned on the Mac (the host checks `repos.cached` before the call), optional `tickets`, a
-required `prompt`, `agent`, `model`, `effort`, `fast`, `name` and `branch`, nothing else.
+first message (`prompt`, `images` or both), `agent`, `model`, `effort`, `fast`, `name` and `branch`, nothing else.
 `repos.cached` reaches it without refresh and with `clone_path` removed; `linear.search` with
 `query`, `mine` and `limit` only. A one-workspace subscription forwards the workspace's
 `state_changed`, `progress`, `warning`, `worktree_added` and `transfer` events and its setup
 scripts' `process_*` events, never terminal, run or archive output. See
 [the decision](adr/mobile-workspace-creation.md).
+
+### Files and photos
+
+Use `attachment.upload` with a fresh UUID (`upload`), total byte count (`size`), byte
+`offset` and base64 `data` (up to 384 KiB before encoding). Start at zero and use
+`received` as the next offset, including after a retry. The Mac clears uploads on
+restart or after an hour without a new piece. Once complete, pass up to 20 files
+of at most 20 MiB each as `images` in `chat.send_confirmed` or `workspace.create`.
+Each has `upload` and optionally `name` and `media_type`, never `path` or `data`.
+Use empty text for a files-only message. Plain `chat.send` takes text only.
+A remote workspace still needs the whole encoded call to fit in 64 MiB.
+
+For an image sent by a user or captured by a tool, call `attachment.read` with
+`workspace`, `file` from the attachment and byte `offset`. Decode `base64` (up to
+256 KiB per reply) until `total` bytes have arrived. The bytes determine `mime`.
+This works with archived notes and remote workspaces. See
+[Files from the phone](adr/files-from-the-phone.md).
 
 ## Several Macs
 

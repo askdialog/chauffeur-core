@@ -30,6 +30,10 @@ import type { AgentUsageResult } from "./AgentUsageResult";
 import type { AppSettings } from "./AppSettings";
 import type { ArchiveParams } from "./ArchiveParams";
 import type { ArchivedSearchResult } from "./ArchivedSearchResult";
+import type { AttachmentReadParams } from "./AttachmentReadParams";
+import type { AttachmentReadResult } from "./AttachmentReadResult";
+import type { AttachmentUploadParams } from "./AttachmentUploadParams";
+import type { AttachmentUploadResult } from "./AttachmentUploadResult";
 import type { BackupRecoverParams } from "./BackupRecoverParams";
 import type { BackupRecovered } from "./BackupRecovered";
 import type { BackupRecoveryPlan } from "./BackupRecoveryPlan";
@@ -615,6 +619,8 @@ export type ClientMethods = {
   "process.stop": [StopProcessParams, ProcessInfo];
   "chat.create": [CreateChatParams, ChatInfo];
   "chat.list": [ChatListParams, ChatsResult];
+  "attachment.read": [AttachmentReadParams, AttachmentReadResult];
+  "attachment.upload": [AttachmentUploadParams, AttachmentUploadResult];
   "chat.send": [SendParams, ChatInfo];
   "chat.send_confirmed": [SendParams, ChatInfo];
   "chat.interrupt": [InterruptParams, ChatInfo];
@@ -1090,6 +1096,8 @@ export const METHOD_NAMES = [
   "process.stop",
   "chat.create",
   "chat.list",
+  "attachment.read",
+  "attachment.upload",
   "chat.send",
   "chat.send_confirmed",
   "chat.interrupt",
@@ -1329,6 +1337,8 @@ export const PHONE_METHODS = [
   "workspace.wait",
   "session.login",
   "chat.list",
+  "attachment.read",
+  "attachment.upload",
   "chat.send",
   "chat.send_confirmed",
   "chat.interrupt",

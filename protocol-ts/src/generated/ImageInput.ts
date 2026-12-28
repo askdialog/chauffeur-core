@@ -6,6 +6,10 @@
  */
 export type ImageInput = { 
 /**
+ * A completed attachment.upload, instead of data or path.
+ */
+upload?: string, 
+/**
  * The name it is shown under, e.g. `Screenshot 2026-10-13 at 10.27.png`.
  */
 name?: string, 

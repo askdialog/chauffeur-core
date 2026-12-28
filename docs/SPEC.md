@@ -770,13 +770,15 @@ website theme. Native configuration changes require a new build and physical-dev
 release validation. See [mobile appearance](adr/mobile-appearance.md).
 
 An approved phone creates a workspace on its Mac (validated by Justin, 2026-11-14):
-repos already cloned there, optional Linear tickets, a required first prompt with its
+repos already cloned there, optional Linear tickets, a first message (text, files or both) with its
 model, and optionally a name and branch. The daemon creates it in the background as the
 app does; the phone follows its steps and setup output, then opens the first chat. The
 mobile host forwards `workspace.create` with these fields only, `repos.cached` without
 clone paths and `linear.search` for issues; it never creates a share, a parent, an
 exploration or a design, and clones nothing. See
-[mobile workspace creation](adr/mobile-workspace-creation.md).
+[mobile workspace creation](adr/mobile-workspace-creation.md). A phone can also attach files
+to a confirmed send and read images from a conversation, including archived ones.
+See [Files from the phone](adr/files-from-the-phone.md).
 
 An approved phone answers what waits and merges what is ready (mockups validated by
 Justin, 2026-12-27): its Inbox follows the Mac's rules (`app/src/lib/inbox.ts`), and it

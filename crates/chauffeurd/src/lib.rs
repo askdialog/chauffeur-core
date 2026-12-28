@@ -129,6 +129,7 @@ pub mod store;
 pub mod terminals;
 pub mod transfer_controller;
 pub mod update;
+mod uploads;
 pub mod usage;
 pub mod user_changes;
 pub mod versions;
@@ -168,6 +169,7 @@ pub struct Daemon {
     /// Installed extension UIs over HTTP, and the Office's browser gateway.
     pub extension_web: extensions::web::ExtensionWeb,
     pub paths: paths::Paths,
+    pub(crate) uploads: uploads::Uploads,
     spotlight_seen: std::sync::atomic::AtomicBool,
     pub settings: Arc<settings::LiveSettings>,
     pub(crate) review_insights: reviews::ReviewInsights,
@@ -258,7 +260,9 @@ impl Daemon {
             &paths.home,
             error_reports::compiled_dsn(),
         ));
+        let uploads = uploads::Uploads::open(&paths.home)?;
         let daemon = Arc::new_cyclic(|weak| Daemon {
+            uploads,
             extensions: extensions::Extensions::new(
                 extensions,
                 weak.clone(),

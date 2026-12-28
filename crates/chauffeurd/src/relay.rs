@@ -365,6 +365,8 @@ impl Relay {
         machine: &Machine,
         call: ClientCall,
     ) -> Result<Value> {
+        let mut call = call;
+        daemon.uploads.resolve(&mut call)?;
         let call = inline_files(call)?;
         fits_one_message(&call)?;
         let mut value = self.send(machine, &call).await?;

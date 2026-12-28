@@ -151,7 +151,8 @@ pub(crate) fn phone_reviews(mut value: Value) -> Result<Value> {
 }
 
 pub async fn handle(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
-    let call = daemon.repos.under_current_names(call);
+    let mut call = daemon.repos.under_current_names(call);
+    daemon.uploads.resolve(&mut call)?;
     refuse_internal(daemon, &call)?;
     if let Some(extension) = crate::extensions::owner(call.method()) {
         return daemon.extensions.dispatch(daemon, extension, call).await;
@@ -634,6 +635,8 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             .await
         }
         ClientCall::DesignCanvas(params) => to_value(crate::canvas::canvas(daemon, &params.chat)?),
+        ClientCall::AttachmentUpload(params) => to_value(daemon.uploads.receive(params)?),
+        ClientCall::AttachmentRead(params) => to_value(crate::attachments::read(daemon, params)?),
         ClientCall::DesignResource(params) => {
             answer(|| crate::canvas::resource(daemon, params)).await
         }

@@ -2,9 +2,11 @@
 //! tool returned: saved in the workspace's notes folder, so they survive the worktrees and
 //! archiving. Images are served back to clients over HTTP; other files are only named to the agent.
 
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
+use chauffeur_protocol::client::{AttachmentReadParams, AttachmentReadResult};
 use chauffeur_protocol::model::{Attachment, ImageInput};
 
 use crate::paths::NOTES_DIR;
@@ -133,12 +135,7 @@ fn save_one(folder: &Path, image: &ImageInput, accept: Accept) -> Result<Attachm
         }
     };
     let name = name.unwrap_or_else(|| format!("attachment.{ext}"));
-    let file = format!(
-        "{}-{}.{}",
-        &uuid::Uuid::now_v7().simple().to_string()[..12],
-        stem(&name),
-        ext
-    );
+    let file = format!("{}-{}.{}", uuid::Uuid::now_v7().simple(), stem(&name), ext);
     let path = folder.join(&file);
     std::fs::write(&path, &bytes)?;
     Ok(Attachment {
@@ -241,6 +238,51 @@ pub fn valid_file_name(file: &str) -> bool {
         && file
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Read the signature and the requested bytes through the same file, without following links.
+pub(crate) fn image(
+    notes: &Path,
+    file: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<(Vec<u8>, &'static str, usize)> {
+    if !valid_file_name(file) {
+        return Err(Error::BadRequest("Choose a valid attachment name".into()));
+    }
+    let missing = || Error::NotFound("This image is no longer available".into());
+    let source = crate::cloud_workspace_snapshot::open_file(notes, &format!("{DIR}/{file}"))
+        .ok()
+        .flatten()
+        .ok_or_else(missing)?;
+    let total = source.metadata()?.len() as usize;
+    if total > MAX_BYTES {
+        return Err(missing());
+    }
+    let mut header = [0; 12];
+    let signature = &mut header[..total.min(12)];
+    source.read_exact_at(signature, 0)?;
+    let mime = sniff(signature).ok_or_else(missing)?;
+    let remaining = total
+        .checked_sub(offset)
+        .ok_or_else(|| Error::BadRequest("Start within the image".into()))?;
+    let mut bytes = vec![0; remaining.min(limit)];
+    source.read_exact_at(&mut bytes, offset as u64)?;
+    Ok((bytes, mime, total))
+}
+
+pub(crate) fn read(
+    daemon: &crate::Daemon,
+    params: AttachmentReadParams,
+) -> Result<AttachmentReadResult> {
+    let row = daemon.workspaces.row(&params.workspace)?;
+    let notes = daemon.workspaces.notes_dir(&row);
+    let (bytes, mime, total) = image(&notes, &params.file, params.offset as usize, 256 << 10)?;
+    Ok(AttachmentReadResult {
+        mime: mime.into(),
+        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        total: total as u32,
+    })
 }
 
 #[cfg(test)]
@@ -369,6 +411,50 @@ mod tests {
         assert!(refused(ImageInput::default(), Accept::Files).contains("data or a path"));
         let many = vec![ImageInput::default(); MAX_ATTACHMENTS + 1];
         assert!(save(workspace, &many, Accept::Files).is_err());
+    }
+
+    #[test]
+    fn files_with_the_same_name_in_one_message_keep_their_own_bytes() {
+        let home = tempfile::tempdir().unwrap();
+        let images = [b"a", b"b"].map(|bytes| ImageInput {
+            data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+            ..Default::default()
+        });
+        let saved = save(home.path().to_str().unwrap(), &images, Accept::Files).unwrap();
+        assert_eq!(std::fs::read(&saved[0].path).unwrap(), b"a");
+        assert_eq!(std::fs::read(&saved[1].path).unwrap(), b"b");
+    }
+
+    #[test]
+    fn only_images_inside_the_attachment_folder_can_be_read() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let notes = home.path().join("notes");
+        let folder = notes.join(DIR);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("text.png"), b"text").unwrap();
+        std::fs::write(notes.join("other.png"), PNG).unwrap();
+        symlink(notes.join("other.png"), folder.join("link.png")).unwrap();
+        for file in ["text.png", "link.png", "../other.png", "missing"] {
+            assert!(image(&notes, file, 0, 20).is_err());
+        }
+        let saved = save(
+            home.path().to_str().unwrap(),
+            &[ImageInput {
+                data: Some(base64::engine::general_purpose::STANDARD.encode(PNG)),
+                ..Default::default()
+            }],
+            Accept::Images,
+        )
+        .unwrap();
+        let tool = home.path().join(NOTES_DIR);
+        let file = &saved[0].file;
+        assert_eq!(image(&tool, file, 2, 3).unwrap().0, &PNG[2..5]);
+        assert!(image(&tool, file, PNG.len() + 1, 3).is_err());
+        let target = home.path().join("outside");
+        std::fs::rename(tool.join(DIR), &target).unwrap();
+        symlink(target, tool.join(DIR)).unwrap();
+        assert!(image(&tool, file, 0, 20).is_err());
     }
 
     #[test]

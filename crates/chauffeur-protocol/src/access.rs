@@ -260,12 +260,19 @@ mod tests {
     }
 
     #[test]
-    fn mobile_design_resources_logins_and_reviews_are_user_only_and_other_phone_and_office_calls_are_shared()
-     {
+    fn uploads_stay_here_and_images_are_read_where_the_workspace_runs() {
+        assert_eq!(ClientMethod::AttachmentUpload.relay(), Relay::Local);
+        assert_eq!(ClientMethod::AttachmentRead.relay(), Relay::Read);
+    }
+
+    #[test]
+    fn only_selected_phone_methods_require_a_user() {
         for method in ClientMethod::ALL {
             if matches!(
                 method,
-                ClientMethod::DesignResource
+                ClientMethod::AttachmentRead
+                    | ClientMethod::AttachmentUpload
+                    | ClientMethod::DesignResource
                     | ClientMethod::SessionLogin
                     | ClientMethod::ReviewsInfo
                     | ClientMethod::ReviewsDecide

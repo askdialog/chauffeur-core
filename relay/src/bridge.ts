@@ -35,6 +35,13 @@ export function allowedRequest(method: string, params: unknown): boolean {
     p.all === false && Array.isArray(p.chats) && Array.isArray(p.workspaces) && (
     (p.chats.length <= 1 && p.workspaces.length === 0) || (transferSubscription(p) && p.after_seq === undefined));
   if (method === "cloud.transfer.start" || method === "cloud.transfer.cancel") return transferBetweenHereAndMachine(p);
+  if (method === "attachment.upload") return only(p, "upload", "size", "offset", "data") &&
+    uploadId(p.upload) && byteCount(p.size) && byteCount(p.offset) && p.offset <= p.size &&
+    typeof p.data === "string" && p.data.length <= 512 * 1024 && p.data.length % 4 === 0 &&
+    /^[A-Za-z0-9+/]*={0,2}$/.test(p.data) && (p.data.length > 0 || p.size === 0);
+  if (method === "attachment.read") return only(p, "workspace", "file", "offset") &&
+    text(p.workspace, 200) && typeof p.file === "string" && p.file.length <= 255 &&
+    /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(p.file) && byteCount(p.offset);
   if (method === "workspace.create") return phoneWorkspace(p);
   // The list as the Mac last read it: refreshing it from GitHub stays the Mac's.
   if (method === "repos.cached") return Object.keys(p).every(key => key === "refresh") && (p.refresh === undefined || p.refresh === false);
@@ -69,7 +76,9 @@ export function allowedRequest(method: string, params: unknown): boolean {
   if (method === "pr.merge_ready") return only(p, "workspace", "pr", "method", "number", "base", "head") && text(p.workspace, 200) &&
     pullRequest(p.pr) && ["squash", "merge", "rebase"].includes(p.method as string) && Number.isSafeInteger(p.number) && Number(p.number) > 0 &&
     text(p.base, 300) && typeof p.head === "string" && /^[0-9a-f]{40,64}$/.test(p.head);
-  if (method === "chat.send" || method === "chat.send_confirmed") return typeof p.text === "string" && p.text.trim().length > 0 && p.text.length <= 16_000 && !p.images;
+  if (method === "chat.send") return text(p.text, 16_000) && p.images === undefined;
+  if (method === "chat.send_confirmed") return only(p, "chat", "text", "client_id", "mode", "images") &&
+    text(p.chat, 200) && text(p.client_id, 200) && typeof p.text === "string" && phoneMessage(p.text, p.images);
   return true;
 }
 
@@ -82,13 +91,32 @@ function pullRequest(value: unknown) {
   return only(value, "repo", "branch") && text(repo, 200) && text(branch, 300);
 }
 
+function uploadId(value: unknown) {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function byteCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 20 * 1024 * 1024;
+}
+
+function phoneMessage(prompt: unknown, images: unknown) {
+  if (images === undefined) return text(prompt, 16_000);
+  if (prompt !== undefined && (typeof prompt !== "string" || prompt.length > 16_000)) return false;
+  return Array.isArray(images) && images.length > 0 && images.length <= 20 && images.every(image => {
+    if (!image || typeof image !== "object" || Array.isArray(image)) return false;
+    return only(image, "upload", "name", "media_type") && uploadId(image.upload) &&
+      (image.name === undefined || text(image.name, 255)) &&
+      (image.media_type === undefined || text(image.media_type, 255));
+  });
+}
+
 // A workspace from the phone (docs/adr/mobile-workspace-creation.md): repos the Mac has cloned,
 // tickets, a first prompt and its model, created in the background. Never a share, a parent,
-// an exploration, a design, images or a permission mode.
+// an exploration, a design or a permission mode.
 function phoneWorkspace(p: Record<string, unknown>) {
-  return Object.keys(p).every(key => ["repos", "tickets", "name", "branch", "prompt", "agent", "model", "effort", "fast", "background"].includes(key)) &&
+  return Object.keys(p).every(key => ["repos", "tickets", "name", "branch", "prompt", "images", "agent", "model", "effort", "fast", "background"].includes(key)) &&
     p.background === true && names(p.repos, 20) && (p.repos as unknown[]).length > 0 && (p.tickets === undefined || names(p.tickets, 10)) &&
-    text(p.prompt, 16_000) && [p.name, p.branch, p.model, p.effort].every(value => value === undefined || text(value, 200)) &&
+    phoneMessage(p.prompt, p.images) && [p.name, p.branch, p.model, p.effort].every(value => value === undefined || text(value, 200)) &&
     (p.agent === undefined || p.agent === "claude" || p.agent === "codex") && (p.fast === undefined || typeof p.fast === "boolean");
 }
 
