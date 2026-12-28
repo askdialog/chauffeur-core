@@ -5,6 +5,7 @@ import { startRelay } from "../src/server";
 import { TrustedHost } from "../src/trusted-host";
 import { createBridge } from "../src/bridge";
 import type { DaemonConnection } from "../src/daemon";
+import { androidSocket } from "./android";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const stop of cleanup.splice(0).reverse()) stop(); });
@@ -74,7 +75,9 @@ async function fixture(saveHook?: (value: ResumeConfig | null) => Promise<void>)
   return {
     pair, states, methods, state, get saved() { return saved; }, get active() { return active; }, get manager() { return manager; },
     restartRelay: () => { const port = relay.server.port!; relay.stop(); relay = startRelay({ adminToken, port }); },
+    stopRelay: () => { const port = relay.server.port!; relay.stop(); return () => { relay = startRelay({ adminToken, port }); }; },
     restartHost: () => { host.stop(); host = new TrustedHost(hostOptions); host.start(); },
+    stopHost: () => { host.stop(); return () => { host = new TrustedHost(hostOptions); host.start(); }; },
     restartPhone: async () => { manager.shutdown(); manager = makeManager(); await manager.start(); },
     health: () => host.health(),
     revoke: (id: string) => host.revoke(id),
@@ -252,10 +255,109 @@ test("host health reports a device refused by the relay until registration succe
   await until(() => host.health().refused === null, "accepted");
 });
 
-test("a normal wait for a phone ends without a failure", async () => {
-  const { waitForPhone } = await import("../src/trusted-host");
-  const signal = AbortSignal.timeout(5);
-  const waiting = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("closed"))));
-  expect(await waitForPhone(waiting, signal)).toBeNull();
-  await expect(waitForPhone(Promise.reject(new Error("offline")), new AbortController().signal)).rejects.toThrow("offline");
-});
+/** Since when it is asked: how long `f`'s phone takes to be connected. */
+async function connects(f: Awaited<ReturnType<typeof fixture>>) {
+  const began = performance.now();
+  await until(() => f.states.at(-1)?.status === "authorized", "phone connected");
+  return performance.now() - began;
+}
+
+test("a phone that comes back at once finds its Mac there", async () => {
+  const f = await fixture(); await f.pair();
+  await connects(f);
+  await Bun.sleep(300);
+  for (let visit = 0; visit < 3; visit++) {
+    f.manager.setForeground(false);
+    f.manager.setForeground(true);
+    // It used to be away for a second after each session.
+    expect(await connects(f)).toBeLessThan(950);
+  }
+}, 10_000);
+
+test("an attempt given up while it connects never takes the place of the next one", async () => {
+  const f = await fixture(); await f.pair();
+  await connects(f);
+  f.manager.setForeground(false);
+  const native = globalThis.WebSocket;
+  Object.assign(globalThis, { WebSocket: androidSocket(200) });
+  cleanup.push(() => Object.assign(globalThis, { WebSocket: native }));
+  await Bun.sleep(400);
+  f.manager.setForeground(true);
+  await Bun.sleep(50);
+  f.manager.setForeground(false);
+  await Bun.sleep(100);
+  f.manager.setForeground(true);
+  expect(await connects(f)).toBeLessThan(1500);
+  // The first attempt has opened by now: it did not cut the session either.
+  await Bun.sleep(500);
+  expect(f.states.at(-1)?.status).toBe("authorized");
+  expect(f.states.filter((state) => state.status === "authorized")).toHaveLength(2);
+}, 10_000);
+
+test("a phone waits at the relay for a Mac that is away, says so, and has it the moment it is back", async () => {
+  const f = await fixture(); await f.pair();
+  await connects(f);
+  const startHost = f.stopHost();
+  await until(() => f.states.at(-1)?.missing === "mac", "the phone says that its Mac is away");
+  const said = f.states.length;
+  // Longer than any step of an attempt may take: it is still the same one that waits.
+  await Bun.sleep(10_500);
+  expect(f.states).toHaveLength(said);
+  startHost();
+  // In the attempt that waits: the next one would only come seconds later.
+  const { length } = f.states;
+  await connects(f);
+  expect(f.states.slice(length).map((state) => state.status)).toEqual(["authorized"]);
+  expect(f.states.at(-1)?.missing).toBeNull();
+}, 15_000);
+
+test("a phone tells a relay it cannot reach from a Mac the relay does not know", async () => {
+  const f = await fixture(); await f.pair();
+  await connects(f);
+  const startHost = f.stopHost();
+  const startAgain = f.stopRelay();
+  await until(() => f.states.at(-1)?.missing === "relay", "the phone says that it reaches nothing");
+  startAgain();
+  await until(() => f.states.at(-1)?.missing === "mac", "the relay answers, without this phone's Mac");
+  startHost();
+  await connects(f);
+}, 10_000);
+
+test("the daemon hears how long a phone wanted its Mac, and in how many attempts", async () => {
+  const f = await fixture(); await f.pair();
+  await connects(f);
+  await until(() => f.health().startedSessions.length > 0, "first session told");
+  const startAgain = f.stopRelay();
+  await Bun.sleep(300);
+  startAgain();
+  await connects(f);
+  let session: { waitedMs: number; attempts: number } | undefined;
+  await until(() => Boolean(session = f.health().startedSessions[0]), "second session told");
+  expect(session!.attempts).toBeGreaterThan(1);
+  expect(session!.waitedMs).toBeGreaterThan(250);
+  expect(session!.waitedMs).toBeLessThan(10_000);
+}, 15_000);
+
+test("a relay that stops gets its Macs back spread out, not all at once", async () => {
+  const adminToken = randomToken();
+  const joined: number[] = [];
+  const start = (port: number) => startRelay({ adminToken, port, telemetry: ({ event }) => { if (event === "role_authenticated") joined.push(performance.now()); } });
+  let relay = start(0); cleanup.push(() => relay.stop());
+  const port = relay.server.port!;
+  const origin = `ws://127.0.0.1:${port}`;
+  const peer = peerIdFromPrivateKey(await generateIdentity("Ed25519")).toString();
+  const devices = Array.from({ length: 12 }, () => ({ info: { id: randomToken(16), peer_id: peer, name: "Phone", relay: origin, created_at: new Date().toISOString() },
+    host_token: randomToken(), phone_token: randomToken(), secret: randomToken() }));
+  const host = new TrustedHost({ relay: origin, adminToken, connect: async () => ({
+    onEvent() {}, onClose() {}, close() {},
+    async call(method) { return method === "remote.state" ? { identity_seed: Array.from(new Uint8Array(32).fill(5)), devices } : { subscription: "s" }; },
+  }) });
+  cleanup.push(() => host.stop()); host.start();
+  await until(() => joined.length === devices.length, "all wait at the relay");
+  // Long enough for the relay to be one that held them.
+  await Bun.sleep(2_100);
+  joined.length = 0;
+  relay.stop(); relay = start(port);
+  await until(() => joined.length === devices.length, "all are back");
+  expect(joined.at(-1)! - joined[0]!).toBeGreaterThan(500);
+}, 15_000);

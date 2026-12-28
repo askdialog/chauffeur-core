@@ -15,6 +15,15 @@ type Slot = { stop: (reason?: "revoked") => Promise<void>; device: RemoteDevice;
 const SAFETY_POLL_MS = 60_000;
 // While the daemon is unreachable (restarting, updating), come back within a few seconds.
 const RETRY_MAX_MS = 4_000;
+/** For a phone the relay just joined to this Mac to prove who it is. */
+const HANDSHAKE_MS = 10_000;
+/** A turn at the relay this short, with no session in it, is not followed at once by the next one. */
+const SHORT_MS = 2_000;
+/** A relay that stops loses every Mac that waits there, at the same time: they come back spread over this. */
+const SPREAD_MS = 2_000;
+/** Between two turns: a relay that does not answer may come back any moment, one that refuses will not. */
+const UNREACHABLE_MAX_MS = 5_000;
+const REFUSED_MAX_MS = 15_000;
 
 function pause(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve) => {
@@ -23,12 +32,6 @@ function pause(ms: number, signal: AbortSignal) {
     signal.addEventListener("abort", done, { once: true });
     if (signal.aborted) done();
   });
-}
-
-/** An idle phone is expected: immediately start the next wait. */
-export async function waitForPhone<T>(joining: Promise<T>, signal: AbortSignal) {
-  try { return await joining; }
-  catch (error) { if (signal.aborted) return null; throw error; }
 }
 
 // Private local companion. Only chauffeurd persists identities and device grants.
@@ -43,6 +46,8 @@ export class TrustedHost {
   private slots = new Map<string, Slot>();
   private refused = new Map<string, RelayError>();
   private endedSessions: { reason: string; durationMs: number }[] = [];
+  /** How long the phone wanted this Mac before it had it, and in how many attempts. */
+  private startedSessions: { waitedMs: number; attempts: number }[] = [];
   private stopped = false;
   private timer?: ReturnType<typeof setTimeout>;
   private refreshing?: Promise<void>;
@@ -86,7 +91,7 @@ export class TrustedHost {
   health() {
     const error = [...this.refused.values()].at(-1);
     return { daemonAvailable: !this.unavailable, connectedDevices: this.publicDevices().filter(d => d.connected).length,
-      endedSessions: this.endedSessions.splice(0),
+      startedSessions: this.startedSessions.splice(0), endedSessions: this.endedSessions.splice(0),
       refused: error?.refused ?? null, retryAt: error?.retryAt };
   }
   availabilityError() { return this.unavailable; }
@@ -171,6 +176,15 @@ export class TrustedHost {
     }
     for (const device of state.devices) if (device.info.relay === this.options.relay && !this.slots.has(device.info.id)) this.follow(device);
   }
+  private tellStart(link: unknown) {
+    const { waitedMs, attempts } = (link ?? {}) as { waitedMs?: unknown; attempts?: unknown };
+    if (!Number.isSafeInteger(waitedMs) || !Number.isSafeInteger(attempts) || this.startedSessions.length >= 100) return;
+    this.startedSessions.push({ waitedMs: Math.max(0, Number(waitedMs)), attempts: Math.max(0, Number(attempts)) });
+  }
+  private tellEnd(reason: string, since: number) {
+    if (this.endedSessions.length >= 100) this.endedSessions.shift();
+    this.endedSessions.push({ reason, durationMs: Math.round(performance.now() - since) });
+  }
   private follow(device: RemoteDevice) {
     const controller = new AbortController();
     let close = () => {};
@@ -189,18 +203,25 @@ export class TrustedHost {
     this.slots.set(device.info.id, slot);
     const profile = this.profile(device);
     let failures = 0;
+    /** Whether the relay knows this phone, as far as this Mac can tell. */
+    let registered = false;
     const renew = setInterval(() => { void this.register(device).catch(() => {}); }, 10 * 60_000);
     void (async () => {
       try {
         while (!controller.signal.aborted) {
+          const began = performance.now();
+          let joined = 0;
+          let started = 0;
+          let refused = false;
+          let closed = false;
           try {
-            await this.register(device);
-            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
-            const raw = await waitForPhone(joinRelay(profile.relay, profile.deviceId, "host", device.host_token, undefined, signal, "devices"), signal);
-            if (!raw) { failures = 0; continue; }
+            if (!registered) { await this.register(device); registered = true; }
+            // Lasts until the phone comes: a Mac that only waited would be missing each time it began again.
+            const raw = await joinRelay(profile.relay, profile.deviceId, "host", device.host_token, undefined, controller.signal, "devices");
+            joined = performance.now();
             close = () => { void raw.close(); };
             if (controller.signal.aborted) { close(); break; }
-            const secured = await secureResume(raw, this.identity!, profile, "host", AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
+            const secured = await secureResume(raw, this.identity!, profile, "host", AbortSignal.any([controller.signal, AbortSignal.timeout(HANDSHAKE_MS)]));
             const channel = new JsonChannel(secured.connection, "host");
             notifyRevoked = () => { try { channel.send({ type: "revoked" }); } catch {} };
             let finish = () => {};
@@ -211,20 +232,17 @@ export class TrustedHost {
               if (info.peer_id !== secured.remotePeer.toString()) throw new Error("Device identity changed");
             };
             let daemon: DaemonConnection | undefined;
-            const started = performance.now();
+            started = performance.now();
             session = createBridge(channel, async () => {
               const connection = await (this.options.connect ?? connectPhone)();
               try { await check(connection); daemon = connection; return connection; }
               catch (error) { connection.close(); throw error; }
             }, (reason) => {
               slot.connected = false;
-              if (!channel.closedByPhone) {
-                if (this.endedSessions.length >= 100) this.endedSessions.shift();
-                this.endedSessions.push({ reason, durationMs: Math.round(performance.now() - started) });
-              }
+              if (!channel.closedByPhone) this.tellEnd(reason, started);
               finish();
             }, {
-              onGreeting: async () => { await session.approve(); slot.connected = true; failures = 0; },
+              onGreeting: async (link) => { await session.approve(); slot.connected = true; this.tellStart(link); },
               beforeCall: async () => { if (!daemon) throw new Error("Not authorized"); await check(daemon); },
               hostCall: async (method, config) => {
                 if (!daemon) throw new Error("Not authorized");
@@ -237,10 +255,20 @@ export class TrustedHost {
             close = () => session.close();
             if (controller.signal.aborted) close();
             await ended;
-          } catch { close(); }
+          } catch (error) {
+            close();
+            refused = error instanceof RelayError;
+            closed = !joined && error instanceof Error && error.name === "RelayDisconnected";
+            if (joined && !started && !controller.signal.aborted) this.tellEnd("handshake_failed", joined);
+          }
           slot.connected = false;
           notifyRevoked = undefined;
-          if (!controller.signal.aborted) await pause(Math.min(15_000, 1000 * 2 ** Math.min(failures++, 4)), controller.signal);
+          // Lost while waiting: the relay may have started again, knowing no phone.
+          registered = joined > 0;
+          failures = !started && performance.now() - began < SHORT_MS ? failures + 1 : 0;
+          const longest = Math.min(refused ? REFUSED_MAX_MS : UNREACHABLE_MAX_MS, 500 * 2 ** Math.min(failures - 1, 5));
+          if (failures) await pause(longest * (0.5 + Math.random() / 2), controller.signal);
+          else if (closed) await pause(Math.random() * SPREAD_MS, controller.signal);
         }
       } finally { clearInterval(renew); close(); }
     })();

@@ -332,6 +332,15 @@ impl MobileHost {
                         && response.status().is_success()
                         && let Ok(value) = response.json::<serde_json::Value>().await
                     {
+                        if let Some(sessions) = value["startedSessions"].as_array() {
+                            for session in sessions {
+                                if let Some(waited_ms) = session["waitedMs"].as_u64()
+                                    && let Some(attempts) = session["attempts"].as_u64()
+                                {
+                                    tracing::info!(waited_ms, attempts, "phone connected");
+                                }
+                            }
+                        }
                         if let Some(sessions) = value["endedSessions"].as_array() {
                             for session in sessions {
                                 if let Some(reason) = session["reason"].as_str()

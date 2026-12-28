@@ -1,7 +1,7 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import {
   generateIdentity, joinRelay, JsonChannel, peerIdFromPrivateKey, randomToken,
-  RelayStream, securePairing, type Socket,
+  RelayRefused, RelayStream, securePairing, type Socket,
 } from "../src";
 
 class TestSocket implements Socket {
@@ -128,3 +128,96 @@ test("a pong queued during a four second pause beats an overdue timeout", async 
     expect(stream.status).toBe("open");
   } finally { socket.onclose?.(); }
 }, 8500);
+
+/** What `joinRelay` does with a socket that `connect` opens, once `leave` gave the attempt up. */
+function joining() {
+  const socket = new TestSocket();
+  socket.readyState = 0;
+  const sent: unknown[] = [];
+  let closed = 0;
+  socket.send = (data) => { sent.push(data); };
+  // React Native on Android ignores this while the socket connects.
+  socket.close = () => { closed++; };
+  const controller = new AbortController();
+  let waited = 0;
+  const joined = joinRelay("wss://relay.example", "room", "phone", "token", () => socket, controller.signal, "devices", () => { waited++; })
+    .then(() => null, (error: Error) => error);
+  return {
+    socket, sent, joined, get closed() { return closed; }, get waited() { return waited; },
+    connect: () => { socket.readyState = 1; socket.onopen?.(); },
+    leave: () => controller.abort(),
+  };
+}
+
+test("a socket that opens after it was given up is closed again, and never says who it is", async () => {
+  const attempt = joining();
+  attempt.leave();
+  expect(await attempt.joined).toBeInstanceOf(Error);
+  const { closed } = attempt;
+  attempt.connect();
+  expect(attempt.closed).toBe(closed + 1);
+  expect(attempt.sent).toEqual([]);
+});
+
+/** What `joined` came to while the clock went on by `ms`; null while it is still to come. */
+async function after(ms: number, joined: Promise<Error | null>) {
+  jest.advanceTimersByTime(ms);
+  return Promise.race([joined, Promise.resolve().then(() => Promise.resolve()).then(() => null)]);
+}
+
+test("whoever waits hears that the relay answers, and leaves one that stopped", async () => {
+  jest.useFakeTimers();
+  try {
+    const attempt = joining();
+    attempt.connect();
+    expect(attempt.sent).toEqual([JSON.stringify({ role: "phone", token: "token" }), '{"type":"ping"}']);
+    for (let pinged = 2; pinged < 500; pinged++) {
+      attempt.socket.onmessage?.({ data: '{"type":"pong"}' });
+      expect(await after(5_000, attempt.joined)).toBeNull();
+      expect(attempt.sent).toHaveLength(pinged + 1);
+    }
+    expect(attempt.waited).toBe(498);
+    expect(await after(4_900, attempt.joined)).toBeNull();
+    expect(await after(200, attempt.joined)).toMatchObject({ name: "HeartbeatTimeout" });
+  } finally { jest.useRealTimers(); }
+});
+
+test("a relay that lets the connection hang is left after ten seconds, before it opens or after", async () => {
+  jest.useFakeTimers();
+  try {
+    for (const opens of [false, true]) {
+      const attempt = joining();
+      if (opens) attempt.connect();
+      expect(await after(9_900, attempt.joined)).toBeNull();
+      expect(await after(200, attempt.joined)).toMatchObject({ name: "Unanswered" });
+    }
+  } finally { jest.useRealTimers(); }
+});
+
+test("a computer that slept while it waited leaves the relay at once", async () => {
+  jest.useFakeTimers();
+  try {
+    const attempt = joining();
+    attempt.connect();
+    attempt.socket.onmessage?.({ data: '{"type":"pong"}' });
+    jest.setSystemTime(Date.now() + 60_000);
+    expect(await after(5_000, attempt.joined)).toMatchObject({ name: "Asleep" });
+    expect(attempt.sent).toHaveLength(2);
+  } finally { jest.useRealTimers(); }
+});
+
+test("a relay that turns an end away is told from one that does not answer", async () => {
+  for (const [event, refused] of [
+    [{ code: 1008 }, true],
+    [{ code: 1006, reason: "Expected HTTP 101 response but was '404 Not Found'" }, true],
+    [{ code: 1006, reason: "Received bad response code from server: 404." }, true],
+    [{ code: 1006, reason: "Unable to resolve host" }, false],
+    [{ code: 1006, reason: "Expected HTTP 101 response but was '502 Bad Gateway'" }, false],
+    [undefined, false],
+  ] as const) {
+    const attempt = joining();
+    attempt.socket.onerror?.();
+    attempt.socket.onclose?.(event);
+    expect(await attempt.joined instanceof RelayRefused).toBe(refused);
+  }
+});
