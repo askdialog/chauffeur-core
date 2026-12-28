@@ -3,6 +3,7 @@ import { identityFromSeed, peerIdFromPrivateKey, parseResume, relayUrl, joinRela
 import { connectDaemon, connectPhone, type DaemonConnection } from "./daemon";
 import { PushObserver } from "./push-observer";
 import { createBridge } from "./bridge";
+import { macName } from "./mac-name";
 
 type Options = { relay: string; connect?: () => Promise<DaemonConnection> } &
   ({ adminToken: string; credential?: never } | { credential: () => string | undefined; adminToken?: never });
@@ -191,8 +192,9 @@ export class TrustedHost {
             }, () => { slot.connected = false; finish(); }, {
               onGreeting: async () => { await session.approve(); slot.connected = true; failures = 0; },
               beforeCall: async () => { if (!daemon) throw new Error("Not authorized"); await check(daemon); },
-              pushCall: async (method, config) => {
+              hostCall: async (method, config) => {
                 if (!daemon) throw new Error("Not authorized");
+                if (method === "mac.name") return { name: await macName() };
                 if (method === "push.status") return daemon.call("remote.push_get", { device_id: device.info.id });
                 if (!config || typeof config !== "object") throw new Error("Invalid notification configuration");
                 return daemon.call("remote.push_set", { device_id: device.info.id, config });

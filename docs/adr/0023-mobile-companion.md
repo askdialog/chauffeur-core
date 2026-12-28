@@ -1,7 +1,7 @@
 # 0023. Mobile companion, relay and pairing
 
 - **Date:** 2026-10-18
-- **Status:** accepted
+- **Status:** accepted; one saved Mac superseded by [several-macs-on-the-phone](several-macs-on-the-phone.md)
 
 ## Context
 

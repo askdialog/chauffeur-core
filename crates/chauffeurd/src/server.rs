@@ -1735,6 +1735,7 @@ mod tests {
                     provider: None,
                     token: Some("private_fcm_token_123456".into()),
                     preferences: PushPreferences::default(),
+                    mac: None,
                 },
             }),
         )

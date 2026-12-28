@@ -5,7 +5,7 @@ import { connectPhone, daemonSocket, openPreview, type DaemonConnection } from "
 
 // Declared with each method (`#[access(.., phone)]` in chauffeur-protocol).
 const METHODS = new Set<string>(PHONE_METHODS);
-// The phone's own push notifications, which this host answers (`pushCall`).
+// The phone's own push notifications and this Mac's name, which this host answers (`hostCall`).
 const HOST_METHODS = new Set<string>(MOBILE_HOST_METHODS);
 
 // Deliberately scoped: no terminals, filesystem, settings, archive, shutdown or
@@ -162,7 +162,7 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
   onGreeting?: () => Promise<void>;
   authorization?: Record<string, unknown>;
   beforeCall?: () => Promise<void>;
-  pushCall?: (method: string, params: unknown) => Promise<unknown>;
+  hostCall?: (method: string, params: unknown) => Promise<unknown>;
   openPreview?: (workspace: string, offset: number, handle: TunnelHandle) => Promise<TunnelEnd>;
 } = {}) {
   let daemon: DaemonConnection | undefined;
@@ -207,14 +207,14 @@ export function createBridge(channel: JsonChannel, connect: () => Promise<Daemon
       catch { close(); }
     };
     if (!daemon) { reply(null, "Approve access on your Mac first"); return; }
-    if (!message.method || !(allowedRequest(message.method, message.params) || (options.pushCall && HOST_METHODS.has(message.method)))) { reply(null, "Method not available from mobile"); return; }
+    if (!message.method || !(allowedRequest(message.method, message.params) || (options.hostCall && HOST_METHODS.has(message.method)))) { reply(null, "Method not available from mobile"); return; }
     if (pending.has(id) || pending.size >= 8 || (message.method === "events.subscribe" && subscriptions.size + pending.size >= 8)) { close(); return; }
     pending.add(id);
     const connection = daemon;
     void (async () => {
       await options.beforeCall?.();
       if (closed) throw new Error("Session ended");
-      if (options.pushCall && HOST_METHODS.has(message.method!)) return options.pushCall(message.method!, message.params);
+      if (options.hostCall && HOST_METHODS.has(message.method!)) return options.hostCall(message.method!, message.params);
       if (message.method === "workspace.create") await clonedRepos(connection, message.params);
       return connection.call(message.method!, message.params);
     })().then((result) => {

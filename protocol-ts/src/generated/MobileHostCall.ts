@@ -4,6 +4,7 @@ import type { PushConfigureParams } from "./PushConfigureParams";
 
 /**
  * What the phone asks the mobile host itself, beside the daemon's methods it forwards: the
- * phone's own push notifications, kept by the daemon under `remote.push_*`.
+ * phone's own push notifications, kept by the daemon under `remote.push_*`, and what this Mac
+ * is called, for a phone that has several.
  */
-export type MobileHostCall = { "method": "push.status", "params": EmptyParams } | { "method": "push.configure", "params": PushConfigureParams };
+export type MobileHostCall = { "method": "push.status", "params": EmptyParams } | { "method": "push.configure", "params": PushConfigureParams } | { "method": "mac.name", "params": EmptyParams };

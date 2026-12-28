@@ -224,6 +224,7 @@ import type { LoginSessionParams } from "./LoginSessionParams";
 import type { LoginSessionsResult } from "./LoginSessionsResult";
 import type { LogsExportParams } from "./LogsExportParams";
 import type { LogsExportResult } from "./LogsExportResult";
+import type { MacNameResult } from "./MacNameResult";
 import type { McpConnectParams } from "./McpConnectParams";
 import type { McpConnectResult } from "./McpConnectResult";
 import type { MemoryFoldersParams } from "./MemoryFoldersParams";
@@ -845,6 +846,7 @@ export type PeerMethods = {
 export type MobileHostMethods = {
   "push.status": [EmptyParams, PushPreferences];
   "push.configure": [PushConfigureParams, PushPreferences];
+  "mac.name": [EmptyParams, MacNameResult];
 };
 
 /** Daemon → sidecar methods (`SidecarCall`): `[params, result]`. */
@@ -1309,6 +1311,7 @@ export const PHONE_METHODS = [
 export const MOBILE_HOST_METHODS = [
   "push.status",
   "push.configure",
+  "mac.name",
 ] as const;
 
 /** JSON-RPC error codes (`chauffeur_protocol::rpc::codes`). */

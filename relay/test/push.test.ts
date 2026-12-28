@@ -395,3 +395,58 @@ test("twenty that come back at nine all reach the phone, though the relay takes 
     relay.stop();
   }
 }, 15_000);
+const mac = "Zx3-qT_0aB9kLm2p";
+test("a phone with several Macs is told which one a notification comes from, by its tag alone",()=>{
+ const push=(about:Partial<PushMessage>)=>notificationPayload({token:"token",kind:"review",language:"fr",...about}).message;
+ const {data,android,notification}=push({kind:"approval",workspace_id,chat_id,mac});
+ expect(data).toEqual({chauffeur:"update",kind:"approval",workspace_id,chat_id,mac});
+ // The phone counts there what waits from each Mac: Android tells it nothing else of one it shows.
+ expect(android.notification.tag).toBe(`chauffeur-${mac}.${chat_id}`);
+ expect(android.collapse_key).toBe(android.notification.tag);
+ // Apple takes 64 characters.
+ expect(android.notification.tag.length).toBeLessThanOrEqual(64);
+ // Its review never replaces another Mac's.
+ expect(push({mac}).android.notification.tag).not.toBe(push({mac:"a".repeat(16)}).android.notification.tag);
+ expect(notification.title).toBe("Chauffeur");
+});
+test("the name the phone gives its Mac comes before the workspace's, in the phone's language",()=>{
+ const title=(about:Partial<PushMessage>)=>notificationPayload({token:"token",kind:"completed",language:"fr",mac,...about}).message.notification.title;
+ expect(title({mac_name:"Perso",workspace:"Garden"})).toBe("Perso\u00a0: Garden");
+ expect(title({mac_name:"Home",workspace:"Garden",language:"en"})).toBe("Home: Garden");
+ expect(title({mac_name:"Perso"})).toBe("Perso");
+ expect(title({workspace:"Garden"})).toBe("Garden");
+});
+test("a Mac's name leaves with its notifications only while workspace names may show, its tag always",async()=>{
+ const phone=device();phone.push!.mac={tag:mac,name:"Perso"};const sends:any[]=[];
+ const daemon:DaemonConnection={onEvent:()=>{},onClose:()=>{},close(){},async call(method){return method==="events.subscribe"?{subscription:"s"}:method==="workspace.get"?{title:"Garden"}:{};}};
+ const observer=new PushObserver(daemon,()=>[phone],()=>false,(async(_url:unknown,options?:RequestInit)=>{sends.push(JSON.parse(String(options?.body)));return new Response("ok");}) as unknown as typeof fetch);
+ await observer.start();
+ const send=async(type:string)=>{daemon.onEvent({params:{envelope:event(type,{outcome:"success"})}});await Bun.sleep(20);return sends.at(-1);};
+ expect(await send("question")).toMatchObject({mac});
+ expect(JSON.stringify(sends)).not.toContain("Perso");
+ phone.push!.preferences.show_workspace=true;
+ expect(await send("turn_ended")).toMatchObject({mac,mac_name:"Perso",workspace:"Garden"});
+ // Registered by a version of the phone that knows one Mac only.
+ phone.push!.mac=undefined;
+ daemon.onEvent({params:{envelope:event("turn_ended",{outcome:"error"})}});await Bun.sleep(20);
+ expect(sends).toHaveLength(3);expect(sends[2]).not.toHaveProperty("mac");expect(sends[2]).not.toHaveProperty("mac_name");
+ observer.stop();
+});
+test("the relay hands on a tag and a short name, and refuses anything else in their place",async()=>{
+ const sent:any[]=[];const relay=startRelay({adminToken:"a".repeat(64),port:0,push:async value=>{sent.push(value);return "ok";}});
+ const url=`http://127.0.0.1:${relay.server.port}`;const hostToken="h".repeat(43);let next=0;
+ try {
+ // Each on a device of its own: one is pushed to once a second.
+ const send=async(about:object)=>{
+  const id=String(next++).padStart(22,"d");
+  await fetch(`${url}/v1/devices`,{method:"POST",headers:{Authorization:`Bearer ${"a".repeat(64)}`},body:JSON.stringify({deviceId:id,hostToken,phoneToken:"p".repeat(43)})});
+  return (await fetch(`${url}/v1/devices/${id}/push`,{method:"POST",headers:{Authorization:`Bearer ${hostToken}`},body:JSON.stringify({token:"fcm_token_123456789",kind:"approval",language:"fr",...about})})).status;
+ };
+ for(const about of [{mac:"Perso"},{mac:"a".repeat(17)},{mac:["a".repeat(16)]},{mac:"secret command !"},{mac,mac_name:""},{mac,mac_name:"n".repeat(41)},{mac,mac_name:"🎄".repeat(41)},{mac,mac_name:"two\nlines"},{mac,mac_name:7}])expect([about,await send(about)]).toEqual([about,400]);
+ expect(await send({mac,mac_name:"Perso"})).toBe(200);
+ expect(await send({})).toBe(200);
+ // Counted as the daemon counts them: what it keeps is never refused here.
+ expect(await send({mac,mac_name:"🎄".repeat(40)})).toBe(200);
+ expect(sent).toHaveLength(3);expect(sent[0]).toMatchObject({mac,mac_name:"Perso"});expect(sent[1].mac).toBeUndefined();
+ }finally{relay.stop();}
+});

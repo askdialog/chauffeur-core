@@ -239,6 +239,7 @@ mod tests {
                 enabled: true,
                 ..PushPreferences::default()
             },
+            mac: None,
         };
         let device_id = d.remote.approve(phone).unwrap().info.id;
         let push = RemotePushParams { device_id, config };
