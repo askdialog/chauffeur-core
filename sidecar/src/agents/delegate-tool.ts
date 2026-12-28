@@ -37,8 +37,8 @@ export const DELEGATE_DESCRIPTION =
   "simple tasks; `default`; `strongest` for hard work) and, when the task needs it, `effort`. Name `agent` or " +
   "`model` only when the user asked for one. The delegated chat knows nothing of this conversation: say in " +
   "`prompt` everything it needs (the goal, the files, what to report back). Pass `chat`, the id a previous call " +
-  "returned, to give the same delegated chat more work with its context (the other fields but `prompt` are then " +
-  "ignored). Until it answered, leave the files it changes alone. Should your turn end before it answered, it works " +
+  "returned, to give the same delegated chat more work with its context (the other fields but `prompt` and " +
+  "`background` are then ignored). Until it answered, leave the files it changes alone. Should your turn end before it answered, it works " +
   "on and its answer comes to you as a new message.";
 
 export const DELEGATE_INPUT = {

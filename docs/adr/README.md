@@ -131,7 +131,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Search every workspace on the machine, by keywords and by meaning](local-hybrid-search.md) | 2026-11-08 | accepted |
 | [Mentioning people in the comments of a shared design or workspace](mentions-in-share-comments.md) | 2026-11-08 | accepted |
 | [Mobile appearance follows the system or an explicit preference](mobile-appearance.md) | 2026-11-08 | accepted |
-| [Focused mobile navigation and separate preferences](mobile-focused-navigation.md) | 2026-11-08 | accepted; neither a global inbox nor GitHub management superseded by [mobile-inbox-and-merging](mobile-inbox-and-merging.md) |
+| [Focused mobile navigation and separate preferences](mobile-focused-navigation.md) | 2026-11-08 | accepted; leaving out a global inbox and the management of GitHub superseded by [mobile-inbox-and-merging](mobile-inbox-and-merging.md) |
 | [Review shared designs inside the mobile companion](mobile-hosted-review.md) | 2026-11-08 | accepted |
 | [Mobile model selection and the Mac's workspace organization](mobile-models-and-workspace-hierarchy.md) | 2026-11-08 | accepted |
 | [Open private Canvas screens on the phone](mobile-private-canvas.md) | 2026-11-08 | accepted |

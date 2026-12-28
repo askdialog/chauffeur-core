@@ -7,6 +7,8 @@ import { domTest } from "@/test/dom";
 // other test files that the parent process runs.
 let working = 0;
 let relaunched = 0;
+/** Why the app cannot be reopened. */
+let refused: string | null = null;
 let installs = 0;
 let phase: UpdateStatus["phase"] = "idle";
 const status = (): UpdateStatus => ({ current: "0.9.0", available: "0.10.0", phase, error: null, releases_url: null });
@@ -27,6 +29,7 @@ if (inChild) {
   mock.module("@/lib/native", () => ({
     isTauri: true,
     relaunchApp: async () => {
+      if (refused) throw new Error(refused);
       relaunched += 1;
       return true;
     },
@@ -68,6 +71,18 @@ domTest("update now installs, then restarts at once when no agent works", import
   expect(installs).toBe(1);
   expect(relaunched).toBe(0);
   phase = "installed";
+  await until(() => relaunched === 1);
+});
+
+domTest("a restart that failed may be asked for again", import.meta.path, async ({ render, click, until }) => {
+  refused = "open: no such file";
+  await show(render);
+  await until(() => text("update-restart") === "Update now");
+  await click('[data-testid="update-restart"]');
+  phase = "installed";
+  await until(() => text("update-restart") === "Restart");
+  refused = null;
+  await click('[data-testid="update-restart"]');
   await until(() => relaunched === 1);
 });
 

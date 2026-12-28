@@ -24,6 +24,10 @@ export const COMMIT_FIRST_DENIAL =
   "This is a run of a Chauffeur routine: what goes out is read from the commits already made. Commit first, then push or " +
   "open the pull request in a command of its own.";
 
+export const FILE_QUERY_DENIAL =
+  "This is a run of a Chauffeur routine: what a GraphQL query read from a file does cannot be told here. Write it in the " +
+  "command (`-f query='…'`), or give it on standard input with a heredoc (`-F query=@-`).";
+
 export const MERGE_DENIAL =
   "This is a run of a Chauffeur routine: merging a pull request and pushing to a base branch are the user's. Say in " +
   "your last message what is ready to be merged.";
@@ -44,8 +48,10 @@ export function automationRefusal(command: string, guard: AutomationGuard, chang
   const commands = simpleCommands(command);
   const sends = commands.map((simple) => sendsOut(simple, command, guard.protected_branches));
   const last = sends.findLastIndex(Boolean);
-  if (last < 0 || lifted(guard)) return undefined;
+  const unread = commands.some(queriesFromFile);
+  if ((last < 0 && !unread) || lifted(guard)) return undefined;
   if (sends.includes("merge")) return MERGE_DENIAL;
+  if (unread) return FILE_QUERY_DENIAL;
   const changed = guard.trees.map(changes);
   if (!changed.every((files) => files?.every(goesAlone))) return PROPOSE_DENIAL;
   // The commits read above are not yet those this command would send.
@@ -85,7 +91,8 @@ function sendsOut(simple: SimpleCommand, command: string, protectedBranches: str
   if (program === "git") {
     const { name, args: own } = gitSubcommand(args);
     if ((name !== "push" && name !== "send-pack") || own.includes("--dry-run") || own.includes("-n")) return undefined;
-    return pushesToProtected(args, protectedBranches) ? "merge" : "change";
+    // `send-pack` names its remote and its branches as `push` does.
+    return pushesToProtected(["push", ...own], protectedBranches) ? "merge" : "change";
   }
   if (program === "chauffeur") {
     const verb = args.find((a) => !a.startsWith("-"));
@@ -107,6 +114,11 @@ function sendsOut(simple: SimpleCommand, command: string, protectedBranches: str
   return SCRIPT_SENDS.test(command) ? "change" : undefined;
 }
 
+/** A GraphQL query given by file (`-F query=@file`, `--input file`); `-`, the standard input, is no file. */
+function queriesFromFile({ program, args }: SimpleCommand): boolean {
+  if ((program !== "gh" && program !== "glab") || forgeWords(program, args).slice(0, 2).join(" ") !== "api graphql") return false;
+  return args.some((arg, i) => /^((-F|--field=)?query=@|--input=)(?!-$)/.test(arg) || (arg === "--input" && args[i + 1] !== "-"));
+}
 const apiSends = (call: string): Sends => (API_MERGES.test(call) ? "merge" : API_SENDS.test(call) ? "change" : undefined);
 /** A method that writes, or a body, on the command line of an HTTP client. */
 const HTTP_SENDS = /(\b|-[a-z]*X)(POST|PUT|PATCH)\b|(^|\s)(-d|--data\S*|--json|--post-(data|file)\S*)(\s|$)/i;

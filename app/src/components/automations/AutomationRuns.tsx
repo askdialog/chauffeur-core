@@ -113,7 +113,8 @@ function WaitingRun({
   const replayed = useWorkspaceSelector(session, (s) => s.live);
   const relay = useWorkspaceSelector(session, (s) => s.relay);
   const unreachable = !!workspace.moved_to && relay?.connected === false;
-  const requests = unreachable ? [] : openRequests(withOpenRequests(view, chat?.open_requests));
+  // Read in part, the conversation would still ask what was answered since.
+  const requests = unreachable || !replayed ? [] : openRequests(withOpenRequests(view, chat?.open_requests));
   const respond: Respond = async (requestId, response) => void (await answerIn(run.chat_id, requestId, response));
   const open = () => void openConversation(routine, run.chat_id, run.closed);
   const said = opening(run.last_text ?? "");

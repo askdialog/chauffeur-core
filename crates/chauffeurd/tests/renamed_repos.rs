@@ -385,6 +385,17 @@ async fn another_owner_s_repo_is_followed_too() {
 }
 
 #[tokio::test]
+async fn an_owner_written_in_another_case_is_the_same_owner() {
+    let f = fixture();
+    f.clone_of("Bob/old-site", "repos/bob/old-site");
+    f.workspace("before", &["Bob/old-site"]).await;
+    let listed = ["acme/shop-api", "acme/shop-web", "bob/new-site"];
+    f.github(&listed, &[("Bob/old-site", "bob/new-site")]);
+    f.rows("repos.list").await;
+    assert_eq!(f.repos_of("before").await, ["new-site in old-site"]);
+}
+
+#[tokio::test]
 async fn several_repos_to_clone_are_asked_about_once() {
     let f = fixture();
     let six: Vec<String> = (1..=6).map(|n| format!("acme/shop-{n}")).collect();

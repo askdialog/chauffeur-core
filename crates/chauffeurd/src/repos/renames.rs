@@ -166,6 +166,11 @@ fn same_name(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
+/// The owner of a repo given as `owner/name`.
+fn owner(full_name: &str) -> &str {
+    full_name.split('/').next().unwrap_or(full_name)
+}
+
 /// JSON with the texts that `renamed` gives, by the field each is in; a key is in none.
 fn rename_in(value: Value, field: &str, renamed: &dyn Fn(&str, &str) -> Option<String>) -> Value {
     match value {
@@ -291,7 +296,7 @@ impl RepoRegistry {
         for (was, now) in names_now(&asked, env).await? {
             // In another case only, it is the same name; given to another owner, it is not followed.
             let renamed = !same_name(&was, &now)
-                && was.split('/').next() == now.split('/').next()
+                && same_name(owner(&was), owner(&now))
                 && parse_repo_ref(Forge::Github, &now).is_ok();
             if renamed && !is_ambiguous(&here, &was, &now) {
                 self.rename(&was, &now)?;

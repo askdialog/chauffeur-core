@@ -441,6 +441,12 @@ impl Index {
     /// stands as it was read.
     pub fn repo_renamed(&self, was: &str, now: &str) -> rusqlite::Result<()> {
         let of_it = "kind = 'pull_request' AND instr(body, ?1 || '#') = 1";
+        let mut found = self
+            .conn
+            .prepare(&format!("SELECT id FROM documents WHERE {of_it}"))?;
+        let found: Vec<i64> = found
+            .query_map([was], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         let renamed = format!(
             "UPDATE OR IGNORE documents SET body = ?2 || substr(body, length(?1) + 1),
                key = 'p:' || workspace_id || ':' || ?2 || ':' || substr(body, length(?1) + 2)
@@ -449,6 +455,13 @@ impl Index {
         self.conn.execute(&renamed, [was, now])?;
         let left = format!("DELETE FROM documents WHERE {of_it}");
         self.conn.execute(&left, [was])?;
+        // Read again under that name by the search by meaning, whose vectors were of the old one.
+        for id in found {
+            let old = "DELETE FROM chunks WHERE document_id = ?1";
+            self.conn.execute(old, [id])?;
+            let new = "INSERT INTO chunks(document_id, text) SELECT id, body FROM documents WHERE id = ?1";
+            self.conn.execute(new, [id])?;
+        }
         let renamed = "UPDATE OR IGNORE pull_requests SET repo = ?2 WHERE repo = ?1";
         self.conn.execute(renamed, [was, now])?;
         let left = "DELETE FROM pull_requests WHERE repo = ?1";
@@ -1361,7 +1374,9 @@ mod tests {
                 .record_pull_requests("a", &[pr], "2026-12-27")
                 .unwrap();
         }
-        for _ in 0..2 {
+        for to_read in [&["shop-data#8"][..], &[]] {
+            let all_read = "UPDATE chunks SET embedded = 1";
+            f.index.conn.execute(all_read, []).unwrap();
             f.index.repo_renamed("shop-api", "shop-data").unwrap();
             let found = |words| {
                 keywords(&f.index, words, &all())
@@ -1370,6 +1385,9 @@ mod tests {
             };
             assert_eq!(found("data").count(), 2, "the old one gave way");
             assert!(found("read").eq(["p:Read"]) && found("api").eq(["p:Another"]));
+            // The search by meaning reads the renamed one again, and once.
+            let pending = f.index.pending(9).unwrap().into_iter();
+            assert_eq!(pending.map(|chunk| chunk.text).collect::<Vec<_>>(), to_read);
         }
     }
 

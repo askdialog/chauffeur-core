@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { automationRefusal, automationToolRefusal, type ChangedFile, COMMIT_FIRST_DENIAL, goesAlone, MERGE_DENIAL, PROPOSE_DENIAL } from "../src/guard/automation-guard.ts";
+import { automationRefusal, automationToolRefusal, type ChangedFile, COMMIT_FIRST_DENIAL, FILE_QUERY_DENIAL, goesAlone, MERGE_DENIAL, PROPOSE_DENIAL } from "../src/guard/automation-guard.ts";
 import { hookCommandLine, hookSetup, preToolUseAnswer } from "../src/agents/codex/hook.ts";
 import { buildHooks } from "../src/agents/claude/hooks.ts";
 import { decide } from "../src/agents/acp/permissions.ts";
@@ -30,6 +30,7 @@ describe("the guard of a routine's run", () => {
       "gh api -X POST repos/acme/web/pulls/12/comments -f body='see /merges and /git/refs'",
       "gh api repos/acme/web/pulls/12/reviews -f event=COMMENT",
       "gh api graphql -f query='mutation { addPullRequestReviewComment(input: {}) { clientMutationId } }'",
+      "gh api graphql -F query=@- <<'EOF'\nmutation { addComment(input: {}) { clientMutationId } }\nEOF",
       "glab mr note 3 -m hi",
       "glab api -X POST projects/1/merge_requests/3/notes -f body=x",
       "chauffeur worktree add --repo web",
@@ -69,11 +70,28 @@ describe("the guard of a routine's run", () => {
     }
   });
 
+  test("has a GraphQL query written where it can be read, not in a file", () => {
+    for (const command of [
+      "gh api graphql -F query=@reviews.graphql -f owner=acme",
+      "gh api graphql -Fquery=@open.graphql",
+      "gh api graphql --field query=@open.graphql",
+      "gh api graphql --field=query=@open.graphql",
+      "cd web && gh api graphql --input open.json",
+      "glab api graphql --input=open.json",
+    ]) {
+      expect([command, refusal(command, () => [{ path: "README.md", removed: 0 }])]).toEqual([command, FILE_QUERY_DENIAL]);
+    }
+    expect(refusal("gh api graphql -F query=@q.graphql && gh pr merge 12")).toBe(MERGE_DENIAL);
+    for (const command of ["gh api graphql -f query='query { viewer { login } }' --input -", "gh api repos/acme/web/issues --input issue.json", "gh issue create --body 'query=@x'"]) {
+      expect([command, refusal(command)]).toEqual([command, undefined]);
+    }
+  });
+
   test("leaves merges and base branches to the user, whatever the change", () => {
     const docs = () => [{ path: "README.md", removed: 0 }];
     const graphql = "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'";
     const api = ["gh api -X PUT repos/acme/web/pulls/12/merge", "gh api -X POST repos/acme/web/merges -f base=main", "glab api -X PUT projects/1/merge_requests/3/merge", "curl -X PUT https://api.github.com/repos/acme/web/pulls/12/merge", "curl -sXPUT https://api.github.com/repos/acme/web/pulls/12/merge", graphql];
-    for (const command of ["gh pr merge 12 --squash", "glab mr merge 3", "chauffeur merge w", "git push origin main", "git push origin HEAD:release", "git push --all", ...api]) {
+    for (const command of ["gh pr merge 12 --squash", "glab mr merge 3", "chauffeur merge w", "git push origin main", "git push origin HEAD:release", "git push --all", "git send-pack origin main", "git send-pack --force origin HEAD:refs/heads/main", ...api]) {
       expect([command, refusal(command, docs)]).toEqual([command, MERGE_DENIAL]);
     }
   });
