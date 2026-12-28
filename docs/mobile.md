@@ -83,8 +83,9 @@ The companion presents main workspaces in the Mac's pinned and section order.
 Descendant activity contributes to the parent's status; searching for a child
 shows its parent. An unavailable parent is named on a recovery entry so an active
 child remains reachable; cycles also keep a reachable entry point.
-Opening a workspace shows its conversations and children,
-including when it has a single conversation. Children and their conversations
+Opening a workspace goes to its [main chat](adr/mobile-main-chat.md), the first open tab
+in desktop order other than designs and delegated chats, or to the workspace
+page if none qualifies. Children and their conversations
 retain parent context. Section folding is local to the phone. See
 [focused mobile navigation](adr/mobile-focused-navigation.md).
 
