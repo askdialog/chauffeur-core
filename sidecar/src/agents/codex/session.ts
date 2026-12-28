@@ -57,8 +57,10 @@ import {
   designThreadConfig,
   LOCAL_CONTEXT_WINDOW,
   localModelName,
+  longDocNote,
   modeSettings,
   OPTED_OUT_NOTIFICATIONS,
+  projectDocMaxBytes,
   SANDBOX_NOTE,
   sandboxNetworkOpen,
   sandboxPolicy,
@@ -502,11 +504,13 @@ export class CodexSession implements AgentSession {
     const socket = await this.daemonSocket(server, repoConfig);
     const design = this.params.design_dir;
     const { approvalPolicy, sandbox, approvalsReviewer } = modeSettings(this.mode, this.params.read_only, !!design);
+    const docMaxBytes = projectDocMaxBytes(this.mapper.local);
+    const longDoc = longDocNote(this.params.cwd, docMaxBytes);
     // A thread that may not leave its sandbox is not told to ask. The board's paragraph (the
     // daemon's, none in a design chat) goes with its tools: to a thread given them, never to one
     // started without them.
     const instructions = (board: boolean) => {
-      const text = [this.params.append_system_prompt, board ? this.params.board_notice : undefined, memoriesPrompt(this.memories, "codex"), this.params.read_only || design ? undefined : SANDBOX_NOTE]
+      const text = [this.params.append_system_prompt, longDoc, board ? this.params.board_notice : undefined, memoriesPrompt(this.memories, "codex"), this.params.read_only || design ? undefined : SANDBOX_NOTE]
         .filter(Boolean)
         .join("\n\n");
       return text ? { developerInstructions: text } : {};
@@ -536,6 +540,7 @@ export class CodexSession implements AgentSession {
           ...(design ? designThreadConfig(design, !!this.params.browser) : {}),
           ...playwrightOff,
         }),
+        project_doc_max_bytes: docMaxBytes,
         // Codex has no metadata for a local model: it would assume a hosted model's window.
         ...(this.mapper.local ? { model_context_window: LOCAL_CONTEXT_WINDOW } : {}),
       },

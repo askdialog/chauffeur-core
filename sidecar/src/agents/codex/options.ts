@@ -1,5 +1,6 @@
 // Chauffeur's chat settings → Codex app-server parameters.
 
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import type { Attachment, JsonValue, PermissionMode } from "../../protocol.ts";
 import { attachmentNote, isImage } from "../attachments.ts";
@@ -224,6 +225,19 @@ export function appServerArgs(hookCommand: string | undefined, routineRun = fals
 const LOCAL_MODEL_PREFIX = "ollama/";
 /** The context the daemon gives Ollama's models (its `OLLAMA_CONTEXT_LENGTH`). */
 export const LOCAL_CONTEXT_WINDOW = 65_536;
+
+/**
+ * How much of the workspace's AGENTS.md, which holds every repo's instructions, a thread is given.
+ * Left to itself Codex stops at 32 KiB, without a word: enough for a local model's window only.
+ */
+export const projectDocMaxBytes = (local: boolean) => (local ? 32 : 256) * 1024;
+
+/** What the agent is told when that file in `folder` is longer than it is given. */
+export function longDocNote(folder: string, maxBytes: number): string | undefined {
+  const size = statSync(join(folder, "AGENTS.md"), { throwIfNoEntry: false })?.size ?? 0;
+  if (size <= maxBytes) return undefined;
+  return `You were given only the first ${maxBytes / 1024} KB of AGENTS.md, the instructions of this folder and its repos, which is ${Math.ceil(size / 1024)} KB long: read the rest of it before you work in a repo whose instructions you were not given whole.`;
+}
 
 /** The name Ollama knows a local model by; none for a hosted model. */
 export function localModelName(model: string | null | undefined): string | undefined {
