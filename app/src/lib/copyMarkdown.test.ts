@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { copyCodeBlock, copyMarkdown, headingsAsBold, markdownHtml } from "./copyMarkdown";
 
 const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
@@ -108,4 +108,20 @@ test("a code block's copy falls back to plain text where rich copying is refused
   clipboard(async () => { throw new Error("denied"); }, async (text) => { plain = text; });
   await copyCodeBlock(message);
   expect(plain).toBe(message);
+});
+
+test("a stalled rich write falls back to the original source after two seconds", async () => {
+  let plain = "";
+  clipboard(() => new Promise<void>(() => {}), async (text) => { plain = text; });
+  jest.useFakeTimers();
+  try {
+    const pending = copyCodeBlock("one\n  two");
+    jest.advanceTimersByTime(1999);
+    expect(plain).toBe("");
+    jest.advanceTimersByTime(1);
+    await pending;
+    expect(plain).toBe("one\n  two");
+  } finally {
+    jest.useRealTimers();
+  }
 });

@@ -2,6 +2,7 @@
 // each with its fix prepared, to apply, decline or postpone (docs/adr/reviews-subjects-and-decisions.md).
 // Every decision goes through the daemon, which may refuse it: the card then shows why and stays as
 // it was. Only personal instructions are applied together; a permission is applied on its own row.
+import { copyText } from "@/lib/copyText";
 import type { ReviewDecisionAction, ReviewEvidence, ReviewSubject, ReviewSubjectKind, ReviewsInfo } from "@chauffeur/protocol";
 import {
   AlertTriangle,
@@ -929,8 +930,7 @@ function FixBlock({ subject: s, now, open }: { subject: ReviewSubject; now: stri
             variant="ghost"
             className="mt-2"
             onClick={() =>
-              void navigator.clipboard
-                .writeText(stepsText(fix.system, fix.steps))
+              void copyText(stepsText(fix.system, fix.steps))
                 .then(() => toast("Steps copied"))
                 .catch((error: unknown) => toast(`Could not copy the steps: ${errorMessage(error)}`, "error"))
             }

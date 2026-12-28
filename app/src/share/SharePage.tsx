@@ -3,6 +3,7 @@
 // who is looking, Live or when the design was last pushed. No chat, no export, nothing to the
 // agent: a reviewer's comments reach the owner's daemon through the service.
 
+import { copyText } from "@/lib/copyText";
 import { DesignFollowControls, useDesignFollow } from "@/components/design/DesignFollow";
 import { useCanvasFollowView } from "@/components/design/useCanvasFollowView";
 import { followPeers, useViewportPublication } from "@/components/design/useViewportPublication";
@@ -366,13 +367,18 @@ function SignIn({
 function TakeOverPanel({ url, onClose }: { url: string; onClose: () => void }) {
   const command = `chauffeur import-design <workspace> ${url}`;
   const [copied, setCopied] = useState<"link" | "command" | null>(null);
+  const [copyError, setCopyError] = useState("");
   const copy = (what: "link" | "command", text: string) => {
-    navigator.clipboard.writeText(text).then(
+    setCopyError("");
+    copyText(text).then(
       () => {
         setCopied(what);
         setTimeout(() => setCopied(null), 1500);
       },
-      () => setCopied(null),
+      () => {
+        setCopied(null);
+        setCopyError(`Could not copy the ${what}. Select it and copy it manually.`);
+      },
     );
   };
   return (
@@ -415,6 +421,7 @@ function TakeOverPanel({ url, onClose }: { url: string; onClose: () => void }) {
           <Copy size={12} /> {copied === "command" ? "Copied" : "Copy"}
         </Button>
       </div>
+      {copyError && <p role="alert" className="text-danger">{copyError}</p>}
     </div>
   );
 }

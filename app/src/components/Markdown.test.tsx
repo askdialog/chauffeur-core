@@ -46,3 +46,11 @@ test("a local image that nothing serves is named, outside the text that comments
   expect(html).toContain('data-name="Shot"');
   expect(html.replace(/<[^>]*>/g, "")).toBe("Before  after");
 });
+
+test("only prose gets the wrapping style on the rendered fence", () => {
+  for (const language of ["", "txt", "markdown"]) {
+    expect(drawn(`\`\`\`${language}\nPlease review this draft.\n\`\`\``, false)).toContain('<pre class="md-prose">');
+  }
+  expect(drawn("```js\nrun()\n```", false)).not.toContain("md-prose");
+  expect(drawn("```\nroot\n└── item\n```", false)).not.toContain("md-prose");
+});

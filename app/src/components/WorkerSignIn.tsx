@@ -2,6 +2,7 @@
 // open again, the code to type there (Codex) or a field for the code it shows (Claude Code), and
 // how it ended.
 
+import { copyText } from "@/lib/copyText";
 import type { AgentKind } from "@chauffeur/protocol";
 import { CheckCircle2 } from "lucide-react";
 import { useState } from "react";
@@ -9,6 +10,7 @@ import { AGENT_NAMES } from "@/lib/models";
 import { openExternal } from "@/lib/native";
 import { loginKey, workerLoginCopy } from "@/lib/workerLogin";
 import { cancelWorkerLogin, sendLoginCode, signInOnWorker, useWorkerLogins } from "@/state/workerLogins";
+import { toast } from "@/state/toasts";
 import { Button, cx, inputClass, Spinner } from "./ui";
 
 export function WorkerSignIn({ worker, agent, french }: { worker: string; agent: AgentKind; french: boolean }) {
@@ -61,7 +63,9 @@ export function WorkerSignIn({ worker, agent, french }: { worker: string; agent:
           <code className="rounded bg-bg px-2 py-0.5 font-mono text-[14px] tracking-wider selectable" data-testid="worker-login-user-code">
             {login.userCode}
           </code>
-          <Button size="xs" variant="ghost" onClick={() => void navigator.clipboard.writeText(login.userCode!)}>
+          <Button size="xs" variant="ghost" onClick={() => copyText(login.userCode!).catch(() =>
+            toast(french ? "Copie impossible. Saisissez le code manuellement." : "Could not copy the code. Enter it manually.", "error")
+          )}>
             {copy.copy}
           </Button>
         </div>

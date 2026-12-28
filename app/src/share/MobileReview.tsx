@@ -1,3 +1,4 @@
+import { copyText } from "@/lib/copyText";
 import type { CanvasResult, CommentAuthor, DesignComment, FromReviewer, PinElement } from "@chauffeur/protocol";
 import { ArrowLeft, Check, ChevronRight, Copy, Layers2, LockKeyhole, MessageSquare, MessageSquarePlus, RotateCcw, X, ZoomIn } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -161,7 +162,7 @@ export function MobileReview({ id, title, owner, me, canvas, comments, online, l
     if (say(message)) { setError(null); setPending({ text: body, screen: file, reply: isReply ? threadId : null, epoch: snapshotEpoch, before: new Set(comments.map(comment => comment.id)) }); }
   };
   const copy = async () => {
-    try { const url = new URL(location.href); url.searchParams.delete("native"); await navigator.clipboard.writeText(url.href); setError("Link copied. Access remains limited to the design’s reviewers."); }
+    try { const url = new URL(location.href); url.searchParams.delete("native"); await copyText(url.href); setError("Link copied. Access remains limited to the design’s reviewers."); }
     catch { setError("Could not copy this thread’s link. Copy the address from your browser instead."); }
   };
   const scale = screen ? zoomed ? 1 : Math.min(size.width / screen.width, draft || thread ? 1 : size.height / screen.height, 1) : 1;

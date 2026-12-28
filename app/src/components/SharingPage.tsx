@@ -1,3 +1,4 @@
+import { copyText } from "@/lib/copyText";
 import type { OutgoingShare } from "@chauffeur/protocol";
 import { Copy, ExternalLink, Link, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -64,7 +65,7 @@ export function SharingPage() {
 
   async function copy(share: OutgoingShare) {
     try {
-      await navigator.clipboard.writeText(share.url);
+      await copyText(share.url);
       toast("Link copied");
     } catch (error) {
       toast(`Could not copy the link: ${errorMessage(error)}`, "error");

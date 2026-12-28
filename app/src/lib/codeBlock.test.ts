@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Element } from "hast";
-import { codeBlockText } from "./codeBlock";
+import { codeBlockText, wrapsAsProse } from "./codeBlock";
 
 const pre = (code: Element["children"]): Element => ({
   type: "element",
@@ -31,4 +31,18 @@ describe("codeBlockText", () => {
   test("is empty without a block", () => {
     expect(codeBlockText(undefined)).toBe("");
   });
+});
+
+test("paragraphs and letters wrap, preserving indentation and Markdown line endings", () => {
+  for (const language of [undefined, "text", "txt", "md", "markdown"]) {
+    expect(wrapsAsProse("A long paragraph with a link.", language)).toBe(true);
+    expect(wrapsAsProse("Hello,  \n\n  Here is the draft.\n\nThanks!", language)).toBe(true);
+  }
+});
+
+test("trees, aligned columns and code keep their layout", () => {
+  expect(wrapsAsProse("src\n├── lib\n└── tests", "text")).toBe(false);
+  expect(wrapsAsProse("Name  Count\nA     1")).toBe(false);
+  expect(wrapsAsProse("if (ready) {\n\trun();\n}")).toBe(false);
+  expect(wrapsAsProse("run()", "js")).toBe(false);
 });

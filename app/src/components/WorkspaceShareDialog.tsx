@@ -5,6 +5,7 @@
 // the connection, Stop sharing. Sharing needs Chauffeur's Google sign-in: without it, the
 // dialog starts with that button.
 
+import { copyText } from "@/lib/copyText";
 import type { Guest, GuestRole, WorkspaceInfo, WorkspaceShareState } from "@chauffeur/protocol";
 import { Check, Copy, Eye, Link as LinkIcon, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useState } from "react";
@@ -128,7 +129,7 @@ export function WorkspaceShareDialog({ workspace, onClose }: { workspace: Worksp
     const url = state?.share?.url;
     if (!url) return;
     try {
-      await navigator.clipboard.writeText(url);
+      await copyText(url);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch (error) {

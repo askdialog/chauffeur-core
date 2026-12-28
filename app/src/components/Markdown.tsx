@@ -4,7 +4,7 @@ import { ImageOff } from "lucide-react";
 import rehypeKatex from "rehype-katex";
 import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
 import "katex/dist/katex.min.css";
-import { codeBlockText } from "@/lib/codeBlock";
+import { codeBlockText, wrapsAsProse } from "@/lib/codeBlock";
 import { highlight } from "@/lib/highlight";
 import type { PluggableList } from "unified";
 import { markdownBlocks, remarkPlugins } from "@/lib/markdown";
@@ -23,27 +23,32 @@ const StreamingContext = createContext(false);
 /** Inside a link: an image follows the link rather than opening full screen. */
 const LinkedContext = createContext(false);
 
-/** The source of a fenced block of this language, or null for another block. */
-function fencedSource(pre: Element | undefined, language: string): string | null {
+function fence(pre: Element | undefined) {
   const code = pre?.children[0];
-  if (!code || code.type !== "element" || code.tagName !== "code") return null;
-  const classes = code.properties?.className;
-  if (!Array.isArray(classes) || !classes.includes(`language-${language}`)) return null;
-  return code.children.map((child) => (child.type === "text" ? child.value : "")).join("");
+  if (code?.type !== "element" || code.tagName !== "code") return;
+  const classes = code.properties.className;
+  if (!Array.isArray(classes)) return;
+  for (const name of classes) {
+    if (typeof name === "string" && name.startsWith("language-")) {
+      const language = name.slice("language-".length);
+      const source = code.children.map((child) => (child.type === "text" ? child.value : "")).join("");
+      return { language, source };
+    }
+  }
 }
 
 function Pre({ node, children }: { node?: Element; children?: React.ReactNode }) {
   const streaming = useContext(StreamingContext);
-  const source = fencedSource(node, "mermaid");
-  const declaration = fencedSource(node, "deliverable");
-  const document = declaration == null ? null : parseDeliverable(declaration);
+  const block = fence(node);
+  const document = block?.language === "deliverable" ? parseDeliverable(block.source) : null;
   if (document) return <DeliverableCard document={document} streaming={streaming} />;
-  if (source != null) return <MermaidDiagram source={source} streaming={streaming} />;
+  if (block?.language === "mermaid") return <MermaidDiagram source={block.source} streaming={streaming} />;
+  const text = codeBlockText(node);
   return (
     <div className="md-code group/code relative">
-      <pre>{children}</pre>
+      <pre className={wrapsAsProse(text, block?.language) ? "md-prose" : undefined}>{children}</pre>
       <div className="absolute top-1.5 right-1.5 opacity-0 transition-opacity group-hover/code:opacity-100 focus-within:opacity-100">
-        <CopyCodeButton text={codeBlockText(node)} />
+        <CopyCodeButton text={text} />
       </div>
     </div>
   );

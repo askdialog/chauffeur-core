@@ -261,6 +261,11 @@
   overflow-x: auto;
   font-size: var(--code-size);
 }
+.md pre.md-prose {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-right: 5rem;
+}
 .md pre code {
   background: none;
   border: 0;

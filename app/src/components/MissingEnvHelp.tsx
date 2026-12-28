@@ -3,6 +3,7 @@
 // value, which Chauffeur never sees), then reload the environment; or, when the server is not
 // wanted, remove it where it is declared.
 
+import { copyText } from "@/lib/copyText";
 import type { McpServer } from "@chauffeur/protocol";
 import { Check, Copy } from "lucide-react";
 import { useState } from "react";
@@ -48,7 +49,7 @@ function CopyLine({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
