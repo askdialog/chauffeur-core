@@ -11,6 +11,12 @@ function safePath(path: string): boolean {
 export async function canonicalDirectory(path: string): Promise<void> {
   if (!isAbsolute(path) || resolve(path) !== path || await realpath(path) !== path || !(await lstat(path)).isDirectory()) throw failure();
 }
+/** Whether the file `path` is named exactly so and no symbolic link leads to it. Of one with several
+ * hard links, its folder is asked instead: macOS may answer with another of its names. */
+export async function isInPlace(path: string): Promise<boolean> {
+  const { nlink } = await lstat(path);
+  return nlink > 1 ? await realpath(dirname(path)) === dirname(path) : await realpath(path) === path;
+}
 /** With `live`, a transcript still being appended (a running chat's, for a backup) is read as it
  * stood when opened, up to its last complete line (empty when it has none yet); any other file
  * must hold still as before. `linked` accepts a file with several hard links (Vibe links its
@@ -21,7 +27,7 @@ export async function readContextFile(home: string, path: string, live = false, 
   // The stopped source is trusted. Check ancestors plus O_NOFOLLOW on the file, then
   // recheck its name and identity; this is not containment against a concurrent writer.
   const full = join(home, path);
-  if (await realpath(full) !== full) throw failure();
+  if (!await isInPlace(full)) throw failure();
   const file = await open(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = await file.stat();
@@ -36,7 +42,7 @@ export async function readContextFile(home: string, path: string, live = false, 
     }
     const after = await file.stat();
     const named = await lstat(full);
-    if (named.ino !== before.ino || named.dev !== before.dev || await realpath(full) !== full) throw failure();
+    if (named.ino !== before.ino || named.dev !== before.dev || !await isInPlace(full)) throw failure();
     if (appended) {
       return bytes.subarray(0, bytes.subarray(0, Math.min(size, before.size)).lastIndexOf(10) + 1);
     }

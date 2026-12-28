@@ -20,7 +20,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rmdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { canonicalDirectory, readContextFile, type Added } from "../context-files.ts";
+import { canonicalDirectory, isInPlace, readContextFile, type Added } from "../context-files.ts";
 
 const MAX_FILE = 64 * 1024 * 1024;
 const MAX_TOTAL = 256 * 1024 * 1024;
@@ -248,7 +248,7 @@ export async function missingVibeFiles(home: string, files: ReadonlyArray<{ path
       missing.push(file);
       continue;
     }
-    if (!stat.isFile() || (await realpath(full)) !== full || !(await readFile(full)).equals(file.bytes)) throw failure();
+    if (!stat.isFile() || !(await isInPlace(full)) || !(await readFile(full)).equals(file.bytes)) throw failure();
   }
   return missing;
 }
