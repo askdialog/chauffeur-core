@@ -184,7 +184,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Pilot GitHub's merge queue on Core](core-merge-queue-pilot.md) | 2026-11-19 | accepted |
 | [An exploration's agent reads the network, the same for every agent](exploration-reads-the-network.md) | 2026-11-19 | accepted |
 | [A fork's clone reads its base and its PRs from the parent](fork-clones.md) | 2026-11-19 | proposed, awaiting Justin |
-| [Invitation-only mobile access](mobile-beta-access.md) | 2026-11-19 | accepted |
+| [Invitation-only mobile access](mobile-beta-access.md) | 2026-11-19 | accepted; a second relay, open to everyone, added by [phone-for-everyone](phone-for-everyone.md) |
 | [Questions on shared designs](questions-on-shared-designs.md) | 2026-11-19 | accepted |
 | [Routines made by hand, from the sidebar's "Routines" section](routines-by-hand.md) | 2026-11-19 | proposed; the "+" in the sidebar superseded by [automations-page](automations-page.md) |
 | [Create workspaces from a repository or group in the sidebar](sidebar-repository-shortcuts.md) | 2026-11-19 | accepted |
@@ -244,4 +244,5 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [The sidebar folds to a rail, which keeps what needs the user](sidebar-rail.md) | 2026-12-27 | accepted |
 | [A Tasks view that fills itself replaces the Board tab](tasks-replace-the-board-tab.md) | 2026-12-27 | accepted |
 | [After an update, an extension that can no longer run gives way to the one Chauffeur brings](extensions-after-a-chauffeur-update.md) | 2026-12-28 | accepted |
+| [The phone is for everyone](phone-for-everyone.md) | 2026-12-28 | accepted |
 | [Settings in nine pages without tabs, what few people change folded](settings-in-nine-pages.md) | 2026-12-28 | accepted |

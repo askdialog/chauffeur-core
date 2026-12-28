@@ -11,22 +11,29 @@ for the pairing protocol and its current limits.
 credential for a model-scoped Mistral realtime token. Both the registered phone
 and its Mac must be connected. The endpoint receives no audio or transcript;
 the phone streams directly to Mistral. It returns `503` when voice is not configured.
-Issuance is limited per device and globally, with a ten-second provider timeout.
+Issuance is limited per device, per account and globally, with a ten-second
+provider timeout. What caps the bill is Mistral's own limit:
+[where the wall is](#dictation-and-its-budget).
 
-Keep the dedicated Mistral key in Secret Manager as `chauffeur-mistral-api-key`.
-The relay service account gets access to that secret only. Do not put it in the
-app, EAS variables, repository, command arguments or logs. Add its value through
-Secret Manager's **New version** UI, then use `deploy/configure-voice.sh
---existing-secret` with explicit `GCP_PROJECT`, `GCP_REGION`, `GCP_ZONE` and
-`GCP_INSTANCE`. This configures access and metadata; it does not restart anything.
+Keep the relay's own Mistral key in Secret Manager, `chauffeur-mistral-api-key`
+unless `RELAY_VOICE_SECRET` names it. Two relays never share one: the scripts refuse
+a secret another machine reads. The relay service account gets access to that secret
+only. Do not put it in the app, EAS variables, repository, command arguments or
+logs. Add its value through Secret Manager's **New version** UI, then use
+`deploy/configure-voice.sh --existing-secret` with explicit `GCP_PROJECT`,
+`GCP_REGION`, `GCP_ZONE` and `GCP_INSTANCE`. This configures access and metadata; it
+does not restart anything.
 
-For the existing Paris deployment, `deploy/rollout-voice.sh` packages the local
+To upgrade an existing relay, `deploy/rollout-voice.sh` packages the local
 reviewed relay, uploads the private artifact, and swaps only the relay service
 over IAP. It preserves the existing environment (including APNS), fetches the
 Mistral key on the VM, verifies the archive checksum, checks local health, and
-rolls back on failure. It also updates reboot metadata. Set
-`RELAY_ARTIFACTS_BUCKET` and `EXPECTED_RELAY_SHA256` from the current reviewed VM
-metadata along with the explicit project, zone and instance. Do not run a fresh
+rolls back on failure. It also updates reboot metadata. Give it every name, each
+checked against what the machine says of itself before anything changes, so that an
+upgrade meant for one relay stops at another's: `GCP_PROJECT`, `GCP_ZONE`,
+`GCP_INSTANCE`, `RELAY_ARTIFACTS_BUCKET`, `RELAY_DOMAIN` (the address or hostname it
+serves), `RELAY_ADMIN_SECRET`, `RELAY_VOICE_SECRET` (empty without dictation) and
+`EXPECTED_RELAY_SHA256`, from the current reviewed VM metadata. Do not run a fresh
 provisioning script or rerun the full VM startup script for this change.
 
 Mobile dictation additionally requires a new native mobile build and physical
@@ -134,8 +141,10 @@ messages only; Caddy access logging is not enabled.
 
 Prerequisites: a GCP project of yours with billing enabled, and suitable IAM access. The
 script reads it from `GCP_PROJECT` and `GCP_REGION` (`GCP_ZONE` defaults to `<region>-a`;
-`RELAY_ARTIFACTS_BUCKET` and `RELAY_ADMIN_SECRET` default to `<project>-relay-artifacts` and
-`chauffeur-relay-admin`). Deploy directly on the reserved public IPv4, without DNS:
+`GCP_INSTANCE`, the machine's name and its address's and account's, to `chauffeur-relay`;
+`GCP_MACHINE_TYPE` to `e2-small`; `RELAY_ARTIFACTS_BUCKET` and `RELAY_ADMIN_SECRET` to
+`<project>-relay-artifacts` and `<instance>-admin`). Deploy directly on the reserved public
+IPv4, without DNS:
 
 ```sh
 GCP_PROJECT=<project> GCP_REGION=<region> bash deploy/gcp.sh --ip
@@ -157,7 +166,7 @@ This is an explicit, billable deployment command. It is not invoked by builds or
 tests. Expect roughly $20–30/month for a lightly used single VM, disk, IPv4 and
 traffic, varying with region/pricing. Set billing alerts in GCP; they are not a
 spending cap. The script outputs the endpoint (and DNS record in hostname mode), then check `/health`
-over HTTPS. A repeated invocation does not replace an existing VM.
+over HTTPS. A repeated invocation stops at the existing VM and changes nothing.
 
 The script's shell syntax is checked locally; actual GCP provisioning/startup and
 certificate issuance must be verified after deployment. Connection tests never
@@ -221,7 +230,7 @@ bun deploy/smoke.ts
 
 Freeze a rollout's deploy scripts and the two relay sources in a scratch folder
 before executing it. Never edit a shell script while that invocation is running.
-The existing-instance guard does not roll out later source changes automatically.
+`gcp.sh` never rolls out later source changes to an existing machine.
 
 An IP-mode deployment was verified on 2026-10-18: `https://<ip>/health` returned
 `ok` with normal certificate validation. A synthetic cloud probe passed pinned Noise pairing
@@ -264,7 +273,7 @@ app's `[office] google_client_id`. On the GCP relay VM, edit the root-owned
 
 ```dotenv
 MOBILE_GOOGLE_CLIENT_ID=<desktop OAuth client ID>
-MOBILE_GOOGLE_WORKSPACE=askdialog.com
+MOBILE_GOOGLE_WORKSPACE=your-company.example
 MOBILE_INVITED_EMAILS=friend@gmail.com,another@other-workspace.example
 ```
 
@@ -281,6 +290,131 @@ relay to require a Google grant for new pairing and device renewals. This stops
 older builds from registering with the shared operator credential. For the
 cloud smoke test in this mode, supply an authorized desktop Google ID token
 in `RELAY_GOOGLE_ID_TOKEN`.
+
+## A relay for everyone
+
+`MOBILE_ACCESS=everyone` admits any Google account whose address Google has verified,
+each with a share of the relay, instead of one Workspace and the addresses invited
+([decision](../docs/adr/phone-for-everyone.md)). Give it a machine of its own: a flood
+or a full relay there then touches no other. A Mac gets in by its user's Google account
+only; `RELAY_ADMIN_TOKEN` still starts the relay, and only lists its accounts.
+
+An account is known by Google's identifier (`sub`), in memory, until it has left and what
+it used no longer counts. Its address is read to be checked, never kept nor logged.
+
+### What one account may use
+
+| | |
+|---|---|
+| Phones registered at once | 20 |
+| Pairing codes waiting | 5 |
+| Connections at once, silent ones included; a Mac keeps one per phone | 40, and 6 for one phone |
+| Notifications | 30 a minute, 1,000 a day |
+| Data between its phones and Macs, a message counting for 512 bytes at least | 512 MB an hour, 1 GB a day |
+| Dictations | 6 a minute, 40 a day |
+
+`src/accounts.ts` holds them. A refusal's whole body is its code, for the Mac to say:
+`429` `too_many_devices`, `too_many_codes`, `too_many_connections`, `too_many_pushes`,
+`too_much_data`, `voice_busy` or `voice_day`, with `Retry-After` when the end is known;
+`503` `relay_full`, `voice_budget`, or `sign_in_unchecked` when Google could not be asked;
+`account_not_admitted` and `account_blocked`. A refused WebSocket tells its Mac nothing, so
+registering a phone answers for the connection that comes next.
+
+### Settings
+
+| Variable | For everyone | Otherwise | |
+|---|---|---|---|
+| `MOBILE_ACCESS` | `everyone` | unset | |
+| `MOBILE_GOOGLE_CLIENT_ID` | required | with a Workspace | the Google client of the builds it serves |
+| `RELAY_MAX_ROOMS` | 4000 | 100 | phones and codes, all accounts together |
+| `RELAY_MAX_CONNECTIONS` | 4000 | 256 | |
+| `RELAY_PUSHES_PER_MINUTE` | 600 | 120 | |
+| `RELAY_VOICE_PER_DAY` | 500 | none | dictations, all accounts together |
+| `RELAY_ACCOUNT_VOICE_PER_MINUTE`, `RELAY_ACCOUNT_VOICE_PER_DAY` | 6, 40 | none | one account's |
+| `MISTRAL_SESSION_SECONDS` | unset | unset | see [the budget](#dictation-and-its-budget) |
+| `MOBILE_BLOCKED_ACCOUNTS_FILE` | set by `startup.sh` | | see [blocking](#follow-it-and-block-an-account) |
+
+A Google client of its own keeps a token given to this relay from opening another service
+that trusts the same client.
+
+### Its machine, its name, its cost
+
+`bun test/load.ts` puts a crowd on it, then one account that takes all it can. Measured on
+2026-12-28 on Debian 12 behind Caddy with TLS, every open phone calling its Mac once a second:
+
+| | Connections | Relay | Caddy | With the greedy one |
+|---|---|---|---|---|
+| 500 accounts | 1,276 | 75 MB | 247 MB | 85 + 375 MB |
+| Full, 1,700 accounts | 4,024 | 100 MB | 723 MB | 129 + 961 MB |
+
+Nobody was cut off; the greedy account slowed the others (95% of answers under 0.6 s instead of
+0.06 s with 500 accounts). Caddy is what costs, about 180 KB a connection. An `e2-small` (2 GB)
+carries hundreds of accounts; take an `e2-medium` (4 GB) past some 500 phones open at once. In
+Paris, about $14 or $28 a month, plus $6 for the address and the disk, and $0.12 for each GB
+relayed.
+
+Take a hostname, not `--ip`: a phone keeps its relay's address and pairs by it, so that
+changing it later has every phone paired again. A hostname can move to another machine.
+
+### Deploy it beside another relay
+
+```sh
+GCP_PROJECT=<project> GCP_REGION=<region> GCP_INSTANCE=<public-relay> \
+  RELAY_VOICE_SECRET=<its-own-mistral-secret> RELAY_MEMORY=512m RELAY_CPUS=1.5 \
+  MOBILE_ACCESS=everyone MOBILE_GOOGLE_CLIENT_ID=<client> \
+  bash deploy/gcp.sh relay.your-domain.example
+```
+
+The limits above go the same way. Machine, address, account and secrets take the instance's
+name; the network, the bucket and the push role are shared. A name still in the shell from
+another relay is refused before anything is made (`test/deploy.test.ts`). For Android, the
+project must be the phone app's Firebase project. For iPhone, put Apple's key in
+`/etc/chauffeur-relay/`, readable by user 65532, which the relay sees as `/config/`:
+`APNS_KEY_FILE=/config/<key>.p8` with the other `APNS_` variables in `/etc/chauffeur-relay.env`,
+then restart it.
+
+A machine that is the relay's alone also bounds strangers: 500 connections at once from one
+address and 50 new ones a second, ten seconds to send a request, small kernel buffers for who
+never reads. Check that they are there: `sudo nft list table inet chauffeur_relay`.
+
+### Dictation and its budget
+
+The relay counts sessions; it cannot count minutes. The phone stops at two minutes, but the token
+it gets from Mistral opens as many sessions as it likes until it expires, after about 15 minutes:
+a modified client can spend more than its share. **The wall is Mistral's spending limit.** Give
+this relay's key a Mistral workspace of its own, then in the Admin Panel, Administration ›
+Workspaces › that workspace › Limits, add one limit a day and one a month, and a quota so that
+it cannot slow the organization's other uses. Once a limit is reached Mistral answers `402`, and
+the relay `503` `voice_budget` until it starts again (at 00:00 UTC, the 1st for a month). The
+relay's own day, `RELAY_VOICE_PER_DAY`, gives the same answer: keep it under what the daily limit
+pays for (500 sessions of 30 seconds are about $1.50 at $0.006 a minute).
+
+`MISTRAL_SESSION_SECONDS` asks for tokens that live less long (`ttl_seconds` in Mistral's API
+reference, which says nothing of its bounds). Try it once with the real key before relying on it;
+150 covers the longest dictation.
+
+### Follow it, and block an account
+
+Each minute, `relay_health` in the journal counts accounts, phones, codes and connections, what
+was relayed, pushed and dictated since the last one, the day's dictations, and refusals by code.
+No line names an account. To see which one uses what, on the machine:
+
+```sh
+sudo sh -c '. /etc/chauffeur-relay.env; curl -s -H "Authorization: Bearer $RELAY_ADMIN_TOKEN" http://127.0.0.1:8080/v1/accounts'
+```
+
+Add its `account` on a line of `/etc/chauffeur-relay/blocked`, with a `#` before any note. The
+relay reads the file when it changes: the account is refused at its next renewal, and its phones
+are out within twenty minutes.
+
+### What stays possible
+
+- Google accounts are free: a hundred of them fill the relay, and thirteen spend its day of
+  dictation. One with a modified client can spend Mistral's daily limit alone.
+- An account that saturates its share all month relays 60 GB, about $7. Set a billing alert.
+- A flood from many addresses, with no account at all. The machine is small.
+- Each iPhone notification opens a connection to Apple, which takes many a second for an attack:
+  keep `RELAY_PUSHES_PER_MINUTE` as it is until they share one.
 
 ```sh
 bun run build:host

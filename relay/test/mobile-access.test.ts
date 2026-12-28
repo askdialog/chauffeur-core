@@ -1,13 +1,17 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
-import { googleMobileAccess } from "../src/mobile-access";
+import { mkdtemp, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { errors } from "jose";
+import { everyone, exceptBlocked, googleMobileAccess } from "../src/mobile-access";
 import { startRelay } from "../src/server";
 import { joinRelay, randomToken } from "@chauffeur/remote";
+import { audience, fakeGoogle, person } from "./google";
 
-const audience = "chauffeur.apps.googleusercontent.com";
-const member = { sub: "member", email: "person@askdialog.com", email_verified: true, hd: "askdialog.com" };
+const member = { sub: "member", email: "person@acme.example", email_verified: true, hd: "acme.example" };
 const guest = { sub: "guest", email: "friend@gmail.com", email_verified: true };
-let sign: (claims: JWTPayload, target?: string) => Promise<string>;
+let keys: Awaited<ReturnType<typeof fakeGoogle>>["keys"];
+let sign: Awaited<ReturnType<typeof fakeGoogle>>["sign"];
 let accessWith: (invitations: string[]) => ReturnType<typeof googleMobileAccess>;
 let verify: ReturnType<typeof googleMobileAccess>;
 let relay: ReturnType<typeof startRelay>;
@@ -15,22 +19,15 @@ let origin: string;
 const adminToken = randomToken();
 
 beforeAll(async () => {
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
-  const keys = createLocalJWKSet({ keys: [{ ...await exportJWK(publicKey), kid: "google" }] });
-  sign = (claims, target = audience) => new SignJWT(claims)
-    .setProtectedHeader({ alg: "RS256", kid: "google" })
-    .setIssuer("https://accounts.google.com")
-    .setAudience(target)
-    .setExpirationTime(claims.exp ?? "1h")
-    .sign(privateKey);
-  accessWith = invitations => googleMobileAccess(audience, "askdialog.com", invitations, keys);
+  ({ keys, sign } = await fakeGoogle());
+  accessWith = invitations => googleMobileAccess(audience, "acme.example", invitations, keys);
   verify = accessWith([" Friend@gmail.com "]);
   relay = startRelay({ adminToken, port: 0, mobileAccess: verify });
   origin = `http://127.0.0.1:${relay.server.port}`;
 });
 afterAll(() => relay?.stop());
 
-test("only verified identities from the Dialog Workspace or on the invitation list receive access", async () => {
+test("only verified identities from the Workspace or on the invitation list receive access", async () => {
   expect(await verify(await sign(member))).toMatchObject({ subject: "member" });
   expect(await verify(await sign(guest))).toMatchObject({ subject: "guest" });
   for (const claims of [
@@ -38,12 +35,68 @@ test("only verified identities from the Dialog Workspace or on the invitation li
     { ...member, hd: undefined },
     { ...guest, email: "stranger@gmail.com" },
     { ...guest, email_verified: false },
-    { ...guest, azp: "some-other-client" },
-    { ...guest, exp: 1 },
   ]) {
+    expect(await verify(await sign(claims))).toBe("account_not_admitted");
+  }
+  for (const claims of [{ ...guest, azp: "some-other-client" }, { ...guest, exp: 1 }]) {
     expect(await verify(await sign(claims))).toBeNull();
   }
   expect(await verify(await sign(guest, "some-other-client"))).toBeNull();
+});
+
+test("a relay for everyone takes any Google account whose address is verified, and no token made for another app", async () => {
+  const admits = everyone(audience, keys);
+  for (const claims of [member, guest, { sub: "work", email: "someone@other.example", email_verified: true, hd: "other.example" }, { sub: "own", email: "someone@home.example", email_verified: true }]) {
+    expect(await admits(await sign(claims))).toMatchObject({ subject: claims.sub });
+  }
+  expect(await admits(await sign({ ...guest, email_verified: false }))).toBe("account_not_admitted");
+  expect(await admits(await sign(guest, "some-other-client"))).toBeNull();
+  expect(await admits(await sign({ ...guest, exp: 1 }))).toBeNull();
+  expect(await admits("a.b.c")).toBeNull();
+});
+
+test("Google out of reach turns nobody away: the relay says that it could not check", async () => {
+  for (const failure of [new TypeError("fetch failed"), new errors.JWKSTimeout(), new errors.JOSEError("Expected 200 OK from the JSON Web Key Set HTTP response")]) {
+    const unreachable = async () => { throw failure; };
+    for (const access of [everyone(audience, unreachable), googleMobileAccess(audience, "acme.example", [], unreachable)]) {
+      const relay = startRelay({ adminToken, port: 0, mobileAccess: access });
+      try {
+        const response = await fetch(`http://127.0.0.1:${relay.server.port}/v1/mobile-access`, { method: "POST", headers: { Authorization: `Bearer ${await sign(member)}` } });
+        expect([response.status, await response.text()]).toEqual([503, "sign_in_unchecked"]);
+      } finally { relay.stop(); }
+    }
+  }
+});
+
+test("an account added to the blocked list is refused at its next renewal, with no restart", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "chauffeur-blocked-"));
+  const list = join(folder, "blocked");
+  expect(() => exceptBlocked(everyone(audience, keys), list)).toThrow();
+  await writeFile(list, "# Nobody yet\n");
+  const relay = startRelay({ adminToken, port: 0, requireGoogle: true, mobileAccess: exceptBlocked(everyone(audience, keys), list) });
+  const ask = async (path: string, name: string, body?: object) => {
+    const response = await fetch(`http://127.0.0.1:${relay.server.port}${path}`, { method: "POST", headers: { Authorization: `Bearer ${await sign(person(name))}` }, body: body && JSON.stringify(body) });
+    return [response.status, await response.text()];
+  };
+  /** As an editor saves: another file takes its place. */
+  const save = async (text: string, at: number) => {
+    await writeFile(`${list}.new`, text);
+    await utimes(`${list}.new`, at, at);
+    await rename(`${list}.new`, list);
+  };
+  const device = { deviceId: randomToken(16), hostToken: randomToken(), phoneToken: randomToken() };
+  try {
+    expect((await ask("/v1/devices", "tunnel", device))[0]).toBe(200);
+    await save("tunnel # 2027-01-12: carries something else than Chauffeur\n\n", 1_800_000_000);
+    expect(await ask("/v1/devices", "tunnel", device)).toEqual([401, "account_blocked"]);
+    expect(await ask("/v1/mobile-access", "tunnel")).toEqual([403, "account_blocked"]);
+    expect((await ask("/v1/mobile-access", "somebody"))[0]).toBe(204);
+    // Taken away for a moment, it still says what it said.
+    await rm(list);
+    expect(await ask("/v1/mobile-access", "tunnel")).toEqual([403, "account_blocked"]);
+    await save("", 1_800_000_060);
+    expect((await ask("/v1/devices", "tunnel", device))[0]).toBe(200);
+  } finally { relay.stop(); await rm(folder, { recursive: true, force: true }); }
 });
 
 function request(path: string, credential: string, method = "POST", body?: object) {

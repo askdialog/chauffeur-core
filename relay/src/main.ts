@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
+import { EVERYONE, NO_LIMITS } from "./accounts";
 import { apnsSender } from "./apns";
 import { fcmSender } from "./fcm";
 import { mistralSessions } from "./mistral";
-import { googleMobileAccess } from "./mobile-access";
+import { everyone, exceptBlocked, googleMobileAccess } from "./mobile-access";
 import { startRelay } from "./server";
 
 const adminToken = process.env.RELAY_ADMIN_TOKEN;
@@ -27,6 +28,7 @@ const summary = setInterval(() => {
       uptimeSeconds: Math.floor(process.uptime()),
       rssBytes: process.memoryUsage().rss,
       suppressed,
+      ...relay.usage(),
     }),
   );
   emitted = 0;
@@ -63,22 +65,51 @@ const apns = appleFields.every(Boolean)
 const mobileAudience = process.env.MOBILE_GOOGLE_CLIENT_ID;
 const mobileWorkspace = process.env.MOBILE_GOOGLE_WORKSPACE;
 const mobileInvitations = process.env.MOBILE_INVITED_EMAILS;
+const mobileAccess = process.env.MOBILE_ACCESS;
+if (mobileAccess && mobileAccess !== "everyone")
+  throw new Error("Set MOBILE_ACCESS to everyone, or leave it out to admit a Workspace and the addresses invited.");
+const open = mobileAccess === "everyone";
+if (open && (!mobileAudience || mobileWorkspace || mobileInvitations))
+  throw new Error("With MOBILE_ACCESS=everyone, set MOBILE_GOOGLE_CLIENT_ID and neither MOBILE_GOOGLE_WORKSPACE nor MOBILE_INVITED_EMAILS.");
 const googleRequired = process.env.MOBILE_REQUIRE_GOOGLE;
 if (googleRequired !== undefined && googleRequired !== "true" && googleRequired !== "false")
   throw new Error("Set MOBILE_REQUIRE_GOOGLE to true or false.");
-const requireGoogle = googleRequired === "true";
-if ((mobileAudience || mobileWorkspace || mobileInvitations || requireGoogle) && (!mobileAudience || !mobileWorkspace))
+const requireGoogle = open || googleRequired === "true";
+if (!open && (mobileAudience || mobileWorkspace || mobileInvitations || requireGoogle) && (!mobileAudience || !mobileWorkspace))
   throw new Error("Set MOBILE_GOOGLE_CLIENT_ID and MOBILE_GOOGLE_WORKSPACE together.");
+const admitted = open
+  ? everyone(mobileAudience!)
+  : mobileAudience && mobileWorkspace
+    ? googleMobileAccess(mobileAudience, mobileWorkspace.toLowerCase(), mobileInvitations?.split(",") ?? [])
+    : undefined;
+const blockedList = process.env.MOBILE_BLOCKED_ACCOUNTS_FILE;
+
+function limit<Fallback extends number | undefined>(name: string, fallback: Fallback) {
+  const value = process.env[name];
+  if (!value) return fallback;
+  if (!/^[1-9][0-9]{0,8}$/.test(value)) throw new Error(`Set ${name} to a whole number above zero.`);
+  return Number(value);
+}
+const share = open ? EVERYONE : NO_LIMITS;
 const relay = startRelay({
   adminToken,
   port,
   hostname: process.env.RELAY_HOST ?? "127.0.0.1",
   telemetry: log,
   requireGoogle,
-  mobileAccess: mobileAudience && mobileWorkspace
-    ? googleMobileAccess(mobileAudience, mobileWorkspace.toLowerCase(), mobileInvitations?.split(",") ?? [])
+  mobileAccess: admitted && blockedList ? exceptBlocked(admitted, blockedList) : admitted,
+  maxRooms: limit("RELAY_MAX_ROOMS", open ? 4000 : 100),
+  maxConnections: limit("RELAY_MAX_CONNECTIONS", open ? 4000 : 256),
+  pushesPerMinute: limit("RELAY_PUSHES_PER_MINUTE", open ? 600 : 120),
+  accounts: {
+    ...share,
+    voicePerMinute: limit("RELAY_ACCOUNT_VOICE_PER_MINUTE", share.voicePerMinute),
+    voicePerDay: limit("RELAY_ACCOUNT_VOICE_PER_DAY", share.voicePerDay),
+  },
+  voice: process.env.MISTRAL_API_KEY
+    ? mistralSessions(process.env.MISTRAL_API_KEY, undefined, limit("MISTRAL_SESSION_SECONDS", undefined))
     : undefined,
-  voice: process.env.MISTRAL_API_KEY ? mistralSessions(process.env.MISTRAL_API_KEY) : undefined,
+  voicePerDay: limit("RELAY_VOICE_PER_DAY", open ? 500 : Infinity),
   push:
     fcm || apns
       ? async (message) => {

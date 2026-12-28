@@ -23,7 +23,7 @@ esac
     await chmod(gcloud, 0o700);
     const run = async (mode: string, key: string, account?: string) => {
       const process = Bun.spawn(["bash", "-x", script, mode], {
-        env: { PATH: `${folder}:/usr/bin:/bin`, GCP_PROJECT: "synthetic-project", GCP_REGION: "europe-west9", GCP_ZONE: "europe-west9-b", GCP_INSTANCE: "existing-chauffeur", CALL_LOG: log, FAKE_ACCOUNT: account },
+        env: { PATH: `${folder}:/usr/bin:/bin`, GCP_PROJECT: "synthetic-project", GCP_REGION: "europe-west9", GCP_ZONE: "europe-west9-b", GCP_INSTANCE: "chauffeur-relay", CALL_LOG: log, FAKE_ACCOUNT: account },
         stdin: new Blob([key]), stdout: "pipe", stderr: "pipe",
       });
       return { code: await process.exited, output: await new Response(process.stdout).text() + await new Response(process.stderr).text() };

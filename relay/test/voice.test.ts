@@ -183,6 +183,27 @@ test("provider failure, redirects and malformed or expired tokens return only sa
   }
 });
 
+test("the provider's spending limit is not a failure: the phone is told that the budget is spent", async () => {
+  const f = fixture(async () => Response.json({ message: "private-billing-detail" }, { status: 402 }));
+  try {
+    const device = f.config(); await f.register(device); await f.connect(device);
+    const result = await f.mint(device);
+    expect([result.status, await result.text()]).toEqual([503, "voice_budget"]);
+    expect(result.headers.get("Cache-Control")).toBe("no-store");
+    // Asked again each time: its limit starts again at a moment only it knows.
+    expect((await f.mint(device)).status).toBe(503);
+    expect(f.calls).toBe(2);
+  } finally { f.relay.stop(); }
+});
+
+test("a token lives as long as Mistral gives it, or as short as the operator asks", async () => {
+  const asked: unknown[] = [];
+  const transport = async (_url: string, init: RequestInit) => { asked.push(JSON.parse(String(init.body))); return good(); };
+  for (const seconds of [undefined, 150]) expect(await mistralSessions("synthetic-dedicated-provider-key", transport, seconds)(AbortSignal.timeout(1000))).toBe(TOKEN);
+  const session = { purpose: "realtime", model: "voxtral-mini-transcribe-realtime-2602" };
+  expect(asked).toEqual([session, { ...session, ttl_seconds: 150 }]);
+});
+
 test("a hung provider times out, aborts and releases the inflight slot without leaking its error", async () => {
   let signal: AbortSignal | undefined;
   const f = fixture(async current => { signal = current; return new Promise(() => {}); }, { timeout: 30 });
