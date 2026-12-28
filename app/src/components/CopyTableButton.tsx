@@ -1,3 +1,4 @@
+import { copyText } from "@/lib/copyText";
 import { Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "@/state/toasts";
@@ -11,7 +12,7 @@ export function CopyTableButton({ text }: { text: string }) {
   }, [copied]);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       setCopied(true);
     } catch {
       toast("Could not copy the table: select its cells and copy them instead", "error");

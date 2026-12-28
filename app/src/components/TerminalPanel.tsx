@@ -1,3 +1,4 @@
+import { copyText } from "@/lib/copyText";
 import type { OpenApp, TerminalInfo, WorkspaceInfo } from "@chauffeur/protocol";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
@@ -254,7 +255,7 @@ export function TerminalPanel({
       }
     } else {
       try {
-        await navigator.clipboard.writeText(cwd ?? (await cwdOf(id)));
+        await copyText(cwd ?? (await cwdOf(id)));
         toast("Path copied");
       } catch (err) {
         toast(`Could not copy the terminal's path: ${errorMessage(err)}`, "error");

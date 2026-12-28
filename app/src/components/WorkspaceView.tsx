@@ -1,3 +1,4 @@
+import { copyText } from "@/lib/copyText";
 import type { PrInfo, TicketRef, WorkspaceInfo } from "@chauffeur/protocol";
 import {
   AlertTriangle,
@@ -516,7 +517,10 @@ function CopyText({ value, title, children }: { value: string; title: string; ch
       title={title}
       className="group inline-flex items-center gap-1 hover:text-fg"
       onClick={() => {
-        void navigator.clipboard?.writeText(value).then(() => toast(`Copied ${value}`));
+        copyText(value).then(
+          () => toast(`Copied ${value}`),
+          () => toast("Could not copy the branch name", "error"),
+        );
       }}
     >
       {children}

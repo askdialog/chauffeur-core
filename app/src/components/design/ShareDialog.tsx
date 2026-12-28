@@ -4,6 +4,7 @@
 // sign-in: without it, the dialog starts with that button. A markdown file's dialog offers to carry the files it links
 // to on the same link, listed, checked by default when there are any (docs/adr/share-linked-files.md).
 
+import { copyText } from "@/lib/copyText";
 import type { DesignShareState, FilesLinkedResult } from "@chauffeur/protocol";
 import { Check, Copy, Eye, Link as LinkIcon, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useState } from "react";
@@ -103,7 +104,7 @@ export function ShareDialog({ target, state, onClose }: { target: ShareTarget; s
     const url = state?.share?.url;
     if (!url) return;
     try {
-      await navigator.clipboard.writeText(url);
+      await copyText(url);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch (error) {

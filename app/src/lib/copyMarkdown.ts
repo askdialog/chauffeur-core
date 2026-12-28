@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { copyText } from "./copyText";
 import { remarkPlugins } from "./markdown";
 
 const parser = unified().use(remarkParse).use(remarkPlugins);
@@ -56,7 +57,7 @@ export function headingsAsBold(markdown: string): string {
  * (`headingsAsBold`), the HTML is rendered from the source as written.
  */
 export async function copyMarkdown(text: string): Promise<void> {
-  await writeClipboard(headingsAsBold(text), markdownHtml(text));
+  await copyText(headingsAsBold(text), markdownHtml(text));
 }
 
 const escapes: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
@@ -82,22 +83,5 @@ export function linesHtml(text: string): string {
  * indented lines under it are glued onto it. It takes the HTML lines as they are.
  */
 export async function copyCodeBlock(text: string): Promise<void> {
-  await writeClipboard(text, linesHtml(text));
-}
-
-async function writeClipboard(plain: string, html: string): Promise<void> {
-  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
-    try {
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          "text/plain": new Blob([plain], { type: "text/plain" }),
-          "text/html": new Blob([html], { type: "text/html" }),
-        }),
-      ]);
-      return;
-    } catch {
-      // Some webviews expose rich copying but only allow plain text.
-    }
-  }
-  await navigator.clipboard.writeText(plain);
+  await copyText(text, linesHtml(text));
 }

@@ -1,6 +1,7 @@
 // "Copy link" of a shared design's canvas: the link of the one selected screen, else of the page
 // shown, so that a reviewer opening it lands on what was meant (`?screen=` or `?page=`).
 
+import { copyText } from "@/lib/copyText";
 import { Link } from "lucide-react";
 import { canvasLink } from "@/lib/canvas";
 import { Button } from "@/components/ui";
@@ -22,7 +23,7 @@ export function CopyCanvasLink({ url, page, selection, onCopied, label = "hidden
     <Button
       size="sm"
       variant="ghost"
-      onClick={() => navigator.clipboard.writeText(link).then(
+      onClick={() => copyText(link).then(
         () => onCopied(`Link to ${what} copied.`),
         () => onCopied("Could not copy the link."),
       )}

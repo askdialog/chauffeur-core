@@ -8,6 +8,7 @@
 
 mod about_window;
 mod bundle;
+mod clipboard;
 #[cfg(target_os = "macos")]
 mod clock;
 mod daemon;
@@ -244,6 +245,7 @@ fn main() {
         .on_window_event(about_window::on_window_event)
         .invoke_handler(tauri::generate_handler![
             daemon_connection,
+            clipboard::copy_text,
             take_workspace_share_link,
             relaunch_app,
             open_url,

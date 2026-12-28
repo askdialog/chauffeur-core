@@ -1,7 +1,8 @@
+import { copyText } from "@/lib/copyText";
 import { type ReactNode, useState } from "react";
 import type { GithubConnecting } from "@chauffeur/protocol";
 import { Check, ClipboardCopy, GitBranch } from "lucide-react";
-import { client } from "@/state/app";
+import { client, toast } from "@/state/app";
 import { refreshGithub, useGithubStatus } from "@/state/github";
 import { errorMessage } from "@/lib/rpc";
 import { connectingLabel, githubStep, isConnecting, organizationChoices } from "@/lib/github";
@@ -152,8 +153,13 @@ export function GithubSetup({ manage = false, compact = false, localReposSelecte
 export function GithubConnection({ connecting, onCancel }: { connecting: GithubConnecting; onCancel: () => void }) {
   const [copied, setCopied] = useState(false);
   async function copyAndOpen(code: string, url: string) {
-    await navigator.clipboard.writeText(code).catch(() => {});
-    setCopied(true);
+    try {
+      await copyText(code);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+      toast("Could not copy the code. Enter it manually on GitHub.", "error");
+    }
     await openExternal(url);
   }
   return (

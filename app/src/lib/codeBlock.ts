@@ -9,3 +9,8 @@ export function codeBlockText(pre: Element | undefined): string {
 function textOf(nodes: ElementContent[]): string {
   return nodes.map((node) => (node.type === "text" ? node.value : node.type === "element" ? textOf(node.children) : "")).join("");
 }
+
+export function wrapsAsProse(text: string, language?: string): boolean {
+  if (language && !["text", "txt", "md", "markdown"].includes(language.toLowerCase())) return false;
+  return !/[\t│├└─┌┐┘┤┬┴┼║═]|\S {2,}\S/.test(text);
+}

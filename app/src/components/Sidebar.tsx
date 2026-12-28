@@ -1,3 +1,4 @@
+import { copyText } from "@/lib/copyText";
 import type { OpenApp, SectionInfo, WorkspaceInfo } from "@chauffeur/protocol";
 import { useExtensionPages } from "@/extensions";
 import { viewAvailable } from "@/lib/extensions";
@@ -1455,7 +1456,7 @@ function openSubmenu(workspace: WorkspaceInfo): MenuItem[] {
 
 async function copy(text: string, what: string) {
   try {
-    await navigator.clipboard.writeText(text);
+    await copyText(text);
     toast(`${what} copied`);
   } catch {
     toast(`Could not copy the ${what.toLowerCase()}`, "error");
