@@ -245,9 +245,12 @@ function byGroupThenNewest(a: InboxItem, b: InboxItem): number {
 /** An item that comes back is news, however old what it is about. */
 const newestOf = ({ at, reminder }: InboxItem): string => (reminder && !isAfter(at, reminder.until) ? reminder.until : at) ?? "";
 
-/** The next morning at nine, local time: the usual Later. */
+/** Until this hour it is still the night: the morning to come is the day's own. */
+const NIGHT_ENDS = 5;
+
+/** The morning to come at nine, local time: the usual Later. */
 export function laterUntil(now: Date): Date {
-  return morning(now, 1);
+  return morning(now, now.getHours() < NIGHT_ENDS ? 0 : 1);
 }
 
 const morning = (now: Date, days: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 9);
@@ -258,16 +261,17 @@ export const LATER_DAYS_MAX = 31;
 /** The moments offered to put an item off or to be reminded; the user may also pick their own. */
 export type LaterChoice = "30m" | "1h" | "3h" | "tomorrow" | "monday";
 
-/** The choices in the order they show, each with its moment; Monday only when it is not tomorrow. */
+/** The choices in the order they show, each with its moment; Monday only when it is not the morning to come. */
 export function laterChoices(now: Date): { choice: LaterChoice; at: Date }[] {
   const inMinutes = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
-  const monday = (8 - now.getDay()) % 7 || 7;
+  const tomorrow = laterUntil(now);
+  const monday = morning(now, (8 - now.getDay()) % 7 || 7);
   return [
     { choice: "30m", at: inMinutes(30) },
     { choice: "1h", at: inMinutes(60) },
     { choice: "3h", at: inMinutes(180) },
-    { choice: "tomorrow", at: laterUntil(now) },
-    ...(monday > 1 ? [{ choice: "monday" as const, at: morning(now, monday) }] : []),
+    { choice: "tomorrow", at: tomorrow },
+    ...(monday > tomorrow ? [{ choice: "monday" as const, at: monday }] : []),
   ];
 }
 

@@ -186,7 +186,16 @@ describe("Later", () => {
     expect(monday(new Date(2026, 11, 29, 8))).toEqual(new Date(2027, 0, 4, 9));
     expect(monday(new Date(2027, 0, 2, 23))).toEqual(new Date(2027, 0, 4, 9));
     expect(laterUntil(new Date(2026, 11, 31, 23, 30))).toEqual(new Date(2027, 0, 1, 9));
-    expect(laterUntil(new Date(2026, 11, 27, 0, 5))).toEqual(new Date(2026, 11, 28, 9));
+  });
+
+  test("in the night, the morning to come is the day's own", () => {
+    expect(laterUntil(new Date(2026, 11, 29, 0, 5))).toEqual(new Date(2026, 11, 29, 9));
+    expect(laterUntil(new Date(2026, 11, 29, 4, 59))).toEqual(new Date(2026, 11, 29, 9));
+    expect(laterUntil(new Date(2026, 11, 29, 5))).toEqual(new Date(2026, 11, 30, 9));
+    // Sunday, at two: this morning, then Monday, which is not it.
+    const days = (now: Date) => laterChoices(now).slice(3).map(({ choice, at }) => [choice, at.getDate()]);
+    expect(days(new Date(2026, 11, 27, 2))).toEqual([["tomorrow", 27], ["monday", 28]]);
+    expect(days(new Date(2026, 11, 28, 2))).toEqual([["tomorrow", 28], ["monday", 4]]);
   });
 
   test("tomorrow at nine stays nine as the clocks change", () => {

@@ -6,9 +6,9 @@ import { LATER_DAYS_MAX, type LaterChoice, laterChoices } from "./inbox";
 
 const SOON = { "30m": "In 30 minutes", "1h": "In 1 hour", "3h": "In 3 hours" };
 
-/** `In 3 hours · 23:10`, `Tomorrow at 09:00`. */
-export function choiceText({ choice, at }: { choice: LaterChoice; at: Date }, hour = hourText): string {
-  if (choice === "tomorrow") return `Tomorrow at ${hour(at)}`;
+/** `In 3 hours · 23:10`, `Tomorrow at 09:00`, or `This morning at 09:00` in the night. */
+export function choiceText({ choice, at }: { choice: LaterChoice; at: Date }, now: Date, hour = hourText): string {
+  if (choice === "tomorrow") return `${at.getDate() === now.getDate() ? "This morning" : "Tomorrow"} at ${hour(at)}`;
   if (choice === "monday") return `Monday at ${hour(at)}`;
   return `${SOON[choice]} · ${hour(at)}`;
 }

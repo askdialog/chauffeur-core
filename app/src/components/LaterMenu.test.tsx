@@ -74,6 +74,22 @@ domTest("a conversation has a reminder of its own, beside its workspace's", impo
   expect(labels()).toEqual([expect.stringMatching(/^Reminder tomorrow at .* · Cancel$/)]);
 });
 
+domTest("a menu left open keeps the morning it says, and counts half an hour from the click", import.meta.path, async ({ render }) => {
+  const { sent, useApp } = await daemon();
+  const { reminderItem } = await import("./LaterMenu");
+  const { ContextMenu } = await import("./ContextMenu");
+  const night = (hour: number, minute: number) => new Date(2026, 10, 3, hour, minute);
+  for (const [label, until] of [["This morning at ", night(9, 0)], ["In 30 minutes", night(5, 31)]] as const) {
+    useApp.setState({ inboxLater: [] });
+    setSystemTime(night(4, 59));
+    await render(<ContextMenu key={label} x={0} y={0} items={[reminderItem({ workspace: shop })]} onClose={() => {}} />);
+    await pickItem("Remind me…");
+    setSystemTime(night(5, 1));
+    await pickItem(label);
+    expect(sent.at(-1)!.until).toBe(until.toISOString());
+  }
+});
+
 domTest("an Undo undoes what it was shown for, and nothing asked for since", import.meta.path, async () => {
   const { useApp, said } = await daemon();
   const { cancelReminder, remindOf } = await import("@/state/inbox");

@@ -38,7 +38,7 @@ asking for an answer or a permission, agents stopped by an error and automations
 ("To decide"); work finished and not seen, and mentions not read ("To look at"). The item picked shows beside the list, its conversation live, and
 is answered there; it leaves once dealt with and the next one takes its place, except while I write in it.
 J/K move, ↵ opens, A allows once or marks as seen, D denies, R replies, L puts it off until a moment I pick
-(in 30 minutes, 1 hour or 3 hours, tomorrow or Monday at nine, or my own) or until something new happens to
+(in 30 minutes, 1 hour or 3 hours, tomorrow at nine (this morning, before five) or Monday at nine, or my own) or until something new happens to
 it. A and D answer only a permission its conversation shows, alone. At its moment it is back, marked
 `Reminder`, and I am notified as I was of it the first time, on the Mac and on my phone, unless I dealt with it
 meanwhile. "Remind me…", in the menu of a workspace or of a chat's tab, offers the same moments for a
