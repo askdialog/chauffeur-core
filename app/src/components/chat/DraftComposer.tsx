@@ -7,6 +7,7 @@
 import type { ImageInput, PermissionMode } from "@chauffeur/protocol";
 import { ArrowUp } from "lucide-react";
 import { useRef, useState } from "react";
+import { fieldPress } from "@/lib/fieldPress";
 import { toImageInputs } from "@/lib/images";
 import { effectiveLoadout, initialChoice, type ModelChoice } from "@/lib/models";
 import { DEFAULT_PERMISSION_MODE } from "@/lib/permissions";
@@ -82,8 +83,9 @@ export function DraftComposer({
   return (
     <div
       {...attachments.dropTarget}
+      onMouseDown={fieldPress(() => ref.current?.focus())}
       className={cx(
-        "@container relative rounded-lg border border-line-strong bg-bg focus-within:border-accent/55 focus-within:ring-[3px] focus-within:ring-accent/10",
+        "@container relative cursor-text rounded-lg border border-line-strong bg-bg focus-within:border-accent/55 focus-within:ring-[3px] focus-within:ring-accent/10",
         className,
       )}
       data-keep-clear

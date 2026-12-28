@@ -3,6 +3,7 @@
 
 import { FilePenLine, Folder, History, type LucideIcon, MessageCircleQuestion } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { fieldPress } from "@/lib/fieldPress";
 import { example, FIRST_NAMES, lastWorkedFirst, type Start } from "@/lib/firstRun";
 import { hasMod } from "@/lib/keys";
 import { errorMessage } from "@/lib/rpc";
@@ -33,6 +34,7 @@ export function StartStep() {
   const [error, setError] = useState<string | null>(null);
   const [listing, setListing] = useState(false);
   const go = useRef<HTMLButtonElement>(null);
+  const message = useRef<HTMLTextAreaElement>(null);
   const ready = !!repo;
   useEffect(() => {
     if (ready && document.activeElement === document.body) go.current?.focus();
@@ -113,8 +115,13 @@ export function StartStep() {
           </div>
         </div>
       ) : (
-        <div className="mt-3.5 rounded-[10px] border border-line-strong bg-panel px-4 py-3.5 focus-within:border-accent/60" data-keep-clear>
+        <div
+          className="mt-3.5 cursor-text rounded-[10px] border border-line-strong bg-panel px-4 py-3.5 focus-within:border-accent/60"
+          onMouseDown={fieldPress(() => message.current?.focus())}
+          data-keep-clear
+        >
           <textarea
+            ref={message}
             aria-label={start === "ask" ? "Your question" : "The change you want"}
             rows={3}
             value={text}
