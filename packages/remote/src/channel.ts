@@ -33,7 +33,8 @@ function encodeFrame(message: unknown, deflate?: (body: Uint8Array) => Uint8Arra
 function inflate(body: Uint8Array) {
   const size = body.length > 4 ? new DataView(body.buffer, body.byteOffset, 4).getUint32(0) : 0;
   if (!size || size > MESSAGE_LIMIT) throw new Error("Invalid message size");
-  const message = inflateSync(body.subarray(4), { out: new Uint8Array(size) });
+  // What does not fit is cut without a word: one byte of room more tells it.
+  const message = inflateSync(body.subarray(4), { out: new Uint8Array(size + 1) });
   if (message.length !== size) throw new Error("Invalid message size");
   return message;
 }

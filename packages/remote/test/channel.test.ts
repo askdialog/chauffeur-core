@@ -143,6 +143,8 @@ test("a deflated message that is not what it says ends the session, and a Mac ta
     ["phone", wrong(real + 1), "channel_json"],
     ["phone", wrong(0), "channel_json"],
     ["phone", wrong(1024 * 1024 + 1), "channel_json"],
+    // Cut there, it would still read as a message.
+    ["phone", Buffer.concat([Uint8Array.of(128, 0, 0, deflateRawSync("12345").length + 4, 0, 0, 0, 4), deflateRawSync("12345")]), "channel_json"],
     ["host", sent, "channel_frame"],
   ] as const) {
     const stream = new Stream();
