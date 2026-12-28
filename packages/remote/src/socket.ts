@@ -15,9 +15,15 @@ export interface Socket {
   close(code?: number, reason?: string): void;
 }
 
+const BUFFER_LIMIT = 64 * 1024;
+
 export class RelayStream extends AbstractMessageStream {
+  bytesSent = 0;
+  private drainTimer?: ReturnType<typeof setInterval>;
+
   constructor(private readonly socket: Socket) {
     super({ log: silentLog, maxReadBufferLength: 256 * 1024, maxWriteBufferLength: 256 * 1024 });
+    this.addEventListener("close", () => clearInterval(this.drainTimer), { once: true });
   }
 
   receive(data: unknown) {
@@ -29,8 +35,8 @@ export class RelayStream extends AbstractMessageStream {
   }
 
   sendData(data: Uint8ArrayList): SendResult {
-    if (this.socket.readyState !== 1 || this.socket.bufferedAmount > 256 * 1024) {
-      throw new Error("Relay connection is closed or too slow");
+    if (this.socket.readyState !== 1) {
+      throw new Error("Relay connection is closed");
     }
     // Noise can coalesce packets, so split the transport buffer without touching
     // Noise framing. The receiver treats WebSocket payloads as a byte stream.
@@ -38,7 +44,29 @@ export class RelayStream extends AbstractMessageStream {
     for (let offset = 0; offset < bytes.length; offset += MAX_FRAME_BYTES) {
       this.socket.send(bytes.subarray(offset, offset + MAX_FRAME_BYTES));
     }
-    return { sentBytes: bytes.byteLength, canSendMore: true };
+    this.bytesSent += bytes.length;
+    const canSendMore = this.socket.bufferedAmount <= BUFFER_LIMIT;
+    if (!canSendMore) this.waitForDrain();
+    return { sentBytes: bytes.byteLength, canSendMore };
+  }
+
+  // WebSocket has no drain event. Only poll while the writer is waiting.
+  private waitForDrain() {
+    let previous = this.socket.bufferedAmount;
+    let lastProgress = Date.now();
+    this.drainTimer = setInterval(() => {
+      const remaining = this.socket.bufferedAmount;
+      if (remaining <= BUFFER_LIMIT) {
+        clearInterval(this.drainTimer);
+        this.safeDispatchEvent("drain");
+        return;
+      }
+      if (remaining < previous) lastProgress = Date.now();
+      previous = remaining;
+      if (Date.now() - lastProgress >= 15_000) {
+        this.abort(Object.assign(new Error("Relay upload stalled"), { name: "UploadTimeout" }));
+      }
+    }, 10);
   }
 
   sendReset() { this.socket.close(1000, "session ended"); }
@@ -67,38 +95,54 @@ export function joinRelay(
     const stream = new RelayStream(socket);
     let ready = false;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
-    let pongTimeout: ReturnType<typeof setTimeout> | undefined;
-    const fail = () => {
-      clearInterval(heartbeat);
-      clearTimeout(pongTimeout);
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    let sentAtLastMessage = 0;
+    let failed = false;
+    const fail = (reason = "RelayDisconnected") => {
+      if (failed) return;
+      failed = true;
       if (!ready) reject(new Error("Relay unavailable, invitation expired, or device already connected"));
-      stream.onTransportClosed(new Error("Relay disconnected"));
+      stream.onTransportClosed(Object.assign(new Error("Relay disconnected"), { name: reason }));
       socket.close();
-      signal.removeEventListener("abort", fail);
+      signal.removeEventListener("abort", disconnect);
+    };
+    const disconnect = () => fail();
+    stream.addEventListener("close", () => {
+      clearInterval(heartbeat);
+      clearTimeout(deadline);
+    }, { once: true });
+    const ping = () => {
+      try {
+        socket.send('{"type":"ping"}');
+        if (deadline !== undefined) return;
+        const started = Date.now();
+        const check = () => {
+          const allowance = (stream.bytesSent - sentAtLastMessage) * 1000 / (16 * 1024);
+          const remaining = started + 3000 + allowance - Date.now();
+          // After a busy turn, read any queued messages before declaring a loss.
+          deadline = remaining > 0 ? setTimeout(check, remaining) : setTimeout(() => fail("HeartbeatTimeout"), 0);
+        };
+        check();
+      } catch { fail(); }
     };
     if (signal.aborted) { fail(); return; }
-    signal.addEventListener("abort", fail, { once: true });
+    signal.addEventListener("abort", disconnect, { once: true });
     socket.onopen = () => socket.send(JSON.stringify({ role, token }));
     socket.onmessage = (event) => {
       if (!ready) {
         if (event.data !== '{"type":"ready"}') { fail(); return; }
         ready = true;
-        if (endpoint !== "rooms") heartbeat = setInterval(() => {
-          try {
-            // One outstanding deadline. A later ping must not overwrite it.
-            if (pongTimeout) return;
-            socket.send('{"type":"ping"}');
-            pongTimeout = setTimeout(fail, 3_000);
-          } catch { fail(); }
-        }, 2_000);
-        signal.removeEventListener("abort", fail);
+        if (endpoint !== "rooms") heartbeat = setInterval(ping, 2_000);
+        signal.removeEventListener("abort", disconnect);
         resolve(stream);
       } else {
-        if (event.data === '{"type":"pong"}') { clearTimeout(pongTimeout); pongTimeout = undefined; }
-        else stream.receive(event.data);
+        clearTimeout(deadline);
+        deadline = undefined;
+        sentAtLastMessage = stream.bytesSent;
+        if (event.data !== '{"type":"pong"}') stream.receive(event.data);
       }
     };
-    socket.onerror = fail;
-    socket.onclose = fail;
+    socket.onerror = disconnect;
+    socket.onclose = disconnect;
   });
 }

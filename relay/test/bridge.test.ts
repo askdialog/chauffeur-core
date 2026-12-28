@@ -51,7 +51,11 @@ async function fixture(adaptiveHistory = false, largeReview = false) {
     ws.send(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: results[request.method] ?? {} }));
   }));
   await new Promise<void>((resolve) => server.listen(socket, resolve));
-  const adminToken = randomToken(); const relay = startRelay({ adminToken, port: 0 }); cleanup.push(() => relay.stop());
+  const stopped: string[] = [];
+  const adminToken = randomToken();
+  const relay = startRelay({ adminToken, port: 0, telemetry: event => {
+    if (event.event === "forwarding_stopped") stopped.push(event.reason ?? "unknown");
+  } }); cleanup.push(() => relay.stop());
   const origin = `ws://127.0.0.1:${relay.server.port}`;
   const response = await fetch(`http://127.0.0.1:${relay.server.port}/v1/rooms`, { method: "POST", headers: { Authorization: `Bearer ${adminToken}` } });
   const room = await response.json() as { room: string; hostToken: string; phoneToken: string; expiresAt: number };
@@ -59,7 +63,7 @@ async function fixture(adaptiveHistory = false, largeReview = false) {
   const invitation = { version: 1 as const, relay: origin, room: room.room, phoneToken: room.phoneToken, hostPeerId: peerIdFromPrivateKey(hostKey).toString(), pairingKey: randomToken(), expiresAt: room.expiresAt };
   const [h, p] = await Promise.all([joinRelay(origin, room.room, "host", room.hostToken), joinRelay(origin, room.room, "phone", room.phoneToken)]);
   const [host, phone] = await Promise.all([securePairing(h, hostKey, invitation, "host"), securePairing(p, phoneKey, invitation, "phone")]);
-  const hostChannel = new JsonChannel(host.connection); const phoneChannel = new JsonChannel(phone.connection);
+  const hostChannel = new JsonChannel(host.connection, "host"); const phoneChannel = new JsonChannel(phone.connection);
   cleanup.push(() => { hostChannel.close(); phoneChannel.close(); });
   const bridge = createBridge(hostChannel, () => connectDaemon(socket), undefined, { openPreview: (workspace, offset, handle) => openPreview(socket, workspace, offset, handle) });
   const messages: any[] = []; phoneChannel.onmessage = (message) => messages.push(message);
@@ -69,8 +73,37 @@ async function fixture(adaptiveHistory = false, largeReview = false) {
   }
   let id = 0;
   async function request(method: string, params: unknown) { const current = ++id; phoneChannel.send({ type: "rpc", id: current, method, params }); return waitFor((message) => message.type === "result" && message.id === current); }
-  return { calls, received, bridge, request, waitFor, phoneChannel, messages };
+  return { calls, received, bridge, request, waitFor, phoneChannel, messages, phoneStream: p, stopped };
 }
+test("a slow phone reads eight histories in order without overflowing the relay", async () => {
+  const { bridge, waitFor, phoneChannel, phoneStream, messages, stopped } = await fixture();
+  await bridge.approve();
+  await waitFor(message => message.type === "authorized");
+  const receive = phoneStream.receive.bind(phoneStream);
+  const unread: ArrayBuffer[] = [];
+  let peak = 0;
+  phoneStream.receive = data => {
+    if (!(data instanceof ArrayBuffer)) throw new Error("Expected binary data");
+    unread.push(data);
+    peak = Math.max(peak, unread.reduce((sum, packet) => sum + packet.byteLength, 0));
+  };
+  const timer = setInterval(() => {
+    const packet = unread.shift();
+    if (packet) receive(packet);
+  }, 25);
+  try {
+    const ids = Array.from({ length: 8 }, (_, index) => index + 1);
+    for (const id of ids) phoneChannel.send({ type: "rpc", id, method: "events.history", params: { chat: "c", limit: 25 } });
+    for (let i = 0; i < 800 && messages.length < 9 && !stopped.length; i++) await Bun.sleep(10);
+    expect(stopped).toEqual([]);
+    expect(phoneStream.status).toBe("open");
+    // Include the Noise headers and tags around the 128 KiB window.
+    expect(peak).toBeLessThan(132 * 1024);
+    expect(messages.slice(1).map(message => message.id)).toEqual(ids);
+    for (const message of messages.slice(1)) expect(message.result.events[0].text).toBe("🛠️".repeat(30_000));
+  } finally { clearInterval(timer); }
+}, 12_000);
+
 test("requires approval then reads history and streams over Noise through the Unix endpoint", async () => {
   const f = await fixture();
   f.phoneChannel.send({ type: "check" });

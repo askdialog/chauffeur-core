@@ -42,6 +42,7 @@ export class TrustedHost {
   private devices: RemoteDevice[] = [];
   private slots = new Map<string, Slot>();
   private refused = new Map<string, RelayError>();
+  private endedSessions: { reason: string; durationMs: number }[] = [];
   private stopped = false;
   private timer?: ReturnType<typeof setTimeout>;
   private refreshing?: Promise<void>;
@@ -85,6 +86,7 @@ export class TrustedHost {
   health() {
     const error = [...this.refused.values()].at(-1);
     return { daemonAvailable: !this.unavailable, connectedDevices: this.publicDevices().filter(d => d.connected).length,
+      endedSessions: this.endedSessions.splice(0),
       refused: error?.refused ?? null, retryAt: error?.retryAt };
   }
   availabilityError() { return this.unavailable; }
@@ -199,7 +201,7 @@ export class TrustedHost {
             close = () => { void raw.close(); };
             if (controller.signal.aborted) { close(); break; }
             const secured = await secureResume(raw, this.identity!, profile, "host", AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
-            const channel = new JsonChannel(secured.connection);
+            const channel = new JsonChannel(secured.connection, "host");
             notifyRevoked = () => { try { channel.send({ type: "revoked" }); } catch {} };
             let finish = () => {};
             const ended = new Promise<void>((resolve) => { finish = resolve; });
@@ -209,11 +211,19 @@ export class TrustedHost {
               if (info.peer_id !== secured.remotePeer.toString()) throw new Error("Device identity changed");
             };
             let daemon: DaemonConnection | undefined;
+            const started = performance.now();
             session = createBridge(channel, async () => {
               const connection = await (this.options.connect ?? connectPhone)();
               try { await check(connection); daemon = connection; return connection; }
               catch (error) { connection.close(); throw error; }
-            }, () => { slot.connected = false; finish(); }, {
+            }, (reason) => {
+              slot.connected = false;
+              if (!channel.closedByPhone) {
+                if (this.endedSessions.length >= 100) this.endedSessions.shift();
+                this.endedSessions.push({ reason, durationMs: Math.round(performance.now() - started) });
+              }
+              finish();
+            }, {
               onGreeting: async () => { await session.approve(); slot.connected = true; failures = 0; },
               beforeCall: async () => { if (!daemon) throw new Error("Not authorized"); await check(daemon); },
               hostCall: async (method, config) => {

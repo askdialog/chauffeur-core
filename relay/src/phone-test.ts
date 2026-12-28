@@ -89,7 +89,7 @@ async function invite() {
         if (current === generation) { svg = ""; peer = ""; authorized = false; bridge = undefined; status = paired ? "Phone paired. It reconnects automatically; revoke its access below." : `Session ended (${endReason}). Generate a new code to try again.`; }
       }, { once: true });
       if (daemonMode) {
-        const channel = new JsonChannel(secure.connection);
+        const channel = new JsonChannel(secure.connection, "host");
         bridge = createBridge(channel, undefined, (reason) => {
           endReason = reason;
           console.info(`[remote] Session closed: ${reason}`);
