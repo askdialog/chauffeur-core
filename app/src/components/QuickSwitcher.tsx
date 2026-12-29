@@ -15,6 +15,9 @@ import { cx, StatusDot } from "./ui";
 const STARTING_RETRY_MS = 1200;
 const STARTING_RETRIES = 15;
 
+/** A key of an input method: Enter takes its word, the arrows go through its list, Escape drops it. */
+const ofInputMethod = (event: React.KeyboardEvent) => event.nativeEvent.isComposing || event.keyCode === 229;
+
 /**
  * ⌘K: search every workspace's titles, messages, notes and pull requests (by keywords and by
  * meaning), or jump to a workspace from their list; in the Office, also go to a member.
@@ -129,7 +132,7 @@ function SwitcherPanel() {
         aria-label="Search everything"
         className="flex max-h-[calc(86vh-12px)] w-[680px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl"
         onMouseDown={(e) => e.stopPropagation()}
-        onKeyDown={(e) => { if (e.key === "Escape") openSwitcher(false); }}
+        onKeyDown={(e) => { if (e.key === "Escape" && !ofInputMethod(e)) openSwitcher(false); }}
       >
         <div className="flex items-center gap-2 border-b border-line px-3">
           <Search size={14} className="text-faint" />
@@ -138,8 +141,7 @@ function SwitcherPanel() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              // Keys of an input method: Enter takes its word, the arrows go through its own list.
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (ofInputMethod(e)) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setIndex((i) => Math.max(0, Math.min(i + 1, rows - 1)));

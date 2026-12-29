@@ -140,6 +140,7 @@ domTest("an input method's keys are its own, and Down with nothing found leaves 
   await fill("input", "kyo");
   await until(() => document.querySelectorAll('[data-testid="search-hit"]').length === 1);
   expect((await key("Enter", { isComposing: true })).defaultPrevented).toBe(false);
+  await key("Escape", { isComposing: true });
   expect(useApp.getState().switcherOpen).toBe(true);
   daemon.hits = [];
   await fill("input", "nothing like it");
