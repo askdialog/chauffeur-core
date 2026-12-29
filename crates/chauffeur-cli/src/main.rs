@@ -2631,6 +2631,14 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
     Ok(0)
 }
 
+/// The line of a `--version` that says the version: `socat -V` names its author first, then lists
+/// everything it was built with.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn version_line(text: &str) -> Option<&str> {
+    text.lines()
+        .find(|line| line.contains(|c: char| c.is_ascii_digit()))
+}
+
 /// One line per prerequisite; exit code 1 when one that matters is missing.
 async fn doctor() -> anyhow::Result<i32> {
     let run = |program: &str, args: &[&str]| -> Option<String> {
@@ -2725,8 +2733,10 @@ async fn doctor() -> anyhow::Result<i32> {
                 false,
                 program,
                 found
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| remedy.into()),
+                    .as_deref()
+                    .and_then(version_line)
+                    .unwrap_or(remedy)
+                    .into(),
             );
         }
         let session = run("systemctl", &["--user", "show-environment"]);
@@ -3370,6 +3380,17 @@ fn guests_of(viewers: Vec<String>, suggesting: Vec<String>) -> Vec<Guest> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_says_its_version_in_one_line() {
+        let socat = "socat by Gerhard Rieger and contributors - see www.dest-unreach.org\nsocat version 1.8.0.0 on 03 Jul 2026\nfeatures:\n  #define WITH_IP4 1\n";
+        assert_eq!(
+            version_line(socat),
+            Some("socat version 1.8.0.0 on 03 Jul 2026")
+        );
+        assert_eq!(version_line("bubblewrap 0.9.0\n"), Some("bubblewrap 0.9.0"));
+        assert_eq!(version_line(""), None);
+    }
 
     #[test]
     fn a_canvas_link_aims_at_a_screen_or_a_page() {

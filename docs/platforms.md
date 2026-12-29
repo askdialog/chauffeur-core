@@ -1,6 +1,6 @@
 # Platforms
 
-Chauffeur runs on macOS (Apple Silicon, the disk image) and Linux (x86_64, built from source; tested on Arch Linux under Wayland). GCP workers run the Linux bundle the release publishes (`scripts/package-linux.sh`, amd64). Windows is not supported.
+Chauffeur runs on macOS (Apple Silicon, the disk image) and Linux (x86_64: a package for Ubuntu 24.04, or built from source, tested on Arch Linux under Wayland). GCP workers run the Linux bundle the release publishes (`scripts/package-linux.sh`, amd64). Windows is not supported.
 
 How to install and what differs for a Linux user: [`README.md`](../README.md#on-linux). This page lists what the code does differently per platform, found with `grep -rn 'cfg(target_os' crates app/src-tauri` and the daemon's run-time checks, as of 2026-10-29.
 
@@ -8,7 +8,7 @@ How to install and what differs for a Linux user: [`README.md`](../README.md#on-
 
 | Feature | macOS | Linux | Code |
 |---|---|---|---|
-| Disk image and in-app updates | The disk image, laid out by dmgbuild (`scripts/dmg/`), opens on the app, a link to Applications and Chauffeur's icon. A packaged `Chauffeur.app` finds, downloads, checks and installs a newer release (`hdiutil`, `ditto`) | None: no packaged app. Update with `git pull && scripts/install.sh --app --launch-agent` | `crates/chauffeurd/src/update.rs`, `scripts/package.sh` |
+| Disk image and in-app updates | The disk image, laid out by dmgbuild (`scripts/dmg/`), opens on the app, a link to Applications and Chauffeur's icon. A packaged `Chauffeur.app` finds, downloads, checks and installs a newer release (`hdiutil`, `ditto`) | None. The Ubuntu package is installed again for a new version, which nothing announces; from source, `git pull && scripts/install.sh --app --launch-agent` | `crates/chauffeurd/src/update.rs`, `scripts/package.sh` |
 | Start at login | LaunchAgent `com.askdialog.chauffeurd` | systemd user service `chauffeurd.service` | `crates/chauffeurd/src/login.rs`, `crates/chauffeur-cli/src/service.rs` |
 | Secrets (Linear key, backup keys, Office sign-in) | Keychain (`security`) | Secret Service (`secret-tool`, GNOME Keyring, KWallet…) when one runs, else `~/.config/chauffeur/<file>`, mode 600. A GCP worker keeps its keys in owner-only files of its state folder | `crates/chauffeurd/src/secrets.rs`, `crates/chauffeur-cli/src/linear_key.rs` |
 | Keeping the machine awake (`keep_awake`) | `while_working` with `caffeinate -i -w`; `lid_closed` with `pmset -a disablesleep` through a sudoers rule | `while_working` with `systemd-inhibit` when logind is there (logged once otherwise); `lid_closed` is not offered | `crates/chauffeurd/src/power.rs` |
@@ -36,6 +36,8 @@ How to install and what differs for a Linux user: [`README.md`](../README.md#on-
 - A Codex chat cannot run `chauffeur` commands from inside its sandbox.
 
 First Linux validation, moved from `docs/PLAN.md` (2026-10-14): daemon, CLI and app build and run on Arch Linux x86_64 under Wayland (tested in an OrbStack Arch machine: `cargo test`, `scripts/e2e-cli.sh`, `scripts/install.sh --app --launch-agent` with its systemd user service, the app under sway, opening a workspace in foot). Not yet exercised there: a real Claude chat (no login in the test machine), Codex, the Secret Service with an unlocked keyring, NVIDIA.
+
+The interface of version 1.0 on Ubuntu 24.04 (2026-12-29): the nightly package of `main` installed with apt in a clean amd64 container, on a virtual X11 screen under Openbox, with stand-in agents. Seen working: the first launch, the Inbox and its answers, a workspace's chat, tasks, diff, files and terminal, the search, the settings, a new workspace, the Automations page, desktop notifications, `chauffeur doctor`. Not exercised there: Wayland, a real graphics card, the tray icon, a login kept in the Secret Service, a real agent (GCP workers run the same daemon and sidecar with real ones).
 
 ## Windows
 
