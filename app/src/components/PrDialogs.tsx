@@ -9,7 +9,7 @@ import { forgeWords } from "@/lib/forge";
 import { useForge } from "@/state/gitlab";
 import { errorMessage } from "@/lib/rpc";
 import { client, selectChat, setTab, toast, upsertChats } from "@/state/app";
-import { Button, cx, inputClass, Modal } from "./ui";
+import { Button, cx, inputClass, Modal, proseFieldProps } from "./ui";
 
 export function CreatePrDialog({ open, onClose, workspace }: { open: boolean; onClose: () => void; workspace: WorkspaceInfo }) {
   const words = forgeWords(useForge());
@@ -61,6 +61,7 @@ export function CreatePrDialog({ open, onClose, workspace }: { open: boolean; on
           review with a <span className="font-mono text-fg">shepherd-pr</span> skill when there is one. It never merges.
         </p>
         <textarea
+          {...proseFieldProps}
           className={cx(inputClass, "h-auto resize-y py-1.5")}
           rows={3}
           placeholder="Extra instructions (optional)"

@@ -6,7 +6,7 @@ import type { RoutineInfo, RoutineProposal } from "@chauffeur/protocol";
 import { CircleHelp, Eye, type LucideIcon, PencilLine, TriangleAlert } from "lucide-react";
 import { decideProposal, useProposalAnswer, useProposalNote } from "@/state/inbox";
 import { Markdown } from "./Markdown";
-import { Button } from "./ui";
+import { Button, proseFieldProps } from "./ui";
 
 /** `onLater` asks when it comes back, under the button pressed, where that means something. */
 export function Proposal({ routine, proposal, onLater }: { routine: RoutineInfo; proposal: RoutineProposal; onLater?: (button: HTMLElement) => void }) {
@@ -51,6 +51,7 @@ export function ProposalCard({ id, title, question, yes, no, disabled, answer, o
       <section className="mt-5 rounded-lg border border-accent/50 bg-accent/5 p-4" aria-label="Your answer" data-keep-clear>
         <h4 className="text-[13.5px] font-medium text-fg">{question}</h4>
         <input
+          {...proseFieldProps}
           value={note}
           readOnly={sending}
           onChange={(event) => useProposalNote.setState({ [id]: event.target.value })}

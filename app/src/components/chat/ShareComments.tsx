@@ -11,7 +11,7 @@ import { relativeTime } from "@/lib/format";
 import { COMMENT_MAX, quoteOf, type ShareThread } from "@/lib/shareComments";
 import { CommentComposer } from "../design/CommentsPanel";
 import { type MentionSetup, MentionText, useMentionPicker } from "../design/Mentions";
-import { Button, cx } from "../ui";
+import { Button, cx, proseFieldProps } from "../ui";
 
 export type ShareComments = {
   /** By the key of the agent's message they show under (`placeComments`). */
@@ -228,6 +228,7 @@ export function PassageCommentBox({
       <div className="mx-auto max-w-[860px] rounded-lg border border-attention/50 bg-panel focus-within:border-attention" data-testid="share-comment-box">
         <div className="line-clamp-2 border-b border-line px-3 py-1.5 text-[12px] italic text-muted">“{passage.quote}”</div>
         <textarea
+          {...proseFieldProps}
           ref={box}
           autoFocus
           value={text}

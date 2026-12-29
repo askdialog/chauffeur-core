@@ -10,7 +10,7 @@ import { whenText } from "@/lib/routines";
 import { errorMessage } from "@/lib/rpc";
 import type { WorkspaceSession } from "@/state/session";
 import { ContextMenu } from "../ContextMenu";
-import { Button, cx, IconButton, inputClass } from "../ui";
+import { Button, cx, IconButton, inputClass, proseFieldProps } from "../ui";
 
 // A step in progress or blocked is also named in words, in `wordColor`: they are the ones to look at.
 const STATUS: Record<BoardStepStatus, { label: string; icon: ReactNode; wordColor?: string }> = {
@@ -390,6 +390,7 @@ function StepEditor({ step, board, opening }: { step: BoardStep; board: BoardCha
         </p>
       )}
       <textarea
+        {...proseFieldProps}
         ref={textInput}
         aria-label="Step text"
         rows={1}

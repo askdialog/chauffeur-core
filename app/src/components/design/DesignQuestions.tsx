@@ -2,7 +2,7 @@ import type { DesignQuestion, DesignQuestionOption, DesignQuestionResult, Design
 import { Check, ChevronLeft, ChevronRight, Crosshair, MessageSquarePlus, Plus, SquarePen, X } from "lucide-react";
 import { type ReactNode, type Ref, useEffect, useRef, useState } from "react";
 import { errorMessage } from "@/lib/rpc";
-import { Button, cx, IconButton, inputClass, Spinner } from "../ui";
+import { Button, cx, IconButton, inputClass, proseFieldProps, Spinner } from "../ui";
 
 export type QuestionAuthor = {
   options: DesignQuestionOption[];
@@ -170,7 +170,7 @@ export function DesignQuestions({
             <h3 className="mb-3 text-[15px] font-semibold">New question</h3>
             <label className="block font-medium">
               Question
-              <input ref={createField} className={cx(inputClass, "mt-1 w-full")} value={text} maxLength={240}
+              <input {...proseFieldProps} ref={createField} className={cx(inputClass, "mt-1 w-full")} value={text} maxLength={240}
                 onChange={(event) => setText(event.target.value)} disabled={busy} />
             </label>
             <p className="mt-3 text-muted">Response type <span className="ml-1 rounded border border-line bg-raised px-2 py-0.5 text-fg">Single choice</span></p>
@@ -219,7 +219,7 @@ export function DesignQuestions({
                 </fieldset>
                 <label className="mt-3 block font-medium">
                   Justification <span className="font-normal text-muted">· optional</span>
-                  <textarea className={cx(inputClass, "mt-1 min-h-16 w-full py-2")} rows={2} maxLength={1000} value={answer.note}
+                  <textarea {...proseFieldProps} className={cx(inputClass, "mt-1 min-h-16 w-full py-2")} rows={2} maxLength={1000} value={answer.note}
                     onChange={(event) => setAnswer(current.question.id, { ...answer, note: event.target.value })}
                     placeholder="Why this variant?" disabled={busy} />
                 </label>

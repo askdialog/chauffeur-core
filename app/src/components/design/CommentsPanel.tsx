@@ -8,7 +8,7 @@ import { Check, CornerDownRight, MessageSquare, Pencil, RotateCcw, Send, Trash2,
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { canChange, type Counts, placeOf, type Thread } from "@/lib/comments";
 import { relativeTime } from "@/lib/format";
-import { Badge, Button, cx, IconButton, Kbd } from "../ui";
+import { Badge, Button, cx, IconButton, Kbd, proseFieldProps } from "../ui";
 import { type MentionSetup, MentionText, useMentionPicker } from "./Mentions";
 
 function when(at: number): string {
@@ -70,6 +70,7 @@ export function CommentComposer({
   return (
     <div className="flex flex-col gap-1.5">
       <textarea
+        {...proseFieldProps}
         ref={box}
         value={text}
         onChange={(event) => setText(event.target.value)}

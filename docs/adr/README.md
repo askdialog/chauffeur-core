@@ -256,3 +256,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A Run button takes the place of the Processes tab](run-button-replaces-processes.md) | 2026-12-28 | accepted |
 | [Search by meaning is turned on in one click](search-by-meaning-in-one-click.md) | 2026-12-28 | accepted |
 | [Settings in nine pages without tabs, what few people change folded](settings-in-nine-pages.md) | 2026-12-28 | accepted |
+| [What is typed stays as typed](what-is-typed-stays-as-typed.md) | 2026-12-29 | accepted |

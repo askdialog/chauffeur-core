@@ -23,6 +23,8 @@ mod screen_snapshot;
 mod slack;
 #[cfg(target_os = "linux")]
 mod tray;
+#[cfg(target_os = "macos")]
+mod typed_words;
 #[cfg(target_os = "linux")]
 mod webkit_media;
 
@@ -211,6 +213,8 @@ fn take_workspace_share_link(state: tauri::State<'_, SharedWorkspaceLink>) -> Op
 
 fn main() {
     own_env::apply();
+    #[cfg(target_os = "macos")]
+    typed_words::keep();
     #[cfg(target_os = "linux")]
     work_around_webkitgtk();
     let app = tauri::Builder::default()

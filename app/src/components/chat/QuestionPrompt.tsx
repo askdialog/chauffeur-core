@@ -26,7 +26,7 @@ import {
 import { guessLanguage } from "@/lib/highlight";
 import { AutoFocusContext } from "./autoFocus";
 import { Markdown } from "../Markdown";
-import { cx, IconButton, Spinner } from "../ui";
+import { cx, IconButton, proseFieldProps, Spinner } from "../ui";
 import { SETTLE_MS, useSteadyPresses } from "../useSteadyPresses";
 
 export const DECLINED =
@@ -318,6 +318,7 @@ export function QuestionPrompt({
                     return (
                       <div key="other" className="mt-1.5 flex items-center rounded-md border border-line-strong bg-bg pr-0.5 focus-within:border-accent">
                         <input
+                          {...proseFieldProps}
                           ref={other}
                           value={state.other[state.tab]}
                           onFocus={() => setState(choose(questions, state, index).state)}
@@ -350,6 +351,7 @@ export function QuestionPrompt({
                       <span className="w-4 shrink-0 text-right text-faint">{index + 1}.</span>
                       {state.editing && active ? (
                         <input
+                          {...proseFieldProps}
                           ref={other}
                           value={state.other[state.tab]}
                           onChange={(e) => setState(typeOther(state, e.target.value))}
