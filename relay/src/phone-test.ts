@@ -27,7 +27,8 @@ const relay = externalRelay ? undefined : startRelay({ adminToken: adminToken!, 
 const credential = () => hostCredential() ?? adminToken;
 const relayHttpOrigin = relayOrigin.replace(/^ws/, "http");
 const origin = `http://127.0.0.1:${pagePort}`;
-let svg = "";
+// The code on screen: its image, and what it says for a phone that cannot scan it.
+let shown: { image: string; text: string } | undefined;
 let status = "Generate a code when Chauffeur is open on your Pixel.";
 let generation = 0;
 let cancel = () => {};
@@ -53,7 +54,7 @@ async function invite() {
   let close = () => {};
   let endReason = "transport_closed";
   cancel = () => { controller.abort(); close(); };
-  svg = "";
+  shown = undefined;
   status = "Preparing your code…";
   const identity = trusted ? await trusted.hostIdentity() : await generateIdentity("Ed25519");
   const token = credential();
@@ -69,13 +70,14 @@ async function invite() {
     phoneToken: room.phoneToken, hostPeerId: peerIdFromPrivateKey(identity).toString(),
     pairingKey: randomToken(), expiresAt: room.expiresAt,
   };
-  const code = await QRCode.toString(JSON.stringify(invitation), {
+  const text = JSON.stringify(invitation);
+  const image = await QRCode.toString(text, {
     type: "svg", width: 480, margin: 4, errorCorrectionLevel: "M",
   });
   // Another code was asked for meanwhile: the page shows that one.
   if (current !== generation) return;
   expiresAt = room.expiresAt;
-  svg = code;
+  shown = { image, text };
   status = "Scan this code in Chauffeur on your Pixel. It expires in five minutes.";
   void (async () => {
     const timer = setTimeout(() => controller.abort(), 5 * 60_000);
@@ -86,7 +88,7 @@ async function invite() {
       close = () => { void secure.connection.close(); };
       if (current !== generation) { close(); return; }
       secure.connection.addEventListener("close", () => {
-        if (current === generation) { svg = ""; peer = ""; authorized = false; bridge = undefined; status = paired ? "Phone paired. It reconnects automatically; revoke its access below." : `Session ended (${endReason}). Generate a new code to try again.`; }
+        if (current === generation) { shown = undefined; peer = ""; authorized = false; bridge = undefined; status = paired ? "Phone paired. It reconnects automatically; revoke its access below." : `Session ended (${endReason}). Generate a new code to try again.`; }
       }, { once: true });
       if (daemonMode) {
         const channel = new JsonChannel(secure.connection, "host");
@@ -95,7 +97,7 @@ async function invite() {
           console.info(`[remote] Session closed: ${reason}`);
         });
         peer = secure.remotePeer.toString();
-        svg = "";
+        shown = undefined;
         status = "Phone authenticated. Compare its identity below with your phone, then approve access.";
         return;
       }
@@ -106,13 +108,13 @@ async function invite() {
           return;
         }
         channel.send({ type: "verified" });
-        svg = "";
+        shown = undefined;
         status = "Encrypted connection verified with your Pixel.";
         console.info("Encrypted phone connection verified.");
       };
     } catch {
       close();
-      if (current === generation) { svg = ""; peer = ""; authorized = false; bridge = undefined; status = "Connection ended or code expired. Generate a fresh code."; }
+      if (current === generation) { shown = undefined; peer = ""; authorized = false; bridge = undefined; status = "Connection ended or code expired. Generate a fresh code."; }
     } finally {
       clearTimeout(timer);
     }
@@ -184,8 +186,9 @@ const page = Bun.serve({
       if (!control || request.headers.get("x-chauffeur-host") !== control) return new Response("Forbidden", { status: 403, headers });
       return Response.json(trusted?.health() ?? { daemonAvailable: false, connectedDevices: 0 }, { headers });
     }
-    if (url.pathname === "/status") return Response.json({ refused: pairingError?.refused, retryAt: pairingError?.retryAt, status: trusted?.availabilityError() ?? status, hasCode: Boolean(svg), generation, expiresAt, peer, awaitingApproval: Boolean(bridge && !authorized), authorized, devices: trusted?.publicDevices() ?? [] }, { headers });
-    if (url.pathname === "/qr" && svg) return new Response(svg, { headers: { ...headers, "Content-Type": "image/svg+xml" } });
+    if (url.pathname === "/status") return Response.json({ refused: pairingError?.refused, retryAt: pairingError?.retryAt, status: trusted?.availabilityError() ?? status, hasCode: Boolean(shown), generation, expiresAt, peer, awaitingApproval: Boolean(bridge && !authorized), authorized, devices: trusted?.publicDevices() ?? [] }, { headers });
+    if (url.pathname === "/code" && shown) return new Response(shown.text, { headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
+    if (url.pathname === "/qr" && shown) return new Response(shown.image, { headers: { ...headers, "Content-Type": "image/svg+xml" } });
     return new Response("Not found", { status: 404, headers });
   },
 });

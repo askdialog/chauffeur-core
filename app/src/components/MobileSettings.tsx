@@ -1,16 +1,19 @@
 import { useEffect, useState } from "react";
 import type { MobileHostStatus } from "@chauffeur/protocol";
-import { Smartphone } from "lucide-react";
-import { client, useApp } from "@/state/app";
+import { ExternalLink, Smartphone } from "lucide-react";
+import { client, toast, useApp } from "@/state/app";
 import { signIn, useIdentity } from "@/state/identity";
 import { mobileSetupHint, relaySetupMissing } from "@/lib/mobileSetup";
-import { openMobileConnection } from "@/lib/native";
+import { openExternal, openMobileConnection } from "@/lib/native";
 import { errorMessage, RpcCallError } from "@/lib/rpc";
 import { secretStore } from "@/lib/secretStore";
 import { Line, Lines, Switch } from "./settings/Row";
 import { Button, Field, inputClass } from "./ui";
 import guide from "../../../relay/README.md?raw";
 import { Markdown } from "./Markdown";
+
+/** Where a phone gets the app: a page, so that it stays right between two versions. */
+const PHONE_APP = "https://chauffeur.askdialog.com/phone";
 
 export function MobileSettings() {
   const identity = useApp((s) => s.identity);
@@ -65,14 +68,24 @@ export function MobileSettings() {
       {signingIn ? "Finish in your browser…" : label}
     </Button>
   );
+  // A phone already here has the app.
+  const getApp = !status.connected_devices && (
+    <Line id="phone-app" title="Chauffeur on your phone" hint="Install the app first, for iPhone or Android.">
+      <Button data-testid="phone-app" onClick={() => void openExternal(PHONE_APP).catch((err: unknown) => toast(`Could not open the browser: ${errorMessage(err)}`, "error"))}>
+        <ExternalLink size={14} /> Get the app
+      </Button>
+    </Line>
+  );
   return <div className="space-y-4 text-[12.5px]" data-testid="mobile-settings">
     {offline && <p role="status" className="text-muted">Cannot read phone settings. Retrying…</p>}
     {signedOut && identity && !identity.can_sign_in && <p>Google sign-in is unavailable. Use your own relay below.</p>}
     {signedOut && identity?.can_sign_in && <>
       <p className="text-muted">Follow and answer your agents from your phone. Sign in with Google to connect it.</p>
       {signInButton("Sign in with Google")}
+      {getApp && <Lines>{getApp}</Lines>}
     </>}
     {!signedOut && (enabled || !relaySetupMissing(status)) && <Lines>
+      {getApp}
       <Line id="phone-access" title="Mobile access" hint="Keep agents reachable when you close the Chauffeur window.">
         <Switch id="phone-access" on={enabled} disabled={busy} onChange={(on) => void save(on, status.relay)} />
       </Line>
