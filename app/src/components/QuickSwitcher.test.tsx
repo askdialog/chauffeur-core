@@ -117,3 +117,13 @@ domTest("Tab goes from the results, one stop, to the row, and Escape closes ⌘K
   await act(async () => { document.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   expect(useApp.getState().switcherOpen).toBe(false);
 });
+
+domTest("Enter opens the result and stops there: the message's box, which takes the focus, gets no line from it", file, async ({ render, fill, until }) => {
+  const daemon = await open(render);
+  daemon.hits = [hit(1)];
+  await fill("input", "latency");
+  await until(() => document.querySelectorAll('[data-testid="search-hit"]').length === 1);
+  const enter = new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  await act(async () => { document.querySelector("input")!.dispatchEvent(enter); });
+  expect(enter.defaultPrevented).toBe(true);
+});

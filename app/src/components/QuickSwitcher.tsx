@@ -144,7 +144,11 @@ function SwitcherPanel() {
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
                 setIndex((i) => Math.max(i - 1, 0));
-              } else if (e.key === "Enter") pick(index);
+              } else if (e.key === "Enter") {
+                // What it opens takes the keys at once: the message's box would get a line from this one.
+                e.preventDefault();
+                pick(index);
+              }
             }}
             placeholder={archivedOnly ? "Search archived workspaces and conversations…" : inOffice ? "Go to someone, or to a workspace's house…" : "Search everything, or switch to a workspace…"}
             className="h-10 flex-1 bg-transparent text-[13px] text-fg placeholder:text-faint focus:outline-none"
