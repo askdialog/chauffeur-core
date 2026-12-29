@@ -19,6 +19,7 @@
 //! on macOS a process of the workspace that neither works nor writes in it, on Linux one started
 //! with the marker removed from its environment.
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -69,6 +70,14 @@ pub struct Inventory {
 }
 
 impl Inventory {
+    fn add(&mut self, process: Seen) {
+        if process.own {
+            self.own.push(process.observed);
+        } else if let Some(touch) = process.touch {
+            self.external.push((process.observed, touch));
+        }
+    }
+
     /// The refusal a user reads when other programs work in the workspace.
     pub fn external_refusal(&self) -> Option<Error> {
         if self.external.is_empty() {
@@ -108,40 +117,46 @@ fn inside(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|root| path.starts_with(root))
 }
 
-/// How often a process whose environment cannot be read is looked at, and how long apart. One that
-/// ends loses it an instant before its working directory, one that starts a program has none until
-/// it is laid out, and one that never had any is what it looks like.
+/// How often processes are looked at while the environment of one cannot be read, and how long
+/// apart. One that ends loses it an instant before its working directory, one that starts a program
+/// has none until it is laid out, and one that never had any is what it looks like.
 const LOOKS: u32 = 10;
 const BETWEEN_LOOKS: Duration = Duration::from_millis(10);
 
 /// Read-only scan of every process of this user but the daemon. `roots` must be canonical.
 pub fn scan(workspace: &str, owner: &Owner, roots: &[PathBuf]) -> Result<Inventory> {
     let marker = format!("CHAUFFEUR_WORKSPACE_ID={workspace}");
-    let own = std::process::id();
     let mut inventory = Inventory::default();
-    let mut pids = platform::pids()?;
+    let mut told = HashSet::from([0, std::process::id()]);
+    // Those that could not be told at any look so far.
+    let mut never: HashMap<u32, Seen> = HashMap::new();
     for look in 1..=LOOKS {
-        let mut unsettled = Vec::new();
-        for pid in pids {
-            if pid == own || pid == 0 {
+        let mut unsettled = HashMap::new();
+        // Listed anew each time: one that could not be told may have started another, and ended.
+        for pid in platform::pids()? {
+            if told.contains(&pid) {
                 continue;
             }
             let Some(process) = platform::observe(pid, owner, marker.as_bytes(), roots)? else {
                 continue;
             };
-            if process.unsettled && look < LOOKS {
-                unsettled.push(pid);
-            } else if process.own {
-                inventory.own.push(process.observed);
-            } else if let Some(touch) = process.touch {
-                inventory.external.push((process.observed, touch));
+            if process.unsettled {
+                unsettled.insert(pid, process);
+            } else {
+                told.insert(pid);
+                inventory.add(process);
             }
         }
-        if unsettled.is_empty() {
+        let settled = unsettled.is_empty();
+        unsettled.retain(|pid, _| look == 1 || never.contains_key(pid));
+        never = unsettled;
+        if settled || look == LOOKS {
             break;
         }
-        pids = unsettled;
         std::thread::sleep(BETWEEN_LOOKS);
+    }
+    for process in never.into_values() {
+        inventory.add(process);
     }
     inventory.own.sort_by_key(|p| p.pid);
     inventory.external.sort_by_key(|(p, _)| p.pid);
@@ -578,8 +593,8 @@ mod platform {
         let environment = environment(&dir);
         let own = *owner == Owner::Marker
             && environment
-                .as_ref()
-                .is_some_and(|env| env.split(|b| *b == 0).any(|entry| entry == marker));
+                .split_inclusive(|b| *b == 0)
+                .any(|entry| entry.strip_suffix(&[0]) == Some(marker));
         // A process that changed credentials (sd-pam, ssh-agent) is not dumpable: the kernel
         // refuses its working directory and descriptors as for another user's, outside this view.
         // One that is exiting loses them before it turns zombie: NotFound.
@@ -597,21 +612,26 @@ mod platform {
             observed,
             own,
             touch,
-            unsettled: environment.is_none(),
+            // Whole, it ends as each of its entries does.
+            unsettled: !own && environment.last() != Some(&0),
         }))
     }
 
     /// The most a program starts with on the default stack, its arguments included.
     const ENVIRONMENT: usize = 2 << 20;
 
-    /// What the process started with. None when there is nothing to read. In one read: the kernel
-    /// has nothing more to give of a process that ends between two.
-    fn environment(dir: &Path) -> Option<Vec<u8>> {
+    /// What the process started with, or as much of it as could be read. In one read unless it is
+    /// larger: the kernel has nothing more to give of a process that ends between two.
+    fn environment(dir: &Path) -> Vec<u8> {
+        let mut read = Vec::new();
+        let Ok(mut file) = std::fs::File::open(dir.join("environ")) else {
+            return read;
+        };
         let mut bytes = vec![0; ENVIRONMENT];
-        let mut file = std::fs::File::open(dir.join("environ")).ok()?;
-        let length = file.read(&mut bytes).ok().filter(|length| *length > 0)?;
-        bytes.truncate(length);
-        Some(bytes)
+        while let Ok(length @ 1..) = file.read(&mut bytes) {
+            read.extend_from_slice(&bytes[..length]);
+        }
+        read
     }
 
     fn touch(dir: &Path, roots: &[PathBuf]) -> std::result::Result<Option<Touch>, ErrorKind> {
@@ -824,23 +844,30 @@ mod tests {
         end(vec![marked, other, writer, reader]);
     }
 
+    /// Ended with the test, even one that fails.
+    #[cfg(target_os = "linux")]
+    struct Running(Child);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_workspace_whose_programs_come_and_go_never_looks_like_someone_else_s() {
         let f = folders();
         let workspace = uuid::Uuid::now_v7().to_string();
-        let busy = spawn(
-            "while :; do /bin/true & /bin/true & /bin/true & wait; done",
-            &f.root,
-            Some(&workspace),
-            &f.file,
-        );
-        let roots = std::slice::from_ref(&f.root);
-        let external: Vec<_> = (0..2000)
-            .flat_map(|_| scan(&workspace, &owner(), roots).unwrap().external)
-            .collect();
-        end(vec![busy]);
-        assert!(external.is_empty(), "{external:?}");
+        let script = "while :; do /bin/true & /bin/true & /bin/true & wait; done";
+        let _busy = Running(spawn(script, &f.root, Some(&workspace), &f.file));
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(1) {
+            let inventory = scan(&workspace, &owner(), std::slice::from_ref(&f.root)).unwrap();
+            assert!(inventory.external.is_empty(), "{:?}", inventory.external);
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -848,18 +875,19 @@ mod tests {
     fn a_program_that_never_had_an_environment_is_external() {
         let f = folders();
         let workspace = uuid::Uuid::now_v7().to_string();
-        let bare = Command::new("/bin/sleep")
-            .arg("30")
-            .current_dir(&f.root)
-            .env_clear()
-            .spawn()
-            .unwrap();
+        let bare = Running(
+            Command::new("/bin/sleep")
+                .arg("30")
+                .current_dir(&f.root)
+                .env_clear()
+                .spawn()
+                .unwrap(),
+        );
         let inventory = scan(&workspace, &owner(), std::slice::from_ref(&f.root)).unwrap();
         assert_eq!(
-            touch_of(&inventory, bare.id()),
+            touch_of(&inventory, bare.0.id()),
             Some(&Touch::WorkingDirectory(f.root.clone()))
         );
-        end(vec![bare]);
     }
 
     #[test]
