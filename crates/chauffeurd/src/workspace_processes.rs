@@ -19,7 +19,7 @@
 //! on macOS a process of the workspace that neither works nor writes in it, on Linux one started
 //! with the marker removed from its environment.
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -70,14 +70,6 @@ pub struct Inventory {
 }
 
 impl Inventory {
-    fn add(&mut self, process: Seen) {
-        if process.own {
-            self.own.push(process.observed);
-        } else if let Some(touch) = process.touch {
-            self.external.push((process.observed, touch));
-        }
-    }
-
     /// The refusal a user reads when other programs work in the workspace.
     pub fn external_refusal(&self) -> Option<Error> {
         if self.external.is_empty() {
@@ -117,50 +109,62 @@ fn inside(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|root| path.starts_with(root))
 }
 
-/// How often processes are looked at while the environment of one cannot be read, and how long
-/// apart. One that ends loses it an instant before its working directory, one that starts a program
-/// has none until it is laid out, and one that never had any is what it looks like.
+/// How often a process whose environment cannot be read is looked at, and how long apart. One that
+/// ends loses it an instant before its working directory, one that starts a program has none until
+/// it is laid out, and one that never had any is then what it looks like.
 const LOOKS: u32 = 10;
 const BETWEEN_LOOKS: Duration = Duration::from_millis(10);
+/// Past these, new ones keep coming that cannot be told.
+const MOST_LOOKS: u32 = 5 * LOOKS;
 
 /// Read-only scan of every process of this user but the daemon. `roots` must be canonical.
+/// It answers once it can tell each of them.
 pub fn scan(workspace: &str, owner: &Owner, roots: &[PathBuf]) -> Result<Inventory> {
     let marker = format!("CHAUFFEUR_WORKSPACE_ID={workspace}");
+    let own = std::process::id();
     let mut inventory = Inventory::default();
-    let mut told = HashSet::from([0, std::process::id()]);
-    // Those that could not be told at any look so far.
-    let mut never: HashMap<u32, Seen> = HashMap::new();
-    for look in 1..=LOOKS {
-        let mut unsettled = HashMap::new();
+    // By pid, with the stamp that tells it from a later one.
+    let mut told: HashMap<u32, String> = HashMap::new();
+    let mut looks: HashMap<(u32, String), u32> = HashMap::new();
+    for _ in 0..MOST_LOOKS {
+        let mut settled = true;
         // Listed anew each time: one that could not be told may have started another, and ended.
         for pid in platform::pids()? {
-            if told.contains(&pid) {
+            if pid == own || pid == 0 {
+                continue;
+            }
+            if let Some(stamp) = told.get(&pid)
+                && platform::live_stamp(pid).as_ref() == Some(stamp)
+            {
                 continue;
             }
             let Some(process) = platform::observe(pid, owner, marker.as_bytes(), roots)? else {
                 continue;
             };
+            let stamp = process.observed.stamp.clone();
             if process.unsettled {
-                unsettled.insert(pid, process);
-            } else {
-                told.insert(pid);
-                inventory.add(process);
+                let looks = looks.entry((pid, stamp.clone())).or_default();
+                *looks += 1;
+                if *looks < LOOKS {
+                    settled = false;
+                    continue;
+                }
+            }
+            told.insert(pid, stamp);
+            if process.own {
+                inventory.own.push(process.observed);
+            } else if let Some(touch) = process.touch {
+                inventory.external.push((process.observed, touch));
             }
         }
-        let settled = unsettled.is_empty();
-        unsettled.retain(|pid, _| look == 1 || never.contains_key(pid));
-        never = unsettled;
-        if settled || look == LOOKS {
-            break;
+        if settled {
+            inventory.own.sort_by_key(|p| p.pid);
+            inventory.external.sort_by_key(|(p, _)| p.pid);
+            return Ok(inventory);
         }
         std::thread::sleep(BETWEEN_LOOKS);
     }
-    for process in never.into_values() {
-        inventory.add(process);
-    }
-    inventory.own.sort_by_key(|p| p.pid);
-    inventory.external.sort_by_key(|(p, _)| p.pid);
-    Ok(inventory)
+    Err(unavailable())
 }
 
 /// Sends `signal` only if `process` is still the exact live process observed: same pid, start
