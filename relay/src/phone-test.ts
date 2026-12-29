@@ -34,6 +34,8 @@ let generation = 0;
 let cancel = () => {};
 let lastIssued = 0;
 let expiresAt = 0;
+/** The code while it is good, whatever becomes of the connection that waits for its phone. */
+const goodCode = () => (Date.now() < expiresAt ? shown : undefined);
 const daemonMode = process.argv.includes("--daemon");
 const trusted = daemonMode ? new TrustedHost({ relay: relayOrigin, credential }) : undefined;
 trusted?.start();
@@ -186,9 +188,10 @@ const page = Bun.serve({
       if (!control || request.headers.get("x-chauffeur-host") !== control) return new Response("Forbidden", { status: 403, headers });
       return Response.json(trusted?.health() ?? { daemonAvailable: false, connectedDevices: 0 }, { headers });
     }
-    if (url.pathname === "/status") return Response.json({ refused: pairingError?.refused, retryAt: pairingError?.retryAt, status: trusted?.availabilityError() ?? status, hasCode: Boolean(shown), generation, expiresAt, peer, awaitingApproval: Boolean(bridge && !authorized), authorized, devices: trusted?.publicDevices() ?? [] }, { headers });
-    if (url.pathname === "/code" && shown) return new Response(shown.text, { headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
-    if (url.pathname === "/qr" && shown) return new Response(shown.image, { headers: { ...headers, "Content-Type": "image/svg+xml" } });
+    if (url.pathname === "/status") return Response.json({ refused: pairingError?.refused, retryAt: pairingError?.retryAt, status: trusted?.availabilityError() ?? status, hasCode: Boolean(goodCode()), generation, expiresAt, peer, awaitingApproval: Boolean(bridge && !authorized), authorized, devices: trusted?.publicDevices() ?? [] }, { headers });
+    const code = goodCode();
+    if (url.pathname === "/code" && code && url.searchParams.get("generation") === String(generation)) return new Response(code.text, { headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
+    if (url.pathname === "/qr" && code) return new Response(code.image, { headers: { ...headers, "Content-Type": "image/svg+xml" } });
     return new Response("Not found", { status: 404, headers });
   },
 });

@@ -18,19 +18,20 @@ test("the page gives its code to a phone that cannot scan, until a phone has use
   const status = (path: string, init?: RequestInit) => fetch(origin + path, init).then((answer) => answer.status, () => 0);
   try {
     for (let i = 0; i < 100 && (await status("/")) !== 200; i++) await Bun.sleep(50);
-    expect(await status("/code")).toBe(404);
+    expect(await status("/code?generation=0")).toBe(404);
     expect(await status("/new", { method: "POST", headers: { Origin: origin } })).toBe(200);
-    expect(await status("/code", { headers: { "Sec-Fetch-Site": "cross-site" } })).toBe(403);
+    expect(await status("/code?generation=1", { headers: { "Sec-Fetch-Site": "cross-site" } })).toBe(403);
+    expect(await status("/code?generation=0")).toBe(404);
 
     // What the phone does with a pasted code.
-    const invitation = parseInvitation(await (await fetch(`${origin}/code`)).text());
+    const invitation = parseInvitation(await (await fetch(`${origin}/code?generation=1`)).text());
     const raw = await joinRelay(invitation.relay, invitation.room, "phone", invitation.phoneToken);
     const { connection } = await securePairing(raw, await generateIdentity("Ed25519"), invitation, "phone");
     const channel = new JsonChannel(connection);
     const answer = new Promise((resolve) => { channel.onmessage = resolve; });
     channel.send({ type: "check" });
     expect(await answer).toEqual({ type: "verified" });
-    expect(await status("/code")).toBe(404);
+    expect(await status("/code?generation=1")).toBe(404);
     await connection.close();
   } finally {
     host.kill("SIGTERM");
