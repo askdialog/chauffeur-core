@@ -14,6 +14,13 @@ const hit = (seq: number): SearchHit => ({ workspace_id: "w", kind: "message", c
 const row = () => document.querySelector('[data-testid="search-semantic"]')?.textContent ?? "";
 const button = (name: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === name || b.title === name);
 
+/** A key pressed in the search's field. */
+async function key(name: string, more: KeyboardEventInit = {}) {
+  const event = new window.KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...more });
+  await act(async () => { document.querySelector("input")!.dispatchEvent(event); });
+  return event;
+}
+
 /** ⌘K over a daemon that says `now` and finds `hits`; `tick` is the next time the app asks where it is. No typing pause. */
 async function open(render: (node: React.ReactNode) => Promise<void>) {
   const { client, useApp } = await import("@/state/app");
@@ -123,7 +130,21 @@ domTest("Enter opens the result and stops there: the message's box, which takes 
   daemon.hits = [hit(1)];
   await fill("input", "latency");
   await until(() => document.querySelectorAll('[data-testid="search-hit"]').length === 1);
-  const enter = new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
-  await act(async () => { document.querySelector("input")!.dispatchEvent(enter); });
-  expect(enter.defaultPrevented).toBe(true);
+  expect((await key("Enter")).defaultPrevented).toBe(true);
+});
+
+domTest("an input method's keys are its own, and Down with nothing found leaves Enter nothing to open", file, async ({ render, fill, until }) => {
+  const daemon = await open(render);
+  const { useApp } = await import("@/state/app");
+  daemon.hits = [hit(1)];
+  await fill("input", "kyo");
+  await until(() => document.querySelectorAll('[data-testid="search-hit"]').length === 1);
+  expect((await key("Enter", { isComposing: true })).defaultPrevented).toBe(false);
+  expect(useApp.getState().switcherOpen).toBe(true);
+  daemon.hits = [];
+  await fill("input", "nothing like it");
+  await until(() => document.body.textContent!.includes("Nothing matches."));
+  await key("ArrowDown");
+  await key("Enter");
+  expect(useApp.getState().switcherOpen).toBe(true);
 });

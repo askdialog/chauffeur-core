@@ -138,9 +138,11 @@ function SwitcherPanel() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              // Keys of an input method: Enter takes its word, the arrows go through its own list.
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
-                setIndex((i) => Math.min(i + 1, rows - 1));
+                setIndex((i) => Math.max(0, Math.min(i + 1, rows - 1)));
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
                 setIndex((i) => Math.max(i - 1, 0));

@@ -2732,11 +2732,11 @@ async fn doctor() -> anyhow::Result<i32> {
                 found.is_some(),
                 false,
                 program,
-                found
-                    .as_deref()
-                    .and_then(version_line)
-                    .unwrap_or(remedy)
-                    .into(),
+                match &found {
+                    Some(text) => version_line(text).unwrap_or("installed (version unknown)"),
+                    None => remedy,
+                }
+                .into(),
             );
         }
         let session = run("systemctl", &["--user", "show-environment"]);
