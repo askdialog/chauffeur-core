@@ -18,8 +18,9 @@ does (`workspace.create`). The phone chooses repos among those already cloned on
 Mac's defaults ticked first), optionally Linear tickets found through the Mac (`linear.search`),
 a first message (text, files or both, see [Files from the phone](files-from-the-phone.md)), the first chat's agent, model, effort and fast mode, and in
 advanced options a name and a branch. Creation runs in the background; the phone follows its
-steps (fetching the repos, the worktrees, the setup scripts, the first chat) and opens the first
-chat once it exists. Closing the screen leaves the creation running on the Mac, shown as
+steps (fetching the repos, the worktrees, the first chat) and opens the first chat once it
+exists, without waiting for the setup scripts, which go on beside the agent: one that fails
+comes to the phone's Inbox. Closing the screen leaves the creation running on the Mac, shown as
 creating in the workspace list. A failed creation keeps the phone's choices for a retry.
 
 The mobile host forwards only that: `workspace.create` with `background` and the fields above,
