@@ -26,6 +26,22 @@ domTest("a signed-out user can sign in or choose a personal relay", file, async 
   expect(call).toHaveBeenCalledWith("identity.sign_in", {});
 });
 
+for (const [who, email] of [["signed out", null], ["signed in", "user@example.test"]] as const) {
+  domTest(`someone ${who} is led to the phone app until a phone is connected`, file, async (dom) => {
+    const native = await import("@/lib/native");
+    const opened = spyOn(native, "openExternal").mockResolvedValue(undefined);
+    await show(dom, {}, email);
+    await dom.click('[data-testid="phone-app"]');
+    expect(opened).toHaveBeenCalledWith("https://chauffeur.askdialog.com/phone");
+  });
+}
+
+domTest("a connected phone has the app already", file, async (dom) => {
+  await show(dom, { enabled: true, phase: "ready", connected_devices: 1 });
+  expect(document.body.textContent).toContain("1 phone connected");
+  expect(document.querySelector('[data-testid="phone-app"]')).toBeNull();
+});
+
 domTest("a signed-in non-member can turn on the offered relay without a key", file, async (dom) => {
   const call = await show(dom);
   await dom.click('[role="switch"]');
