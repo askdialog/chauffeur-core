@@ -25,7 +25,7 @@ async function open({ copies = true } = {}) {
     return copies;
   };
   document.documentElement.innerHTML = pairingHtml(true);
-  new Function(pairingScript)();
+  new Function(pairingScript({}))();
   const tick = async () => { refresh(); await Bun.sleep(5); };
   await Bun.sleep(5);
   return { host, answers, asked, copied, tick };

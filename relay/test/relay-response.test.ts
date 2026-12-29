@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
-import { checkRelay, RelayError } from "../src/relay-response";
+import { checkRelay, explanations, RelayError } from "../src/relay-response";
 import { pairingScript } from "../src/pairing-page";
 
 test("the pairing page knows both languages for a refused invitation", async () => {
   const response = new Response("too_many_codes", { status: 429 });
   await expect(checkRelay(response)).rejects.toMatchObject({ refused: "too_many_codes" });
-  expect(pairingScript).toContain("five minutes");
-  expect(pairingScript).toContain("cinq minutes");
-  expect(() => new Function(pairingScript)).not.toThrow();
+  const script = pairingScript(explanations);
+  expect(script).toContain("five minutes");
+  expect(script).toContain("cinq minutes");
+  expect(() => new Function(script)).not.toThrow();
 });
 
 test("data comes back at the time the relay gave, even after several health checks", async () => {

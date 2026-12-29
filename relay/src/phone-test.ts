@@ -1,4 +1,4 @@
-import { checkRelay, RelayError } from "./relay-response";
+import { checkRelay, explanations, RelayError } from "./relay-response";
 import { pairingHtml, pairingScript } from "./pairing-page";
 // Local host. --daemon enables durable trust owned by chauffeurd, with explicit
 // Mac approval after Noise authentication. This client never writes credentials.
@@ -124,7 +124,7 @@ async function invite() {
 }
 
 const html = pairingHtml(daemonMode);
-const script = pairingScript;
+const script = pairingScript(explanations);
 
 const page = Bun.serve({
   hostname: "127.0.0.1", port: pagePort,
