@@ -34,6 +34,7 @@ import { api, type ServiceConfig, ServiceError, type ShareKind } from "./api";
 import { renderSignIn } from "./google";
 import icon from "./icon.png";
 import { ReturnToReview } from "./mobileAuth";
+import { appReviewUrl } from "./mobileAuthContext";
 import { SharedDocument } from "./SharedDocument";
 import { commentsOn, displayName, type LinkManifest, linkedTarget, MANIFEST } from "./linkedFiles";
 import { MobileReview } from "./MobileReview";
@@ -283,7 +284,7 @@ function SignIn({
   };
 
   const shownError = linkError || error || loadError;
-  const openInApp = `chauffeur://review?url=${encodeURIComponent(location.href)}`;
+  const openInApp = appReviewUrl(location.href, config?.design_url);
   if (new URLSearchParams(location.search).get("native") === "1") return <Card icon={<Lock size={22} />} title="Sign in to review" testId="share-sign-in"><p className="text-[14px] text-muted">Use the address invited to this design. Pairing a Mac is not required.</p><a className="review-primary" href={`/mobile-sign-in${location.search}`}>Continue to sign in</a></Card>;
   if (!browserContinue) return <Card icon={<img src={icon} alt="" width={22} height={22} className="rounded-[5px]" />} title={sharedWithYou(owner, kind)} testId="share-link"><p className="text-[14px] text-muted">Review the screens and leave comments where they belong. Use the address invited to this design.</p><a className="review-primary" href={openInApp}>Open in Chauffeur</a><Button variant="secondary" onClick={() => setBrowserContinue(true)}>Continue in browser</Button></Card>;
   return (

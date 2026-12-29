@@ -486,6 +486,12 @@ impl Service {
         format!("{base}/s/{}", share.id)
     }
 
+    /// Where the phone's app reviews a share, a document's included: it takes the designs' address
+    /// alone, the one origin `mobile.rs` hands a session to.
+    pub(crate) fn review_url(&self, share: &ShareRow) -> String {
+        format!("{}/s/{}", self.config.public_url, share.id)
+    }
+
     pub(crate) fn status(&self, share: &ShareRow) -> ShareStatus {
         ShareStatus {
             id: share.id.clone(),
@@ -1042,6 +1048,7 @@ async fn config(State(service): State<Arc<Service>>) -> Json<serde_json::Value> 
     Json(serde_json::json!({
         "web_client_id": service.config.web_client_id,
         "site_url": service.config.site_url,
+        "design_url": service.config.public_url,
         "version": SHARE_PROTOCOL_VERSION,
     }))
 }
