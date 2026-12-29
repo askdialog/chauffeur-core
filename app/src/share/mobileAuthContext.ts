@@ -19,7 +19,7 @@ export function browserReviewUrl(input: string): string {
  * What "Open in Chauffeur" hands the phone's app, which takes the designs' address alone: a
  * document's share answers there too.
  */
-export function appReviewUrl(href: string, designUrl: string | undefined): string {
-  const { pathname, search, hash, origin } = new URL(href);
-  return `chauffeur://review?url=${encodeURIComponent(new URL(pathname + search + hash, designUrl ?? origin).href)}`;
+export function appReviewUrl(href: string, designUrl: string): string {
+  const { pathname, search, hash } = new URL(href);
+  return `chauffeur://review?url=${encodeURIComponent(new URL(pathname + search + hash, designUrl).href)}`;
 }

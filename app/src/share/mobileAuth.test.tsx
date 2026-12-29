@@ -14,9 +14,10 @@ test("browser continuation drops native proof while retaining the exact screen a
 
 test("the phone's app is handed a document on the designs' address, its passage kept", () => {
   const page = "/s/abcdef01?thread=thread1#sign-in=token";
-  const handed = (href: string, designUrl?: string) => new URL(appReviewUrl(href, designUrl)).searchParams.get("url");
-  expect(handed(`https://share.example${page}`, "https://design.example")).toBe(`https://design.example${page}`);
-  expect(handed(`https://design.example${page}`)).toBe(`https://design.example${page}`);
+  for (const address of ["https://share.example", "https://design.example"]) {
+    const handed = new URL(appReviewUrl(address + page, "https://design.example"));
+    expect(handed.searchParams.get("url")).toBe(`https://design.example${page}`);
+  }
 });
 
 test("a signed-in mailed continuation never authorizes before explicit account and design consent", async () => {
