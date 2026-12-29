@@ -5,7 +5,7 @@ import { ArrowLeft, Check, CircleAlert, CircleDashed, CircleDot, CircleQuestionM
 import { type ReactNode, useEffect } from "react";
 import type { Result } from "@/lib/automations";
 import { loadModels, showPage, useApp } from "@/state/app";
-import { cx, Spinner } from "../ui";
+import { cx, proseFieldProps, Spinner } from "../ui";
 
 const ICONS: Record<Exclude<Result["state"], "works">, [LucideIcon, string]> = {
   waits: [MessageCircleQuestion, "text-attention"],
@@ -85,6 +85,7 @@ export function LineField({
     >
       <span className="shrink-0 text-accent">{icon}</span>
       <input
+        {...proseFieldProps}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         disabled={disabled}

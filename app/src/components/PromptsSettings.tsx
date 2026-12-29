@@ -7,7 +7,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, fieldOf } from "@/lib/rpc";
 import { client, toast } from "@/state/app";
-import { Button, Field, inputClass, Spinner } from "./ui";
+import { Button, Field, inputClass, proseFieldProps, Spinner } from "./ui";
 
 export function PromptsSettings() {
   const [prompts, setPrompts] = useState<Prompt[] | null>(null);
@@ -118,7 +118,7 @@ function PromptEditor({ prompt, onSaved, onDiscard }: {
         {error?.name && <p role="alert" className="mt-1 text-[11.5px] text-danger selectable" data-testid="prompt-name-error">{error.message}</p>}
       </Field>
       <Field label="Text">
-        <textarea className={`${inputClass} h-auto resize-y py-1.5`} rows={Math.min(10, Math.max(3, text.split("\n").length))} value={text} onChange={(event) => setText(event.target.value)} placeholder="Agreed, carry on." readOnly={busy} data-testid="prompt-text" />
+        <textarea {...proseFieldProps} className={`${inputClass} h-auto resize-y py-1.5`} rows={Math.min(10, Math.max(3, text.split("\n").length))} value={text} onChange={(event) => setText(event.target.value)} placeholder="Agreed, carry on." readOnly={busy} data-testid="prompt-text" />
       </Field>
       <div className="flex items-center justify-end gap-2">
         {error && !error.name && <p role="alert" className="mr-auto text-[11.5px] text-danger selectable" data-testid="prompt-save-error">{error.message}</p>}

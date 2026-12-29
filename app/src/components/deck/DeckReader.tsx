@@ -19,7 +19,7 @@ import { CommentComposer, ThreadView } from "../design/CommentsPanel";
 import { type ScreenCommenting, ScreenComments } from "../design/ScreenComments";
 import { usePins } from "../design/usePins";
 import { useFileComments } from "../FileComments";
-import { Button, cx, EmptyState, IconButton, Select, Spinner } from "../ui";
+import { Button, cx, EmptyState, IconButton, proseFieldProps, Select, Spinner } from "../ui";
 
 type Mode = "view" | "edit" | "comment";
 type Draft = { x: number; y: number; element: PinElement | null };
@@ -395,6 +395,7 @@ function Notes({ slide, readOnly, onSave }: { slide: DeckSlide; readOnly: boolea
   const [notes, setNotes] = useState(slide.notes);
   return (
     <textarea
+      {...proseFieldProps}
       value={notes}
       readOnly={readOnly}
       onChange={(event) => setNotes(event.target.value)}

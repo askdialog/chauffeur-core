@@ -170,7 +170,7 @@ export function DesignQuestions({
             <h3 className="mb-3 text-[15px] font-semibold">New question</h3>
             <label className="block font-medium">
               Question
-              <input ref={createField} className={cx(inputClass, "mt-1 w-full")} value={text} maxLength={240}
+              <input {...proseFieldProps} ref={createField} className={cx(inputClass, "mt-1 w-full")} value={text} maxLength={240}
                 onChange={(event) => setText(event.target.value)} disabled={busy} />
             </label>
             <p className="mt-3 text-muted">Response type <span className="ml-1 rounded border border-line bg-raised px-2 py-0.5 text-fg">Single choice</span></p>
