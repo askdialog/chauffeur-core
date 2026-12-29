@@ -32,7 +32,7 @@ url.workspace = true
 # The versions wry links, for the canvas's screen snapshots (screen_snapshot.rs).
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSData", "NSDateFormatter", "NSDictionary", "NSError", "NSFormatter", "NSLocale", "NSObject", "NSString", "NSURL", "NSURLRequest", "NSValue"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSData", "NSDateFormatter", "NSDictionary", "NSError", "NSFormatter", "NSLocale", "NSObject", "NSString", "NSURL", "NSURLRequest", "NSUserDefaults", "NSValue"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "NSBitmapImageRep", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSResponder", "NSView"] }

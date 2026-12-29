@@ -14,7 +14,7 @@ import { DEFAULT_PERMISSION_MODE } from "@/lib/permissions";
 import { useApp } from "@/state/app";
 import { ModelPicker } from "../ModelPicker";
 import { PermissionPicker } from "../PermissionPicker";
-import { cx, Kbd, ReadOnlyMode } from "../ui";
+import { cx, Kbd, proseFieldProps, ReadOnlyMode } from "../ui";
 import { AttachButton, DropOverlay, ImageStrip, useImageAttachments } from "./ImageAttachments";
 import { useSlashMenu } from "./useSlashMenu";
 
@@ -95,6 +95,7 @@ export function DraftComposer({
       {slash.menu}
       <ImageStrip images={attachments.images} reading={attachments.reading} onRemove={attachments.remove} className="px-3 pt-2.5" />
       <textarea
+        {...proseFieldProps}
         ref={ref}
         autoFocus={autoFocus}
         value={text}

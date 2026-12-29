@@ -70,6 +70,11 @@ async function withEditor(run: (editor: {
   }
 }
 
+test("a word stays as typed, and a misspelt one is underlined", () =>
+  withEditor(async ({ box }) => {
+    expect(["spellcheck", "autocorrect", "writingsuggestions"].map((name) => box.getAttribute(name))).toEqual(["true", "off", "false"]);
+  }));
+
 test("Enter reaches the composer before the editor can swallow the key", async () => {
   await withEditor(async ({ box, press, keys, changes }) => {
     // CodeMirror filters WebKit's first key after composition before running its DOM handlers.

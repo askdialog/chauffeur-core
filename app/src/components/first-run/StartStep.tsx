@@ -11,7 +11,7 @@ import { useApp } from "@/state/app";
 import { firstChoice, lookAround, setFirstRun, startFirst, useDraft, useFirstRun } from "@/state/firstRun";
 import { useRepoCatalog } from "@/state/repos";
 import { AgentIcon } from "../AgentIcon";
-import { Button, cx, Select } from "../ui";
+import { Button, cx, proseFieldProps, Select } from "../ui";
 import { PickUpDialog } from "./PickUpDialog";
 import { StepPage } from "./StepPage";
 
@@ -121,6 +121,7 @@ export function StartStep() {
           data-keep-clear
         >
           <textarea
+            {...proseFieldProps}
             ref={message}
             aria-label={start === "ask" ? "Your question" : "The change you want"}
             rows={3}

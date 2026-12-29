@@ -348,9 +348,9 @@ const base: Extension = [
   syntaxHighlighting(highlightStyle),
   codePreviewPlugin,
   EditorView.lineWrapping,
-  // The textarea's: spelling checked and corrected as in the other text fields. Tests and the
-  // window's shortcuts find the composer by these, and whether it is empty (chatJump).
-  EditorView.contentAttributes.of({ spellcheck: "true", autocorrect: "on", "aria-label": "Message", "data-testid": "composer" }),
+  // Spelling is checked and words stay as typed, as in the other text fields (`proseFieldProps`).
+  // Tests and the window's shortcuts find the composer by these, and whether it is empty (chatJump).
+  EditorView.contentAttributes.of({ spellcheck: "true", autocorrect: "off", writingsuggestions: "false", "aria-label": "Message", "data-testid": "composer" }),
   EditorView.contentAttributes.of((view) => ({ "data-composer": view.state.doc.length ? "text" : "empty" })),
   theme,
 ];

@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { AGENT_NAMES, changedMeanwhile, changeParams, holders, instructionParts, place, placesOf, rowKey, writable } from "@/lib/globalInstructions";
 import { errorMessage } from "@/lib/rpc";
 import { client, toast } from "@/state/app";
-import { Button, Field, inputClass, Spinner } from "./ui";
+import { Button, Field, inputClass, proseFieldProps, Spinner } from "./ui";
 
 type Target = "both" | InstructionAgent;
 type Outcome = true | string | null;
@@ -117,6 +117,7 @@ function AddInstruction({ all, busy, apply }: { all: GlobalInstructions; busy: b
     <div className="flex flex-col gap-2" data-testid="instruction-add">
       <Field label="New instruction">
         <textarea
+          {...proseFieldProps}
           className={`${inputClass} h-auto resize-y py-1.5`}
           rows={2}
           value={text}
@@ -200,6 +201,7 @@ function InstructionRow({ all, instruction, busy, apply }: { all: GlobalInstruct
     <li className="flex flex-col gap-2 rounded-md border border-line p-3" data-testid="instruction">
       {editing ? (
         <textarea
+          {...proseFieldProps}
           className={`${inputClass} h-auto resize-y py-1.5`}
           aria-label="Instruction"
           rows={Math.min(10, Math.max(2, text.split("\n").length))}

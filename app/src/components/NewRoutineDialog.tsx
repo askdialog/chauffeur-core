@@ -10,7 +10,7 @@ import { createRoutineByHand, loadLoadout, loadModels, showNewRoutine, useApp } 
 import { RepoChip } from "./CreateWorkspaceDialog";
 import { ModelPicker } from "./ModelPicker";
 import { RepoPopover } from "./RepoPicker";
-import { Button, Field, inputClass, Modal } from "./ui";
+import { Button, Field, inputClass, Modal, proseFieldProps } from "./ui";
 
 export function NewRoutineDialog() {
   const shown = useApp((s) => s.newRoutineShown);
@@ -101,6 +101,7 @@ function Dialog() {
         </Field>
         <Field label="What should each run do?" hint="in your words; the agent writes the prompt">
           <textarea
+            {...proseFieldProps}
             className={`${inputClass} h-28 resize-none py-1.5`}
             value={description}
             onChange={(event) => setDescription(event.target.value)}

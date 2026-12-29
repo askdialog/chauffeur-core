@@ -76,7 +76,7 @@ import { RepoPopover } from "./RepoPicker";
 import { SectionIcon } from "./SectionIcon";
 import { useSectionChoice } from "./useSectionChoice";
 import { useWorkspaceRepoSelection } from "./useWorkspaceRepoSelection";
-import { Button, cx, DesignOnlyMode, Kbd, Modal, Popover, ReadOnlyMode, searchFieldProps, SelectMenu, type SelectOption } from "./ui";
+import { Button, cx, DesignOnlyMode, Kbd, Modal, Popover, proseFieldProps, ReadOnlyMode, searchFieldProps, SelectMenu, type SelectOption } from "./ui";
 import { signIn, useIdentity } from "@/state/identity";
 import { kbd } from "../lib/keys";
 import { suggestSpotlightExclusion } from "@/state/spotlight";
@@ -537,6 +537,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
             {slash.menu}
             <ImageStrip images={attachments.images} reading={attachments.reading} onRemove={attachments.remove} className="px-3 pt-2.5" />
             <textarea
+              {...proseFieldProps}
               ref={promptRef}
               autoFocus
               value={prompt}

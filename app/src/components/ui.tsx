@@ -357,6 +357,13 @@ export const searchFieldProps = {
   writingsuggestions: "false",
 } as const;
 
+/**
+ * A field written in one's own words, for an agent or a colleague: macOS underlines a misspelt word,
+ * and neither rewrites it nor proposes the next ones. It took technical words for mistakes
+ * (docs/adr/what-is-typed-stays-as-typed.md).
+ */
+export const proseFieldProps = { autoCorrect: "off", writingsuggestions: "false" } as const;
+
 export interface SelectOption<T extends string> {
   value: T;
   /** On the button, and in the menu unless `name` is given. */
