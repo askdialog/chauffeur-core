@@ -85,6 +85,57 @@ fn invited(to: &str, subject: &str) -> (String, String) {
 }
 
 #[tokio::test]
+async fn a_document_is_on_the_workspaces_address_whatever_its_format() {
+    let s = server().await;
+    for document in ["plan.md", "one-pager.html", "report.pdf"] {
+        let share: ShareStatus = call(
+            reqwest::Method::POST,
+            format!("{}/v1/shares", s.base),
+            json!({"title": "Plan", "reviewers": ["alice@example.com"], "document": document}),
+        )
+        .await;
+        let link = format!("https://share.example/s/{}", share.id);
+        assert_eq!(share.url, link, "{document}");
+        assert!(s.sent.lock().unwrap()[0].text.contains(&link), "{document}");
+        s.sent();
+    }
+}
+
+#[tokio::test]
+async fn a_document_opened_from_the_phone_signs_in_on_the_designs_address() {
+    let s = server().await;
+    let share: ShareStatus = call(
+        reqwest::Method::POST,
+        format!("{}/v1/shares", s.base),
+        json!({"title": "Plan", "reviewers": ["alice@example.com"], "document": "plan.md"}),
+    )
+    .await;
+    let config: serde_json::Value = reqwest::get(format!("{}/v1/config", s.base))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(config["design_url"], "https://design.example");
+    s.sent();
+    let phone = json!({"challenge": "A".repeat(43), "state": "b".repeat(64)});
+    for (mobile_auth, address) in [
+        (serde_json::Value::Null, "https://share.example"),
+        (phone, "https://design.example"),
+    ] {
+        let _: serde_json::Value = call(
+            reqwest::Method::POST,
+            format!("{}/v1/shares/{}/sign-in-link", s.base, share.id),
+            json!({"email": "alice@example.com", "mobile_auth": mobile_auth}),
+        )
+        .await;
+        let link = format!("{address}/s/{}", share.id);
+        assert!(s.sent.lock().unwrap()[0].text.contains(&link), "{link}");
+        s.sent();
+    }
+}
+
+#[tokio::test]
 async fn a_design_share_writes_to_the_people_it_names_then_to_those_added() {
     let s = server().await;
     let share: ShareStatus = call(

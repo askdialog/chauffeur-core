@@ -3,13 +3,21 @@ import { Window } from "happy-dom";
 import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { ReturnToReview } from "./mobileAuth";
-import { browserReviewUrl, mobileAuthContext } from "./mobileAuthContext";
+import { appReviewUrl, browserReviewUrl, mobileAuthContext } from "./mobileAuthContext";
 
 test("browser continuation drops native proof while retaining the exact screen and thread", () => {
   const url = new URL(browserReviewUrl("https://design.chauffeur.askdialog.com/s/abcdef01?mobile-auth=1&challenge=abc&state=secret&native=1&mobile=1&screen=home.html&thread=thread1#sign-in=token"));
   expect(url.search).toBe("?screen=home.html&thread=thread1"); expect(url.hash).toBe("");
   expect(mobileAuthContext("?mobile-auth=1&challenge=" + "a".repeat(43) + "&state=" + "b".repeat(64))).not.toBeNull();
   expect(mobileAuthContext("?mobile-auth=1&challenge=" + "a".repeat(43) + "&state=" + "b".repeat(64) + "&state=other")).toBeNull();
+});
+
+test("the phone's app is handed a document on the designs' address, its passage kept", () => {
+  const page = "/s/abcdef01?thread=thread1#sign-in=token";
+  for (const address of ["https://share.example", "https://design.example"]) {
+    const handed = new URL(appReviewUrl(address + page, "https://design.example"));
+    expect(handed.searchParams.get("url")).toBe(`https://design.example${page}`);
+  }
 });
 
 test("a signed-in mailed continuation never authorizes before explicit account and design consent", async () => {

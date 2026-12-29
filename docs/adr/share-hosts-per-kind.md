@@ -27,4 +27,4 @@ Decided with Justin 2026-11-06:
 - Shares made before keep the link stored with them, on the former host, which redirects.
 - By hand, once: DNS records for the two new hosts, and the web OAuth client's authorized JavaScript origins for both.
 
-HTML/PDF document shares use the workspace share host at `/s/<id>` (2026-11-10; [document deliverables](chat-document-deliverables.md)); design canvases and Markdown shares retain the design host.
+Document shares use the workspace share host at `/s/<id>`: HTML and PDF since 2026-11-10 ([document deliverables](chat-document-deliverables.md)), Markdown since 2026-12-29 (asked by Justin: a document is not a design, whatever its format). The design host is the canvases' alone. A link made before stays as it was given and keeps working, since the service answers `/s/<id>` on both hosts.

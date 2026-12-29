@@ -149,7 +149,11 @@ pub(crate) async fn design_link(
         && !share.stopped()
         && share.named(&email)
     {
-        let page = format!("{}{}", service.share_url(&share), target_query);
+        let page = match params.mobile_auth {
+            Some(_) => service.review_url(&share),
+            None => service.share_url(&share),
+        };
+        let page = format!("{page}{target_query}");
         service.send_sign_in_link(&email, &share.owner, &share.title, &page)?;
     }
     Ok(on_its_way())

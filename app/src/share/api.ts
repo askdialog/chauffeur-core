@@ -29,8 +29,11 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** `site_url`: where "Shared with Chauffeur" links; none on a service that names no site. */
-export type ServiceConfig = { web_client_id: string | null; site_url: string | null; version: number };
+/**
+ * `site_url`: where "Shared with Chauffeur" links; none on a service that names no site.
+ * `design_url`: the designs' address, the one the phone's app takes.
+ */
+export type ServiceConfig = { web_client_id: string | null; site_url: string | null; design_url: string; version: number };
 
 /** A design share is under `/v1/shares`, a workspace share under `/v1/workspace-shares`. */
 export type ShareKind = "design" | "workspace";

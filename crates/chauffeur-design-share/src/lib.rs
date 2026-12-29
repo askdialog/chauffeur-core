@@ -476,17 +476,20 @@ impl Service {
             .is_some_and(|l| l.daemon.is_some())
     }
 
+    /// A document's link, whatever its format, is on the workspaces' address: the other is the
+    /// designs' alone (docs/adr/share-hosts-per-kind.md). Both answer every link.
     pub(crate) fn share_url(&self, share: &ShareRow) -> String {
-        let base = if share.document.as_deref().is_some_and(|name| {
-            [".html", ".htm", ".pdf"]
-                .iter()
-                .any(|ext| name.to_ascii_lowercase().ends_with(ext))
-        }) {
-            self.workspace_url()
-        } else {
-            &self.config.public_url
+        let base = match share.document {
+            Some(_) => self.workspace_url(),
+            None => &self.config.public_url,
         };
         format!("{base}/s/{}", share.id)
+    }
+
+    /// Where the phone's app reviews a share, a document's included: it takes the designs' address
+    /// alone, the one origin `mobile.rs` hands a session to.
+    pub(crate) fn review_url(&self, share: &ShareRow) -> String {
+        format!("{}/s/{}", self.config.public_url, share.id)
     }
 
     pub(crate) fn status(&self, share: &ShareRow) -> ShareStatus {
@@ -1045,6 +1048,7 @@ async fn config(State(service): State<Arc<Service>>) -> Json<serde_json::Value> 
     Json(serde_json::json!({
         "web_client_id": service.config.web_client_id,
         "site_url": service.config.site_url,
+        "design_url": service.config.public_url,
         "version": SHARE_PROTOCOL_VERSION,
     }))
 }
