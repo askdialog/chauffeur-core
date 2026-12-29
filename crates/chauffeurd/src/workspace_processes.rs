@@ -108,23 +108,40 @@ fn inside(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|root| path.starts_with(root))
 }
 
+/// How often a process whose environment cannot be read is looked at, and how long apart. One that
+/// ends loses it an instant before its working directory, one that starts a program has none until
+/// it is laid out, and one that never had any is what it looks like.
+const LOOKS: u32 = 10;
+const BETWEEN_LOOKS: Duration = Duration::from_millis(10);
+
 /// Read-only scan of every process of this user but the daemon. `roots` must be canonical.
 pub fn scan(workspace: &str, owner: &Owner, roots: &[PathBuf]) -> Result<Inventory> {
     let marker = format!("CHAUFFEUR_WORKSPACE_ID={workspace}");
     let own = std::process::id();
     let mut inventory = Inventory::default();
-    for pid in platform::pids()? {
-        if pid == own || pid == 0 {
-            continue;
+    let mut pids = platform::pids()?;
+    for look in 1..=LOOKS {
+        let mut unsettled = Vec::new();
+        for pid in pids {
+            if pid == own || pid == 0 {
+                continue;
+            }
+            let Some(process) = platform::observe(pid, owner, marker.as_bytes(), roots)? else {
+                continue;
+            };
+            if process.unsettled && look < LOOKS {
+                unsettled.push(pid);
+            } else if process.own {
+                inventory.own.push(process.observed);
+            } else if let Some(touch) = process.touch {
+                inventory.external.push((process.observed, touch));
+            }
         }
-        let Some(process) = platform::observe(pid, owner, marker.as_bytes(), roots)? else {
-            continue;
-        };
-        if process.own {
-            inventory.own.push(process.observed);
-        } else if let Some(touch) = process.touch {
-            inventory.external.push((process.observed, touch));
+        if unsettled.is_empty() {
+            break;
         }
+        pids = unsettled;
+        std::thread::sleep(BETWEEN_LOOKS);
     }
     inventory.own.sort_by_key(|p| p.pid);
     inventory.external.sort_by_key(|(p, _)| p.pid);
@@ -175,6 +192,8 @@ struct Seen {
     observed: ObservedProcess,
     own: bool,
     touch: Option<Touch>,
+    /// Between two states: whose it is cannot be told yet.
+    unsettled: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -318,6 +337,7 @@ mod platform {
             observed,
             own,
             touch,
+            unsettled: false,
         }))
     }
 
@@ -496,7 +516,7 @@ mod platform {
 #[cfg(target_os = "linux")]
 mod platform {
     use super::*;
-    use std::io::ErrorKind;
+    use std::io::{ErrorKind, Read};
     use std::os::unix::fs::MetadataExt;
 
     pub fn working_directory(pid: u32) -> Option<PathBuf> {
@@ -555,9 +575,11 @@ mod platform {
             .map(|n| n.trim().to_owned())
             .unwrap_or_default();
         let observed = ObservedProcess { pid, stamp, name };
+        let environment = environment(&dir);
         let own = *owner == Owner::Marker
-            && std::fs::read(dir.join("environ"))
-                .is_ok_and(|env| env.split(|b| *b == 0).any(|entry| entry == marker));
+            && environment
+                .as_ref()
+                .is_some_and(|env| env.split(|b| *b == 0).any(|entry| entry == marker));
         // A process that changed credentials (sd-pam, ssh-agent) is not dumpable: the kernel
         // refuses its working directory and descriptors as for another user's, outside this view.
         // One that is exiting loses them before it turns zombie: NotFound.
@@ -575,7 +597,21 @@ mod platform {
             observed,
             own,
             touch,
+            unsettled: environment.is_none(),
         }))
+    }
+
+    /// The most a program starts with on the default stack, its arguments included.
+    const ENVIRONMENT: usize = 2 << 20;
+
+    /// What the process started with. None when there is nothing to read. In one read: the kernel
+    /// has nothing more to give of a process that ends between two.
+    fn environment(dir: &Path) -> Option<Vec<u8>> {
+        let mut bytes = vec![0; ENVIRONMENT];
+        let mut file = std::fs::File::open(dir.join("environ")).ok()?;
+        let length = file.read(&mut bytes).ok().filter(|length| *length > 0)?;
+        bytes.truncate(length);
+        Some(bytes)
     }
 
     fn touch(dir: &Path, roots: &[PathBuf]) -> std::result::Result<Option<Touch>, ErrorKind> {
@@ -786,6 +822,44 @@ mod tests {
             "a reader writes nothing"
         );
         end(vec![marked, other, writer, reader]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_workspace_whose_programs_come_and_go_never_looks_like_someone_else_s() {
+        let f = folders();
+        let workspace = uuid::Uuid::now_v7().to_string();
+        let busy = spawn(
+            "while :; do /bin/true & /bin/true & /bin/true & wait; done",
+            &f.root,
+            Some(&workspace),
+            &f.file,
+        );
+        let roots = std::slice::from_ref(&f.root);
+        let external: Vec<_> = (0..2000)
+            .flat_map(|_| scan(&workspace, &owner(), roots).unwrap().external)
+            .collect();
+        end(vec![busy]);
+        assert!(external.is_empty(), "{external:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_never_had_an_environment_is_external() {
+        let f = folders();
+        let workspace = uuid::Uuid::now_v7().to_string();
+        let bare = Command::new("/bin/sleep")
+            .arg("30")
+            .current_dir(&f.root)
+            .env_clear()
+            .spawn()
+            .unwrap();
+        let inventory = scan(&workspace, &owner(), std::slice::from_ref(&f.root)).unwrap();
+        assert_eq!(
+            touch_of(&inventory, bare.id()),
+            Some(&Touch::WorkingDirectory(f.root.clone()))
+        );
+        end(vec![bare]);
     }
 
     #[test]
