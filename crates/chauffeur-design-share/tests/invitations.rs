@@ -85,6 +85,23 @@ fn invited(to: &str, subject: &str) -> (String, String) {
 }
 
 #[tokio::test]
+async fn a_document_is_on_the_workspaces_address_whatever_its_format() {
+    let s = server().await;
+    for document in ["plan.md", "one-pager.html", "report.pdf"] {
+        let share: ShareStatus = call(
+            reqwest::Method::POST,
+            format!("{}/v1/shares", s.base),
+            json!({"title": "Plan", "reviewers": ["alice@example.com"], "document": document}),
+        )
+        .await;
+        let link = format!("https://share.example/s/{}", share.id);
+        assert_eq!(share.url, link, "{document}");
+        assert!(s.sent.lock().unwrap()[0].text.contains(&link), "{document}");
+        s.sent();
+    }
+}
+
+#[tokio::test]
 async fn a_design_share_writes_to_the_people_it_names_then_to_those_added() {
     let s = server().await;
     let share: ShareStatus = call(
