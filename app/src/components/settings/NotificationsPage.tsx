@@ -9,6 +9,7 @@ import { errorMessage } from "@/lib/rpc";
 import { type Badge, BADGE_TEXT, badgeOf, LEVEL_TEXT, settingOf, soundText } from "@/lib/settings";
 import { BUILT_IN_SOUNDS } from "@/lib/sounds";
 import { playNotificationSound, toast } from "@/state/app";
+import { useSharingOffered } from "@/state/identity";
 import { useBannerPermission } from "@/state/bannerPermission";
 import { BannerPermissionRow } from "../BannerPermission";
 import { Button, cx, inputClass } from "../ui";
@@ -118,18 +119,26 @@ const EVENTS: Record<BannerCategory, [title: string, hint: string]> = {
   finished: ["Finished work", "An agent ended its turn."],
 };
 
+/** Mentions and comments come from shares only. */
+function useEvents(): readonly BannerCategory[] {
+  const canShare = useSharingOffered();
+  return canShare ? BANNER_EVENTS : BANNER_EVENTS.filter((event) => event !== "comments");
+}
+
 function ByEvent() {
   const prefs = useDesktopNotifications();
-  const on = prefs.banners ? BANNER_EVENTS.filter((event) => prefs[event]).length : 0;
+  const events = useEvents();
+  const on = prefs.banners ? events.filter((event) => prefs[event]).length : 0;
   return (
-    <Row id="notify-kinds">
-      <OpenPanel id="notify-kinds">{`${on} of ${BANNER_EVENTS.length}`}</OpenPanel>
+    <Row id="notify-kinds" hint={events.includes("comments") ? undefined : "Questions, errors, finished work."}>
+      <OpenPanel id="notify-kinds">{`${on} of ${events.length}`}</OpenPanel>
     </Row>
   );
 }
 
 function ByEventPanel() {
   const prefs = useDesktopNotifications();
+  const events = useEvents();
   const [testing, setTesting] = useState(false);
   const test = async () => {
     setTesting(true);
@@ -147,7 +156,7 @@ function ByEventPanel() {
         <Line id="show-notifications" title="Show notifications" hint="About what happens outside the conversation in view, on this device only.">
           <Switch id="show-notifications" on={prefs.banners} onChange={(banners) => change({ banners })} />
         </Line>
-        {BANNER_EVENTS.map((event) => (
+        {events.map((event) => (
           <Line key={event} id={`notify-${event}`} title={EVENTS[event][0]} hint={EVENTS[event][1]}>
             <Switch id={`notify-${event}`} on={prefs[event]} disabled={!prefs.banners} onChange={(on) => change({ [event]: on })} />
           </Line>

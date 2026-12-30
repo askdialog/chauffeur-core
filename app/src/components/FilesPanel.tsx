@@ -24,6 +24,7 @@ import { ancestors, basename, buildTree, filterFiles, type TreeDir } from "@/lib
 import { errorMessage, RpcCallError } from "@/lib/rpc";
 import { kbd } from "@/lib/keys";
 import { client, fileFailed, loadFileIndex, revealFile, toast, useApp } from "@/state/app";
+import { useSharingOffered } from "@/state/identity";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import type { GotoLine } from "./CodeEditor";
 import { FileLinkContext, REVEAL_LABEL, useFileLinker, useFileMenu } from "./FileLinks";
@@ -762,6 +763,7 @@ function FileView({
   const parts = path.split("/");
   const openable = content?.kind === "media";
   const commentable = markdown && content?.kind === "text";
+  const canShare = useSharingOffered();
   const fileShare = useFileShare(workspaceId, commentable && here ? path : null);
   const [sharing, setSharing] = useState(false);
   const fileComments = useFileComments(workspaceId, commentable ? path : null, `${content?.version}:${fileShare?.comments_rev ?? 0}`);
@@ -814,7 +816,7 @@ function FileView({
               <MessageSquare size={12} /> Comments{openThreads > 0 ? ` ${openThreads}` : ""}
             </Button>
           )}
-          {commentable && here && (
+          {canShare && commentable && here && (
             <Button
               size="sm"
               variant="ghost"

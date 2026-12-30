@@ -25,6 +25,7 @@ import { picturesScreens } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
 import { isShared, shareTitle } from "@/lib/share";
 import { chatsOf, client, markMentionSeen, openThreadDone, sendNow, sendToChat, setCanvasPage, setCanvasSelection, setDesignShare, toast, useApp } from "@/state/app";
+import { useSharingOffered } from "@/state/identity";
 import { ContextMenu, type MenuItem } from "../ContextMenu";
 import { Button, cx, Select, type SelectOption, Spinner } from "../ui";
 import { FullScreenSection, PresentScreens } from "./CanvasOverlays";
@@ -138,6 +139,7 @@ export function DesignCanvas({ chat, view, headerStart }: { chat: ChatInfo; view
   // The share (story 51): read when the canvas shows, then kept by the daemon's events; a
   // reviewer's comment bumps `comments_rev`, so the comments are read again.
   const share = useApp((s) => s.designShares[chat.id]);
+  const canShare = useSharingOffered();
   const [sharing, setSharing] = useState(false);
   const status = useApp((s) => s.connection.status);
   useEffect(() => {
@@ -590,7 +592,8 @@ export function DesignCanvas({ chat, view, headerStart }: { chat: ChatInfo; view
             {counts.open > 0 && <span className="rounded-full bg-accent/15 px-1 text-[10.5px] text-accent">{counts.open}</span>}
             {counts.unsent > 0 && <span className="h-1.5 w-1.5 rounded-full bg-accent" title={`${counts.unsent} not sent to the agent`} />}
           </Button>
-          {!chat.brand && <QuestionsButton open={questionsOpen} onClick={toggleQuestions} buttonRef={questionsButton} />}
+          {/* They are for the people the design is shared with. */}
+          {canShare && !chat.brand && <QuestionsButton open={questionsOpen} onClick={toggleQuestions} buttonRef={questionsButton} />}
           <Button
             size="sm"
             variant="ghost"
@@ -616,22 +619,24 @@ export function DesignCanvas({ chat, view, headerStart }: { chat: ChatInfo; view
           >
             {!exporting && <ImageDown size={12} />} <span className="hidden @[960px]:inline">Export PNG</span>
           </Button>
-          <Button
-            size="sm"
-            variant={isShared(share) ? "secondary" : "ghost"}
-            onClick={() => { follow.navigate(); setSharing(true); }}
-            title={shareTitle(share)}
-            data-testid="canvas-share"
-          >
-            <Share2 size={12} /> <span className="hidden @[960px]:inline">Share</span>
-            {isShared(share) && (
-              <span
-                className={cx("h-1.5 w-1.5 rounded-full", share?.connection.state === "online" ? "bg-success" : share?.connection.state === "failed" ? "bg-danger" : "bg-faint")}
-                data-testid="canvas-share-dot"
-              />
-            )}
-            {(share?.share?.viewers.length ?? 0) > 0 && <span className="rounded-full bg-accent/15 px-1 text-[10.5px] text-accent">{share?.share?.viewers.length}</span>}
-          </Button>
+          {canShare && (
+            <Button
+              size="sm"
+              variant={isShared(share) ? "secondary" : "ghost"}
+              onClick={() => { follow.navigate(); setSharing(true); }}
+              title={shareTitle(share)}
+              data-testid="canvas-share"
+            >
+              <Share2 size={12} /> <span className="hidden @[960px]:inline">Share</span>
+              {isShared(share) && (
+                <span
+                  className={cx("h-1.5 w-1.5 rounded-full", share?.connection.state === "online" ? "bg-success" : share?.connection.state === "failed" ? "bg-danger" : "bg-faint")}
+                  data-testid="canvas-share-dot"
+                />
+              )}
+              {(share?.share?.viewers.length ?? 0) > 0 && <span className="rounded-full bg-accent/15 px-1 text-[10.5px] text-accent">{share?.share?.viewers.length}</span>}
+            </Button>
+          )}
           {/* A brand chat has no other chat to send to: its editor shows it alone. */}
           {!chat.brand && <SendToChat chat={chat} sections={sections} selection={selection} />}
         </div>

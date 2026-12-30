@@ -9,6 +9,7 @@ import { moveFocus } from "@/lib/arrowKeys";
 import { labelOf } from "@/lib/shortcuts";
 import { shownWorkspace } from "@/lib/workspaceInFront";
 import { closeSidebarOver, openCreate, openSettings, openSidebarOver, openSwitcher, shownPage, showPage, type SidebarOver as Purpose, toggleSidebar, useApp } from "@/state/app";
+import { useSharingOffered } from "@/state/identity";
 import { useAutomationsEntry } from "@/state/automations";
 import { useInboxCount } from "@/state/inbox";
 import { useSidebarList } from "@/state/sidebar";
@@ -30,6 +31,7 @@ export function Rail() {
   const { groups, visible, shortcuts } = useSidebarList();
   const shown = useApp(shownWorkspace);
   const page = useApp((s) => s.page);
+  const canShare = useSharingOffered();
   const extensionPages = useExtensionPages();
   const over = useApp((s) => s.sidebarOver);
   const rail = useRef<HTMLElement>(null);
@@ -115,9 +117,11 @@ export function Rail() {
         <RailIcon name="Search everything" keys={labelOf("switcher.open")} onClick={() => openSwitcher()}>
           <Search size={17} />
         </RailIcon>
-        <RailIcon name="Sharing" selected={page === "sharing"} onClick={() => showPage("sharing")}>
-          <Users size={17} />
-        </RailIcon>
+        {canShare && (
+          <RailIcon name="Sharing" selected={page === "sharing"} onClick={() => showPage("sharing")}>
+            <Users size={17} />
+          </RailIcon>
+        )}
         <RailIcon name="Settings" keys={labelOf("settings.open")} onClick={() => openSettings()}>
           <Settings size={17} />
         </RailIcon>

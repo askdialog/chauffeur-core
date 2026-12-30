@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { act } from "react";
 import { domTest } from "@/test/dom";
 import { settingsWindow } from "@/test/settingsWindow";
 
@@ -37,4 +38,17 @@ domTest("a level sets the four events, an event chosen apart makes it the user's
 
   await click('[data-testid="notify-banners-back"]');
   expect([says()[0], events()]).toEqual(["Everything", [true, true, true, true, true]]);
+});
+
+domTest("without a share service, nobody mentions the user or comments: the event is not offered", import.meta.path, async (dom) => {
+  const { useApp } = await import("@/state/app");
+  await settingsWindow(dom, { link: "notifications" });
+  const kinds = () => document.querySelector('button[data-testid="notify-kinds"]')?.textContent;
+  await act(async () => useApp.setState({ identity: { ...useApp.getState().identity!, can_share: false } }));
+  await dom.click('[data-testid="settings-advanced"]');
+  expect(kinds()).toBe("3 of 3");
+  expect(document.querySelector("#setting-notify-kinds-hint")?.textContent).toBe("Questions, errors, finished work.");
+  await dom.click('button[data-testid="notify-kinds"]');
+  expect(document.querySelector('[data-testid="notify-comments"]')).toBeNull();
+  expect(document.querySelector('[data-testid="notify-finished"]')).not.toBeNull();
 });

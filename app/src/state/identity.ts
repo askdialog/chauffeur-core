@@ -1,9 +1,13 @@
 import { create } from "zustand";
-import { client, setIdentity, toast } from "./app";
+import { client, setIdentity, toast, useApp } from "./app";
+import { sharingOffered } from "@/lib/members";
 import { errorMessage } from "@/lib/rpc";
 
 /** A sign-in or sign-out under way, and the last one's error; who is signed in is `useApp`'s `identity`. */
 export const useIdentity = create<{ signingIn: boolean; error: string | null }>(() => ({ signingIn: false, error: null }));
+
+/** Whether to show what shares, and what reads a share. */
+export const useSharingOffered = (): boolean => useApp((s) => sharingOffered(s.identity));
 
 /** Core sharing uses the user's identity even when Office is disabled. */
 export async function signIn(): Promise<boolean> {

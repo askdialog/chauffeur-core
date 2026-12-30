@@ -26,3 +26,12 @@ export function signInBannerShown(identity: IdentityState | null, done: boolean)
 export function signInPurpose(identity: IdentityState | null) {
   return identity?.can_share === false ? "connect your phone" : "share designs and workspaces";
 }
+
+/**
+ * Whether this Chauffeur shares: a share service is set (Core ships none). Without one, what shares
+ * and what reads a share leave no trace (docs/adr/sharing-hidden-without-a-service.md); nor do they
+ * until the daemon said.
+ */
+export function sharingOffered(identity: IdentityState | null): boolean {
+  return identity?.can_share === true;
+}

@@ -75,7 +75,8 @@ async function app(
   }) as never);
   const { App } = await import("@/App");
   // On a page, no workspace is the one shown.
-  useApp.setState({ sidebarFolded: true, workspacesLoaded: true, workspaces: shop(), sections: [checkout], page: "sharing", connection: { status: "open" } as never, ...given });
+  const identity = { email: "me@shop.example", team_domain: null, member: false, can_sign_in: true, can_share: true };
+  useApp.setState({ sidebarFolded: true, workspacesLoaded: true, workspaces: shop(), sections: [checkout], page: "sharing", connection: { status: "open" } as never, identity, ...given });
   await render(<App />);
   return {
     useApp,
