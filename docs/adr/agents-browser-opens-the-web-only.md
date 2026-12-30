@@ -11,7 +11,7 @@
 
 For 1.0.0 (2026-12-30):
 
-- **Every browser tool that gives a page local files asks as an upload does**: `browser_drop` goes through the same permission rules as `browser_file_upload`, for Claude, Codex and Vibe. Always allow holds for the tool it was given on. A design chat, which never asks, is left as it was.
+- **Every browser tool that gives a page local files asks as an upload does**: `browser_drop` goes through the same permission rules as `browser_file_upload`, for Claude, Codex and Vibe. Always allow holds for the tool it was given on.
 - **The browser opens web addresses only**: http, https (a local server's included) and `about:blank`. A local file, one of the browser's own pages, a `data:` or a `javascript:` address is refused, with what to do instead. A tab a page leads elsewhere is emptied before a tool shows it.
 - **A design chat also opens the files of its own folder**, its screens, by their `file://` addresses, as its instructions say. What a screen loads or links to is held to that folder too, links followed.
 
