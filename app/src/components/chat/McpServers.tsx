@@ -40,7 +40,8 @@ export function McpServers({ chat }: { chat: ChatInfo }) {
     };
   }, [open]);
 
-  if (broken.length === 0 && !open) return null;
+  // Its agent closed: none to list until it runs again.
+  if (chat.mcp_servers.length === 0 || (broken.length === 0 && !open)) return null;
   const label = broken.length === 0 ? "MCP servers" : broken.length === 1 ? broken[0]!.name : `${broken.length} MCP servers`;
   return (
     <>

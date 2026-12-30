@@ -469,6 +469,16 @@ describe("a Codex session's MCP servers and login", () => {
     await session.stop();
   });
 
+  test("a Codex that exits on its own ends the connection waited for", async () => {
+    const { session, server: app } = await codexSession((s) => {
+      s.mcpServers = [codexStatus("neon", "starting", "oAuth")];
+    });
+    const login = session.mcpConnect("neon");
+    await flush();
+    app.crash();
+    await expect(login).rejects.toThrow("the session is not running");
+  });
+
   test("a server still starting is asked for its login once it says it needs one", async () => {
     const { session, server: app } = await codexSession((s) => {
       s.mcpServers = [codexStatus("neon", "starting", "oAuth")];

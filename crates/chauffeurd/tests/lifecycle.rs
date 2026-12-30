@@ -3604,11 +3604,11 @@ while IFS= read -r line; do
       [ -e '{root}/too-late' ] && withdrawn=false
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"withdrawn":%s}}}}\n' "$id" "$withdrawn" ;;
     *'"method":"session.start"'*)
+      while [ -e '{root}/start-waits' ]; do sleep 0.05; done
       if [ -e '{root}/start-fails' ]; then
         printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32010,"message":"codex is not installed: no codex on PATH"}}}}\n' "$id"
         continue
       fi
-      while [ -e '{root}/start-waits' ]; do sleep 0.05; done
       clone=$(printf '%s' "$line" | sed -n 's/.*"memory_clones":\["\([^"]*\)".*/\1/p')
       if [ -n "$clone" ]; then
         printf '{{"jsonrpc":"2.0","id":%s,"result":{{"agent_session_id":null,"memory":[{{"clone":"%s","chars":120,"cut":true}},{{"clone":"/not/of/the/workspace","chars":7,"cut":false}}]}}}}\n' "$id" "$clone"
@@ -10679,7 +10679,7 @@ async fn a_chat_shows_its_mcp_servers_while_its_session_runs() {
         }
     )));
 
-    // Reconnecting goes to the session; an unknown server is refused before.
+    // Reconnecting goes to the session.
     let connected = d
         .chats
         .mcp_connect(&chat.id, "claude.ai Linear")
@@ -10691,10 +10691,6 @@ async fn a_chat_shows_its_mcp_servers_while_its_session_runs() {
             .unwrap()
             .contains(r#""method":"session.mcp_connect""#)
     );
-    assert!(matches!(
-        d.chats.mcp_connect(&chat.id, "nope").await,
-        Err(Error::NotFound(_))
-    ));
 
     // A session that ended reaches no server, and clients hear it: its log-in button goes.
     let told_last = || {
@@ -10903,24 +10899,38 @@ async fn a_log_in_pressed_as_its_chat_starts_closes_or_is_archived_leaves_no_age
     );
     assert_eq!(sent("session.start", &id), 2);
 
-    // The workspace is archived while the agent starts: it is stopped.
-    let id = left_idle().await;
-    std::fs::write(&waits, "").unwrap();
-    let login = in_background(&id, "log in");
-    eventually("the log-in's start", || sent("session.start", &id) == 2).await;
-    let stopped = sent("session.stop", &id);
-    d.workspaces.archive_in_background(&ws.id, true).unwrap();
-    eventually("the archive", || {
-        d.workspaces
-            .row(&ws.id)
-            .is_ok_and(|row| row.state == WorkspaceState::Archived)
-    })
-    .await;
-    std::fs::remove_file(&waits).unwrap();
-    let refused = login.await.unwrap();
-    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
-    assert_eq!(sent("session.stop", &id), stopped + 1);
-    assert_eq!(sent("session.mcp_connect", &id), 0);
+    // The workspace is archived while the agent starts: it is stopped, its chat stays closed,
+    // whether it started or not.
+    for starts in [true, false] {
+        let id = left_idle().await;
+        std::fs::write(&waits, "").unwrap();
+        let login = in_background(&id, "log in");
+        eventually("the log-in's start", || sent("session.start", &id) == 2).await;
+        let stopped = sent("session.stop", &id);
+        d.workspaces.archive_in_background(&ws.id, true).unwrap();
+        eventually("the archive", || {
+            d.workspaces
+                .row(&ws.id)
+                .is_ok_and(|row| row.state == WorkspaceState::Archived)
+        })
+        .await;
+        if !starts {
+            std::fs::write(f.root.join("start-fails"), "").unwrap();
+        }
+        std::fs::remove_file(&waits).unwrap();
+        let refused = login.await.unwrap();
+        assert!(
+            matches!(&refused, Err(Error::Conflict(why)) if why.contains("the chat is closed")),
+            "{refused:?}"
+        );
+        assert_eq!(sent("session.stop", &id), stopped + usize::from(starts));
+        assert_eq!(sent("session.mcp_connect", &id), 0);
+        let status = d.chats.resolve(&id).unwrap().status;
+        assert_eq!(status, ChatStatus::Closed);
+        if starts {
+            d.workspaces.restore(&ws.id).await.unwrap();
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

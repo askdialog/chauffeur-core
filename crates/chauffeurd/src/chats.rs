@@ -2766,18 +2766,14 @@ impl ChatManager {
         let _guard = lock.lock().await;
         let chat = self.current(id)?;
         let admission = d.execution.admit(&chat.workspace_id)?;
-        let shown = (self.mcp_servers.lock().unwrap().get(id))
-            .map(|servers| servers.iter().any(|s| s.name == server));
         if self.is_live(id) {
-            return match shown {
-                Some(false) => Err(Error::NotFound(format!(
-                    "no MCP server {server} in this chat"
-                ))),
-                // None: just started, its agent alone knows its servers yet.
-                Some(true) | None => Ok(()),
-            };
+            // Its agent knows which servers it has, better than what it has shown so far: a message
+            // may have just started it.
+            return Ok(());
         }
-        if shown != Some(true) {
+        let shown = (self.mcp_servers.lock().unwrap().get(id))
+            .is_some_and(|servers| servers.iter().any(|s| s.name == server));
+        if !shown {
             return Err(Error::Conflict(
                 "the chat's agent is not running: send it a message first".into(),
             ));
@@ -2793,14 +2789,17 @@ impl ChatManager {
         };
         open()?;
         self.require_native_context(id)?;
-        self.start_session_locked(&chat, None, Vec::new(), None, &admission)
-            .await?;
-        // Archived while it started: the archive saw no session to stop.
+        let started = self
+            .start_session_locked(&chat, None, Vec::new(), None, &admission)
+            .await;
+        // Archived while it started: the archive saw no session to stop, and a start that failed
+        // then says so over the closed chat.
         if let Err(closed) = open() {
             self.end_session(id, "The workspace was archived").await;
+            self.set_status(&self.current(id)?, ChatStatus::Closed);
             return Err(closed);
         }
-        Ok(())
+        started
     }
 
     /// Follows the tasks a chat's agent runs; true when their number changed.

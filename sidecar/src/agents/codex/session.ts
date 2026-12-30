@@ -1183,6 +1183,7 @@ export class CodexSession implements AgentSession {
     this.host.emit(notice("error", `Codex session ended: codex app-server ${reason}`));
     if (this.busy) this.endTurnLocally("error", `codex app-server ${reason}`, true);
     this.loseMessages();
+    this.mcp.stop();
     this.host.ended();
   }
 

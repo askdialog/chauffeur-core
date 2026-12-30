@@ -66,6 +66,31 @@ domTest("an OAuth page waits for the session to confirm the login", file, async 
   } finally { call.mockRestore(); open.mockRestore(); }
 });
 
+domTest("a log-in whose agent starts again shows no empty panel, then its result", file, async ({ render, click, until }) => {
+  const { client, useApp } = await import("@/state/app");
+  const { McpServers } = await import("./chat/McpServers");
+  const panel = () => document.querySelector('[data-testid="mcp-panel"]');
+  const shows = (next: ChatInfo) => act(async () => { useApp.setState({ chats: { chat: next } }); });
+  useApp.setState({ chats: { chat: chat("needs_auth") }, connectingMcp: {} });
+  const call = spyOn(client, "call").mockResolvedValue({ auth_url: "https://example.com/oauth" });
+  const open = spyOn(window, "open").mockReturnValue(null);
+  function Screen() {
+    return <McpServers chat={useApp((s) => s.chats.chat)} />;
+  }
+  try {
+    await render(<Screen />);
+    await click('[data-testid="mcp-servers"]');
+    await click('[aria-label="Log in to slack"]');
+    await shows({ ...chat("needs_auth"), mcp_servers: [] });
+    expect(panel()).toBeNull();
+    await shows(chat("needs_auth"));
+    expect(panel()?.textContent).toContain("Connecting…");
+    await shows(chat("connected"));
+    await until(() => useApp.getState().connectingMcp.chat === undefined);
+    expect(panel()?.textContent).toContain("Connected");
+  } finally { call.mockRestore(); open.mockRestore(); }
+});
+
 domTest("a reconnect that fails reports failure and allows another attempt", file, async () => {
   const { client, connectMcp, useApp } = await import("@/state/app");
   const { useToasts } = await import("@/state/toasts");
