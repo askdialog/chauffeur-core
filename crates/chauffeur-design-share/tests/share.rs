@@ -230,6 +230,7 @@ async fn a_share_is_read_and_commented_by_its_reviewers_only() {
             .unwrap()
             .contains("frame-ancestors 'self'")
     );
+    assert_sandboxed(&plain);
     assert_eq!(plain.text().await.unwrap(), "<p>empty</p>");
     let framed = http
         .get(format!("{file_url}?capture=1"))
@@ -806,6 +807,20 @@ async fn a_daemon_named_on_a_share_reads_it_with_its_token_to_take_it_over() {
     assert_eq!(stranger.status(), 403);
 }
 
+/// A design's file is its author's code on the service's own address: opened by itself, it keeps the
+/// sandbox of the page's frame, hence no session, whoever opens it.
+fn assert_sandboxed(response: &reqwest::Response) {
+    let policy = response.headers()["content-security-policy"]
+        .to_str()
+        .unwrap();
+    let sandbox: Vec<&str> = policy
+        .split(';')
+        .map(str::trim)
+        .filter(|directive| directive.starts_with("sandbox"))
+        .collect();
+    assert_eq!(sandbox, ["sandbox allow-scripts allow-forms"], "{policy}");
+}
+
 #[tokio::test]
 async fn sandboxed_resources_load_without_cookies_but_never_outlive_the_reviewers_access() {
     let s = server().await;
@@ -824,6 +839,7 @@ async fn sandboxed_resources_load_without_cookies_but_never_outlive_the_reviewer
         ("app.js", "document.body.textContent='loaded'"),
         ("style.css", "body{color:red}"),
         ("font.woff2", "font"),
+        ("mark.svg", "<svg xmlns='http://www.w3.org/2000/svg'/>"),
     ] {
         assert_eq!(
             http.put(format!("{}/v1/shares/{}/files/{path}", s.base, share.id))
@@ -854,6 +870,7 @@ async fn sandboxed_resources_load_without_cookies_but_never_outlive_the_reviewer
         "../app.js",
         "../style.css",
         "../font.woff2",
+        "../mark.svg",
     ] {
         let response = http
             .get(url.join(path).unwrap())
@@ -865,6 +882,7 @@ async fn sandboxed_resources_load_without_cookies_but_never_outlive_the_reviewer
         assert_eq!(response.headers()["access-control-allow-origin"], "*");
         assert_eq!(response.headers()["cache-control"], "no-store");
         assert_eq!(response.headers()["referrer-policy"], "no-referrer");
+        assert_sandboxed(&response);
         assert!(
             response
                 .headers()
