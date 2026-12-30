@@ -31,7 +31,7 @@ use crate::{Daemon, Error, Result, diff, files, inbox, models, open, prs, sectio
 #[derive(Clone, Debug)]
 pub struct Caller {
     pub access: Access,
-    /// The chat its command says it runs in (`CHAUFFEUR_CHAT_ID`), believed of an agent's only.
+    /// The chat an agent's command comes from (`access::chat_of`).
     pub chat: Option<String>,
 }
 
@@ -41,15 +41,26 @@ impl From<Access> for Caller {
     }
 }
 
-/// A call as the connection that made it. The phone's decisions on Reviews are checked as the
-/// phone's (`reviews::PERMISSIONS_STAY_ON_THE_MAC`), and its answers carry what it shows.
-/// An agent's calls on the chats it delegates are its own, never taken for the user's.
+/// A call as the connection that made it, answered by the machine its workspace runs on. The
+/// phone's decisions on Reviews are checked as the phone's (`reviews::PERMISSIONS_STAY_ON_THE_MAC`),
+/// and its answers carry what it shows. An agent's calls are held to its rights (`agent_rights`),
+/// and those on the chats it delegates are its own, never taken for the user's.
 pub async fn handle_from(
     daemon: &Arc<Daemon>,
     caller: impl Into<Caller>,
     mut call: ClientCall,
 ) -> Result<Value> {
     let Caller { access, chat } = caller.into();
+    if access == Access::Agent {
+        let bounded = apart(|| crate::agent_rights::bounded(daemon, chat.as_deref(), call));
+        call = bounded.await?;
+    }
+    if let Some(target) = daemon.relay.target(daemon, &call).await? {
+        if target.acts {
+            daemon.idle_reminders.active(daemon, &target.workspace);
+        }
+        return apart(|| daemon.relay.forward(daemon, &target.machine, call)).await;
+    }
     if let Some(chat) = chat.filter(|_| access == Access::Agent) {
         refuse_internal(daemon, &call)?;
         call = match apart(|| daemon.chats.agent_call(&chat, call)).await? {

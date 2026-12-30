@@ -86,7 +86,7 @@ pub fn register_root(
     launch: &Launch,
     parent: &crate::cloud_process::NativeProcessPin,
     pid: u32,
-) -> Result<()> {
+) -> Result<crate::cloud_process::NativeProcessPin> {
     let root = crate::cloud_process::inspect_child(parent, pid)?;
     store.durable(|c| {
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -97,7 +97,8 @@ pub fn register_root(
         if same != 1 { return Err(uncertain()); }
         tx.commit()?;
         Ok(())
-    })
+    })?;
+    Ok(root)
 }
 
 /// Explicit read-only OS reconciliation, usable after reopening the store. Never signal a

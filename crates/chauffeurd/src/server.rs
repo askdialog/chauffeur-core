@@ -785,7 +785,7 @@ impl
 #[derive(serde::Deserialize)]
 struct UnixClient {
     client: Option<String>,
-    /// The chat an agent's command runs in (`rpc::Caller`).
+    /// The chat an agent's command says it runs in (`access::chat_of`).
     chat: Option<String>,
 }
 
@@ -804,10 +804,11 @@ async fn ws_unix_handler(
         .and_then(|pid| u32::try_from(pid).ok())
         .is_some_and(|pid| daemon.mobile.is_host(pid));
     let access = unix_access(agent, host, declared.client.as_deref() == Some("phone"));
-    let caller = Caller {
-        access,
-        chat: declared.chat,
+    let chat = match agent {
+        true => crate::access::chat_of(&daemon, peer.pid, declared.chat),
+        false => None,
     };
+    let caller = Caller { access, chat };
     with_limits(upgrade).on_upgrade(move |socket| connection(daemon, socket, caller))
 }
 
@@ -1060,17 +1061,7 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, caller: impl Int
                 tokio::spawn(
                     async move {
                         let started = std::time::Instant::now();
-                        // A moved workspace's chats are answered by the machine it runs on.
-                        let result = match daemon.relay.target(&daemon, &call).await {
-                            Ok(Some(target)) => {
-                                if target.acts {
-                                    daemon.idle_reminders.active(&daemon, &target.workspace);
-                                }
-                                daemon.relay.forward(&daemon, &target.machine, call).await
-                            }
-                            Ok(None) => crate::rpc::handle_from(&daemon, caller, call).await,
-                            Err(error) => Err(error),
-                        };
+                        let result = crate::rpc::handle_from(&daemon, caller, call).await;
                         // What debug mode records of a call: never its params nor its result.
                         tracing::debug!(
                             elapsed_ms = started.elapsed().as_millis() as u64,
@@ -2284,6 +2275,67 @@ mod tests {
         daemon.shutdown.cancel();
         unix_server.abort();
         public_server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_agent_has_the_rights_of_the_chat_it_runs_in_and_not_of_one_it_names() {
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = crate::reviews::tests::seed(temp.path()).await;
+        let call = |method: &str, params: Value| {
+            serde_json::from_value(json!({ "method": method, "params": params })).unwrap()
+        };
+        let made = call("workspace.create", json!({ "name": "work" }));
+        let made = crate::rpc::handle(&daemon, made).await.unwrap();
+        let workspace = &made["workspace"]["id"];
+        let mut chats = Vec::new();
+        for mode in ["default", "bypass_permissions"] {
+            let params = json!({ "workspace": workspace, "permission_mode": mode });
+            let chat = crate::rpc::handle(&daemon, call("chat.create", params)).await;
+            chats.push(chat.unwrap()["id"].as_str().unwrap().to_owned());
+        }
+        let [asks, never_asks] = &chats[..] else {
+            unreachable!()
+        };
+        let router = Router::new()
+            .route("/ws", get(ws_unix_handler))
+            .with_state(AppState {
+                daemon: daemon.clone(),
+                token: Arc::new("agent-fixture".into()),
+                require_token: false,
+            });
+        let socket = daemon.paths.socket.clone();
+        let unix = tokio::net::UnixListener::bind(&socket).unwrap();
+        let served = tokio::spawn(async move {
+            let service = router.into_make_service_with_connect_info::<UnixPeer>();
+            axum::serve(unix, service).await
+        });
+        let start = async |said: &str| {
+            let (mut agent, _) = tokio_tungstenite::client_async(
+                format!("ws://localhost/ws?chat={said}"),
+                tokio::net::UnixStream::connect(&socket).await.unwrap(),
+            )
+            .await
+            .unwrap();
+            let params = json!({ "workspace": workspace, "permission_mode": "bypass_permissions" });
+            let call =
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "chat.create", "params": params });
+            let call = WsMessage::Text(call.to_string().into());
+            agent.send(call).await.unwrap();
+            let answer = agent.next().await.unwrap().unwrap();
+            serde_json::from_str::<Value>(answer.to_text().unwrap()).unwrap()
+        };
+        // This process is an agent's: first one whose session is not known, then the chat's.
+        let me = std::process::id();
+        daemon.chats.sidecar.adopt(me);
+        assert!(start(never_asks).await.get("result").is_some());
+        let process = crate::cloud_process::inspect(me).unwrap().unwrap();
+        daemon.chats.sidecar.runs_session(asks, process);
+        let refused = start(never_asks).await;
+        let why = refused["error"]["message"].as_str().unwrap_or_default();
+        assert!(why.contains("more rights than its own"), "{refused}");
+        daemon.shutdown.cancel();
+        served.abort();
     }
 
     /// A process under a sidecar connects to the Unix socket as an agent: its workspace calls

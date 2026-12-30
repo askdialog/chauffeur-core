@@ -1,7 +1,7 @@
 # A child workspace's requests reach its parent, where the user or the parent's agent answers them
 
 - **Date:** 2026-11-14
-- **Status:** accepted; where they show while the Tasks view is beside the parent's chat superseded by [tasks-replace-the-board-tab](tasks-replace-the-board-tab.md)
+- **Status:** accepted; where they show while the Tasks view is beside the parent's chat superseded by [tasks-replace-the-board-tab](tasks-replace-the-board-tab.md); what the parent's agent may answer narrowed by [agents-never-raise-their-rights](agents-never-raise-their-rights.md)
 
 ## Context
 

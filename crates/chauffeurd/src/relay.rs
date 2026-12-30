@@ -332,7 +332,11 @@ impl Relay {
 
     /// The workspace of `chat`: this daemon's row of it, else one learnt from a machine, else
     /// asked of every machine a workspace moved to.
-    async fn workspace_of_chat(&self, daemon: &Daemon, chat: &str) -> Result<Option<String>> {
+    pub(crate) async fn workspace_of_chat(
+        &self,
+        daemon: &Daemon,
+        chat: &str,
+    ) -> Result<Option<String>> {
         if let Some(info) = daemon.store.chat(chat)? {
             return Ok(Some(info.workspace_id));
         }
