@@ -26,6 +26,7 @@ import { PROPOSE_CHANGE_TOOL, RECORD_ANSWER_TOOL } from "../propose-tool.ts";
 import { PROPOSE_RUN_COMMAND_TOOL } from "../run-command-tool.ts";
 import { SESSION_ENSURE_TOOL } from "../session-tool.ts";
 import { READ_BOARD_TOOL, UPDATE_BOARD_TOOL } from "../board-tools.ts";
+import { launchFileRules } from "../../guard/launch-files.ts";
 import { readOnlyAllowedDomains } from "../../guard/read-only-guard.ts";
 
 /**
@@ -59,9 +60,10 @@ export const READ_ONLY_NO_PLANS_DISALLOWED_TOOLS = ["Edit", "Write", "MultiEdit"
 /**
  * An exploration's Bash runs in Claude Code's OS sandbox (Seatbelt on macOS, bubblewrap on
  * Linux), the one thing that makes read-only hold whatever the command: writes stay inside the
- * workspace folder (the disposable checkouts; the clones' refs and the state folder are out of
- * reach) but out of its notes (`notesDir`, kept on archive: plans come through the Write tool and
- * the plan guard), and in the exploration's own temporary folder (`CLAUDE_CODE_TMPDIR`, from the
+ * workspace's `folders` (the disposable checkouts; the clones' refs and the state folder are out of
+ * reach) but out of what programs outside the sandbox take commands from (launch-files.ts), its
+ * notes among them (`.chauffeur`, kept on archive: plans come through the Write tool and the plan
+ * guard), and in the exploration's own temporary folder (`CLAUDE_CODE_TMPDIR`, from the
  * daemon); no Unix socket (so no way to the daemon: a declared login goes through the
  * `session_ensure` tool, session-tool.ts), no network but GitHub (and the GitLab on an
  * installation set to it, plus macOS's trustd so that `gh` can verify GitHub's certificate).
@@ -71,7 +73,7 @@ export const READ_ONLY_NO_PLANS_DISALLOWED_TOOLS = ["Edit", "Write", "MultiEdit"
  * What a command writes is removed afterwards: the checkouts and the temporary folder at archive,
  * and at promote the user discards the checkouts' leftovers or keeps the exploration.
  */
-export function readOnlySandbox(notesDir?: string, gitlabHost?: string): NonNullable<Options["sandbox"]> {
+export function readOnlySandbox(folders: string[], gitlabHost?: string): NonNullable<Options["sandbox"]> {
   return {
     enabled: true,
     failIfUnavailable: true,
@@ -90,7 +92,7 @@ export function readOnlySandbox(notesDir?: string, gitlabHost?: string): NonNull
       allowAllUnixSockets: false,
       allowLocalBinding: false,
     },
-    ...(notesDir ? { filesystem: { denyWrite: [notesDir] } } : {}),
+    filesystem: { denyWrite: launchFileRules(folders) },
   };
 }
 
@@ -143,7 +145,7 @@ function addRules(settings: Settings, kind: "allow" | "deny", rules: string[]): 
  */
 export function designSandbox(repos: string[], gitlabHost?: string): NonNullable<Options["sandbox"]> {
   return {
-    ...readOnlySandbox(undefined, gitlabHost),
+    ...readOnlySandbox([], gitlabHost),
     autoAllowBashIfSandboxed: true,
     filesystem: { denyWrite: [...repos] },
   };
@@ -264,7 +266,7 @@ export function buildClaudeOptions(params: SessionStartParams, deps: OptionDeps)
     options.permissionMode = "plan";
     options.allowDangerouslySkipPermissions = false;
     options.disallowedTools = params.plans_dir ? READ_ONLY_DISALLOWED_TOOLS : READ_ONLY_NO_PLANS_DISALLOWED_TOOLS;
-    options.sandbox = readOnlySandbox(params.notes_dir, params.gitlab_host);
+    options.sandbox = readOnlySandbox([params.cwd, ...params.additional_directories], params.gitlab_host);
   }
   if (params.model) options.model = params.model;
   if (params.effort) options.effort = effortLevel(params.effort);

@@ -2495,7 +2495,7 @@ impl WorkspaceManager {
     }
 
     /// Where each of `worktrees` is, by the names its repo had, then by the one it has, which wins.
-    fn repo_paths(&self, worktrees: &[WorktreeRow]) -> BTreeMap<String, String> {
+    pub(crate) fn repo_paths(&self, worktrees: &[WorktreeRow]) -> BTreeMap<String, String> {
         let settings = self.d().settings.get();
         let mut paths = BTreeMap::new();
         for w in worktrees {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { CanUseTool, HookCallback, HookInput, PermissionUpdate, SDKMessage, Settings } from "@anthropic-ai/claude-agent-sdk";
 import { CHAUFFEUR_TOOL_RULES, plansDirectory, JEV_PLUGIN } from "../src/agents/claude/options.ts";
 import { CLEARED, ClaudeSession } from "../src/agents/claude/session.ts";
+import { launchFileRules } from "../src/guard/launch-files.ts";
 import { ErrorCode, type SessionStartParams } from "../src/protocol.ts";
 import { RpcError } from "../src/rpc/peer.ts";
 import { appended, memoryDir } from "./support/claude-options.ts";
@@ -168,8 +169,9 @@ describe("starting", () => {
     expect(query.options.hooks?.PreToolUse?.map((m) => m.matcher)).toEqual(["Bash", undefined]);
   });
 
-  test("an exploration's commands run in the sandbox, which keeps them out of its notes", async () => {
-    const { query } = await started({ read_only: true, plans_dir: PLANS, notes_dir: "/workspaces/ws-1/.chauffeur" });
+  test("an exploration's commands run in the sandbox, which keeps them out of its notes and of what starts programs outside", async () => {
+    const folders = { cwd: "/workspaces/ws-1", additional_directories: ["/workspaces/ws-1/web"] };
+    const { query } = await started({ ...folders, read_only: true, plans_dir: PLANS, notes_dir: "/workspaces/ws-1/.chauffeur" });
     expect(query.options.sandbox).toMatchObject({
       enabled: true,
       failIfUnavailable: true,
@@ -179,15 +181,12 @@ describe("starting", () => {
       enableWeakerNetworkIsolation: true,
       network: { allowedDomains: ["github.com", "*.github.com", "*.githubusercontent.com"], strictAllowlist: true },
       // Plans come through the Write tool and the plan guard, which the sandbox does not cover.
-      filesystem: { denyWrite: ["/workspaces/ws-1/.chauffeur"] },
+      filesystem: { denyWrite: launchFileRules([folders.cwd, ...folders.additional_directories]) },
     });
+    expect(query.options.sandbox?.filesystem?.denyWrite).toContain("/workspaces/ws-1/.chauffeur");
     // On an installation set to GitLab, its host too, for `glab` reads.
     const gitlab = (await started({ read_only: true, plans_dir: PLANS, gitlab_host: "gitlab.example.com" })).query;
     expect(gitlab.options.sandbox?.network?.allowedDomains).toEqual(["github.com", "*.github.com", "*.githubusercontent.com", "gitlab.example.com"]);
-    // Without the notes folder named (an older daemon), the rest holds.
-    const older = (await started({ read_only: true, plans_dir: PLANS })).query;
-    expect(older.options.sandbox?.enabled).toBe(true);
-    expect(older.options.sandbox?.filesystem).toBeUndefined();
     // A design chat writes its own folder, inside the notes: its sandbox denies the repos instead.
     const design = (
       await started({ read_only: true, design_dir: "/workspaces/ws-1/.chauffeur/designs/c1", notes_dir: "/workspaces/ws-1/.chauffeur" })

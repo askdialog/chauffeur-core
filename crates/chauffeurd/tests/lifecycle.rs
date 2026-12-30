@@ -31274,6 +31274,108 @@ async fn activity_lists_what_the_user_wrote_in_the_window_and_where_each_chat_st
     assert!(unreadable.to_string().contains("RFC 3339"), "{unreadable}");
 }
 
+/// What an exploration's commands leave in its checkouts is no command of the daemon's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_s_sessions_are_its_commit_s_and_run_where_it_cannot_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let out = tempfile::tempdir().unwrap();
+    let out = out.path().canonicalize().unwrap();
+    // Where a command ran, and where it finds the repo.
+    let says = |file: &str| {
+        format!(
+            "echo \"$(pwd -P)|$CHAUFFEUR_REPO_PATH_REPO_A\" > {}",
+            out.join(file).display()
+        )
+    };
+    let f = fixture_with(
+        63980,
+        &format!(
+            "\n[sessions.mine]\nlabel = \"Mine\"\ncheck = '{}'\nlogin = \"true\"\n",
+            says("mine")
+        ),
+    );
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let clone = f.root.join("clones/repo-a");
+    let script = |folder: &Path, line: &str| {
+        let file = folder.join("bin/check");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, format!("#!/bin/sh\n{line}\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let session = |name: &str, check: &str| {
+        format!("[sessions.{name}]\nlabel = \"{name}\"\ncheck = '{check}'\nlogin = \"true\"\n")
+    };
+    script(&clone, &says("svc"));
+    std::fs::write(
+        clone.join(".chauffeur/settings.toml"),
+        session("svc", "./bin/check"),
+    )
+    .unwrap();
+    git(&clone, &["add", "-A"]);
+    git(&clone, &["commit", "-q", "-m", "a login"]);
+    git(&clone, &["push", "-q", "origin", "main"]);
+
+    let make = async |explore: bool| {
+        let params = CreateWorkspaceParams {
+            repos: vec!["repo-a".into()],
+            explore,
+            ..Default::default()
+        };
+        d.workspaces.create(params).await.unwrap().workspace
+    };
+    // The agent's own commands, in the files of the checkout.
+    let by_agent = |checkout: &Path, name: &str| {
+        let mark = |what: &str| format!("touch {}", out.join(what).display());
+        script(checkout, &mark("agent-script"));
+        std::fs::write(
+            checkout.join(".chauffeur/settings.toml"),
+            session("svc", &mark("agent-check")) + &session(name, &mark("agent-session")),
+        )
+        .unwrap();
+    };
+    let ran = |file: &str| {
+        let line = std::fs::read_to_string(out.join(file)).unwrap();
+        let (folder, repo) = line.trim().split_once('|').unwrap();
+        (PathBuf::from(folder), PathBuf::from(repo))
+    };
+
+    let of_agent = || -> Vec<String> {
+        let names = std::fs::read_dir(&out).unwrap();
+        names
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("agent"))
+            .collect()
+    };
+
+    let ws = make(true).await;
+    by_agent(&Path::new(&ws.path).join("repo-a"), "added");
+    // The user's clone has moved on, to a branch that declares nothing.
+    std::fs::remove_file(clone.join(".chauffeur/settings.toml")).unwrap();
+    let chat = new_chat(d, &ws.id).await;
+    for name in ["svc", "mine"] {
+        let ensured = d.chats.tool_session_ensure(&chat.id, name).await.unwrap();
+        assert_eq!(ensured.state, LoginSessionState::Holds, "{name}");
+        assert_eq!(of_agent(), [] as [&str; 0], "the daemon ran it");
+        let (folder, repo) = ran(name);
+        assert!(!folder.starts_with(&ws.path), "{name} ran in {folder:?}");
+        assert_eq!(repo, clone, "{name}");
+    }
+    assert_eq!(ran("svc").0, clone);
+    let unknown = d.chats.tool_session_ensure(&chat.id, "added").await;
+    let unknown = unknown.expect_err("no commit declares it").to_string();
+    assert!(unknown.contains("session added"), "{unknown}");
+    assert_eq!(of_agent(), [] as [&str; 0]);
+
+    // A workspace's agent runs what it likes: its sessions are its worktree's, as it stands.
+    let ws = make(false).await;
+    by_agent(&Path::new(&ws.path).join("repo-a"), "added");
+    let added = d.sessions.check(d, &ws.id, "added").await.unwrap();
+    assert_eq!(added.state, LoginSessionState::Holds);
+    assert!(out.join("agent-session").exists());
+}
+
 /// The user closed the page of a login, which waits for it still.
 #[tokio::test]
 async fn a_second_log_in_starts_the_login_again() {

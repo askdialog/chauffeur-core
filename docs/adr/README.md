@@ -195,7 +195,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Codex Security audits in a workspace](codex-security-audits.md) | 2026-11-23 | accepted |
 | [Follow a participant on a shared design canvas](follow-design-view.md) | 2026-11-23 | accepted |
 | [The user's own prompts, inserted from the composer with ⇧Tab](saved-prompts.md) | 2026-11-23 | accepted |
-| [An exploration's agent ensures a declared login through a tool, not the CLI](session-ensure-tool-in-explorations.md) | 2026-11-23 | accepted |
+| [An exploration's agent ensures a declared login through a tool, not the CLI](session-ensure-tool-in-explorations.md) | 2026-11-23 | accepted; whose commands a session runs, and where, corrected by [an-exploration-prepares-no-command](an-exploration-prepares-no-command.md) |
 | [A design chat started from a chat runs on that chat's agent](design-from-a-chat-keeps-its-agent.md) | 2026-11-24 | accepted |
 | [A history exploration opens its latest imported session](import-history-latest-session-open.md) | 2026-11-24 | accepted |
 | [A message steering the turn can be taken back until the agent reads it](take-back-a-steering-message.md) | 2026-11-24 | accepted |
@@ -260,6 +260,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A page Chauffeur serves keeps its sandbox wherever it is opened, and opens its own folder only](a-page-keeps-its-sandbox-and-its-folder.md) | 2026-12-30 | proposed, awaiting Justin |
 | [The agents' browser opens the web only, and giving a page local files always asks](agents-browser-opens-the-web-only.md) | 2026-12-30 | proposed, awaiting Justin |
 | [An agent gives no chat more rights than its own has](agents-never-raise-their-rights.md) | 2026-12-30 | accepted |
+| [An exploration prepares no command that runs outside its sandbox](an-exploration-prepares-no-command.md) | 2026-12-30 | proposed, awaiting Justin |
 | [What is imported from someone else brings no instructions for the agent](an-imported-design-brings-no-instructions.md) | 2026-12-30 | proposed, awaiting Justin |
 | [An update of the Mac app is installed only when the same team signed it](an-update-is-signed-by-the-same-team.md) | 2026-12-30 | proposed, awaiting Justin |
 | [The phones' pairing page opens from the Chauffeur app only](pairing-page-opens-from-the-app.md) | 2026-12-30 | accepted |

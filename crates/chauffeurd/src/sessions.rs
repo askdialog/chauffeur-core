@@ -18,8 +18,9 @@ use tokio::io::AsyncBufReadExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
-use crate::settings::{SessionDecl, SessionSpec, merge_sessions};
-use crate::store::WorkspaceRow;
+use crate::git::Git;
+use crate::settings::{RepoSettings, SessionDecl, SessionSpec, merge_sessions};
+use crate::store::{WorkspaceRow, WorktreeRow};
 use crate::{Daemon, chat_shell};
 use chauffeur_protocol::model::WorktreeOrigin;
 
@@ -96,7 +97,7 @@ struct Declared {
 
 impl Sessions {
     pub async fn list(&self, d: &Arc<Daemon>, workspace: &str) -> Result<Vec<LoginSessionInfo>> {
-        let (row, declared) = declared(d, workspace)?;
+        let (row, declared) = declared(d, workspace).await?;
         let checks = declared.iter().map(|session| async {
             let fresh = self
                 .checked(&row.id, &session.name)
@@ -115,7 +116,7 @@ impl Sessions {
         workspace: &str,
         name: &str,
     ) -> Result<LoginSessionInfo> {
-        let (row, declared) = declared(d, workspace)?;
+        let (row, declared) = declared(d, workspace).await?;
         let session = find(&row, declared, name)?;
         self.run_check(d, &row, &session).await;
         Ok(self.info(&row.id, &session))
@@ -133,7 +134,7 @@ impl Sessions {
         remote: bool,
         automatic_request: Option<&str>,
     ) -> Result<LoginSessionLogin> {
-        let (row, declared) = declared(d, workspace)?;
+        let (row, declared) = declared(d, workspace).await?;
         let session = find(&row, declared, name)?;
         let command = match (remote, &session.spec.login_remote) {
             (false, _) => session.spec.login.clone(),
@@ -271,7 +272,7 @@ impl Sessions {
         d: &Arc<Daemon>,
         params: LoginSessionEnsureParams,
     ) -> Result<LoginSessionInfo> {
-        let (row, declared) = declared(d, &params.workspace)?;
+        let (row, declared) = declared(d, &params.workspace).await?;
         let session = find(&row, declared, &params.name)?;
         self.run_check(d, &row, &session).await;
         if self.holds(&row.id, &session.name) {
@@ -467,51 +468,55 @@ impl Sessions {
 
 /// The workspace's sessions: each repo's, under the user's `[repos.<name>.sessions]`, then the
 /// user's own `[sessions]` over all. A name two repos declare is one session, the first repo's.
-fn declared(d: &Arc<Daemon>, workspace: &str) -> Result<(WorkspaceRow, Vec<Declared>)> {
+///
+/// An exploration's agent writes its checkouts, and a session's commands run outside its sandbox:
+/// there a repo declares what its commit says, and its commands run from the clone, the user's own
+/// from their home.
+async fn declared(d: &Arc<Daemon>, workspace: &str) -> Result<(WorkspaceRow, Vec<Declared>)> {
     let row = d.workspaces.row(workspace)?;
     let settings = d.settings.get();
     let mut merged: BTreeMap<String, (SessionDecl, Option<String>, PathBuf, BTreeMap<_, _>)> =
         BTreeMap::new();
-    for worktree in d.store.worktrees_of(&row.id)? {
-        if worktree.removed || worktree.origin != WorktreeOrigin::Workspace {
-            continue;
+    let mut repos = d.store.worktrees_of(&row.id)?;
+    repos.retain(|w| !w.removed && w.origin == WorktreeOrigin::Workspace);
+    if row.explore {
+        for repo in &mut repos {
+            repo.path.clone_from(&repo.clone_path);
         }
-        let mut sessions = d
-            .workspaces
-            .repo_settings(
-                &worktree.repo,
-                Path::new(&worktree.clone_path),
-                Path::new(&worktree.path),
-            )?
-            .sessions;
-        if let Some(user) = settings.repos.get(&worktree.repo) {
+    }
+    let paths = d.workspaces.repo_paths(&repos);
+    for repo in &repos {
+        let clone = Path::new(&repo.clone_path);
+        let mut sessions = if row.explore {
+            committed(d, repo).await?
+        } else {
+            let read = d
+                .workspaces
+                .repo_settings(&repo.repo, clone, Path::new(&repo.path));
+            read?.sessions
+        };
+        if let Some(user) = settings.repos.get(&repo.repo) {
             merge_sessions(&mut sessions, &user.sessions);
         }
         for (name, decl) in sessions {
             if merged.contains_key(&name) {
                 continue;
             }
-            let env = env_of(d, d.workspaces.script_env(&row, &worktree)?);
-            merged.insert(
-                name,
-                (
-                    decl,
-                    Some(worktree.repo.clone()),
-                    PathBuf::from(&worktree.path),
-                    env,
-                ),
-            );
+            let mut env = env_of(d, d.workspaces.script_env(&row, repo)?);
+            env.extend(paths.clone());
+            let cwd = PathBuf::from(&repo.path);
+            merged.insert(name, (decl, Some(repo.repo.clone()), cwd, env));
         }
     }
     for (name, decl) in &settings.sessions {
         match merged.get_mut(name) {
             Some(entry) => entry.0.merge(decl),
             None => {
-                let env = env_of(d, d.workspaces.agent_env(&row, false)?);
-                merged.insert(
-                    name.clone(),
-                    (decl.clone(), None, PathBuf::from(&row.path), env),
-                );
+                let mut env = env_of(d, d.workspaces.agent_env(&row, false)?);
+                env.extend(paths.clone());
+                let home = env.get("HOME").map_or("/", String::as_str);
+                let cwd = PathBuf::from(if row.explore { home } else { &row.path });
+                merged.insert(name.clone(), (decl.clone(), None, cwd, env));
             }
         }
     }
@@ -528,6 +533,23 @@ fn declared(d: &Arc<Daemon>, workspace: &str) -> Result<(WorkspaceRow, Vec<Decla
         })
         .collect();
     Ok((row, declared))
+}
+
+/// The sessions a repo declares at the commit an exploration was made on.
+async fn committed(d: &Daemon, repo: &WorktreeRow) -> Result<BTreeMap<String, SessionDecl>> {
+    let git = Git::new(d.shell_env.clone());
+    let clone = Path::new(&repo.clone_path);
+    let settings = match &repo.base_commit {
+        Some(commit) => {
+            let file = ".chauffeur/settings.toml";
+            git.committed(clone, commit, file).await?
+        }
+        None => None,
+    };
+    Ok(RepoSettings::sessions_at_commit(
+        clone,
+        settings.as_deref(),
+    )?)
 }
 
 /// The commands start from the login shell's environment, as scripts do.
