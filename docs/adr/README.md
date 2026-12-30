@@ -260,5 +260,6 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A page Chauffeur serves keeps its sandbox wherever it is opened, and opens its own folder only](a-page-keeps-its-sandbox-and-its-folder.md) | 2026-12-30 | proposed, awaiting Justin |
 | [The agents' browser opens the web only, and giving a page local files always asks](agents-browser-opens-the-web-only.md) | 2026-12-30 | proposed, awaiting Justin |
 | [An agent gives no chat more rights than its own has](agents-never-raise-their-rights.md) | 2026-12-30 | accepted |
+| [What is imported from someone else brings no instructions for the agent](an-imported-design-brings-no-instructions.md) | 2026-12-30 | proposed, awaiting Justin |
 | [The phones' pairing page opens from the Chauffeur app only](pairing-page-opens-from-the-app.md) | 2026-12-30 | accepted |
 | [Without a share service, sharing leaves no trace](sharing-hidden-without-a-service.md) | 2026-12-30 | accepted |

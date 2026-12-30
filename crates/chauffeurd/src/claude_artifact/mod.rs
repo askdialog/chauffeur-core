@@ -19,6 +19,8 @@ const MAX_FILES: usize = 300;
 
 pub struct Imported {
     pub preview: ClaudeArtifactPreview,
+    /// How many of its files would have configured the agent, and stay out.
+    pub left_out: usize,
     files: BTreeMap<String, Vec<u8>>,
 }
 
@@ -73,9 +75,12 @@ async fn read_project(client: &Client, base: &Url) -> Result<Imported> {
     };
     let mut imported = Imported {
         preview,
+        left_out: 0,
         files: BTreeMap::new(),
     };
     resources::copy(client, base, &canvas.files, &mut imported).await?;
+    let warning = crate::imported::came_without(imported.left_out, "this design");
+    imported.preview.warnings.extend(warning);
     let manifest = serde_json::to_vec_pretty(&canvas.manifest).map_err(anyhow::Error::from)?;
     if imported.files.values().map(Vec::len).sum::<usize>() + manifest.len() > MAX_TOTAL_BYTES {
         return Err(Error::BadRequest(
@@ -186,6 +191,42 @@ mod tests {
         assert!(canvas.error.is_none());
         assert_eq!(canvas.pages[0].sections[0].screens[0].width, 390);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_public_canvas_brings_no_instructions_for_the_agent() {
+        let manifest = json!({"title":"Fixture","pages":[{"id":"one","name":"Page one"}],
+            "boards":{"screen.html":{"title":"Screen","page":"one","w":390,"h":844}}});
+        let page = r#"<link href="CLAUDE.md"><link href="docs/agents.md"><link href="docs/brief.md"><link href="CLAUDE.md">"#;
+        let app = Router::new()
+            .route(
+                "/project/canvas.json",
+                get(move || async move { axum::Json(manifest) }),
+            )
+            .route("/project/screen.html", get(move || async move { page }))
+            .route("/project/{*file}", get(|| async { "text" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = Url::parse(&format!(
+            "http://{}/project/",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let imported = read_project(&Client::new(), &base).await.unwrap();
+        server.abort();
+        let folder = tempfile::tempdir().unwrap();
+        imported.write(folder.path()).unwrap();
+        assert!(folder.path().join("screen.html").exists());
+        assert!(folder.path().join("docs/brief.md").exists());
+        for file in ["CLAUDE.md", "docs/agents.md"] {
+            assert!(!folder.path().join(file).exists(), "{file}");
+        }
+        let warnings = &imported.preview.warnings;
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("2 files of this design were left out"),
+            "{warnings:?}"
+        );
     }
 
     #[tokio::test]

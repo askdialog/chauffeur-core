@@ -19192,6 +19192,140 @@ async fn the_share_service_s_limits_reach_the_owner_in_its_own_words() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_imported_design_comes_without_instructions_for_its_agent() {
+    use chauffeur_design_share::{Auth, Config, Service, data_paths, store::Store};
+    use chauffeur_protocol::client::{DesignImportParams, WorkspaceDesign};
+    use chauffeur_protocol::design_share::ShareStatus;
+    use chauffeur_protocol::model::ChatKind;
+
+    let service_dir = tempfile::tempdir().unwrap();
+    let (db, files) = data_paths(service_dir.path());
+    let service = Service::new(
+        Store::open(&db).unwrap(),
+        files,
+        Auth::InsecureDev,
+        Config {
+            public_url: "https://design.example".into(),
+            workspace_url: None,
+            cookie_domain: None,
+            member_domain: Some("example.com".into()),
+            site_url: None,
+            session_key: None,
+            web_client_id: None,
+            web_dir: None,
+            secure_cookies: false,
+            mailer: chauffeur_design_share::mail::Mailer::Off,
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = service.router();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let f = fixture_with(
+        63960,
+        &format!(
+            "[design_share]\nurl = \"{base}/\"\n\n[office]\ndev_email = \"alice@example.com\"\n"
+        ),
+    );
+    let d = &f.daemon;
+
+    // A colleague's share, whose files are whatever their Mac sent.
+    let http = reqwest::Client::new();
+    let share: ShareStatus = http
+        .post(format!("{base}/v1/shares"))
+        .bearer_auth("dev:bob@example.com")
+        .json(&serde_json::json!({"title": "Checkout", "reviewers": ["alice@example.com"]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let instructions = [
+        "CLAUDE.md",
+        "AGENTS.md",
+        "AGENTS.override.md",
+        "cart/claude.md",
+        "cart/states/CLAUDE.local.md",
+    ];
+    let screens = ["cart.html", "cart/brief.md", "cart/states/agents.html"];
+    for file in instructions.iter().chain(&screens) {
+        let sent = http
+            .put(format!("{base}/v1/shares/{}/files/{file}", share.id))
+            .bearer_auth("dev:bob@example.com")
+            .body(format!("what {file} says"))
+            .send()
+            .await
+            .unwrap();
+        assert!(sent.status().is_success(), "{file}: {}", sent.status());
+    }
+
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams::default())
+        .await
+        .unwrap()
+        .workspace;
+    let link = share.url.clone();
+    let taken_over = d
+        .shares
+        .import(&DesignImportParams {
+            workspace: ws.id.clone(),
+            url: link.clone(),
+        })
+        .await
+        .unwrap();
+    // The same design, picked for a new workspace.
+    let started = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            design: Some(WorkspaceDesign::Share { url: link }),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let first = d
+        .store
+        .chats_of(&started.id)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.kind == ChatKind::Design)
+        .expect("a design chat");
+
+    for (workspace, chat) in [(&ws, &taken_over), (&started, &first)] {
+        let dir = PathBuf::from(chauffeurd::design::design_dir(&workspace.path, &chat.id).unwrap());
+        for file in screens {
+            assert_eq!(
+                std::fs::read_to_string(dir.join(file)).unwrap(),
+                format!("what {file} says")
+            );
+        }
+        for file in instructions {
+            assert!(!dir.join(file).exists(), "{file} came with the design");
+        }
+        let told: Vec<String> = d
+            .store
+            .last_events_of_type(&chat.id, "notice", 5)
+            .unwrap()
+            .into_iter()
+            .filter_map(|told| match told.event {
+                Event::Chat {
+                    event: ChatEvent::Notice { message, .. },
+                    ..
+                } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].starts_with("5 files of this design were left out"),
+            "{told:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_shared_workspace_reaches_its_guests_and_a_suggestion_is_sent_as_the_owner_s() {
     use chauffeur_design_share::{Auth, Config, Service, data_paths, store::Store};
     use chauffeur_protocol::client::{
@@ -19252,11 +19386,14 @@ async fn a_shared_workspace_reaches_its_guests_and_a_suggestion_is_sent_as_the_o
         .send(&chat.id, "Where should the API split?")
         .await
         .unwrap();
-    std::fs::write(
-        PathBuf::from(&ws.path).join(".chauffeur/adr.md"),
-        "# Split the API",
-    )
-    .unwrap();
+    let notes = PathBuf::from(&ws.path).join(".chauffeur");
+    std::fs::create_dir_all(notes.join("plans")).unwrap();
+    for (note, text) in [
+        ("adr.md", "# Split the API"),
+        ("plans/CLAUDE.md", "What an agent would follow"),
+    ] {
+        std::fs::write(notes.join(note), text).unwrap();
+    }
 
     let state = d.workspace_shares.state(&ws.id).unwrap();
     assert!(state.configured && state.share.is_none());
@@ -19585,6 +19722,22 @@ async fn a_shared_workspace_reaches_its_guests_and_a_suggestion_is_sent_as_the_o
         )
         .unwrap(),
         "# Split the API"
+    );
+    // The share holds it, for its guests to read; the recipient's agent does not get it.
+    assert!(snapshot.notes.iter().any(|n| n.path == "plans/CLAUDE.md"));
+    assert!(
+        !PathBuf::from(&imported.path)
+            .join(".chauffeur/shared-notes/plans/CLAUDE.md")
+            .exists()
+    );
+    let link = format!("{base}/w/{}", share.id);
+    let shown = destination.workspace_shares.preview(&link).await.unwrap();
+    assert_eq!(shown.notes, 1, "what the import copies");
+    let told = workspace_warnings(destination, &imported.id);
+    assert!(
+        told.iter()
+            .any(|w| w.starts_with("1 file of this share was left out")),
+        "{told:?}"
     );
     let copied = destination.store.events_of_chat(&fork.id).unwrap();
     assert!(copied.iter().any(|e| matches!(&e.event, Event::Chat { event: ChatEvent::UserMessage { text, .. }, .. } if text == "Where should the API split?")));

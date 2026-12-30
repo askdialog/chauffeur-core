@@ -20,6 +20,9 @@ What matters most in Chauffeur:
   its own has.
 - **The pages Chauffeur serves on the Mac** (`crates/chauffeurd/src/canvas.rs`): a design's screen,
   a slide or an HTML file escaping its sandbox, or reading a file outside its own folder.
+- **What is imported from someone else** (a shared design, a public Claude design, a shared
+  workspace's notes): a file an agent or a tool would take for its own instructions reaching the
+  folder of the import (`crates/chauffeurd/src/imported.rs`).
 - **The mobile relay** (`relay/`): it must only forward ciphertext between paired devices; a way
   to read or inject traffic, to pair without the user's approval on the Mac, or to use the Mac's
   pairing page from another program than the app, is in scope.
