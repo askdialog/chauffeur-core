@@ -18,10 +18,12 @@ export function McpServers({ chat }: { chat: ChatInfo }) {
   const anchor = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const broken = chat.mcp_servers.filter(isBroken);
+  // None to list while its agent is closed: the panel comes back with it.
+  const listed = open && chat.mcp_servers.length > 0;
 
   // A click elsewhere or Escape closes it; Escape does not reach the chat (it would interrupt).
   useEffect(() => {
-    if (!open) return;
+    if (!listed) return;
     const onDown = (event: MouseEvent) => {
       const target = event.target as Node;
       if (!panel.current?.contains(target) && !anchor.current?.contains(target)) setOpen(false);
@@ -38,9 +40,9 @@ export function McpServers({ chat }: { chat: ChatInfo }) {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [open]);
+  }, [listed]);
 
-  if (broken.length === 0 && !open) return null;
+  if (broken.length === 0 && !listed) return null;
   const label = broken.length === 0 ? "MCP servers" : broken.length === 1 ? broken[0]!.name : `${broken.length} MCP servers`;
   return (
     <>

@@ -481,13 +481,17 @@ describe("the sidecar over JSON-RPC", () => {
   });
 
   test("refuses a second session for a running chat, but not after it ended on its own", async () => {
-    const { call, agent } = sidecar();
+    const { call, agent, messages } = sidecar();
     await call("session.start", START);
     expect((await call("session.start", START))?.error).toMatchObject({ code: 409 });
     agent.sessions[0]?.host.ended();
+    // The daemon hears that none of its MCP servers can be logged in to any more.
+    const noServers = () => messages().filter((m) => (m.params as { event?: { type?: string } } | undefined)?.event?.type === "mcp_status");
+    expect(noServers().map((m) => m.params)).toEqual([{ chat_id: "c1", event: { type: "mcp_status", servers: [] } }]);
     expect((await call("session.start", { ...START, resume_session_id: "s" }))?.result).toEqual({ agent_session_id: "s" });
-    // The first session's late `ended` must not forget the new one.
+    // The first session's late `ended` must not forget the new one, nor its servers.
     agent.sessions[0]?.host.ended();
+    expect(noServers()).toHaveLength(1);
     expect((await call("session.send", { chat_id: "c1", text: "still here" }))?.result).toEqual({});
   });
 

@@ -410,12 +410,16 @@ export class ClaudeSession implements AgentSession {
     return this.declarations.get(key);
   }
 
-  async mcpConnect(name: string): Promise<McpConnectResult> {
+  mcpConnect(name: string): Promise<McpConnectResult> {
+    return this.mcp.connect(name, () => this.connectServer(name));
+  }
+
+  private async connectServer(name: string): Promise<McpConnectResult> {
     const query = this.query as (QueryLike & ClaudeMcpControls) | undefined;
     if (!query || this.state !== "running") throw new RpcError(ErrorCode.CONFLICT, "the session is not running");
-    await this.mcp.refresh();
-    const server = this.mcp.find(name);
+    const server = await this.mcp.settled(name);
     if (!server) throw new RpcError(ErrorCode.NOT_FOUND, `no MCP server ${name} in this chat`);
+    if (server.status === "connected") return { auth_url: null };
     if (server.status === "needs_auth") {
       if (typeof query.mcpAuthenticate !== "function") {
         throw new RpcError(ErrorCode.UNAVAILABLE, "this Claude Agent SDK cannot log MCP servers in");
@@ -489,6 +493,7 @@ export class ClaudeSession implements AgentSession {
       this.waiting.size > 0 && "messages queued",
       this.backgroundTasks > 0 && `${this.backgroundTasks} background task(s)`,
       this.requests.waiting() && "waiting for an answer",
+      ...this.mcp.connecting().map((name) => `connecting ${name}`),
     ].filter((reason): reason is string => typeof reason === "string");
   }
 

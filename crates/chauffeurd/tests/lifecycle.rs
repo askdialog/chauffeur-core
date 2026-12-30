@@ -3604,11 +3604,11 @@ while IFS= read -r line; do
       [ -e '{root}/too-late' ] && withdrawn=false
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"withdrawn":%s}}}}\n' "$id" "$withdrawn" ;;
     *'"method":"session.start"'*)
+      while [ -e '{root}/start-waits' ]; do sleep 0.05; done
       if [ -e '{root}/start-fails' ]; then
         printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32010,"message":"codex is not installed: no codex on PATH"}}}}\n' "$id"
         continue
       fi
-      while [ -e '{root}/start-waits' ]; do sleep 0.05; done
       clone=$(printf '%s' "$line" | sed -n 's/.*"memory_clones":\["\([^"]*\)".*/\1/p')
       if [ -n "$clone" ]; then
         printf '{{"jsonrpc":"2.0","id":%s,"result":{{"agent_session_id":null,"memory":[{{"clone":"%s","chars":120,"cut":true}},{{"clone":"/not/of/the/workspace","chars":7,"cut":false}}]}}}}\n' "$id" "$clone"
@@ -10603,7 +10603,7 @@ async fn chats_are_renamed_closed_reopened_and_deleted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_shows_its_mcp_servers_while_its_session_runs() {
     use chauffeur_protocol::events::{ChatEvent, RegistryEvent};
-    use chauffeur_protocol::model::{McpServer, McpStatus};
+    use chauffeur_protocol::model::{McpServer, McpStatus, TurnOutcome};
     use chauffeurd::Error;
     let f = fixture(47960);
     let d = &f.daemon;
@@ -10679,7 +10679,7 @@ async fn a_chat_shows_its_mcp_servers_while_its_session_runs() {
         }
     )));
 
-    // Reconnecting goes to the session; an unknown server is refused before.
+    // Reconnecting goes to the session.
     let connected = d
         .chats
         .mcp_connect(&chat.id, "claude.ai Linear")
@@ -10691,14 +10691,246 @@ async fn a_chat_shows_its_mcp_servers_while_its_session_runs() {
             .unwrap()
             .contains(r#""method":"session.mcp_connect""#)
     );
-    assert!(matches!(
-        d.chats.mcp_connect(&chat.id, "nope").await,
-        Err(Error::NotFound(_))
-    ));
 
-    // A session that ended reaches no server.
+    // A session that ended reaches no server, and clients hear it: its log-in button goes.
+    let told_last = || {
+        let filter = EventFilter {
+            registry: true,
+            ..Default::default()
+        };
+        let told = d.store.events_after(0, &filter).unwrap();
+        told.into_iter()
+            .rev()
+            .find_map(|e| match e.event {
+                Event::Registry {
+                    event: RegistryEvent::ChatUpserted { chat: told },
+                } if told.id == chat.id => Some(told.mcp_servers),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let shows = |servers: &[McpServer]| {
+        d.chats.on_event(
+            &chat.id,
+            ChatEvent::McpStatus {
+                servers: servers.to_vec(),
+            },
+        );
+        assert_eq!(told_last(), servers);
+    };
+    let turn_over = || {
+        d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+        d.chats.on_event(
+            &chat.id,
+            ChatEvent::TurnEnded {
+                routine_notification: None,
+                outcome: TurnOutcome::Success,
+                duration_ms: None,
+                cost_usd: None,
+                estimated_cost_usd: None,
+                session_tokens: None,
+                tokens: None,
+                context_tokens: None,
+                error: None,
+                fork_point: None,
+                remedy: None,
+                waiting: None,
+                unavailable: None,
+            },
+        );
+    };
+    turn_over();
+    let closed = d.chats.close_idle_sessions(Duration::ZERO).await;
+    assert_eq!(closed, vec![chat.id.clone()]);
+    assert!(told_last().is_empty());
+
+    // A log-in asked just then starts the session again, on no message.
+    let starts = || {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(r#""method":"session.start""#))
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let before = starts().len();
+    let known = d.chats.mcp_connect(&chat.id, "nope").await;
+    assert!(matches!(known, Err(Error::Conflict(_))));
+    assert_eq!(starts().len(), before);
+    (d.chats.mcp_connect(&chat.id, "claude.ai Linear"))
+        .await
+        .unwrap();
+    assert_eq!(starts().len(), before + 1);
+    assert!(!starts()[before].contains(r#""prompt":"#), "{:?}", starts());
+    assert_eq!(d.chats.resolve(&chat.id).unwrap().status, ChatStatus::Idle);
+
+    // So do the other ends of a session.
+    shows(std::slice::from_ref(&linear));
+    d.chats.renew_sessions(chat.agent).await;
+    assert!(told_last().is_empty());
+    d.chats.send(&chat.id, "again").await.unwrap();
+    turn_over();
+    shows(std::slice::from_ref(&linear));
+    d.chats.on_sidecar_exit();
+    assert!(told_last().is_empty());
+
+    // Closed, a chat starts nothing.
     d.chats.close(&chat.id, true).await.unwrap();
     assert!(d.chats.resolve(&chat.id).unwrap().mcp_servers.is_empty());
+    let before = starts().len();
+    let closed = d.chats.mcp_connect(&chat.id, "claude.ai Linear").await;
+    assert!(matches!(closed, Err(Error::Conflict(_))));
+    assert_eq!(starts().len(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_in_pressed_as_its_chat_starts_closes_or_is_archived_leaves_no_agent_behind() {
+    use chauffeur_protocol::events::ChatEvent;
+    use chauffeur_protocol::model::{McpServer, McpStatus, TurnOutcome};
+    use chauffeurd::Error;
+    let f = fixture(47965);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    let waits = f.root.join("start-waits");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("log-in".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let sent = |method: &str, id: &str| {
+        let method = format!(r#""method":"{method}""#);
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        log.lines()
+            .filter(|line| line.contains(&method) && line.contains(id))
+            .count()
+    };
+    let shows = |id: &str| {
+        let linear = McpServer {
+            name: "linear".into(),
+            status: McpStatus::NeedsAuth,
+            error: None,
+            failed_call: false,
+            missing_env: Vec::new(),
+            uses_env: Vec::new(),
+            declared_in: None,
+        };
+        d.chats.on_event(
+            id,
+            ChatEvent::McpStatus {
+                servers: vec![linear],
+            },
+        );
+    };
+    // A chat whose agent showed the server, then was closed idle.
+    let left_idle = || async {
+        let id = new_chat(d, &ws.id).await.id;
+        d.chats.send(&id, "hello").await.unwrap();
+        shows(&id);
+        d.chats.on_event(&id, ChatEvent::TurnStarted);
+        d.chats.on_event(
+            &id,
+            ChatEvent::TurnEnded {
+                routine_notification: None,
+                outcome: TurnOutcome::Success,
+                duration_ms: None,
+                cost_usd: None,
+                estimated_cost_usd: None,
+                session_tokens: None,
+                tokens: None,
+                context_tokens: None,
+                error: None,
+                fork_point: None,
+                remedy: None,
+                waiting: None,
+                unavailable: None,
+            },
+        );
+        let closed = d.chats.close_idle_sessions(Duration::ZERO).await;
+        assert!(closed.contains(&id));
+        id
+    };
+    let in_background = |id: &str, what: &'static str| {
+        let (d, id) = (d.clone(), id.to_string());
+        tokio::spawn(async move {
+            match what {
+                "message" => d.chats.send(&id, "again").await.map(|_| ()),
+                "close" => d.chats.close(&id, true).await.map(|_| ()),
+                _ => d.chats.mcp_connect(&id, "linear").await.map(|_| ()),
+            }
+        })
+    };
+    let a_moment = || tokio::time::sleep(Duration::from_millis(100));
+
+    // A message starts the agent again: the log-in waits for it, though it has shown no server yet.
+    let id = left_idle().await;
+    std::fs::write(&waits, "").unwrap();
+    let message = in_background(&id, "message");
+    eventually("the message's start", || sent("session.start", &id) == 2).await;
+    let login = in_background(&id, "log in");
+    a_moment().await;
+    std::fs::remove_file(&waits).unwrap();
+    message.await.unwrap().unwrap();
+    login.await.unwrap().unwrap();
+    assert_eq!(sent("session.start", &id), 2);
+    assert_eq!(sent("session.mcp_connect", &id), 1);
+
+    // The user closes the chat first: nothing starts.
+    let id = left_idle().await;
+    std::fs::write(&waits, "").unwrap();
+    let message = in_background(&id, "message");
+    eventually("the message's start", || sent("session.start", &id) == 2).await;
+    shows(&id);
+    let close = in_background(&id, "close");
+    a_moment().await;
+    let login = in_background(&id, "log in");
+    a_moment().await;
+    std::fs::remove_file(&waits).unwrap();
+    let _ = message.await.unwrap();
+    close.await.unwrap().unwrap();
+    let refused = login.await.unwrap();
+    assert!(
+        matches!(&refused, Err(Error::Conflict(why)) if why.contains("the chat is closed")),
+        "{refused:?}"
+    );
+    assert_eq!(sent("session.start", &id), 2);
+
+    // The workspace is archived while the agent starts: it is stopped, its chat stays closed,
+    // whether it started or not.
+    for starts in [true, false] {
+        let id = left_idle().await;
+        std::fs::write(&waits, "").unwrap();
+        let login = in_background(&id, "log in");
+        eventually("the log-in's start", || sent("session.start", &id) == 2).await;
+        let stopped = sent("session.stop", &id);
+        d.workspaces.archive_in_background(&ws.id, true).unwrap();
+        eventually("the archive", || {
+            d.workspaces
+                .row(&ws.id)
+                .is_ok_and(|row| row.state == WorkspaceState::Archived)
+        })
+        .await;
+        if !starts {
+            std::fs::write(f.root.join("start-fails"), "").unwrap();
+        }
+        std::fs::remove_file(&waits).unwrap();
+        let refused = login.await.unwrap();
+        assert!(
+            matches!(&refused, Err(Error::Conflict(why)) if why.contains("the chat is closed")),
+            "{refused:?}"
+        );
+        assert_eq!(sent("session.stop", &id), stopped + usize::from(starts));
+        assert_eq!(sent("session.mcp_connect", &id), 0);
+        let status = d.chats.resolve(&id).unwrap().status;
+        assert_eq!(status, ChatStatus::Closed);
+        if starts {
+            d.workspaces.restore(&ws.id).await.unwrap();
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
