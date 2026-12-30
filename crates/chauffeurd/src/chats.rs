@@ -1345,18 +1345,25 @@ impl ChatManager {
         prompt: Option<String>,
         attachments: Vec<Attachment>,
         message_id: Option<String>,
-        _admission: &crate::workspace_execution::Admission,
+        admission: &crate::workspace_execution::Admission,
     ) -> Result<()> {
         self.require_native_context(&chat.id)?;
-        let d = self.d();
-        let lock = self
-            .start_locks
-            .lock()
-            .unwrap()
-            .entry(chat.id.clone())
-            .or_default()
-            .clone();
+        let lock = self.start_lock(&chat.id);
         let _guard = lock.lock().await;
+        self.start_session_locked(chat, prompt, attachments, message_id, admission)
+            .await
+    }
+
+    /// `start_session_admitted`, by one that holds the chat's start lock.
+    async fn start_session_locked(
+        &self,
+        chat: &ChatInfo,
+        prompt: Option<String>,
+        attachments: Vec<Attachment>,
+        message_id: Option<String>,
+        _admission: &crate::workspace_execution::Admission,
+    ) -> Result<()> {
+        let d = self.d();
         self.ensure_ollama(chat).await?;
         if self.is_live(&chat.id) {
             if let Some(text) = prompt {
@@ -2737,45 +2744,63 @@ impl ChatManager {
     /// One that closed since it showed the server (left idle, to free its memory) starts again for
     /// it, the conversation kept.
     pub async fn mcp_connect(&self, key: &str, server: &str) -> Result<McpConnectResult> {
-        let chat = self.resolve(key)?;
-        let d = self.d();
-        let admission = d.execution.admit(&chat.workspace_id)?;
+        let id = self.resolve(key)?.id;
         // The user is at it: the session is not closed as idle under the login.
-        self.touch(&chat.id);
-        // One being closed, or started, right now is let through first.
-        drop(self.start_lock(&chat.id).lock().await);
-        let live = self.is_live(&chat.id);
-        let known = self
-            .mcp_servers
-            .lock()
-            .unwrap()
-            .get(&chat.id)
-            .is_some_and(|servers| servers.iter().any(|s| s.name == server));
-        if !known {
-            return Err(if live {
-                Error::NotFound(format!("no MCP server {server} in this chat"))
-            } else {
-                Error::Conflict("the chat's agent is not running: send it a message first".into())
-            });
-        }
-        if !live {
-            let workspace = d.workspaces.row(&chat.workspace_id)?;
-            if chat.closed || workspace.state != WorkspaceState::Ready {
-                return Err(Error::Conflict(
-                    "the chat is closed: open it again to connect its servers".into(),
-                ));
-            }
-            self.start_session_admitted(&chat, None, Vec::new(), None, &admission)
-                .await?;
-        }
+        self.touch(&id);
+        self.session_for_login(&id, server).await?;
         let value = self
             .sidecar
             .call(SidecarCall::SessionMcpConnect(SessionMcpParams {
-                chat_id: chat.id.clone(),
+                chat_id: id,
                 server: server.to_string(),
             }))
             .await?;
         Ok(serde_json::from_value(value)?)
+    }
+
+    /// Has the chat's session run for a login to `server`, which it showed. Where the chat stands
+    /// is read under its start lock: a message may be starting it, the user closing it.
+    async fn session_for_login(&self, id: &str, server: &str) -> Result<()> {
+        let d = self.d();
+        let lock = self.start_lock(id);
+        let _guard = lock.lock().await;
+        let chat = self.current(id)?;
+        let admission = d.execution.admit(&chat.workspace_id)?;
+        let shown = (self.mcp_servers.lock().unwrap().get(id))
+            .map(|servers| servers.iter().any(|s| s.name == server));
+        if self.is_live(id) {
+            return match shown {
+                Some(false) => Err(Error::NotFound(format!(
+                    "no MCP server {server} in this chat"
+                ))),
+                // None: just started, its agent alone knows its servers yet.
+                Some(true) | None => Ok(()),
+            };
+        }
+        if shown != Some(true) {
+            return Err(Error::Conflict(
+                "the chat's agent is not running: send it a message first".into(),
+            ));
+        }
+        let open = || -> Result<()> {
+            let ready = d.workspaces.row(&chat.workspace_id)?.state == WorkspaceState::Ready;
+            if ready && !chat.closed {
+                return Ok(());
+            }
+            Err(Error::Conflict(
+                "the chat is closed: open it again to connect its servers".into(),
+            ))
+        };
+        open()?;
+        self.require_native_context(id)?;
+        self.start_session_locked(&chat, None, Vec::new(), None, &admission)
+            .await?;
+        // Archived while it started: the archive saw no session to stop.
+        if let Err(closed) = open() {
+            self.end_session(id, "The workspace was archived").await;
+            return Err(closed);
+        }
+        Ok(())
     }
 
     /// Follows the tasks a chat's agent runs; true when their number changed.

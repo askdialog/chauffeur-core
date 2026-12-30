@@ -450,7 +450,11 @@ export class CodexSession implements AgentSession {
     await server.request("config/mcpServer/reload", undefined);
   }
 
-  async mcpConnect(name: string): Promise<McpConnectResult> {
+  mcpConnect(name: string): Promise<McpConnectResult> {
+    return this.mcp.connect(name, () => this.connectServer(name));
+  }
+
+  private async connectServer(name: string): Promise<McpConnectResult> {
     const server = this.server;
     if (!server || this.state !== "running") throw new RpcError(ErrorCode.CONFLICT, "the session is not running");
     const known = await this.mcp.settled(name);

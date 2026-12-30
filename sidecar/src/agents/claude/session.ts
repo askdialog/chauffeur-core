@@ -410,7 +410,11 @@ export class ClaudeSession implements AgentSession {
     return this.declarations.get(key);
   }
 
-  async mcpConnect(name: string): Promise<McpConnectResult> {
+  mcpConnect(name: string): Promise<McpConnectResult> {
+    return this.mcp.connect(name, () => this.connectServer(name));
+  }
+
+  private async connectServer(name: string): Promise<McpConnectResult> {
     const query = this.query as (QueryLike & ClaudeMcpControls) | undefined;
     if (!query || this.state !== "running") throw new RpcError(ErrorCode.CONFLICT, "the session is not running");
     const server = await this.mcp.settled(name);

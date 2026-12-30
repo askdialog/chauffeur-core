@@ -4,7 +4,8 @@
 // a tool call needed while they were broken (`failed_call`, what the app notifies about), and
 // watches a login the user finishes in a browser until the server connects.
 
-import type { ChatEvent, McpServer, McpStatus } from "../protocol.ts";
+import { type ChatEvent, ErrorCode, type McpServer, type McpStatus } from "../protocol.ts";
+import { RpcError } from "../rpc/peer.ts";
 
 const BROKEN: ReadonlySet<McpStatus> = new Set(["needs_auth", "failed"]);
 
@@ -54,7 +55,9 @@ export class McpTracker {
   /** When a session that has just started has listed all its servers. */
   private listedBy = 0;
   private logins = new Map<string, { until: number; timer: unknown; tick?: () => Promise<void> }>();
+  private readonly attempts = new Set<{ name: string; until: number }>();
   private stopped = false;
+  private readonly end = Promise.withResolvers<void>();
   private started = false;
 
   constructor(private readonly deps: McpTrackerDeps) {}
@@ -94,14 +97,28 @@ export class McpTracker {
   /**
    * A server as read now, once it is done starting: in a session that has just started it is
    * pending, or not listed yet, for a few seconds, which does not say whether it needs a login.
+   * Whatever the agent answers, no later than `SETTLE_FOR_MS`, or the session's end.
    */
   async settled(name: string): Promise<McpServer | undefined> {
-    const until = this.now() + SETTLE_FOR_MS;
-    await this.refresh();
-    while (this.starting(name) && !this.stopped && this.now() < until) {
-      await new Promise<void>((resolve) => this.schedule(resolve, SETTLE_POLL_MS));
-      await this.refresh();
+    let late = false;
+    const limit = Promise.withResolvers<void>();
+    const timer = this.schedule(() => {
+      late = true;
+      limit.resolve();
+    }, SETTLE_FOR_MS);
+    const over = Promise.race([limit.promise, this.end.promise]);
+    try {
+      await Promise.race([this.refresh(), over]);
+      while (this.starting(name) && !late && !this.stopped) {
+        let pause: unknown;
+        await Promise.race([new Promise<void>((resolve) => (pause = this.schedule(resolve, SETTLE_POLL_MS))), over]);
+        this.unschedule(pause);
+        await Promise.race([this.refresh(), over]);
+      }
+    } finally {
+      this.unschedule(timer);
     }
+    if (this.stopped) throw new RpcError(ErrorCode.CONFLICT, "the session is not running");
     return this.find(name);
   }
 
@@ -110,9 +127,21 @@ export class McpTracker {
     return server === undefined ? this.now() < this.listedBy : server.status === "pending";
   }
 
-  /** The servers whose login or reconnection the user started, followed until they connect. */
+  /** Runs the user's connection of a server: under way from now on, before its login is followed. */
+  async connect<T>(name: string, run: () => Promise<T>): Promise<T> {
+    const attempt = { name, until: this.now() + LOGIN_POLL_FOR_MS };
+    this.attempts.add(attempt);
+    try {
+      return await run();
+    } finally {
+      this.attempts.delete(attempt);
+    }
+  }
+
+  /** The servers the user is connecting. None for longer than a login is followed, even by an agent that no longer answers. */
   connecting(): string[] {
-    return [...this.logins.keys()];
+    const under = [...this.attempts, ...[...this.logins].map(([name, { until }]) => ({ name, until }))];
+    return [...new Set(under.filter(({ until }) => this.now() < until).map(({ name }) => name))];
   }
 
   /** Takes the servers as read, tells the daemon if anything changed. */
@@ -182,6 +211,7 @@ export class McpTracker {
 
   stop(): void {
     this.stopped = true;
+    this.end.resolve();
     if (this.pollTimer !== undefined) this.unschedule(this.pollTimer);
     for (const name of [...this.logins.keys()]) this.endLogin(name);
   }

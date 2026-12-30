@@ -21,13 +21,16 @@ const server = (name: string, status: McpServer["status"], error: string | null 
 });
 
 /** A tracker on a manual clock: timers run when the test says. */
-function tracker(read: () => McpServer[]) {
+function tracker(read: () => McpServer[], held: () => Promise<void> | undefined = () => undefined) {
   const events: ChatEvent[] = [];
   const timers: Array<{ at: number; fn: () => void }> = [];
   let now = 0;
   const mcp = new McpTracker({
     emit: (event) => events.push(event),
-    read: async () => read(),
+    read: async () => {
+      await held();
+      return read();
+    },
     setTimeout: (fn, ms) => {
       const timer = { at: now + ms, fn };
       timers.push(timer);
@@ -198,6 +201,56 @@ describe("MCP servers", () => {
     mcp.stop();
   });
 
+  test("an agent that no longer answers, or a session that ends, holds no connection back", async () => {
+    let answers = true;
+    const { mcp, advance, timers } = tracker(() => [server("linear", "needs_auth"), server("neon", "pending")], () => (answers ? undefined : new Promise(() => {})));
+    mcp.start();
+    await flush();
+    answers = false;
+    const found: Array<McpServer | undefined> = [];
+    void mcp.settled("linear").then((server) => found.push(server));
+    await advance(19_500);
+    expect(found).toEqual([]);
+    await advance(500);
+    expect(found).toEqual([server("linear", "needs_auth")]);
+    const ended = mcp.settled("neon");
+    mcp.stop();
+    await expect(ended).rejects.toThrow("the session is not running");
+    expect(timers).toHaveLength(0);
+  });
+
+  test("a session that ends between two readings leaves nothing behind", async () => {
+    const { mcp, timers } = tracker(() => [server("neon", "pending")]);
+    mcp.start();
+    const ended = mcp.settled("neon");
+    await flush();
+    mcp.stop();
+    await expect(ended).rejects.toThrow("the session is not running");
+    expect(timers).toHaveLength(0);
+  });
+
+  test("a connection is under way from its first moment, and no longer than a login is followed", async () => {
+    const { mcp, advance } = tracker(() => [server("linear", "needs_auth")]);
+    mcp.start();
+    await flush();
+    const answer = Promise.withResolvers<string>();
+    const connected = mcp.connect("linear", () => answer.promise);
+    expect(mcp.connecting()).toEqual(["linear"]);
+    mcp.watchLogin("linear");
+    expect(mcp.connecting()).toEqual(["linear"]);
+    answer.resolve("page");
+    expect(await connected).toBe("page");
+    expect(mcp.connecting()).toEqual(["linear"]);
+    await expect(mcp.connect("neon", () => Promise.reject(new Error("refused")))).rejects.toThrow("refused");
+    expect(mcp.connecting()).toEqual(["linear"]);
+    // An agent that never answers does not keep its session for ever.
+    void mcp.connect("neon", () => new Promise(() => {}));
+    expect(mcp.connecting()).toEqual(["neon", "linear"]);
+    await advance(5 * 60_000);
+    expect(mcp.connecting()).toEqual([]);
+    mcp.stop();
+  });
+
   test("a login is under way until the server connects, or a few minutes pass", async () => {
     let servers = [server("linear", "needs_auth"), server("neon", "needs_auth")];
     const { mcp, advance } = tracker(() => servers);
@@ -292,6 +345,8 @@ describe("a Claude session's MCP servers and login", () => {
     });
     const login = session.mcpConnect("linear");
     const nothing = session.mcpConnect("neon");
+    // Kept from the click on: the memory guard may close idle sessions at any moment.
+    expect(session.keptBy()).toEqual(["connecting linear", "connecting neon"]);
     await flush();
     query.mcpServers = [{ name: "linear", status: "needs-auth" }, { name: "neon", status: "connected" }];
     expect(await login).toEqual({ auth_url: "https://mcp.example.com/authorize" });
@@ -419,6 +474,7 @@ describe("a Codex session's MCP servers and login", () => {
       s.mcpServers = [codexStatus("neon", "starting", "oAuth")];
     });
     const login = session.mcpConnect("neon");
+    expect(session.keptBy()).toEqual(["connecting neon"]);
     await flush();
     app.mcpServers = [codexStatus("neon", "authenticationRequired", "notLoggedIn")];
     expect(await login).toEqual({ auth_url: "https://mcp.example.com/authorize?server=neon" });
