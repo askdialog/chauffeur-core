@@ -386,7 +386,10 @@ export class SessionManager {
       browser: given && browser ? (tool, args, signal) => browser.call(chatId, tool, args, given, signal) : undefined,
       ended: () => {
         const session = owner();
-        if (session && !this.stopping.has(session)) void this.forget(chatId, session);
+        if (!session || this.stopping.has(session)) return;
+        // It exited on its own: none of its servers can be logged in to until the next message.
+        if (this.sessions.get(chatId) === session) this.events.push(chatId, { type: "mcp_status", servers: [] });
+        void this.forget(chatId, session);
       },
     };
   }

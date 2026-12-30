@@ -15,6 +15,11 @@ const STATUS_POLL_MS = 30_000;
 /** How often a server whose login was started is read again, and for how long. */
 const LOGIN_POLL_MS = 3_000;
 const LOGIN_POLL_FOR_MS = 5 * 60_000;
+/** How often a server the user connects is read while it still starts, and for how long. */
+const SETTLE_POLL_MS = 500;
+const SETTLE_FOR_MS = 20_000;
+/** How long after its start a session may still leave a server out of its list. */
+const LISTED_WITHIN_MS = 10_000;
 
 export interface McpTrackerDeps {
   emit: (event: ChatEvent) => void;
@@ -46,6 +51,8 @@ export class McpTracker {
   private reading: Promise<void> | undefined;
   private pollTimer: unknown;
   private pendingUntil = 0;
+  /** When a session that has just started has listed all its servers. */
+  private listedBy = 0;
   private logins = new Map<string, { until: number; timer: unknown; tick?: () => Promise<void> }>();
   private stopped = false;
   private started = false;
@@ -66,6 +73,7 @@ export class McpTracker {
     if (this.started || this.stopped) return;
     this.started = true;
     this.pendingUntil = this.now() + PENDING_POLL_FOR_MS;
+    this.listedBy = this.now() + LISTED_WITHIN_MS;
     void this.refresh();
   }
 
@@ -81,6 +89,30 @@ export class McpTracker {
         this.schedulePoll();
       });
     return this.reading;
+  }
+
+  /**
+   * A server as read now, once it is done starting: in a session that has just started it is
+   * pending, or not listed yet, for a few seconds, which does not say whether it needs a login.
+   */
+  async settled(name: string): Promise<McpServer | undefined> {
+    const until = this.now() + SETTLE_FOR_MS;
+    await this.refresh();
+    while (this.starting(name) && !this.stopped && this.now() < until) {
+      await new Promise<void>((resolve) => this.schedule(resolve, SETTLE_POLL_MS));
+      await this.refresh();
+    }
+    return this.find(name);
+  }
+
+  private starting(name: string): boolean {
+    const server = this.find(name);
+    return server === undefined ? this.now() < this.listedBy : server.status === "pending";
+  }
+
+  /** The servers whose login or reconnection the user started, followed until they connect. */
+  connecting(): string[] {
+    return [...this.logins.keys()];
   }
 
   /** Takes the servers as read, tells the daemon if anything changed. */

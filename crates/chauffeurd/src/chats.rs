@@ -1260,6 +1260,25 @@ impl ChatManager {
         self.live.lock().unwrap().contains(id)
     }
 
+    /// The chat's session is over, with nothing else to say of it: clients that show its MCP
+    /// servers hear that it has none to log in to any more.
+    fn session_over(&self, id: &str) {
+        self.live.lock().unwrap().remove(id);
+        self.servers_gone(id);
+    }
+
+    /// Has clients forget the MCP servers of a chat whose session is over. They stay known here,
+    /// for a login asked just then (`mcp_connect`).
+    fn servers_gone(&self, id: &str) {
+        let shown =
+            (self.mcp_servers.lock().unwrap().get(id)).is_some_and(|servers| !servers.is_empty());
+        if shown && let Ok(chat) = self.current(id) {
+            self.d()
+                .events
+                .registry(RegistryEvent::ChatUpserted { chat });
+        }
+    }
+
     /// The chats whose session runs or is starting: a change of what sessions start with concerns
     /// them all, as a starting one may have read what held before.
     fn with_session(&self) -> HashSet<String> {
@@ -2715,14 +2734,17 @@ impl ChatManager {
 
     /// Connects one of a chat's MCP servers again: its login (the URL for the user to open) when
     /// it needs one, a reconnection otherwise. The session reports the outcome with `mcp_status`.
+    /// One that closed since it showed the server (left idle, to free its memory) starts again for
+    /// it, the conversation kept.
     pub async fn mcp_connect(&self, key: &str, server: &str) -> Result<McpConnectResult> {
         let chat = self.resolve(key)?;
-        let _admission = self.d().execution.admit(&chat.workspace_id)?;
-        if !self.is_live(&chat.id) {
-            return Err(Error::Conflict(
-                "the chat's agent is not running: send it a message first".into(),
-            ));
-        }
+        let d = self.d();
+        let admission = d.execution.admit(&chat.workspace_id)?;
+        // The user is at it: the session is not closed as idle under the login.
+        self.touch(&chat.id);
+        // One being closed, or started, right now is let through first.
+        drop(self.start_lock(&chat.id).lock().await);
+        let live = self.is_live(&chat.id);
         let known = self
             .mcp_servers
             .lock()
@@ -2730,9 +2752,21 @@ impl ChatManager {
             .get(&chat.id)
             .is_some_and(|servers| servers.iter().any(|s| s.name == server));
         if !known {
-            return Err(Error::NotFound(format!(
-                "no MCP server {server} in this chat"
-            )));
+            return Err(if live {
+                Error::NotFound(format!("no MCP server {server} in this chat"))
+            } else {
+                Error::Conflict("the chat's agent is not running: send it a message first".into())
+            });
+        }
+        if !live {
+            let workspace = d.workspaces.row(&chat.workspace_id)?;
+            if chat.closed || workspace.state != WorkspaceState::Ready {
+                return Err(Error::Conflict(
+                    "the chat is closed: open it again to connect its servers".into(),
+                ));
+            }
+            self.start_session_admitted(&chat, None, Vec::new(), None, &admission)
+                .await?;
         }
         let value = self
             .sidecar
@@ -2994,7 +3028,7 @@ impl ChatManager {
                         chat_id: chat.id.clone(),
                     }))
                     .await;
-                self.live.lock().unwrap().remove(&chat.id);
+                self.session_over(&chat.id);
             }
             self.notice(
                 &chat,
@@ -3036,10 +3070,13 @@ impl ChatManager {
         if d.shutdown.is_cancelled() {
             return;
         }
-        self.live.lock().unwrap().clear();
+        let live = std::mem::take(&mut *self.live.lock().unwrap());
         self.pending.lock().unwrap().clear();
         self.in_turn.lock().unwrap().clear();
         self.sessions_gone();
+        for id in live {
+            self.servers_gone(&id);
+        }
         let with_tasks: Vec<String> = self.tasks.lock().unwrap().keys().cloned().collect();
         for chat_id in with_tasks {
             self.end_tasks(&chat_id, "The agent process stopped");
@@ -3499,7 +3536,7 @@ impl ChatManager {
                     .into(),
             ));
         }
-        self.live.lock().unwrap().remove(id);
+        self.session_over(id);
         self.pending.lock().unwrap().remove(id);
         self.stale_briefing.lock().unwrap().remove(id);
         self.in_turn.lock().unwrap().remove(id);
@@ -3818,7 +3855,7 @@ impl ChatManager {
                 .and_then(|value| Ok(serde_json::from_value::<CloseIdleResult>(value)?))
             {
                 Ok(result) if result.closed => {
-                    self.live.lock().unwrap().remove(&id);
+                    self.session_over(&id);
                     self.kept_open.lock().unwrap().remove(&id);
                     tracing::info!(chat = %id, "idle session closed");
                     closed.push(id);
@@ -4046,7 +4083,7 @@ impl ChatManager {
             .map(|value| value["closed"].as_bool() == Some(true))
         {
             Ok(true) => {
-                self.live.lock().unwrap().remove(id);
+                self.session_over(id);
                 self.stale_briefing.lock().unwrap().remove(id);
             }
             Ok(false) => {}
@@ -4146,7 +4183,7 @@ impl ChatManager {
             {
                 tracing::warn!(%error, chat = chat_id, "could not stop a chat's session");
             }
-            self.live.lock().unwrap().remove(chat_id);
+            self.session_over(chat_id);
         }
         self.pending.lock().unwrap().remove(chat_id);
         self.stale_briefing.lock().unwrap().remove(chat_id);

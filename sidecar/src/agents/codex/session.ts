@@ -312,6 +312,7 @@ export class CodexSession implements AgentSession {
       this.compaction && "compacting",
       this.queue.length > 0 && "messages queued",
       this.requests.waiting() && "waiting for an answer",
+      ...this.mcp.connecting().map((name) => `connecting ${name}`),
     ].filter((reason): reason is string => typeof reason === "string");
   }
 
@@ -452,9 +453,9 @@ export class CodexSession implements AgentSession {
   async mcpConnect(name: string): Promise<McpConnectResult> {
     const server = this.server;
     if (!server || this.state !== "running") throw new RpcError(ErrorCode.CONFLICT, "the session is not running");
-    await this.mcp.refresh();
-    const known = this.mcp.find(name);
+    const known = await this.mcp.settled(name);
     if (!known) throw new RpcError(ErrorCode.NOT_FOUND, `no MCP server ${name} in this chat`);
+    if (known.status === "connected") return { auth_url: null };
     if (known.status === "needs_auth") {
       const { authorizationUrl } = await server.request("mcpServer/oauth/login", { name, threadId: this.threadId });
       // Codex says when the login completes (`mcpServer/oauthLogin/completed`); reading the server

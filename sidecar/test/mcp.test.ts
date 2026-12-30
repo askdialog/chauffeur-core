@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -166,6 +166,55 @@ describe("MCP servers", () => {
     expect(timers).toHaveLength(0);
   });
 
+  test("a server still starting is waited for, to tell whether it needs a login", async () => {
+    let servers: McpServer[] = [];
+    const { mcp, advance } = tracker(() => servers);
+    mcp.start();
+    const found: Array<McpServer | undefined> = [];
+    void mcp.settled("linear").then((server) => found.push(server));
+    // Not listed yet, then starting.
+    await flush();
+    await advance(500);
+    servers = [server("linear", "pending")];
+    await advance(500);
+    expect(found).toEqual([]);
+    servers = [server("linear", "needs_auth")];
+    await advance(500);
+    expect(found).toEqual([server("linear", "needs_auth")]);
+    mcp.stop();
+  });
+
+  test("a server that never stops starting, or that a running session does not have, is not waited for longer", async () => {
+    const { mcp, advance } = tracker(() => [server("linear", "pending")]);
+    mcp.start();
+    await flush();
+    const found: Array<McpServer | undefined> = [];
+    void mcp.settled("linear").then((server) => found.push(server));
+    for (let waited = 0; waited < 19_500; waited += 500) await advance(500);
+    expect(found).toEqual([]);
+    await advance(500);
+    expect(found).toEqual([server("linear", "pending")]);
+    expect(await mcp.settled("nope")).toBeUndefined();
+    mcp.stop();
+  });
+
+  test("a login is under way until the server connects, or a few minutes pass", async () => {
+    let servers = [server("linear", "needs_auth"), server("neon", "needs_auth")];
+    const { mcp, advance } = tracker(() => servers);
+    mcp.start();
+    await flush();
+    expect(mcp.connecting()).toEqual([]);
+    mcp.watchLogin("linear");
+    mcp.watchLogin("neon");
+    expect(mcp.connecting()).toEqual(["linear", "neon"]);
+    servers = [server("linear", "connected"), server("neon", "needs_auth")];
+    await advance(3_000);
+    expect(mcp.connecting()).toEqual(["neon"]);
+    for (let waited = 0; waited < 5 * 60_000; waited += 3_000) await advance(3_000);
+    expect(mcp.connecting()).toEqual([]);
+    mcp.stop();
+  });
+
   test("Claude Code's and Codex's statuses map onto Chauffeur's", () => {
     expect(mcpServerOf({ name: "claude.ai Linear", status: "needs-auth" })).toEqual(server("claude.ai Linear", "needs_auth"));
     expect(mcpServerOf({ name: "x", status: "failed", error: "spawn ENOENT" })).toEqual(server("x", "failed", "spawn ENOENT"));
@@ -229,8 +278,25 @@ describe("a Claude session's MCP servers and login", () => {
     const { session, query } = await claude((q) => {
       q.mcpServers = [{ name: "linear", status: "needs-auth" }];
     });
+    expect(session.keptBy()).toEqual([]);
     expect(await session.mcpConnect("linear")).toEqual({ auth_url: "https://mcp.example.com/authorize" });
     expect(query.calls).toContain("mcpAuthenticate:linear");
+    // The page comes back to this session: it is not closed as idle meanwhile.
+    expect(session.keptBy()).toEqual(["connecting linear"]);
+    await session.stop();
+  });
+
+  test("a server still starting is asked for its login once it says it needs one, and left alone once connected", async () => {
+    const { session, query } = await claude((q) => {
+      q.mcpServers = [{ name: "linear", status: "pending" }, { name: "neon", status: "pending" }];
+    });
+    const login = session.mcpConnect("linear");
+    const nothing = session.mcpConnect("neon");
+    await flush();
+    query.mcpServers = [{ name: "linear", status: "needs-auth" }, { name: "neon", status: "connected" }];
+    expect(await login).toEqual({ auth_url: "https://mcp.example.com/authorize" });
+    expect(await nothing).toEqual({ auth_url: null });
+    expect(query.calls.filter((call) => call.startsWith("reconnectMcpServer"))).toEqual([]);
     await session.stop();
   });
 
@@ -240,7 +306,13 @@ describe("a Claude session's MCP servers and login", () => {
     });
     expect(await session.mcpConnect("gitnexus")).toEqual({ auth_url: null });
     expect(query.calls).toContain("reconnectMcpServer:gitnexus");
-    await expect(session.mcpConnect("nope")).rejects.toThrow("no MCP server nope");
+    // Past its first seconds, a session lists every server it has.
+    setSystemTime(new Date(Date.now() + 10_000));
+    try {
+      await expect(session.mcpConnect("nope")).rejects.toThrow("no MCP server nope");
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("a failed server whose declaration needs an unset variable names it and its file", async () => {
@@ -333,9 +405,24 @@ describe("a Codex session's MCP servers and login", () => {
     });
     expect(await session.mcpConnect("neon")).toEqual({ auth_url: "https://mcp.example.com/authorize?server=neon" });
     expect(app.sent("mcpServer/oauth/login")[0]).toEqual({ name: "neon", threadId: THREAD_ID });
+    expect(session.keptBy()).toEqual(["connecting neon"]);
+    app.mcpServers = [codexStatus("neon", "connected", "oAuth")];
     app.push({ method: "mcpServer/oauthLogin/completed", params: { name: "neon", threadId: THREAD_ID, success: true } });
     await flush();
     expect(app.sent("config/mcpServer/reload")).toHaveLength(1);
+    expect(session.keptBy()).toEqual([]);
+    await session.stop();
+  });
+
+  test("a server still starting is asked for its login once it says it needs one", async () => {
+    const { session, server: app } = await codexSession((s) => {
+      s.mcpServers = [codexStatus("neon", "starting", "oAuth")];
+    });
+    const login = session.mcpConnect("neon");
+    await flush();
+    app.mcpServers = [codexStatus("neon", "authenticationRequired", "notLoggedIn")];
+    expect(await login).toEqual({ auth_url: "https://mcp.example.com/authorize?server=neon" });
+    expect(app.sent("config/mcpServer/reload")).toHaveLength(0);
     await session.stop();
   });
 

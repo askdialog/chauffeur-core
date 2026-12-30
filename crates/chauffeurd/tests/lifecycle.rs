@@ -10603,7 +10603,7 @@ async fn chats_are_renamed_closed_reopened_and_deleted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_shows_its_mcp_servers_while_its_session_runs() {
     use chauffeur_protocol::events::{ChatEvent, RegistryEvent};
-    use chauffeur_protocol::model::{McpServer, McpStatus};
+    use chauffeur_protocol::model::{McpServer, McpStatus, TurnOutcome};
     use chauffeurd::Error;
     let f = fixture(47960);
     let d = &f.daemon;
@@ -10696,9 +10696,95 @@ async fn a_chat_shows_its_mcp_servers_while_its_session_runs() {
         Err(Error::NotFound(_))
     ));
 
-    // A session that ended reaches no server.
+    // A session that ended reaches no server, and clients hear it: its log-in button goes.
+    let told_last = || {
+        let filter = EventFilter {
+            registry: true,
+            ..Default::default()
+        };
+        let told = d.store.events_after(0, &filter).unwrap();
+        told.into_iter()
+            .rev()
+            .find_map(|e| match e.event {
+                Event::Registry {
+                    event: RegistryEvent::ChatUpserted { chat: told },
+                } if told.id == chat.id => Some(told.mcp_servers),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let shows = |servers: &[McpServer]| {
+        d.chats.on_event(
+            &chat.id,
+            ChatEvent::McpStatus {
+                servers: servers.to_vec(),
+            },
+        );
+        assert_eq!(told_last(), servers);
+    };
+    let turn_over = || {
+        d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+        d.chats.on_event(
+            &chat.id,
+            ChatEvent::TurnEnded {
+                routine_notification: None,
+                outcome: TurnOutcome::Success,
+                duration_ms: None,
+                cost_usd: None,
+                estimated_cost_usd: None,
+                session_tokens: None,
+                tokens: None,
+                context_tokens: None,
+                error: None,
+                fork_point: None,
+                remedy: None,
+                waiting: None,
+                unavailable: None,
+            },
+        );
+    };
+    turn_over();
+    let closed = d.chats.close_idle_sessions(Duration::ZERO).await;
+    assert_eq!(closed, vec![chat.id.clone()]);
+    assert!(told_last().is_empty());
+
+    // A log-in asked just then starts the session again, on no message.
+    let starts = || {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(r#""method":"session.start""#))
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let before = starts().len();
+    let known = d.chats.mcp_connect(&chat.id, "nope").await;
+    assert!(matches!(known, Err(Error::Conflict(_))));
+    assert_eq!(starts().len(), before);
+    (d.chats.mcp_connect(&chat.id, "claude.ai Linear"))
+        .await
+        .unwrap();
+    assert_eq!(starts().len(), before + 1);
+    assert!(!starts()[before].contains(r#""prompt":"#), "{:?}", starts());
+    assert_eq!(d.chats.resolve(&chat.id).unwrap().status, ChatStatus::Idle);
+
+    // So do the other ends of a session.
+    shows(std::slice::from_ref(&linear));
+    d.chats.renew_sessions(chat.agent).await;
+    assert!(told_last().is_empty());
+    d.chats.send(&chat.id, "again").await.unwrap();
+    turn_over();
+    shows(std::slice::from_ref(&linear));
+    d.chats.on_sidecar_exit();
+    assert!(told_last().is_empty());
+
+    // Closed, a chat starts nothing.
     d.chats.close(&chat.id, true).await.unwrap();
     assert!(d.chats.resolve(&chat.id).unwrap().mcp_servers.is_empty());
+    let before = starts().len();
+    let closed = d.chats.mcp_connect(&chat.id, "claude.ai Linear").await;
+    assert!(matches!(closed, Err(Error::Conflict(_))));
+    assert_eq!(starts().len(), before);
 }
 
 #[tokio::test(flavor = "multi_thread")]
