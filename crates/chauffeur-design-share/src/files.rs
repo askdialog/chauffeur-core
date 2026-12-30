@@ -18,8 +18,11 @@ const LIST_DEPTH: usize = 8;
 const LIST_MAX: usize = 2000;
 
 /// What a screen may load: anything over https, its own files, inline code; never plain http.
-/// Only the share's own page frames it.
-pub const SCREEN_CSP: &str = "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; \
+/// Only the share's own page frames it. A screen is its author's code, served from the service's
+/// own address: opened by itself, outside that frame, it keeps the frame's sandbox, so that it
+/// never runs with the session of whoever opens it.
+pub const SCREEN_CSP: &str = "sandbox allow-scripts allow-forms; \
+default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; \
 connect-src 'self' https:; form-action 'none'; base-uri 'self'; frame-ancestors 'self'";
 
 pub struct Files {
