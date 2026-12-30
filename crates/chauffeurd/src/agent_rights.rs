@@ -128,8 +128,9 @@ impl Agent {
     }
 }
 
-/// What to ask the user for instead of a call that has the daemon run the workspace's own commands
-/// (its scripts, the checks of its sessions), as its files, which its agents write, now have them.
+/// What to ask the user for instead of a call that has the workspace's own commands run (its
+/// scripts, the checks of its sessions, the tasks an editor starts with a folder), as its files,
+/// which its agents write, now have them.
 fn runs_workspace_commands(call: &ClientCall) -> Option<&'static str> {
     Some(match call {
         ClientCall::ProcessRun(_) => "press Run",
@@ -141,6 +142,7 @@ fn runs_workspace_commands(call: &ClientCall) -> Option<&'static str> {
         ClientCall::WorkspaceRestore(_) => "restore it",
         ClientCall::CloudTransferStart(_) => "move it",
         ClientCall::CloudBackupRecover(_) => "recover it",
+        ClientCall::WorkspaceOpen(_) => "open it",
         _ => return None,
     })
 }
@@ -815,6 +817,7 @@ mod tests {
             ("session.ensure", &nowhere),
             ("cloud.transfer.start", &transfer),
             ("cloud.backup.recover", &backup),
+            ("workspace.open", &nowhere),
         ];
         for mode in [Plan, Ask, AcceptEdits] {
             let me = f.chat(&f.workspace, "codex", mode).await;

@@ -2,6 +2,24 @@ import { expect, spyOn } from "bun:test";
 import type { EventEnvelope } from "@chauffeur/protocol";
 import { domTest } from "@/test/dom";
 
+domTest("the pairing page opens once for two presses, and again for a later one", import.meta.path, async () => {
+  const native = await import("@/lib/native");
+  const { client } = await import("./app");
+  const { connectPhone } = await import("./phone");
+  let keys = 0;
+  spyOn(client, "call").mockImplementation((async () => ({ key: `key ${++keys}` })) as never);
+  const opened = spyOn(native, "openMobileConnection").mockResolvedValue(undefined);
+  await Promise.all([connectPhone(), connectPhone()]);
+  expect(opened.mock.calls).toEqual([["key 1"]]);
+  await connectPhone();
+  expect(opened.mock.calls).toEqual([["key 1"], ["key 2"]]);
+  // One that failed does not hold the next back.
+  opened.mockRejectedValueOnce(new Error("no window"));
+  await expect(connectPhone()).rejects.toThrow("no window");
+  await connectPhone();
+  expect(opened).toHaveBeenCalledTimes(4);
+});
+
 domTest("the user is told of each phone added, and of no other change of trust", import.meta.path, async () => {
   const native = await import("@/lib/native");
   const { client, startApp, useApp } = await import("./app");

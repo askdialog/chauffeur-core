@@ -14,7 +14,7 @@ Decided 2026-12-30, for what comes from an agent. The user's own clients (the ap
 - **A chat that an agent starts, or whose mode it sets, has at most the rights of its own**, in the order plan, ask, accept edits, auto, bypass. Asked for more, Chauffeur refuses and says what to do. Asked for no mode, it gives the usual one, or the agent's own when that gives fewer rights.
 - **An agent never raises the mode of its own chat.**
 - **An agent answers for the chats it leads**, those it started in its workspace and those of its child workspaces, as [before](child-questions-reach-the-parent.md). Never in its own chat, nor in any other.
-- **An agent whose sandbox asks the user before a command leaves it** (a Codex chat below auto) has nothing done outside it: neither the workspace's own commands (a run or setup script, what an archive, a restoration or a transfer runs, the check of a login), nor what another chat asks to do. The user presses Run, or answers the request.
+- **An agent whose sandbox asks the user before a command leaves it** (a Codex chat below auto) has nothing done outside it: neither the workspace's own commands (a run or setup script, what an archive, a restoration or a transfer runs, the check of a login, the tasks an editor starts with a folder), nor what another chat asks to do. The user presses Run, or answers the request.
 - **An agent whose chat is not known** is taken for the most careful one.
 
 ## Consequences
