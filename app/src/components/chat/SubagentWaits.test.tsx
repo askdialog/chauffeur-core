@@ -66,12 +66,18 @@ domTest("a subagent known by its transcript alone is followed as one that runs",
   const events: ChatEvent[] = [{ type: "assistant_text", message_id: "m", text: "I look for them.", parent_tool_use_id: null }];
   const call = spyOn(client, "call").mockImplementation((async () => ({ found: true, events })) as never);
   try {
-    await render(<SubagentPanel chat={{ id: "c" } as ChatInfo} view={buildChatView(ASKED)} stack={[{ toolUseId: "later", agentId: null }]} readOnly onPush={() => {}} onBack={() => {}} onClose={() => {}} />);
+    const stack = [{ toolUseId: "later", agentId: null }];
+    const panel = (seen: EventEnvelope[]) => <SubagentPanel chat={{ id: "c" } as ChatInfo} view={buildChatView(seen)} stack={stack} readOnly onPush={() => {}} onBack={() => {}} onClose={() => {}} />;
+    await render(panel(ASKED));
     const text = () => document.querySelector('[data-testid="subagent-panel"]')!.textContent!;
     await until(() => text().includes("I look for them."));
     expect(document.querySelector<HTMLElement>('[data-testid="subagent-status"]')!.dataset.status).toBe("running");
     expect(text()).toContain("Working…");
     expect(text()).not.toContain("once it has written");
+    // Read again once it ends, for what nothing told live.
+    events.push({ type: "assistant_text", message_id: "n", text: "None left.", parent_tool_use_id: null });
+    await render(panel([...ASKED, said({ type: "tool_result", tool_use_id: "later", output: "Done.", is_error: false })]));
+    await until(() => text().includes("None left."));
   } finally {
     call.mockRestore();
   }

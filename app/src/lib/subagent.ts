@@ -192,9 +192,11 @@ export function subagentSummary(view: ChatView, target: SubagentTarget, conversa
   if (task) status = "running";
   else if (log?.status) status = log.status;
   else if (call?.result) status = call.result.isError ? "failed" : "completed";
-  // One an earlier turn asked for was interrupted before it did anything.
-  else if (!view.working || (call && view.turnStartedAt && call.ts < view.turnStartedAt)) status = "stopped";
-  else status = conversation.length === 0 && call && waitingSubagents(view).includes(call.toolUseId) ? "not started" : "running";
+  else if (!view.working) status = "stopped";
+  else if (!call || log || conversation.length > 0) status = "running";
+  // It did nothing yet: it waits for its turn's message, or an earlier turn was interrupted before it started.
+  else if (waitingSubagents(view).includes(call.toolUseId)) status = "not started";
+  else status = view.turnStartedAt && call.ts < view.turnStartedAt ? "stopped" : "running";
 
   const started = Date.parse(task?.startedAt ?? log?.startedAt ?? call?.ts ?? "");
   const ended = Date.parse(log?.endedAt ?? "");

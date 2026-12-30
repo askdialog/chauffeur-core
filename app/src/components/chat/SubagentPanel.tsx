@@ -76,7 +76,7 @@ export function SubagentPanel({
   const [transcript, setTranscript] = useState<Transcript>({ state: "loading" });
   const now = useNow(1000);
   const provisional = subagentSummary(view, target, live, now);
-  const seenRunning = provisional.status === "running";
+  const over = provisional.status !== "running" && provisional.status !== "not started";
 
   // Read on opening, and again once it ends: the transcript then holds all of it.
   useEffect(() => {
@@ -94,7 +94,7 @@ export function SubagentPanel({
     return () => {
       cancelled = true;
     };
-  }, [chat.id, toolUseId, target.agentId, seenRunning]);
+  }, [chat.id, toolUseId, target.agentId, over]);
 
   const read = useMemo(
     () => (transcript.state === "read" && transcript.result.found ? transcriptItems(transcript.result.events) : null),

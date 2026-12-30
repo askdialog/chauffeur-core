@@ -112,7 +112,10 @@ describe("a subagent's view", () => {
     // Interrupted before it started: it never will, whatever the next turn does.
     const interrupted = p({ type: "turn_ended", outcome: "interrupted" } as unknown as ChatEvent);
     expect(at([interrupted]).status).toBe("stopped");
-    expect(at([interrupted, p({ type: "user_message", text: "Go on", queued: false }, "2026-10-18T10:01:00Z"), p({ type: "turn_started" }, "2026-10-18T10:01:01Z")]).status).toBe("stopped");
+    const next = [interrupted, p({ type: "user_message", text: "Go on", queued: false }, "2026-10-18T10:01:00Z"), p({ type: "turn_started" }, "2026-10-18T10:01:01Z")];
+    expect(at(next).status).toBe("stopped");
+    // A background subagent's own, of which no task is told, may still be at work then.
+    expect(at([...next, p({ type: "tool_call", tool_use_id: "toolu_s", name: "Read", input: { file_path: "/w/x" }, parent_tool_use_id: "toolu_w" }, "2026-10-18T10:01:02Z")]).status).toBe("running");
     // A chat read back from its last page may not say when its turn began: nothing is claimed.
     expect(at([p({ type: "status_changed", status: "working" } as unknown as ChatEvent)], asked.slice(1)).status).toBe("running");
   });
