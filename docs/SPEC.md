@@ -761,8 +761,8 @@ a real message round trip were verified on a Pixel phone.
 
 Mobile feedback (Justin, 2026-11-08): the companion supports landscape, displays
 pinned workspaces and the Mac's ordered sections, and nests children under their
-parent. It lets an approved phone select a chat's model, effort and fast mode,
-and confirm a provider switch under the daemon's existing rules. The mobile host
+parent. It lets an approved phone select a chat's model, effort, fast mode and
+Ultracode, and confirm a provider switch under the daemon's existing rules. The mobile host
 allows these fields only, never permission-mode changes; see
 [the decision](adr/mobile-models-and-workspace-hierarchy.md).
 

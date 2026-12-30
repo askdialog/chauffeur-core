@@ -110,7 +110,7 @@ retain parent context. Section folding is local to the phone. See
 [focused mobile navigation](adr/mobile-focused-navigation.md).
 
 An approved phone may call `models.list` with the workspace id and `chat.configure`
-with `chat`, `model`, `effort`, `fast`, `agent` and `confirm_agent` only. The bridge
+with `chat`, `model`, `effort`, `fast`, `ultracode`, `agent` and `confirm_agent` only. The bridge
 rejects permission settings and unrelated fields. Catalogs and changes route to
 the workspace's execution host. The daemon enforces provider-switch confirmation
 and its existing restrictions. Older mobile hosts refuse these methods; the app
@@ -119,7 +119,7 @@ See [the decision](adr/mobile-models-and-workspace-hierarchy.md).
 
 An approved phone also creates a workspace: `workspace.create` with `background`, at least one
 repo cloned on the Mac (the host checks `repos.cached` before the call), optional `tickets`, a
-first message (`prompt`, `images` or both), `agent`, `model`, `effort`, `fast`, `name` and `branch`, nothing else.
+first message (`prompt`, `images` or both), `agent`, `model`, `effort`, `fast`, `ultracode`, `name` and `branch`, nothing else.
 `repos.cached` reaches it without refresh and with `clone_path` removed; `linear.search` with
 `query`, `mine` and `limit` only. A one-workspace subscription forwards the workspace's
 `state_changed`, `progress`, `warning`, `worktree_added` and `transfer` events and its setup

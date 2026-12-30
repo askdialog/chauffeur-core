@@ -14,6 +14,7 @@ Asked by Justin, decided with Justin 2026-12-23: the model picker has an Ultraco
 ## Consequences
 
 - The switch shows for Claude chats, in a chat's composer and in New workspace. It is disabled on the models without `xhigh` effort, which is Claude Code's own condition for ultracode.
+- The phone has the same switch in both places: a paired phone may already choose the model and the effort. A Mac before 1.0 refuses it, and the phone says to update it.
 - It is part of no favorite, default model, routine or sub-workspace rule. A delegated chat starts without it; a fork on the same agent keeps it.
 - Changing the effort alone turns ultracode off in Claude Code: the sidecar sends both together.
 - Where the user turned workflows off in Claude Code, the switch has no effect: the catalog does not say it.
