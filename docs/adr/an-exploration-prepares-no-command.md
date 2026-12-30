@@ -14,6 +14,7 @@ For 1.0.0 (2026-12-30), in two layers:
 - **The sandbox refuses to write what names programs to run**: `.chauffeur`, `.codex`, `.claude`, `.vibe`, `.mcp.json` and any `.git`, there or not yet, in the workspace's folder and its repos; on macOS at any depth, and under any name a Mac opens as one of them. Plans still come through the Write tool and the plan guard.
 - **What Chauffeur runs for an exploration never trusts its checkouts.** A repo's sessions are those its commit declares, and their commands run from the repo's clone; the user's own run from their home folder. The variables naming the repos name the clones there.
 - **`chauffeur git-context` reads the repos the daemon names**, and no other folder.
+- **An exploration sets nothing up where it moves**, as where it was made: no toolchain is installed and no setup script runs on the machine it is sent to, nor back here.
 - **Git run by Chauffeur on its own initiative starts no program**: file system monitor, hooks, external diff, text converter and pager are off, in every workspace (`Git::command`, `crates/chauffeurd/src/git.rs`). The user's hooks still run on a checkout or a fetch made for them.
 
 Codex's explorations write nothing, their sandbox being read-only. Vibe has no sandbox: each of its shell commands is put to the user, as before.

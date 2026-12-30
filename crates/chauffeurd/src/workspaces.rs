@@ -2629,6 +2629,10 @@ impl WorkspaceManager {
         let d = self.d();
         let row = self.row(workspace_id)?;
         let mut started = Vec::new();
+        // An exploration runs none, whether it was made here or arrived.
+        if row.explore {
+            return Ok(started);
+        }
         for worktree in d.store.worktrees_of(workspace_id)? {
             if worktree.removed || worktree.group.as_deref() != group {
                 continue;

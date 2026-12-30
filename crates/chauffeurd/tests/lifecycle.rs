@@ -31376,6 +31376,37 @@ async fn an_exploration_s_sessions_are_its_commit_s_and_run_where_it_cannot_writ
     assert!(out.join("agent-session").exists());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_that_moves_to_another_machine_sets_nothing_up_there() {
+    use chauffeur_protocol::cloud_transfer::CloudTransferSetupParams;
+    let f = fixture(63990);
+    let d = &f.daemon;
+    let arrives = async |explore: bool| {
+        let params = CreateWorkspaceParams {
+            repos: vec!["repo-a".into()],
+            explore,
+            ..Default::default()
+        };
+        let ws = d.workspaces.create(params).await.unwrap().workspace;
+        let checkout = Path::new(&ws.path).join("repo-a");
+        if explore {
+            // What its commands may have left there.
+            std::fs::write(checkout.join(".tool-versions"), "no-such-tool 1\n").unwrap();
+        }
+        let params = CloudTransferSetupParams {
+            workspace_id: ws.id,
+        };
+        let done = chauffeurd::cloud_transfer::destination_setup(d, params).await;
+        (done.unwrap(), checkout)
+    };
+    let (exploration, checkout) = arrives(true).await;
+    assert_eq!(exploration.toolchains, [] as [&str; 0]);
+    assert_eq!(exploration.setup, [] as [&str; 0]);
+    let (workspace, _) = arrives(false).await;
+    assert_eq!(workspace.setup, ["setup repo-a"]);
+    assert!(!checkout.join("setup-ran.txt").exists());
+}
+
 /// The user closed the page of a login, which waits for it still.
 #[tokio::test]
 async fn a_second_log_in_starts_the_login_again() {
