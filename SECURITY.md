@@ -23,6 +23,8 @@ What matters most in Chauffeur:
 - **What is imported from someone else** (a shared design, a public Claude design, a shared
   workspace's notes): a file an agent or a tool would take for its own instructions reaching the
   folder of the import (`crates/chauffeurd/src/imported.rs`).
+- **Updates of the Mac app** (`crates/chauffeurd/src/update.rs`): a signed app replaced by one its
+  team did not sign.
 - **The mobile relay** (`relay/`): it must only forward ciphertext between paired devices; a way
   to read or inject traffic, to pair without the user's approval on the Mac, or to use the Mac's
   pairing page from another program than the app, is in scope.

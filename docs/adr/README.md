@@ -114,7 +114,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Core and official extensions have separate source repositories](separate-extension-repositories.md) | 2026-11-04 | accepted |
 | [Colleagues named on a share get an e-mail, sent through Amazon SES](share-invitation-emails.md) | 2026-11-04 | sender superseded by [share-invitation-sender](share-invitation-sender.md), recipients by [share-with-any-email](share-with-any-email.md) |
 | [Core is published as open source, with no default pointing at Dialog's services](core-open-source-without-dialog-defaults.md) | 2026-11-05 | accepted; license resolved by [core-mit-license](core-mit-license.md) |
-| [The macOS app can be signed with a Developer ID and notarized](developer-id-signing-and-notarization.md) | 2026-11-05 | accepted |
+| [The macOS app can be signed with a Developer ID and notarized](developer-id-signing-and-notarization.md) | 2026-11-05 | accepted; the updater treating a signed app as an ad-hoc one superseded by [an-update-is-signed-by-the-same-team](an-update-is-signed-by-the-same-team.md) |
 | [The new-workspace dialog puts the prompt first](new-workspace-prompt-first.md) | 2026-11-05 | accepted |
 | [The iOS and Android companion has its own source repository](separate-mobile-repository.md) | 2026-11-05 | accepted |
 | [Invitations come from the operator's sender, of a subdomain verified alone](share-invitation-sender.md) | 2026-11-05 | accepted |
@@ -261,5 +261,6 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [The agents' browser opens the web only, and giving a page local files always asks](agents-browser-opens-the-web-only.md) | 2026-12-30 | proposed, awaiting Justin |
 | [An agent gives no chat more rights than its own has](agents-never-raise-their-rights.md) | 2026-12-30 | accepted |
 | [What is imported from someone else brings no instructions for the agent](an-imported-design-brings-no-instructions.md) | 2026-12-30 | proposed, awaiting Justin |
+| [An update of the Mac app is installed only when the same team signed it](an-update-is-signed-by-the-same-team.md) | 2026-12-30 | proposed, awaiting Justin |
 | [The phones' pairing page opens from the Chauffeur app only](pairing-page-opens-from-the-app.md) | 2026-12-30 | accepted |
 | [Without a share service, sharing leaves no trace](sharing-hidden-without-a-service.md) | 2026-12-30 | accepted |

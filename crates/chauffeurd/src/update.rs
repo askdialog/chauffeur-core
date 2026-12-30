@@ -6,6 +6,9 @@
 //! agents do meanwhile. The app then quits and reopens, and the new app replaces this daemon: the
 //! app asks before that if agents work.
 //!
+//! The checksum tells a broken download; who made an update is told by its signature. An app signed
+//! by a team is replaced only by one Apple's chain ties to that same team.
+//!
 //! A daemon run from anything but an app bundle (a build from source, scripts/install.sh) never
 //! looks, nor does a build without a release repository. No `gh` or no network leaves a line in the
 //! log, and in the status why the last look failed: whoever asked is told.
@@ -157,9 +160,10 @@ impl Updates {
         let daemon = daemon.clone();
         tokio::task::spawn_blocking(move || {
             let updates = &daemon.updates;
-            let installed = download(&env, &repo, &version, &dir).and_then(|dmg| {
+            let installed = team_of(&bundle).and_then(|team| {
+                let dmg = download(&env, &repo, &version, &dir)?;
                 updates.set(|status| status.phase = UpdatePhase::Installing);
-                install_image(&dmg, &dir.join("mnt"), &bundle)
+                install_image(&dmg, &dir.join("mnt"), &bundle, team.as_deref())
             });
             let _ = std::fs::remove_dir_all(&dir);
             match installed {
@@ -413,9 +417,76 @@ impl Drop for Mounted<'_> {
     }
 }
 
-/// Mounts the disk image at `mount` and puts its Chauffeur.app in place of `bundle`. The new app
-/// is copied beside the old one first, so that a failure leaves the old one as it was.
-fn install_image(dmg: &Path, mount: &Path, bundle: &Path) -> anyhow::Result<()> {
+/// The team an app is signed by. None for one nobody signed or signed ad hoc, as a build from
+/// source is: an update of it has nobody to be compared with.
+fn team_of(app: &Path) -> anyhow::Result<Option<String>> {
+    if !app.join("Contents/_CodeSignature").exists() {
+        return Ok(None);
+    }
+    let shown = Command::new("/usr/bin/codesign")
+        .args(["--display", "--verbose=2"])
+        .arg(app)
+        .output()
+        .context("could not run codesign")?;
+    let said = String::from_utf8_lossy(&shown.stderr);
+    team_in(&said).with_context(|| {
+        tracing::warn!(app = %app.display(), %said, "could not read an app's signature");
+        "could not read who signed this Chauffeur, so it was not updated: install it again from where you got it"
+    })
+}
+
+/// The team in what `codesign --display` says of an app: `Some(None)` when it is signed without
+/// one, none when it does not say.
+fn team_in(said: &str) -> Option<Option<String>> {
+    let team = said
+        .lines()
+        .find_map(|line| line.strip_prefix("TeamIdentifier="))?;
+    if team == "not set" {
+        return Some(None);
+    }
+    let named = !team.is_empty() && team.bytes().all(|b| b.is_ascii_alphanumeric());
+    named.then(|| Some(team.to_string()))
+}
+
+/// Refuses an app that is not whole, or that Apple's chain does not tie to `team`.
+fn ensure_signed_by(team: &str, app: &Path) -> anyhow::Result<()> {
+    if let Err(error) = ensure_whole(app, &requirement_of(team)) {
+        tracing::warn!(error = %format!("{error:#}"), team, "refused an update for its signature");
+        bail!(
+            "the new version is not signed by the maker of this Chauffeur, so it was not installed: ask them before you install it by hand"
+        );
+    }
+    Ok(())
+}
+
+/// Apple's chain, whoever it ends with, and a certificate of that team at its end: how a team's
+/// programs are told from every other.
+fn requirement_of(team: &str) -> String {
+    format!("anchor apple generic and certificate leaf[subject.OU] = \"{team}\"")
+}
+
+/// Every file of an app is as it was signed, the programs in it included, and its signature meets
+/// `requirement`.
+fn ensure_whole(app: &Path, requirement: &str) -> anyhow::Result<()> {
+    run(
+        Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict", "-R"])
+            .arg(format!("={requirement}"))
+            .arg(app),
+        "codesign --verify",
+    )?;
+    Ok(())
+}
+
+/// Mounts the disk image at `mount` and puts its Chauffeur.app in place of `bundle`, signed by
+/// `team` when the one it replaces is. The new app is copied beside the old one first, so that a
+/// failure leaves the old one as it was.
+fn install_image(
+    dmg: &Path,
+    mount: &Path,
+    bundle: &Path,
+    team: Option<&str>,
+) -> anyhow::Result<()> {
     std::fs::create_dir_all(mount)?;
     run(
         Command::new("/usr/bin/hdiutil")
@@ -450,6 +521,18 @@ fn install_image(dmg: &Path, mount: &Path, bundle: &Path) -> anyhow::Result<()> 
         Command::new("/usr/bin/ditto").arg(&source).arg(&staged),
         &format!("copying the new app into {}", parent.display()),
     )?;
+    // The copy is what gets installed: it is what must be signed.
+    match team {
+        Some(team) => {
+            if let Err(error) = ensure_signed_by(team, &staged) {
+                let _ = std::fs::remove_dir_all(&staged);
+                return Err(error);
+            }
+        }
+        None => tracing::info!(
+            "this Chauffeur is signed by no team: its update is checked against its checksum only"
+        ),
+    }
     // Files gh downloads carry no quarantine, but one copied out of an image may: macOS would
     // block the daemon, the CLI and the sidecar when started from a terminal.
     let _ = Command::new("/usr/bin/xattr")
@@ -721,7 +804,9 @@ mod tests {
         std::fs::write(installed.join("chauffeurd"), "old daemon").unwrap();
         std::fs::write(installed.join("leftover"), "").unwrap();
         let mount = root.join("mnt");
-        install_image(&dmg, &mount, &applications.join("Chauffeur.app")).unwrap();
+        let app = applications.join("Chauffeur.app");
+        assert_eq!(team_of(&app).unwrap(), None, "nobody signed it");
+        install_image(&dmg, &mount, &app, None).unwrap();
 
         assert_eq!(
             std::fs::read_to_string(installed.join("chauffeurd")).unwrap(),
@@ -738,5 +823,148 @@ mod tests {
             !mount.join("Chauffeur.app").exists(),
             "the disk image is detached"
         );
+    }
+
+    #[test]
+    fn the_team_is_read_from_what_codesign_shows() {
+        let signed = "Identifier=com.acme.app\nAuthority=Developer ID Application: Acme (ABCDE12345)\nTeamIdentifier=ABCDE12345\nSealed Resources version=2\n";
+        assert_eq!(team_in(signed), Some(Some("ABCDE12345".into())));
+        assert_eq!(
+            team_in("Signature=adhoc\nTeamIdentifier=not set\n"),
+            Some(None)
+        );
+        // Unknown is not unsigned.
+        for unclear in [
+            "",
+            "Chauffeur.app: code has no resources but signature indicates they must be present",
+            "TeamIdentifier=\n",
+            "TeamIdentifier=A\" or anchor trusted or \"\n",
+        ] {
+            assert_eq!(team_in(unclear), None, "{unclear}");
+        }
+    }
+
+    /// A Chauffeur.app in `folder`, whose daemon is `daemon`.
+    #[cfg(target_os = "macos")]
+    fn app_in(folder: &Path, daemon: &str) -> PathBuf {
+        let app = folder.join("Chauffeur.app");
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::write(app.join("Contents/MacOS/chauffeurd"), daemon).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>chauffeurd</string><key>CFBundleIdentifier</key><string>test.chauffeur</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>"#,
+        )
+        .unwrap();
+        app
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sign_ad_hoc(app: &Path) {
+        run(
+            Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(app),
+            "codesign",
+        )
+        .unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_of_a_team_is_not_replaced_by_one_of_nobody_s() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let installed = app_in(&root.join("Applications"), "old daemon");
+        for ad_hoc in [false, true] {
+            let stage = root.join(format!("stage-{ad_hoc}"));
+            let new = app_in(&stage, "new daemon");
+            if ad_hoc {
+                sign_ad_hoc(&new);
+            }
+            let dmg = root.join(format!("{ad_hoc}.dmg"));
+            run(
+                Command::new("/usr/bin/hdiutil")
+                    .args(["create", "-quiet", "-format", "UDZO", "-srcfolder"])
+                    .arg(&stage)
+                    .arg(&dmg),
+                "hdiutil create",
+            )
+            .unwrap();
+            let mount = root.join("mnt");
+            let refused = install_image(&dmg, &mount, &installed, Some("ABCDE12345"));
+            let refused = format!("{:#}", refused.expect_err("nobody vouches for it"));
+            assert!(refused.contains("not signed by the maker"), "{refused}");
+            assert_eq!(
+                std::fs::read_to_string(installed.join("Contents/MacOS/chauffeurd")).unwrap(),
+                "old daemon"
+            );
+            let left: Vec<_> = std::fs::read_dir(root.join("Applications"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(
+                left,
+                ["Chauffeur.app"],
+                "no copy of the refused app is left"
+            );
+            assert!(!mount.join("Chauffeur.app").exists(), "detached");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_is_whole_only_as_it_was_signed_the_programs_in_it_included() {
+        let mine = r#"identifier "test.chauffeur""#;
+        let changed = |change: &dyn Fn(&Path)| {
+            let root = tempfile::tempdir().unwrap();
+            let app = app_in(root.path(), "daemon");
+            std::fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+            std::fs::write(app.join("Contents/Resources/notes.txt"), "as signed").unwrap();
+            // An app within it, itself signed.
+            let nested = app_in(&app.join("Contents/Helpers"), "helper");
+            std::fs::create_dir_all(nested.join("Contents/Resources")).unwrap();
+            std::fs::write(nested.join("Contents/Resources/notes.txt"), "as signed").unwrap();
+            sign_ad_hoc(&nested);
+            sign_ad_hoc(&app);
+            change(&app);
+            ensure_whole(&app, mine).is_err()
+        };
+        assert!(!changed(&|_| ()));
+        for file in [
+            "Contents/MacOS/chauffeurd",
+            "Contents/Resources/notes.txt",
+            "Contents/Resources/added.txt",
+            "Contents/Helpers/Chauffeur.app/Contents/Resources/notes.txt",
+        ] {
+            let change = |app: &Path| std::fs::write(app.join(file), "changed").unwrap();
+            assert!(changed(&change), "{file}");
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let app = app_in(root.path(), "daemon");
+        sign_ad_hoc(&app);
+        assert!(ensure_whole(&app, r#"identifier "test.other""#).is_err());
+        // Signed so, yet what the link leads to is not.
+        std::fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", app.join("Contents/Resources/hosts")).unwrap();
+        sign_ad_hoc(&app);
+        assert!(ensure_whole(&app, mine).is_err(), "a link out of the app");
+        assert_eq!(
+            requirement_of("ABCDE12345"),
+            r#"anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345""#
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_signed_ad_hoc_has_no_team_and_a_broken_signature_is_not_taken_for_none() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app_in(root.path(), "daemon");
+        assert_eq!(team_of(&app).unwrap(), None);
+        sign_ad_hoc(&app);
+        assert_eq!(team_of(&app).unwrap(), None);
+        std::fs::remove_file(app.join("Contents/Info.plist")).unwrap();
+        let unclear = format!("{:#}", team_of(&app).unwrap_err());
+        assert!(unclear.contains("could not read who signed"), "{unclear}");
     }
 }
