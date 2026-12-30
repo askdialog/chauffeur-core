@@ -83,6 +83,10 @@ domTest("a log-in whose agent starts again shows no empty panel, then its result
     await click('[aria-label="Log in to slack"]');
     await shows({ ...chat("needs_auth"), mcp_servers: [] });
     expect(panel()).toBeNull();
+    // Off the screen, it leaves Escape to the chat.
+    const escape = new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    window.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
     await shows(chat("needs_auth"));
     expect(panel()?.textContent).toContain("Connecting…");
     await shows(chat("connected"));
