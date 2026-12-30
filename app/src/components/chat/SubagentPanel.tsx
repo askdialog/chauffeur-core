@@ -27,7 +27,7 @@ import { client, toast } from "@/state/app";
 import { Markdown } from "../Markdown";
 import { Badge, Button, cx, IconButton, Spinner } from "../ui";
 import { useNow } from "../useNow";
-import { ActivityContext, ChatRowView, type Respond, SubagentOpenContext } from "./ChatItems";
+import { ActivityContext, ChatRowView, NOT_STARTED, type Respond, SubagentOpenContext } from "./ChatItems";
 import { useFollowEnd } from "./useFollowEnd";
 
 /** Which subagents are open in a chat: the one shown last, the ones it was opened from before it. */
@@ -41,6 +41,7 @@ export function useSubagentPanel() {
 }
 
 const STATUS_TONE: Record<SubagentStatus, "working" | "success" | "danger" | "neutral"> = {
+  "not started": "neutral",
   running: "working",
   completed: "success",
   failed: "danger",
@@ -150,8 +151,9 @@ export function SubagentPanel({
   };
 
   const title = [summary.type, summary.description].filter(Boolean).join(" · ") || "Subagent";
-  const loading = transcript.state === "loading";
-  const unavailable = !loading && shown.length === 0 && !summary.report && !running;
+  const waits = summary.status === "not started";
+  const loading = transcript.state === "loading" && !waits;
+  const unavailable = !loading && shown.length === 0 && !summary.report && !running && !waits;
 
   return (
     <aside
@@ -222,6 +224,7 @@ export function SubagentPanel({
               <Spinner size={11} /> Reading its conversation…
             </div>
           )}
+          {waits && <div className="px-5 py-2 text-[12px] text-faint">{NOT_STARTED}</div>}
           {running && !loading && (
             <div className="flex items-center gap-2 px-5 py-1 text-[12px] text-faint">
               <Spinner size={11} className="text-working" /> Working…

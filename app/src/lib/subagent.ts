@@ -8,7 +8,11 @@ import { buildChatView, type ChatItem, type ChatView, type ToolItem } from "./ch
 /** A subagent to show: by the tool call that started it, else by its agent id (its task's id). */
 export type SubagentTarget = { toolUseId: string | null; agentId: string | null };
 
-export type SubagentStatus = "running" | TaskStatus;
+/**
+ * "not started": the agent asked for it in the message it is still writing. Claude Code starts a message's
+ * subagents together, once it is whole, which takes minutes when each is given a long task.
+ */
+export type SubagentStatus = "not started" | "running" | TaskStatus;
 
 /** The header and the framing of a subagent's view. */
 export type SubagentSummary = {
@@ -173,7 +177,9 @@ export function subagentSummary(view: ChatView, target: SubagentTarget, conversa
   if (task) status = "running";
   else if (log?.status) status = log.status;
   else if (call?.result) status = call.result.isError ? "failed" : "completed";
-  else status = view.working ? "running" : "stopped";
+  else if (!view.working) status = "stopped";
+  // Its task, or its first step, tells that it started.
+  else status = call && !log && conversation.length === 0 ? "not started" : "running";
 
   const started = Date.parse(task?.startedAt ?? log?.startedAt ?? call?.ts ?? "");
   const ended = Date.parse(log?.endedAt ?? "");

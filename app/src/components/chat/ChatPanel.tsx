@@ -101,6 +101,7 @@ import {
   HighlightContext,
   LateAnswersContext,
   PermissionChecksContext,
+  StartedSubagentsContext,
   type SendNow,
   SendNowContext,
   sendNowTitle,
@@ -1228,6 +1229,9 @@ export function ChatConversation({
   const openSubagent = chat.agent === "claude" ? subagents.open : null;
 
   const checking = useMemo(() => new Set(view.checking), [view.checking]);
+  // By their names: the steps of a subagent, which come by the hundred, leave the rows alone.
+  const subagentNames = Object.keys(view.subagents).join(" ");
+  const started = useMemo(() => new Set(subagentNames.split(" ")), [subagentNames]);
   const answers = useMemo(() => lateAnswers(view.items), [view.items]);
   // A finished turn forks even while the agent runs a later one.
   const forkTurn = useMemo(
@@ -1293,6 +1297,7 @@ export function ChatConversation({
     <HighlightContext.Provider value={highlight}>
     <SubagentOpenContext.Provider value={openSubagent}>
     <PermissionChecksContext.Provider value={checking}>
+    <StartedSubagentsContext.Provider value={started}>
     <LateAnswersContext.Provider value={answers}>
     <ForkTurnContext.Provider value={forkTurn}>
     <SendNowContext.Provider value={sendNow}>
@@ -1567,6 +1572,7 @@ export function ChatConversation({
     </SendNowContext.Provider>
     </ForkTurnContext.Provider>
     </LateAnswersContext.Provider>
+    </StartedSubagentsContext.Provider>
     </PermissionChecksContext.Provider>
     </SubagentOpenContext.Provider>
     </HighlightContext.Provider>

@@ -86,6 +86,25 @@ describe("a subagent's view", () => {
     });
   });
 
+  test("asked for in a message still being written: not started, nor timed, until its task or its first step", () => {
+    const asked = [
+      p({ type: "turn_started" }),
+      p({ type: "tool_call", tool_use_id: "toolu_w", name: "Agent", input: { description: "Later", prompt: "Go" }, parent_tool_use_id: null }),
+    ];
+    const target = { toolUseId: "toolu_w", agentId: null };
+    const at = (events: EventEnvelope[]) => {
+      const view = buildChatView([...asked, ...events]);
+      return subagentSummary(view, target, liveItems(view, "toolu_w"), Date.parse("2026-10-18T10:02:00Z"));
+    };
+    expect(at([])).toMatchObject({ status: "not started", durationMs: null, report: null, description: "Later", prompt: "Go" });
+    const started: ChatEvent = { type: "task_started", task_id: "w1", kind: "subagent", description: "Later", subagent_type: "general-purpose", tool_use_id: "toolu_w", background: true, parent_task_id: null };
+    expect(at([p(started, "2026-10-18T10:01:40Z")])).toMatchObject({ status: "running", durationMs: 20_000 });
+    // An older Claude Code, or a subagent's own, may say nothing of the task.
+    expect(at([p({ type: "tool_call", tool_use_id: "toolu_s", name: "Read", input: { file_path: "/w/x" }, parent_tool_use_id: "toolu_w" })]).status).toBe("running");
+    expect(at([e({ type: "assistant_text", message_id: "m:0", text: "I look.", parent_tool_use_id: "toolu_w" })]).status).toBe("running");
+    expect(at([p({ type: "turn_ended", outcome: "interrupted" } as unknown as ChatEvent)]).status).toBe("stopped");
+  });
+
   test("once done: its report from the Agent call's result, how long and how many tools", () => {
     let view = buildChatView(chat());
     view = reduceChat(view, p({ type: "tool_result", tool_use_id: "toolu_a", output: FOREGROUND_RESULT, is_error: false }));
