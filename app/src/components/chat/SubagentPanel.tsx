@@ -76,7 +76,7 @@ export function SubagentPanel({
   const [transcript, setTranscript] = useState<Transcript>({ state: "loading" });
   const now = useNow(1000);
   const provisional = subagentSummary(view, target, live, now);
-  const running = provisional.status === "running";
+  const seenRunning = provisional.status === "running";
 
   // Read on opening, and again once it ends: the transcript then holds all of it.
   useEffect(() => {
@@ -94,7 +94,7 @@ export function SubagentPanel({
     return () => {
       cancelled = true;
     };
-  }, [chat.id, toolUseId, target.agentId, running]);
+  }, [chat.id, toolUseId, target.agentId, seenRunning]);
 
   const read = useMemo(
     () => (transcript.state === "read" && transcript.result.found ? transcriptItems(transcript.result.events) : null),
@@ -151,6 +151,8 @@ export function SubagentPanel({
   };
 
   const title = [summary.type, summary.description].filter(Boolean).join(" · ") || "Subagent";
+  // By all that is known of it: its transcript may tell that it runs before anything of it came live.
+  const running = summary.status === "running";
   const waits = summary.status === "not started";
   const loading = transcript.state === "loading" && !waits;
   const unavailable = !loading && shown.length === 0 && !summary.report && !running && !waits;

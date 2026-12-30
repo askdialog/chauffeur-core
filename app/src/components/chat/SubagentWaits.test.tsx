@@ -12,26 +12,23 @@ const ASKED = [
 const STARTED = said({ type: "task_started", task_id: "t", kind: "subagent", description: "Hunt paths", subagent_type: "general-purpose", tool_use_id: "later", background: true, parent_task_id: null });
 
 domTest("a subagent the agent has only asked for is not said to run", import.meta.path, async ({ render }) => {
-  const { ChatRowView, StartedSubagentsContext, SubagentOpenContext } = await import("./ChatItems");
+  const { ChatRowView, SubagentOpenContext, WaitingSubagentsContext } = await import("./ChatItems");
   const item = buildChatView(ASKED).items.find((one): one is ToolItem => one.kind === "tool")!;
-  const row = (started: ReadonlySet<string> | null, working = true) => (
+  const row = (waiting: string[], working = true) => (
     <SubagentOpenContext.Provider value={() => {}}>
-      <StartedSubagentsContext.Provider value={started}>
+      <WaitingSubagentsContext.Provider value={new Set(waiting)}>
         <ChatRowView row={item} last working={working} readOnly respond={async () => {}} />
-      </StartedSubagentsContext.Provider>
+      </WaitingSubagentsContext.Provider>
     </SubagentOpenContext.Provider>
   );
   const waits = () => document.querySelector('[data-testid="subagent-waits"]')?.textContent ?? null;
   const spins = () => !!document.querySelector(".text-working");
-  await render(row(new Set()));
+  await render(row(["later"]));
   expect([waits(), spins()]).toEqual(["Not started yet", false]);
-  await render(row(new Set(["later"])));
+  await render(row([]));
   expect([waits(), spins()]).toEqual([null, true]);
-  // Where it is not known, or once nothing works any more, nothing is claimed.
-  await render(row(null));
-  expect([waits(), spins()]).toEqual([null, true]);
-  await render(row(new Set(), false));
-  expect(waits()).toBeNull();
+  await render(row(["later"], false));
+  expect([waits(), spins()]).toEqual([null, false]);
 });
 
 domTest("its panel says so too, then follows it once it starts", import.meta.path, async ({ render, until }) => {
@@ -56,6 +53,24 @@ domTest("its panel says so too, then follows it once it starts", import.meta.pat
     await render(panel([...ASKED, STARTED]));
     expect(status()).toBe("running");
     await until(() => text().includes("Working…"));
+    expect(text()).not.toContain("once it has written");
+  } finally {
+    call.mockRestore();
+  }
+});
+
+domTest("a subagent known by its transcript alone is followed as one that runs", import.meta.path, async ({ render, until }) => {
+  Object.assign(globalThis, { ResizeObserver: class { observe() {} disconnect() {} } });
+  const { client } = await import("@/state/app");
+  const { SubagentPanel } = await import("./SubagentPanel");
+  const events: ChatEvent[] = [{ type: "assistant_text", message_id: "m", text: "I look for them.", parent_tool_use_id: null }];
+  const call = spyOn(client, "call").mockImplementation((async () => ({ found: true, events })) as never);
+  try {
+    await render(<SubagentPanel chat={{ id: "c" } as ChatInfo} view={buildChatView(ASKED)} stack={[{ toolUseId: "later", agentId: null }]} readOnly onPush={() => {}} onBack={() => {}} onClose={() => {}} />);
+    const text = () => document.querySelector('[data-testid="subagent-panel"]')!.textContent!;
+    await until(() => text().includes("I look for them."));
+    expect(document.querySelector<HTMLElement>('[data-testid="subagent-status"]')!.dataset.status).toBe("running");
+    expect(text()).toContain("Working…");
     expect(text()).not.toContain("once it has written");
   } finally {
     call.mockRestore();

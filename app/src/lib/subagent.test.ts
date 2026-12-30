@@ -9,6 +9,7 @@ import {
   subagentSummary,
   targetToolUse,
   transcriptItems,
+  waitingSubagents,
   withoutReport,
 } from "./subagent";
 
@@ -92,9 +93,11 @@ describe("a subagent's view", () => {
       p({ type: "tool_call", tool_use_id: "toolu_w", name: "Agent", input: { description: "Later", prompt: "Go" }, parent_tool_use_id: null }),
     ];
     const target = { toolUseId: "toolu_w", agentId: null };
-    const at = (events: EventEnvelope[]) => {
-      const view = buildChatView([...asked, ...events]);
-      return subagentSummary(view, target, liveItems(view, "toolu_w"), Date.parse("2026-10-18T10:02:00Z"));
+    const at = (events: EventEnvelope[], before = asked) => {
+      const view = buildChatView([...before, ...events]);
+      const summary = subagentSummary(view, target, liveItems(view, "toolu_w"), Date.parse("2026-10-18T10:02:00Z"));
+      expect(waitingSubagents(view)).toEqual(summary.status === "not started" ? ["toolu_w"] : []);
+      return summary;
     };
     expect(at([])).toMatchObject({ status: "not started", durationMs: null, report: null, description: "Later", prompt: "Go" });
     const started: ChatEvent = { type: "task_started", task_id: "w1", kind: "subagent", description: "Later", subagent_type: "general-purpose", tool_use_id: "toolu_w", background: true, parent_task_id: null };
@@ -102,7 +105,16 @@ describe("a subagent's view", () => {
     // An older Claude Code, or a subagent's own, may say nothing of the task.
     expect(at([p({ type: "tool_call", tool_use_id: "toolu_s", name: "Read", input: { file_path: "/w/x" }, parent_tool_use_id: "toolu_w" })]).status).toBe("running");
     expect(at([e({ type: "assistant_text", message_id: "m:0", text: "I look.", parent_tool_use_id: "toolu_w" })]).status).toBe("running");
-    expect(at([p({ type: "turn_ended", outcome: "interrupted" } as unknown as ChatEvent)]).status).toBe("stopped");
+    // Refused before it started.
+    expect(at([p({ type: "tool_result", tool_use_id: "toolu_w", output: "Denied", is_error: true })]).status).toBe("failed");
+    // A task of a kind this app does not know.
+    expect(at([p({ ...started, kind: "other" })]).status).toBe("running");
+    // Interrupted before it started: it never will, whatever the next turn does.
+    const interrupted = p({ type: "turn_ended", outcome: "interrupted" } as unknown as ChatEvent);
+    expect(at([interrupted]).status).toBe("stopped");
+    expect(at([interrupted, p({ type: "user_message", text: "Go on", queued: false }, "2026-10-18T10:01:00Z"), p({ type: "turn_started" }, "2026-10-18T10:01:01Z")]).status).toBe("stopped");
+    // A chat read back from its last page may not say when its turn began: nothing is claimed.
+    expect(at([p({ type: "status_changed", status: "working" } as unknown as ChatEvent)], asked.slice(1)).status).toBe("running");
   });
 
   test("once done: its report from the Agent call's result, how long and how many tools", () => {

@@ -101,7 +101,7 @@ import {
   HighlightContext,
   LateAnswersContext,
   PermissionChecksContext,
-  StartedSubagentsContext,
+  WaitingSubagentsContext,
   type SendNow,
   SendNowContext,
   sendNowTitle,
@@ -119,6 +119,7 @@ import type { ChildRequest } from "@/lib/childRequests";
 import { drafts } from "@/lib/drafts";
 import { fieldPress } from "@/lib/fieldPress";
 import { inShellMode, messageText, shellCommand } from "@/lib/shell";
+import { waitingSubagents } from "@/lib/subagent";
 import { type BriefBanner, briefBanner, briefFill, briefMemos } from "@/lib/designBrief";
 import { DropOverlay, ImageStrip, useImageAttachments } from "./ImageAttachments";
 import { ComposerAddMenu } from "./ComposerAddMenu";
@@ -1229,9 +1230,9 @@ export function ChatConversation({
   const openSubagent = chat.agent === "claude" ? subagents.open : null;
 
   const checking = useMemo(() => new Set(view.checking), [view.checking]);
-  // By their names: the steps of a subagent, which come by the hundred, leave the rows alone.
-  const subagentNames = Object.keys(view.subagents).join(" ");
-  const started = useMemo(() => new Set(subagentNames.split(" ")), [subagentNames]);
+  // By their names: what the agent goes on writing leaves the rows alone.
+  const waitingNames = useMemo(() => waitingSubagents(view).join(" "), [view]);
+  const waiting = useMemo(() => new Set(waitingNames.split(" ")), [waitingNames]);
   const answers = useMemo(() => lateAnswers(view.items), [view.items]);
   // A finished turn forks even while the agent runs a later one.
   const forkTurn = useMemo(
@@ -1297,7 +1298,7 @@ export function ChatConversation({
     <HighlightContext.Provider value={highlight}>
     <SubagentOpenContext.Provider value={openSubagent}>
     <PermissionChecksContext.Provider value={checking}>
-    <StartedSubagentsContext.Provider value={started}>
+    <WaitingSubagentsContext.Provider value={waiting}>
     <LateAnswersContext.Provider value={answers}>
     <ForkTurnContext.Provider value={forkTurn}>
     <SendNowContext.Provider value={sendNow}>
@@ -1572,7 +1573,7 @@ export function ChatConversation({
     </SendNowContext.Provider>
     </ForkTurnContext.Provider>
     </LateAnswersContext.Provider>
-    </StartedSubagentsContext.Provider>
+    </WaitingSubagentsContext.Provider>
     </PermissionChecksContext.Provider>
     </SubagentOpenContext.Provider>
     </HighlightContext.Provider>
