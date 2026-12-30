@@ -33295,7 +33295,15 @@ async fn what_was_shared_before_the_share_service_was_taken_away_shows_as_not_sh
         .await
         .unwrap()
         .workspace;
-    let chat = new_chat(d, &ws.id).await;
+    let chat = d
+        .chats
+        .create(CreateChatParams {
+            workspace: ws.id.clone(),
+            kind: Some(chauffeur_protocol::model::ChatKind::Design),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     d.store
         .design_share_put(&DesignShareRow {
             chat_id: chat.id.clone(),

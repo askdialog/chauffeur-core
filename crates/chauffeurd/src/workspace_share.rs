@@ -328,9 +328,9 @@ impl WorkspaceShares {
     fn state_of(&self, workspace_id: &str) -> WorkspaceShareState {
         let d = self.d();
         let links = self.links.lock().unwrap();
-        let link = links.get(workspace_id);
-        let configured = d.shares.base_url().is_some();
         // Without a service, a share made when there was one is out of reach: as none.
+        let configured = d.shares.base_url().is_some();
+        let link = links.get(workspace_id).filter(|_| configured);
         let row = (d.store.workspace_share(workspace_id).ok().flatten()).filter(|_| configured);
         let chat_ids = row.as_ref().and_then(|r| r.chat_ids.clone());
         let share = link.and_then(|l| l.status.clone()).or_else(|| {
