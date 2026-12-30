@@ -580,7 +580,9 @@ while True:
         // whether it is heard, and keeps its no for every thread: a line another test reaches
         // meanwhile would be missing here. A second one, for as long as the tests run, prevents it.
         static ANOTHER: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
-            tracing_subscriber::fmt().with_writer(std::io::sink).into()
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::level_filters::LevelFilter::OFF)
+                .into()
         });
         std::sync::LazyLock::force(&ANOTHER);
         #[derive(Clone)]

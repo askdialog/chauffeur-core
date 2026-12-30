@@ -14209,8 +14209,11 @@ fn capture_logs(
 ) {
     // Another subscriber, for as long as the tests run: with a single one registered, a line that
     // another test's thread reaches first is taken for one nobody hears (`extensions/process.rs`).
-    static ANOTHER: std::sync::LazyLock<tracing::Dispatch> =
-        std::sync::LazyLock::new(|| tracing_subscriber::fmt().with_writer(std::io::sink).into());
+    static ANOTHER: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::level_filters::LevelFilter::OFF)
+            .into()
+    });
     std::sync::LazyLock::force(&ANOTHER);
     #[derive(Clone)]
     struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
