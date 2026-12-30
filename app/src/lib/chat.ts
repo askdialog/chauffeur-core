@@ -261,7 +261,7 @@ export type ChatView = {
   suggestion: { text: string; key: string } | null;
   /** The last reading of the context window (`context_usage`, one per turn) and when it was read. */
   context: { usage: ContextUsage; readAt: string } | null;
-  /** The subagents, by the tool call that started them. */
+  /** The subagents that started, by the tool call that asked for them. */
   subagents: Record<string, SubagentLog>;
   /**
    * Tool calls (theirs, or a subagent's) that auto mode is checking before they run, by tool use
@@ -519,7 +519,10 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
     case "tool_call": {
       // What it asks may come first: its item then stands for the call.
       const card = event.name === PROPOSE_RUN_COMMAND_TOOL ? findLast(view.items, (item) => item.kind === "permission" && item.state === "open" && !item.call && proposes(item, event.input)) : -1;
-      return push(card >= 0 ? replace(view, card, { ...(view.items[card] as PermissionItem), call: event.tool_use_id }) : view, {
+      const asking = card >= 0 ? replace(view, card, { ...(view.items[card] as PermissionItem), call: event.tool_use_id }) : view;
+      // A subagent's first step tells that it started, where nothing was said of its task.
+      const by = event.parent_tool_use_id;
+      return push(by && !view.subagents[by] ? withSubagent(asking, by, (log) => log) : asking, {
         kind: "tool",
         key: key("tool"),
         ts,

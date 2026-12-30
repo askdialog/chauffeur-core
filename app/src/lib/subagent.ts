@@ -8,7 +8,8 @@ import { buildChatView, type ChatItem, type ChatView, type ToolItem } from "./ch
 /** A subagent to show: by the tool call that started it, else by its agent id (its task's id). */
 export type SubagentTarget = { toolUseId: string | null; agentId: string | null };
 
-export type SubagentStatus = "running" | TaskStatus;
+/** "not started": see `waitingSubagents`. */
+export type SubagentStatus = "not started" | "running" | TaskStatus;
 
 /** The header and the framing of a subagent's view. */
 export type SubagentSummary = {
@@ -97,6 +98,24 @@ export function isAgentCall(name: string): boolean {
 }
 
 /**
+ * The subagents asked for in the turn under way that have not started, by their calls. Claude Code starts a
+ * message's subagents together, once it is whole: minutes later when each is given a long task. The task of
+ * one, or its first step, tells that it did.
+ */
+export function waitingSubagents(view: ChatView): string[] {
+  const waiting: string[] = [];
+  if (!view.working || !view.turnStartedAt) return waiting;
+  for (let i = view.items.length - 1; i >= 0; i--) {
+    const item = view.items[i]!;
+    // Read again as each word is written. The daemon's dates sort as they are.
+    if (item.ts < view.turnStartedAt) break;
+    if (item.kind !== "tool" || !isAgentCall(item.name) || item.result || view.subagents[item.toolUseId]) continue;
+    if (!view.tasks.some((task) => task.toolUseId === item.toolUseId)) waiting.unshift(item.toolUseId);
+  }
+  return waiting;
+}
+
+/**
  * What the chat saw of the subagent live: its own tool calls (in the chat, under its call) and
  * its text and thinking (kept aside), in the order they came. A nested subagent's steps are its
  * own: only its Agent call shows here.
@@ -173,7 +192,11 @@ export function subagentSummary(view: ChatView, target: SubagentTarget, conversa
   if (task) status = "running";
   else if (log?.status) status = log.status;
   else if (call?.result) status = call.result.isError ? "failed" : "completed";
-  else status = view.working ? "running" : "stopped";
+  else if (!view.working) status = "stopped";
+  else if (!call || log || conversation.length > 0) status = "running";
+  // It did nothing yet: it waits for its turn's message, or an earlier turn was interrupted before it started.
+  else if (waitingSubagents(view).includes(call.toolUseId)) status = "not started";
+  else status = view.turnStartedAt && call.ts < view.turnStartedAt ? "stopped" : "running";
 
   const started = Date.parse(task?.startedAt ?? log?.startedAt ?? call?.ts ?? "");
   const ended = Date.parse(log?.endedAt ?? "");

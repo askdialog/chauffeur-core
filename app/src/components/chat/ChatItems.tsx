@@ -146,6 +146,9 @@ export const WithdrawContext = createContext<((item: UserItem) => void) | null>(
 
 /** Tool calls auto mode is checking before they run (`ChatView.checking`), by tool use id. */
 export const PermissionChecksContext = createContext<ReadonlySet<string>>(new Set());
+/** The subagents asked for that have not started (`waitingSubagents`), by their calls. */
+export const WaitingSubagentsContext = createContext<ReadonlySet<string>>(new Set());
+export const NOT_STARTED = "Claude starts its subagents once it has written its whole message.";
 /** The answers of delegated chats that came to the chat as messages, by call (`lateAnswers`). */
 export const LateAnswersContext = createContext<ReadonlyMap<string, LateAnswer>>(new Map());
 
@@ -730,6 +733,16 @@ function ToolSummary({ item, text }: { item: ToolItem; text: string }) {
   );
 }
 
+/** Apart from `ToolCall`: only the subagents' lines are drawn again as one starts. */
+function SubagentAtWork({ toolUseId }: { toolUseId: string }) {
+  if (!useContext(WaitingSubagentsContext).has(toolUseId)) return <Spinner size={11} className="text-working" />;
+  return (
+    <span className="text-[11px] text-faint" title={NOT_STARTED} data-testid="subagent-waits">
+      Not started yet
+    </span>
+  );
+}
+
 function ToolCall({ item, working }: { item: ToolItem; working: boolean }) {
   const [open, setOpen] = useState(false);
   const relative = useRelative();
@@ -760,7 +773,9 @@ function ToolCall({ item, working }: { item: ToolItem; working: boolean }) {
             </span>
           )}
           {pending ? (
-            working || checking ? (
+            subagent && working && !checking ? (
+              <SubagentAtWork toolUseId={item.toolUseId} />
+            ) : working || checking ? (
               <Spinner size={11} className="text-working" />
             ) : null
           ) : item.result!.isError ? (
