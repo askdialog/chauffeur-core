@@ -11771,18 +11771,8 @@ async fn a_design_chats_screens_are_served_on_their_own_origin_and_nothing_else(
         csp.contains("frame-ancestors") && !csp.contains("http:;"),
         "{csp}"
     );
-    assert!(!csp.contains("sandbox"), "{csp}");
     assert_eq!(screen.headers()["content-type"], "text/html; charset=utf-8");
     assert_eq!(screen.text().await.unwrap(), "<p>empty</p>");
-    // Pictured by the app as a page of its own, a screen keeps its frame's sandbox.
-    let pictured = http.get(format!("{url}?snapshot=1")).send().await.unwrap();
-    let csp = pictured.headers()["content-security-policy"]
-        .to_str()
-        .unwrap();
-    assert!(
-        csp.ends_with("; sandbox allow-scripts allow-forms"),
-        "{csp}"
-    );
 
     // Nothing but the chat's own screen files, under the right secret.
     let base = url.trim_end_matches("sign%20in/empty.html");
@@ -11913,8 +11903,9 @@ async fn a_workspaces_html_file_is_previewed_on_the_screens_origin_with_its_file
         page.text().await.unwrap(),
         "<link rel=stylesheet href=style.css><p>hi</p>"
     );
-    // The files it loads by relative URLs come along, the notes' pages too.
+    // The files it loads by relative URLs come along; the notes' pages have an address of their own.
     let base = url.trim_end_matches("repo-a/site%20page/index.html");
+    let report_url = preview_url(read(".chauffeur/report.html").await.unwrap()).unwrap();
     let css = http
         .get(format!("{base}repo-a/site%20page/style.css"))
         .send()
@@ -11922,16 +11913,12 @@ async fn a_workspaces_html_file_is_previewed_on_the_screens_origin_with_its_file
         .unwrap();
     assert_eq!(css.status(), 200);
     assert_eq!(css.headers()["content-type"], "text/css; charset=utf-8");
-    let report = http
-        .get(format!("{base}.chauffeur/report.html"))
-        .send()
-        .await
-        .unwrap();
+    let report = http.get(&report_url).send().await.unwrap();
     assert_eq!(report.text().await.unwrap(), "<h1>Report</h1>");
     // The deliverable reader asks for the script that fits a document to its frame; the file
     // itself never gets it.
     let fitted = http
-        .get(format!("{base}.chauffeur/report.html?fit=1"))
+        .get(format!("{report_url}?fit=1"))
         .send()
         .await
         .unwrap()
@@ -19205,6 +19192,140 @@ async fn the_share_service_s_limits_reach_the_owner_in_its_own_words() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_imported_design_comes_without_instructions_for_its_agent() {
+    use chauffeur_design_share::{Auth, Config, Service, data_paths, store::Store};
+    use chauffeur_protocol::client::{DesignImportParams, WorkspaceDesign};
+    use chauffeur_protocol::design_share::ShareStatus;
+    use chauffeur_protocol::model::ChatKind;
+
+    let service_dir = tempfile::tempdir().unwrap();
+    let (db, files) = data_paths(service_dir.path());
+    let service = Service::new(
+        Store::open(&db).unwrap(),
+        files,
+        Auth::InsecureDev,
+        Config {
+            public_url: "https://design.example".into(),
+            workspace_url: None,
+            cookie_domain: None,
+            member_domain: Some("example.com".into()),
+            site_url: None,
+            session_key: None,
+            web_client_id: None,
+            web_dir: None,
+            secure_cookies: false,
+            mailer: chauffeur_design_share::mail::Mailer::Off,
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = service.router();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let f = fixture_with(
+        63960,
+        &format!(
+            "[design_share]\nurl = \"{base}/\"\n\n[office]\ndev_email = \"alice@example.com\"\n"
+        ),
+    );
+    let d = &f.daemon;
+
+    // A colleague's share, whose files are whatever their Mac sent.
+    let http = reqwest::Client::new();
+    let share: ShareStatus = http
+        .post(format!("{base}/v1/shares"))
+        .bearer_auth("dev:bob@example.com")
+        .json(&serde_json::json!({"title": "Checkout", "reviewers": ["alice@example.com"]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let instructions = [
+        "CLAUDE.md",
+        "AGENTS.md",
+        "AGENTS.override.md",
+        "cart/claude.md",
+        "cart/states/CLAUDE.local.md",
+    ];
+    let screens = ["cart.html", "cart/brief.md", "cart/states/agents.html"];
+    for file in instructions.iter().chain(&screens) {
+        let sent = http
+            .put(format!("{base}/v1/shares/{}/files/{file}", share.id))
+            .bearer_auth("dev:bob@example.com")
+            .body(format!("what {file} says"))
+            .send()
+            .await
+            .unwrap();
+        assert!(sent.status().is_success(), "{file}: {}", sent.status());
+    }
+
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams::default())
+        .await
+        .unwrap()
+        .workspace;
+    let link = share.url.clone();
+    let taken_over = d
+        .shares
+        .import(&DesignImportParams {
+            workspace: ws.id.clone(),
+            url: link.clone(),
+        })
+        .await
+        .unwrap();
+    // The same design, picked for a new workspace.
+    let started = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            design: Some(WorkspaceDesign::Share { url: link }),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let first = d
+        .store
+        .chats_of(&started.id)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.kind == ChatKind::Design)
+        .expect("a design chat");
+
+    for (workspace, chat) in [(&ws, &taken_over), (&started, &first)] {
+        let dir = PathBuf::from(chauffeurd::design::design_dir(&workspace.path, &chat.id).unwrap());
+        for file in screens {
+            assert_eq!(
+                std::fs::read_to_string(dir.join(file)).unwrap(),
+                format!("what {file} says")
+            );
+        }
+        for file in instructions {
+            assert!(!dir.join(file).exists(), "{file} came with the design");
+        }
+        let told: Vec<String> = d
+            .store
+            .last_events_of_type(&chat.id, "notice", 5)
+            .unwrap()
+            .into_iter()
+            .filter_map(|told| match told.event {
+                Event::Chat {
+                    event: ChatEvent::Notice { message, .. },
+                    ..
+                } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].starts_with("5 files of this design were left out"),
+            "{told:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_shared_workspace_reaches_its_guests_and_a_suggestion_is_sent_as_the_owner_s() {
     use chauffeur_design_share::{Auth, Config, Service, data_paths, store::Store};
     use chauffeur_protocol::client::{
@@ -19265,11 +19386,14 @@ async fn a_shared_workspace_reaches_its_guests_and_a_suggestion_is_sent_as_the_o
         .send(&chat.id, "Where should the API split?")
         .await
         .unwrap();
-    std::fs::write(
-        PathBuf::from(&ws.path).join(".chauffeur/adr.md"),
-        "# Split the API",
-    )
-    .unwrap();
+    let notes = PathBuf::from(&ws.path).join(".chauffeur");
+    std::fs::create_dir_all(notes.join("plans")).unwrap();
+    for (note, text) in [
+        ("adr.md", "# Split the API"),
+        ("plans/CLAUDE.md", "What an agent would follow"),
+    ] {
+        std::fs::write(notes.join(note), text).unwrap();
+    }
 
     let state = d.workspace_shares.state(&ws.id).unwrap();
     assert!(state.configured && state.share.is_none());
@@ -19598,6 +19722,22 @@ async fn a_shared_workspace_reaches_its_guests_and_a_suggestion_is_sent_as_the_o
         )
         .unwrap(),
         "# Split the API"
+    );
+    // The share holds it, for its guests to read; the recipient's agent does not get it.
+    assert!(snapshot.notes.iter().any(|n| n.path == "plans/CLAUDE.md"));
+    assert!(
+        !PathBuf::from(&imported.path)
+            .join(".chauffeur/shared-notes/plans/CLAUDE.md")
+            .exists()
+    );
+    let link = format!("{base}/w/{}", share.id);
+    let shown = destination.workspace_shares.preview(&link).await.unwrap();
+    assert_eq!(shown.notes, 1, "what the import copies");
+    let told = workspace_warnings(destination, &imported.id);
+    assert!(
+        told.iter()
+            .any(|w| w.starts_with("1 file of this share was left out")),
+        "{told:?}"
     );
     let copied = destination.store.events_of_chat(&fork.id).unwrap();
     assert!(copied.iter().any(|e| matches!(&e.event, Event::Chat { event: ChatEvent::UserMessage { text, .. }, .. } if text == "Where should the API split?")));
@@ -31132,6 +31272,139 @@ async fn activity_lists_what_the_user_wrote_in_the_window_and_where_each_chat_st
     )
     .unwrap_err();
     assert!(unreadable.to_string().contains("RFC 3339"), "{unreadable}");
+}
+
+/// What an exploration's commands leave in its checkouts is no command of the daemon's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_s_sessions_are_its_commit_s_and_run_where_it_cannot_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let out = tempfile::tempdir().unwrap();
+    let out = out.path().canonicalize().unwrap();
+    // Where a command ran, and where it finds the repo.
+    let says = |file: &str| {
+        format!(
+            "echo \"$(pwd -P)|$CHAUFFEUR_REPO_PATH_REPO_A\" > {}",
+            out.join(file).display()
+        )
+    };
+    let f = fixture_with(
+        63980,
+        &format!(
+            "\n[sessions.mine]\nlabel = \"Mine\"\ncheck = '{}'\nlogin = \"true\"\n",
+            says("mine")
+        ),
+    );
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let clone = f.root.join("clones/repo-a");
+    let script = |folder: &Path, line: &str| {
+        let file = folder.join("bin/check");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, format!("#!/bin/sh\n{line}\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let session = |name: &str, check: &str| {
+        format!("[sessions.{name}]\nlabel = \"{name}\"\ncheck = '{check}'\nlogin = \"true\"\n")
+    };
+    script(&clone, &says("svc"));
+    std::fs::write(
+        clone.join(".chauffeur/settings.toml"),
+        session("svc", "./bin/check"),
+    )
+    .unwrap();
+    git(&clone, &["add", "-A"]);
+    git(&clone, &["commit", "-q", "-m", "a login"]);
+    git(&clone, &["push", "-q", "origin", "main"]);
+
+    let make = async |explore: bool| {
+        let params = CreateWorkspaceParams {
+            repos: vec!["repo-a".into()],
+            explore,
+            ..Default::default()
+        };
+        d.workspaces.create(params).await.unwrap().workspace
+    };
+    // The agent's own commands, in the files of the checkout.
+    let by_agent = |checkout: &Path, name: &str| {
+        let mark = |what: &str| format!("touch {}", out.join(what).display());
+        script(checkout, &mark("agent-script"));
+        std::fs::write(
+            checkout.join(".chauffeur/settings.toml"),
+            session("svc", &mark("agent-check")) + &session(name, &mark("agent-session")),
+        )
+        .unwrap();
+    };
+    let ran = |file: &str| {
+        let line = std::fs::read_to_string(out.join(file)).unwrap();
+        let (folder, repo) = line.trim().split_once('|').unwrap();
+        (PathBuf::from(folder), PathBuf::from(repo))
+    };
+
+    let of_agent = || -> Vec<String> {
+        let names = std::fs::read_dir(&out).unwrap();
+        names
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("agent"))
+            .collect()
+    };
+
+    let ws = make(true).await;
+    by_agent(&Path::new(&ws.path).join("repo-a"), "added");
+    // The user's clone has moved on, to a branch that declares nothing.
+    std::fs::remove_file(clone.join(".chauffeur/settings.toml")).unwrap();
+    let chat = new_chat(d, &ws.id).await;
+    for name in ["svc", "mine"] {
+        let ensured = d.chats.tool_session_ensure(&chat.id, name).await.unwrap();
+        assert_eq!(ensured.state, LoginSessionState::Holds, "{name}");
+        assert_eq!(of_agent(), [] as [&str; 0], "the daemon ran it");
+        let (folder, repo) = ran(name);
+        assert!(!folder.starts_with(&ws.path), "{name} ran in {folder:?}");
+        assert_eq!(repo, clone, "{name}");
+    }
+    assert_eq!(ran("svc").0, clone);
+    let unknown = d.chats.tool_session_ensure(&chat.id, "added").await;
+    let unknown = unknown.expect_err("no commit declares it").to_string();
+    assert!(unknown.contains("session added"), "{unknown}");
+    assert_eq!(of_agent(), [] as [&str; 0]);
+
+    // A workspace's agent runs what it likes: its sessions are its worktree's, as it stands.
+    let ws = make(false).await;
+    by_agent(&Path::new(&ws.path).join("repo-a"), "added");
+    let added = d.sessions.check(d, &ws.id, "added").await.unwrap();
+    assert_eq!(added.state, LoginSessionState::Holds);
+    assert!(out.join("agent-session").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_that_moves_to_another_machine_sets_nothing_up_there() {
+    use chauffeur_protocol::cloud_transfer::CloudTransferSetupParams;
+    let f = fixture(63990);
+    let d = &f.daemon;
+    let arrives = async |explore: bool| {
+        let params = CreateWorkspaceParams {
+            repos: vec!["repo-a".into()],
+            explore,
+            ..Default::default()
+        };
+        let ws = d.workspaces.create(params).await.unwrap().workspace;
+        let checkout = Path::new(&ws.path).join("repo-a");
+        if explore {
+            // What its commands may have left there.
+            std::fs::write(checkout.join(".tool-versions"), "no-such-tool 1\n").unwrap();
+        }
+        let params = CloudTransferSetupParams {
+            workspace_id: ws.id,
+        };
+        let done = chauffeurd::cloud_transfer::destination_setup(d, params).await;
+        (done.unwrap(), checkout)
+    };
+    let (exploration, checkout) = arrives(true).await;
+    assert_eq!(exploration.toolchains, [] as [&str; 0]);
+    assert_eq!(exploration.setup, [] as [&str; 0]);
+    let (workspace, _) = arrives(false).await;
+    assert_eq!(workspace.setup, ["setup repo-a"]);
+    assert!(!checkout.join("setup-ran.txt").exists());
 }
 
 /// The user closed the page of a login, which waits for it still.

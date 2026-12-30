@@ -1,7 +1,7 @@
 # An exploration's agent ensures a declared login through a tool, not the CLI
 
 - **Date:** 2026-11-23
-- **Status:** accepted
+- **Status:** accepted; whose commands a session runs, and where, corrected by [an-exploration-prepares-no-command](an-exploration-prepares-no-command.md)
 
 ## Context
 

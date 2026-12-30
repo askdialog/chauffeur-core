@@ -14,6 +14,7 @@ use chauffeur_protocol::client::{
 };
 use chauffeur_protocol::model::ChatKind;
 
+use crate::canvas::FRAME_SANDBOX;
 use crate::{Daemon, Error, Result};
 
 pub const EXPORTS_DIR: &str = "exports";
@@ -247,7 +248,7 @@ iframe{{border:0;display:block;transform-origin:0 0}}\
         );
         for (screen, scale) in &self.screens {
             html.push_str(&format!(
-                "<div class=\"s\" style=\"width:{:.1}px;height:{:.1}px\"><iframe src=\"{}\" width=\"{}\" height=\"{}\" style=\"transform:scale({scale:.4})\"></iframe></div>",
+                "<div class=\"s\" style=\"width:{:.1}px;height:{:.1}px\"><iframe sandbox=\"{FRAME_SANDBOX}\" src=\"{}\" width=\"{}\" height=\"{}\" style=\"transform:scale({scale:.4})\"></iframe></div>",
                 f64::from(screen.width) * scale,
                 f64::from(screen.height) * scale,
                 escape(screen.url.as_deref().unwrap_or_default()),
@@ -332,7 +333,7 @@ iframe{{border:0;background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.18);display:b
         for screen in &self.screens {
             let label = screen.label.as_deref().unwrap_or(&screen.file);
             html.push_str(&format!(
-                "<div class=\"s\" style=\"width:{}px\"><span>{}</span><iframe src=\"{}\" width=\"{}\" height=\"{}\"></iframe></div>",
+                "<div class=\"s\" style=\"width:{}px\"><span>{}</span><iframe sandbox=\"{FRAME_SANDBOX}\" src=\"{}\" width=\"{}\" height=\"{}\"></iframe></div>",
                 screen.width,
                 escape(label),
                 escape(screen.url.as_deref().unwrap_or_default()),
@@ -410,6 +411,8 @@ pub(crate) async fn run_chrome(
             "--no-first-run".into(),
             "--no-default-browser-check".into(),
             "--disable-crash-reporter".into(),
+            // Printed by a process of its own, a sandboxed frame loses its backgrounds.
+            "--disable-features=IsolateSandboxedIframes".into(),
             format!("--user-data-dir={}", profile.display()),
         ])
         .args(args)
@@ -755,7 +758,14 @@ mod tests {
         assert_eq!(page.screens.len(), 3);
         let (phone, scale) = &page.screens[0];
         assert!((f64::from(phone.height) * scale - 550.0).abs() < 0.01);
-        assert!(page.html().contains("transform:scale(0.6517)"));
+        let html = page.html();
+        assert!(html.contains("transform:scale(0.6517)"));
+        assert_eq!(html.matches("<iframe").count(), 3);
+        assert_eq!(
+            html.matches("<iframe sandbox=\"allow-scripts allow-forms\" ")
+                .count(),
+            3
+        );
 
         // Desktop screens are shrunk alike to the width, and a third would be too small.
         let desktops: Vec<CanvasScreen> = (0..3)
@@ -786,9 +796,9 @@ mod tests {
         let html = page.html();
         assert!(html.contains("<span>Repos &lt;b&gt;</span>"));
         assert!(html.contains("<span>b.html</span>"));
-        assert!(
-            html.contains("src=\"http://127.0.0.1:9/s/w/c/b.html\" width=\"1440\" height=\"900\"")
-        );
+        assert!(html.contains(
+            "<iframe sandbox=\"allow-scripts allow-forms\" src=\"http://127.0.0.1:9/s/w/c/b.html\" width=\"1440\" height=\"900\">"
+        ));
     }
 
     #[test]

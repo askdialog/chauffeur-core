@@ -70,6 +70,7 @@ pub mod google;
 pub mod identity;
 pub mod idle;
 pub mod idle_reminders;
+pub mod imported;
 pub mod inbox;
 pub mod linear;
 pub mod linked_files;

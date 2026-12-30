@@ -79,18 +79,23 @@ fn absolute(cwd: &Path, path: &str) -> PathBuf {
     }
 }
 
-/// `chauffeur git-context`: the git state of every repo of the workspace in the current folder,
-/// printed for Claude's SessionStart hook (its output joins the agent's context).
-pub fn git_context() -> anyhow::Result<()> {
-    let root = std::env::var_os("CLAUDE_PROJECT_DIR")
-        .map(PathBuf::from)
-        .unwrap_or(std::env::current_dir()?);
-    let mut repos: Vec<PathBuf> = std::fs::read_dir(&root)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.join(".git").exists())
-        .collect();
+/// `chauffeur git-context`: the git state of the workspace's repos, printed for Claude's
+/// SessionStart hook (its output joins the agent's context). It runs outside an exploration's
+/// sandbox, whose commands write in the workspace's folders: a repo is one the daemon named, in the
+/// hook's command or, configured by an older daemon, in the session's environment, never a folder
+/// found with a `.git` in it.
+pub fn git_context(named: &[PathBuf]) -> anyhow::Result<()> {
+    let mut repos = named.to_vec();
+    if repos.is_empty() {
+        repos = std::env::vars_os()
+            .filter(|(name, _)| name.to_string_lossy().starts_with("CHAUFFEUR_REPO_PATH_"))
+            .map(|(_, path)| PathBuf::from(path))
+            .collect();
+    }
+    repos.retain(|repo| repo.join(".git").exists());
     repos.sort();
+    // A repo renamed since the workspace was made has its path under each of its names.
+    repos.dedup();
     if repos.is_empty() {
         return Ok(());
     }
@@ -119,10 +124,14 @@ pub fn git_context() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// git in `dir`, as the daemon reads a repo by itself (its `Git::command`): it starts none of the
+/// programs git is set to start there, which may be files of the worktree.
 fn git(dir: &Path, args: &[&str]) -> String {
     Command::new("git")
         .arg("-C")
         .arg(dir)
+        .args(["--no-pager", "-c", "core.fsmonitor=false"])
+        .args(["-c", "core.hooksPath=/dev/null"])
         .args(args)
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())

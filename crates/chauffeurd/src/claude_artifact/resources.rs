@@ -40,6 +40,10 @@ pub async fn copy(
         if seen.len() > MAX_FILES {
             return Err(invalid("too many linked files"));
         }
+        if crate::imported::configures(&path) {
+            imported.left_out += 1;
+            continue;
+        }
         let url = base
             .join(&chauffeur_design::encode_path(&path))
             .map_err(anyhow::Error::from)?;

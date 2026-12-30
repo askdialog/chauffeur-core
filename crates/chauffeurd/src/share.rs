@@ -949,8 +949,14 @@ impl Shares {
             .await?;
         let dir = crate::design::design_dir(&workspace.path, &chat.id)
             .map_err(|error| Error::Internal(anyhow::anyhow!("the design folder: {error}")))?;
-        self.copy(&share, Path::new(&dir)).await?;
-        tracing::info!(chat = chat.id, share = share.id, "design imported");
+        let left_out = self.copy(&share, Path::new(&dir)).await?;
+        crate::imported::tell(&d, &chat, left_out);
+        tracing::info!(
+            chat = chat.id,
+            share = share.id,
+            left_out,
+            "design imported"
+        );
         Ok(chat)
     }
 
@@ -986,13 +992,18 @@ impl Shares {
         })
     }
 
-    /// A share's files and comments into a design folder.
-    pub async fn copy(&self, share: &SharedCopy, dir: &Path) -> Result<()> {
+    /// A share's files and comments into a design folder. Returns how many files were left out:
+    /// those which would configure its agent, and those with no place in the folder.
+    pub async fn copy(&self, share: &SharedCopy, dir: &Path) -> Result<usize> {
         let SharedCopy {
             base, id, token, ..
         } = share;
+        let mut left_out = 0;
         for file in &share.snapshot.files {
-            let Some(relative) = crate::canvas::safe_relative(&file.path) else {
+            let Some(relative) = crate::canvas::safe_relative(&file.path)
+                .filter(|_| !crate::imported::configures(&file.path))
+            else {
+                left_out += 1;
                 continue;
             };
             let bytes = self
@@ -1020,7 +1031,8 @@ impl Shares {
                 .map_err(|e| Error::Internal(anyhow::anyhow!("writing {}: {e}", path.display())))?;
         }
         // The comments live in the service's base, not among the files.
-        crate::comments::write_imported(dir, share.snapshot.comments.clone())
+        crate::comments::write_imported(dir, share.snapshot.comments.clone())?;
+        Ok(left_out)
     }
 
     /// The live designs colleagues opened to the user, named or as a member of the team, as the

@@ -1014,6 +1014,27 @@ impl RepoSettings {
         Ok((merged, files_set))
     }
 
+    /// The sessions `load` gives, a commit's `.chauffeur/settings.toml` (its text, `committed`) in
+    /// place of the worktree's.
+    pub fn sessions_at_commit(
+        clone: &Path,
+        committed: Option<&str>,
+    ) -> anyhow::Result<BTreeMap<String, SessionDecl>> {
+        let shared = clone.join(".chauffeur/settings.toml");
+        let layers = [
+            read_layer(&shared)?,
+            committed
+                .map(|text| parse_layer(text, &shared))
+                .transpose()?,
+            read_layer(&clone.join(".chauffeur/settings.local.toml"))?,
+        ];
+        let mut sessions = BTreeMap::new();
+        for layer in layers.into_iter().flatten() {
+            merge_sessions(&mut sessions, &layer.sessions);
+        }
+        Ok(sessions)
+    }
+
     /// Takes the keys `raw` sets, the user's `own` layer or the repo's; returns whether it set the
     /// files to copy.
     fn apply(&mut self, raw: RawRepoSettings, path: &Path, own: bool) -> bool {
@@ -1108,9 +1129,11 @@ fn read_layer(path: &Path) -> anyhow::Result<Option<RawRepoSettings>> {
     }
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    toml::from_str(&text)
-        .map(Some)
-        .with_context(|| format!("parsing {}", path.display()))
+    parse_layer(&text, path).map(Some)
+}
+
+fn parse_layer(text: &str, path: &Path) -> anyhow::Result<RawRepoSettings> {
+    toml::from_str(text).with_context(|| format!("parsing {}", path.display()))
 }
 
 #[cfg(test)]
@@ -1505,6 +1528,19 @@ mod tests {
             })
         );
         assert_eq!(settings.sessions["half"].spec(), None);
+
+        // An exploration's are read from its commit, in the same place among the layers.
+        std::fs::write(
+            clone.path().join(".chauffeur/settings.toml"),
+            "[sessions.aws]\nlabel = \"The clone's\"\ncheck = \"clone\"\n",
+        )
+        .unwrap();
+        let own = worktree.path().join(".chauffeur/settings.toml");
+        let own = std::fs::read_to_string(own).unwrap();
+        let at_commit = |text| RepoSettings::sessions_at_commit(clone.path(), text).unwrap();
+        let loaded = RepoSettings::load(clone.path(), worktree.path(), None).unwrap();
+        assert_eq!(at_commit(Some(&own)), loaded.sessions);
+        assert_eq!(at_commit(None)["aws"].check.as_deref(), Some("clone"));
     }
 
     #[test]

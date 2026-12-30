@@ -39,12 +39,12 @@ import {
   type Board,
   type BoardOp,
   type LoginSessionInfo,
-  type AgentBrowser,
 } from "./protocol.ts";
 import { DeltaCoalescer } from "./delta-coalescer.ts";
 import { RpcError } from "./rpc/peer.ts";
 import type { Logger } from "./log.ts";
 import type { BrowserHost } from "./browser/client.ts";
+import type { HostPlace } from "./browser/host.ts";
 
 /** How sessions reach the daemon. */
 export interface DaemonLink {
@@ -242,7 +242,8 @@ export class SessionManager {
       );
     }
     let session: AgentSession | undefined;
-    const host = this.hostFor(chatId, () => session, params.browser);
+    const browser = params.browser && { ...params.browser, files: params.design_dir };
+    const host = this.hostFor(chatId, () => session, browser);
     session = agent.createSession(params, host);
     if (launch) { launch.session = session; launch.stopped = false; }
     this.sessions.set(chatId, session);
@@ -355,7 +356,7 @@ export class SessionManager {
     return [...this.launches].filter(([, launch]) => launch.chat === chat && launch.stopped).map(([id]) => id);
   }
 
-  private hostFor(chatId: string, owner: () => AgentSession | undefined, given: AgentBrowser | undefined): SessionHost {
+  private hostFor(chatId: string, owner: () => AgentSession | undefined, given: HostPlace | undefined): SessionHost {
     const browser = this.browser;
     // A call to the daemon finds the chat's text up to date, as it would without coalescing.
     const daemon = (): DaemonLink => {

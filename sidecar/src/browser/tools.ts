@@ -31,7 +31,14 @@ export const BROWSER_TOOLS = {
     description:
       `Open a URL in this chat's current tab and return the page's accessibility snapshot. ${OWN} Prefer Chauffeur's ` +
       "browser_* tools to any other browser or Playwright tool for browsing, testing a web app or checking a page.",
-    input: { url: z.string().describe("The URL to open (http, https, or a local address such as localhost:3000).") },
+    input: {
+      url: z
+        .string()
+        .describe(
+          "The URL to open: http or https, a local address such as localhost:3000 included. Never a local file's (file://), " +
+            "but one of a design chat's own folder.",
+        ),
+    },
     readOnly: false,
   },
   browser_navigate_back: {
@@ -241,7 +248,7 @@ export const BROWSER_TOOLS = {
     input: {
       action: z.enum(["list", "new", "select", "close"]).describe("What to do."),
       index: z.number().int().min(0).optional().describe("The tab's index, for select and close (close: the current one by default)."),
-      url: z.string().optional().describe("For new: a URL to open in the new tab."),
+      url: z.string().optional().describe("For new: a URL to open in the new tab, as browser_navigate takes it."),
     },
     readOnly: false,
   },
@@ -288,20 +295,25 @@ export function browserToolSchema(name: BrowserToolName): JsonValue {
 /** What a session needs to call the browser tools: the host, scoped to the chat. */
 export type BrowserCall = (tool: BrowserToolName, args: unknown, signal?: AbortSignal) => Promise<BrowserResult>;
 
-/**
- * The one browser tool that is not allowed by the chat itself: it can send any local file to a
- * site, so it goes through the session's permission rules, as other sensitive tools do.
- */
-export const FILE_UPLOAD = "browser_file_upload";
+const FILE_TOOLS = new Set<string>(["browser_file_upload", "browser_drop"] satisfies BrowserToolName[]);
 
-/** What the user is asked for an upload: the files it would send. */
-export function uploadTitle(args: unknown): string {
+/**
+ * Whether a browser tool gives the page local files. It can send any of them to a site, so the chat
+ * does not allow it itself: it goes through the session's permission rules, as other sensitive tools do.
+ */
+export function givesFiles(tool: string): boolean {
+  return FILE_TOOLS.has(tool);
+}
+
+/** What the user is asked for a tool that gives the page local files: which ones. */
+export function uploadTitle(tool: string, args: unknown): string {
   const paths = (args as { paths?: unknown } | null)?.paths;
   const files = Array.isArray(paths) ? paths.filter((p): p is string => typeof p === "string") : [];
+  if (tool === "browser_drop") return `Drop ${files.join(", ") || "files"} on the page?`;
   return files.length > 0 ? `Upload ${files.join(", ")} to the page?` : "Cancel the page's file chooser?";
 }
 
-/** The answer when the user did not allow an upload. */
+/** The answer when the user did not allow it. */
 export const UPLOAD_REFUSED = "The user did not allow this upload: no file was sent. Go on without it, or ask the user.";
 
 /** A tool's answer when it could not run at all. */

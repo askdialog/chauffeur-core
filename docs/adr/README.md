@@ -114,7 +114,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Core and official extensions have separate source repositories](separate-extension-repositories.md) | 2026-11-04 | accepted |
 | [Colleagues named on a share get an e-mail, sent through Amazon SES](share-invitation-emails.md) | 2026-11-04 | sender superseded by [share-invitation-sender](share-invitation-sender.md), recipients by [share-with-any-email](share-with-any-email.md) |
 | [Core is published as open source, with no default pointing at Dialog's services](core-open-source-without-dialog-defaults.md) | 2026-11-05 | accepted; license resolved by [core-mit-license](core-mit-license.md) |
-| [The macOS app can be signed with a Developer ID and notarized](developer-id-signing-and-notarization.md) | 2026-11-05 | accepted |
+| [The macOS app can be signed with a Developer ID and notarized](developer-id-signing-and-notarization.md) | 2026-11-05 | accepted; the updater treating a signed app as an ad-hoc one superseded by [an-update-is-signed-by-the-same-team](an-update-is-signed-by-the-same-team.md) |
 | [The new-workspace dialog puts the prompt first](new-workspace-prompt-first.md) | 2026-11-05 | accepted |
 | [The iOS and Android companion has its own source repository](separate-mobile-repository.md) | 2026-11-05 | accepted |
 | [Invitations come from the operator's sender, of a subdomain verified alone](share-invitation-sender.md) | 2026-11-05 | accepted |
@@ -195,7 +195,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Codex Security audits in a workspace](codex-security-audits.md) | 2026-11-23 | accepted |
 | [Follow a participant on a shared design canvas](follow-design-view.md) | 2026-11-23 | accepted |
 | [The user's own prompts, inserted from the composer with ⇧Tab](saved-prompts.md) | 2026-11-23 | accepted |
-| [An exploration's agent ensures a declared login through a tool, not the CLI](session-ensure-tool-in-explorations.md) | 2026-11-23 | accepted |
+| [An exploration's agent ensures a declared login through a tool, not the CLI](session-ensure-tool-in-explorations.md) | 2026-11-23 | accepted; whose commands a session runs, and where, corrected by [an-exploration-prepares-no-command](an-exploration-prepares-no-command.md) |
 | [A design chat started from a chat runs on that chat's agent](design-from-a-chat-keeps-its-agent.md) | 2026-11-24 | accepted |
 | [A history exploration opens its latest imported session](import-history-latest-session-open.md) | 2026-11-24 | accepted |
 | [A message steering the turn can be taken back until the agent reads it](take-back-a-steering-message.md) | 2026-11-24 | accepted |
@@ -214,7 +214,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Routine GitHub pull request reads in Vibe](vibe-routine-github-reads.md) | 2026-12-08 | accepted |
 | [⌘K ranks a search in one list](search-one-ranking.md) | 2026-12-09 | accepted |
 | [Editing a routine's schedule and run notifications](routine-run-notifications.md) | 2026-12-11 | accepted; blocked runs always notify regardless of the routine's settings, once per missing login for runs waiting on it, by [a-run-says-what-it-did](a-run-says-what-it-did.md) |
-| [One shared Chrome for every chat's browser, with a context per chat](shared-browser-for-agents.md) | 2026-12-11 | accepted |
+| [One shared Chrome for every chat's browser, with a context per chat](shared-browser-for-agents.md) | 2026-12-11 | accepted; which tools ask, and what the browser opens, extended by [agents-browser-opens-the-web-only](agents-browser-opens-the-web-only.md) |
 | [Automatically update the Codex CLI by default](automatic-codex-updates.md) | 2026-12-12 | accepted |
 | [A memory guard frees idle agents and names who uses the memory](memory-guard.md) | 2026-12-12 | measurement and late connections superseded by [memory-guard-footprint-and-standing-warning](memory-guard-footprint-and-standing-warning.md) |
 | [Excluding Chauffeur's folder from Spotlight: guided, never automatic](spotlight-exclusion-guided.md) | 2026-12-12 | accepted |
@@ -257,6 +257,11 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Search by meaning is turned on in one click](search-by-meaning-in-one-click.md) | 2026-12-28 | accepted |
 | [Settings in nine pages without tabs, what few people change folded](settings-in-nine-pages.md) | 2026-12-28 | accepted |
 | [What is typed stays as typed](what-is-typed-stays-as-typed.md) | 2026-12-29 | accepted |
+| [A page Chauffeur serves keeps its sandbox wherever it is opened, and opens its own folder only](a-page-keeps-its-sandbox-and-its-folder.md) | 2026-12-30 | accepted |
+| [The agents' browser opens the web only, and giving a page local files always asks](agents-browser-opens-the-web-only.md) | 2026-12-30 | accepted |
 | [An agent gives no chat more rights than its own has](agents-never-raise-their-rights.md) | 2026-12-30 | accepted |
+| [An exploration prepares no command that runs outside its sandbox](an-exploration-prepares-no-command.md) | 2026-12-30 | accepted |
+| [What is imported from someone else brings no instructions for the agent](an-imported-design-brings-no-instructions.md) | 2026-12-30 | accepted |
+| [An update of the Mac app is installed only when the same team signed it](an-update-is-signed-by-the-same-team.md) | 2026-12-30 | accepted |
 | [The phones' pairing page opens from the Chauffeur app only](pairing-page-opens-from-the-app.md) | 2026-12-30 | accepted |
 | [Without a share service, sharing leaves no trace](sharing-hidden-without-a-service.md) | 2026-12-30 | accepted |

@@ -1486,11 +1486,16 @@ impl WorkspaceManager {
         let dir = crate::design::design_dir(&row.path, &chat.id)
             .map_err(|error| Error::Internal(anyhow::anyhow!("the design folder: {error}")))?;
         let dir = Path::new(&dir);
-        match source {
-            DesignSource::Claude(imported) => imported.write(dir),
-            DesignSource::Share(share) => self.d().shares.copy(share, dir).await,
-            DesignSource::Folder(from) => crate::design::copy(from, dir),
-        }
+        let left_out = match source {
+            DesignSource::Claude(imported) => {
+                imported.write(dir)?;
+                imported.left_out
+            }
+            DesignSource::Share(share) => self.d().shares.copy(share, dir).await?,
+            DesignSource::Folder(from) => return crate::design::copy(from, dir),
+        };
+        crate::imported::tell(&self.d(), chat, left_out);
+        Ok(())
     }
 
     /// Reads the tickets from Linear: titles and urls for the refs, sub-issues of parent tickets
@@ -2490,7 +2495,7 @@ impl WorkspaceManager {
     }
 
     /// Where each of `worktrees` is, by the names its repo had, then by the one it has, which wins.
-    fn repo_paths(&self, worktrees: &[WorktreeRow]) -> BTreeMap<String, String> {
+    pub(crate) fn repo_paths(&self, worktrees: &[WorktreeRow]) -> BTreeMap<String, String> {
         let settings = self.d().settings.get();
         let mut paths = BTreeMap::new();
         for w in worktrees {
@@ -2624,6 +2629,10 @@ impl WorkspaceManager {
         let d = self.d();
         let row = self.row(workspace_id)?;
         let mut started = Vec::new();
+        // An exploration runs none, whether it was made here or arrived.
+        if row.explore {
+            return Ok(started);
+        }
         for worktree in d.store.worktrees_of(workspace_id)? {
             if worktree.removed || worktree.group.as_deref() != group {
                 continue;

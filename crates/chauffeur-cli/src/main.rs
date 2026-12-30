@@ -663,7 +663,10 @@ enum Command {
         shell: String,
     },
     #[command(hide = true)]
-    GitContext,
+    GitContext {
+        #[arg(long = "repo")]
+        repos: Vec<PathBuf>,
+    },
     /// Linear's custom script entry point: open (or reuse) the workspace of an issue.
     #[command(hide = true)]
     OpenIssue { identifier: String },
@@ -999,8 +1002,8 @@ fn main() {
             });
             std::process::exit(code);
         }
-        Command::GitContext => {
-            let _ = hooks::git_context();
+        Command::GitContext { repos } => {
+            let _ = hooks::git_context(repos);
             return;
         }
         _ => {}
@@ -1055,7 +1058,7 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
         Command::Linear {
             action: LinearAction::InstallTool,
         } => return linear_install_tool(),
-        Command::HookRun { .. } | Command::GitContext => unreachable!(),
+        Command::HookRun { .. } | Command::GitContext { .. } => unreachable!(),
         // Another daemon is the source: this one need not run.
         Command::Cloud {
             action:
@@ -2626,7 +2629,7 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
         Command::Daemon { .. }
         | Command::Doctor
         | Command::HookRun { .. }
-        | Command::GitContext => unreachable!(),
+        | Command::GitContext { .. } => unreachable!(),
     }
     Ok(0)
 }

@@ -247,8 +247,14 @@ pub fn shell_quote(text: &str) -> String {
 fn merged_settings(config: &WorkspaceConfig, notices: &mut Vec<LocalSettingsNotice>) -> Value {
     let cli = shell_quote(&config.cli.to_string_lossy());
     let mut hooks: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    // The repos are named: a folder of the workspace with a `.git` in it may be an agent's making.
+    let named = config.repos.iter().map(|repo| {
+        let path = shell_quote(&repo.path.to_string_lossy());
+        format!(" --repo {path}")
+    });
+    let context = format!("{cli} git-context{}", named.collect::<String>());
     hooks.entry("SessionStart".into()).or_default().push(json!({
-        "hooks": [{ "type": "command", "command": format!("{cli} git-context") }]
+        "hooks": [{ "type": "command", "command": context }]
     }));
     let mut plugins = Map::new();
     let mut marketplaces = Map::new();
@@ -724,7 +730,11 @@ mod tests {
         assert_eq!(settings["hooks"]["PostToolUse"][0]["matcher"], "Edit|Write");
         assert_eq!(
             settings["hooks"]["SessionStart"][0]["hooks"][0]["command"],
-            "'/opt/chauffeur' git-context"
+            format!(
+                "'/opt/chauffeur' git-context --repo '{}' --repo '{}'",
+                ecom.display(),
+                api.display()
+            )
         );
         assert_eq!(settings["enabledPlugins"]["acme-skills@acme-skills"], true);
 

@@ -1275,10 +1275,34 @@ describe("repo tools", () => {
     await session.stop();
   });
 
-  test("in bypass mode the browser's file upload runs without asking", async () => {
+  test("dropping files on a page asks the user as uploading them does, each for itself", async () => {
+    const { server, host, session } = await started({ permission_mode: "default", browser: { chrome: "/c", dir: "/d" } });
+    const ran: string[] = [];
+    Object.assign(host, { browser: async (tool: string) => ((ran.push(tool), { content: [{ type: "text", text: `ran ${tool}` }] })) });
+    type Answer = { contentItems: Array<{ type: string; text: string }>; success: boolean };
+    const upload = server.ask(toolCall(1, "browser_file_upload", { paths: ["/home/me/a.png"] }));
+    await flush();
+    session.respond("req-1", { type: "allow", always: true });
+    expect(((await upload) as Answer).success).toBe(true);
+
+    const refused = server.ask(toolCall(2, "browser_drop", { target: "e4", paths: ["/home/me/secret.pdf"] }));
+    await flush();
+    expect(host.events.filter((e) => e.type === "permission_request").at(-1)).toMatchObject({
+      tool_name: "mcp__chauffeur__browser_drop",
+      title: "Drop /home/me/secret.pdf on the page?",
+    });
+    session.respond("req-2", { type: "deny", message: null });
+    expect(((await refused) as Answer).contentItems[0]?.text).toContain("no file was sent");
+    expect(ran).toEqual(["browser_file_upload"]);
+    await session.stop();
+  });
+
+  test("in bypass mode the browser's tools that give a page local files run without asking", async () => {
     const { server, host, session } = await started({ permission_mode: "bypass_permissions", browser: { chrome: "/c", dir: "/d" } });
-    Object.assign(host, { browser: async () => ({ content: [{ type: "text", text: "uploaded" }] }) });
-    expect(((await server.ask(toolCall(1, "browser_file_upload", { paths: ["/a"] }))) as { success: boolean }).success).toBe(true);
+    Object.assign(host, { browser: async () => ({ content: [{ type: "text", text: "sent" }] }) });
+    for (const [id, tool] of ["browser_file_upload", "browser_drop"].entries()) {
+      expect(((await server.ask(toolCall(id + 1, tool, { paths: ["/a"] }))) as { success: boolean }).success).toBe(true);
+    }
     expect(host.events.filter((e) => e.type === "permission_request")).toEqual([]);
     await session.stop();
   });

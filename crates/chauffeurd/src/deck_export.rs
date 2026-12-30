@@ -11,6 +11,7 @@ use chauffeur_protocol::deck::{
     DeckExportFormat, DeckExportParams, DeckExportResult, DeckParams, DeckSlide,
 };
 
+use crate::canvas::FRAME_SANDBOX;
 use crate::design_export::{find_chrome, pdf_complete, png_complete, run_chrome};
 use crate::{Daemon, Error, Result};
 
@@ -238,7 +239,10 @@ iframe:last-child{{break-after:auto;page-break-after:auto}}\
             .as_deref()
             .unwrap_or_default()
             .trim_end_matches(&format!("?{}", crate::deck::READER_QUERY));
-        html.push_str(&format!("<iframe src=\"{}\"></iframe>", escape(url)));
+        html.push_str(&format!(
+            "<iframe sandbox=\"{FRAME_SANDBOX}\" src=\"{}\"></iframe>",
+            escape(url)
+        ));
     }
     html.push_str("</body></html>");
     html
@@ -261,7 +265,7 @@ fn player(
             .map_err(|error| Error::NotFound(format!("{}: {error}", slide.file)))?;
         let inlined = inline(&source, file.parent().unwrap_or(dir), folder);
         frames.push_str(&format!(
-            "<iframe class=\"slide\"{} title=\"{}\" srcdoc=\"{}\"></iframe>",
+            "<iframe class=\"slide\" sandbox=\"{FRAME_SANDBOX}\"{} title=\"{}\" srcdoc=\"{}\"></iframe>",
             if i == 0 { "" } else { " hidden" },
             escape(&slide.title),
             escape(&inlined)
@@ -429,8 +433,8 @@ mod tests {
         };
         let page = print_page(1920, 1080, &[&slide]);
         assert!(page.contains("@page{size:1920px 1080px;margin:0}"));
-        assert!(
-            page.contains("src=\"http://127.0.0.1:1/files/s/w/.chauffeur/artifacts/p/01.html\"")
-        );
+        assert!(page.contains(
+            "<iframe sandbox=\"allow-scripts allow-forms\" src=\"http://127.0.0.1:1/files/s/w/.chauffeur/artifacts/p/01.html\">"
+        ));
     }
 }

@@ -56,6 +56,7 @@ struct SnapshotRead {
     id: String,
     token: String,
     snapshot: chauffeur_protocol::workspace_share::WorkspaceShareSnapshot,
+    left_out: usize,
 }
 
 /// What an import of `snapshot` brings, for the creation dialog.
@@ -86,6 +87,8 @@ fn closed(error: tokio_tungstenite::tungstenite::Error) -> String {
 pub struct SharedWorkspaceCopy {
     pub snapshot: chauffeur_protocol::workspace_share::WorkspaceShareSnapshot,
     pub histories: Vec<Vec<EventEnvelope>>,
+    /// How many of its notes would have configured an agent, and are not in the snapshot.
+    pub left_out: usize,
 }
 
 impl SharedWorkspaceCopy {
@@ -166,6 +169,7 @@ impl WorkspaceShares {
             id,
             token,
             snapshot,
+            left_out,
         } = self.read_snapshot(link).await?;
         let mut histories = Vec::new();
         let mut total = snapshot
@@ -201,11 +205,12 @@ impl WorkspaceShares {
         Ok(SharedWorkspaceCopy {
             snapshot,
             histories,
+            left_out,
         })
     }
 
     /// The share's snapshot, its link checked against the configured service and its contents
-    /// against what an import accepts.
+    /// against what an import accepts, without the notes that would configure an agent.
     async fn read_snapshot(&self, link: &str) -> Result<SnapshotRead> {
         let base = self.base_url()?;
         let link_urls = self.d().settings.get().design_share.link_urls.clone();
@@ -213,7 +218,7 @@ impl WorkspaceShares {
             || Error::BadRequest(format!("Paste a workspace share link from {base}/w/<id>")),
         )?;
         let token = self.d().shares.token().await.map_err(Error::Unavailable)?;
-        let (snapshot, _): (
+        let (mut snapshot, _): (
             chauffeur_protocol::workspace_share::WorkspaceShareSnapshot,
             _,
         ) = self
@@ -231,10 +236,15 @@ impl WorkspaceShares {
                 ));
             }
         }
+        let shared = snapshot.notes.len();
+        snapshot
+            .notes
+            .retain(|note| !crate::imported::configures(&note.path));
         Ok(SnapshotRead {
             id: id.to_string(),
             base,
             token,
+            left_out: shared - snapshot.notes.len(),
             snapshot,
         })
     }
@@ -288,6 +298,9 @@ impl WorkspaceShares {
                 std::fs::create_dir_all(parent).map_err(anyhow::Error::from)?;
             }
             std::fs::write(path, note.text).map_err(anyhow::Error::from)?;
+        }
+        if let Some(message) = crate::imported::came_without(copy.left_out, "this share") {
+            self.d().workspaces.warn(&workspace.id, message);
         }
         for (source, history) in copy.snapshot.chats.into_iter().zip(copy.histories) {
             // Design assets are not part of a workspace share: its transcript becomes a normal chat.
@@ -1470,7 +1483,7 @@ fn walk_notes(root: &Path, relative: &Path, depth: usize, out: &mut Listing) {
     }
 }
 
-/// Shared notes are data, never agent configuration or executable hooks.
+/// A markdown note that lands in the folder of the shared notes, nothing hidden.
 fn safe_note_path(path: &str) -> bool {
     !path.is_empty()
         && !path.contains(['\\', '\0', ':'])
@@ -1658,7 +1671,7 @@ mod tests {
     }
 
     #[test]
-    fn imported_notes_cannot_write_configuration_or_escape_their_folder() {
+    fn imported_notes_cannot_be_hidden_or_escape_their_folder() {
         for valid in ["plan.md", "adr/0001.MD"] {
             assert!(safe_note_path(valid));
         }

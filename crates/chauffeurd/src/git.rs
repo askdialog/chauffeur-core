@@ -1,5 +1,7 @@
 //! Thin async wrapper over the `git` CLI. The CLI, not a library, so that the user's credentials,
-//! SSH config, hooks and repo features (sparse checkout, LFS) behave exactly as in a terminal.
+//! SSH config, hooks and repo features (sparse checkout, LFS) behave exactly as in a terminal. Their
+//! hooks run on what is done for them, a checkout or a fetch; what Chauffeur reads by itself starts
+//! no program of theirs nor of the repo's (`Git::command`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,11 +42,31 @@ impl Git {
         Git { env }
     }
 
-    fn command(&self, dir: &Path) -> Command {
+    /// git in `dir`. The programs it is set to start (a file system monitor, hooks, an external diff,
+    /// a converter, a pager) would run outside every agent's sandbox, and may be files of the
+    /// worktree, which agents write: none starts, but for the hooks of a checkout or a fetch made
+    /// for the user.
+    fn command(&self, dir: &Path, args: &[&str]) -> Command {
         let mut command = Command::new("git");
         command
             .arg("-C")
             .arg(dir)
+            .args(["--no-pager", "-c", "core.fsmonitor=false"]);
+        let (options, asked) = args.split_at(subcommand(args));
+        if !matches!(
+            asked,
+            ["checkout" | "switch" | "fetch", ..] | ["worktree", "add", ..]
+        ) {
+            command.args(["-c", "core.hooksPath=/dev/null"]);
+        }
+        command.args(options);
+        match asked {
+            [diffs @ ("diff" | "show" | "log"), rest @ ..] => command
+                .args([diffs, "--no-ext-diff", "--no-textconv"])
+                .args(rest),
+            _ => command.args(asked),
+        };
+        command
             .env_clear()
             .envs(self.env.vars())
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -74,8 +96,7 @@ impl Git {
         envs: &[(&str, &str)],
         limit: Duration,
     ) -> anyhow::Result<String> {
-        let mut command = self.command(dir);
-        command.args(args);
+        let mut command = self.command(dir, args);
         for (key, value) in envs {
             command.env(key, value);
         }
@@ -95,7 +116,7 @@ impl Git {
 
     /// Binary-safe output for Git bundles, NUL-delimited paths and index patches.
     pub async fn run_bytes(&self, dir: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
-        let output = output(self.command(dir).args(args)).await?;
+        let output = output(&mut self.command(dir, args)).await?;
         if !output.status.success() {
             bail!(
                 "git {} failed: {}",
@@ -113,9 +134,7 @@ impl Git {
         args: &[&str],
         ok_codes: &[i32],
     ) -> anyhow::Result<String> {
-        let mut command = self.command(dir);
-        command.args(args);
-        let output = output_within(command, args, GIT_TIMEOUT).await?;
+        let output = output_within(self.command(dir, args), args, GIT_TIMEOUT).await?;
         let code = output.status.code().unwrap_or(-1);
         if code != 0 && !ok_codes.contains(&code) {
             bail!(
@@ -126,6 +145,25 @@ impl Git {
             );
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// The text of a file as `commit` has it, whatever a checkout holds; none when the commit has no
+    /// such file, or a link in its place.
+    pub async fn committed(
+        &self,
+        clone: &Path,
+        commit: &str,
+        file: &str,
+    ) -> anyhow::Result<Option<String>> {
+        // `100644 blob <id>\t<file>`; a link's mode is `120000`.
+        let entry = self.run(clone, &["ls-tree", commit, "--", file]).await?;
+        let Some(id) = entry
+            .strip_prefix("100")
+            .and_then(|entry| entry.split_whitespace().nth(2))
+        else {
+            return Ok(None);
+        };
+        self.run(clone, &["cat-file", "blob", id]).await.map(Some)
     }
 
     /// The branch checked out in `dir`, by its short name; none when HEAD is detached.
@@ -605,6 +643,15 @@ impl Git {
     }
 }
 
+/// Where the subcommand is in git's arguments, past the options before it.
+fn subcommand(args: &[&str]) -> usize {
+    let mut at = 0;
+    while let Some(option) = args.get(at).filter(|arg| arg.starts_with('-')) {
+        at += if *option == "-c" { 2 } else { 1 };
+    }
+    at.min(args.len())
+}
+
 /// The file names `docker compose` reads by default, and their variants (`compose.prod.yml`,
 /// `docker-compose.override.yaml`), anywhere in a repo.
 const COMPOSE_PATHSPECS: [&str; 8] = [
@@ -884,6 +931,107 @@ mod tests {
         );
         let listed = git.worktree_list(&clone).await.unwrap();
         assert!(listed.iter().any(|w| w.path == theirs), "{listed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_file_is_read_as_a_commit_has_it_whatever_the_checkout_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = Git::new(ShellEnv::new());
+        let clone = dir.path();
+        git.run(clone, &["init", "-q"]).await.unwrap();
+        std::fs::create_dir(clone.join("conf")).unwrap();
+        let file = clone.join("conf/a.toml");
+        std::fs::write(&file, "committed\n").unwrap();
+        std::os::unix::fs::symlink("a.toml", clone.join("conf/link")).unwrap();
+        git.run(clone, &["add", "-A"]).await.unwrap();
+        let author = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        let commit = [&author[..], &["commit", "-q", "-m", "init"]].concat();
+        git.run(clone, &commit).await.unwrap();
+        std::fs::write(&file, "changed since\n").unwrap();
+        std::fs::write(clone.join("conf/new.toml"), "new\n").unwrap();
+        let read = async |file: &str| git.committed(clone, "HEAD", file).await.unwrap();
+        assert_eq!(read("conf/a.toml").await.as_deref(), Some("committed"));
+        assert_eq!(read("conf/new.toml").await, None);
+        assert_eq!(read("conf/link").await, None);
+        let unknown = git.committed(clone, &"1".repeat(40), "conf/a.toml").await;
+        assert!(unknown.is_err(), "no answer is not a missing file");
+    }
+
+    #[tokio::test]
+    async fn reading_a_repo_starts_none_of_the_programs_set_for_git_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let clone = root.join("clone");
+        std::fs::create_dir_all(&clone).unwrap();
+        let git = Git::new(ShellEnv::new());
+        let run = async |args: &[&str]| git.run(&clone, args).await.unwrap();
+        run(&["init", "-q", "-b", "main"]).await;
+        std::fs::write(clone.join("a.txt"), "first\n").unwrap();
+        std::fs::write(clone.join(".gitattributes"), "*.txt diff=loud\n").unwrap();
+        run(&["add", "-A"]).await;
+        let author = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        run(&[&author[..], &["commit", "-q", "-m", "init"]].concat()).await;
+
+        let started = root.join("started");
+        let program = |file: PathBuf| {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let script = format!("#!/bin/sh\necho \"$0\" >> '{}'\n", started.display());
+            std::fs::write(&file, script).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file.display().to_string()
+        };
+        // Hooks as husky has them: in a folder of the worktree, which an agent writes.
+        for hook in [
+            "post-index-change",
+            "post-checkout",
+            "reference-transaction",
+        ] {
+            program(clone.join(".hooks").join(hook));
+        }
+        run(&["config", "core.hooksPath", ".hooks"]).await;
+        for key in [
+            "core.fsmonitor",
+            "core.pager",
+            "diff.external",
+            "diff.loud.textconv",
+        ] {
+            run(&["config", key, &program(root.join(key))]).await;
+        }
+
+        // Written again as it was, a file has git look at it, then write its index.
+        let touched = || {
+            std::thread::sleep(Duration::from_millis(1100));
+            std::fs::write(clone.join(".gitattributes"), "*.txt diff=loud\n").unwrap();
+        };
+        std::fs::write(clone.join("a.txt"), "second\n").unwrap();
+        std::fs::write(clone.join("new.txt"), "new\n").unwrap();
+        touched();
+        let leftovers = git.leftovers(&clone).await.unwrap();
+        assert_eq!(leftovers, ["a.txt", ".hooks/", "new.txt"]);
+        for diff in [
+            &["diff", "-M", "HEAD"][..],
+            &["-c", "core.quotePath=true", "diff", "HEAD"],
+            &["--no-optional-locks", "diff", "HEAD"],
+        ] {
+            assert!(run(diff).await.contains("+second"), "{diff:?}");
+        }
+        let new = ["diff", "--no-index", "--", "/dev/null", "new.txt"];
+        let new = git.run_allowing(&clone, &new, &[1]).await.unwrap();
+        assert!(new.contains("+new"), "{new}");
+        assert!(run(&["show", "HEAD"]).await.contains("+first"));
+        assert!(run(&["log", "-p", "-1"]).await.contains("+first"));
+        let kept = run(&[&author[..], &["stash", "create"]].concat()).await;
+        run(&["update-ref", "refs/kept", &kept]).await;
+        touched();
+        run(&["reset", "--hard", "-q", "HEAD"]).await;
+        let seen = || std::fs::read_to_string(&started).unwrap_or_default();
+        assert_eq!(seen(), "");
+
+        // A checkout made for the user runs their hooks, as in their terminal.
+        run(&["switch", "-q", "-c", "side"]).await;
+        assert!(seen().contains(".hooks/post-checkout"), "{}", seen());
+        assert!(!seen().contains("core.fsmonitor"), "{}", seen());
     }
 
     #[test]

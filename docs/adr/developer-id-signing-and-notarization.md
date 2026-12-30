@@ -1,7 +1,7 @@
 # The macOS app can be signed with a Developer ID and notarized
 
 - **Date:** 2026-11-05
-- **Status:** accepted
+- **Status:** accepted; the updater treating a signed app as an ad-hoc one superseded by [an-update-is-signed-by-the-same-team](an-update-is-signed-by-the-same-team.md)
 
 ## Context
 

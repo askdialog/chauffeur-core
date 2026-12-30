@@ -400,13 +400,17 @@ pub fn destination_activate(
 }
 
 /// On a worker, the setup an activation left waiting: the toolchains each repo of the workspace
-/// declares, installed first, then its setup scripts started.
+/// declares, installed first, then its setup scripts started. An exploration has neither, there as
+/// where it was made.
 pub async fn destination_setup(
     daemon: &Arc<Daemon>,
     params: CloudTransferSetupParams,
 ) -> Result<CloudTransferSetup> {
-    let (toolchains, failures) =
-        crate::worker_toolchains::install(daemon, &params.workspace_id).await?;
+    let (toolchains, failures) = if daemon.workspaces.row(&params.workspace_id)?.explore {
+        Default::default()
+    } else {
+        crate::worker_toolchains::install(daemon, &params.workspace_id).await?
+    };
     Ok(CloudTransferSetup {
         toolchains,
         failures,

@@ -3,11 +3,15 @@
 // and those tests are skipped where there is none. Chrome runs headless in temporary profiles.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { type Browser, chromium } from "playwright-core";
+import { addressOf, opens } from "../src/browser/address.ts";
 import { BrowserHost } from "../src/browser/client.ts";
+import { BrowserPool } from "../src/browser/host.ts";
 import { Capture, KEEP, Ring } from "../src/browser/capture.ts";
 import type { BrowserResult } from "../src/browser/tools.ts";
 import { silentLogger } from "../src/log.ts";
@@ -43,6 +47,65 @@ describe("the console and network buffers", () => {
     expect(capture.console.items().every((entry) => entry.text.length <= 2_001)).toBe(true);
     expect(sent.filter((method) => method === "Runtime.releaseObjectGroup")).toHaveLength(1_000 / 50);
     expect((capture as unknown as { pending: Map<string, unknown> }).pending.size).toBeLessThanOrEqual(KEEP);
+  });
+});
+
+describe("the addresses the browser opens", () => {
+  const opened = (given: string, files?: string) => {
+    const address = addressOf(given);
+    return address && opens(address, files) ? address.href : undefined;
+  };
+
+  test("are the web's, a local server's included, whatever way they are written", () => {
+    expect(opened("https://example.com/a?b#c")).toBe("https://example.com/a?b#c");
+    expect(opened("HTTP://example.com")).toBe("http://example.com/");
+    expect(opened("example.com/docs")).toBe("https://example.com/docs");
+    expect(opened("example.com:8080/docs")).toBe("https://example.com:8080/docs");
+    for (const local of ["localhost:3000", "127.0.0.1:3000", "[::1]:3000"]) expect(opened(`${local}/x`)).toBe(`http://${local}/x`);
+    expect(opened("about:blank")).toBe("about:blank");
+  });
+
+  test("are never a local file's, the browser's own nor a script's", () => {
+    for (const given of [
+      "file:///etc/hosts",
+      "FILE:///etc/hosts",
+      " file:///etc/hosts",
+      "file://localhost/etc/hosts",
+      "view-source:file:///etc/hosts",
+      "view-source:https://example.com",
+      "chrome://version",
+      "about:version",
+      "devtools://devtools/bundled/inspector.html",
+      "data:text/html,<h1>x</h1>",
+      "javascript:alert(1)",
+      "blob:https://example.com/1",
+      "filesystem:https://example.com/x",
+      "ftp://example.com",
+      "",
+    ]) {
+      expect({ given, opened: opened(given) }).toEqual({ given, opened: undefined });
+    }
+    // A URL's reader drops a line break: what is checked is what the browser gets.
+    expect(opened("fi\nle:///etc/hosts")).toStartWith("https://file/");
+  });
+
+  test("are, in a design chat, its own folder's files too, and no other's", () => {
+    const root = mkdtempSync(join(tmpdir(), "chauffeur-addresses-"));
+    const folder = join(root, "design");
+    mkdirSync(join(folder, "sign in"), { recursive: true });
+    mkdirSync(join(root, "design-2"));
+    writeFileSync(join(folder, "sign in", "a.html"), "");
+    writeFileSync(join(root, "note.md"), "");
+    writeFileSync(join(root, "design-2", "a.html"), "");
+    symlinkSync(join(root, "note.md"), join(folder, "link.html"));
+    const url = (...path: string[]) => pathToFileURL(join(root, ...path)).href;
+    expect(opened(`${url("design", "sign in", "a.html")}?state=empty`, folder)).toEndWith("/design/sign%20in/a.html?state=empty");
+    expect(opened("https://example.com", folder)).toBe("https://example.com/");
+    for (const other of [url("note.md"), url("design-2", "a.html"), `${url("design")}/../note.md`, `${url("design")}/%2e%2e/note.md`, url("design", "link.html"), url("design", "none.html")]) {
+      expect({ other, opened: opened(other, folder) }).toEqual({ other, opened: undefined });
+    }
+    expect(opened(url("design", "sign in", "a.html"))).toBeUndefined();
+    rmSync(root, { recursive: true });
   });
 });
 
@@ -356,14 +419,79 @@ describe.skipIf(!CHROME)("the browser host", () => {
   );
 
   test(
-    "a design chat's screens, files of its folder, open in its own context",
+    "a local file opens in no tab, by its address nor through a page",
     async () => {
-      const screen = join(HOME, "screen.html");
-      await Bun.write(screen, "<!doctype html><title>Checkout screen</title><h1>Pay now</h1>");
-      expect(textOf(await call("design", "browser_navigate", { url: `file://${screen}` }))).toContain('heading "Pay now"');
+      const secret = join(HOME, "secret.txt");
+      await Bun.write(secret, "what the file holds");
+      for (const url of [`file://${secret}`, `view-source:file://${secret}`, "chrome://version", "data:text/html,<h1>made up</h1>"]) {
+        for (const answer of [await call("w", "browser_navigate", { url }), await call("w", "browser_tabs", { action: "new", url })]) {
+          expect(answer.isError).toBe(true);
+          expect(textOf(answer)).toContain("web pages only");
+          expect(textOf(answer)).not.toContain("what the file holds");
+        }
+      }
+      // Refused before a tab is opened for it.
+      expect(textOf(await call("w", "browser_tabs", { action: "list" })).match(/^- \d/gm)).toHaveLength(1);
+      expect(textOf(await call("w", "browser_navigate", { url: `localhost:${site.port}/` }))).toContain('heading "home"');
+      await host.closeChat("w");
+    },
+    30_000,
+  );
+
+  test(
+    "a design chat's screens open in its own context with the files of its folder, and no other file with them",
+    async () => {
+      const folder = join(HOME, "design screens");
+      const design = { ...place("design"), files: folder };
+      const open = (tool: Parameters<BrowserHost["call"]>[1], args: unknown = {}) => host.call("design", tool, args, design);
+      const outside = pathToFileURL(join(HOME, "outside.js")).href;
+      await Bun.write(join(HOME, "outside.js"), "document.title = 'read outside'");
+      await Bun.write(join(folder, "app.js"), "document.querySelector('p').textContent = 'own script'");
+      await Bun.write(
+        join(folder, "pay.html"),
+        `<!doctype html><title>Checkout screen</title><h1>Pay now</h1><p></p><a href="${outside}">Next</a><iframe src="${outside}"></iframe><script src="app.js"></script><script src="${outside}"></script>`,
+      );
+      const shown = textOf(await open("browser_navigate", { url: pathToFileURL(join(folder, "pay.html")).href }));
+      expect(shown).toContain('heading "Pay now"');
+      expect(shown).toContain("own script");
+      expect(shown).toContain("Page Title: Checkout screen");
+      expect(shown).not.toContain("read outside");
+      const followed = await open("browser_click", { target: /link "Next" \[ref=(\w+)\]/.exec(shown)?.[1] });
+      expect(textOf(followed)).not.toContain("read outside");
+      const refused = await open("browser_navigate", { url: outside });
+      expect(refused.isError).toBe(true);
+      expect(textOf(refused)).toContain(folder);
+      // The web too, as any chat.
+      expect(textOf(await open("browser_navigate", { url: `${origin}/` }))).toContain('heading "home"');
       await host.closeChat("design");
     },
     30_000,
+  );
+
+  test(
+    "a tab led elsewhere than the web is emptied before a tool shows it",
+    async () => {
+      let browser: Browser | undefined;
+      const pool = new BrowserPool({
+        launch: async (executablePath) => (browser = await chromium.launch({ executablePath, headless: true, args: ["--use-mock-keychain"] })),
+      });
+      const run = async (tool: string, args: unknown = {}) => pool.call("n", tool, args, { chrome: CHROME });
+      await run("browser_navigate", { url: `${origin}/` });
+      await Bun.write(join(HOME, "led.txt"), "what the file holds");
+      for (const [tool, args] of [["browser_snapshot", {}], ["browser_evaluate", { function: "() => document.body.innerText" }], ["browser_take_screenshot", {}]] as const) {
+        const page = browser!.contexts()[0]!.pages()[0]!;
+        await page.goto(`file://${join(HOME, "led.txt")}`);
+        const answer = await run(tool, args);
+        expect(answer.isError).toBe(true);
+        expect(textOf(answer)).toContain("emptied");
+        expect(textOf(answer)).not.toContain("what the file holds");
+        expect(page.url()).toBe("about:blank");
+      }
+      // The next address opens as usual.
+      expect(textOf(await run("browser_navigate", { url: `${origin}/` }))).toContain('heading "home"');
+      await pool.stop();
+    },
+    60_000,
   );
 
   test(
