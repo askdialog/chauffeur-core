@@ -576,6 +576,13 @@ while True:
 
     /// Collects what is logged on the current thread.
     pub(crate) fn capture_logs() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
+        // With a single subscriber registered, tracing asks the thread that reaches a line first
+        // whether it is heard, and keeps its no for every thread: a line another test reaches
+        // meanwhile would be missing here. A second one, for as long as the tests run, prevents it.
+        static ANOTHER: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+            tracing_subscriber::fmt().with_writer(std::io::sink).into()
+        });
+        std::sync::LazyLock::force(&ANOTHER);
         #[derive(Clone)]
         struct Logs(Arc<Mutex<Vec<u8>>>);
         impl std::io::Write for Logs {
@@ -601,6 +608,17 @@ while True:
         String::from_utf8_lossy(&logs.lock().unwrap())
             .matches(message)
             .count()
+    }
+
+    #[test]
+    fn a_line_another_thread_reached_first_is_captured_here_too() {
+        fn said() {
+            tracing::warn!("a line two threads say");
+        }
+        let (logs, _guard) = capture_logs();
+        std::thread::spawn(said).join().unwrap();
+        said();
+        assert_eq!(count(&logs, "a line two threads say"), 1);
     }
 
     #[tokio::test]
