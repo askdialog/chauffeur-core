@@ -156,7 +156,7 @@ pub fn is_ephemeral(event: &Event) -> bool {
                 | RegistryEvent::ReviewsChanged
                 | RegistryEvent::CommentsDigest { .. }
                 | RegistryEvent::MemoryPressure { .. }
-                | RegistryEvent::RemoteTrustChanged
+                | RegistryEvent::RemoteTrustChanged { .. }
                 | RegistryEvent::WorkerStopChanged,
         } => true,
         Event::Chat { event, .. } => event.is_ephemeral(),
@@ -199,7 +199,7 @@ pub fn for_registry(event: &Event) -> bool {
                 | RegistryEvent::ReviewsChanged
                 | RegistryEvent::CommentsDigest { .. }
                 | RegistryEvent::MemoryPressure { .. }
-                | RegistryEvent::RemoteTrustChanged
+                | RegistryEvent::RemoteTrustChanged { .. }
                 | RegistryEvent::WorkerStopChanged
         } | Event::Workspace {
             event: WorkspaceEvent::Share { .. },

@@ -21,7 +21,7 @@ phone (Expo app) ── Noise XX over WSS ── relay (opaque) ── Mac mobil
 ```
 
 - The relay forwards ciphertext only: it cannot read commands, conversations or attachments. It runs where its operator deploys it (`relay/deploy/gcp.sh` provisions one on GCP, on a reserved public IPv4 with a public IP certificate or on a hostname). It admits its operator's own people, or everyone with a Google account, each with a share of it ([decision](adr/phone-for-everyone.md), [how to run one](../relay/README.md#a-relay-for-everyone)). The public desktop [build](releases.md#phone-access) offers a free relay through `[mobile] relay` and `google_access`. Sign in with Google in Settings › Connections › Phone, or choose Use your own relay and enter its address and operator credential. Without build defaults only the latter is offered. Access starts off.
-- Pairing is a five-minute QR shown in a native window of the Mac app, approved on the Mac. The window also gives what the QR says as text, for a phone that cannot scan it: the same code, copied there and pasted in the phone app, gone once used or expired. Settings › Connections › Phone leads to the phone app (`https://chauffeur.askdialog.com/phone`) until a phone is connected. Approved devices (16 at most) reconnect with a fresh, mutually pinned Noise handshake; the Mac revokes them from its pairing page.
+- Pairing is a five-minute QR shown in a native window of the Mac app, approved on the Mac. The page of that window opens from the app only, with a one-time key ([decision](adr/pairing-page-opens-from-the-app.md)), and the Mac says when a phone was added. The window also gives what the QR says as text, for a phone that cannot scan it: the same code, copied there and pasted in the phone app, gone once used or expired. Settings › Connections › Phone leads to the phone app (`https://chauffeur.askdialog.com/phone`) until a phone is connected. Approved devices (16 at most) reconnect with a fresh, mutually pinned Noise handshake; the Mac revokes them from its pairing page.
 - The daemon supervises the bundled `chauffeur-mobile-host` once mobile access is on (Settings › Connections). The host forwards an allowlist of RPCs over the daemon's private Unix socket: no terminals, arbitrary filesystem access or settings, no workspace mutation but creating one and merging a pull request that is ready ([decision](adr/mobile-inbox-and-merging.md)), and the phone never receives the daemon's token.
 - Push (FCM on Android, APNs on iOS) is opt-in per category and carries no conversation content; workspace names only if the user allows it. It carries the identifiers of its conversation and workspace, so that a tap opens them ([decision](adr/phone-notifications-open-their-conversation.md)), and the tag the phone gave this Mac, so that it opens them on the right one ([several Macs](#several-macs)).
 
@@ -59,7 +59,8 @@ mutually pinned Noise reconnect, SecureStore profiles, foreground/network retry,
 incremental history replay and revocation. QR bootstrap alone expires after five
 minutes; remembered device sessions do not. The host reads `remote.state` again when
 the daemon says trust changed (the `remote_trust_changed` registry event, sent on an
-approval, a revocation or a push change, carrying nothing), when its daemon connection
+approval, a revocation or a push change, carrying no more than the name of a phone just
+approved, for the app to say it), when its daemon connection
 drops (retrying within a few seconds), and once a minute as a safety net; it derives
 the host identity only when the seed changes. Push implementation and store preparation are described below. GCP provisioning
 scripts support an IP-only deployment, public IP TLS with

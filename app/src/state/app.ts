@@ -2106,7 +2106,8 @@ function onRegistry(envelope: EventEnvelope) {
   } else if (event.event.type === "worker_stop_changed") {
     void loadWorkersStillOn(true);
   } else if (event.event.type === "remote_trust_changed") {
-    // For the mobile host: Settings › Connections reads its devices from it.
+    // Mostly for the mobile host: Settings › Connections reads its devices from it.
+    if (event.event.added) tellPhoneAdded(event.event.added);
   } else {
     // A creation that failed: nothing of it is kept.
     const { workspace_id: id, slug, error } = event.event;
@@ -2124,6 +2125,13 @@ function onRegistry(envelope: EventEnvelope) {
       toast(`Could not create ${slug}: ${error}`, "error");
     }
   }
+}
+
+/** A phone reaches this computer from now on: told wherever the user is, should it not be theirs. */
+function tellPhoneAdded(phone: string) {
+  const text = `${phone} can now follow and drive your agents. If it is not yours, revoke it: Settings › Connections › Connect phone.`;
+  toast(text, "info", { label: "Phone settings", run: () => openSettings(true, "mobile") });
+  if (!windowFocused()) void notify("A phone was added", text);
 }
 
 /** Moved workspaces left an hour without activity: one notification for all of them, while the

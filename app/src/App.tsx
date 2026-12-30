@@ -24,7 +24,7 @@ import { useToastPlace } from "./components/useToastPlace";
 import { WorkspaceView } from "./components/WorkspaceView";
 import { checkForUpdates } from "./lib/checkForUpdates";
 import { EXTENSION_PAGES, viewAvailable } from "./lib/extensions";
-import { onMenuAction, openMobileConnection } from "./lib/native";
+import { onMenuAction } from "./lib/native";
 import {
   client,
   dismissToast,
@@ -57,6 +57,7 @@ import { BrandEditor } from "./components/BrandEditor";
 import { useSidebarPrOverview } from "./state/workspacePrs";
 import { setFirstRun, useFirstRun, useFollowFirstRun } from "./state/firstRun";
 import { refreshGitlab } from "./state/gitlab";
+import { connectPhone } from "./state/phone";
 import { useReadInFront } from "./state/reading";
 import { followReminders } from "./state/reminders";
 import { useFollowUpdate } from "./state/update";
@@ -256,7 +257,7 @@ function useShortcuts() {
       if (action === "settings") openSettings();
       if (action === "mobile-connection") {
         void client.call("mobile.status", {}).then(status => {
-          if (status.phase === "ready") return openMobileConnection();
+          if (status.phase === "ready") return connectPhone();
           openSettings(true, "mobile");
         }).catch(() => openSettings(true, "mobile"));
       }

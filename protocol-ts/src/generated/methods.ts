@@ -250,6 +250,7 @@ import type { MergePrsResult } from "./MergePrsResult";
 import type { MergeReadyParams } from "./MergeReadyParams";
 import type { MobileConfigureParams } from "./MobileConfigureParams";
 import type { MobileHostStatus } from "./MobileHostStatus";
+import type { MobilePairingKey } from "./MobilePairingKey";
 import type { ModelsListParams } from "./ModelsListParams";
 import type { ModelsListResult } from "./ModelsListResult";
 import type { MoveChatParams } from "./MoveChatParams";
@@ -517,6 +518,7 @@ export type ClientMethods = {
   "office.browser_link": [EmptyParams, OfficeBrowserLink];
   "mobile.status": [EmptyParams, MobileHostStatus];
   "mobile.configure": [MobileConfigureParams, MobileHostStatus];
+  "mobile.pairing_key": [EmptyParams, MobilePairingKey];
   "remote.state": [EmptyParams, RemoteStateResult];
   "remote.devices": [EmptyParams, RemoteDevicesResult];
   "remote.approve": [RemoteApproveParams, RemoteDevice];
@@ -994,6 +996,7 @@ export const METHOD_NAMES = [
   "office.browser_link",
   "mobile.status",
   "mobile.configure",
+  "mobile.pairing_key",
   "remote.state",
   "remote.devices",
   "remote.approve",

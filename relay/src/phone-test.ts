@@ -1,13 +1,15 @@
 import { checkRelay, explanations, RelayError } from "./relay-response";
-import { pairingHtml, pairingScript } from "./pairing-page";
+import { closedHtml, pairingHtml, pairingScript } from "./pairing-page";
+import { PageDoor } from "./page-door";
 // Local host. --daemon enables durable trust owned by chauffeurd, with explicit
 // Mac approval after Noise authentication. This client never writes credentials.
+import { createHash } from "node:crypto";
 import QRCode from "qrcode";
 import {
   generateIdentity, joinRelay, peerIdFromPrivateKey, randomToken,
   securePairing, JsonChannel, relayUrl, type Invitation,
 } from "@chauffeur/remote";
-import { startRelay } from "./server";
+import { matches, startRelay } from "./server";
 import { createBridge } from "./bridge";
 import { TrustedHost } from "./trusted-host";
 import { hostCredential } from "./host-credential";
@@ -123,8 +125,13 @@ async function invite() {
   })();
 }
 
-const html = pairingHtml(daemonMode);
 const script = pairingScript(explanations);
+const scriptHash = createHash("sha256").update(script).digest("base64");
+const door = new PageDoor();
+/** What the daemon that runs this host shows it; none for a host started by hand. */
+const control = process.env.CHAUFFEUR_HOST_CONTROL_TOKEN;
+/** Nobody asks a host started by hand for a key: it prints one, that lasts until it is used. */
+const printAddress = () => console.info(`Open the pairing page, once: ${origin}/?key=${door.newKey(Infinity)}`);
 
 const page = Bun.serve({
   hostname: "127.0.0.1", port: pagePort,
@@ -134,13 +141,27 @@ const page = Bun.serve({
       "Cache-Control": "no-store",
       "Referrer-Policy": "no-referrer",
       "Cross-Origin-Resource-Policy": "same-origin",
-      "Content-Security-Policy": "default-src 'self'; style-src 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'",
+      "Content-Security-Policy": `default-src 'self'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-${scriptHash}'; frame-ancestors 'none'`,
     };
-    if (url.origin !== origin || request.headers.get("sec-fetch-site") === "cross-site") {
-      return new Response("Forbidden", { status: 403, headers });
+    const forbidden = () => new Response("Forbidden", { status: 403, headers });
+    if (url.origin !== origin || request.headers.get("sec-fetch-site") === "cross-site") return forbidden();
+    if (url.pathname === "/health" || url.pathname === "/key") {
+      if (!control || !matches(request.headers.get("x-chauffeur-host") ?? "", control)) return forbidden();
+      if (url.pathname === "/key" && request.method === "POST") return Response.json({ key: door.newKey() }, { headers });
+      if (url.pathname === "/health" && request.method === "GET") return Response.json(trusted?.health() ?? { daemonAvailable: false, connectedDevices: 0 }, { headers });
+      return new Response("Not found", { status: 404, headers });
     }
+    if (url.pathname === "/" && request.method === "GET") {
+      const opened = door.open(url.searchParams.get("key"));
+      const html = { ...headers, "Content-Type": "text/html; charset=utf-8" };
+      if (!opened) return new Response(closedHtml, { status: 403, headers: html });
+      if (!control) printAddress();
+      return new Response(pairingHtml(daemonMode, opened, script), { headers: html });
+    }
+    if (!door.admits(request.headers.get("x-chauffeur-page"))) return new Response("Open this page from Chauffeur", { status: 401, headers });
+    if (request.method === "POST" && request.headers.get("origin") !== origin) return forbidden();
     if ((url.pathname === "/approve" || url.pathname === "/revoke") && request.method === "POST") {
-      if (request.headers.get("origin") !== origin || url.searchParams.get("generation") !== String(generation) || !peer || url.searchParams.get("peer") !== peer) return new Response("Forbidden", { status: 403, headers });
+      if (url.searchParams.get("generation") !== String(generation) || !peer || url.searchParams.get("peer") !== peer) return forbidden();
       if (url.pathname === "/revoke") { bridge?.close(); cancel(); return new Response("ok", { headers }); }
       if (!bridge || authorized) return new Response("No pending phone", { status: 409, headers });
       const approvingSession = bridge; const approvingGeneration = generation;
@@ -161,14 +182,12 @@ const page = Bun.serve({
       }
     }
     if (url.pathname === "/forget" && request.method === "POST" && trusted) {
-      if (request.headers.get("origin") !== origin) return new Response("Forbidden", { status: 403, headers });
       const id = url.searchParams.get("device") ?? "";
       if (!trusted.publicDevices().some((device) => device.id === id)) return new Response("Unknown device", { status: 404, headers });
       try { await trusted.revoke(id); return new Response("ok", { headers }); }
       catch { return new Response("Daemon unavailable", { status: 503, headers }); }
     }
     if (url.pathname === "/new" && request.method === "POST") {
-      if (request.headers.get("origin") !== origin) return new Response("Forbidden", { status: 403, headers });
       const before = generation;
       try { await invite(); return new Response("ok", { headers }); }
       catch (error) {
@@ -181,22 +200,17 @@ const page = Bun.serve({
       }
     }
     if (request.method !== "GET") return new Response("Not found", { status: 404, headers });
-    if (url.pathname === "/") return new Response(html, { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
-    if (url.pathname === "/app.js") return new Response(script, { headers: { ...headers, "Content-Type": "application/javascript" } });
-    if (url.pathname === "/health") {
-      const control = process.env.CHAUFFEUR_HOST_CONTROL_TOKEN;
-      if (!control || request.headers.get("x-chauffeur-host") !== control) return new Response("Forbidden", { status: 403, headers });
-      return Response.json(trusted?.health() ?? { daemonAvailable: false, connectedDevices: 0 }, { headers });
-    }
     if (url.pathname === "/status") return Response.json({ refused: pairingError?.refused, retryAt: pairingError?.retryAt, status: trusted?.availabilityError() ?? status, hasCode: Boolean(goodCode()), generation, expiresAt, peer, awaitingApproval: Boolean(bridge && !authorized), authorized, devices: trusted?.publicDevices() ?? [] }, { headers });
-    const code = goodCode();
-    if (url.pathname === "/code" && code && url.searchParams.get("generation") === String(generation)) return new Response(code.text, { headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
+    const code = url.searchParams.get("generation") === String(generation) ? goodCode() : undefined;
+    if (url.pathname === "/code" && code) return new Response(code.text, { headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
     if (url.pathname === "/qr" && code) return new Response(code.image, { headers: { ...headers, "Content-Type": "image/svg+xml" } });
     return new Response("Not found", { status: 404, headers });
   },
 });
 
-console.info(`Local Pixel test ready: ${origin}`);
+// The port is this host's: its daemon shows it `control` from now on (`LISTENING` in `mobile.rs`).
+if (control) console.info("listening");
+else printAddress();
 console.info(externalRelay ? "External TLS relay configured. The pairing page stays on Mac loopback." : "Use wireless ADB to reverse tcp:41240 and the Metro port; no LAN plaintext listener is opened.");
 function stop() { cancel(); trusted?.stop(); page.stop(true); relay?.stop(); }
 process.on("SIGINT", stop);

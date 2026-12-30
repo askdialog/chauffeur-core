@@ -84,7 +84,7 @@ impl Event {
                 | RegistryEvent::IdleReminder { .. }
                 | RegistryEvent::WeeklyReviewReady { .. }
                 | RegistryEvent::ReviewsChanged
-                | RegistryEvent::RemoteTrustChanged
+                | RegistryEvent::RemoteTrustChanged { .. }
                 | RegistryEvent::WorkerStopChanged
                 | RegistryEvent::MemoryPressure { .. }
                 | RegistryEvent::RoutineUpserted { .. }
@@ -213,9 +213,15 @@ pub enum RegistryEvent {
     /// `reviews.info` again. Ephemeral.
     ReviewsChanged,
     /// A phone was approved or revoked, or its notification grant changed: the mobile host reads
-    /// `remote.state` again. Carries nothing, since grants hold secrets and every client hears
+    /// `remote.state` again. Carries no grant, since those hold secrets and every client hears
     /// registry events. Ephemeral.
-    RemoteTrustChanged,
+    RemoteTrustChanged {
+        /// The phone just approved, for the app to tell the user: its name and the end of its
+        /// identity, as the pairing page lists it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        added: Option<String>,
+    },
     /// A worker no workspace uses any more could not be stopped, so it is still billed, or was
     /// stopped at last: clients read `worker.list` again (`stop_error`). Ephemeral.
     WorkerStopChanged,

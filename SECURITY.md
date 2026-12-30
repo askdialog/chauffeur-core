@@ -18,7 +18,8 @@ What matters most in Chauffeur:
 - **Agent guards and sandboxes**: an exploration or a design chat writing outside what it is
   allowed, or an agent reaching the daemon's user-only methods.
 - **The mobile relay** (`relay/`): it must only forward ciphertext between paired devices; a way
-  to read or inject traffic, or to pair without the Mac's approval, is in scope.
+  to read or inject traffic, to pair without the user's approval on the Mac, or to use the Mac's
+  pairing page from another program than the app, is in scope.
 - **The share service** (`crates/chauffeur-design-share`): a design or workspace share readable
   by someone it does not name, or a sandboxed screen escaping its sandbox.
 - **Credentials copied to workers**: a workspace sent to a GCP worker carries the Mac's agent,

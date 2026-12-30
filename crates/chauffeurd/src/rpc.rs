@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use chauffeur_protocol::client::{
     CommandsListResult, DiffResult, FileContent, FileKind, FilesListResult, LinearIssuesResult,
     LinearProjectsResult, LinearSearchResult, LinearStatesResult, LoadoutParams, MergePrsResult,
-    ModelsListResult, OpenAppsResult, PrOverviewResult, PrStatusResult, QueueResult, ShippedResult,
-    TerminalCwdResult, TerminalSnapshotResult, TerminalsResult,
+    ModelsListResult, OpenAppsResult, PrOverviewResult, PrStatusResult, QueueResult,
+    RemoteDeviceInfo, ShippedResult, TerminalCwdResult, TerminalSnapshotResult, TerminalsResult,
 };
 use chauffeur_protocol::events::RegistryEvent;
 
@@ -350,6 +350,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             })
             .await
         }
+        ClientCall::MobilePairingKey(_) => answer(|| daemon.mobile.pairing_key()).await,
         call @ (ClientCall::RemotePushGet(_)
         | ClientCall::RemotePushSet(_)
         | ClientCall::RemoteState(_)
@@ -1447,19 +1448,21 @@ fn handle_remote(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::RemotePushGet(params) => to_value(daemon.remote.push_get(&params.device_id)?),
         ClientCall::RemotePushSet(params) => {
             let preferences = daemon.remote.push_set(params)?;
-            daemon.events.registry(RegistryEvent::RemoteTrustChanged);
+            (daemon.events).registry(RegistryEvent::RemoteTrustChanged { added: None });
             to_value(preferences)
         }
         ClientCall::RemoteState(_) => to_value(daemon.remote.state()?),
         ClientCall::RemoteDevices(_) => to_value(daemon.remote.devices()?),
         ClientCall::RemoteApprove(params) => {
             let device = daemon.remote.approve(params)?;
-            daemon.events.registry(RegistryEvent::RemoteTrustChanged);
+            let RemoteDeviceInfo { name, peer_id, .. } = &device.info;
+            let added = Some(format!("{name} …{}", &peer_id[peer_id.len() - 8..]));
+            (daemon.events).registry(RegistryEvent::RemoteTrustChanged { added });
             to_value(device)
         }
         ClientCall::RemoteRevoke(params) => {
             daemon.remote.revoke(&params.device_id)?;
-            daemon.events.registry(RegistryEvent::RemoteTrustChanged);
+            (daemon.events).registry(RegistryEvent::RemoteTrustChanged { added: None });
             to_value(EmptyParams {})
         }
         ClientCall::RemoteCheck(params) => to_value(daemon.remote.check(&params.device_id)?),

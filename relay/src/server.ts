@@ -46,7 +46,8 @@ export type Refusal =
   | "relay_full";
 
 function digest(value: string) { return createHash("sha256").update(value).digest(); }
-function matches(value: string, expected: string) { return timingSafeEqual(digest(value), digest(expected)); }
+/** Whether a secret shown is the one expected, compared in constant time. */
+export function matches(value: string, expected: string) { return timingSafeEqual(digest(value), digest(expected)); }
 function token(bytes = 32) { return Buffer.from(crypto.getRandomValues(new Uint8Array(bytes))).toString("base64url"); }
 
 export type RelayLog = {

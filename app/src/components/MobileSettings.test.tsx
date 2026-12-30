@@ -42,6 +42,22 @@ domTest("a connected phone has the app already", file, async (dom) => {
   expect(document.querySelector('[data-testid="phone-app"]')).toBeNull();
 });
 
+domTest("Connect phone opens the pairing page with a new key each time, or says why it cannot", file, async (dom) => {
+  const native = await import("@/lib/native");
+  const opened = spyOn(native, "openMobileConnection").mockResolvedValue(undefined);
+  const call = await show(dom, { enabled: true, phase: "ready" });
+  let keys = 0;
+  const status = { ...managed, enabled: true, phase: "ready" };
+  call.mockImplementation((async (method: string) => {
+    if (method !== "mobile.pairing_key") return status;
+    if (++keys > 2) throw new Error("Phones cannot be connected yet.");
+    return { key: `key-${keys}` };
+  }) as never);
+  for (let i = 0; i < 3; i++) await dom.click('[data-testid="connect-phone"]');
+  expect(opened.mock.calls).toEqual([["key-1"], ["key-2"]]);
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("Phones cannot be connected yet.");
+});
+
 domTest("a signed-in non-member can turn on the offered relay without a key", file, async (dom) => {
   const call = await show(dom);
   await dom.click('[role="switch"]');

@@ -70,7 +70,8 @@ There is deliberately no insecure LAN-URL fallback.
 Wireless ADB is also supported: associate the Pixel using Android's Wireless
 debugging pairing dialog, then use `adb reverse` on that Wi-Fi transport instead
 of USB. `bun run test:phone` starts a disposable relay on 41240 and a Mac-only
-pairing page at `http://127.0.0.1:41241`. It keeps all test credentials in memory
+pairing page on 41241. It prints the page's address with a key that opens it once,
+and a new one each time the page is opened. It keeps all test credentials in memory
 and prints no invitation to logs. Generate the QR only when the app is ready to
 scan it. Also reverse Metro's port (41242 for this workspace). See the mobile
 companion's instructions (Pixel over Wi-Fi) in its own repository.
@@ -78,7 +79,7 @@ companion's instructions (Pixel over Wi-Fi) in its own repository.
 ## Durable local pairing
 
 `bun run mobile:host` starts the local relay and pairing page with the private
-daemon bridge. It requires the new daemon's `remote.*` methods. The daemon owns
+daemon bridge, and prints the page's address as above. It requires the new daemon's `remote.*` methods. The daemon owns
 all persisted Mac identity and device credentials; this process only reads them
 over the private Unix socket. Scan one QR, compare the phone identity and approve
 on the Mac. The encrypted reply supplies a reconnect profile to SecureStore.
@@ -260,8 +261,12 @@ it without revoking devices. The relay configuration must be set once; an old
 workspace launchd helper must be stopped before enabling the integrated host,
 because both would claim the same pairing-page port and device slots.
 
-The local health endpoint is authenticated with a fresh per-launch control token;
-status RPCs expose only configuration/readiness/counts, never credentials. No
+The local health endpoint, and the one that gives the daemon a key to the pairing
+page, are authenticated with a fresh per-launch control token, which the daemon shows
+only once the host says that it holds its port. The page opens once with that key,
+which the app asks the daemon for, and every other route needs what the page was given
+then ([decision](../docs/adr/pairing-page-opens-from-the-app.md)).
+Status RPCs expose only configuration/readiness/counts, never credentials. No
 private host configuration methods are allowed through the mobile bridge.
 
 ### Invitation-only access on a hosted relay

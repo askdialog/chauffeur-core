@@ -290,11 +290,11 @@ export async function refreshDocumentWindow(url: string): Promise<void> {
   await invoke("refresh_document_window", { url });
 }
 
-/** Phone pairing stays in an unprivileged Chauffeur window, never a browser. */
-export async function openMobileConnection(): Promise<void> {
+/** Phone pairing stays in an unprivileged Chauffeur window, never a browser: `key` opens its page there. */
+export async function openMobileConnection(key: string): Promise<void> {
   if (!isTauri) throw new Error("Open the Chauffeur app to connect your phone.");
   const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("open_mobile_connection");
+  await invoke("open_mobile_connection", { key });
 }
 
 /** Listen before draining: links received during desktop startup remain available. */

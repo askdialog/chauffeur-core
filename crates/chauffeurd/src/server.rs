@@ -1736,8 +1736,8 @@ mod tests {
         let event = heard().await;
         assert_eq!(
             event["params"]["envelope"]["event"],
-            json!({ "scope": "registry", "event": { "type": "remote_trust_changed" } }),
-            "the event carries no grant: {event}"
+            json!({ "scope": "registry", "event": { "type": "remote_trust_changed", "added": "Pixel …AAAAAAAA" } }),
+            "the event names the phone and carries no grant: {event}"
         );
         crate::rpc::handle(
             &daemon,
@@ -1754,8 +1754,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            heard().await["params"]["envelope"]["event"]["event"]["type"],
-            "remote_trust_changed"
+            heard().await["params"]["envelope"]["event"]["event"],
+            json!({ "type": "remote_trust_changed" })
         );
         crate::rpc::handle(
             &daemon,
@@ -1764,8 +1764,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            heard().await["params"]["envelope"]["event"]["event"]["type"],
-            "remote_trust_changed"
+            heard().await["params"]["envelope"]["event"]["event"],
+            json!({ "type": "remote_trust_changed" })
         );
         subscription.abort();
     }

@@ -924,7 +924,7 @@ fn raw_event(envelope: &EventEnvelope, chat_hint: &str) -> Option<String> {
             | RegistryEvent::IdleReminder { .. }
             | RegistryEvent::WeeklyReviewReady { .. }
             | RegistryEvent::ReviewsChanged
-            | RegistryEvent::RemoteTrustChanged
+            | RegistryEvent::RemoteTrustChanged { .. }
             | RegistryEvent::WorkerStopChanged
             | RegistryEvent::MemoryPressure { .. }
             | RegistryEvent::TransferEnded { .. }
