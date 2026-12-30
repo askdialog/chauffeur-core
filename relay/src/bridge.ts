@@ -21,9 +21,9 @@ export function allowedRequest(method: string, params: unknown): boolean {
   const p = params as Record<string, unknown>;
   // A phone may choose the model/provider, never change permission modes or other settings.
   if (method === "chat.configure") return typeof p.chat === "string" && typeof p.model === "string" && p.model.length > 0 &&
-    Object.keys(p).every(key => ["chat", "model", "agent", "confirm_agent", "effort", "fast"].includes(key)) &&
+    Object.keys(p).every(key => ["chat", "model", "agent", "confirm_agent", "effort", "fast", "ultracode"].includes(key)) &&
     [p.agent, p.confirm_agent].every(agent => agent === undefined || agent === "claude" || agent === "codex") &&
-    (p.effort === undefined || typeof p.effort === "string") && (p.fast === undefined || typeof p.fast === "boolean");
+    (p.effort === undefined || typeof p.effort === "string") && [p.fast, p.ultracode].every(value => value === undefined || typeof value === "boolean");
   if (method === "design.canvas") return Object.keys(p).length === 1 && typeof p.chat === "string";
   if (method === "design.resource") return Object.keys(p).every(key => ["chat", "file", "offset", "version"].includes(key)) && typeof p.chat === "string" &&
     typeof p.file === "string" && p.file.length > 0 && p.file.length <= 2048 &&
@@ -117,10 +117,10 @@ function phoneMessage(prompt: unknown, images: unknown) {
 // tickets, a first prompt and its model, created in the background. Never a share, a parent,
 // an exploration, a design or a permission mode.
 function phoneWorkspace(p: Record<string, unknown>) {
-  return Object.keys(p).every(key => ["repos", "tickets", "name", "branch", "prompt", "images", "agent", "model", "effort", "fast", "background"].includes(key)) &&
+  return Object.keys(p).every(key => ["repos", "tickets", "name", "branch", "prompt", "images", "agent", "model", "effort", "fast", "ultracode", "background"].includes(key)) &&
     p.background === true && names(p.repos, 20) && (p.repos as unknown[]).length > 0 && (p.tickets === undefined || names(p.tickets, 10)) &&
     phoneMessage(p.prompt, p.images) && [p.name, p.branch, p.model, p.effort].every(value => value === undefined || text(value, 200)) &&
-    (p.agent === undefined || p.agent === "claude" || p.agent === "codex") && (p.fast === undefined || typeof p.fast === "boolean");
+    (p.agent === undefined || p.agent === "claude" || p.agent === "codex") && [p.fast, p.ultracode].every(value => value === undefined || typeof value === "boolean");
 }
 
 /** Only the repos cloned on this Mac, without where they are on its disk. */
