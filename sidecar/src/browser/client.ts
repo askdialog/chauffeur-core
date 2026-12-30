@@ -77,7 +77,7 @@ export class BrowserHost {
     else this.open.add(chatId);
     let result: BrowserResult;
     try {
-      const params = { chat: chatId, tool, args, chrome: browser.chrome, dir: browser.dir };
+      const params = { chat: chatId, tool, args, ...browser };
       const answer = this.request("call", params, this.options.callTimeoutMs ?? CALL_TIMEOUT_MS) as Promise<BrowserResult>;
       result = signal ? await Promise.race([answer, this.cancelled(chatId, tool, signal)]) : await answer;
     } catch (error) {

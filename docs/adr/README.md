@@ -214,7 +214,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Routine GitHub pull request reads in Vibe](vibe-routine-github-reads.md) | 2026-12-08 | accepted |
 | [⌘K ranks a search in one list](search-one-ranking.md) | 2026-12-09 | accepted |
 | [Editing a routine's schedule and run notifications](routine-run-notifications.md) | 2026-12-11 | accepted; blocked runs always notify regardless of the routine's settings, once per missing login for runs waiting on it, by [a-run-says-what-it-did](a-run-says-what-it-did.md) |
-| [One shared Chrome for every chat's browser, with a context per chat](shared-browser-for-agents.md) | 2026-12-11 | accepted |
+| [One shared Chrome for every chat's browser, with a context per chat](shared-browser-for-agents.md) | 2026-12-11 | accepted; which tools ask, and what the browser opens, extended by [agents-browser-opens-the-web-only](agents-browser-opens-the-web-only.md) |
 | [Automatically update the Codex CLI by default](automatic-codex-updates.md) | 2026-12-12 | accepted |
 | [A memory guard frees idle agents and names who uses the memory](memory-guard.md) | 2026-12-12 | measurement and late connections superseded by [memory-guard-footprint-and-standing-warning](memory-guard-footprint-and-standing-warning.md) |
 | [Excluding Chauffeur's folder from Spotlight: guided, never automatic](spotlight-exclusion-guided.md) | 2026-12-12 | accepted |
@@ -258,6 +258,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Settings in nine pages without tabs, what few people change folded](settings-in-nine-pages.md) | 2026-12-28 | accepted |
 | [What is typed stays as typed](what-is-typed-stays-as-typed.md) | 2026-12-29 | accepted |
 | [A page Chauffeur serves keeps its sandbox wherever it is opened, and opens its own folder only](a-page-keeps-its-sandbox-and-its-folder.md) | 2026-12-30 | proposed, awaiting Justin |
+| [The agents' browser opens the web only, and giving a page local files always asks](agents-browser-opens-the-web-only.md) | 2026-12-30 | proposed, awaiting Justin |
 | [An agent gives no chat more rights than its own has](agents-never-raise-their-rights.md) | 2026-12-30 | accepted |
 | [The phones' pairing page opens from the Chauffeur app only](pairing-page-opens-from-the-app.md) | 2026-12-30 | accepted |
 | [Without a share service, sharing leaves no trace](sharing-hidden-without-a-service.md) | 2026-12-30 | accepted |

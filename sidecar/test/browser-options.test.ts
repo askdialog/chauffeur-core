@@ -78,8 +78,9 @@ describe("the user's own Playwright servers", () => {
     expect(on.enabledPlugins).toEqual({ [JEV_PLUGIN]: false, "playwright@claude-plugins-official": false });
     expect(on.permissions?.allow).toContain("mcp__chauffeur__browser_navigate");
     expect(on.permissions?.allow).toContain("mcp__chauffeur__browser_take_screenshot");
-    // The file upload goes through the session's permission rules: no allow rule of the chat's.
+    // What gives a page local files goes through the session's permission rules: no allow rule of the chat's.
     expect(on.permissions?.allow).not.toContain("mcp__chauffeur__browser_file_upload");
+    expect(on.permissions?.allow).not.toContain("mcp__chauffeur__browser_drop");
 
     const off = (buildClaudeOptions(startParams({}), { ...deps, userPlaywright }).settings ?? {}) as Settings;
     expect(off.deniedMcpServers).toBeUndefined();
@@ -221,10 +222,12 @@ describe("Vibe and the browser", () => {
   });
 });
 
-test("in Vibe, the browser's file upload is decided by the mode, its other tools allowed", () => {
+test("in Vibe, the browser's tools that give a page local files are decided by the mode, its other tools allowed", () => {
   const context = { mode: "default" as const, readOnly: false, designDir: undefined, cwd: "/w", roots: ["/w"], clones: [] };
   const tool = (name: string) => ({ name, kind: "other", title: name, paths: [] }) as never;
   expect(decide(tool("mcp__chauffeur__browser_navigate"), context)).toEqual({ type: "allow" });
-  expect(decide(tool("mcp__chauffeur__browser_file_upload"), context).type).toBe("ask");
-  expect(decide(tool("mcp__chauffeur__browser_file_upload"), { ...context, mode: "bypass_permissions" })).toEqual({ type: "allow" });
+  for (const name of ["mcp__chauffeur__browser_file_upload", "mcp__chauffeur__browser_drop"]) {
+    expect(decide(tool(name), context).type).toBe("ask");
+    expect(decide(tool(name), { ...context, mode: "bypass_permissions" })).toEqual({ type: "allow" });
+  }
 });

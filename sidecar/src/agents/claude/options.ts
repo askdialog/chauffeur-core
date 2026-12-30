@@ -19,7 +19,7 @@ import { type CloneMemory, memoriesPrompt, memoryDirs } from "../clone-memory.ts
 import { DELEGATE_TOOL } from "../delegate-tool.ts";
 import { DESIGN_BROWSER, designBrowserCommand } from "../design-browser.ts";
 import { ADD_REPO_TOOL, CHAUFFEUR_TOOLS, LIST_REPOS_TOOL, UPDATE_PLAN_TOOL } from "../repo-tools.ts";
-import { BROWSER_TOOL_NAMES, FILE_UPLOAD } from "../../browser/tools.ts";
+import { BROWSER_TOOL_NAMES, givesFiles } from "../../browser/tools.ts";
 import type { ClaudePlaywright } from "../../browser/user-playwright.ts";
 import { FINISH_RUN_TOOL } from "../finish-tool.ts";
 import { PROPOSE_CHANGE_TOOL, RECORD_ANSWER_TOOL } from "../propose-tool.ts";
@@ -192,10 +192,10 @@ export interface OptionDeps {
 }
 
 /**
- * Chauffeur's browser tools, which act on the chat's own browser context only; but the file upload,
- * which goes through the session's permission rules (it can send any local file to a site).
+ * Chauffeur's browser tools, which act on the chat's own browser context only; but those that give
+ * the page local files, which go through the session's permission rules.
  */
-export const BROWSER_TOOL_RULES = BROWSER_TOOL_NAMES.filter((name) => name !== FILE_UPLOAD).map((name) => `mcp__${CHAUFFEUR_TOOLS}__${name}`);
+export const BROWSER_TOOL_RULES = BROWSER_TOOL_NAMES.filter((name) => !givesFiles(name)).map((name) => `mcp__${CHAUFFEUR_TOOLS}__${name}`);
 
 /**
  * Chauffeur's own tools, allowed by the chat: `add_repo` and `propose_run_command` ask the user

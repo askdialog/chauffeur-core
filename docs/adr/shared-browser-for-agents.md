@@ -1,7 +1,7 @@
 # One shared Chrome for every chat's browser, with a context per chat
 
 - **Date:** 2026-12-11
-- **Status:** accepted
+- **Status:** accepted; which tools ask, and what the browser opens, extended by [agents-browser-opens-the-web-only](agents-browser-opens-the-web-only.md)
 
 ## Context
 

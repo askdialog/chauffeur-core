@@ -13,6 +13,7 @@ import { chromium, type Browser, type BrowserContext, type CDPSession, type Dial
 import { createInterface } from "node:readline";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
+import { addressOf, mayStay, opens } from "./address.ts";
 import { snapshotChange } from "./snapshot-diff.ts";
 import { Capture, atLeast, consoleLine, isStatic, requestDetail, requestLine, type ConsoleLevel } from "./capture.ts";
 import { type BrowserContent, type BrowserResult, type BrowserToolName, browserError, isBrowserTool } from "./tools.ts";
@@ -64,6 +65,8 @@ interface Chat {
   watched: WeakMap<Page, Promise<void>>;
   /** The chat's own folder, given by the daemon. */
   dir?: string;
+  /** The folder whose files it opens beside the web (`HostPlace.files`). */
+  files?: string;
   /** The last snapshot of each tab the agent saw, which the next one is told against. */
   seen: WeakMap<Page, { url: string; tree: string }>;
   /** When its logins were last saved. */
@@ -76,6 +79,8 @@ interface Chat {
 export interface HostPlace {
   chrome?: string;
   dir?: string;
+  /** The one folder whose files the chat opens beside the web: a design chat's, for its screens. */
+  files?: string;
 }
 
 /** How often a chat's logins are saved while it browses, at most. */
@@ -213,7 +218,7 @@ export class BrowserPool {
     });
     const capture = new Capture();
     // `page` is set by the first tab, opened below: the `page` event sets it as it opens.
-    const chat = { context, capture, modal: [], watched: new WeakMap(), seen: new WeakMap(), dir: place.dir, downloads: [], savedAt: Date.now() } as Omit<Chat, "page"> as Chat;
+    const chat = { context, capture, modal: [], watched: new WeakMap(), seen: new WeakMap(), dir: place.dir, files: place.files, downloads: [], savedAt: Date.now() } as Omit<Chat, "page"> as Chat;
     const adopt = async (page: Page) => {
       page.on("dialog", (dialog) => {
         chat.dialog = dialog;
@@ -231,6 +236,14 @@ export class BrowserPool {
       });
       await capture.watch(page).catch((error: unknown) => this.options.log?.(`could not watch a page's console: ${errorText(error)}`));
     };
+    // Chrome lets a local page load any other local file: a chat that opens some gets no others.
+    // Only that chat's requests pay for the look.
+    if (place.files) {
+      await context.route(
+        (url) => url.protocol === "file:",
+        (route) => (opens(new URL(route.request().url()), place.files) ? route.continue() : route.abort("blockedbyclient")),
+      );
+    }
     // A page the site opens (a popup, `target=_blank`) becomes the current tab, as in a browser.
     context.on("page", (page) => {
       chat.page = page;
@@ -397,10 +410,15 @@ const UNDER_DIALOG = new Set<BrowserToolName>([
   "browser_tabs",
 ]);
 
+/** Tools that do not show the current tab's page. */
+const OPENS_ANOTHER = new Set<BrowserToolName>(["browser_navigate", "browser_tabs"]);
+
 async function run(chat: Chat, tool: BrowserToolName, args: Record<string, unknown>): Promise<BrowserResult> {
   if (chat.dialog && !UNDER_DIALOG.has(tool)) {
     return browserError(`${modalState(chat)}\nHandle it with browser_handle_dialog before using ${tool}.`);
   }
+  const strayed = await leave(chat);
+  if (strayed && !OPENS_ANOTHER.has(tool)) return browserError(strayed);
   const page = chat.page;
   const target = () => {
     const ref = str(args.target);
@@ -411,7 +429,8 @@ async function run(chat: Chat, tool: BrowserToolName, args: Record<string, unkno
     case "browser_navigate": {
       const url = str(args.url);
       if (!url) return browserError("Give the URL to open in `url`.");
-      await act(chat, () => page.goto(withScheme(url), { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }));
+      const address = toOpen(chat, url);
+      await act(chat, () => page.goto(address, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }));
       return snapshot(chat);
     }
     case "browser_navigate_back":
@@ -590,9 +609,26 @@ async function act(chat: Chat, action: () => Promise<unknown>): Promise<void> {
   await chat.page.waitForTimeout(SETTLE_MS).catch(() => {});
 }
 
-function withScheme(url: string): string {
-  if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
-  return /^(localhost|127\.|\[::1\])/.test(url) ? `http://${url}` : `https://${url}`;
+/** The address the agent gave, as the browser takes it. Throws on one this chat's browser does not open. */
+function toOpen(chat: Chat, given: string): string {
+  const address = addressOf(given);
+  if (address && opens(address, chat.files)) return address.href;
+  const instead = chat.files
+    ? `web pages and the files of ${chat.files} only`
+    : "web pages only (http and https, a local server's included)";
+  throw new Error(`This browser opens ${instead}, not ${given}. Read a local file with your own tools, or serve it over http and open that address.`);
+}
+
+/**
+ * Empties the current tab when a page led it where the chat's browser does not go (a redirect, a
+ * script, a popup), and says so: no tool shows what is there.
+ */
+async function leave(chat: Chat): Promise<string | undefined> {
+  const url = chat.page.url();
+  // A dialog holds the page where it is until it is answered.
+  if (chat.dialog || mayStay(url, chat.files)) return undefined;
+  await chat.page.goto("about:blank");
+  return `The page led this tab to ${url}, which this browser does not open: the tab was emptied. Navigate again.`;
 }
 
 function limit(value: string): string {
@@ -611,6 +647,8 @@ function modalState(chat: Chat): string {
  * this tab the agent last saw when that is shorter (`full` asks for the whole, as browser_snapshot does).
  */
 async function snapshot(chat: Chat, { full = false } = {}): Promise<BrowserResult> {
+  const strayed = await leave(chat);
+  if (strayed) return browserError(strayed);
   const page = chat.page;
   const parts = [`### Page\n- Page URL: ${page.url()}`];
   const modal = modalState(chat);
@@ -772,11 +810,12 @@ async function tabs(chat: Chat, args: Record<string, unknown>): Promise<BrowserR
   };
   switch (args.action) {
     case "new": {
+      const url = str(args.url);
+      const address = url && toOpen(chat, url);
       const page = await chat.context.newPage();
       chat.page = page;
       await chat.watched.get(page);
-      const url = str(args.url);
-      if (url) await act(chat, () => page.goto(withScheme(url), { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }));
+      if (address) await act(chat, () => page.goto(address, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS }));
       return snapshot(chat);
     }
     case "select":
@@ -806,7 +845,7 @@ async function listTabs(chat: Chat): Promise<BrowserResult> {
 interface HostRequest {
   id: number;
   method: "call" | "close" | "cancel" | "chats";
-  params?: { chat?: string; tool?: string; args?: unknown; chrome?: string; dir?: string };
+  params?: { chat?: string; tool?: string; args?: unknown } & HostPlace;
 }
 
 /**
@@ -836,10 +875,10 @@ export async function runBrowserHost(): Promise<void> {
       log("the browser host got a line that is not JSON");
       return;
     }
-    const { chat = "", tool = "", args, chrome, dir } = request.params ?? {};
+    const { chat = "", tool = "", args, chrome, dir, files } = request.params ?? {};
     const answer =
       request.method === "call"
-        ? pool.call(chat, tool, args, { chrome, dir })
+        ? pool.call(chat, tool, args, { chrome, dir, files })
         : request.method === "close"
           ? pool.close(chat).then(() => null)
           : request.method === "cancel"

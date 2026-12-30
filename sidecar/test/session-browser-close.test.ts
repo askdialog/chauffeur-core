@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import type { BrowserHost } from "../src/browser/client.ts";
 import { silentLogger } from "../src/log.ts";
 import { type DaemonLink, SessionManager } from "../src/sessions.ts";
-import type { Agent, AgentSession } from "../src/agents/agent.ts";
+import type { Agent, AgentSession, SessionHost } from "../src/agents/agent.ts";
+import type { HostPlace } from "../src/browser/host.ts";
 import type { SessionStartParams } from "../src/protocol.ts";
 
 test("a session's stop answers once its chat's browser context is closed, its logins saved", async () => {
@@ -24,4 +25,22 @@ test("a session's stop answers once its chat's browser context is closed, its lo
   release();
   await stop;
   expect(closed).toBe(true);
+});
+
+test("a design chat's browser is given its folder, whose files it opens; another chat's is given none", async () => {
+  const given: Array<HostPlace> = [];
+  const browser = {
+    call: async (_chat: string, _tool: string, _args: unknown, place: HostPlace) => (given.push(place), { content: [] }),
+    closeChat: async () => {},
+  } as unknown as BrowserHost;
+  let host: SessionHost | undefined;
+  const session = { start: async () => ({ session_id: "s" }), stop: async () => {}, keptBy: () => [] } as unknown as AgentSession;
+  const agent = { kind: "claude", createSession: (_params: SessionStartParams, own: SessionHost) => ((host = own), session) } as unknown as Agent;
+  const sessions = new SessionManager([agent], { emit: () => {} } as unknown as DaemonLink, silentLogger, browser);
+  const place = { chrome: "/chrome", dir: "/browser/c" };
+  await sessions.start({ chat_id: "design", agent: "claude", browser: place, design_dir: "/w/.chauffeur/designs/d" } as SessionStartParams);
+  await host?.browser?.("browser_snapshot", {});
+  await sessions.start({ chat_id: "chat", agent: "claude", browser: place } as SessionStartParams);
+  await host?.browser?.("browser_snapshot", {});
+  expect(given).toEqual([{ ...place, files: "/w/.chauffeur/designs/d" }, { ...place, files: undefined }]);
 });
