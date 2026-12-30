@@ -72,6 +72,7 @@ import {
   upsertChats,
   useApp,
 } from "@/state/app";
+import { useSharingOffered } from "@/state/identity";
 import { CatalogContext, useCatalog, useRemoteCatalog, useWorkspaceCatalog } from "@/state/catalog";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import { AGENTS, AGENT_NAMES, designChoice, effectiveLoadout, isLocalModel, newChatChoice, type ModelChoice } from "@/lib/models";
@@ -169,6 +170,7 @@ function WorkspaceChats({ workspace, session, setup = null, onCloseShortcut, inU
   // The same list while chats of other workspaces change.
   const all = useApp(useShallow((s) => chatsOf(s.chats, workspace.id)));
   const held = useApp((s) => s.heldTab);
+  const canShare = useSharingOffered();
   const open = useMemo(() => workspace.state === "archived" ? all : openChats(all, held), [all, held, workspace.state]);
   const closed = useMemo(() => workspace.state === "archived" ? [] : closedChats(all, held), [all, held, workspace.state]);
   const selected = useApp((s) => s.selectedChat[workspace.id]);
@@ -501,14 +503,14 @@ function WorkspaceChats({ workspace, session, setup = null, onCloseShortcut, inU
               hint: actions.design ? "An agent that designs screens; it never touches the code" : (actions.reason ?? ""),
               onSelect: () => void newDesignChat(),
             },
-            {
+            ...(canShare ? [{
               label: "Import a shared design…",
               icon: <Download size={13} />,
               shortcut: "i",
               disabled: !actions.design,
               hint: actions.design ? "A design a colleague shared with you, into a design chat of your own" : (actions.reason ?? ""),
               onSelect: () => setImporting(true),
-            },
+            }] : []),
           ]}
           onClose={() => setNewMenu(null)}
         />

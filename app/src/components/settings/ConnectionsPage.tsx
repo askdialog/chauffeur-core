@@ -45,7 +45,7 @@ function Account() {
     );
   }
   return (
-    <Row id="account-settings" hint={identity && !identity.can_sign_in ? "Signing in is not set up on this computer." : `To ${signInPurpose(identity)}.`}>
+    <Row id="account-settings" hint={identity && (identity.can_sign_in ? `To ${signInPurpose(identity)}.` : "Signing in is not set up on this computer.")}>
       {identity?.can_sign_in && (
         <Button onClick={() => void signIn()} disabled={signingIn} data-testid="account-settings">
           {signingIn ? "Finish in your browser…" : "Sign in"}

@@ -9,6 +9,7 @@ import { relativeTime } from "@/lib/format";
 import { type DesignOption, designOptions, designsOf } from "@/lib/designs";
 import { errorMessage } from "@/lib/rpc";
 import { client, loadChats, useApp } from "@/state/app";
+import { useSharingOffered } from "@/state/identity";
 import { cx, Field } from "@/components/ui";
 
 /** A design of the user's or shared with them, copied into the new workspace and named to its agent. */
@@ -18,13 +19,14 @@ export function DesignPicker({ design, onPick }: { design: DesignOption | null; 
   const chats = useApp((s) => s.chats);
   const [shared, setShared] = useState<SharedDesign[] | null>(null);
   const [sharedError, setSharedError] = useState<string | null>(null);
+  const canShare = useSharingOffered();
 
   useEffect(() => {
     if (open) void Promise.all(Object.keys(workspaces).map((workspace) => loadChats(workspace)));
   }, [open]);
 
   useEffect(() => {
-    if (!open || shared || sharedError) return;
+    if (!open || !canShare || shared || sharedError) return;
     let live = true;
     client
       .call("design.shared", {})
@@ -33,7 +35,7 @@ export function DesignPicker({ design, onPick }: { design: DesignOption | null; 
     return () => {
       live = false;
     };
-  }, [open, shared, sharedError]);
+  }, [open, canShare, shared, sharedError]);
   const options = designOptions(designsOf(Object.values(chats), Object.values(workspaces)), shared ?? []);
   const pick = (option: DesignOption) => {
     onPick(option);
@@ -68,7 +70,7 @@ export function DesignPicker({ design, onPick }: { design: DesignOption | null; 
           {open && (
             <div className="max-h-[180px] overflow-y-auto border-t border-line py-1" role="listbox" data-testid="create-design-list">
               <DesignSection label="Yours" options={options.yours} empty="No design chat yet." onPick={pick} />
-              {sharedError ? (
+              {!canShare ? null : sharedError ? (
                 <div className="px-2.5 py-1 text-[12px] text-danger">{sharedError}</div>
               ) : !shared ? (
                 <div className="flex items-center gap-1.5 px-2.5 py-1 text-[12px] text-faint">

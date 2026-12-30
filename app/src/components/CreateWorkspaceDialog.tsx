@@ -77,7 +77,7 @@ import { SectionIcon } from "./SectionIcon";
 import { useSectionChoice } from "./useSectionChoice";
 import { useWorkspaceRepoSelection } from "./useWorkspaceRepoSelection";
 import { Button, cx, DesignOnlyMode, Kbd, Modal, Popover, proseFieldProps, ReadOnlyMode, searchFieldProps, SelectMenu, type SelectOption } from "./ui";
-import { signIn, useIdentity } from "@/state/identity";
+import { signIn, useIdentity, useSharingOffered } from "@/state/identity";
 import { kbd } from "../lib/keys";
 import { suggestSpotlightExclusion } from "@/state/spotlight";
 
@@ -103,6 +103,8 @@ function CreateForm({ onClose }: { onClose: () => void }) {
   const signingIn = useIdentity((s) => s.signingIn);
   const signInError = useIdentity((s) => s.error);
   const signedInEmail = useApp((s) => s.identity?.email ?? null);
+  const canShare = useSharingOffered();
+  const noShareService = useApp((s) => s.identity?.can_share === false);
   const [settings, setSettings] = useState<FormSettings | null>(null);
   useEffect(() => {
     let live = true;
@@ -205,7 +207,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const attachments = useImageAttachments(() => promptRef.current?.focus());
   const prefill = useApp((s) => s.createPrefill);
-  const preview = useSharePreview(importing && kind !== "design" ? workspaceShare : "", !!signedInEmail);
+  const preview = useSharePreview(importing && kind !== "design" ? workspaceShare : "", canShare && !!signedInEmail);
 
   useEffect(() => {
     // Read and consume together: StrictMode may run this effect twice before the next render.
@@ -246,20 +248,23 @@ function CreateForm({ onClose }: { onClose: () => void }) {
   };
 
   const shareLink = importing && kind !== "design" ? workspaceShare.trim() : "";
+  // Imported or not at all: the creation never leaves it out without a word.
+  const holdsLink = shareLink !== "" && !canShare;
   const designLink = importingDesign && kind === "design" ? designShare.trim() : "";
   const claudeImport = isClaudeArtifactLink(designLink);
+  const sharedDesign = canShare && isDesignShareLink(designLink);
   const [claudeReadyLink, setClaudeReadyLink] = useState("");
 
   const submit = async () => {
-    if (creating || rulePending) return;
+    if (creating || rulePending || holdsLink) return;
     if (attachments.reading > 0) {
       setError({ message: "The images are still loading.", created: false, branch: null });
       return;
     }
     if (reposPending || (noRepo && !designChat) || sectionField.problem) return;
     if (claudeImport && claudeReadyLink !== designLink) return;
-    if (designLink && !isDesignShareLink(designLink) && !claudeImport) {
-      setError({ message: "Paste a Chauffeur design or public Claude artifact link, or close the import.", created: false, branch: null });
+    if (designLink && !sharedDesign && !claudeImport) {
+      setError({ message: `Paste a ${canShare ? "Chauffeur design or " : ""}public Claude artifact link, or close the import.`, created: false, branch: null });
       return;
     }
     setCreating(true);
@@ -418,7 +423,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
                 </Button>
               )
             ) : (
-              !importing && (
+              canShare && !importing && (
                 <Button variant="ghost" size="sm" onClick={() => setImporting(true)} data-testid="import-workspace-button">
                   <Download size={12} /> Import a shared workspace…
                 </Button>
@@ -432,8 +437,8 @@ function CreateForm({ onClose }: { onClose: () => void }) {
             variant="primary"
             onClick={submit}
             busy={creating}
-            disabled={rulePending || reposPending || (noRepo && !designChat) || !!sectionField.problem || (claudeImport && claudeReadyLink !== designLink)}
-            title={reposPending ? "Listing the repos…" : noRepo && !designChat ? "Pick at least one repo" : sectionField.problem?.reason}
+            disabled={rulePending || holdsLink || reposPending || (noRepo && !designChat) || !!sectionField.problem || (claudeImport && claudeReadyLink !== designLink)}
+            title={holdsLink ? "Close the import to create a workspace without it" : reposPending ? "Listing the repos…" : noRepo && !designChat ? "Pick at least one repo" : sectionField.problem?.reason}
             data-testid="create-workspace"
           >
             {label} <Kbd>{kbd("⌘↵")}</Kbd>
@@ -472,7 +477,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
         )}
 
         <fieldset disabled={creating} className="min-w-0 space-y-3 disabled:opacity-60">
-          {shareLink !== "" || (importing && kind !== "design") ? (
+          {importing && kind !== "design" ? (
             <ImportCard
               link={workspaceShare}
               onLink={setWorkspaceShare}
@@ -483,7 +488,10 @@ function CreateForm({ onClose }: { onClose: () => void }) {
               }}
               testId="import-workspace-link"
             >
-              {!workspaceShare.trim() ? (
+              {!canShare ? (
+                // Only a link opened from outside gets here, before the daemon said or without a service.
+                noShareService && <span className="text-faint">This version of Chauffeur does not import shared workspaces. Open the link in your browser to read this one.</span>
+              ) : !workspaceShare.trim() ? (
                 <span className="text-faint">Paste the link a colleague shared: its conversations and notes are copied into new chats.</span>
               ) : !isWorkspaceShareLink(workspaceShare) ? (
                 <span className="text-faint">Paste a workspace share link (…/w/&lt;id&gt;).</span>
@@ -510,7 +518,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
             <ImportCard
               link={designShare}
               onLink={setDesignShare}
-              placeholder="Public Claude artifact or Chauffeur design link…"
+              placeholder={canShare ? "Public Claude artifact or Chauffeur design link…" : "Public Claude artifact link…"}
               onClose={() => {
                 setImportingDesign(false);
                 setDesignShare("");
@@ -519,7 +527,9 @@ function CreateForm({ onClose }: { onClose: () => void }) {
             >
               {claudeImport ? (
                 <ClaudeArtifactImport link={designLink} onReady={setClaudeReadyLink} />
-              ) : designShare.trim() && !isDesignShareLink(designShare) ? (
+              ) : !canShare ? (
+                <span className="text-faint">Paste a public Claude artifact link (claude.ai/artifact/…): its screens are copied into the new design.</span>
+              ) : designLink && !sharedDesign ? (
                 <span className="text-faint">Paste a public Claude artifact (claude.ai/artifact/…) or Chauffeur design link (…/s/&lt;id&gt;).</span>
               ) : (
                 <span className="text-faint">

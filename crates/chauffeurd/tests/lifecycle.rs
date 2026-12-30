@@ -33284,6 +33284,56 @@ async fn the_memory_guard_closes_idle_sessions_only_warns_once_and_does_nothing_
     assert_eq!(closes(&working), 0);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_shared_before_the_share_service_was_taken_away_shows_as_not_shared() {
+    use chauffeurd::store::{DesignShareRow, WorkspaceShareRow};
+    let f = fixture(49980);
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams::default())
+        .await
+        .unwrap()
+        .workspace;
+    let chat = d
+        .chats
+        .create(CreateChatParams {
+            workspace: ws.id.clone(),
+            kind: Some(chauffeur_protocol::model::ChatKind::Design),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    d.store
+        .design_share_put(&DesignShareRow {
+            chat_id: chat.id.clone(),
+            share_id: "a".into(),
+            url: "https://design.example.com/s/a".into(),
+            reviewers: vec!["bob@example.com".into()],
+            team: false,
+            linked: true,
+            created_at: ws.created_at.clone(),
+            stopped_at: None,
+        })
+        .unwrap();
+    d.store
+        .workspace_share_put(&WorkspaceShareRow {
+            chat_ids: None,
+            workspace_id: ws.id.clone(),
+            share_id: "b".into(),
+            url: "https://share.example.com/w/b".into(),
+            guests: Vec::new(),
+            team: false,
+            created_at: ws.created_at.clone(),
+            stopped_at: None,
+        })
+        .unwrap();
+    let design = d.shares.state(&chat.id).unwrap();
+    assert!(!design.configured && !design.linked && design.share.is_none());
+    let workspace = d.workspace_shares.state(&ws.id).unwrap();
+    assert!(!workspace.configured && workspace.share.is_none());
+}
+
 #[tokio::test]
 async fn phone_access_offers_the_build_relay_even_signed_out_and_after_a_personal_relay() {
     use chauffeur_protocol::client::MobileConfigureParams;

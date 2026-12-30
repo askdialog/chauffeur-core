@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ExtensionInfo, IdentityState } from "@chauffeur/protocol";
-import { signInBannerShown, signInPurpose, visibleExtensions } from "./members";
+import { sharingOffered, signInBannerShown, signInPurpose, visibleExtensions } from "./members";
 
 const extension = (id: "office" | "database"): ExtensionInfo => ({ id, name: id, description: "", publisher: "Chauffeur", version: "1", enabled: true, capabilities: [], package: null });
 const identity = (change: Partial<IdentityState>): IdentityState => ({ email: null, team_domain: null, member: false, can_sign_in: true, can_share: true, ...change });
@@ -23,4 +23,10 @@ test("the sign-in banner shows to a signed-out user who can sign in, until it is
 test("the banner only promises sharing when a sharing service is configured", () => {
   expect(signInPurpose(identity({ can_share: false }))).toBe("connect your phone");
   expect(signInPurpose(identity({}))).toBe("share designs and workspaces");
+});
+
+test("sharing is offered with a share service only, and once the daemon said there is one", () => {
+  expect(sharingOffered(identity({}))).toBe(true);
+  expect(sharingOffered(identity({ can_share: false }))).toBe(false);
+  expect(sharingOffered(null)).toBe(false);
 });

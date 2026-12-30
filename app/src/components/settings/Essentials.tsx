@@ -14,7 +14,7 @@ import { DefaultModel } from "./AgentsPage";
 import { useForgeAccount } from "./CodePage";
 import { useLinearAccount, usePhoneStatus, useSlackStatus } from "./ConnectionsPage";
 import { useKeepAwake } from "./MachinePage";
-import { HowMuch, howMuchText } from "./NotificationsPage";
+import { HowMuch, useHowMuchText } from "./NotificationsPage";
 import { Lines, useSettings } from "./Row";
 
 const NEED_ICONS: Record<Need["id"], LucideIcon> = { agents: Sparkles, code: GitBranch, linear: Ticket, slack: MessageSquare, banners: Bell };
@@ -29,6 +29,7 @@ export function Essentials({ go }: { go: (page: PageId) => void }) {
   const account = useLinearAccount(linear.enabled && (linear.key_saved || linear.key_from_env));
   const permission = useBannerPermission();
   const prefs = useDesktopNotifications();
+  const howMuch = useHowMuchText();
   const sleep = useKeepAwake();
   const standing: Standing = {
     usage,
@@ -57,7 +58,7 @@ export function Essentials({ go }: { go: (page: PageId) => void }) {
     model: <Stand id="chat-default" icon={WandSparkles} title={settingOf("chat-default").title} text={settingOf("chat-default").hint}><DefaultModel /></Stand>,
     code: <Stand id="code" icon={Code} title="Code" text={codeText(standing)}>{manage("code")}</Stand>,
     connections: <Stand id="connections" icon={Plug} title="Connections" text={connectionsText(standing)}>{manage("connections")}</Stand>,
-    notifications: <Stand id="notify-banners" icon={Bell} title="Notifications" text={howMuchText(prefs)}><HowMuch /></Stand>,
+    notifications: <Stand id="notify-banners" icon={Bell} title="Notifications" text={howMuch}><HowMuch /></Stand>,
     sleep: <Stand id="keep-awake-never" icon={Moon} title={settingOf("keep-awake-never").title} text={settingOf("keep-awake-never").hint} below={sleep.note}>{sleep.control}</Stand>,
   };
   return (

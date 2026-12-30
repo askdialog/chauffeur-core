@@ -52,6 +52,7 @@ import { useShallow } from "zustand/react/shallow";
 import { moveFocus } from "@/lib/arrowKeys";
 import { clockTime, workspaceName, workspaceRepoNames, workspaceRepos } from "@/lib/format";
 import { forgeWords } from "@/lib/forge";
+import { sharingOffered } from "@/lib/members";
 import { openExternal } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
 import { routineOfWorkspace, scheduleText, stateText } from "@/lib/routines";
@@ -124,6 +125,7 @@ import { SectionIcon } from "./SectionIcon";
 import { SectionReposDialog, type SectionReposAction } from "./SectionReposDialog";
 import { useInboxCount } from "@/state/inbox";
 import { chatIdsOf, pendingCount, shareIndicator } from "@/lib/workspaceShare";
+import { useSharingOffered } from "@/state/identity";
 import { useWorkspaceShares } from "@/state/workspaceShares";
 import { PR_STATUS_LABEL, prSummary, prSummaryTitle, type PrStatusKind } from "@/lib/prSummary";
 import { lastingFailure, prUnknown, readFailureText } from "@/lib/prs";
@@ -171,6 +173,7 @@ function isBelowMiddle(event: React.DragEvent<HTMLElement>) {
 
 export function Sidebar() {
   const page = useApp(shownPage);
+  const canShare = useSharingOffered();
   const workspaces = useApp(useShallow((s) => s.workspaces));
   const sections = useApp((s) => s.sections);
   const loaded = useApp((s) => s.workspacesLoaded);
@@ -467,9 +470,11 @@ export function Sidebar() {
       {pickedWorkspaces.length > 0 && (
         <SelectionBar count={pickedWorkspaces.length} onTransfer={() => transfer(pickedWorkspaces)} />
       )}
-      <button onClick={() => showPage("sharing")} data-testid="sharing-button" className={cx("mx-2 mb-2 flex items-center gap-2 rounded-md px-2 py-2 text-xs hover:bg-hover", page === "sharing" ? "bg-hover text-accent" : "text-muted")}>
-        <Users size={14} /> Sharing
-      </button>
+      {canShare && (
+        <button onClick={() => showPage("sharing")} data-testid="sharing-button" className={cx("mx-2 mb-2 flex items-center gap-2 rounded-md px-2 py-2 text-xs hover:bg-hover", page === "sharing" ? "bg-hover text-accent" : "text-muted")}>
+          <Users size={14} /> Sharing
+        </button>
+      )}
       {/* Many in a small window, they scroll: the list above keeps a few rows, and the buttons below their place. */}
       <div className="min-h-0 overflow-y-auto [&::-webkit-scrollbar]:w-2" data-testid="sidebar-notices">
         <SidebarNotices />
@@ -1354,7 +1359,7 @@ function rowMenu(
     items.push({ label: "New sub-workspace…", icon: <Plus size={13} />, onSelect: () => openCreate(true, false, workspace.id) });
   }
   if (here) items.push({ label: "Open in", icon: <ExternalLink size={13} />, submenu: openSubmenu(workspace) });
-  if (ready) items.push({ label: "Share workspace…", icon: <Users size={13} />, onSelect: actions.onShare });
+  if (ready && sharingOffered(useApp.getState().identity)) items.push({ label: "Share workspace…", icon: <Users size={13} />, onSelect: actions.onShare });
   items.push("separator");
   if (workspace.branch) {
     items.push({ label: "Copy branch name", icon: <GitBranch size={13} />, onSelect: () => void copy(workspace.branch, "Branch name") });

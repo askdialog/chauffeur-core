@@ -6,6 +6,7 @@ import { deliverableDownloadUrl, deliverableFormat, type Deliverable, fittedZoom
 import { isTauri, openDocumentWindow, openExternal, refreshDocumentWindow } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
 import { client, toast, useApp } from "@/state/app";
+import { useSharingOffered } from "@/state/identity";
 import { CommentedFile, useFileComments, useFileShare } from "./FileComments";
 import { ShareDialog } from "./design/ShareDialog";
 import { DeliverableContext } from "./DeliverableCard";
@@ -97,6 +98,7 @@ function DeliverableReader({ workspaceId, document, revision, expanded, onExpand
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [downloading, setDownloading] = useState(false);
+  const canShare = useSharingOffered();
   const [sharing, setSharing] = useState(false);
   // The zoom the page reports, on top of the fit (1: fitted), and the scale it shows at. The page
   // owns them; the reader's buttons only send it commands.
@@ -175,7 +177,7 @@ function DeliverableReader({ workspaceId, document, revision, expanded, onExpand
           title="Select a passage of the document to comment on it" data-testid="document-comments">
           <MessageSquare size={13} /> Comments{open > 0 && <span className="tabular-nums text-muted">{open}</span>}
         </Button>}
-        <Button size="sm" variant="ghost" onClick={() => setSharing(true)} disabled={!content || !!error}><Share2 size={13} /> Share</Button>
+        {canShare && <Button size="sm" variant="ghost" onClick={() => setSharing(true)} disabled={!content || !!error}><Share2 size={13} /> Share</Button>}
       </div>
       {version != null && (
         <div className="flex shrink-0 items-center gap-2 border-b border-line bg-raised px-3 py-1.5 text-[12px]">

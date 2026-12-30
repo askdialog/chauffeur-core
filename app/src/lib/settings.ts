@@ -294,8 +294,8 @@ const LIST = {
   "account-settings": {
     page: "connections",
     title: "Google account",
-    hint: "To share designs and workspaces.",
-    words: "login email sign in out profile",
+    hint: "Who you are to Chauffeur.",
+    words: "login email sign in out profile share designs workspaces phone",
   },
   "linear-key": {
     page: "connections",
