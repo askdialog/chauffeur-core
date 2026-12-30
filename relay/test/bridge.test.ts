@@ -242,6 +242,7 @@ test("an approved phone can list workspace models and change one without gaining
     ["chat.configure", { chat: "c", model: "opus", effort: "high", fast: false }],
     ["chat.configure", { chat: "c", model: "gpt-6.1-sol", agent: "codex", confirm_agent: "claude" }],
     ["chat.configure", { chat: "c", model: "opus", effort: "high", fast: false, ultracode: true }],
+    ["chat.configure", { chat: "c", model: "devstral", agent: "vibe", confirm_agent: "codex" }],
   ] as const) expect((await f.request(method, params)).error).toBeUndefined();
   const count = f.calls.length;
   for (const params of [
@@ -285,7 +286,7 @@ test("a phone creates a workspace in the background from repos cloned on this Ma
   expect((await f.request("workspace.create", create)).result.workspace.id).toBe("n");
   expect((await f.request("workspace.create", { ...create, repos: ["api"] })).error).toBe("Not cloned on this Mac: api");
   expect(f.calls.filter(method => method === "workspace.create")).toHaveLength(1);
-  expect((await f.request("workspace.create", { ...create, ultracode: true })).error).toBeUndefined();
+  for (const more of [{ ultracode: true }, { agent: "vibe", model: "devstral" }]) expect((await f.request("workspace.create", { ...create, ...more })).error).toBeUndefined();
   for (const params of [
     { ...create, background: false }, { ...create, repos: [] }, { ...create, prompt: " " }, { ...create, prompt: "x".repeat(16_001) },
     { ...create, parent: "w" }, { ...create, workspace_share: "s" }, { ...create, explore: true }, { ...create, design: {} },
