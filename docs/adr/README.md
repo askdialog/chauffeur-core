@@ -257,11 +257,11 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Search by meaning is turned on in one click](search-by-meaning-in-one-click.md) | 2026-12-28 | accepted |
 | [Settings in nine pages without tabs, what few people change folded](settings-in-nine-pages.md) | 2026-12-28 | accepted |
 | [What is typed stays as typed](what-is-typed-stays-as-typed.md) | 2026-12-29 | accepted |
-| [A page Chauffeur serves keeps its sandbox wherever it is opened, and opens its own folder only](a-page-keeps-its-sandbox-and-its-folder.md) | 2026-12-30 | proposed, awaiting Justin |
-| [The agents' browser opens the web only, and giving a page local files always asks](agents-browser-opens-the-web-only.md) | 2026-12-30 | proposed, awaiting Justin |
+| [A page Chauffeur serves keeps its sandbox wherever it is opened, and opens its own folder only](a-page-keeps-its-sandbox-and-its-folder.md) | 2026-12-30 | accepted |
+| [The agents' browser opens the web only, and giving a page local files always asks](agents-browser-opens-the-web-only.md) | 2026-12-30 | accepted |
 | [An agent gives no chat more rights than its own has](agents-never-raise-their-rights.md) | 2026-12-30 | accepted |
-| [An exploration prepares no command that runs outside its sandbox](an-exploration-prepares-no-command.md) | 2026-12-30 | proposed, awaiting Justin |
-| [What is imported from someone else brings no instructions for the agent](an-imported-design-brings-no-instructions.md) | 2026-12-30 | proposed, awaiting Justin |
-| [An update of the Mac app is installed only when the same team signed it](an-update-is-signed-by-the-same-team.md) | 2026-12-30 | proposed, awaiting Justin |
+| [An exploration prepares no command that runs outside its sandbox](an-exploration-prepares-no-command.md) | 2026-12-30 | accepted |
+| [What is imported from someone else brings no instructions for the agent](an-imported-design-brings-no-instructions.md) | 2026-12-30 | accepted |
+| [An update of the Mac app is installed only when the same team signed it](an-update-is-signed-by-the-same-team.md) | 2026-12-30 | accepted |
 | [The phones' pairing page opens from the Chauffeur app only](pairing-page-opens-from-the-app.md) | 2026-12-30 | accepted |
 | [Without a share service, sharing leaves no trace](sharing-hidden-without-a-service.md) | 2026-12-30 | accepted |

@@ -1,7 +1,7 @@
 # An exploration prepares no command that runs outside its sandbox
 
 - **Date:** 2026-12-30
-- **Status:** proposed, awaiting Justin
+- **Status:** accepted
 
 ## Context
 

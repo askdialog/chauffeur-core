@@ -1,7 +1,7 @@
 # The agents' browser opens the web only, and giving a page local files always asks
 
 - **Date:** 2026-12-30
-- **Status:** proposed, awaiting Justin
+- **Status:** accepted
 
 ## Context
 

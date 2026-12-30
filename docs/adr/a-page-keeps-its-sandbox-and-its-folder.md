@@ -1,7 +1,7 @@
 # A page Chauffeur serves keeps its sandbox wherever it is opened, and opens its own folder only
 
 - **Date:** 2026-12-30
-- **Status:** proposed, awaiting Justin
+- **Status:** accepted
 
 ## Context
 

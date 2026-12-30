@@ -1,7 +1,7 @@
 # An update of the Mac app is installed only when the same team signed it
 
 - **Date:** 2026-12-30
-- **Status:** proposed, awaiting Justin
+- **Status:** accepted
 
 ## Context
 

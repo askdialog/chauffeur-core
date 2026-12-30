@@ -1,7 +1,7 @@
 # What is imported from someone else brings no instructions for the agent
 
 - **Date:** 2026-12-30
-- **Status:** proposed, awaiting Justin
+- **Status:** accepted
 
 ## Context
 
