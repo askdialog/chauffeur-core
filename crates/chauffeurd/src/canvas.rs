@@ -1,14 +1,16 @@
 //! A design chat's canvas (story 47): `canvas.json` read from its folder, and the screens served
 //! on an origin of their own (a second listener on 127.0.0.1), never the daemon's or the app's.
 //! The same listener serves an export's page to Chrome, once (design_export.rs), and the
-//! workspace's HTML files for the Files tab's preview, with the files they load.
+//! workspace's HTML files for the Files tab's preview, with the files they load. Whatever opens a
+//! page, it stays sandboxed, and its address opens the files of its own folder only
+//! (docs/adr/a-page-keeps-its-sandbox-and-its-folder.md).
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use axum::Router;
 use axum::extract::{Path as UrlPath, RawQuery, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine;
@@ -18,6 +20,7 @@ pub use chauffeur_design::{
 use chauffeur_design::{encode_segment, screen_file};
 use chauffeur_protocol::client::{CanvasResult, DesignResource, DesignResourceParams};
 use chauffeur_protocol::model::ChatKind;
+use sha2::{Digest, Sha256};
 use std::os::unix::fs::MetadataExt;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -39,16 +42,19 @@ const PASSAGES_SCRIPT: &str = include_str!("html_passages.js");
 
 /// What a screen may load: anything over https (CDNs, fonts), its own files, inline code; never
 /// plain http, so never localhost (the daemon, the user's dev servers). Only the app may frame it.
-const SCREEN_CSP: &str = "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; \
+/// A screen is its author's code: opened by itself, outside the app's frame (in the user's browser,
+/// pictured, exported), it keeps the frame's sandbox, hence an opaque origin.
+const SCREEN_CSP: &str = "sandbox allow-scripts allow-forms; \
+default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; \
 connect-src 'self' https:; form-action 'none'; base-uri 'self'; frame-ancestors tauri://localhost \
 http://tauri.localhost https://tauri.localhost http://localhost:* http://127.0.0.1:*";
 
-/// Added for a screen the app pictures in an offscreen web view (`snapshot=1`, story 47): opened
-/// there as a page of its own, it keeps the opaque origin and the limits of its canvas frame.
-const SNAPSHOT_SANDBOX: &str = "sandbox allow-scripts allow-forms";
+/// The `sandbox` of the frames of the pages made here (exports, downloads), as the app's.
+pub(crate) const FRAME_SANDBOX: &str = "allow-scripts allow-forms";
 
-/// The screens' listener: its port once bound, and the secret every URL starts with, drawn at
-/// each daemon start and handed out only by the authenticated `design.canvas`.
+/// The screens' listener: its port once bound, and the secret drawn at each daemon start that the
+/// key in every URL is made from. The secret itself is never given out; a URL is, by authenticated
+/// calls only (`design.canvas`, `files.read`, `deck.read`).
 pub struct DesignServer {
     secret: String,
     port: OnceLock<u16>,
@@ -73,12 +79,31 @@ impl Default for DesignServer {
 }
 
 impl DesignServer {
+    /// The key of one folder of a workspace, in the address of each of its files. A page reads its
+    /// own address, so it holds this key, which opens that folder and no other.
+    fn key(&self, kind: &str, workspace: &str, folder: &str) -> String {
+        let mut hash = Sha256::new();
+        for part in [&self.secret, kind, workspace, folder] {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part);
+        }
+        hex::encode(&hash.finalize()[..16])
+    }
+
+    fn screens_key(&self, workspace: &str, chat: &str) -> String {
+        self.key("screens", workspace, chat)
+    }
+
+    fn files_key(&self, workspace: &str, folder: &str) -> String {
+        self.key("files", workspace, folder)
+    }
+
     /// Where a chat's screens are served, ending with `/`; none before the listener is up.
     pub fn base_url(&self, workspace_id: &str, chat_id: &str) -> Option<String> {
         let port = self.port.get()?;
         Some(format!(
             "http://127.0.0.1:{port}/{}/{}/{}/",
-            self.secret,
+            self.screens_key(workspace_id, chat_id),
             encode_segment(workspace_id),
             encode_segment(chat_id)
         ))
@@ -89,10 +114,10 @@ impl DesignServer {
     /// listener is up.
     pub fn file_url(&self, workspace_id: &str, path: &str) -> Option<String> {
         let port = self.port.get()?;
+        let key = self.files_key(workspace_id, &Folders::of(path)?.own);
         let path = path.split('/').map(encode_segment).collect::<Vec<_>>();
         Some(format!(
-            "http://127.0.0.1:{port}/files/{}/{}/{}",
-            self.secret,
+            "http://127.0.0.1:{port}/files/{key}/{}/{}",
             encode_segment(workspace_id),
             path.join("/")
         ))
@@ -124,14 +149,49 @@ impl DesignServer {
         let _ = daemon.designs.port.set(port);
         tracing::info!(port, "design screens served");
         let router = Router::new()
-            .route("/{secret}/{workspace}/{chat}/{*file}", get(screen_handler))
+            .route("/{key}/{workspace}/{chat}/{*file}", get(screen_handler))
             .route("/export/{token}", get(export_page_handler))
-            .route("/files/{secret}/{workspace}/{*path}", get(file_handler))
+            .route("/files/{key}/{workspace}/{*path}", get(file_handler))
             .with_state(daemon.clone());
         axum::serve(listener, router)
             .with_graceful_shutdown(daemon.shutdown.clone().cancelled_owned())
             .await?;
         Ok(())
+    }
+}
+
+/// The folders a file of the workspace lies in, as `files.read` names them.
+struct Folders {
+    /// The one a page's address opens: a design's or a deliverable's, which stands alone, else
+    /// `root`.
+    own: String,
+    /// Its repo, or the notes. The address of a page lying straight there opens all it holds.
+    root: String,
+}
+
+impl Folders {
+    fn of(path: &str) -> Option<Folders> {
+        let parts: Vec<&str> = Path::new(path)
+            .components()
+            .map(|part| match part {
+                Component::Normal(part) => part.to_str(),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        let root = parts.first()?.to_string();
+        let own = match parts.as_slice() {
+            [crate::paths::NOTES_DIR, kind, folder, _, ..]
+                if [crate::paths::DESIGNS_DIR, crate::versions::ARTIFACTS_DIR].contains(kind) =>
+            {
+                format!("{root}/{kind}/{folder}")
+            }
+            _ => root.clone(),
+        };
+        Some(Folders { own, root })
+    }
+
+    fn stands_alone(&self) -> bool {
+        self.own != self.root
     }
 }
 
@@ -278,11 +338,11 @@ async fn read_resource(
 
 async fn screen_handler(
     State(daemon): State<std::sync::Arc<Daemon>>,
-    UrlPath((secret, workspace, chat, file)): UrlPath<(String, String, String, String)>,
+    UrlPath((key, workspace, chat, file)): UrlPath<(String, String, String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
     let not_found = || (StatusCode::NOT_FOUND, "not found").into_response();
-    if secret != daemon.designs.secret {
+    if key != daemon.designs.screens_key(&workspace, &chat) {
         return not_found();
     }
     let Some(path) = design_file(&daemon, &workspace, &chat, &file) else {
@@ -299,22 +359,31 @@ async fn screen_handler(
         bytes.extend_from_slice(CAPTURE_SCRIPT.as_bytes());
         bytes.extend_from_slice(b"</script>\n");
     }
-    let csp = if asks(query.as_deref(), "snapshot=1") {
-        format!("{SCREEN_CSP}; {SNAPSHOT_SANDBOX}")
-    } else {
-        SCREEN_CSP.to_string()
-    };
-    (
+    served(&path, media_type, bytes, true)
+}
+
+/// A page, or a file it loads. `own`: it lies in the folder the page's address opens, so the page
+/// may read it (a font, a mask, a module, data), which its opaque origin has a browser check; but
+/// the comments on it, its readers' words.
+fn served(path: &Path, media_type: &'static str, bytes: Vec<u8>, own: bool) -> Response {
+    let mut response = (
         [
             (header::CONTENT_TYPE, media_type),
-            (header::CONTENT_SECURITY_POLICY, csp.as_str()),
+            (header::CONTENT_SECURITY_POLICY, SCREEN_CSP),
             (header::CACHE_CONTROL, "no-store"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::REFERRER_POLICY, "no-referrer"),
         ],
         bytes,
     )
-        .into_response()
+        .into_response();
+    if own && !path.ends_with(crate::comments::FILE) {
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
+    }
+    response
 }
 
 /// A file of the workspace's repos or notes, resolved as `files.read` resolves it (no `..`, no
@@ -323,11 +392,15 @@ async fn screen_handler(
 /// the daemon's origin.
 async fn file_handler(
     State(daemon): State<std::sync::Arc<Daemon>>,
-    UrlPath((secret, workspace, path)): UrlPath<(String, String, String)>,
+    UrlPath((key, workspace, path)): UrlPath<(String, String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
     let not_found = || (StatusCode::NOT_FOUND, "not found").into_response();
-    if secret != daemon.designs.secret {
+    let Some(folders) = Folders::of(&path) else {
+        return not_found();
+    };
+    let own = folders.stands_alone() && key == daemon.designs.files_key(&workspace, &folders.own);
+    if !own && key != daemon.designs.files_key(&workspace, &folders.root) {
         return not_found();
     }
     // Moved to another machine: the page and what it loads are read there.
@@ -362,17 +435,7 @@ async fn file_handler(
         bytes.extend_from_slice(DELIVERABLE_FIT_SCRIPT.as_bytes());
         bytes.extend_from_slice(b"</script>\n");
     }
-    (
-        [
-            (header::CONTENT_TYPE, media_type),
-            (header::CONTENT_SECURITY_POLICY, SCREEN_CSP),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (header::REFERRER_POLICY, "no-referrer"),
-        ],
-        bytes,
-    )
-        .into_response()
+    served(Path::new(&path), media_type, bytes, own)
 }
 
 /// A file of the workspace as the Files tab's preview serves it: its type by extension, its bytes
@@ -414,8 +477,8 @@ async fn remote_workspace_file(
     (bytes.len() as u64 <= chauffeur_design::MAX_FILE_BYTES).then(|| (media_type, bytes.to_vec()))
 }
 
-/// An export's page, once: the screens it frames come from their own URLs, so the page itself
-/// carries no policy of its own.
+/// An export's page, once: the screens it frames come from their own URLs, sandboxed, so the page
+/// itself carries no policy of its own.
 async fn export_page_handler(
     State(daemon): State<std::sync::Arc<Daemon>>,
     UrlPath(token): UrlPath<String>,
@@ -462,7 +525,7 @@ fn with_passages(html: &[u8], channel: &str) -> Vec<u8> {
     [&html[..split], &script, &html[split..]].concat()
 }
 
-/// Whether a screen's URL has `pair` (`capture=1`, `snapshot=1`) among its query parameters.
+/// Whether a screen's URL has `pair` (`capture=1`) among its query parameters.
 fn asks(query: Option<&str>, pair: &str) -> bool {
     query.is_some_and(|q| q.split('&').any(|p| p == pair))
 }

@@ -11771,18 +11771,8 @@ async fn a_design_chats_screens_are_served_on_their_own_origin_and_nothing_else(
         csp.contains("frame-ancestors") && !csp.contains("http:;"),
         "{csp}"
     );
-    assert!(!csp.contains("sandbox"), "{csp}");
     assert_eq!(screen.headers()["content-type"], "text/html; charset=utf-8");
     assert_eq!(screen.text().await.unwrap(), "<p>empty</p>");
-    // Pictured by the app as a page of its own, a screen keeps its frame's sandbox.
-    let pictured = http.get(format!("{url}?snapshot=1")).send().await.unwrap();
-    let csp = pictured.headers()["content-security-policy"]
-        .to_str()
-        .unwrap();
-    assert!(
-        csp.ends_with("; sandbox allow-scripts allow-forms"),
-        "{csp}"
-    );
 
     // Nothing but the chat's own screen files, under the right secret.
     let base = url.trim_end_matches("sign%20in/empty.html");
@@ -11913,8 +11903,9 @@ async fn a_workspaces_html_file_is_previewed_on_the_screens_origin_with_its_file
         page.text().await.unwrap(),
         "<link rel=stylesheet href=style.css><p>hi</p>"
     );
-    // The files it loads by relative URLs come along, the notes' pages too.
+    // The files it loads by relative URLs come along; the notes' pages have an address of their own.
     let base = url.trim_end_matches("repo-a/site%20page/index.html");
+    let report_url = preview_url(read(".chauffeur/report.html").await.unwrap()).unwrap();
     let css = http
         .get(format!("{base}repo-a/site%20page/style.css"))
         .send()
@@ -11922,16 +11913,12 @@ async fn a_workspaces_html_file_is_previewed_on_the_screens_origin_with_its_file
         .unwrap();
     assert_eq!(css.status(), 200);
     assert_eq!(css.headers()["content-type"], "text/css; charset=utf-8");
-    let report = http
-        .get(format!("{base}.chauffeur/report.html"))
-        .send()
-        .await
-        .unwrap();
+    let report = http.get(&report_url).send().await.unwrap();
     assert_eq!(report.text().await.unwrap(), "<h1>Report</h1>");
     // The deliverable reader asks for the script that fits a document to its frame; the file
     // itself never gets it.
     let fitted = http
-        .get(format!("{base}.chauffeur/report.html?fit=1"))
+        .get(format!("{report_url}?fit=1"))
         .send()
         .await
         .unwrap()

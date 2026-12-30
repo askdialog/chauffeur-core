@@ -4,9 +4,9 @@
 //! (`position: fixed`, `will-change`, `backdrop-filter`, a transform animation, a 3D transform)
 //! at 100% and lets the GPU shrink that bitmap, which blurs it. A WKWebView snapshot paints the
 //! page again at the size asked, so the canvas shows these pictures in place of its frames. The
-//! pages load in a few offscreen web views, reused because each one costs a WebContent process,
-//! with `snapshot=1` so that the daemon sandboxes them as the canvas's frames are. Elsewhere the
-//! commands refuse and the canvas keeps its live frames.
+//! pages load in a few offscreen web views, reused because each one costs a WebContent process;
+//! the daemon serves them sandboxed, as the canvas's frames are. Elsewhere the commands refuse and
+//! the canvas keeps its live frames.
 
 #[cfg(target_os = "macos")]
 use std::time::Duration;
@@ -101,9 +101,8 @@ fn job(url: &str, width: f64, height: f64, rect: Rect, pixels: f64) -> Result<Jo
     if pixels * pixels * rect.height / rect.width > MAX_PIXELS {
         return Err(format!("refusing to picture {url}: too many pixels"));
     }
-    let separator = if url.contains('?') { '&' } else { '?' };
     Ok(Job {
-        url: format!("{url}{separator}snapshot=1"),
+        url: url.to_string(),
         width,
         height,
         rect,
@@ -472,21 +471,6 @@ mod tests {
             width,
             height,
         }
-    }
-
-    #[test]
-    fn a_screen_is_loaded_sandboxed_for_its_picture() {
-        let framed = job(URL, 1440.0, 900.0, whole(1440.0, 900.0), 864.0).unwrap();
-        assert_eq!(framed.url, format!("{URL}&snapshot=1"));
-        let bare = job(
-            "http://127.0.0.1:4100/a.html",
-            390.0,
-            844.0,
-            whole(390.0, 844.0),
-            390.0,
-        )
-        .unwrap();
-        assert_eq!(bare.url, "http://127.0.0.1:4100/a.html?snapshot=1");
     }
 
     #[test]
