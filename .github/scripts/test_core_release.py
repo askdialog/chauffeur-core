@@ -141,6 +141,8 @@ class CoreReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'source'):
                 core.publish('0.37.0', 'a' * 40, Path('notes.md'))
 
+    @unittest.skipUnless((ROOT / '.github/workflows/build-core.yml').is_file(),
+                         'an edition built from Core packages itself with its own workflow')
     def test_only_desktop_builds_outside_pull_requests_receive_defaults(self):
         workflow = (ROOT / '.github/workflows/build-core.yml').read_text()
         self.assertIn('CORE_DEFAULTS:\n        required: false', workflow)
