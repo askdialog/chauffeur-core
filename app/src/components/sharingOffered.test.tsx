@@ -6,6 +6,7 @@ import type { ChatInfo, IdentityState, WorkspaceInfo } from "@chauffeur/protocol
 import { act } from "react";
 import type { ChatView } from "@/lib/chat";
 import { domTest } from "@/test/dom";
+import { repo } from "@/test/repos";
 
 const file = import.meta.path;
 const who = (can_share: boolean): IdentityState => ({ email: null, team_domain: null, member: false, can_sign_in: true, can_share });
@@ -128,15 +129,53 @@ domTest("a design's canvas, whose questions are for the people it is shared with
   } finally { call.mockRestore(); }
 });
 
-domTest("a new workspace: what it imports, and a share's link opened from outside", file, async ({ render, click, fill }) => {
+domTest("the + of a workspace's chats", file, async ({ render, until }) => {
+  const { client, useApp } = await import("@/state/app");
+  const { WorkspaceSession } = await import("@/state/session");
+  const { ChatPanel } = await import("./chat/ChatPanel");
+  const chat = { ...design, kind: "chat" } as ChatInfo;
+  const call = spyOn(client, "call").mockImplementation((async (method: string) => (method === "chat.list" ? { chats: [chat] } : {})) as never);
+  useApp.setState({ connection: { status: "open", daemonVersion: "test" }, workspaces: { w1: workspace }, chats: { d1: chat }, selectedChat: { w1: "d1" } });
+  const session = new WorkspaceSession("w1");
+  const offers = async () => {
+    await act(async () => document.querySelector<HTMLElement>('[data-testid="new-chat-menu"]')!.click());
+    const items = [...document.querySelectorAll('[role="menuitem"]')].map((one) => one.textContent ?? "");
+    await act(async () => void document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    return items.map((item) => item.replace(/An agent.*|A design.*/, "").trim());
+  };
+  try {
+    await known(false);
+    await render(<ChatPanel workspace={workspace} session={session} />);
+    await until(() => document.querySelector('[data-testid="new-chat-menu"]') !== null);
+    expect((await offers()).filter((item) => /shar/i.test(item))).toEqual([]);
+    expect(said()).toEqual([]);
+    await known(true);
+    expect((await offers()).filter((item) => /shar/i.test(item))).toHaveLength(1);
+  } finally {
+    session.close();
+    call.mockRestore();
+  }
+});
+
+/** The new workspace's form over a daemon that lists one repo. */
+async function form() {
   const { client, openCreate, useApp } = await import("@/state/app");
   const { CreateWorkspaceDialog } = await import("./CreateWorkspaceDialog");
+  useApp.setState({ sections: [], workspaces: {}, chats: {}, models: [], loadout: [], repos: [repo("shop-web", true)] });
   const call = spyOn(client, "call").mockImplementation((async (method: string) => {
-    if (method === "repos.list") return { repos: [], default_repos: [], source: "local", error: null };
     if (method === "settings.get") return { linear: { enabled: false }, workspaces: {} };
+    if (method === "commands.list") return { commands: [] };
+    if (method === "workspace.share_preview") return { title: "Shop", owner: { name: "Alice", email: "alice@x.example" }, chats: 1, notes: 0 };
+    if (method === "workspace.create") return { workspace, chat: null };
     return {};
   }) as never);
-  const kind = (name: string) => click(`[data-testid="kind-${name}"]`);
+  const asked = (method: string) => call.mock.calls.filter(([name]) => name === method).map(([, params]) => params as Record<string, unknown>);
+  return { CreateWorkspaceDialog, asked, call, openCreate };
+}
+const create = () => document.querySelector<HTMLButtonElement>('[data-testid="create-workspace"]')!;
+
+domTest("a new workspace, and what it can import", file, async ({ render, click, fill }) => {
+  const { CreateWorkspaceDialog, asked, call, openCreate } = await form();
   const imports = () => ["import-workspace-button", "import-workspace-link", "import-design-button"].filter((id) => document.querySelector(`[data-testid="${id}"]`));
   try {
     await known(true);
@@ -147,20 +186,54 @@ domTest("a new workspace: what it imports, and a share's link opened from outsid
     expect(imports()).toEqual([]);
     expect(said()).toEqual([]);
 
-    // A public Claude artifact needs no share service.
-    await kind("design");
+    // A public Claude artifact needs no share service; the link of a shared design is refused.
+    await click('[data-testid="kind-design"]');
     await click('[data-testid="import-design-button"]');
     expect(said()).toEqual([]);
     await fill('[data-testid="import-design-link"]', "https://design.example.com/s/0123456789abcdef0123456789abcdef");
-    expect(said()).toEqual([]);
     expect(document.body.textContent).toContain("Paste a public Claude artifact link");
-    await act(async () => openCreate(false));
+    await act(async () => create().click());
+    expect(document.querySelector('[data-testid="create-error"]')?.textContent).toBe("Paste a public Claude artifact link, or close the import.");
+    expect(said()).toEqual([]);
+    expect(asked("workspace.create")).toEqual([]);
+  } finally { call.mockRestore(); }
+});
 
-    // Someone who has a share service sent the link.
-    const link = "https://share.example.com/w/0123456789abcdef0123456789abcdef";
+domTest("the link of a shared workspace, opened from outside, is imported or holds the creation", file, async ({ render, click, until }) => {
+  const { CreateWorkspaceDialog, asked, call, openCreate } = await form();
+  const link = "https://share.example.com/w/0123456789abcdef0123456789abcdef";
+  const { useApp } = await import("@/state/app");
+  const signedIn = (can_share: boolean) => act(async () => useApp.setState({ identity: { ...who(can_share), email: "me@x.example" } }));
+  // Longer than the form waits before it reads a share.
+  const aMoment = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 400))));
+  const submitted = async () => {
+    await act(async () => create().click());
+    await act(async () => void document.querySelector('[data-testid="first-prompt"]')?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true })));
+    return asked("workspace.create");
+  };
+  try {
+    await render(<CreateWorkspaceDialog />);
     await act(async () => openCreate(true, false, null, link));
+    await until(() => document.querySelector('[data-repo-chip="shop-web"]') !== null);
+    // Before the daemon said: nothing is promised, nothing is created without it.
+    await aMoment();
+    expect([said(), asked("workspace.share_preview"), await submitted()]).toEqual([[], [], []]);
+    // No service: said, and held until the import is closed.
+    await signedIn(false);
+    await aMoment();
     expect(said()).toEqual(["This version of Chauffeur does not import shared workspaces. Open the link in your browser to read this one."]);
-    expect(call.mock.calls.some(([method]) => method === "workspace.share_preview")).toBe(false);
-    expect(useApp.getState().createOpen).toBe(true);
+    expect([asked("workspace.share_preview"), await submitted()]).toEqual([[], []]);
+    // A service: read, then imported.
+    await signedIn(true);
+    await until(() => document.querySelector('[data-testid="share-preview"]') !== null);
+    expect((await submitted())[0]).toMatchObject({ workspace_share: link, repos: ["shop-web"] });
+
+    await act(async () => openCreate(true, false, null, link));
+    await signedIn(false);
+    await until(() => document.querySelector('[data-repo-chip="shop-web"]') !== null);
+    await click('[aria-label="Do not import"]');
+    const before = asked("workspace.create").length;
+    await act(async () => create().click());
+    expect(asked("workspace.create").slice(before)).toMatchObject([{ workspace_share: undefined, repos: ["shop-web"] }]);
   } finally { call.mockRestore(); }
 });

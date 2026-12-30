@@ -482,7 +482,9 @@ impl Shares {
     fn state_of(&self, chat_id: &str) -> DesignShareState {
         let links = self.links.lock().unwrap();
         let link = links.get(chat_id);
-        let row = self.d().store.design_share(chat_id).ok().flatten();
+        let configured = self.base_url().is_some();
+        // Without a service, a share made when there was one is out of reach: as none.
+        let row = (self.d().store.design_share(chat_id).ok().flatten()).filter(|_| configured);
         let linked = row
             .as_ref()
             .is_some_and(|r| r.stopped_at.is_none() && r.linked);
@@ -508,7 +510,7 @@ impl Shares {
         });
         DesignShareState {
             chat: chat_id.to_string(),
-            configured: self.base_url().is_some(),
+            configured,
             email: self.email(),
             share,
             connection: link

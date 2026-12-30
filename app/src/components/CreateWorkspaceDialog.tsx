@@ -247,14 +247,16 @@ function CreateForm({ onClose }: { onClose: () => void }) {
     repoChoice.removeTicket(identifier);
   };
 
-  const shareLink = canShare && importing && kind !== "design" ? workspaceShare.trim() : "";
+  const shareLink = importing && kind !== "design" ? workspaceShare.trim() : "";
+  // Imported or not at all: the creation never leaves it out without a word.
+  const holdsLink = shareLink !== "" && !canShare;
   const designLink = importingDesign && kind === "design" ? designShare.trim() : "";
   const claudeImport = isClaudeArtifactLink(designLink);
   const sharedDesign = canShare && isDesignShareLink(designLink);
   const [claudeReadyLink, setClaudeReadyLink] = useState("");
 
   const submit = async () => {
-    if (creating || rulePending) return;
+    if (creating || rulePending || holdsLink) return;
     if (attachments.reading > 0) {
       setError({ message: "The images are still loading.", created: false, branch: null });
       return;
@@ -435,8 +437,8 @@ function CreateForm({ onClose }: { onClose: () => void }) {
             variant="primary"
             onClick={submit}
             busy={creating}
-            disabled={rulePending || reposPending || (noRepo && !designChat) || !!sectionField.problem || (claudeImport && claudeReadyLink !== designLink)}
-            title={reposPending ? "Listing the repos…" : noRepo && !designChat ? "Pick at least one repo" : sectionField.problem?.reason}
+            disabled={rulePending || holdsLink || reposPending || (noRepo && !designChat) || !!sectionField.problem || (claudeImport && claudeReadyLink !== designLink)}
+            title={holdsLink ? "Close the import to create a workspace without it" : reposPending ? "Listing the repos…" : noRepo && !designChat ? "Pick at least one repo" : sectionField.problem?.reason}
             data-testid="create-workspace"
           >
             {label} <Kbd>{kbd("⌘↵")}</Kbd>
@@ -486,9 +488,9 @@ function CreateForm({ onClose }: { onClose: () => void }) {
               }}
               testId="import-workspace-link"
             >
-              {noShareService ? (
-                // Only a link opened from outside gets here.
-                <span className="text-faint">This version of Chauffeur does not import shared workspaces. Open the link in your browser to read this one.</span>
+              {!canShare ? (
+                // Only a link opened from outside gets here, before the daemon said or without a service.
+                noShareService && <span className="text-faint">This version of Chauffeur does not import shared workspaces. Open the link in your browser to read this one.</span>
               ) : !workspaceShare.trim() ? (
                 <span className="text-faint">Paste the link a colleague shared: its conversations and notes are copied into new chats.</span>
               ) : !isWorkspaceShareLink(workspaceShare) ? (

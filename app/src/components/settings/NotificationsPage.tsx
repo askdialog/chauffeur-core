@@ -33,14 +33,19 @@ export function HowMuch() {
   );
 }
 
-export const howMuchText = (prefs: Parameters<typeof levelOf>[0]) => LEVEL_TEXT[levelOf(prefs)].hint;
+/** When the user is told, in a sentence. Nobody writes to them without a share service. */
+export function useHowMuchText(): string {
+  const level = levelOf(useDesktopNotifications());
+  const canShare = useSharingOffered();
+  return level === "balanced" && !canShare ? "When an agent waits for you or fails." : LEVEL_TEXT[level].hint;
+}
 
 function WhenToTell() {
   const prefs = useDesktopNotifications();
   const permission = useBannerPermission();
   const { apart } = useSettings();
   return (
-    <Row id="notify-banners" hint={howMuchText(prefs)} below={!apart && prefs.banners && permission && <BannerPermissionRow />}>
+    <Row id="notify-banners" hint={useHowMuchText()} below={!apart && prefs.banners && permission && <BannerPermissionRow />}>
       <HowMuch />
     </Row>
   );
