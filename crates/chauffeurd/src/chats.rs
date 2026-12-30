@@ -5109,7 +5109,7 @@ impl ChatManager {
     }
 
     /// The agent's `delegate` tool (story 49): a delegated chat gets the task, a new one in the
-    /// parent's workspace (its agent asked, the parent's permission mode) or one the parent
+    /// parent's workspace (its agent asked, no more rights than the parent has) or one the parent
     /// started earlier, idle. Returns once the task is delivered; `tool_delegate_wait` waits for
     /// the answer.
     pub async fn tool_delegate(&self, params: ToolDelegateParams) -> Result<ToolDelegateStarted> {
@@ -5154,7 +5154,7 @@ impl ChatManager {
                         model: choice.model,
                         effort: choice.effort,
                         fast: Some(choice.fast),
-                        permission_mode: Some(parent.permission_mode),
+                        permission_mode: Some(crate::agent_rights::lasting_mode(&parent)),
                         prompt: Some(prompt.to_string()),
                         ..Default::default()
                     },

@@ -20,7 +20,12 @@ export type RegistryEvent = { "type": "extensions_changed", extensions: Array<Ex
 /**
  * The run version's completion policy evaluated when this event occurred.
  */
-routine_notification?: RoutineNotification, routine: RoutineInfo, } | { "type": "routine_removed", routine_id: string, } | { "type": "routine_suggestions_changed", find: RoutineFindInfo, } | { "type": "workspace_removed", workspace_id: string, slug: string, error: string | null, } | { "type": "chat_removed", workspace_id: string, chat_id: string, } | { "type": "idle_reminder", workspace_ids: Array<string>, } | { "type": "weekly_review_ready", week: string, } | { "type": "reviews_changed" } | { "type": "remote_trust_changed" } | { "type": "worker_stop_changed" } | { "type": "transfer_ended", transfer: TransferInfo, } | { "type": "account_changed", agent: AgentKind, account: AccountStatus, 
+routine_notification?: RoutineNotification, routine: RoutineInfo, } | { "type": "routine_removed", routine_id: string, } | { "type": "routine_suggestions_changed", find: RoutineFindInfo, } | { "type": "workspace_removed", workspace_id: string, slug: string, error: string | null, } | { "type": "chat_removed", workspace_id: string, chat_id: string, } | { "type": "idle_reminder", workspace_ids: Array<string>, } | { "type": "weekly_review_ready", week: string, } | { "type": "reviews_changed" } | { "type": "remote_trust_changed", 
+/**
+ * The phone just approved, for the app to tell the user: its name and the end of its
+ * identity, as the pairing page lists it.
+ */
+added?: string, } | { "type": "worker_stop_changed" } | { "type": "transfer_ended", transfer: TransferInfo, } | { "type": "account_changed", agent: AgentKind, account: AccountStatus, 
 /**
  * Why it is signed out, as the agent said.
  */

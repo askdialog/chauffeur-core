@@ -153,7 +153,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A chat's images are saved to Downloads by the desktop shell](attachments-saved-to-downloads.md) | 2026-11-13 | accepted |
 | [A shared markdown file can carry the files it links to, on the same link](share-linked-files.md) | 2026-11-13 | accepted |
 | [Brands give decks and documents one look, shared by link](brands.md) | 2026-11-14 | accepted |
-| [A child workspace's requests reach its parent, where the user or the parent's agent answers them](child-questions-reach-the-parent.md) | 2026-11-14 | accepted; where they show while the Tasks view is beside the parent's chat superseded by [tasks-replace-the-board-tab](tasks-replace-the-board-tab.md) |
+| [A child workspace's requests reach its parent, where the user or the parent's agent answers them](child-questions-reach-the-parent.md) | 2026-11-14 | accepted; where they show while the Tasks view is beside the parent's chat superseded by [tasks-replace-the-board-tab](tasks-replace-the-board-tab.md); what the parent's agent may answer narrowed by [agents-never-raise-their-rights](agents-never-raise-their-rights.md) |
 | [Deliverables keep their versions](deliverable-versions.md) | 2026-11-14 | accepted |
 | [Reviews has an overview, evidence and dated recommendation follow-up](reviews-interface.md) | 2026-11-14 | superseded by [review-proposals-in-the-inbox](review-proposals-in-the-inbox.md) |
 | [Reviews learn across days and follow their recommendations](reviews-learn-across-days.md) | 2026-11-14 | accepted; "one to three experiments" as what the screen shows, and "analysis only" (no code changes or agent delegation), superseded by [reviews-subjects-and-decisions](reviews-subjects-and-decisions.md) |
@@ -257,4 +257,6 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Search by meaning is turned on in one click](search-by-meaning-in-one-click.md) | 2026-12-28 | accepted |
 | [Settings in nine pages without tabs, what few people change folded](settings-in-nine-pages.md) | 2026-12-28 | accepted |
 | [What is typed stays as typed](what-is-typed-stays-as-typed.md) | 2026-12-29 | accepted |
+| [An agent gives no chat more rights than its own has](agents-never-raise-their-rights.md) | 2026-12-30 | accepted |
+| [The phones' pairing page opens from the Chauffeur app only](pairing-page-opens-from-the-app.md) | 2026-12-30 | accepted |
 | [Without a share service, sharing leaves no trace](sharing-hidden-without-a-service.md) | 2026-12-30 | accepted |

@@ -19,6 +19,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
 
+use crate::cloud_process::NativeProcessPin;
 use crate::{Daemon, Error, Result};
 
 type Pending =
@@ -32,12 +33,15 @@ pub struct Sidecar {
     /// Every sidecar this daemon started, dead ones included: an agent process may outlive its
     /// sidecar, and is told from the user's by descending from one (`access::is_agent`).
     pids: std::sync::Mutex<Vec<u32>>,
+    /// The process that each chat's last session runs in, by chat: what the agent's commands
+    /// descend from (`access::chat_of`).
+    sessions: std::sync::Mutex<HashMap<String, NativeProcessPin>>,
 }
 
 struct Process {
     /// The sidecar's pid, which is also its process group's (`process_group(0)`).
     pid: Option<u32>,
-    pin: Option<crate::cloud_process::NativeProcessPin>,
+    pin: Option<NativeProcessPin>,
     generation: String,
     stdin: Mutex<ChildStdin>,
     pending: Pending,
@@ -53,6 +57,7 @@ impl Sidecar {
             process: Mutex::new(None),
             binary: Default::default(),
             pids: Default::default(),
+            sessions: Default::default(),
         }
     }
 
@@ -65,6 +70,20 @@ impl Sidecar {
     /// test does with itself to connect as an agent would.
     pub fn adopt(&self, pid: u32) {
         self.pids.lock().unwrap().push(pid);
+    }
+
+    /// Takes the commands under `process` for those of `chat`'s agent from now on.
+    pub(crate) fn runs_session(&self, chat: &str, process: NativeProcessPin) {
+        self.sessions.lock().unwrap().insert(chat.into(), process);
+    }
+
+    /// The chat whose session runs in the process `pid`.
+    pub(crate) fn chat_run_by(&self, pid: u32) -> Option<String> {
+        // As it is now: an ended session's pid may be another process's.
+        let process = crate::cloud_process::inspect(pid).ok()??;
+        let sessions = self.sessions.lock().unwrap();
+        let (chat, _) = sessions.iter().find(|(_, known)| **known == process)?;
+        Some(chat.clone())
     }
 
     /// Runs `program` as the sidecar from now on: tests give a stand-in that starts no agent.
@@ -299,10 +318,12 @@ impl Sidecar {
                     .and_then(|pid| u32::try_from(pid).ok()),
             ) {
                 // Missing/failed registration leaves uncertainty; it must not replay a successful start.
-                if crate::workspace_launches::register_root(&daemon.store, &launch, parent, pid)
-                    .is_err()
+                match crate::workspace_launches::register_root(&daemon.store, &launch, parent, pid)
                 {
-                    tracing::warn!(launch_id = %launch.id, "native root registration remains uncertain");
+                    Ok(root) => self.runs_session(&launch.chat, root),
+                    Err(_) => {
+                        tracing::warn!(launch_id = %launch.id, "native root registration remains uncertain");
+                    }
                 }
             }
             crate::workspace_launches::acknowledged(&daemon.store, &launch)?;

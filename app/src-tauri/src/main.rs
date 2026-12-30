@@ -81,11 +81,8 @@ fn open_url(url: String) -> Result<(), String> {
 
 /// The phone host stays on Mac loopback. Its window has no Tauri capabilities,
 /// and cannot navigate to a remote site or use the main window's native APIs.
-fn show_mobile_connection(app: &tauri::AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("mobile-connection") {
-        window.show().map_err(|e| e.to_string())?;
-        return window.set_focus().map_err(|e| e.to_string());
-    }
+/// `key` opens its page once: a window already there goes to it again.
+fn show_mobile_connection(app: &tauri::AppHandle, key: &str) -> Result<(), String> {
     let port = std::env::var("CHAUFFEUR_MOBILE_HOST_PORT")
         .map(|value| {
             value
@@ -96,9 +93,12 @@ fn show_mobile_connection(app: &tauri::AppHandle) -> Result<(), String> {
     if port == 0 {
         return Err("Invalid mobile host port".into());
     }
-    let url = format!("http://127.0.0.1:{port}/")
-        .parse()
-        .map_err(|e| format!("{e}"))?;
+    let url = pairing_address(port, key)?;
+    if let Some(window) = app.get_webview_window("mobile-connection") {
+        window.navigate(url).map_err(|e| e.to_string())?;
+        window.show().map_err(|e| e.to_string())?;
+        return window.set_focus().map_err(|e| e.to_string());
+    }
     tauri::WebviewWindowBuilder::new(app, "mobile-connection", tauri::WebviewUrl::External(url))
         .title("Chauffeur · Mobile")
         .inner_size(840.0, 900.0)
@@ -110,12 +110,31 @@ fn show_mobile_connection(app: &tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+fn pairing_address(port: u16, key: &str) -> Result<tauri::Url, String> {
+    if !is_pairing_key(key) {
+        return Err("The phones' page got no valid key: open it again".into());
+    }
+    format!("http://127.0.0.1:{port}/?key={key}")
+        .parse()
+        .map_err(|e| format!("{e}"))
+}
+
+/// 256 bits in base64url, as the daemon gives them (`mobile.pairing_key`).
+fn is_pairing_key(key: &str) -> bool {
+    key.len() == 43
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 fn mobile_navigation_allowed(url: &tauri::Url, port: u16) -> bool {
     url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")
         && url.port() == Some(port)
         && url.path() == "/"
-        && url.query().is_none()
+        && url
+            .query()
+            .is_none_or(|query| query.strip_prefix("key=").is_some_and(is_pairing_key))
         && url.fragment().is_none()
         && url.username().is_empty()
         && url.password().is_none()
@@ -123,14 +142,19 @@ fn mobile_navigation_allowed(url: &tauri::Url, port: u16) -> bool {
 
 #[cfg(test)]
 mod mobile_window_tests {
-    use super::mobile_navigation_allowed;
+    use super::{mobile_navigation_allowed, pairing_address};
+
+    const KEY: &str = "0123456789-abcdefghijklmnopqrstuvwxyz_ABCDE";
 
     #[test]
     fn pairing_window_stays_on_its_exact_loopback_page() {
-        assert!(mobile_navigation_allowed(
-            &"http://127.0.0.1:41241/".parse().unwrap(),
-            41241
-        ));
+        let opened = format!("http://127.0.0.1:41241/?key={KEY}");
+        for address in ["http://127.0.0.1:41241/", &opened] {
+            assert!(
+                mobile_navigation_allowed(&address.parse().unwrap(), 41241),
+                "{address}"
+            );
+        }
         for address in [
             "https://example.com/",
             "http://127.0.0.1:41242/",
@@ -138,6 +162,15 @@ mod mobile_window_tests {
             "http://127.0.0.1:41241/?next=evil",
             "http://user@127.0.0.1:41241/",
             "http://127.0.0.1:41241/#elsewhere",
+            "http://127.0.0.1:41241/?",
+            "http://127.0.0.1:41241/?key=",
+            "http://127.0.0.1:41241/?key=short",
+            &format!("https://example.com/?key={KEY}"),
+            &format!("http://127.0.0.1:41241/approve?key={KEY}"),
+            &format!("{opened}&next=evil"),
+            &format!("http://127.0.0.1:41241/?next=evil&key={KEY}"),
+            &format!("{opened}#elsewhere"),
+            &format!("http://127.0.0.1:41241/?key=%2F{}", &KEY[3..]),
         ] {
             assert!(
                 !mobile_navigation_allowed(&address.parse().unwrap(), 41241),
@@ -145,14 +178,34 @@ mod mobile_window_tests {
             );
         }
     }
+
+    #[test]
+    fn pairing_window_opens_with_the_daemons_key_and_nothing_else_in_its_address() {
+        let address = pairing_address(41241, KEY).unwrap();
+        assert_eq!(
+            address.as_str(),
+            format!("http://127.0.0.1:41241/?key={KEY}")
+        );
+        assert!(mobile_navigation_allowed(&address, 41241));
+        for key in [
+            "",
+            "short",
+            &KEY[1..],
+            &format!("{KEY}A"),
+            &format!("{}&a=b", &KEY[4..]),
+            &format!("{}/", &KEY[1..]),
+        ] {
+            assert!(pairing_address(41241, key).is_err(), "{key}");
+        }
+    }
 }
 
 #[tauri::command]
-fn open_mobile_connection(window: tauri::WebviewWindow) -> Result<(), String> {
+fn open_mobile_connection(window: tauri::WebviewWindow, key: String) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Only the main Chauffeur window can open mobile settings".into());
     }
-    show_mobile_connection(window.app_handle())
+    show_mobile_connection(window.app_handle(), &key)
 }
 
 /// WebKitGTK's DMA-BUF renderer shows a blank window with NVIDIA's proprietary driver, notably

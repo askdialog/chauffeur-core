@@ -351,6 +351,30 @@ impl PermissionMode {
             _ => return None,
         })
     }
+
+    /// Its place among the modes, from the one that lets an agent do the least without the user.
+    fn rights(self) -> u8 {
+        match self {
+            Self::Plan => 0,
+            Self::Default => 1,
+            Self::AcceptEdits => 2,
+            Self::Auto => 3,
+            Self::BypassPermissions => 4,
+        }
+    }
+}
+
+/// The greater one gives an agent more rights.
+impl Ord for PermissionMode {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.rights().cmp(&other.rights())
+    }
+}
+
+impl PartialOrd for PermissionMode {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1167,4 +1191,19 @@ pub enum UpdatePhase {
     /// The new app is in place: quitting and reopening it starts the new daemon.
     Installed,
     Failed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PermissionMode::{AcceptEdits, Auto, BypassPermissions, Default, Plan};
+
+    #[test]
+    fn each_permission_mode_gives_more_rights_than_those_before_it() {
+        let modes = [Plan, Default, AcceptEdits, Auto, BypassPermissions];
+        for (i, one) in modes.iter().enumerate() {
+            for (j, other) in modes.iter().enumerate() {
+                assert_eq!(one.cmp(other), i.cmp(&j), "{one:?} and {other:?}");
+            }
+        }
+    }
 }

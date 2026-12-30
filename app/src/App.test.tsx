@@ -55,6 +55,40 @@ domTest("without a workspace to show, the app opens on the Inbox", import.meta.p
   expect(main()).toContain("Workspaces unavailable while disconnected");
 });
 
+domTest("Connect Phone… in the menu opens the pairing page with a key, or the settings while no phone can connect", import.meta.path, async ({ render, until }) => {
+  Object.assign(globalThis, {
+    CSS: window.CSS,
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+  });
+  void mock.module("@/components/WorkspaceView", () => ({ WorkspaceView: () => null }));
+  void mock.module("@/components/SettingsDialog", () => ({ SettingsDialog: () => null }));
+  const native = await import("@/lib/native");
+  let choose = (_: string) => {};
+  spyOn(native, "onMenuAction").mockImplementation((handler) => { choose = handler; return () => {}; });
+  const opened = spyOn(native, "openMobileConnection").mockResolvedValue(undefined);
+  const { client, useApp } = await import("@/state/app");
+  spyOn(client, "start").mockImplementation(() => {});
+  spyOn(client, "subscribe").mockReturnValue({ lastSeq: null, close: () => {} } as never);
+  let phase = "ready";
+  spyOn(client, "call").mockImplementation((async (method: string) => {
+    if (method === "mobile.pairing_key") return { key: "one-key" };
+    return { phase, shares: [], agents: [], workspaces: [], later: [] };
+  }) as never);
+  const { App } = await import("@/App");
+  await render(<App />);
+  choose("mobile-connection");
+  await until(() => opened.mock.calls.length === 1);
+  expect(opened.mock.calls).toEqual([["one-key"]]);
+  expect(useApp.getState().settingsOpen).toBe(false);
+  phase = "connecting";
+  choose("mobile-connection");
+  await until(() => useApp.getState().settingsOpen);
+  expect(opened).toHaveBeenCalledTimes(1);
+});
+
 domTest("an empty Chauffeur opens on the first steps, over the whole window, until there is a workspace", import.meta.path, async ({ render, until }) => {
   Object.assign(globalThis, {
     CSS: window.CSS,

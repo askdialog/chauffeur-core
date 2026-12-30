@@ -417,6 +417,7 @@ export type { MergedPr } from "./MergedPr";
 export type { MobileConfigureParams } from "./MobileConfigureParams";
 export type { MobileHostCall } from "./MobileHostCall";
 export type { MobileHostStatus } from "./MobileHostStatus";
+export type { MobilePairingKey } from "./MobilePairingKey";
 export type { ModelUnavailable } from "./ModelUnavailable";
 export type { ModelsListParams } from "./ModelsListParams";
 export type { ModelsListResult } from "./ModelsListResult";

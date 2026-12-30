@@ -35,7 +35,8 @@ pub enum Scope {
     Any,
     /// The user's own clients, the app included, never an agent: terminals, settings, updates.
     User,
-    /// The app only: a shell command run from the composer leaves an agent's sandbox.
+    /// The app only: a shell command run from the composer leaves an agent's sandbox, and the
+    /// phones' pairing page works in the window the app opens.
     App,
     /// The user over the private Unix socket only: endpoint trust, devices, cloud peers.
     Owner,
@@ -100,7 +101,13 @@ pub fn check(access: Access, call: &ClientCall) -> Result<(), String> {
             )
         }
         (Scope::App, Access::Token) => return Ok(()),
-        (Scope::App, _) => "Shell commands run from the app's composer only".into(),
+        (Scope::App, _) => match call {
+            ClientCall::MobilePairingKey(_) => {
+                "Phones are connected from the Chauffeur app only: open it there"
+            }
+            _ => "Shell commands run from the app's composer only",
+        }
+        .into(),
     };
     Err(refusal)
 }
@@ -246,6 +253,25 @@ mod tests {
                 "Shell commands run from the app's composer only"
             );
         }
+    }
+
+    #[test]
+    fn a_key_to_the_pairing_page_is_the_app_s_only() {
+        let key = call("mobile.pairing_key", json!({}));
+        assert!(check(Access::Token, &key).is_ok());
+        for access in [
+            Access::Private,
+            Access::Agent,
+            Access::Phone,
+            Access::Office,
+        ] {
+            assert!(check(access, &key).is_err(), "{access:?}");
+        }
+        assert_eq!(
+            check(Access::Agent, &key).unwrap_err(),
+            "Phones are connected from the Chauffeur app only: open it there"
+        );
+        assert_eq!(ClientMethod::MobilePairingKey.relay(), Relay::Local);
     }
 
     #[test]

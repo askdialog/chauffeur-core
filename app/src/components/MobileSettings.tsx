@@ -3,8 +3,9 @@ import type { MobileHostStatus } from "@chauffeur/protocol";
 import { ExternalLink, Smartphone } from "lucide-react";
 import { client, toast, useApp } from "@/state/app";
 import { signIn, useIdentity } from "@/state/identity";
+import { connectPhone } from "@/state/phone";
 import { mobileSetupHint, relaySetupMissing } from "@/lib/mobileSetup";
-import { openExternal, openMobileConnection } from "@/lib/native";
+import { openExternal } from "@/lib/native";
 import { errorMessage, RpcCallError } from "@/lib/rpc";
 import { secretStore } from "@/lib/secretStore";
 import { Line, Lines, Switch } from "./settings/Row";
@@ -91,7 +92,7 @@ export function MobileSettings() {
       </Line>
       <Line id="phone-connection" title={mobileSetupHint(status)}
         hint={enabled ? "Scan the QR code or revoke a paired phone." : "Turn on mobile access to get a QR code."}>
-        <Button disabled={busy || !ready} onClick={() => void openMobileConnection().catch(setError)}><Smartphone size={14} /> Connect phone</Button>
+        <Button data-testid="connect-phone" disabled={busy || !ready} onClick={() => { setError(null); void connectPhone().catch(setError); }}><Smartphone size={14} /> Connect phone</Button>
       </Line>
     </Lines>}
     {message && (!signedOut || error != null) && <p role="alert" className="text-attention">{message}</p>}

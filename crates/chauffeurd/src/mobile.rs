@@ -6,7 +6,7 @@ use crate::{
     settings::LiveSettings,
     store::Store,
 };
-use chauffeur_protocol::client::{MobileConfigureParams, MobileHostStatus};
+use chauffeur_protocol::client::{MobileConfigureParams, MobileHostStatus, MobilePairingKey};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
 };
 
@@ -27,6 +27,10 @@ pub const OPERATOR_KEY: SecretName<'static> = SecretName {
     label: "Chauffeur: mobile relay operator credential",
 };
 const CONFIG: &str = "mobile-host";
+/// Carries what the daemon gave the host it runs (`MobileHost::control`), for its own requests.
+const CONTROL_HEADER: &str = "x-chauffeur-host";
+/// What the host prints once the pairing page's port is its own (`relay/src/phone-test.ts`).
+const LISTENING: &str = "listening";
 const REFRESH_AFTER: Duration = Duration::from_secs(25 * 60);
 /// Off, with no relay: an operator's relay is named when mobile access is turned on.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -51,6 +55,10 @@ pub struct MobileHost {
     runtime: Mutex<Runtime>,
     /// The running host's process: its connections are the phone's (`Access::Phone`).
     pid: Mutex<Option<u32>>,
+    /// Tells the running host its daemon from the other programs that reach its port. Its own, and
+    /// here only while it holds that port: a program that takes the port is never shown it.
+    control: Arc<Mutex<Option<String>>>,
+    page_port: u16,
 }
 impl MobileHost {
     pub fn new(secrets: Secrets, settings: Arc<LiveSettings>) -> Self {
@@ -61,7 +69,42 @@ impl MobileHost {
             revision: AtomicU64::new(0),
             runtime: Mutex::new(Runtime::default()),
             pid: Mutex::new(None),
+            control: Arc::default(),
+            page_port: std::env::var("CHAUFFEUR_PAIRING_PAGE_PORT")
+                .ok()
+                .and_then(|s| s.parse::<u16>().ok())
+                .filter(|p| *p != 0)
+                .unwrap_or(41241),
         }
+    }
+    fn control(&self) -> Option<String> {
+        self.control.lock().unwrap().clone()
+    }
+    fn host_url(&self, route: &str) -> String {
+        format!("http://127.0.0.1:{}/{route}", self.page_port)
+    }
+    /// A key the host makes, that opens its pairing page once.
+    pub async fn pairing_key(&self) -> Result<MobilePairingKey> {
+        let not_ready = || {
+            Error::Unavailable("Phones cannot be connected yet: wait until mobile access is ready in Settings › Connections".into())
+        };
+        let Some(control) = self.control() else {
+            return Err(not_ready());
+        };
+        let asked = host_client()
+            .post(self.host_url("key"))
+            .header(CONTROL_HEADER, control)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status);
+        let key = match asked {
+            Ok(answer) => answer.json().await,
+            Err(error) => Err(error),
+        };
+        key.map_err(|error| {
+            tracing::warn!(%error, "the mobile host gave no key to its pairing page");
+            not_ready()
+        })
     }
     /// What the user configured; while they named no relay, `[mobile] relay` (a distribution's).
     fn config(&self, store: &Store) -> Result<Config> {
@@ -228,26 +271,12 @@ impl MobileHost {
         };
     }
     pub async fn serve(&self, daemon: Arc<Daemon>) {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_millis(800))
-            .build()
-            .expect("local HTTP client");
+        let client = host_client();
         let mut child: Option<Child> = None;
         let mut credentials: Option<ChildStdin> = None;
         let mut refresh_at = tokio::time::Instant::now();
         let mut revision = self.revision.load(Ordering::Relaxed);
         let mut retry_at = tokio::time::Instant::now();
-        let control = format!(
-            "{:032x}{:032x}",
-            rand::random::<u128>(),
-            rand::random::<u128>()
-        );
-        let port = std::env::var("CHAUFFEUR_PAIRING_PAGE_PORT")
-            .ok()
-            .and_then(|s| s.parse::<u16>().ok())
-            .filter(|p| *p != 0)
-            .unwrap_or(41241);
         loop {
             let Ok(config) = self.config(&daemon.store) else {
                 self.report("error", Some("Could not read mobile settings"), 0);
@@ -285,7 +314,7 @@ impl MobileHost {
                         Ok(None)
                     };
                     let result = match auth {
-                        Ok(token) => self.spawn(&daemon, &config, &control, port, token).await
+                        Ok(token) => self.spawn(&daemon, &config, token).await
                             .map_err(|_| Error::Unavailable("Cannot start the mobile host. Check that the pairing port is free.".into())),
                         Err(error) => Err(error),
                     };
@@ -323,12 +352,14 @@ impl MobileHost {
                     }
                 }
                 if child.is_some() {
-                    let health = client
-                        .get(format!("http://127.0.0.1:{port}/health"))
-                        .header("x-chauffeur-host", &control)
-                        .send()
-                        .await;
-                    if let Ok(response) = health
+                    let health = match self.control() {
+                        Some(control) => {
+                            let asked = client.get(self.host_url("health"));
+                            asked.header(CONTROL_HEADER, control).send().await.ok()
+                        }
+                        None => None,
+                    };
+                    if let Some(response) = health
                         && response.status().is_success()
                         && let Ok(value) = response.json::<serde_json::Value>().await
                     {
@@ -396,8 +427,6 @@ impl MobileHost {
         &self,
         daemon: &Daemon,
         config: &Config,
-        control: &str,
-        port: u16,
         google_token: Option<String>,
     ) -> anyhow::Result<(Child, Option<ChildStdin>)> {
         use std::process::Stdio;
@@ -405,15 +434,20 @@ impl MobileHost {
         let key = google_token
             .or_else(|| self.key())
             .ok_or_else(|| anyhow::anyhow!("relay credential missing"))?;
+        let control = format!(
+            "{:032x}{:032x}",
+            rand::random::<u128>(),
+            rand::random::<u128>()
+        );
         let binary = host_binary();
         let mut child = Command::new(binary)
             .arg("--daemon")
             .env("CHAUFFEUR_HOME", &daemon.paths.home)
-            .env("CHAUFFEUR_PAIRING_PAGE_PORT", port.to_string())
+            .env("CHAUFFEUR_PAIRING_PAGE_PORT", self.page_port.to_string())
             .env_remove("RELAY_ADMIN_TOKEN")
             .env_remove("RELAY_ORIGIN")
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
@@ -429,8 +463,35 @@ impl MobileHost {
             .take()
             .ok_or_else(|| anyhow::anyhow!("missing stdin"))?;
         write_credential(&mut input, &payload.to_string()).await?;
+        let output = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("missing stdout"))?;
+        tokio::spawn(hold_control(self.control.clone(), control, output));
         Ok((child, managed.then_some(input)))
     }
+}
+/// Keeps a host's `control` in `place` from when it says that it holds its port until it ends.
+async fn hold_control(
+    place: Arc<Mutex<Option<String>>>,
+    control: String,
+    output: impl AsyncRead + Unpin,
+) {
+    let mut lines = BufReader::new(output).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        if line == LISTENING {
+            *place.lock().unwrap() = Some(control.clone());
+        }
+    }
+    // The host that took its place may hold the port already.
+    place.lock().unwrap().take_if(|held| *held == control);
+}
+fn host_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(800))
+        .build()
+        .expect("local HTTP client")
 }
 fn relay_message(code: &str, time: Option<&str>) -> String {
     match code {
@@ -553,6 +614,96 @@ mod tests {
         );
         child.kill().unwrap();
         let _ = child.wait();
+    }
+    #[tokio::test]
+    async fn a_key_to_the_pairing_page_comes_from_the_host_the_daemon_runs() {
+        use axum::{
+            Json, Router,
+            http::{HeaderMap, StatusCode},
+            routing::post,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths::new(
+            root.path().join("home"),
+            root.path().join("workspaces"),
+            root.path().join("repos"),
+        );
+        paths.ensure().unwrap();
+        let settings = Arc::new(LiveSettings::load(&paths).unwrap());
+        let mut host = MobileHost::new(Secrets::for_paths(&paths), settings);
+        // A stand-in for the host, which gives a key to who shows what this daemon gave it.
+        let control = "a".repeat(64);
+        let given = control.clone();
+        let asked = Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        let page = Router::new().route(
+            "/key",
+            post(move |headers: HeaderMap| {
+                count.fetch_add(1, Ordering::Relaxed);
+                let known = headers
+                    .get("x-chauffeur-host")
+                    .map(|v| v.as_bytes().to_vec());
+                let known = known.as_deref() == Some(control.as_bytes());
+                async move {
+                    match known {
+                        true => Ok(Json(serde_json::json!({ "key": "k".repeat(43) }))),
+                        false => Err(StatusCode::FORBIDDEN),
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        host.page_port = listener.local_addr().unwrap().port();
+        let served = tokio::spawn(async move { axum::serve(listener, page).await });
+
+        let refused = host.pairing_key().await.unwrap_err();
+        assert!(matches!(refused, Error::Unavailable(_)), "{refused}");
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            0,
+            "no host of its own: whoever holds the port is asked nothing"
+        );
+        *host.control.lock().unwrap() = Some(given);
+        assert_eq!(host.pairing_key().await.unwrap().key, "k".repeat(43));
+        // A host that does not know this daemon.
+        *host.control.lock().unwrap() = Some("b".repeat(64));
+        assert!(matches!(
+            host.pairing_key().await,
+            Err(Error::Unavailable(_))
+        ));
+        served.abort();
+    }
+    #[tokio::test]
+    async fn a_host_is_shown_its_secret_only_while_it_holds_the_port() {
+        let place = Arc::new(Mutex::new(None));
+        let held = || place.lock().unwrap().clone();
+        let start = |control: &str| {
+            let (says, output) = tokio::io::duplex(64);
+            let holding = tokio::spawn(hold_control(place.clone(), control.into(), output));
+            (says, holding)
+        };
+        let (mut first, holding) = start("first");
+        first.write_all(b"starting\n").await.unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(held(), None, "the port may still be another program's");
+        first.write_all(b"listening\n").await.unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(held().as_deref(), Some("first"));
+        drop(first);
+        holding.await.unwrap();
+        assert_eq!(held(), None, "the port is anyone's again");
+        // The one that took its place keeps its own, whenever the first is seen to have ended.
+        let (mut first, holding) = start("first");
+        let (mut second, _) = start("second");
+        first.write_all(b"listening\n").await.unwrap();
+        tokio::task::yield_now().await;
+        second.write_all(b"listening\n").await.unwrap();
+        tokio::task::yield_now().await;
+        drop(first);
+        holding.await.unwrap();
+        assert_eq!(held().as_deref(), Some("second"));
     }
     #[test]
     fn configuration_survives_restart_without_exposing_credentials_and_binds_keys_to_relay() {

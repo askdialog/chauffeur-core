@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use chauffeur_protocol::client::{CreateChatParams, CreateWorkspaceParams, LoginSessionState};
 use chauffeur_protocol::events::{ChatEvent, Event, RegistryEvent, RoutineNotification};
 use chauffeur_protocol::model::{
-    AgentKind, ChatInfo, ChatStatus, LoadoutEntry, WorkspaceState, WorktreeOrigin,
+    AgentKind, ChatInfo, ChatStatus, LoadoutEntry, PermissionMode, WorkspaceState, WorktreeOrigin,
 };
 use chauffeur_protocol::routines::{
     MAX_FALLBACKS, RoutineCreateByHandParams, RoutineCreateParams, RoutineEditParams,
@@ -1091,6 +1091,17 @@ async fn make(
         .await?;
     d.store.set_refine_chat(&row.id, &chat.id)?;
     publish(d, &row.id)
+}
+
+/// The permission mode that a new file gives the runs, when it gives them more rights than they
+/// have.
+pub(crate) fn raised_mode(
+    d: &Daemon,
+    params: &RoutineEditParams,
+) -> Result<Option<PermissionMode>> {
+    let (_, current) = spec_of(d, &resolve(d, &params.routine)?)?;
+    let mode = read(d, &params.file)?.permission_mode;
+    Ok((mode > current.permission_mode).then_some(mode))
 }
 
 /// Replaces the file as a new version, adding the repos it names that the workspace lacks.

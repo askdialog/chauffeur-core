@@ -221,6 +221,11 @@ methods! {
         #[access(Any)]
         #[relay(Local)]
         MobileConfigure(MobileConfigureParams) -> MobileHostStatus,
+        /// A key that opens the phones' pairing page once, in the window the app opens with it.
+        #[serde(rename = "mobile.pairing_key")]
+        #[access(App)]
+        #[relay(Local)]
+        MobilePairingKey(EmptyParams) -> MobilePairingKey,
         /// Private host-side configuration. Never forwarded to a mobile client.
         #[serde(rename = "remote.state")]
         #[access(Owner)]
@@ -5516,6 +5521,13 @@ pub struct MobileHostStatus {
     pub phase: String,
     pub error: Option<String>,
     pub connected_devices: usize,
+}
+
+/// Good for one opening of the pairing page, within a minute.
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct MobilePairingKey {
+    pub key: String,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
