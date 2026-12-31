@@ -6,6 +6,9 @@ const file = import.meta.path;
 
 type Lines = [top: number, bottom: number];
 
+/** What a toast leaves a message to grow by. */
+const FOUR_LINES = 76;
+
 /**
  * A window of 900 × 560 where a toast is 38 px high and each selector's element takes these lines, from
  * edge to edge. Returns how many times one of these elements was measured.
@@ -53,11 +56,45 @@ domTest("a toast leaves the message field and Send in sight, and a request that 
   const stack = document.querySelector<HTMLElement>("[data-global-feedback]")!;
   const send = document.querySelector('button[title^="Send"]')!;
   expect(send.closest("[data-keep-clear]")).not.toBeNull();
-  expect(stack.style.bottom).toBe(`${560 - 440 + 8}px`);
+  const above = `${560 - 440 + 8 + FOUR_LINES}px`;
+  expect(stack.style.bottom).toBe(above);
   await page("open");
   await until(() => stack.style.bottom === `${560 - 250 + 8}px`);
   await page("answered");
-  await until(() => stack.style.bottom === `${560 - 440 + 8}px`);
+  await until(() => stack.style.bottom === above);
+});
+
+domTest("a toast stays where it is while one writes, until the message reaches it", file, async ({ render, until }) => {
+  const { Toasts } = await import("@/App");
+  const { toast, useToasts } = await import("@/state/toasts");
+  const lines: Record<string, Lines> = { form: [440, 560] };
+  const measured = layOut(lines);
+  // The DOM of the tests lays nothing out: what watches the field is told of its new size.
+  const watching = new Map<Element, () => void>();
+  globalThis.ResizeObserver = class {
+    constructor(private readonly callback: () => void) {}
+    observe(element: Element) { watching.set(element, this.callback); }
+    disconnect() { watching.clear(); }
+  } as never;
+  useToasts.setState({ toasts: [] });
+  await render(<><Toasts /><form data-keep-clear><div contentEditable /></form></>);
+  await act(async () => toast("Could not create it", "error"));
+  const stack = document.querySelector<HTMLElement>("[data-global-feedback]")!;
+  const write = async (top: number) => {
+    const before = measured();
+    lines.form = [top, 560];
+    watching.get(document.querySelector("form")!)?.();
+    await until(() => measured() > before);
+  };
+  const above = `${560 - 440 + 8 + FOUR_LINES}px`;
+  await write(421);
+  expect(stack.style.bottom).toBe(above);
+  await write(364);
+  expect(stack.style.bottom).toBe(above);
+  await write(440);
+  expect(stack.style.bottom).toBe(above);
+  await write(345);
+  expect(stack.style.bottom).toBe(`${560 - 345 + 8 + FOUR_LINES}px`);
 });
 
 domTest("behind a dialog nothing is in reach: only its buttons are left in sight", file, async ({ render, until }) => {

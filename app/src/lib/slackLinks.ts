@@ -1,4 +1,4 @@
-import type { SlackContext } from "@chauffeur/protocol";
+import type { SlackContext, SlackDelivery } from "@chauffeur/protocol";
 import { isTauri } from "./native";
 import { errorMessage } from "./rpc";
 
@@ -29,7 +29,7 @@ export function slackLinkReceiver(
           setTimeout(() => seen.delete(link), 2000);
         }
       }
-    }).catch((error: unknown) => report(`Could not open Slack context: ${errorMessage(error)}`, true));
+    }).catch((error: unknown) => report(`Impossible d’ouvrir le message Slack : ${errorMessage(error)}`, true));
     return pending;
   };
 }
@@ -75,15 +75,15 @@ export async function listenForSlackLinks(
   void poll();
 }
 
-/** How long the imports service may stay unreachable before the user hears of it: a laptop
- * waking from sleep fails a few polls before its network is back. */
+/** How long the imports service may answer with an error before the user hears of it. */
 export const SLACK_OUTAGE_GRACE = 60_000;
 
 /** Retries lost acknowledgements without appending the same import twice. Reports sustained
- * outages while online, and a message that fails to load once per message; says after each answer
- * whether the desktop's session is over. */
+ * outages, once the service answered with errors alone for a minute, and a message that fails to
+ * load once per message; says after each answer whether the desktop's session is over. In French,
+ * as the integration's settings are. */
 export function slackDesktopReceiver(
-  receive: (ack: string | null) => Promise<{ link: string | null; signed_out: boolean }>,
+  receive: (ack: string | null) => Promise<SlackDelivery>,
   read: (link: string) => Promise<SlackContext>,
   prefill: (prompt: string) => void,
   focus: () => Promise<void>,
@@ -101,6 +101,8 @@ export function slackDesktopReceiver(
     try {
       if (isOnline()) {
         const delivery = await receive(ack);
+        // Neither an outage nor the end of one.
+        if (delivery.unanswered) return;
         link = delivery.link;
         signedOut(delivery.signed_out);
       }
@@ -109,7 +111,7 @@ export function slackDesktopReceiver(
       if (isOnline()) {
         failingSince ??= now();
         if (!outageReported && now() - failingSince >= SLACK_OUTAGE_GRACE) {
-          report(`Could not receive Slack imports for a minute: ${errorMessage(error)}`, true);
+          report(errorMessage(error), true);
           outageReported = true;
         }
         return;
@@ -128,7 +130,7 @@ export function slackDesktopReceiver(
       if (context.warning) report(context.warning, false);
       await focus();
     } catch (error) {
-      if (failedLink !== link) report(`Could not open the Slack message: ${errorMessage(error)}`, true);
+      if (failedLink !== link) report(`Impossible d’ouvrir le message Slack : ${errorMessage(error)}`, true);
       failedLink = link;
     }
   };

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type Box, toastRoom } from "./toastPlace";
+import { type Box, type Kept, toastRoom } from "./toastPlace";
 
 // The smallest window: 900 × 560, the toasts' column 380 wide at 16 from its edges.
 const column: Box = { left: 504, top: 16, right: 884, bottom: 544 };
@@ -29,5 +29,27 @@ describe("where the toasts go", () => {
   test("the corner again when what waits takes the whole column, or leaves less than a line to read", () => {
     expect(toastRoom(column, 38, [box(0, 560)])).toEqual({ top: 16, bottom: 544 });
     expect(toastRoom(column, 38, [box(46, 560)])).toEqual({ top: 16, bottom: 544 });
+  });
+});
+
+describe("while one writes", () => {
+  const field = (top: number): Kept => ({ ...box(top, 560), grows: true });
+
+  test("the toasts leave four lines above the field, and stay as it takes them or gives them back", () => {
+    const { bottom } = toastRoom(column, 98, [field(440)]);
+    expect(bottom).toBe(432 - 76);
+    for (const top of [421, 402, 383, 364, 402, 440]) expect(toastRoom(column, 98, [field(top)], bottom).bottom).toBe(bottom);
+  });
+
+  test("a longer message moves them once every four lines", () => {
+    expect(toastRoom(column, 98, [field(345)], 356).bottom).toBe(337 - 76);
+  });
+
+  test("right above the field when there is no room for more lines", () => {
+    expect(toastRoom(column, 98, [field(150)]).bottom).toBe(142);
+  });
+
+  test("they leave their place for what comes over it", () => {
+    expect(toastRoom(column, 38, [box(300, 430), field(440)], 356)).toEqual({ top: 16, bottom: 292 });
   });
 });

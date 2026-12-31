@@ -1,20 +1,42 @@
 // Where the toasts go: the bottom right corner of the window, as long as they cover there neither what
-// the user writes in nor what waits for their answer; else higher in the same column.
+// the user writes in nor what waits for their answer; else higher in the same column. They stay where
+// they were put as long as it holds: toasts that follow each line one writes catch the eye.
 
 export type Box = { left: number; top: number; right: number; bottom: number };
 
+/** What a toast leaves in sight. `grows`: a message field, which goes up as one writes in it. */
+export type Kept = Box & { grows?: boolean };
+
+type Room = { top: number; bottom: number };
+
 /** Between a toast and what it leaves in sight. */
 const GAP = 8;
+/** What a message field may still take without moving the toasts: four lines. */
+const GROWTH = 76;
 /** A toast of one line: with less than that, nothing could be read. */
 const LEAST = 38;
 
 /**
- * The part of `column` where a stack of toasts `height` high covers none of `kept`: the lowest that
- * holds it whole, else the tallest, in which it is cut.
+ * The part of `column` where a stack of toasts `height` high covers none of `kept`: up to `held`, where
+ * its bottom is, while that still does; else the lowest that holds it whole, with lines to come if it
+ * can; else the tallest, in which it is cut.
  */
-export function toastRoom(column: Box, height: number, kept: Box[]): { top: number; bottom: number } {
-  const whole = { top: column.top, bottom: column.bottom };
-  let rooms = [whole];
+export function toastRoom(column: Box, height: number, kept: Kept[], held?: number): Room {
+  const rooms = roomsAround(kept, column);
+  const holds = (room: Room) => room.bottom - room.top >= height;
+  if (held !== undefined) {
+    const still = rooms.find((room) => held <= room.bottom && holds({ ...room, bottom: held }));
+    if (still) return { ...still, bottom: held };
+  }
+  const grown = kept.map((box) => (box.grows ? { ...box, top: box.top - GROWTH } : box));
+  const lowest = (all: Room[]) => all.filter(holds).sort((a, b) => b.bottom - a.bottom)[0];
+  const tallest = () => [...rooms].sort((a, b) => b.bottom - b.top - (a.bottom - a.top))[0];
+  return lowest(roomsAround(grown, column)) ?? lowest(rooms) ?? tallest() ?? { top: column.top, bottom: column.bottom };
+}
+
+/** What `kept` leaves free in the column, a line of text at least. */
+function roomsAround(kept: Box[], column: Box): Room[] {
+  let rooms: Room[] = [{ top: column.top, bottom: column.bottom }];
   for (const box of kept) {
     if (box.right + GAP <= column.left || box.left - GAP >= column.right) continue;
     rooms = rooms
@@ -24,7 +46,5 @@ export function toastRoom(column: Box, height: number, kept: Box[]): { top: numb
       ])
       .filter((room) => room.bottom - room.top >= LEAST);
   }
-  const holds = rooms.filter((room) => room.bottom - room.top >= height);
-  if (holds.length > 0) return holds.reduce((a, b) => (b.bottom > a.bottom ? b : a));
-  return rooms.reduce((a, b) => (b.bottom - b.top > a.bottom - a.top ? b : a), rooms[0] ?? whole);
+  return rooms;
 }
