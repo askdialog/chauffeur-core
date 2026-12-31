@@ -248,8 +248,8 @@ domTest("a shared workspace's designs are said to come without their canvas", fi
     await act(async () => useApp.setState({ identity: { ...who(true), email: "me@x.example" } }));
     for (const [chats, designs, said] of [
       [3, 0, null],
-      [3, 1, "1 of them is a design: only what was said comes, not the canvas, its pages or its screens. Ask Alice to share the design itself."],
-      [1, 1, "It is a design: only what was said comes, not the canvas, its pages or its screens. Ask Alice to share the design itself."],
+      [3, 1, "1 of them is a design: only what was said comes, not the canvas, its pages or its screens. Ask Alice to share the design itself for them."],
+      [1, 1, "It is a design: only what was said comes, not the canvas, its pages or its screens. Ask Alice to share the design itself for them."],
     ] as const) {
       Object.assign(shared, { chats, designs });
       await act(async () => openCreate(true, false, null, `https://share.example.com/w/0123456789abcdef0123456789abcd${chats}${designs}`));
@@ -257,5 +257,10 @@ domTest("a shared workspace's designs are said to come without their canvas", fi
       expect(preview()).toBe(said);
       await act(async () => openCreate(false));
     }
+    // One's own.
+    await act(async () => useApp.setState({ identity: { ...who(true), email: "Alice@x.example" } }));
+    await act(async () => openCreate(true, false, null, "https://share.example.com/w/0123456789abcdef0123456789abcdef"));
+    await until(() => preview() !== null);
+    expect(preview()).toContain("Share the design itself for them.");
   } finally { call.mockRestore(); }
 });
