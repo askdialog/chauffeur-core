@@ -15,6 +15,7 @@ import { useApp } from "@/state/app";
 import { ModelPicker } from "../ModelPicker";
 import { PermissionPicker } from "../PermissionPicker";
 import { cx, Kbd, proseFieldProps, ReadOnlyMode } from "../ui";
+import { DictateButton } from "./DictateButton";
 import { AttachButton, DropOverlay, ImageStrip, useImageAttachments } from "./ImageAttachments";
 import { useSlashMenu } from "./useSlashMenu";
 
@@ -123,6 +124,7 @@ export function DraftComposer({
           <Kbd>/</Kbd> skills · <Kbd>↵</Kbd> send
         </span>
         <span className="ml-auto @[480px]:hidden" />
+        <DictateButton focus={() => ref.current?.focus()} disabled={sending} />
         <button
           type="button"
           onClick={() => void submit()}

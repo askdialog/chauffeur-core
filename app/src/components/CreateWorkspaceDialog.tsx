@@ -62,6 +62,7 @@ import {
   startsTicket,
 } from "@/lib/newWorkspace";
 import { offeredSections } from "@/lib/newWorkspaceSection";
+import { DictateButton } from "./chat/DictateButton";
 import { AttachButton, DropOverlay, ImageStrip, useImageAttachments } from "./chat/ImageAttachments";
 import { useSlashMenu } from "./chat/useSlashMenu";
 import { ModelPicker } from "./ModelPicker";
@@ -582,6 +583,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
               <span className="ml-auto truncate pr-1 text-[11px] text-faint">
                 <Kbd>/</Kbd> skills · paste or drop images
               </span>
+              <DictateButton focus={() => promptRef.current?.focus()} />
             </div>
           </div>
 
