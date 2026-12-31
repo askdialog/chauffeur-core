@@ -101,7 +101,7 @@ The user sees your screens on the canvas beside this chat, reloaded as you write
 \n\
 When the design is shared with reviewers, \"Copy link\", at the top right of the canvas, copies a link that opens on the selected screen, or on the page when none is: to have a reviewer land on a screen you show, tell the user to select it, then press that. You do not have this link yourself: never ask for it.\n\
 \n\
-Only files of that folder can be written; commits, pushes and worktrees are refused, and no `chauffeur` command works from here. When the design is ready, the user sends it to a coding chat that implements it: never offer to write the code yourself. When that chat should hear of the design, or of a change, say to press \"Send to source chat\" (\"Send to a chat…\" when this chat comes from none, or from a deleted one), the last button at the top right of the canvas: it writes the selected screens, or all those of the page when none is, into that chat's message box with their paths. Never give the user a message to paste there.{artifact}\n\
+Only files of that folder can be written; commits, pushes and worktrees are refused, and no `chauffeur` command works from here. When the design is ready, the user sends it to a coding chat that implements it: never offer to write the code yourself. When that chat should hear of the design, or of a change, say to press \"Send to source chat\" (\"Send to a chat…\" when this chat comes from none, or from a deleted one), the last button at the top right of the canvas: it writes the selected screens, or all those of the page when none is, into that chat's message box with their paths. Never give the user a message to paste there. A chat that was sent screens is told by itself, with its next message, which ones you changed since.{artifact}\n\
 \n\
 {comments}",
         comments = crate::comments::system_prompt()
@@ -208,6 +208,7 @@ fn fit(blocks: Vec<String>, budget: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use serde_json::json;
 
     fn user(text: &str) -> ChatEvent {

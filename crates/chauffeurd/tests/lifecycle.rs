@@ -7948,6 +7948,80 @@ async fn a_background_subagents_question_is_kept_though_the_turn_ended_since() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_chat_that_was_sent_screens_hears_which_of_them_the_design_chat_changed() {
+    use chauffeur_protocol::model::ChatKind;
+    let f = fixture(64520);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "screens").await;
+    let (sent, other) = (new_chat(d, &ws).await.id, new_chat(d, &ws).await.id);
+    let design = CreateChatParams {
+        workspace: ws.clone(),
+        kind: Some(ChatKind::Design),
+        ..Default::default()
+    };
+    let design = d.chats.create(design).await.unwrap().id;
+    let folder = format!(".chauffeur/designs/{design}");
+    let path = d.workspaces.row(&ws).unwrap().path;
+    let writes = |file: &str| {
+        let file = Path::new(&path).join(&folder).join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "<link href='../shared.css'>").unwrap();
+        file
+    };
+    let before = writes("sign-in.html");
+    let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
+    let before = std::fs::File::options().write(true).open(before).unwrap();
+    before.set_modified(earlier).unwrap();
+    let message = format!("Implement these screens:\n- Cart: `{folder}/cart/full.html`");
+    d.chats.send(&sent, &message).await.unwrap();
+    let turn = serde_json::json!({ "type": "turn_ended", "outcome": "success", "fork_point": { "session_id": "s", "up_to": "u" } });
+    d.chats.on_event(&sent, ChatEvent::TurnStarted);
+    d.chats
+        .on_event(&sent, serde_json::from_value(turn).unwrap());
+
+    // Twice before the chat's next message: each file is named once.
+    for _ in 0..2 {
+        d.chats.on_event(&design, ChatEvent::TurnStarted);
+        for file in [
+            "cart/full.html",
+            "shared.css",
+            "logo.svg",
+            "new.html",
+            "canvas.json",
+        ] {
+            writes(file);
+        }
+        writes("exports/cart.png");
+        end_turn(d, &design);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for chat in [&sent, &other] {
+        d.chats.send(chat, "Go on").await.unwrap();
+    }
+    let hears_once = async |chat: &str| {
+        let told = given_to(d, &f.root, chat).pop().unwrap();
+        let note = told.strip_prefix("Go on\n\n(Chauffeur: since your last message, a design chat changed the screens you were sent");
+        let named: Vec<&str> = note.expect(&told).lines().skip(1).collect();
+        let expected = ["cart/full.html", "shared.css)"].map(|file| format!("- {folder}/{file}"));
+        assert_eq!(
+            named, expected,
+            "neither one it was not sent, nor one from before"
+        );
+        d.chats.send(chat, "Then").await.unwrap();
+        assert_eq!(given_to(d, &f.root, chat).pop().unwrap(), "Then");
+    };
+    hears_once(&sent).await;
+    assert_eq!(given_to(d, &f.root, &other), ["Go on"]);
+
+    // A fork from the turn it was sent them hears it too: its agent has read nothing since.
+    let fork = d.chats.fork(&sent, Some(1), None).await.unwrap().id;
+    d.chats.send(&fork, "Go on").await.unwrap();
+    hears_once(&fork).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() {
     use chauffeur_protocol::events::{ChatEvent, ModelUnavailable};
     use chauffeur_protocol::model::{ChatStatus, TurnOutcome};
