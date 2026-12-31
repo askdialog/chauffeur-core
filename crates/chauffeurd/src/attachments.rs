@@ -2,13 +2,18 @@
 //! tool returned: saved in the workspace's notes folder, so they survive the worktrees and
 //! archiving. Images are served back to clients over HTTP; other files are only named to the agent.
 
+use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use chauffeur_protocol::client::{AttachmentReadParams, AttachmentReadResult};
+use chauffeur_protocol::client::{
+    AttachmentReadParams, AttachmentReadResult, ChatImageParams, ChatImagePiece,
+};
 use chauffeur_protocol::model::{Attachment, ImageInput};
 
+use crate::canvas::resource_version;
+use crate::linked_files::percent_decode;
 use crate::paths::NOTES_DIR;
 use crate::{Error, Result};
 
@@ -240,7 +245,7 @@ pub fn valid_file_name(file: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// Read the signature and the requested bytes through the same file, without following links.
+/// An attachment's image, without following links.
 pub(crate) fn image(
     notes: &Path,
     file: &str,
@@ -250,11 +255,19 @@ pub(crate) fn image(
     if !valid_file_name(file) {
         return Err(Error::BadRequest("Choose a valid attachment name".into()));
     }
-    let missing = || Error::NotFound("This image is no longer available".into());
     let source = crate::cloud_workspace_snapshot::open_file(notes, &format!("{DIR}/{file}"))
         .ok()
         .flatten()
         .ok_or_else(missing)?;
+    piece(&source, offset, limit)
+}
+
+fn missing() -> Error {
+    Error::NotFound("This image is no longer available".into())
+}
+
+/// The signature and the requested bytes, read through the same file.
+fn piece(source: &File, offset: usize, limit: usize) -> Result<(Vec<u8>, &'static str, usize)> {
     let total = source.metadata()?.len() as usize;
     if total > MAX_BYTES {
         return Err(missing());
@@ -277,7 +290,7 @@ pub(crate) fn read(
 ) -> Result<AttachmentReadResult> {
     let row = daemon.workspaces.row(&params.workspace)?;
     let notes = daemon.workspaces.notes_dir(&row);
-    let (bytes, mime, total) = image(&notes, &params.file, params.offset as usize, 256 << 10)?;
+    let (bytes, mime, total) = image(&notes, &params.file, params.offset as usize, PIECE)?;
     Ok(AttachmentReadResult {
         mime: mime.into(),
         base64: base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -285,11 +298,84 @@ pub(crate) fn read(
     })
 }
 
+/// An image that an answer shows, and only one: a phone reads no other file of the Mac.
+pub(crate) fn shown(daemon: &crate::Daemon, params: ChatImageParams) -> Result<ChatImagePiece> {
+    let chat = daemon.chats.resolve(&params.chat)?;
+    let answers = daemon.store.answer_texts(&chat.id, &params.message)?;
+    if !answers
+        .iter()
+        .any(|text| images_in(text).any(|path| path == params.path))
+    {
+        return Err(missing());
+    }
+    let row = daemon.workspaces.row(&chat.workspace_id)?;
+    let path = params.path.strip_prefix("file://").unwrap_or(&params.path);
+    let path = Path::new(&row.path).join(path);
+    // Opening a pipe would wait for its other end.
+    if !path.is_file() {
+        return Err(missing());
+    }
+    let source = File::open(path).map_err(|_| missing())?;
+    let version = resource_version(&source.metadata()?);
+    let offset = params.offset as usize;
+    let asked = params.version.as_ref();
+    let changed = || Error::Conflict("This image changed while it was read: read it again".into());
+    if asked.is_some_and(|asked| *asked != version) || (offset > 0 && asked.is_none()) {
+        return Err(changed());
+    }
+    let (bytes, mime, total) = piece(&source, offset, PIECE)?;
+    if resource_version(&source.metadata()?) != version {
+        return Err(changed());
+    }
+    Ok(ChatImagePiece {
+        mime: mime.into(),
+        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        total: total as u32,
+        version,
+    })
+}
+
+/// The images a Markdown text shows, each by the address it is given, percent-decoded.
+fn images_in(text: &str) -> impl Iterator<Item = String> {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    Parser::new_ext(text, Options::ENABLE_TABLES).filter_map(|event| match event {
+        Event::Start(Tag::Image { dest_url, .. }) => Some(percent_decode(&dest_url)),
+        _ => None,
+    })
+}
+
+/// The bytes of an image that an answer to a phone carries.
+const PIECE: usize = 256 << 10;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
+    #[test]
+    fn a_text_s_images_are_those_that_show_by_the_path_the_phone_asks_for() {
+        // The phone's reader is CommonMark too: these are the paths it asks for.
+        let text = "![](shot.png \"Before\") ![a](/tmp/two%20shots.png) ![](<a (1) shot.png>)\n\n\
+            ![](shot\\(1\\).png) ![](a&amp;b.png) ![](<before)after.png>) ![](100%.png)\n\n\
+            | Before | After |\n|---|---|\n| ![](cell.png) | text |\n\n\
+            ![view][fig] and [a link](linked.png), `![](code.png)`\n\n\
+            ```\n![](fence.png)\n```\n\n[fig]: /tmp/fig.png\n";
+        assert_eq!(
+            images_in(text).collect::<Vec<_>>(),
+            [
+                "shot.png",
+                "/tmp/two shots.png",
+                "a (1) shot.png",
+                "shot(1).png",
+                "a&b.png",
+                "before)after.png",
+                "100%.png",
+                "cell.png",
+                "/tmp/fig.png",
+            ]
+        );
+    }
 
     #[test]
     fn images_are_saved_under_a_safe_unique_name() {

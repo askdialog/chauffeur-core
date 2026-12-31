@@ -762,6 +762,12 @@ methods! {
         #[access(User, phone)]
         #[relay(Read)]
         AttachmentRead(AttachmentReadParams) -> AttachmentReadResult,
+        /// An image an answer shows (`![](shot.png)`), in pieces of 256 KiB: a phone cannot reach the
+        /// daemon's `/images` address.
+        #[serde(rename = "chat.image")]
+        #[access(User, phone)]
+        #[relay(Read)]
+        ChatImage(ChatImageParams) -> ChatImagePiece,
         #[serde(rename = "attachment.upload")]
         #[access(User, phone)]
         #[relay(Local)]
@@ -3573,6 +3579,29 @@ pub struct AttachmentReadParams {
     pub workspace: String,
     pub file: String,
     pub offset: u32,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ChatImageParams {
+    pub chat: String,
+    /// The answer that shows it (`message_id` of its `assistant_text`).
+    pub message: String,
+    /// As its Markdown gives it, percent-decoded: absolute, or under the workspace's folder.
+    pub path: String,
+    pub offset: u32,
+    /// What the first piece gave, for those after it: refused once the file changed.
+    pub version: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct ChatImagePiece {
+    pub mime: String,
+    pub base64: String,
+    pub total: u32,
+    pub version: String,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

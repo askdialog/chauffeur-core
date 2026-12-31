@@ -2888,6 +2888,19 @@ impl Store {
         })
     }
 
+    /// What the agent wrote under a message id.
+    pub fn answer_texts(&self, chat_id: &str, message_id: &str) -> Result<Vec<String>> {
+        self.read(|c| {
+            c.prepare(&format!(
+                "SELECT json_extract(payload, '$.event.event.text') FROM events
+                 WHERE chat_id = ?1 AND {EVENT_TYPE} = 'assistant_text'
+                   AND json_extract(payload, '$.event.event.message_id') = ?2"
+            ))?
+            .query_map(params![chat_id, message_id], |row| row.get(0))?
+            .collect()
+        })
+    }
+
     /// A chat's persisted events of one `type` after the sequence number `after`, oldest first.
     pub fn events_of_type_after(
         &self,

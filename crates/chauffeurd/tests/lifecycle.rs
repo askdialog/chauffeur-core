@@ -34220,6 +34220,78 @@ async fn the_phone_sends_a_photo_once_and_reads_it_after_archive() {
     server.abort();
 }
 
+/// An answer's image is beside the workspace, or anywhere its agent left it: a phone reads it by the
+/// path that answer gives, and nothing that it does not show.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_phone_reads_an_image_that_an_answer_shows_and_no_other() {
+    use base64::{Engine, prelude::BASE64_STANDARD as STANDARD};
+    use chauffeurd::Error;
+    use serde_json::json;
+    let f = fixture(47860);
+    let d = &f.daemon;
+    let workspace = new_workspace(d, "shown").await;
+    let chat = new_chat(d, &workspace).await.id;
+    let folder = PathBuf::from(d.workspaces.row(&workspace).unwrap().path);
+    let mut shot = b"GIF89a".to_vec();
+    shot.resize((256 << 10) + 1, 42);
+    let elsewhere = f.root.join("a (first) shot.gif");
+    for path in [
+        folder.join("shot.gif"),
+        folder.join("private.gif"),
+        elsewhere.clone(),
+    ] {
+        std::fs::write(path, &shot).unwrap();
+    }
+    std::fs::write(folder.join("notes.gif"), "not an image").unwrap();
+    let elsewhere = elsewhere.to_str().unwrap();
+    let says = |message: &str, text: &str| {
+        let said = json!({ "type": "assistant_text", "message_id": message, "text": text, "parent_tool_use_id": null });
+        d.events
+            .chat(&workspace, &chat, serde_json::from_value(said).unwrap());
+    };
+    says(
+        "m",
+        &format!(
+            "![before](shot.gif) ![after](<{}>) ![](notes.gif) ![](gone.gif), not `private.gif`",
+            elsewhere.replace(' ', "%20")
+        ),
+    );
+    says("other", "![](private.gif)");
+
+    let read = async |path: &str, offset: usize, version: Option<&str>| {
+        let call = json!({ "method": "chat.image", "params": { "chat": chat, "message": "m", "path": path, "offset": offset, "version": version } });
+        chauffeurd::rpc::handle(d, serde_json::from_value(call).unwrap()).await
+    };
+    for path in ["shot.gif", elsewhere] {
+        let first = read(path, 0, None).await.unwrap();
+        assert_eq!(first["mime"], "image/gif", "{path}");
+        assert_eq!(first["total"], shot.len());
+        assert_eq!(first["base64"], STANDARD.encode(&shot[..256 << 10]));
+        let last = read(path, 256 << 10, first["version"].as_str()).await;
+        assert_eq!(last.unwrap()["base64"], STANDARD.encode([42]));
+    }
+    for path in ["private.gif", "notes.gif", "gone.gif", "./shot.gif", "."] {
+        let refused = read(path, 0, None).await;
+        assert!(
+            matches!(&refused, Err(Error::NotFound(_))),
+            "{path}: {refused:?}"
+        );
+    }
+
+    // Taken again under the same name, of the same size: its pieces are never put together.
+    let first = read("shot.gif", 0, None).await.unwrap();
+    shot[6..].fill(43);
+    std::fs::write(folder.join("shot.gif"), &shot).unwrap();
+    for version in [first["version"].as_str(), None] {
+        let refused = read("shot.gif", 256 << 10, version).await;
+        assert!(matches!(&refused, Err(Error::Conflict(_))), "{refused:?}");
+    }
+    let anew = read("shot.gif", 0, None).await.unwrap();
+    assert_eq!(anew["base64"], STANDARD.encode(&shot[..256 << 10]));
+    let last = read("shot.gif", 256 << 10, anew["version"].as_str()).await;
+    assert_eq!(last.unwrap()["base64"], STANDARD.encode([43]));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_phone_sends_a_photo_to_another_daemon_and_reads_it_there() {
     use serde_json::json;

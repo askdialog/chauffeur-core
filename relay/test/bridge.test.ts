@@ -411,6 +411,13 @@ test("the phone sends only bounded pieces and reads only named attachments", () 
     { offset: -1 }, { offset: 1.2 }, { offset: (20 << 20) + 1 }, { upload }, { data: "a" }, { path: "x" }]) {
     expect(allowedRequest("attachment.read", { ...read, ...change })).toBe(false);
   }
+  const shown = { chat: "c", message: "m", path: "/tmp/a shot.png", offset: 0, version: null };
+  expect(allowedRequest("chat.image", shown)).toBe(true);
+  expect(allowedRequest("chat.image", { ...shown, offset: 5, version: "1:2" })).toBe(true);
+  for (const change of [{ chat: "" }, { message: "" }, { path: "" }, { path: "x".repeat(4097) }, { offset: -1 }, { offset: 1.2 },
+    { version: "" }, { version: 1 }, { workspace: "w" }]) {
+    expect(allowedRequest("chat.image", { ...shown, ...change })).toBe(false);
+  }
 });
 
 test("only confirmed sends and first messages accept uploaded files without text", () => {

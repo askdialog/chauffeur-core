@@ -47,6 +47,8 @@ import type { BrandsResult } from "./BrandsResult";
 import type { CanvasResult } from "./CanvasResult";
 import type { ChatBrandParams } from "./ChatBrandParams";
 import type { ChatForkParams } from "./ChatForkParams";
+import type { ChatImageParams } from "./ChatImageParams";
+import type { ChatImagePiece } from "./ChatImagePiece";
 import type { ChatInfo } from "./ChatInfo";
 import type { ChatListParams } from "./ChatListParams";
 import type { ChatParams } from "./ChatParams";
@@ -472,7 +474,7 @@ import type { WorktreeRemoveParams } from "./WorktreeRemoveParams";
 import type { WorktreeSetupsParams } from "./WorktreeSetupsParams";
 import type { WorktreeSetupsResult } from "./WorktreeSetupsResult";
 
-export const PROTOCOL_VERSION = 35;
+export const PROTOCOL_VERSION = 36;
 export const MIN_PROTOCOL_VERSION = 1;
 export const PEER_PROTOCOL_VERSION = 4;
 
@@ -625,6 +627,7 @@ export type ClientMethods = {
   "chat.create": [CreateChatParams, ChatInfo];
   "chat.list": [ChatListParams, ChatsResult];
   "attachment.read": [AttachmentReadParams, AttachmentReadResult];
+  "chat.image": [ChatImageParams, ChatImagePiece];
   "attachment.upload": [AttachmentUploadParams, AttachmentUploadResult];
   "chat.send": [SendParams, ChatInfo];
   "chat.send_confirmed": [SendParams, ChatInfo];
@@ -1104,6 +1107,7 @@ export const METHOD_NAMES = [
   "chat.create",
   "chat.list",
   "attachment.read",
+  "chat.image",
   "attachment.upload",
   "chat.send",
   "chat.send_confirmed",
@@ -1347,6 +1351,7 @@ export const PHONE_METHODS = [
   "session.login",
   "chat.list",
   "attachment.read",
+  "chat.image",
   "attachment.upload",
   "chat.send",
   "chat.send_confirmed",
