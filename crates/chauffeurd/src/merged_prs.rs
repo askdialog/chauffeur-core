@@ -5,7 +5,6 @@
 //! app shows the workspaces, so a merge made while it was closed is told once it opens again.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -15,6 +14,7 @@ use chauffeur_protocol::model::{ChatInfo, ChatKind, ChatStatus, SendMode, Worksp
 use futures_util::StreamExt;
 
 use crate::chats::Sender;
+use crate::prs::Wanted;
 use crate::store::WorkspaceRow;
 use crate::{Daemon, Result};
 
@@ -23,8 +23,8 @@ const KEY: &str = "merged_prs.states.";
 
 type States = BTreeMap<String, String>;
 
-/// Check only clones with a known open PR. Absence from the listing can also mean
-/// closure or pagination, so only a whole workspace read can announce a merge. A conflict is in the
+/// Asks only for the PRs known to be open. Absence from the listing can also mean closure or, on a
+/// GitLab, pagination, so only a whole workspace read can announce a merge. A conflict is in the
 /// listing (`pr_conflicts`).
 pub async fn check_open(d: &Arc<Daemon>) -> Result<()> {
     let candidates = d.store.with(|conn| {
@@ -38,7 +38,7 @@ pub async fn check_open(d: &Arc<Daemon>) -> Result<()> {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()
     })?;
-    let mut watched = HashMap::<String, Vec<(String, String, u64)>>::new();
+    let mut watched = BTreeMap::<String, Vec<(String, String, u64)>>::new();
     for (id, value) in candidates {
         let Ok(states) = serde_json::from_str::<States>(&value) else {
             continue;
@@ -64,14 +64,18 @@ pub async fn check_open(d: &Arc<Daemon>) -> Result<()> {
         }
     }
 
-    let forge = d.settings.get().forge;
-    let fields = format!("number,{}", crate::pr_conflicts::LISTED);
+    let wanted = watched.iter().map(|(clone, prs)| {
+        let its = Wanted {
+            numbers: prs.iter().map(|(_, _, number)| *number).collect(),
+            ..Default::default()
+        };
+        (clone.clone(), its)
+    });
+    let began = Instant::now();
+    let listings = crate::prs::open_prs(d, &wanted.collect()).await;
     let mut due = HashSet::new();
     for (clone, prs) in watched {
-        let began = Instant::now();
-        let Some(open) =
-            crate::prs::open_prs(forge, &d.shell_env, Path::new(&clone), &fields).await
-        else {
+        let Some(Some(open)) = listings.get(&clone) else {
             continue;
         };
         let mut listed = HashMap::<String, Vec<_>>::new();

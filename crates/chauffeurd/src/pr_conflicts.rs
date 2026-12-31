@@ -21,9 +21,6 @@ use crate::{Daemon, Result};
 /// `repo#number`.
 const KEY: &str = "pr_conflicts.clear.";
 
-/// What `on_list` reads of a repo's open pull requests, beside their number.
-pub const LISTED: &str = "url,baseRefName,mergeable";
-
 type Clear = BTreeSet<String>;
 
 /// What a read says of a pull request.
@@ -76,7 +73,7 @@ pub fn on_read(d: &Arc<Daemon>, workspace: &str, prs: &[PrInfo], began: Instant)
     take_in(d, workspace, read.collect(), began);
 }
 
-/// Takes in open pull requests of a workspace, each with its repo, as the repo's list, asked for at
+/// Takes in open pull requests of a workspace, each with its repo, as `prs::open_prs`, asked at
 /// `began`, gives them.
 pub fn on_list(d: &Arc<Daemon>, workspace: &str, open: Vec<(String, &Value)>, began: Instant) {
     let read = open.into_iter().filter_map(|(repo, pr)| {

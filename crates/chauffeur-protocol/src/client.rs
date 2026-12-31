@@ -1352,8 +1352,8 @@ methods! {
         #[access(Any, phone)]
         #[relay(Read)]
         PrDescribe(PrDescribeParams) -> PrDescription,
-        /// Every ready workspace's pull requests, for the sidebar: the open PRs of each repo are
-        /// listed once, and a workspace is read again only when one of its PRs changed, opened,
+        /// Every ready workspace's pull requests, for the sidebar: GitHub is asked once for all the
+        /// open ones, and a workspace is read again only when one of its PRs changed, opened,
         /// merged or closed, or after a few minutes.
         #[serde(rename = "pr.overview")]
         #[access(User)]
