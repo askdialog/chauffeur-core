@@ -190,6 +190,13 @@ describe("mapping fabricated messages", () => {
     expect(said(errored, sdk.text("m3", "Back at it."), sdk.result())).toEqual([refused, "Back at it.", "turn_ended"]);
     expect(said(errored, sdk.result({ subtype: "error_during_execution", is_error: true, errors: ["crashed"] }))).toEqual([refused, "turn_ended"]);
     expect(said(errored, sdk.result({ subtype: "error_during_execution", is_error: true, errors: [], terminal_reason: "aborted_streaming" }))).toEqual([refused, "turn_ended"]);
+    // Before the first words of what comes next, which stream.
+    const next = { type: "stream_event", parent_tool_use_id: null, uuid: "u", session_id: "s", event: { type: "message_start", message: { id: "m5", usage: {} } } } as unknown as SDKMessage;
+    const words = { ...next, event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "Back" } } } as unknown as SDKMessage;
+    expect(said(errored, next, words)).toEqual([refused, "text_delta"]);
+    // Only the words the turn's end repeats go.
+    const more = { ...errored, message: { id: "m6", content: [{ type: "text", text: refused }, { type: "text", text: "Half an answer" }] } } as unknown as SDKMessage;
+    expect(said(more, sdk.result({ is_error: true, result: refused }))).toEqual(["Half an answer", "turn_ended"]);
     // A subagent's shows in its own view.
     expect(said({ ...sdk.text("m4", refused, "tool-1"), error: "server_error" } as SDKMessage)).toEqual([refused]);
   });

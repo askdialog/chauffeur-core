@@ -115,15 +115,16 @@ export class ClaudeEventMapper {
 
   map(message: SDKMessage, context: MapContext = {}): ChatEvent[] {
     // The agent goes on after the error: it stays in the chat, where it came.
-    const goesOn = (message.type === "assistant" || message.type === "user") && message.parent_tool_use_id === null;
+    const own = message.type === "assistant" || message.type === "user" || message.type === "stream_event";
+    const goesOn = own && message.parent_tool_use_id === null;
     return goesOn ? [...this.unsaid(null), ...this.mapOne(message, context)] : this.mapOne(message, context);
   }
 
-  /** The words of the last error, no longer held, unless they are `why` the turn failed. */
+  /** What was held of the last error, but the words that are `why` the turn failed. */
   unsaid(why: string | null): ChatEvent[] {
     const held = this.errorText;
     this.errorText = [];
-    return held.some((event) => event.type === "assistant_text" && event.text.trim() === why?.trim()) ? [] : held;
+    return held.filter((event) => event.type !== "assistant_text" || event.text.trim() !== why?.trim());
   }
 
   private mapOne(message: SDKMessage, context: MapContext): ChatEvent[] {

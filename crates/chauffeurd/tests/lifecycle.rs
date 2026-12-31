@@ -7602,10 +7602,40 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
     // A model that can take no more work for now is another such error, whatever its agent's words.
     d.chats.send(&chat.id, "and now?").await.unwrap();
     let busy = "Selected model is at capacity. Please try a different model.";
-    fails(busy, Some(ModelUnavailable::UsageLimit));
-    assert_eq!(d.chats.resume_failed_turns().unwrap(), 0);
     fails(busy, Some(ModelUnavailable::Overloaded));
     assert_eq!(d.chats.resume_failed_turns().unwrap(), 1);
+    eventually("the overloaded turn to resume", || resumes() == 3).await;
+
+    // What the agent names comes first: a login or a plan's limit is the user's, whatever is said.
+    d.chats.send(&chat.id, "still there?").await.unwrap();
+    for why in [ModelUnavailable::SignedOut, ModelUnavailable::UsageLimit] {
+        fails("API Error: Request timed out", Some(why));
+        assert_eq!(d.chats.resume_failed_turns().unwrap(), 0);
+    }
+
+    // A fork leaves the turn it copied to its original.
+    ends(down);
+    d.chats.use_api_reachable(false);
+    let fork = d.chats.fork(&chat.id, None, None).await.unwrap();
+    assert_ne!(fork.id, chat.id);
+    assert_eq!(d.chats.resume_failed_turns().unwrap(), 1);
+
+    // An answer older than the turn that failed is none to what was asked in it.
+    let says = |text: &str| {
+        let said = ChatEvent::AssistantText {
+            message_id: text.into(),
+            text: text.into(),
+            parent_tool_use_id: None,
+        };
+        d.chats.on_event(&chat.id, said);
+    };
+    says("Ready to merge.");
+    assert_eq!(
+        d.chats.last_text(&chat.id).unwrap().as_deref(),
+        Some("Ready to merge.")
+    );
+    ends(down);
+    assert_eq!(d.chats.last_text(&chat.id).unwrap(), None);
 
     // Turned off, nothing resumes.
     d.settings
@@ -7614,6 +7644,92 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
     d.chats.send(&chat.id, "again").await.unwrap();
     ends(down);
     assert_eq!(d.chats.resume_failed_turns().unwrap(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slide_comment_is_answered_by_the_turn_that_was_done_with_it() {
+    use chauffeur_protocol::client::FileCommentAddParams;
+    use chauffeur_protocol::events::ChatEvent;
+    use chauffeur_protocol::model::TurnOutcome;
+    let f = fixture(47770);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams {
+            name: Some("pitch".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_chat(d, &ws.id).await;
+    let deck = PathBuf::from(&ws.path).join(".chauffeur/artifacts/pitch");
+    std::fs::create_dir_all(&deck).unwrap();
+    std::fs::write(deck.join("deck.json"), r#"{"slides":[{"file":"01.html"}]}"#).unwrap();
+    std::fs::write(deck.join("01.html"), "<h1>Our plan</h1>").unwrap();
+    let slide = ".chauffeur/artifacts/pitch/01.html";
+    let comment = FileCommentAddParams {
+        workspace: ws.id.clone(),
+        path: slide.into(),
+        quote: None,
+        pin: None,
+        text: "Too long".into(),
+        reply_to: None,
+    };
+    let turn = |said: Option<&str>, outcome: TurnOutcome, error: Option<&str>| {
+        d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+        if let Some(text) = said {
+            let said = ChatEvent::AssistantText {
+                message_id: text.into(),
+                text: text.into(),
+                parent_tool_use_id: None,
+            };
+            d.chats.on_event(&chat.id, said);
+        }
+        d.chats.on_event(
+            &chat.id,
+            ChatEvent::TurnEnded {
+                routine_notification: None,
+                outcome,
+                duration_ms: None,
+                cost_usd: None,
+                estimated_cost_usd: None,
+                session_tokens: None,
+                tokens: None,
+                context_tokens: None,
+                error: error.map(String::from),
+                fork_point: None,
+                remedy: None,
+                waiting: None,
+                unavailable: None,
+            },
+        );
+    };
+    turn(Some("Here is the deck."), TurnOutcome::Success, None);
+    chauffeurd::file_comments::add(d, &comment).await.unwrap();
+    let asked = chauffeurd::file_comments::send(d, &ws.id, slide).unwrap();
+    d.chats.send(&chat.id, &asked.message).await.unwrap();
+    // Neither the turn that failed nor the one stopped answers it with what was said before.
+    turn(None, TurnOutcome::Error, Some("API Error: 529 Overloaded"));
+    turn(Some("Let me see."), TurnOutcome::Interrupted, None);
+    turn(Some("Shortened it."), TurnOutcome::Success, None);
+    let comments = PathBuf::from(&ws.path).join(".chauffeur/comments.json");
+    eventually("the comment's answer", || {
+        std::fs::read_to_string(&comments).is_ok_and(|all| all.contains("Shortened it."))
+    })
+    .await;
+    let listed = chauffeurd::file_comments::list(d, &ws.id, slide)
+        .await
+        .unwrap();
+    let answers: Vec<_> = listed
+        .comments
+        .iter()
+        .filter(|comment| comment.reply_to.is_some())
+        .map(|comment| comment.text.as_str())
+        .collect();
+    assert_eq!(answers, ["Shortened it."]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

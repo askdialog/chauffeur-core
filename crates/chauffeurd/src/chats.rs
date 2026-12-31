@@ -2409,8 +2409,11 @@ impl ChatManager {
         };
         let turn_ended = match &event {
             ChatEvent::TurnEnded {
-                error, cost_usd, ..
-            } => Some((error.clone(), *cost_usd)),
+                outcome,
+                error,
+                cost_usd,
+                ..
+            } => Some((*outcome, error.clone(), *cost_usd)),
             _ => None,
         };
         let request_changed =
@@ -2540,9 +2543,9 @@ impl ChatManager {
         if turn_done {
             self.name_workspace_again(&chat.workspace_id);
         }
-        if let Some((error, cost)) = turn_ended {
+        if let Some((outcome, error, cost)) = turn_ended {
             self.forget_auto_resume(&chat.id);
-            self.after_turn(&chat, error.is_none());
+            self.after_turn(&chat, outcome);
             crate::reviews::fix_turn_ended(&d, &chat.id, &chat.workspace_id, error, cost);
         }
         let Some(status) = next.filter(|_| chat.status != ChatStatus::Closed) else {
@@ -2560,9 +2563,9 @@ impl ChatManager {
         }
     }
 
-    /// After a turn: a version of each deliverable it changed, and the agent's answer, had it one
-    /// (`answered`), in the threads of the slide comments the turn was sent (docs/adr/slide-decks.md).
-    fn after_turn(&self, chat: &ChatInfo, answered: bool) {
+    /// After a turn: a version of each deliverable it changed, and, once done, the agent's answer in
+    /// the threads of the slide comments it was sent (docs/adr/slide-decks.md).
+    fn after_turn(&self, chat: &ChatInfo, outcome: TurnOutcome) {
         if chat.kind != ChatKind::Chat {
             return;
         }
@@ -2576,8 +2579,8 @@ impl ChatManager {
         if chat.agent == AgentKind::Claude {
             Self::copy_memory_notes(&d, chat, &workspace);
         }
-        let answer = answered
-            .then(|| self.last_text(&chat.id).ok().flatten())
+        let answer = (outcome == TurnOutcome::Success)
+            .then(|| self.turn_text(&chat.id).ok().flatten())
             .flatten();
         let asked = self.turn_messages(&chat.id);
         let chat = chat.clone();
@@ -2691,15 +2694,29 @@ impl ChatManager {
         });
     }
 
-    /// The user's messages of a chat's last turn, between the two last `turn_ended`.
+    /// The user's messages a chat's last turn answers: since the last one before it that was done,
+    /// those of a turn that failed or was stopped in between with them.
     fn turn_messages(&self, chat_id: &str) -> Vec<String> {
         let d = self.d();
-        let since = d
+        let ends = d
             .store
-            .last_events_of_type(chat_id, "turn_ended", 2)
-            .ok()
-            .and_then(|ends| ends.get(1).and_then(|e| e.seq))
-            .unwrap_or(0);
+            .last_events_of_type(chat_id, "turn_ended", 20)
+            .unwrap_or_default();
+        let done = |end: &&EventEnvelope| {
+            matches!(
+                &end.event,
+                Event::Chat {
+                    event: ChatEvent::TurnEnded {
+                        outcome: TurnOutcome::Success,
+                        ..
+                    },
+                    ..
+                }
+            )
+        };
+        let before = ends.get(1..).unwrap_or_default();
+        let since = before.iter().find(done).or(before.last());
+        let since = since.and_then(|end| end.seq).unwrap_or(0);
         d.store
             .events_of_type_after(chat_id, "user_message", since)
             .unwrap_or_default()
@@ -3356,6 +3373,12 @@ impl ChatManager {
                 if !up {
                     continue;
                 }
+                // The user may have written to it, or closed it, while the API was asked.
+                let chat = d.store.chat(&turn.chat.id).ok().flatten();
+                let Some(turn) = chat.and_then(|chat| d.chats.failed_turn(chat).ok().flatten())
+                else {
+                    continue;
+                };
                 if let Err(error) = d.store.kv_set(&turn.key, &turn.asked.to_string()) {
                     tracing::warn!(%error, chat = turn.chat.id, "could not keep a failed turn's resume");
                     continue;
@@ -3375,58 +3398,67 @@ impl ChatManager {
         Ok(found)
     }
 
-    /// The idle chats whose last turn failed on an error that trying again could cure, with no
-    /// message of the user's since and not resumed yet for the last one. Not one whose agent did
-    /// not get a message, which is the user's to send, nor a run that waits for them to send it on
-    /// with another model, nor one on its way there or started again soon.
     fn failed_turns(&self) -> Result<Vec<FailedTurn>> {
-        let d = self.d();
         let mut found = Vec::new();
-        for chat in d.store.all_chats()? {
-            if chat.status != ChatStatus::Idle || chat.closed || chat.agent_session_id.is_none() {
-                continue;
-            }
-            let Some(failed) = d
-                .store
-                .last_events_of_type(&chat.id, "turn_ended", 1)?
-                .pop()
-            else {
-                continue;
-            };
-            let Event::Chat {
-                event:
-                    ChatEvent::TurnEnded {
-                        outcome: TurnOutcome::Error,
-                        error: Some(error),
-                        unavailable,
-                        ..
-                    },
-                ..
-            } = &failed.event
-            else {
-                continue;
-            };
-            let overloaded = *unavailable == Some(ModelUnavailable::Overloaded);
-            let asked = self.last_seq(&chat.id, "user_message")?;
-            let key = format!("{FAILED_RESUME_KEY}{}", chat.id);
-            if !(overloaded || is_retryable(error))
-                || asked > failed.seq.unwrap_or(0)
-                || d.store.kv_get(&key)?.as_deref() == Some(&asked.to_string())
-                || self.lacks_messages(&chat.id)?
-                || crate::routines::waits_to_be_sent_on(&d, &chat)?
-                || crate::routines::starts_again(&d, &chat.id)?
-            {
-                continue;
-            }
-            found.push(FailedTurn {
-                error: error.clone(),
-                failed_at: failed.ts.clone(),
-                chat,
-                key,
-                asked,
-            });
+        for chat in self.d().store.all_chats()? {
+            found.extend(self.failed_turn(chat)?);
         }
         Ok(found)
+    }
+
+    /// The last turn of an idle chat, failed on an error that trying again could cure, with no
+    /// message of the user's since and not resumed yet for the last one. Not that of a chat whose
+    /// agent did not get a message, which is the user's to send, nor of a run that waits for them
+    /// to send it on with another model, nor of one on its way there or started again soon.
+    fn failed_turn(&self, chat: ChatInfo) -> Result<Option<FailedTurn>> {
+        let d = self.d();
+        if chat.status != ChatStatus::Idle || chat.closed || chat.agent_session_id.is_none() {
+            return Ok(None);
+        }
+        let last = d.store.last_events_of_type(&chat.id, "turn_ended", 1)?;
+        let Some(EventEnvelope {
+            seq,
+            ts: failed_at,
+            event:
+                Event::Chat {
+                    event:
+                        ChatEvent::TurnEnded {
+                            outcome: TurnOutcome::Error,
+                            error: Some(error),
+                            unavailable,
+                            ..
+                        },
+                    ..
+                },
+        }) = last.into_iter().next()
+        else {
+            return Ok(None);
+        };
+        // What its agent names comes before what its words look like.
+        let passing = match unavailable {
+            Some(why) => why == ModelUnavailable::Overloaded,
+            None => is_retryable(&error),
+        };
+        let asked = self.last_seq(&chat.id, "user_message")?;
+        let key = format!("{FAILED_RESUME_KEY}{}", chat.id);
+        if !passing
+            // Copied with the conversation it was forked from, which goes on with it.
+            || failed_at < chat.created_at
+            || asked > seq.unwrap_or(0)
+            || d.store.kv_get(&key)?.as_deref() == Some(&asked.to_string())
+            || self.lacks_messages(&chat.id)?
+            || crate::routines::waits_to_be_sent_on(&d, &chat)?
+            || crate::routines::starts_again(&d, &chat.id)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(FailedTurn {
+            chat,
+            key,
+            asked,
+            error,
+            failed_at,
+        }))
     }
 
     /// Whether `agent`'s API answers over HTTPS: any HTTP answer will do, even an error; no
@@ -4960,10 +4992,27 @@ impl ChatManager {
         }
     }
 
-    /// Last assistant text of the main agent (not of its subagents).
+    /// What the agent last said, not its subagents. When its last turn failed, in that turn alone:
+    /// an older answer is none to what it was asked since.
     pub fn last_text(&self, chat_id: &str) -> Result<Option<String>> {
+        let chat = self.d().store.chat(chat_id)?;
+        if chat.is_some_and(|chat| chat.last_turn_error.is_some()) {
+            return self.turn_text(chat_id);
+        }
+        self.text_after(chat_id, 0)
+    }
+
+    /// What the agent last said in the chat's last turn.
+    fn turn_text(&self, chat_id: &str) -> Result<Option<String>> {
+        self.text_after(chat_id, self.last_seq(chat_id, "turn_started")?)
+    }
+
+    fn text_after(&self, chat_id: &str, seq: i64) -> Result<Option<String>> {
         let d = self.d();
         for envelope in d.store.last_events_of_type(chat_id, "assistant_text", 50)? {
+            if envelope.seq.is_some_and(|at| at < seq) {
+                break;
+            }
             if let Event::Chat {
                 event:
                     ChatEvent::AssistantText {
@@ -6594,13 +6643,15 @@ fn is_retryable(error: &str) -> bool {
         "can't reach the api server",
         "unable to connect to api",
         "no response from api",
-        "timed out",
+        "request timed out",
+        "connection timed out",
+        "discovery timed out",
         // Claude Code's words for an answer cut on its way, by the network or a Mac that slept.
         "mid-response",
         "went to sleep",
         "response stalled",
         "never arrived",
-        "connection closed",
+        "connection closed before",
         "connection error",
         "fetch failed",
         "socket hang up",

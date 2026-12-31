@@ -3463,9 +3463,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn workspaces_are_listed_parents_first() {
-        let make = |id: &str, parent: Option<&str>| WorkspaceInfo {
+    fn workspace(id: &str, parent: Option<&str>) -> WorkspaceInfo {
+        WorkspaceInfo {
             id: id.into(),
             slug: id.into(),
             title: None,
@@ -3498,11 +3497,40 @@ mod tests {
             moved_to: None,
             idle_since: None,
             backup: None,
+        }
+    }
+
+    #[test]
+    fn wait_says_that_the_last_turn_of_a_chat_failed_and_why() {
+        let chat = |error: serde_json::Value| -> ChatInfo {
+            serde_json::from_value(serde_json::json!({
+                "id": "c", "workspace_id": "w", "agent": "codex", "model": null, "effort": null,
+                "permission_mode": "auto", "title": "Review", "status": "idle",
+                "agent_session_id": null, "created_at": "2026-12-31T00:00:00Z",
+                "last_turn_error": error,
+            }))
+            .expect("a chat")
         };
+        let said = |error: serde_json::Value| {
+            wait_text(&WaitResult {
+                workspace: workspace("w", None),
+                chats: vec![chat(error)],
+                last_text: None,
+                timed_out: false,
+                open_requests: Vec::new(),
+            })
+        };
+        assert!(said("At capacity.".into()).contains("its last turn failed: At capacity."));
+        assert!(said("".into()).ends_with("its last turn failed"));
+        assert!(!said(serde_json::Value::Null).contains("failed"));
+    }
+
+    #[test]
+    fn workspaces_are_listed_parents_first() {
         let list = vec![
-            make("child", Some("p")),
-            make("other", None),
-            make("p", None),
+            workspace("child", Some("p")),
+            workspace("other", None),
+            workspace("p", None),
         ];
         let order: Vec<&str> = ordered(&list).iter().map(|w| w.slug.as_str()).collect();
         assert_eq!(order, vec!["other", "p", "child"]);
