@@ -2,6 +2,14 @@
 
 export type ChatImageParams = { chat: string, 
 /**
- * As the answer writes it, decoded: absolute, or under the workspace's folder.
+ * The answer that shows it (`message_id` of its `assistant_text`).
  */
-path: string, offset: number, };
+message: string, 
+/**
+ * As its Markdown gives it, percent-decoded: absolute, or under the workspace's folder.
+ */
+path: string, offset: number, 
+/**
+ * What the first piece gave, for those after it: refused once the file changed.
+ */
+version: string | null, };

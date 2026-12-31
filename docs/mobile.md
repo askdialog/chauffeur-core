@@ -144,10 +144,11 @@ For an image sent by a user or captured by a tool, call `attachment.read` with
 This works with archived notes and remote workspaces. See
 [Files from the phone](adr/files-from-the-phone.md).
 
-For an image that an answer shows (`![](shot.png)`), call `chat.image` with `chat`,
-`path` as the answer writes it, percent-decoded, and byte `offset`; the reply is that of
-`attachment.read`. The path is absolute or under the workspace's folder. The Mac reads only
-an image that an answer of this chat names.
+For an image that an answer shows (`![](shot.png)`), call `chat.image` with `chat`, the
+answer's `message` id, `path` as its Markdown gives it, percent-decoded, and byte `offset`.
+The path is absolute or under the workspace's folder; the Mac reads only an image that this
+answer shows. The reply adds `version` to that of `attachment.read`: null in the first call,
+it goes with the next ones, which are refused once the file changed.
 
 ## Several Macs
 

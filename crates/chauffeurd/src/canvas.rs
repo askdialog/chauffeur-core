@@ -274,7 +274,8 @@ pub async fn resource(daemon: &Daemon, params: DesignResourceParams) -> Result<D
     .await
 }
 
-fn resource_version(meta: &std::fs::Metadata) -> String {
+/// Changes with the file: a reader in pieces tells that it did.
+pub(crate) fn resource_version(meta: &std::fs::Metadata) -> String {
     format!(
         "{}:{}:{}:{}:{}",
         meta.ino(),

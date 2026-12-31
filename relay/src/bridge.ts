@@ -47,8 +47,9 @@ export function allowedRequest(method: string, params: unknown): boolean {
   if (method === "attachment.read") return only(p, "workspace", "file", "offset") &&
     text(p.workspace, 200) && typeof p.file === "string" && p.file.length <= 255 &&
     /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(p.file) && byteCount(p.offset);
-  // The daemon reads only an image that an answer of the chat names.
-  if (method === "chat.image") return only(p, "chat", "path", "offset") && text(p.chat, 200) && text(p.path, 4096) && byteCount(p.offset);
+  // The daemon reads only an image that this answer shows.
+  if (method === "chat.image") return only(p, "chat", "message", "path", "offset", "version") && text(p.chat, 200) && text(p.message, 200) &&
+    text(p.path, 4096) && byteCount(p.offset) && (p.version === null || text(p.version, 200));
   if (method === "workspace.create") return phoneWorkspace(p);
   // The list as the Mac last read it: refreshing it from GitHub stays the Mac's.
   if (method === "repos.cached") return Object.keys(p).every(key => key === "refresh") && (p.refresh === undefined || p.refresh === false);

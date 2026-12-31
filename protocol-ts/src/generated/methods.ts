@@ -48,6 +48,7 @@ import type { CanvasResult } from "./CanvasResult";
 import type { ChatBrandParams } from "./ChatBrandParams";
 import type { ChatForkParams } from "./ChatForkParams";
 import type { ChatImageParams } from "./ChatImageParams";
+import type { ChatImagePiece } from "./ChatImagePiece";
 import type { ChatInfo } from "./ChatInfo";
 import type { ChatListParams } from "./ChatListParams";
 import type { ChatParams } from "./ChatParams";
@@ -626,7 +627,7 @@ export type ClientMethods = {
   "chat.create": [CreateChatParams, ChatInfo];
   "chat.list": [ChatListParams, ChatsResult];
   "attachment.read": [AttachmentReadParams, AttachmentReadResult];
-  "chat.image": [ChatImageParams, AttachmentReadResult];
+  "chat.image": [ChatImageParams, ChatImagePiece];
   "attachment.upload": [AttachmentUploadParams, AttachmentUploadResult];
   "chat.send": [SendParams, ChatInfo];
   "chat.send_confirmed": [SendParams, ChatInfo];

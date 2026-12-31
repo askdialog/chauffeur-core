@@ -76,6 +76,7 @@ export type { ChatBrandParams } from "./ChatBrandParams";
 export type { ChatEvent } from "./ChatEvent";
 export type { ChatForkParams } from "./ChatForkParams";
 export type { ChatImageParams } from "./ChatImageParams";
+export type { ChatImagePiece } from "./ChatImagePiece";
 export type { ChatInfo } from "./ChatInfo";
 export type { ChatKind } from "./ChatKind";
 export type { ChatListParams } from "./ChatListParams";
