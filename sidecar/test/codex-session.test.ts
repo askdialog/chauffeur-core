@@ -388,6 +388,24 @@ describe("starting", () => {
     expect(host.events[0]).toMatchObject({ type: "notice", level: "warning", message: expect.stringContaining("guards are not active") });
   });
 
+  test("a session starts with the daemon's command, whose output Codex adds to the context", async () => {
+    const start = "'/opt/chauffeur' git-context --repo '/w/web' --base 'main'";
+    const flag = (key: string, command: string) => ({ key, source: "sessionFlags", handlerType: "command", command, currentHash: `sha256:${key}` });
+    const listed = (...hooks: unknown[]) => (s: FakeAppServer) => (s.handlers["hooks/list"] = () => ({ data: [{ cwd: "/w", warnings: [], errors: [], hooks }] }));
+    const guard = flag("pre_tool_use:0:0", HOOK);
+    const { server, host } = await started({ start_hook: start }, { prepare: listed(guard, flag("session_start:0:0", start)) });
+    expect(server.options.args.slice(2)).toEqual(["-c", `hooks.SessionStart=[{hooks=[{type="command", command=${JSON.stringify(start)}}]}]`]);
+    expect(server.sent("thread/start")[0].config["hooks.state"]).toEqual({
+      "pre_tool_use:0:0": { trusted_hash: "sha256:pre_tool_use:0:0" },
+      "session_start:0:0": { trusted_hash: "sha256:session_start:0:0" },
+    });
+    expect(host.events.map((event) => event.type)).toEqual(["session_started"]);
+    // A Codex that lists only one of them still runs that one; its lack is said for the guard alone.
+    const without = await started({ start_hook: start }, { prepare: listed(guard) });
+    expect(without.server.sent("thread/start")[0].config["hooks.state"]).toEqual({ "pre_tool_use:0:0": { trusted_hash: "sha256:pre_tool_use:0:0" } });
+    expect(without.host.events.map((event) => event.type)).toEqual(["session_started"]);
+  });
+
   test("runs without the hook when none is configured", async () => {
     const { server } = await started({}, { hook: undefined });
     expect(server.options.args).toEqual([]);

@@ -4,17 +4,29 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 fn git(dir: &Path, args: &[&str]) {
+    git_ago(0, dir, args);
+}
+
+/// git, as it would have been run some hours ago: what it logs says so.
+fn git_ago(hours: u64, dir: &Path, args: &[&str]) {
+    let at = ago(hours).duration_since(SystemTime::UNIX_EPOCH).unwrap();
     let done = Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])
         .args(args)
+        .env("GIT_COMMITTER_DATE", format!("@{} +0000", at.as_secs()))
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&done.stderr);
     assert!(done.status.success(), "git {args:?}: {said}");
+}
+
+fn ago(hours: u64) -> SystemTime {
+    SystemTime::now() - Duration::from_secs(hours * 3600)
 }
 
 /// A program that leaves its name in `started`.
@@ -81,7 +93,7 @@ fn only_the_workspace_s_own_repos_are_read_and_no_program_of_theirs_starts() {
     git(&clone, &["config", "core.hooksPath", ".hooks"]);
     program(&web.join(".hooks/post-index-change"), &started);
     // Written again as it was: git looks at the file, then writes its index.
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::thread::sleep(Duration::from_millis(1100));
     std::fs::write(web.join("a.txt"), "a\n").unwrap();
 
     // A folder a command of the exploration made, with a git folder of its own making.
@@ -117,5 +129,103 @@ fn only_the_workspace_s_own_repos_are_read_and_no_program_of_theirs_starts() {
     }
     // Not told which repos are the workspace's, it reads none.
     assert_eq!(ws.context(&[], &[]), "");
+    // One git cannot read is not said to be clean.
+    std::fs::rename(clone, ws.root.join("moved")).unwrap();
+    let said = ws.context(&named, &[]);
+    assert!(
+        said.contains("## web\ngit could not read it: fatal:"),
+        "{said}"
+    );
+    assert!(!said.contains("clean"), "{said}");
+    std::fs::remove_dir_all(&ws.root).unwrap();
+}
+
+#[test]
+fn a_repo_says_how_far_behind_its_base_it_is_and_when_that_was_fetched() {
+    let root = std::env::temp_dir().join(format!("chauffeur-behind-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let ws = Workspace {
+        path: root.join("ws"),
+        root,
+    };
+    let origin = ws.root.join("origin");
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "-q", "-b", "main"]);
+    let commit = |message| git(&origin, &["commit", "-q", "--allow-empty", "-m", message]);
+    commit("first");
+    git(&origin, &["branch", "other"]);
+    let clone = ws.root.join("clone");
+    let from = origin.to_str().unwrap();
+    git_ago(
+        100,
+        &ws.root,
+        &["clone", "-q", from, clone.to_str().unwrap()],
+    );
+    let web = ws.path.join("web");
+    let to = web.to_str().unwrap();
+    git(&clone, &["worktree", "add", "-q", "-b", "work", to]);
+    let path = ("CHAUFFEUR_REPO_PATH_WEB", web.as_path());
+    let from_base = |base: &str| {
+        let base = ("CHAUFFEUR_REPO_BASE_WEB", Path::new(base));
+        let said = ws.context(&["--repo", to], &[path, base]);
+        let line = said.split_once("(branch work)\n").unwrap().1;
+        line.lines().next().unwrap().to_string()
+    };
+    let said = || from_base("origin/main");
+    let heads = |dir: &str, hours| {
+        let heads = clone.join(dir).join("FETCH_HEAD");
+        let heads = std::fs::File::options().write(true).open(heads).unwrap();
+        heads.set_modified(ago(hours)).unwrap();
+    };
+
+    // It has all of what is known of its base: said once that is a day old.
+    let known = |when: &str| format!("up to date with origin/main as last fetched, {when}");
+    assert_eq!(said(), known("4 days ago"), "since it was cloned");
+    git(&clone, &["fetch", "-q", "origin", "main"]);
+    assert_eq!(said(), "clean");
+    heads(".git", 80);
+    assert_eq!(said(), known("3 days ago"));
+    // Neither another branch nor the same one of another remote is a fetch of its base.
+    git(&clone, &["fetch", "-q", "origin", "other"]);
+    assert_eq!(said(), known("4 days ago"));
+    let fork = ws.root.join("fork");
+    git(&ws.root, &["clone", "-q", from, fork.to_str().unwrap()]);
+    git(
+        &clone,
+        &["remote", "add", "upstream", fork.to_str().unwrap()],
+    );
+    git(&clone, &["fetch", "-q", "upstream", "main"]);
+    assert_eq!(said(), known("4 days ago"));
+
+    // Behind: fetched from its own worktree, whose clone's knowledge it shares.
+    commit("second");
+    git(&web, &["fetch", "-q", "origin", "main"]);
+    let one = "1 commit behind origin/main, last fetched within the hour";
+    assert_eq!(said(), one);
+    commit("third");
+    git_ago(5, &web, &["fetch", "-q", "origin", "main"]);
+    heads(".git/worktrees/web", 5);
+    let two = "2 commits behind origin/main, last fetched 5 h ago";
+    assert_eq!(said(), two);
+    // A fork's repo starts from its parent's branch.
+    assert_eq!(from_base("upstream/main"), "clean");
+    // Nothing says when: the logs were expired, and another fetch came last.
+    let forgotten = clone.join(".git/logs/refs/remotes/upstream");
+    std::fs::remove_dir_all(forgotten).unwrap();
+    git(&clone, &["fetch", "-q", "origin", "other"]);
+    let unknown = "up to date with upstream/main as last fetched, at an unknown date";
+    assert_eq!(from_base("upstream/main"), unknown);
+    // A session an older daemon started, or a branch that is not there.
+    assert_eq!(from_base("origin/gone"), "clean");
+    assert!(!ws.context(&["--repo", to], &[path]).contains("origin/main"));
+
+    // What to do about it, which an exploration's agent may not: fetching.
+    let base = ("CHAUFFEUR_REPO_BASE_WEB", Path::new("origin/main"));
+    let hint = ws.context(&["--repo", to], &[path, base]);
+    assert_eq!(hint.matches("run `git fetch").count(), 1, "{hint}");
+    let explore = ("CHAUFFEUR_EXPLORE", Path::new("1"));
+    let hint = ws.context(&["--repo", to], &[path, base, explore]);
+    assert!(hint.contains(two) && !hint.contains("git fetch"), "{hint}");
     std::fs::remove_dir_all(&ws.root).unwrap();
 }

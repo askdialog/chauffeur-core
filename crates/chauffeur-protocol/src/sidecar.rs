@@ -904,6 +904,12 @@ pub struct SessionStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub board_notice: Option<String>,
+    /// The command a Codex chat's session starts with (all but design chats), whose output joins the
+    /// agent's context: the git state of the workspace's repos. Claude's is in the workspace's
+    /// generated settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub start_hook: Option<String>,
     /// First user message, sent once the session is up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,

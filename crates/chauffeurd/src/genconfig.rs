@@ -245,17 +245,23 @@ pub fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-fn merged_settings(config: &WorkspaceConfig, notices: &mut Vec<LocalSettingsNotice>) -> Value {
-    let cli = shell_quote(&config.cli.to_string_lossy());
-    let mut hooks: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    // The repos are named: a folder of the workspace with a `.git` in it may be an agent's making.
-    let named = config.repos.iter().map(|repo| {
+/// The command of the hook an agent's session starts with: what it prints, the git state of the
+/// workspace's repos, joins the agent's context. The repos are named: a folder of the workspace with
+/// a `.git` in it may be an agent's making.
+pub fn start_hook(cli: &Path, repos: &[RepoEntry]) -> String {
+    let named = repos.iter().map(|repo| {
         let path = shell_quote(&repo.path.to_string_lossy());
         format!(" --repo {path}")
     });
-    let context = format!("{cli} git-context{}", named.collect::<String>());
+    let cli = shell_quote(&cli.to_string_lossy());
+    format!("{cli} git-context{}", named.collect::<String>())
+}
+
+fn merged_settings(config: &WorkspaceConfig, notices: &mut Vec<LocalSettingsNotice>) -> Value {
+    let cli = shell_quote(&config.cli.to_string_lossy());
+    let mut hooks: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     hooks.entry("SessionStart".into()).or_default().push(json!({
-        "hooks": [{ "type": "command", "command": context }]
+        "hooks": [{ "type": "command", "command": start_hook(config.cli, config.repos) }]
     }));
     let mut plugins = Map::new();
     let mut marketplaces = Map::new();

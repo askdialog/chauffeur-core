@@ -55,6 +55,7 @@ import { givesFiles, UPLOAD_REFUSED, uploadTitle } from "../../browser/tools.ts"
 import { codexSkills, repoSkillRoots, skillInput } from "./skills.ts";
 import {
   appServerArgs,
+  type ChauffeurHooks,
   daemonSocket,
   designSandboxPolicy,
   designThreadConfig,
@@ -223,10 +224,10 @@ export class CodexSession implements AgentSession {
       if (this.state !== "starting") throw new RpcError(ErrorCode.UNAVAILABLE, "the session was stopped while starting");
     }
     let server: AppServer;
-    let hook: string | undefined;
+    const hooks: ChauffeurHooks = { start: this.params.start_hook ?? undefined };
     try {
       const executable = this.deps.resolveExecutable(env);
-      hook = this.deps.hookCommand({
+      hooks.guard = this.deps.hookCommand({
         guard: this.params.design_dir ? "design" : this.params.read_only ? "read-only" : undefined,
         clones: this.params.source_clones ?? [],
         board: this.params.board_file,
@@ -235,7 +236,7 @@ export class CodexSession implements AgentSession {
       });
       server = this.deps.spawn({
         executable,
-        args: appServerArgs(hook, !!this.params.automation),
+        args: appServerArgs(hooks, !!this.params.automation),
         cwd: this.params.cwd,
         env,
         log: this.host.log,
@@ -261,7 +262,7 @@ export class CodexSession implements AgentSession {
     });
     let model: string;
     try {
-      ({ model } = await Promise.race([this.openThread(server, hook), failed, timedOut]));
+      ({ model } = await Promise.race([this.openThread(server, hooks), failed, timedOut]));
     } catch (error) {
       this.state = "ended";
       void server.close().catch((error: unknown) => this.host.log.error(`Codex startup cleanup remains unconfirmed: ${errorMessage(error)}`));
@@ -490,7 +491,7 @@ export class CodexSession implements AgentSession {
   }
 
   /** initialize → initialized → (hooks/list) → thread/start or thread/resume. */
-  private async openThread(server: AppServer, hook: string | undefined): Promise<{ model: string }> {
+  private async openThread(server: AppServer, hooks: ChauffeurHooks): Promise<{ model: string }> {
     const init = await server.request("initialize", {
       clientInfo: { name: "chauffeur", title: "Chauffeur", version: SIDECAR_VERSION },
       // The experimental API, for the thread's dynamic tools (Chauffeur's repo tools).
@@ -503,7 +504,7 @@ export class CodexSession implements AgentSession {
     server.notify("initialized");
     // The picker reads a different process. Warm this one while the hook and thread open.
     if (this.params.model && !this.mapper.local) this.modelCatalog = this.loadModelCatalog(server);
-    const trust = hook ? await this.trustHook(server, hook) : undefined;
+    const trust = await this.trustHooks(server, hooks);
     await this.addRepoSkills(server);
     // A local model's Codex runs apart from the user's config (the daemon gives it a CODEX_HOME of
     // its own), which trusts no repo: their layers, mostly MCP servers, are left out rather than
@@ -642,33 +643,38 @@ export class CodexSession implements AgentSession {
   }
 
   /**
-   * Codex only runs hooks the user trusted. Chauffeur's own hook comes from the app-server's
-   * command line, so the sidecar trusts that exact hook (by the hash Codex computed) for this
-   * thread, and no other.
+   * Codex only runs hooks the user trusted. Chauffeur's own come from the app-server's command line,
+   * so the sidecar trusts these exact hooks (by the hash Codex computed) for this thread, and no other.
    */
-  private async trustHook(server: AppServer, hook: string): Promise<Record<string, JsonValue> | undefined> {
+  private async trustHooks(server: AppServer, { guard, start }: ChauffeurHooks): Promise<Record<string, JsonValue> | undefined> {
+    const own = [guard, start].filter((command) => command !== undefined);
+    if (own.length === 0) return undefined;
+    const trust: Record<string, JsonValue> = {};
+    const trusted = new Set<string>();
     try {
       const listed = await server.request("hooks/list", { cwds: [this.params.cwd] });
-      const trust: Record<string, JsonValue> = {};
       for (const entry of listed.data) {
         for (const metadata of entry.hooks) {
-          if (metadata.source === "sessionFlags" && metadata.handlerType === "command" && metadata.command === hook) {
+          if (metadata.source === "sessionFlags" && metadata.handlerType === "command" && own.includes(metadata.command)) {
             trust[metadata.key] = { trusted_hash: metadata.currentHash };
+            trusted.add(metadata.command);
           }
         }
       }
-      if (Object.keys(trust).length > 0) return trust;
-      this.host.log.warn("Codex did not list Chauffeur's PreToolUse hook");
+      const unlisted = own.filter((command) => !trusted.has(command));
+      if (unlisted.length > 0) this.host.log.warn(`Codex did not list Chauffeur's hooks: ${unlisted.join("; ")}`);
     } catch (error) {
       this.host.log.warn(`hooks/list failed: ${errorMessage(error)}`);
     }
-    this.emit(
-      notice(
-        "warning",
-        "Chauffeur's guards are not active for this Codex chat: `git worktree add`, writes into the user's own clones, and patches of the workspace's board file; the workspace instructions still forbid the first two",
-      ),
-    );
-    return undefined;
+    if (guard && !trusted.has(guard)) {
+      this.emit(
+        notice(
+          "warning",
+          "Chauffeur's guards are not active for this Codex chat: `git worktree add`, writes into the user's own clones, and patches of the workspace's board file; the workspace instructions still forbid the first two",
+        ),
+      );
+    }
+    return trusted.size > 0 ? trust : undefined;
   }
 
   private async startTurn(messages: Message[]): Promise<void> {
