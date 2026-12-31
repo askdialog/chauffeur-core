@@ -1,7 +1,7 @@
 # 0007. Resuming cut turns and closing idle sessions
 
 - **Date:** 2026-10-15 (also 2026-10-23, 2026-10-25)
-- **Status:** accepted; a routine's run whose agent never started is started again without the user, by [a-run-says-what-it-did](a-run-says-what-it-did.md)
+- **Status:** accepted; a routine's run whose agent never started is started again without the user, by [a-run-says-what-it-did](a-run-says-what-it-did.md); a question stays open and its answer starts the agent again, by [a-question-outlives-its-agent](a-question-outlives-its-agent.md)
 
 ## Context
 

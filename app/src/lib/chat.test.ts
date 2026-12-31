@@ -28,6 +28,7 @@ import {
   rulesByPlace,
   rulesGiven,
   type QuestionItem,
+  shownItems,
   reduceChat,
   type ThinkingItem,
   type ToolItem,
@@ -334,6 +335,26 @@ describe("reduceChat", () => {
     const answers = { [item.questions[0].question]: "Postgres" };
     view = reduceChat(view, p({ type: "request_resolved", request_id: "q1", outcome: "answered", answers }));
     expect(view.items[0]).toMatchObject({ state: "resolved", outcome: "answered", answers });
+  });
+
+  test("the answers that start its agent again after a restart read on the question, unless it did not get them", () => {
+    const answers = { "Which database?": "Postgres" };
+    const said = "Chauffeur restarted while you waited.\n\n> Which database?\n\nPostgres";
+    const view = [
+      p({ type: "question", request_id: "q1", questions: [{ question: "Which database?", header: "Database", options: [], multi_select: false }] }),
+      p({ type: "request_resolved", request_id: "q1", outcome: "answered", answers }),
+      p({ type: "user_message", text: said, queued: false, message_id: "m1", answers_to: "q1" }),
+    ].reduce(reduceChat, emptyChatView);
+    expect(view.items[0]).toMatchObject({ kind: "question", answers });
+    expect(view.items[1]).toMatchObject({ kind: "user", text: "> Which database?\n\nPostgres" });
+    expect(isWrittenByUser(view.items[1])).toBe(false);
+    expect(shownItems(view.items, undefined).map((item) => item.kind)).toEqual(["question"]);
+    expect(shownItems(view.items, [{ message_id: "m1" }]).map((item) => item.kind)).toEqual(["question", "user"]);
+    // Said instead of answering, or under a question mistyped: the question does not show it.
+    for (const answers of [null, { "Which database": "Postgres" }]) {
+      const items = view.items.map((item) => (item.kind === "question" ? { ...item, answers } : item));
+      expect(shownItems(items, undefined).map((item) => item.kind)).toEqual(["question", "user"]);
+    }
   });
 
   test("a question withdrawn, or answered before the event said how, tells no answer", () => {

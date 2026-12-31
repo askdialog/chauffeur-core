@@ -29,7 +29,7 @@ import { type CSSProperties, memo, type ReactNode, type RefObject, useCallback, 
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { useShallow } from "zustand/react/shallow";
 import { remountLocation, firstItemKey, type ListLocation } from "@/lib/chatList";
-import { type ChatItem, type ChatRow, type ChatView, emptyChatView, groupActivity, interruptedMessage, isWrittenByUser, lateAnswers, openRequests, type QuestionItem, type UserItem, withOpenRequests } from "@/lib/chat";
+import { type ChatItem, type ChatRow, type ChatView, emptyChatView, groupActivity, interruptedMessage, isWrittenByUser, lateAnswers, openRequests, type QuestionItem, shownItems, type UserItem, withOpenRequests } from "@/lib/chat";
 import { formatCost, formatElapsed, relativeTime } from "@/lib/format";
 import {
   agentBusy,
@@ -944,8 +944,7 @@ export function ChatConversation({
     ? null
     : (childRequests.find((r) => r.item.kind === "question" && !asideQuestions.has(r.item.requestId)) ?? null);
   const permissions = requests.filter((r) => r.kind === "permission" || r.kind === "elicitation" || r.kind === "session");
-  // An AskUserQuestion call answered through its question is shown there only.
-  const items = useMemo(() => view.items.filter((item) => !(item.kind === "tool" && item.asked)), [view.items]);
+  const items = useMemo(() => shownItems(view.items, chat.undelivered), [view.items, chat.undelivered]);
   const pastMessages = useMemo(
     () => view.items.flatMap((item) => (isWrittenByUser(item) ? [item.text] : [])),
     [view.items],
@@ -1146,10 +1145,10 @@ export function ChatConversation({
       // Its button went with what it was for.
       if (document.activeElement === document.body) root.current?.querySelector<HTMLElement>('[data-testid="composer"]')?.focus();
     };
-    return { messages, retry: readOnly || settingUp ? null : retry };
-  }, [chat.undelivered, chat.id, readOnly, settingUp]);
+    return { messages, retry: readOnly || settingUp ? null : retry, withAnswer: chat.status === "needs_input" };
+  }, [chat.undelivered, chat.id, chat.status, readOnly, settingUp]);
   const notReceived = useMemo(
-    () => (undelivered.retry && undelivered.messages.size > 0 ? view.items.filter((item) => item.kind === "user" && !item.withdrawn && undelivered.messages.get(item.messageId ?? "") === false) : NO_ITEMS),
+    () => (undelivered.retry && !undelivered.withAnswer && undelivered.messages.size > 0 ? view.items.filter((item) => item.kind === "user" && !item.withdrawn && undelivered.messages.get(item.messageId ?? "") === false) : NO_ITEMS),
     [view.items, undelivered],
   );
 

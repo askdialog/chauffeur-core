@@ -46,7 +46,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [0004. Pull requests, merging and archiving](0004-pull-requests-merging-and-archiving.md) | 2026-10-14 | accepted |
 | [0005. Creating and naming a workspace](0005-creating-and-naming-a-workspace.md) | 2026-10-15 | accepted |
 | [0006. What a chat's transcript shows](0006-chat-transcript.md) | 2026-10-15 | accepted |
-| [0007. Resuming cut turns and closing idle sessions](0007-resuming-chats-and-idle-sessions.md) | 2026-10-15 | accepted; a routine's run whose agent never started is started again without the user, by [a-run-says-what-it-did](a-run-says-what-it-did.md) |
+| [0007. Resuming cut turns and closing idle sessions](0007-resuming-chats-and-idle-sessions.md) | 2026-10-15 | accepted; a routine's run whose agent never started is started again without the user, by [a-run-says-what-it-did](a-run-says-what-it-did.md); a question stays open and its answer starts the agent again, by [a-question-outlives-its-agent](a-question-outlives-its-agent.md) |
 | [0008. Compaction through Jev](0008-jev-compaction.md) | 2026-10-15 | superseded by [agents-compact-their-own-way](agents-compact-their-own-way.md) |
 | [0009. Settings window, appearance and defaults](0009-settings.md) | 2026-10-15 | accepted |
 | [0010. Plan usage, lost logins and broken MCP servers](0010-plan-usage-logins-and-mcp-servers.md) | 2026-10-15 | accepted |
@@ -265,5 +265,6 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [An update of the Mac app is installed only when the same team signed it](an-update-is-signed-by-the-same-team.md) | 2026-12-30 | accepted |
 | [The phones' pairing page opens from the Chauffeur app only](pairing-page-opens-from-the-app.md) | 2026-12-30 | accepted |
 | [Without a share service, sharing leaves no trace](sharing-hidden-without-a-service.md) | 2026-12-30 | accepted |
+| [A question stays open through a restart, and its answer starts the agent again](a-question-outlives-its-agent.md) | 2026-12-31 | accepted; its form is Justin's to confirm |
 | [An agent's own folder is its own to set up](an-agents-folder-is-its-own-to-set-up.md) | 2026-12-31 | accepted |
 | [The memory of a repo is read by another agent when its own refuses to](memory-read-by-another-agent.md) | 2026-12-31 | accepted |

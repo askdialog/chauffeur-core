@@ -32,6 +32,12 @@ pub fn methods_ts() -> String {
         crate::peer::PEER_PROTOCOL_VERSION
     )
     .expect("a String takes any write");
+    writeln!(
+        body,
+        "/** What the app refuses an agent's questions with when the user writes in the chat instead. */\nexport const QUESTIONS_DECLINED = {:?};",
+        crate::model::QUESTIONS_DECLINED
+    )
+    .expect("a String takes any write");
     requests::<ClientMethod>(
         &mut body,
         &mut imports,

@@ -22,6 +22,7 @@ fn append(store: &Store, workspace: &str, chat: &str, registry: bool) -> i64 {
                 delegated_answer: None,
                 merged_pr: None,
                 conflicting_prs: None,
+                answers_to: None,
             },
         }
     };

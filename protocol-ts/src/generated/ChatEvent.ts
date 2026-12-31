@@ -66,7 +66,12 @@ merged_pr?: MergedPr,
  * The pull requests this message asks to bring up to date, sent by Chauffeur once it saw
  * them conflict with their base: shown to people; the agent reads it in the text.
  */
-conflicting_prs?: Array<ConflictingPr>, } | { "type": "user_message_delivered", message_id: string, } | { "type": "user_message_withdrawn", message_id: string, } | { "type": "user_message_undelivered", message_id: string, 
+conflicting_prs?: Array<ConflictingPr>, 
+/**
+ * The question whose answers this message brings to an agent that was cut while it waited
+ * for them: people read them on the question, the agent in the text.
+ */
+answers_to?: string, } | { "type": "user_message_delivered", message_id: string, } | { "type": "user_message_withdrawn", message_id: string, } | { "type": "user_message_undelivered", message_id: string, 
 /**
  * The agent stopped as it was handed it, and may have read it.
  */

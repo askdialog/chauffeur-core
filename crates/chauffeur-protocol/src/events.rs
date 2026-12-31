@@ -520,6 +520,11 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         conflicting_prs: Option<Vec<ConflictingPr>>,
+        /// The question whose answers this message brings to an agent that was cut while it waited
+        /// for them: people read them on the question, the agent in the text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        answers_to: Option<String>,
     },
     /// The agent has a message: the one that starts its turn, or one sent while it was working,
     /// once it took it in.

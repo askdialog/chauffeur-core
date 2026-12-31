@@ -10,10 +10,10 @@ const message: UserItem = { kind: "user", key: "u1", ts: at, depth: 0, text: "fi
 domTest("a message the agent did not get says so and can be taken back; one it may have read goes again on the user's word", import.meta.path, async ({ render }) => {
   const { ChatRowView, WithdrawContext } = await import("./ChatItems");
   const { UndeliveredContext } = await import("./Undelivered");
-  const marks = async (item: UserItem, undelivered: [string, boolean][]) => {
+  const marks = async (item: UserItem, undelivered: [string, boolean][], withAnswer = false) => {
     await render(
       <WithdrawContext.Provider value={() => {}}>
-        <UndeliveredContext.Provider value={{ messages: new Map(undelivered), retry: async () => {} }}>
+        <UndeliveredContext.Provider value={{ messages: new Map(undelivered), retry: async () => {}, withAnswer }}>
           <ChatRowView row={item} last working={false} readOnly={false} respond={async () => {}} />
         </UndeliveredContext.Provider>
       </WithdrawContext.Provider>,
@@ -25,6 +25,9 @@ domTest("a message the agent did not get says so and can be taken back; one it m
   expect(await marks({ ...message, queued: true }, [["m1", false]])).toBe("not receivedCancel");
   expect(await marks(message, [["m1", true]])).toBe("maybe not receivedSend again");
   expect(await marks(message, [["m2", false]])).toBe("");
+  // Its agent, stopped by a restart, waits for an answer.
+  expect(await marks(message, [["m1", false]], true)).toBe("goes with your answerCancel");
+  expect(await marks(message, [["m1", true]], true)).toBe("maybe not receivedSend again");
 });
 
 const workspace: WorkspaceInfo = {

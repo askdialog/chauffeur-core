@@ -437,6 +437,11 @@ function UserBubble({ item }: { item: UserItem }) {
             Sent by Chauffeur: {item.conflictingPrs.map((pr) => `${pr.repo} #${pr.number}`).join(", ")} in conflict
           </div>
         )}
+        {item.answersTo && (
+          <div className="mt-1 text-right text-[11px] text-muted" title="A restart had stopped the agent since it asked" data-testid="answers-to">
+            Your answer to the question above
+          </div>
+        )}
       </div>
     </div>
   );
