@@ -2920,6 +2920,51 @@ impl Store {
         envelopes(rows)
     }
 
+    /// A chat's events of one `type` logged since `since` whose payload holds `word`, whatever its
+    /// case, the last first.
+    pub fn events_since_holding(
+        &self,
+        chat_id: &str,
+        kind: &str,
+        word: &str,
+        since: &str,
+    ) -> Result<Vec<EventEnvelope>> {
+        let rows: Vec<(i64, String)> = self.read(|c| {
+            c.prepare(&format!(
+                "SELECT seq, payload FROM events WHERE chat_id = ?1 AND {EVENT_TYPE} = ?2 AND ts >= ?3 \
+                 AND payload LIKE '%' || ?4 || '%' ORDER BY seq DESC"
+            ))?
+            .query_map(params![chat_id, kind, since, word], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect()
+        })?;
+        envelopes(rows)
+    }
+
+    /// A chat's last event of one `type` after the sequence number `after` whose payload holds
+    /// `id`, a tool call's or a task's.
+    pub fn last_event_naming(
+        &self,
+        chat_id: &str,
+        kind: &str,
+        id: &str,
+        after: i64,
+    ) -> Result<Option<EventEnvelope>> {
+        let row: Option<(i64, String)> = self.read(|c| {
+            c.query_row(
+                &format!(
+                    "SELECT seq, payload FROM events WHERE chat_id = ?1 AND {EVENT_TYPE} = ?2 AND seq > ?3 \
+                     AND instr(payload, ?4) ORDER BY seq DESC LIMIT 1"
+                ),
+                params![chat_id, kind, after, id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+        })?;
+        Ok(envelopes(row.into_iter().collect())?.pop())
+    }
+
     /// The events of a chat whose payload holds `needle` (e.g. a tool use id), oldest first.
     pub fn chat_events_mentioning(
         &self,

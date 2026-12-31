@@ -527,7 +527,8 @@ async fn read_status(
         };
         repo_status(daemon, forge, &git, w, ask)
     });
-    let prs: Vec<PrInfo> = futures_util::future::join_all(futures).await;
+    let read = futures_util::future::join_all(futures).await;
+    let (prs, merged_at): (Vec<PrInfo>, Vec<Option<String>>) = read.into_iter().unzip();
     (daemon.pr_reads).keep(&row.id, &prs, began, left_out.is_empty());
     crate::reviews::prs_read(daemon, &row.id, &prs, began);
     // Only a whole read is reported: what stands in for an answer that did not come is no news.
@@ -538,7 +539,7 @@ async fn read_status(
                 prs: &prs,
             });
             daemon.search.record_pull_requests(&row.id, &prs);
-            crate::merged_prs::on_read(daemon, &row.id, &prs);
+            crate::merged_prs::on_read(daemon, &row.id, &prs, &merged_at);
             crate::pr_conflicts::on_read(daemon, &row.id, &prs, began);
         });
     }
@@ -546,14 +547,15 @@ async fn read_status(
 }
 
 /// The worktree's PR; as last read when the forge is not asked (`ask`), and with why when it does
-/// not answer (`read_failure`) or its quota is used up.
+/// not answer (`read_failure`) or its quota is used up. And when it was merged, once the forge says
+/// so.
 async fn repo_status(
     daemon: &Daemon,
     forge: Forge,
     git: &Git,
     worktree: &WorktreeRow,
     ask: Ask,
-) -> PrInfo {
+) -> (PrInfo, Option<String>) {
     let (store, env) = (&daemon.store, &daemon.shell_env);
     let dir = Path::new(&worktree.path);
     let mut info = PrInfo {
@@ -594,19 +596,19 @@ async fn repo_status(
     }
     // A detached checkout (an exploration's) has no branch, so no pull request.
     if worktree.branch.is_empty() {
-        return info;
+        return (info, None);
     }
     let last = || daemon.pr_reads.of(&worktree.workspace_id);
     // Taken before a turn of the CLI: those that wait here see that the quota was used up meanwhile.
     static TURNS: tokio::sync::Semaphore =
         tokio::sync::Semaphore::const_new(crate::github::CLI_AT_ONCE);
     let _turn = match ask {
-        Ask::No => return last_read(&info, last()).map_or(info, |(pr, _)| pr),
+        Ask::No => return (last_read(&info, last()).map_or(info, |(pr, _)| pr), None),
         Ask::Always => None,
         Ask::WithinQuota => {
             let turn = TURNS.acquire().await.expect("the turns are never closed");
             if let Some(rest) = daemon.pr_reads.resting() {
-                return unanswered(forge, info, last(), rest.why);
+                return (unanswered(forge, info, last(), rest.why), None);
             }
             Some(turn)
         }
@@ -618,9 +620,10 @@ async fn repo_status(
             if forge == Forge::Github {
                 open::heed(daemon, &error);
             }
-            return unanswered(forge, info, last(), error);
+            return (unanswered(forge, info, last(), error), None);
         }
     };
+    let mut merged_at = None;
     if let Some((mut pr, _)) = found {
         let clone = Path::new(&worktree.clone_path);
         if forge == Forge::Gitlab
@@ -634,6 +637,7 @@ async fn repo_status(
         info.pr_base_branch = pr["baseRefName"].as_str().map(String::from);
         info.url = pr["url"].as_str().map(String::from);
         info.state = pr["state"].as_str().map(String::from);
+        merged_at = pr["mergedAt"].as_str().map(String::from);
         info.title = pr["title"].as_str().map(String::from);
         info.is_draft = pr["isDraft"].as_bool().unwrap_or(false);
         info.checks = combined_checks(&pr["statusCheckRollup"]);
@@ -648,7 +652,7 @@ async fn repo_status(
             info.can_merge = repo.can_merge;
         }
     }
-    info
+    (info, merged_at)
 }
 
 /// A worktree's PR from what was `last` read of its workspace, if it was on its branch, and when.
@@ -689,8 +693,7 @@ fn unanswered(forge: Forge, read: PrInfo, last: Option<Known>, error: String) ->
 }
 
 /// What the header shows of a PR.
-const STATUS_FIELDS: &str =
-    "number,baseRefName,url,state,title,isDraft,statusCheckRollup,reviewDecision,mergeable";
+const STATUS_FIELDS: &str = "number,baseRefName,url,state,mergedAt,title,isDraft,statusCheckRollup,reviewDecision,mergeable";
 
 /// What tells a worktree's PR from another's: its head branch and commit, and whether it comes
 /// from a fork, which one.

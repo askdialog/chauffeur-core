@@ -9510,6 +9510,7 @@ async fn the_sidebar_says_what_was_last_read_of_a_workspace_whoever_asked() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merged_pull_request_is_told_to_its_workspace_s_chat_and_to_its_parent_s() {
     use chauffeur_protocol::events::{ChatEvent, MergedPr};
+    use serde_json::json;
     let f = fixture(49800);
     let d = &f.daemon;
     d.chats
@@ -9528,7 +9529,7 @@ async fn a_merged_pull_request_is_told_to_its_workspace_s_chat_and_to_its_parent
   *" api graphql "*) echo asked >> '{state}.calls'; [ "$(cat '{state}')" = ERROR ] && exit 1
     printf '{{"data":{{"q0":{{"pullRequest":{{"number":7,"state":"%s"}}}}}}}}' "$(cat '{state}')" ;;
   "repo-a repo view "*) echo '{{"url":"https://github.com/acme/repo-a"}}' ;;
-  "repo-a pr list --head "*child*) echo read >> '{state}.calls'; printf '[{{"number":7,"baseRefName":"main","url":"https://example.com/pull/7","state":"%s","title":"Child","isDraft":false,"statusCheckRollup":[],"reviewDecision":"","mergeable":"UNKNOWN","headRefName":"%s","isCrossRepository":false}}]' "$(cat '{state}')" "$4" ;;
+  "repo-a pr list --head "*child*) echo read >> '{state}.calls'; printf '[{{"number":7,"baseRefName":"main","url":"https://example.com/pull/7","state":"%s","title":"Child","isDraft":false,"statusCheckRollup":[],"reviewDecision":"","mergeable":"UNKNOWN","headRefName":"%s","isCrossRepository":false,"mergedAt":"%s"}}]' "$(cat '{state}')" "$4" "$(cat '{state}.at')" ;;
   *" pr list"*) echo '[]' ;;
   *) exit 1 ;;
 esac"#,
@@ -9586,15 +9587,20 @@ esac"#,
     chauffeurd::merged_prs::check_open(d).await.unwrap();
     assert_eq!(calls(), "read\nasked\nasked\n", "still open or unavailable");
 
-    std::fs::write(&state, "MERGED").unwrap();
-    // No sidebar or workspace refresh after the merge.
-    chauffeurd::merged_prs::check_open(d).await.unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while (told(&child_chat.id).is_empty() || told(&parent_chat.id).is_empty())
-        && std::time::Instant::now() < deadline
-    {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    // No sidebar or workspace refresh after the merge, made `later` seconds from now.
+    let merged = async |later: i64, chats: [(&str, usize); 2]| {
+        let at = chrono::Utc::now() + chrono::TimeDelta::seconds(later);
+        std::fs::write(state.with_extension("at"), at.to_rfc3339()).unwrap();
+        std::fs::write(&state, "MERGED").unwrap();
+        chauffeurd::merged_prs::check_open(d).await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while chats.iter().any(|(chat, times)| told(chat).len() < *times)
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    merged(0, [(&child_chat.id, 1), (&parent_chat.id, 1)]).await;
     let expected = MergedPr {
         workspace: child.id.clone(),
         repo: "repo-a".into(),
@@ -9619,6 +9625,73 @@ esac"#,
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(told(&child_chat.id).len(), 1);
     assert_eq!(told(&parent_chat.id).len(), 1);
+
+    // Open again, then merged by a command of the child's agent, which failed as the user did it by
+    // hand: in doubt, it is told.
+    let logs = |event: serde_json::Value| {
+        let event = serde_json::from_value(event).unwrap();
+        d.events.chat(&child.id, &child_chat.id, event);
+    };
+    let call = |id: &str, command: &str| json!({ "type": "tool_call", "tool_use_id": id, "name": "Bash", "input": { "command": command }, "parent_tool_use_id": null });
+    let runs = |id: &str, command: &str| logs(call(id, command));
+    let prints = |id: &str, output: &str| {
+        logs(
+            json!({ "type": "tool_result", "tool_use_id": id, "output": output, "is_error": false }),
+        );
+    };
+    let reopened = async || {
+        std::fs::write(&state, "OPEN").unwrap();
+        read().await;
+    };
+    runs("failed", "gh pr merge 7 --squash");
+    logs(
+        json!({ "type": "tool_result", "tool_use_id": "failed", "output": "not mergeable", "is_error": true }),
+    );
+    reopened().await;
+    merged(0, [(&child_chat.id, 2), (&parent_chat.id, 2)]).await;
+    assert_eq!(told(&child_chat.id).len(), 2, "it failed");
+
+    // A task of its own merges it, half a minute later so that what ended by now ended long before.
+    runs("task", "./green-then-merge.sh 7");
+    logs(
+        json!({ "type": "task_started", "task_id": "t", "kind": "command", "description": "Merge once green", "subagent_type": null, "tool_use_id": "task", "background": true, "parent_task_id": null }),
+    );
+    prints("task", "Running in the background");
+    reopened().await;
+    merged(30, [(&child_chat.id, 2), (&parent_chat.id, 3)]).await;
+    assert_eq!(told(&parent_chat.id).len(), 3);
+    assert_eq!(told(&child_chat.id).len(), 2, "its task makes it");
+    logs(
+        json!({ "type": "task_ended", "task_id": "t", "status": "stopped", "summary": "Chauffeur restarted" }),
+    );
+    reopened().await;
+    merged(0, [(&child_chat.id, 3), (&parent_chat.id, 4)]).await;
+    assert_eq!(told(&child_chat.id).len(), 3, "its task was stopped");
+
+    // Its command waits for the user's word, who merges by hand instead; then one runs.
+    runs("waits", "gh pr merge 7 --squash");
+    logs(json!({ "type": "status_changed", "status": "needs_input" }));
+    reopened().await;
+    merged(30, [(&child_chat.id, 4), (&parent_chat.id, 5)]).await;
+    assert_eq!(told(&child_chat.id).len(), 4, "it waits");
+    runs("merges", "gh pr merge 7 --squash");
+    reopened().await;
+    merged(30, [(&child_chat.id, 4), (&parent_chat.id, 6)]).await;
+    assert_eq!(told(&parent_chat.id).len(), 6);
+    assert_eq!(told(&child_chat.id).len(), 4, "its command makes it");
+    prints("merges", "");
+    reopened().await;
+    merged(30, [(&child_chat.id, 5), (&parent_chat.id, 7)]).await;
+    assert_eq!(told(&child_chat.id).len(), 5, "it had ended without");
+
+    // Made by the parent's agent, it is told to the child's alone.
+    let merge = call("parents", "gh pr merge 7 --repo acme/repo-a --squash");
+    let merge = serde_json::from_value(merge).unwrap();
+    d.events.chat(&parent.id, &parent_chat.id, merge);
+    reopened().await;
+    merged(30, [(&child_chat.id, 6), (&parent_chat.id, 7)]).await;
+    assert_eq!(told(&child_chat.id).len(), 6);
+    assert_eq!(told(&parent_chat.id).len(), 7, "it made it");
 }
 
 #[tokio::test(flavor = "multi_thread")]

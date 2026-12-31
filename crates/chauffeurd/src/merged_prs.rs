@@ -1,17 +1,21 @@
 //! Tells a workspace's agent, and its parent workspace's, that one of the workspace's pull
 //! requests was merged, so that neither waits for the user to announce it. A merge is told once,
 //! when a whole read finds merged a pull request the previous one found in another state: a
-//! workspace first read with its pull request already merged tells nothing. Reads happen while the
-//! app shows the workspaces, so a merge made while it was closed is told once it opens again.
+//! workspace first read with its pull request already merged tells nothing, nor is an agent told of
+//! the merge it made (`made`). Reads happen while the app shows the workspaces, so a merge made
+//! while it was closed is told once it opens again.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use chauffeur_protocol::client::PrInfo;
-use chauffeur_protocol::events::MergedPr;
+use chauffeur_protocol::events::{ChatEvent, Event, EventEnvelope, MergedPr, TaskStatus};
 use chauffeur_protocol::model::{ChatInfo, ChatKind, ChatStatus, SendMode, WorkspaceState};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use futures_util::StreamExt;
+use regex::Regex;
+use serde_json::Value;
 
 use crate::chats::Sender;
 use crate::prs::Wanted;
@@ -22,6 +26,14 @@ use crate::{Daemon, Result};
 const KEY: &str = "merged_prs.states.";
 
 type States = BTreeMap<String, String>;
+
+/// A merge to tell.
+struct Merge {
+    pr: PrInfo,
+    at: Option<DateTime<Utc>>,
+    /// The workspace has a pull request of the same number in another repo.
+    twin: bool,
+}
 
 /// Asks only for the PRs known to be open. Absence from the listing can also mean closure or, on a
 /// GitLab, pagination, so only a whole workspace read can announce a merge. A conflict is in the
@@ -109,8 +121,13 @@ pub async fn check_open(d: &Arc<Daemon>) -> Result<()> {
 }
 
 /// Records the states of a workspace's pull requests, read whole, and tells its chat and its
-/// parent's chat of those merged since the previous read.
-pub fn on_read(daemon: &Arc<Daemon>, workspace: &str, prs: &[PrInfo]) {
+/// parent's chat of those merged since the previous read. `merged_at`: when each was merged.
+pub fn on_read(
+    daemon: &Arc<Daemon>,
+    workspace: &str,
+    prs: &[PrInfo],
+    merged_at: &[Option<String>],
+) {
     // Two reads of one workspace at once would otherwise both see the merge as new.
     static RECORD: Mutex<()> = Mutex::new(());
     let merged = {
@@ -131,7 +148,19 @@ pub fn on_read(daemon: &Arc<Daemon>, workspace: &str, prs: &[PrInfo]) {
                 return;
             }
         }
-        newly_merged(before.as_ref(), prs)
+        let of_another = |pr: &PrInfo| {
+            let mut others = prs.iter().filter(|other| other.repo != pr.repo);
+            others.any(|other| other.number == pr.number)
+        };
+        prs.iter()
+            .zip(merged_at)
+            .filter(|(pr, _)| newly_merged(before.as_ref(), pr))
+            .map(|(pr, at)| Merge {
+                pr: pr.clone(),
+                at: at.as_deref().and_then(moment),
+                twin: of_another(pr),
+            })
+            .collect::<Vec<_>>()
     };
     if merged.is_empty() {
         return;
@@ -151,24 +180,16 @@ fn states(prs: &[PrInfo]) -> States {
         .collect()
 }
 
-/// The pull requests of `prs` merged now and read in another state before; none without a
+/// Whether a pull request is merged now and was read in another state before; never without a
 /// previous read.
-fn newly_merged(before: Option<&States>, prs: &[PrInfo]) -> Vec<PrInfo> {
-    let Some(before) = before else {
-        return Vec::new();
-    };
-    prs.iter()
-        .filter(|pr| pr.state.as_deref() == Some("MERGED"))
-        .filter(|pr| {
-            key(pr)
-                .and_then(|key| before.get(&key))
-                .is_some_and(|state| state != "MERGED")
-        })
-        .cloned()
-        .collect()
+fn newly_merged(before: Option<&States>, pr: &PrInfo) -> bool {
+    pr.state.as_deref() == Some("MERGED")
+        && before
+            .and_then(|before| before.get(&key(pr)?))
+            .is_some_and(|state| state != "MERGED")
 }
 
-async fn tell(d: &Arc<Daemon>, workspace: &str, merged: Vec<PrInfo>) {
+async fn tell(d: &Arc<Daemon>, workspace: &str, merged: Vec<Merge>) {
     let Ok(row) = d.workspaces.row(workspace) else {
         return;
     };
@@ -176,7 +197,8 @@ async fn tell(d: &Arc<Daemon>, workspace: &str, merged: Vec<PrInfo>) {
         .parent_id
         .as_deref()
         .and_then(|parent| d.workspaces.row(parent).ok());
-    for pr in merged {
+    for merge in merged {
+        let pr = &merge.pr;
         let Some(number) = pr.number else { continue };
         let notice = MergedPr {
             workspace: row.id.clone(),
@@ -184,14 +206,27 @@ async fn tell(d: &Arc<Daemon>, workspace: &str, merged: Vec<PrInfo>) {
             number,
             url: pr.url.clone(),
         };
-        send(d, &row, own_text(&notice), &notice).await;
+        let mut its = Named {
+            number,
+            repo: merge.twin.then_some(&*pr.repo),
+        };
+        send(d, &row, own_text(&notice), &notice, (merge.at, &its)).await;
         if let Some(parent) = &parent {
-            send(d, parent, child_text(&row, &notice), &notice).await;
+            // Its own pull requests may have that number too.
+            its.repo = Some(&pr.repo);
+            let text = child_text(&row, &notice);
+            send(d, parent, text, &notice, (merge.at, &its)).await;
         }
     }
 }
 
-async fn send(d: &Arc<Daemon>, workspace: &WorkspaceRow, text: String, notice: &MergedPr) {
+async fn send(
+    d: &Arc<Daemon>,
+    workspace: &WorkspaceRow,
+    text: String,
+    notice: &MergedPr,
+    (at, its): (Option<DateTime<Utc>>, &Named<'_>),
+) {
     if workspace.state != WorkspaceState::Ready {
         return;
     }
@@ -205,6 +240,13 @@ async fn send(d: &Arc<Daemon>, workspace: &WorkspaceRow, text: String, notice: &
     let Some(chat) = listeners(chats).into_iter().next() else {
         return;
     };
+    match at.map(|at| made(d, &chat.id, its, at)) {
+        Some(Ok(true)) => return,
+        Some(Err(error)) => {
+            tracing::warn!(%error, chat = chat.id, "could not tell whether a chat made a merge")
+        }
+        _ => {}
+    }
     let from = Sender::MergedPr(notice.clone());
     if let Err(error) = d
         .chats
@@ -212,6 +254,163 @@ async fn send(d: &Arc<Daemon>, workspace: &WorkspaceRow, text: String, notice: &
         .await
     {
         tracing::warn!(%error, chat = chat.id, "could not tell a chat that a pull request was merged");
+    }
+}
+
+/// By how much the forge's clock and this machine's may differ.
+const CLOCKS: TimeDelta = TimeDelta::seconds(2);
+
+/// How long after its start a command may merge a pull request: with nothing to wait for first, then
+/// with something, the checks. Later than the former, its merge failed and it went on.
+const AT_ONCE: TimeDelta = TimeDelta::minutes(1);
+const LONGEST: TimeDelta = TimeDelta::hours(3);
+
+/// Whether a command of a chat's agent surely made a merge: it merges that pull request, and was
+/// running at `at`, when the merge was made. In doubt it did not, and the agent is told: one that
+/// waits for a merge nobody announces waits forever.
+fn made(d: &Daemon, chat: &str, its: &Named, at: DateTime<Utc>) -> Result<bool> {
+    let since = (at - LONGEST).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let calls = d
+        .store
+        .events_since_holding(chat, "tool_call", "merge", &since)?;
+    for call in calls {
+        let (began, after) = (moment(&call.ts), call.seq.unwrap_or(0));
+        if let Some(began) = began
+            && let Some(ChatEvent::ToolCall {
+                tool_use_id,
+                name,
+                input,
+                // A subagent's: the agent hears of it from its report.
+                parent_tool_use_id: None,
+            }) = of_chat(call)
+            && let Some(within) = its.merged_by(&name, &input)
+            && (began - CLOCKS..=began + within).contains(&at)
+            && ran_at(d, chat, &tool_use_id, after, at)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a tool call, or the task it left in the background, was running at `at` and did what it
+/// was for: it ended well since, or runs still. One that waits for the user's word, or that a
+/// restart cut, leaves a change of the chat's status after it and no result.
+fn ran_at(d: &Daemon, chat: &str, call: &str, after: i64, at: DateTime<Utc>) -> Result<bool> {
+    let last = |kind, id: &str| d.store.last_event_naming(chat, kind, id, after);
+    let end = match last("task_started", call)?.and_then(of_chat) {
+        Some(ChatEvent::TaskStarted {
+            task_id,
+            background: true,
+            ..
+        }) => match last("task_ended", &task_id)? {
+            Some(end) => end,
+            None => return Ok(true),
+        },
+        _ => match last("tool_result", call)? {
+            Some(end) => end,
+            None => return Ok(last("status_changed", "status_changed")?.is_none()),
+        },
+    };
+    let since = moment(&end.ts).is_some_and(|end| end >= at - CLOCKS);
+    let well = matches!(
+        of_chat(end),
+        Some(
+            ChatEvent::ToolResult {
+                is_error: false,
+                ..
+            } | ChatEvent::TaskEnded {
+                status: TaskStatus::Completed,
+                ..
+            }
+        )
+    );
+    Ok(since && well)
+}
+
+fn of_chat(envelope: EventEnvelope) -> Option<ChatEvent> {
+    match envelope.event {
+        Event::Chat { event, .. } => Some(event),
+        _ => None,
+    }
+}
+
+fn moment(at: &str) -> Option<DateTime<Utc>> {
+    Some(DateTime::parse_from_rfc3339(at).ok()?.to_utc())
+}
+
+/// A pull request as a command names it.
+struct Named<'a> {
+    number: u64,
+    /// The repo, when the number is not enough.
+    repo: Option<&'a str>,
+}
+
+impl Named<'_> {
+    /// How long after its start a tool call may merge it, None if it does not: by `gh` or `glab`, by
+    /// the forge's API or tool, or by a script named after merging, which are given its number. Not
+    /// once its checks pass (`--auto`): the forge does it later.
+    fn merged_by(&self, tool: &str, input: &Value) -> Option<TimeDelta> {
+        let pattern = |text: &str| Regex::new(text).expect("a valid pattern");
+        static MERGE: OnceLock<Regex> = OnceLock::new();
+        static WAITS: OnceLock<Regex> = OnceLock::new();
+        static VARIABLE: OnceLock<Regex> = OnceLock::new();
+        let merge = MERGE.get_or_init(|| {
+            pattern(
+                r"(?i)(?:\b[pm]r merge\b|(\bmerge[\w-]*\.(?:sh|py|rb|m?[jt]s)\b))([^\n;|&]*)|/(?:pulls|merge_requests)/([^/\s]+)/merge\b",
+            )
+        });
+        let waits = WAITS.get_or_init(|| pattern(r"--watch\b|\b(?:sleep|wait|until|while|for)\b"));
+        let variable = VARIABLE.get_or_init(|| pattern(r"\$\{?(\w+)"));
+        let Some(command) = input["command"].as_str() else {
+            let made =
+                tool.ends_with("merge_pull_request") && self.is_number_in(&input.to_string());
+            return made.then_some(AT_ONCE);
+        };
+        if !self.is_repo_in(command) {
+            return None;
+        }
+        let names_one = |arg: &str| {
+            let number = arg.trim_matches(['"', '\'', '#', '!']).parse::<u64>();
+            number.is_ok() || arg.contains("/pull/") || arg.contains("/merge_requests/")
+        };
+        let reach = |merge: regex::Captures| {
+            let given = merge.get(2).or(merge.get(3)).map_or("", |m| m.as_str());
+            if given.contains("auto") {
+                return None;
+            }
+            let before = &command[..merge.get(0)?.start()];
+            let within = match merge.get(1).is_some() || waits.is_match(before) {
+                true => LONGEST,
+                false => AT_ONCE,
+            };
+            if given.split_whitespace().any(names_one) {
+                return self.is_number_in(given).then_some(within);
+            }
+            let variable = variable.captures(given)?.get(1)?.as_str();
+            let set = pattern(&format!(r#"\b{variable}=["']?(\d+)\b"#));
+            if let Some(set) = set.captures_iter(before).last() {
+                return (set[1] == self.number.to_string()).then_some(within);
+            }
+            // One of a loop's: its merge may have failed, and the next wait for its checks.
+            self.is_number_in(command).then_some(AT_ONCE)
+        };
+        merge.captures_iter(command).filter_map(reach).max()
+    }
+
+    fn is_number_in(&self, text: &str) -> bool {
+        let number = self.number.to_string();
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == number)
+    }
+
+    fn is_repo_in(&self, text: &str) -> bool {
+        let part = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+        self.repo.is_none_or(|repo| {
+            text.match_indices(repo).any(|(at, _)| {
+                !text[..at].ends_with(part) && !text[at + repo.len()..].starts_with(part)
+            })
+        })
     }
 }
 
@@ -279,27 +478,101 @@ mod tests {
         }
     }
 
-    fn numbers(prs: Vec<PrInfo>) -> Vec<u64> {
-        prs.into_iter().filter_map(|pr| pr.number).collect()
+    fn new(before: Option<&[PrInfo]>, prs: &[PrInfo]) -> Vec<u64> {
+        let before = before.map(states);
+        let new = prs.iter().filter(|pr| newly_merged(before.as_ref(), pr));
+        new.filter_map(|pr| pr.number).collect()
     }
 
     #[test]
     fn a_pull_request_read_open_then_merged_is_told_once() {
         let open = [pr("api", 1, "OPEN"), pr("web", 2, "OPEN")];
         let merged = [pr("api", 1, "MERGED"), pr("web", 2, "OPEN")];
-        assert_eq!(numbers(newly_merged(Some(&states(&open)), &merged)), [1]);
-        assert!(newly_merged(Some(&states(&merged)), &merged).is_empty());
+        assert_eq!(new(Some(&open), &merged), [1]);
+        assert!(new(Some(&merged), &merged).is_empty());
     }
 
     #[test]
     fn a_workspace_first_read_with_its_pull_request_merged_tells_nothing() {
-        assert!(newly_merged(None, &[pr("api", 1, "MERGED")]).is_empty());
+        assert!(new(None, &[pr("api", 1, "MERGED")]).is_empty());
         let other = [pr("api", 1, "OPEN")];
         let merged = [pr("api", 2, "MERGED")];
         assert!(
-            newly_merged(Some(&states(&other)), &merged).is_empty(),
+            new(Some(&other), &merged).is_empty(),
             "a pull request never read open before"
         );
+    }
+
+    #[test]
+    fn a_command_that_merges_a_pull_request_is_known_from_one_that_does_not() {
+        let alone = Named {
+            number: 410,
+            repo: None,
+        };
+        let bash = |its: &Named, command: &str| {
+            its.merged_by("Bash", &serde_json::json!({ "command": command }))
+                .is_some()
+        };
+        for merge in [
+            "gh pr merge 410 --squash --match-head-commit \"$(git rev-parse HEAD)\" 2>&1 | tail -3",
+            "cd api && gh pr merge https://github.com/acme/api/pull/410 --merge",
+            "for n in 410 411; do gh pr merge \"$n\" --squash; done",
+            "P=410; gh api -X PUT repos/acme/api/pulls/$P/merge -f merge_method=squash",
+            "gh api -X PUT repos/acme/api/pulls/410/merge -f merge_method=squash",
+            "glab mr merge 410 --yes",
+            "bash scripts/green-then-merge.sh api 410 5713735f",
+            "python3 /tmp/merge.py 410",
+        ] {
+            assert!(bash(&alone, merge), "{merge}");
+        }
+        for other in [
+            "gh pr merge 41 --squash",
+            "gh pr merge --squash",
+            "gh pr merge 410 --auto --squash",
+            "gh pr merge 410 --disable-auto",
+            "gh pr merge 410 --auto && gh pr merge 411 --match-head-commit \"$sha\"",
+            "P=410; gh pr merge $P --auto; P=411; gh pr checks $P --watch && gh pr merge $P",
+            "gh pr view 410 --json state && gh pr merge 411 --squash",
+            "gh pr view 410 --json state,mergeable,mergeStateStatus -q .mergeCommit.oid",
+            "gh pr checks 410 --watch; git merge-tree --write-tree HEAD origin/main && echo merge ok",
+            "git merge origin/main",
+        ] {
+            assert!(!bash(&alone, other), "{other}");
+        }
+
+        let tool = |name: &str, input: serde_json::Value| alone.merged_by(name, &input).is_some();
+        let merge = "mcp__github__merge_pull_request";
+        assert!(tool(merge, serde_json::json!({ "pull_number": 410 })));
+        assert!(!tool(merge, serde_json::json!({ "pull_number": 41 })));
+        let brief = serde_json::json!({ "prompt": "Never run `gh pr merge 410`." });
+        assert!(!tool("Agent", brief), "words for a subagent");
+
+        // One whose merge failed may go on for long.
+        let within =
+            |command: &str| alone.merged_by("Bash", &serde_json::json!({ "command": command }));
+        for goes_on in [
+            "gh pr merge 410 --squash || gh pr checks 411 --watch",
+            "for n in 410 411; do gh pr checks $n --watch && gh pr merge $n; done",
+        ] {
+            assert_eq!(within(goes_on), Some(AT_ONCE), "{goes_on}");
+        }
+        for waits in [
+            "gh pr checks 410 --watch && gh pr merge 410 --squash",
+            "P=410; gh pr checks $P --watch && gh pr merge \"$P\" --squash",
+            "until green; do sleep 30; done; gh pr merge 410 --squash",
+            "./green-then-merge.sh 410",
+        ] {
+            assert_eq!(within(waits), Some(LONGEST), "{waits}");
+        }
+
+        // The number is not enough: another repo has one, or a parent is told.
+        let api = Named {
+            repo: Some("api"),
+            ..alone
+        };
+        assert!(bash(&api, "gh pr merge 410 --repo acme/api --squash"));
+        assert!(!bash(&api, "gh pr merge 410 --repo acme/api-client"));
+        assert!(!bash(&api, "gh pr merge 410 --squash"));
     }
 
     #[test]

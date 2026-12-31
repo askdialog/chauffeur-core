@@ -153,6 +153,7 @@ fn as_pull_request(mr: &Value) -> Value {
             Some("merged") => "MERGED",
             _ => "CLOSED",
         },
+        "mergedAt": mr["merged_at"],
         "title": mr["title"],
         "isDraft": mr["draft"].as_bool().unwrap_or(false),
         "headRefName": mr["source_branch"],
