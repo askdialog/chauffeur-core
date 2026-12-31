@@ -7498,7 +7498,7 @@ async fn a_daemon_stopped_while_it_resumes_a_turn_leaves_it_to_the_next_one() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() {
-    use chauffeur_protocol::events::ChatEvent;
+    use chauffeur_protocol::events::{ChatEvent, ModelUnavailable};
     use chauffeur_protocol::model::{ChatStatus, TurnOutcome};
     let f = fixture(47750);
     let d = &f.daemon;
@@ -7522,7 +7522,7 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
             model: None,
         },
     );
-    let ends = |error: &str| {
+    let fails = |error: &str, unavailable: Option<ModelUnavailable>| {
         d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
         d.chats.on_event(
             &chat.id,
@@ -7539,10 +7539,11 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
                 fork_point: None,
                 remedy: None,
                 waiting: None,
-                unavailable: None,
+                unavailable,
             },
         );
     };
+    let ends = |error: &str| fails(error, None);
     let resumes = || {
         std::fs::read_to_string(&log)
             .unwrap_or_default()
@@ -7596,6 +7597,14 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
     // After a new message of the user's that failed in turn, it resumes again.
     d.chats.send(&chat.id, "continue").await.unwrap();
     ends(down);
+    assert_eq!(d.chats.resume_failed_turns().unwrap(), 1);
+
+    // A model that can take no more work for now is another such error, whatever its agent's words.
+    d.chats.send(&chat.id, "and now?").await.unwrap();
+    let busy = "Selected model is at capacity. Please try a different model.";
+    fails(busy, Some(ModelUnavailable::UsageLimit));
+    assert_eq!(d.chats.resume_failed_turns().unwrap(), 0);
+    fails(busy, Some(ModelUnavailable::Overloaded));
     assert_eq!(d.chats.resume_failed_turns().unwrap(), 1);
 
     // Turned off, nothing resumes.

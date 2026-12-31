@@ -11,6 +11,7 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ChatEvent, ImageInput, JsonValue, ModelUnavailable, NoticeLevel, TurnOutcome } from "../../protocol.ts";
+import type { TurnEnded } from "../turn-end.ts";
 import { ApiRetries } from "./api-retries.ts";
 import { ClaudeTasks } from "./tasks.ts";
 
@@ -97,6 +98,8 @@ export class ClaudeEventMapper {
   private answered = false;
   /** The error the main thread's last message in the turn tells of. */
   private lastError: SDKAssistantMessage["error"];
+  /** Its words, held until the turn's end gives them as why it failed: Claude Code's, not the agent's answer. */
+  private errorText: ChatEvent[] = [];
   private rateLimitStatus: string | undefined;
   private readonly reported = new Set<string>();
   /** Tool use id → the file a tool read, which names the images of its result. */
@@ -111,6 +114,19 @@ export class ClaudeEventMapper {
   constructor(private readonly onUnknown?: (kind: string) => void) {}
 
   map(message: SDKMessage, context: MapContext = {}): ChatEvent[] {
+    // The agent goes on after the error: it stays in the chat, where it came.
+    const goesOn = (message.type === "assistant" || message.type === "user") && message.parent_tool_use_id === null;
+    return goesOn ? [...this.unsaid(null), ...this.mapOne(message, context)] : this.mapOne(message, context);
+  }
+
+  /** The words of the last error, no longer held, unless they are `why` the turn failed. */
+  unsaid(why: string | null): ChatEvent[] {
+    const held = this.errorText;
+    this.errorText = [];
+    return held.some((event) => event.type === "assistant_text" && event.text.trim() === why?.trim()) ? [] : held;
+  }
+
+  private mapOne(message: SDKMessage, context: MapContext): ChatEvent[] {
     switch (message.type) {
       case "system":
         return this.mapSystem(message);
@@ -121,14 +137,20 @@ export class ClaudeEventMapper {
           this.lastMessage = message.uuid;
           this.answered = !message.error;
           this.lastError = message.error;
+          if (message.error) {
+            this.errorText = this.mapAssistant(message);
+            return [];
+          }
         }
         return this.mapAssistant(message);
       case "user":
         if (message.parent_tool_use_id === null && message.uuid) this.lastMessage = message.uuid;
         return this.mapUser(message);
-      case "result":
+      case "result": {
+        const ended = this.turnEnded(message, context.interrupted === true);
         // A foreground task cannot outlive its turn.
-        return [...this.tasks.turnEnded(), this.turnEnded(message, context.interrupted === true)];
+        return [...this.tasks.turnEnded(), ...this.unsaid(ended.error), ended];
+      }
       case "prompt_suggestion":
         // Ephemeral: the daemon fans it out without keeping it.
         return message.suggestion.trim() ? [{ type: "prompt_suggestion", text: message.suggestion.trim() }] : [];
@@ -363,7 +385,7 @@ export class ClaudeEventMapper {
     return this.answered && result.stop_reason === "end_turn" && !named;
   }
 
-  turnEnded(result: SDKResultMessage, interruptRequested: boolean): ChatEvent {
+  turnEnded(result: SDKResultMessage, interruptRequested: boolean): TurnEnded {
     // Asked as the turn ended by itself, an interrupt stopped nothing. A compaction or a local
     // command does not say how it ended.
     const reason = result.terminal_reason;
@@ -373,7 +395,7 @@ export class ClaudeEventMapper {
     // A finished turn's transcript ends on a whole exchange: a fork can stop there.
     const forkPoint = outcome === "success" && this.session && this.lastMessage ? { session_id: this.session.id, up_to: this.lastMessage } : undefined;
     const unavailable = outcome === "error" ? modelUnavailable(this.lastError, result) : undefined;
-    const event: ChatEvent = {
+    const event: TurnEnded = {
       type: "turn_ended",
       outcome,
       duration_ms: Number.isFinite(result.duration_ms) ? result.duration_ms : null,

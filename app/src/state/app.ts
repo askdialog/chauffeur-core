@@ -2161,6 +2161,9 @@ function announceTransferEnded(transfer: TransferInfo) {
 
 let started = false;
 
+/** How often the app in front of the user looks whether what the network cut can go on. */
+const RESUME_LOOK_MS = 60_000;
+
 /** The user is back: the chats whose turn failed on a network error resume it, once. */
 function resumeFailedTurns() {
   if (get().connection.status !== "open") return;
@@ -2214,10 +2217,13 @@ export function startApp() {
     }
     resumeFailedTurns();
   });
-  // The network comes back while the user is in front of the app: they are back too.
-  window.addEventListener("online", () => {
+  // The network comes back while the user is in front of the app: they are back too. The event is the
+  // Wi-Fi's: a connection that was slow, or led nowhere, comes back without one.
+  const networkMayBeBack = () => {
     if (windowFocused()) resumeFailedTurns();
-  });
+  };
+  window.addEventListener("online", networkMayBeBack);
+  setInterval(networkMayBeBack, RESUME_LOOK_MS);
   // A theme file the user's tools rewrite (a new wallpaper): read again every few seconds while
   // the app is in front.
   setInterval(() => {

@@ -13,8 +13,8 @@ use chauffeur_protocol::client::{
 };
 use chauffeur_protocol::events::{
     ChatEvent, CompactionBy, ConflictingPr, ContextCategoryKind, ContextCompaction, ContextUsage,
-    DelegatedAnswer, Event, EventEnvelope, ForkPoint, MergedPr, NoticeLevel, RegistryEvent,
-    RoutineNotification, TaskKind, TaskStatus, TurnRemedy,
+    DelegatedAnswer, Event, EventEnvelope, ForkPoint, MergedPr, ModelUnavailable, NoticeLevel,
+    RegistryEvent, RoutineNotification, TaskKind, TaskStatus, TurnRemedy,
 };
 use chauffeur_protocol::model::{
     AgentKind, AgentModels, Attachment, BriefState, ChatInfo, ChatKind, ChatProgress, ChatStatus,
@@ -2542,7 +2542,7 @@ impl ChatManager {
         }
         if let Some((error, cost)) = turn_ended {
             self.forget_auto_resume(&chat.id);
-            self.after_turn(&chat);
+            self.after_turn(&chat, error.is_none());
             crate::reviews::fix_turn_ended(&d, &chat.id, &chat.workspace_id, error, cost);
         }
         let Some(status) = next.filter(|_| chat.status != ChatStatus::Closed) else {
@@ -2560,9 +2560,9 @@ impl ChatManager {
         }
     }
 
-    /// After a turn: a version of each deliverable it changed, and the agent's answer in the
-    /// threads of the slide comments the turn was sent (docs/adr/slide-decks.md).
-    fn after_turn(&self, chat: &ChatInfo) {
+    /// After a turn: a version of each deliverable it changed, and the agent's answer, had it one
+    /// (`answered`), in the threads of the slide comments the turn was sent (docs/adr/slide-decks.md).
+    fn after_turn(&self, chat: &ChatInfo, answered: bool) {
         if chat.kind != ChatKind::Chat {
             return;
         }
@@ -2576,7 +2576,9 @@ impl ChatManager {
         if chat.agent == AgentKind::Claude {
             Self::copy_memory_notes(&d, chat, &workspace);
         }
-        let answer = self.last_text(&chat.id).ok().flatten();
+        let answer = answered
+            .then(|| self.last_text(&chat.id).ok().flatten())
+            .flatten();
         let asked = self.turn_messages(&chat.id);
         let chat = chat.clone();
         tokio::task::spawn_blocking(move || {
@@ -3396,6 +3398,7 @@ impl ChatManager {
                     ChatEvent::TurnEnded {
                         outcome: TurnOutcome::Error,
                         error: Some(error),
+                        unavailable,
                         ..
                     },
                 ..
@@ -3403,9 +3406,10 @@ impl ChatManager {
             else {
                 continue;
             };
+            let overloaded = *unavailable == Some(ModelUnavailable::Overloaded);
             let asked = self.last_seq(&chat.id, "user_message")?;
             let key = format!("{FAILED_RESUME_KEY}{}", chat.id);
-            if !is_retryable(error)
+            if !(overloaded || is_retryable(error))
                 || asked > failed.seq.unwrap_or(0)
                 || d.store.kv_get(&key)?.as_deref() == Some(&asked.to_string())
                 || self.lacks_messages(&chat.id)?
@@ -6586,8 +6590,17 @@ fn always_allowed(store: &crate::store::Store, chat_id: &str) -> Vec<String> {
 /// Never a login, a quota or a budget.
 fn is_retryable(error: &str) -> bool {
     let error = error.to_lowercase();
-    const CAUSES: [&str; 18] = [
+    const CAUSES: &[&str] = &[
         "can't reach the api server",
+        "unable to connect to api",
+        "no response from api",
+        "timed out",
+        // Claude Code's words for an answer cut on its way, by the network or a Mac that slept.
+        "mid-response",
+        "went to sleep",
+        "response stalled",
+        "never arrived",
+        "connection closed",
         "connection error",
         "fetch failed",
         "socket hang up",
@@ -6601,6 +6614,11 @@ fn is_retryable(error: &str) -> bool {
         "ehostunreach",
         "econnaborted",
         "eai_again",
+        // Python's, which Vibe tells: a name that does not resolve, an answer cut.
+        "nodename nor servname",
+        "name resolution",
+        "(connecterror)",
+        "(readerror)",
         // A captive portal or a network that intercepts HTTPS: Node's and rustls's wordings.
         "certificate",
         "self-signed",
@@ -6721,6 +6739,15 @@ mod tests {
             "stream error: error sending request for url (https://chatgpt.com/backend-api/codex/responses): invalid peer certificate: UnknownIssuer",
             "stream disconnected before completion: error sending request",
             "connect EHOSTUNREACH 160.79.104.10:443",
+            "API Error: No response from API (waited 4m, then 10m on the retry). If a proxy or gateway on your network holds responses until they complete, raise API_TIMEOUT_MS or CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS to wait longer.",
+            "API Error: Unable to connect to API. Check your internet connection",
+            "API Error: Request timed out. Check your internet connection and proxy settings",
+            "API Error: Connection lost mid-response. The response above may be incomplete.",
+            "API Error: Your computer went to sleep mid-response. The response above may be incomplete.",
+            "API Error: The response stalled before a response was produced. Try again.",
+            "API Error: Part of the response never arrived. The response above may be incomplete.",
+            "[Errno 8] nodename nor servname provided, or not known",
+            "The model request failed (ReadError).",
         ] {
             assert!(is_retryable(error), "{error}");
         }
@@ -6729,6 +6756,9 @@ mod tests {
             "Claude reached the maximum budget",
             "Claude reached the maximum number of turns",
             "Credit balance is too low",
+            "You've hit your session limit \u{b7} resets 3pm (Europe/Paris)",
+            "Failed to authenticate: OAuth session expired and could not be refreshed",
+            "No conversation found with session ID: 1e2f",
         ] {
             assert!(!is_retryable(error), "{error}");
         }

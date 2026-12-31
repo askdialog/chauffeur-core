@@ -180,6 +180,20 @@ describe("mapping fabricated messages", () => {
     }
   });
 
+  test("what Claude Code says of an error is why the turn failed, not an answer of the agent's", () => {
+    const refused = "API Error: No response from API";
+    const errored = { ...sdk.text("m2", refused), error: "server_error" } as SDKMessage;
+    const mapper = new ClaudeEventMapper();
+    const said = (...messages: SDKMessage[]) => mapAll(messages, mapper).map((event) => (event.type === "assistant_text" ? event.text : event.type));
+    expect(said(sdk.text("m1", "I start."), errored, sdk.result({ is_error: true, result: refused }))).toEqual(["I start.", "turn_ended"]);
+    // It stays where it came when the turn goes on, fails for another reason or is stopped.
+    expect(said(errored, sdk.text("m3", "Back at it."), sdk.result())).toEqual([refused, "Back at it.", "turn_ended"]);
+    expect(said(errored, sdk.result({ subtype: "error_during_execution", is_error: true, errors: ["crashed"] }))).toEqual([refused, "turn_ended"]);
+    expect(said(errored, sdk.result({ subtype: "error_during_execution", is_error: true, errors: [], terminal_reason: "aborted_streaming" }))).toEqual([refused, "turn_ended"]);
+    // A subagent's shows in its own view.
+    expect(said({ ...sdk.text("m4", refused, "tool-1"), error: "server_error" } as SDKMessage)).toEqual([refused]);
+  });
+
   test("turns errors and interruptions into turn outcomes", () => {
     const mapper = new ClaudeEventMapper();
     const errored = mapper.map(sdk.result({ subtype: "error_max_turns", is_error: true, errors: [] }));
@@ -200,7 +214,7 @@ describe("mapping fabricated messages", () => {
     const failed = (error: string, status: number | null, parent: string | null = null) => {
       const mapper = new ClaudeEventMapper();
       mapper.map({ ...sdk.text("m1", "API Error", parent), error } as SDKMessage);
-      return mapper.map(sdk.result({ is_error: true, result: "API Error", api_error_status: status }))[0];
+      return mapper.map(sdk.result({ is_error: true, result: "API Error", api_error_status: status })).at(-1);
     };
     for (const [error, status, unavailable] of [
       ["rate_limit", 429, "usage_limit"],
@@ -232,11 +246,11 @@ describe("mapping fabricated messages", () => {
     mapper.map(sdk.text("m2", "Back at it"));
     expect(mapper.map(crashed)[0]).not.toHaveProperty("unavailable");
     mapper.map(limited);
-    expect(mapper.map(sdk.result({ is_error: true, api_error_status: 429 }))[0]).toHaveProperty("unavailable");
+    expect(mapper.map(sdk.result({ is_error: true, api_error_status: 429 })).at(-1)).toHaveProperty("unavailable");
     expect(mapper.map(crashed)[0]).not.toHaveProperty("unavailable");
     // Stopped by the user while it could go no further: theirs, not the model's.
     mapper.map(limited);
-    expect(mapper.map(sdk.result({ is_error: true, api_error_status: 429 }), { interrupted: true })[0]).not.toHaveProperty("unavailable");
+    expect(mapper.map(sdk.result({ is_error: true, api_error_status: 429 }), { interrupted: true }).at(-1)).not.toHaveProperty("unavailable");
   });
 
   test("reports the session's running token total from every model, subagents and cache included", () => {

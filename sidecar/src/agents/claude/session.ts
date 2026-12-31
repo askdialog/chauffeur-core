@@ -996,8 +996,10 @@ export class ClaudeSession implements AgentSession {
       context_tokens: null,
       error: end.error,
     };
-    if (force) this.host.emit(event);
-    else this.emit(event);
+    for (const told of [...this.mapper.unsaid(end.error), event]) {
+      if (force) this.host.emit(told);
+      else this.emit(told);
+    }
   }
 
   /** Ends the input, aborts the CLI and releases a pending start. */

@@ -2952,6 +2952,11 @@ fn wait_text(result: &WaitResult) -> String {
     let mut out = render::workspace_line(&result.workspace);
     for chat in &result.chats {
         out.push_str(&format!("\n  {}", render::chat_line(chat)));
+        match chat.last_turn_error.as_deref() {
+            Some("") => out.push_str("\n    its last turn failed"),
+            Some(why) => out.push_str(&format!("\n    its last turn failed: {why}")),
+            None => {}
+        }
     }
     if result.timed_out {
         out.push_str("\n(timed out: still working)");
