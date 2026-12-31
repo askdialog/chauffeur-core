@@ -2072,12 +2072,20 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                     .unwrap_or_default()
                     .to_string();
                 let within = if no_wait { Duration::ZERO } else { SETUP_WAIT };
-                // The folder is there, whatever is known of its setup.
-                let setups = set_up(&mut client, &workspace, Some(&group), Some(within)).await;
-                let added = AddedWorktrees {
-                    added,
-                    setups: setups.unwrap_or_default(),
+                let repos: Vec<String> = added.worktrees.iter().map(|t| t.repo.clone()).collect();
+                let folder = SetupsOf {
+                    workspace,
+                    group: Some(group.clone()),
+                    repos,
                 };
+                let setups = folder.wait(&mut client, Some(within));
+                // A machine that no longer answers does not hold the folder back.
+                let setups = tokio::time::timeout(within + SETUP_READ, setups).await;
+                let setups = setups.ok().and_then(Result::ok).unwrap_or_else(|| {
+                    eprintln!("warning: how the setup goes could not be read: `chauffeur worktree setup {group}` says it");
+                    Vec::new()
+                });
+                let added = AddedWorktrees { added, setups };
                 print_or(json, &added, || render::added_worktrees(&added, &group));
             }
             WorktreeAction::Setup {
@@ -2085,12 +2093,14 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                 again,
                 workspace,
             } => {
-                let group = name.as_deref();
+                let params = WorkspaceParams { workspace };
+                let info: WorkspaceInfo = client.call(ClientCall::WorkspaceGet(params)).await?;
+                let folder = SetupsOf::named(&info, name)?;
                 if again {
-                    for setup in setups(&mut client, &workspace, group).await? {
+                    for setup in folder.now(&mut client).await? {
                         if !setup.running && setup.exit_code != Some(0) {
                             let params = SetupScriptParams {
-                                workspace: workspace.clone(),
+                                workspace: folder.workspace.clone(),
                                 process: setup.id,
                             };
                             let _: ProcessInfo =
@@ -2098,8 +2108,10 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                         }
                     }
                 }
-                let setups = set_up(&mut client, &workspace, group, None).await?;
-                print_or(json, &setups, || render::setups(&setups, group));
+                let setups = folder.wait(&mut client, None).await?;
+                print_or(json, &setups, || {
+                    render::setups(&setups, folder.group.as_deref())
+                });
                 return Ok(i32::from(setups.iter().any(|s| s.exit_code != Some(0))));
             }
             WorktreeAction::Remove { target, workspace } => {
@@ -3242,50 +3254,82 @@ pub(crate) struct AddedWorktrees {
     pub setups: Vec<ProcessInfo>,
 }
 
-/// The last setup of each repo of a worktree group, or of the workspace's own folders.
-async fn setups(
-    client: &mut Client,
-    workspace: &str,
-    group: Option<&str>,
-) -> anyhow::Result<Vec<ProcessInfo>> {
-    let params = WorkspaceParams {
-        workspace: workspace.to_string(),
-    };
-    let listed: ProcessesResult = client.call(ClientCall::ProcessList(params)).await?;
-    Ok(last_setups(listed.processes, group))
+/// How long more it waits for the workspace's machine to answer.
+const SETUP_READ: Duration = Duration::from_secs(10);
+
+/// The setups of a worktree group, or of the workspace's own folders.
+struct SetupsOf {
+    workspace: String,
+    group: Option<String>,
+    /// Those with a folder there now: one removed since had a setup too.
+    repos: Vec<String>,
 }
 
-/// Oldest first, as the daemon lists them.
-fn last_setups(processes: Vec<ProcessInfo>, group: Option<&str>) -> Vec<ProcessInfo> {
-    let mut last = BTreeMap::new();
-    for process in processes {
-        let repo = process.repo.clone().unwrap_or_default();
-        let name = match group {
-            Some(group) => format!("setup {repo} ({group})"),
-            None => format!("setup {repo}"),
-        };
-        if process.kind == ProcessKind::Setup && process.name == name {
-            last.insert(repo, process);
+impl SetupsOf {
+    fn named(info: &WorkspaceInfo, group: Option<String>) -> anyhow::Result<Self> {
+        let there = || info.worktrees.iter().filter(|tree| !tree.removed);
+        let repos = there().filter(|tree| tree.group == group);
+        let repos: Vec<String> = repos.map(|tree| tree.repo.clone()).collect();
+        if let Some(name) = &group
+            && repos.is_empty()
+        {
+            let mut groups: Vec<&str> = there().filter_map(|tree| tree.group.as_deref()).collect();
+            groups.dedup();
+            let groups = if groups.is_empty() {
+                "none".into()
+            } else {
+                groups.join(", ")
+            };
+            anyhow::bail!("no worktree group is named {name:?} here: {groups}");
         }
+        Ok(Self {
+            workspace: info.id.clone(),
+            group,
+            repos,
+        })
     }
-    last.into_values().collect()
-}
 
-/// Waits for the end of these setups, `within` at most, and gives them as they then are.
-async fn set_up(
-    client: &mut Client,
-    workspace: &str,
-    group: Option<&str>,
-    within: Option<Duration>,
-) -> anyhow::Result<Vec<ProcessInfo>> {
-    let started = std::time::Instant::now();
-    loop {
-        let setups = setups(client, workspace, group).await?;
-        let over = !setups.iter().any(|setup| setup.running);
-        if over || within.is_some_and(|within| started.elapsed() >= within) {
-            return Ok(setups);
+    /// The last setup of each repo.
+    async fn now(&self, client: &mut Client) -> anyhow::Result<Vec<ProcessInfo>> {
+        let params = WorkspaceParams {
+            workspace: self.workspace.clone(),
+        };
+        let listed: ProcessesResult = client.call(ClientCall::ProcessList(params)).await?;
+        Ok(self.last(listed.processes))
+    }
+
+    /// Oldest first, as the daemon lists them.
+    fn last(&self, processes: Vec<ProcessInfo>) -> Vec<ProcessInfo> {
+        let mut last = BTreeMap::new();
+        for process in processes {
+            let repo = process.repo.clone().unwrap_or_default();
+            let name = match &self.group {
+                Some(group) => format!("setup {repo} ({group})"),
+                None => format!("setup {repo}"),
+            };
+            let is_one = process.kind == ProcessKind::Setup && process.name == name;
+            if is_one && self.repos.contains(&repo) {
+                last.insert(repo, process);
+            }
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        last.into_values().collect()
+    }
+
+    /// Waits for their end, `within` at most, and gives them as they then are.
+    async fn wait(
+        &self,
+        client: &mut Client,
+        within: Option<Duration>,
+    ) -> anyhow::Result<Vec<ProcessInfo>> {
+        let started = std::time::Instant::now();
+        loop {
+            let setups = self.now(client).await?;
+            let over = !setups.iter().any(|setup| setup.running);
+            if over || within.is_some_and(|within| started.elapsed() >= within) {
+                return Ok(setups);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 }
 
@@ -3505,19 +3549,40 @@ mod tests {
         };
         let all = vec![
             process("1", "setup web", "web", "setup"),
-            process("2", "setup web (fix)", "web", "setup"),
-            process("3", "setup api (fix)", "api", "setup"),
-            process("4", "setup web (fix)", "web", "setup"),
+            process("2", "setup web (fix-api)", "web", "setup"),
+            process("3", "setup api (fix-api)", "api", "setup"),
+            process("4", "setup web (fix-api)", "web", "setup"),
             process("5", "setup web (other)", "web", "setup"),
             process("6", "web:dev", "web", "run"),
+            process("7", "setup docs (fix-api)", "docs", "setup"),
         ];
-        let ids = |group| -> Vec<String> {
-            let setups = last_setups(all.clone(), group);
-            setups.into_iter().map(|setup| setup.id).collect()
+        let mut shop = workspace("shop", None);
+        shop.worktrees = [
+            ("web", None, false),
+            ("web", Some("fix-api"), false),
+            ("api", Some("fix-api"), false),
+            ("docs", Some("fix-api"), true),
+        ]
+        .map(|(repo, group, removed)| {
+            let tree = serde_json::json!({
+                "id": "t", "repo": repo, "path": "/", "branch": "b", "base_branch": "main",
+                "origin": "agent", "group": group, "removed": removed,
+            });
+            serde_json::from_value(tree).unwrap()
+        })
+        .into();
+        let ids = |group: Option<&str>| -> anyhow::Result<Vec<String>> {
+            let setups = SetupsOf::named(&shop, group.map(String::from))?.last(all.clone());
+            Ok(setups.into_iter().map(|setup| setup.id).collect())
         };
-        assert_eq!(ids(Some("fix")), ["3", "4"]);
-        assert_eq!(ids(None), ["1"]);
-        assert!(ids(Some("none")).is_empty());
+        assert_eq!(ids(Some("fix-api")).unwrap(), ["3", "4"]);
+        assert_eq!(ids(None).unwrap(), ["1"]);
+        // Another name than the folder's is no folder without a setup.
+        let unknown = ids(Some("Fix (API)")).unwrap_err().to_string();
+        assert_eq!(
+            unknown,
+            "no worktree group is named \"Fix (API)\" here: fix-api"
+        );
     }
 
     #[test]

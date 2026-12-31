@@ -19,6 +19,7 @@ An agent that needs a second checkout opens a folder with `chauffeur worktree ad
 - A setup that fails for everyone still reaches the user: it fails in each workspace's own folders as well.
 - The rule is read where the workspace says its failed setups (`WorkspaceInfo::failed_setups`), so that the app, the phone and the command line agree, and what was kept before it applies as well.
 - An agent's folder that is removed takes its failed setup along: until now, it stayed until the workspace was archived.
+- An agent whose commands leave their sandbox with the user's approval (Codex in Ask) is refused `--again`, as any call that has the workspace's own commands run: its instructions send it to the user.
 - Claude Code's own worktrees (its `WorktreeCreate` hook) are given at once, their setup still running: the agent reads the instructions above.
 
 Not done: knowing that a setup of the workspace's own folders passes when an agent ran its command by hand rather than with `--again`.
