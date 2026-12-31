@@ -9651,14 +9651,14 @@ esac"#,
     merged(0, [(&child_chat.id, 2), (&parent_chat.id, 2)]).await;
     assert_eq!(told(&child_chat.id).len(), 2, "it failed");
 
-    // A task of its own merges it, a minute later so that what ended by now ended long before.
+    // A task of its own merges it, half a minute later so that what ended by now ended long before.
     runs("task", "./green-then-merge.sh 7");
     logs(
         json!({ "type": "task_started", "task_id": "t", "kind": "command", "description": "Merge once green", "subagent_type": null, "tool_use_id": "task", "background": true, "parent_task_id": null }),
     );
     prints("task", "Running in the background");
     reopened().await;
-    merged(60, [(&child_chat.id, 2), (&parent_chat.id, 3)]).await;
+    merged(30, [(&child_chat.id, 2), (&parent_chat.id, 3)]).await;
     assert_eq!(told(&parent_chat.id).len(), 3);
     assert_eq!(told(&child_chat.id).len(), 2, "its task makes it");
     logs(
@@ -9672,16 +9672,16 @@ esac"#,
     runs("waits", "gh pr merge 7 --squash");
     logs(json!({ "type": "status_changed", "status": "needs_input" }));
     reopened().await;
-    merged(60, [(&child_chat.id, 4), (&parent_chat.id, 5)]).await;
+    merged(30, [(&child_chat.id, 4), (&parent_chat.id, 5)]).await;
     assert_eq!(told(&child_chat.id).len(), 4, "it waits");
     runs("merges", "gh pr merge 7 --squash");
     reopened().await;
-    merged(60, [(&child_chat.id, 4), (&parent_chat.id, 6)]).await;
+    merged(30, [(&child_chat.id, 4), (&parent_chat.id, 6)]).await;
     assert_eq!(told(&parent_chat.id).len(), 6);
     assert_eq!(told(&child_chat.id).len(), 4, "its command makes it");
     prints("merges", "");
     reopened().await;
-    merged(60, [(&child_chat.id, 5), (&parent_chat.id, 7)]).await;
+    merged(30, [(&child_chat.id, 5), (&parent_chat.id, 7)]).await;
     assert_eq!(told(&child_chat.id).len(), 5, "it had ended without");
 
     // Made by the parent's agent, it is told to the child's alone.
@@ -9689,7 +9689,7 @@ esac"#,
     let merge = serde_json::from_value(merge).unwrap();
     d.events.chat(&parent.id, &parent_chat.id, merge);
     reopened().await;
-    merged(60, [(&child_chat.id, 6), (&parent_chat.id, 7)]).await;
+    merged(30, [(&child_chat.id, 6), (&parent_chat.id, 7)]).await;
     assert_eq!(told(&child_chat.id).len(), 6);
     assert_eq!(told(&parent_chat.id).len(), 7, "it made it");
 }

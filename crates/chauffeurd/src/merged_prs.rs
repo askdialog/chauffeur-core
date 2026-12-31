@@ -260,8 +260,9 @@ async fn send(
 /// By how much the forge's clock and this machine's may differ.
 const CLOCKS: TimeDelta = TimeDelta::seconds(2);
 
-/// How long before it merged a pull request a command may have started: one that waits for the
-/// checks first.
+/// How long after its start a command may merge a pull request: when nothing in it waits before, and
+/// when something does, the checks say. Past the first, its merge failed and it went on.
+const AT_ONCE: TimeDelta = TimeDelta::minutes(1);
 const LONGEST: TimeDelta = TimeDelta::hours(3);
 
 /// Whether a command of a chat's agent surely made a merge: it merges that pull request, and was
@@ -273,9 +274,8 @@ fn made(d: &Daemon, chat: &str, its: &Named, at: DateTime<Utc>) -> Result<bool> 
         .store
         .events_since_holding(chat, "tool_call", "merge", &since)?;
     for call in calls {
-        let began = moment(&call.ts).is_some_and(|began| began <= at + CLOCKS);
-        let after = call.seq.unwrap_or(0);
-        if began
+        let (began, after) = (moment(&call.ts), call.seq.unwrap_or(0));
+        if let Some(began) = began
             && let Some(ChatEvent::ToolCall {
                 tool_use_id,
                 name,
@@ -283,7 +283,8 @@ fn made(d: &Daemon, chat: &str, its: &Named, at: DateTime<Utc>) -> Result<bool> 
                 // A subagent's: the agent hears of it from its report.
                 parent_tool_use_id: None,
             }) = of_chat(call)
-            && its.merged_by(&name, &input)
+            && let Some(within) = its.merged_by(&name, &input)
+            && (began - CLOCKS..=began + within).contains(&at)
             && ran_at(d, chat, &tool_use_id, after, at)?
         {
             return Ok(true);
@@ -346,25 +347,43 @@ struct Named<'a> {
 }
 
 impl Named<'_> {
-    /// Whether a tool call merges it: by `gh` or `glab`, by the forge's API or tool, or by a script
-    /// named after merging. The number is what that is given, or the value of a variable it is
-    /// given. Not once its checks pass (`--auto`): the forge does it later.
-    fn merged_by(&self, tool: &str, input: &Value) -> bool {
+    /// How long after its start a tool call may merge it, None if it does not: by `gh` or `glab`, by
+    /// the forge's API or tool, or by a script named after merging. The number is what that is
+    /// given, or the value of a variable it is given. Not once its checks pass (`--auto`): the
+    /// forge does it later.
+    fn merged_by(&self, tool: &str, input: &Value) -> Option<TimeDelta> {
         static MERGE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
-                r"(?i)(?:\b[pm]r merge\b|\bmerge[\w-]*\.(?:sh|py|rb|m?[jt]s)\b)([^\n;|&]*)|/(?:pulls|merge_requests)/([^/\s]+)/merge\b",
+                r"(?i)(?:\b[pm]r merge\b|(\bmerge[\w-]*\.(?:sh|py|rb|m?[jt]s)\b))([^\n;|&]*)|/(?:pulls|merge_requests)/([^/\s]+)/merge\b",
             )
             .expect("a valid pattern")
         });
+        static WAITS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"--watch\b|\b(?:sleep|wait|until|while|for)\b").expect("a valid pattern")
+        });
         let Some(command) = input["command"].as_str() else {
-            return tool.ends_with("merge_pull_request") && self.is_number_in(&input.to_string());
+            let made =
+                tool.ends_with("merge_pull_request") && self.is_number_in(&input.to_string());
+            return made.then_some(AT_ONCE);
         };
-        self.is_repo_in(command)
-            && MERGE.captures_iter(command).any(|merge| {
-                let given = merge.get(1).or(merge.get(2)).map_or("", |m| m.as_str());
-                let by_name = given.contains('$') && self.is_number_in(command);
-                !given.contains("auto") && (by_name || self.is_number_in(given))
-            })
+        if !self.is_repo_in(command) {
+            return None;
+        }
+        let its = MERGE.captures_iter(command).filter(|merge| {
+            let given = merge.get(2).or(merge.get(3)).map_or("", |m| m.as_str());
+            let by_name = given.contains('$') && self.is_number_in(command);
+            !given.contains("auto") && (by_name || self.is_number_in(given))
+        });
+        its.map(|merge| {
+            let before = &command[..merge.get(0).map_or(0, |m| m.start())];
+            let script = merge.get(1).is_some();
+            if script || WAITS.is_match(before) {
+                LONGEST
+            } else {
+                AT_ONCE
+            }
+        })
+        .max()
     }
 
     fn is_number_in(&self, text: &str) -> bool {
@@ -480,6 +499,7 @@ mod tests {
         };
         let bash = |its: &Named, command: &str| {
             its.merged_by("Bash", &serde_json::json!({ "command": command }))
+                .is_some()
         };
         for merge in [
             "gh pr merge 410 --squash --match-head-commit \"$(git rev-parse HEAD)\" 2>&1 | tail -3",
@@ -506,12 +526,25 @@ mod tests {
             assert!(!bash(&alone, other), "{other}");
         }
 
-        let tool = |name: &str, input: serde_json::Value| alone.merged_by(name, &input);
+        let tool = |name: &str, input: serde_json::Value| alone.merged_by(name, &input).is_some();
         let merge = "mcp__github__merge_pull_request";
         assert!(tool(merge, serde_json::json!({ "pull_number": 410 })));
         assert!(!tool(merge, serde_json::json!({ "pull_number": 41 })));
         let brief = serde_json::json!({ "prompt": "Never run `gh pr merge 410`." });
         assert!(!tool("Agent", brief), "words for a subagent");
+
+        // One whose merge failed may go on for long.
+        let within =
+            |command: &str| alone.merged_by("Bash", &serde_json::json!({ "command": command }));
+        let goes_on = "gh pr merge 410 --squash || gh pr checks 411 --watch";
+        assert_eq!(within(goes_on), Some(AT_ONCE));
+        for waits in [
+            "gh pr checks 410 --watch && gh pr merge 410 --squash",
+            "until green; do sleep 30; done; gh pr merge 410 --squash",
+            "./green-then-merge.sh 410",
+        ] {
+            assert_eq!(within(waits), Some(LONGEST), "{waits}");
+        }
 
         // The number is not enough: another repo has one, or a parent is told.
         let api = Named {
