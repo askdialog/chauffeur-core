@@ -3036,6 +3036,7 @@ impl WorkspaceManager {
             git.worktree_remove(Path::new(&worktree.clone_path), &path)
                 .await?;
             d.store.set_worktree_removed(&worktree.id, true, None)?;
+            crate::setups::forget_folder(&d, &worktree.path)?;
             d.events.workspace(
                 &row.id,
                 WorkspaceEvent::WorktreeRemoved {

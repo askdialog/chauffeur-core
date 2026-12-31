@@ -7,7 +7,7 @@
 
 export const WORKTREE_ADD_DENIAL =
   "`git worktree add` is disabled in Chauffeur workspaces: Chauffeur tracks and cleans every worktree. " +
-  "Run `chauffeur worktree add --repo <repo> [--name <name>]` instead (it prints the new worktree's path), " +
+  "Run `chauffeur worktree add --repo <repo> [--name <name>]` instead (it prints the new worktree's path, once the repo's setup script ran there), " +
   "and `chauffeur worktree remove` to remove one.";
 
 export const ADD_REPO_DENIAL =

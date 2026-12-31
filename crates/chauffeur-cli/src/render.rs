@@ -777,6 +777,71 @@ pub fn process_line(p: &ProcessInfo) -> String {
     sanitized(format!("{}  {:<28} {}", p.id, p.name, state))
 }
 
+/// The folders `chauffeur worktree add` made, one line each, which says all there is to know of it:
+/// an agent often reads the last line only.
+///
+/// ```text
+/// /…/shop/.worktrees/fix
+///   web  /…/shop/.worktrees/fix/web  [me/shop--fix]  set up: `bun install`
+/// ```
+pub fn added_worktrees(made: &crate::AddedWorktrees, group: &str) -> String {
+    let mut out = made.added.path.clone();
+    for t in &made.added.worktrees {
+        let setup = made
+            .setups
+            .iter()
+            .find(|s| s.repo.as_ref() == Some(&t.repo));
+        let (said, state) = setup.map_or_else(Default::default, |s| setup_state(s, Some(group)));
+        out.push_str(&format!("{said}\n  {}  {}  [{}]", t.repo, t.path, t.branch));
+        if !state.is_empty() {
+            out.push_str(&format!("  {state}"));
+        }
+    }
+    out
+}
+
+/// The setups of a worktree group, or of the workspace's own folders, one line each.
+pub fn setups(setups: &[ProcessInfo], group: Option<&str>) -> String {
+    if setups.is_empty() {
+        return "no setup ran there".into();
+    }
+    let lines = setups.iter().map(|setup| {
+        let (said, state) = setup_state(setup, group);
+        let repo = setup.repo.as_deref().unwrap_or(&setup.name);
+        format!("{said}\n{repo}  {state}")
+    });
+    lines.collect::<String>().trim_start_matches('\n').into()
+}
+
+/// What an agent about to work in a folder must know of its setup, on one line; before it, when it
+/// failed, the last lines it said.
+fn setup_state(setup: &ProcessInfo, group: Option<&str>) -> (String, String) {
+    let command = first_lines(&setup.command, 1);
+    let ask = group.map_or_else(
+        || "chauffeur worktree setup".into(),
+        |group| format!("chauffeur worktree setup {group}"),
+    );
+    if setup.running {
+        let state = format!(
+            "its setup still runs: `{command}`. Do not run it too: `{ask}` returns once it is over"
+        );
+        return (String::new(), state);
+    }
+    if setup.exit_code == Some(0) {
+        return (String::new(), format!("set up: `{command}`"));
+    }
+    let said = setup.tail.iter().filter(|line| !line.trim().is_empty());
+    let said: Vec<String> = said.map(|line| format!("\n    {line}")).collect();
+    let how = match (setup.stopped, setup.exit_code) {
+        (true, _) => "was stopped".into(),
+        (false, Some(code)) => format!("failed (exit {code})"),
+        (false, None) => "was killed".into(),
+    };
+    let state =
+        format!("its setup {how}: `{command}`. Put right what stopped it, then `{ask} --again`");
+    (said[said.len().saturating_sub(10)..].concat(), state)
+}
+
 /// The tool a subagent hands its report back with (`{"message": "<report>"}`), in Claude Code
 /// versions where its plain text no longer reaches the main agent.
 const HANDBACK: &str = "SubagentHandback";
@@ -1560,6 +1625,57 @@ mod tests {
             memory_take_up(&m),
             "Memory, what was learned before: taken up in all 3 repos (40 conversations read)"
         );
+    }
+
+    #[test]
+    fn a_folder_says_how_its_setup_ended() {
+        let setup = |how: serde_json::Value| -> ProcessInfo {
+            let mut setup = serde_json::json!({
+                "id": "s", "workspace_id": "w", "kind": "setup", "repo": "web", "name": "setup web (fix)",
+                "command": "bun install", "running": false, "exit_code": null, "tail": [],
+            });
+            let all = setup.as_object_mut().unwrap();
+            all.extend(how.as_object().unwrap().clone());
+            serde_json::from_value(setup).unwrap()
+        };
+        let worktree = serde_json::json!({
+            "id": "t", "repo": "web", "path": "/shop/.worktrees/fix/web", "branch": "shop--fix",
+            "base_branch": "main", "origin": "agent", "group": "fix", "removed": false,
+        });
+        let folder = "\n  web  /shop/.worktrees/fix/web  [shop--fix]";
+        let told = |setups: Vec<ProcessInfo>| {
+            let added =
+                serde_json::json!({"path": "/shop/.worktrees/fix", "worktrees": [worktree]});
+            let added = serde_json::from_value(added).unwrap();
+            let all = added_worktrees(&crate::AddedWorktrees { added, setups }, "fix");
+            all.strip_prefix("/shop/.worktrees/fix")
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(told(Vec::new()), folder);
+        assert_eq!(
+            told(vec![setup(serde_json::json!({"exit_code": 0}))]),
+            format!("{folder}  set up: `bun install`")
+        );
+        assert_eq!(
+            told(vec![setup(serde_json::json!({"running": true}))]),
+            format!(
+                "{folder}  its setup still runs: `bun install`. Do not run it too: `chauffeur worktree setup fix` returns once it is over"
+            )
+        );
+        let failed = setup(serde_json::json!({"exit_code": 1, "tail": ["", "no space left"]}));
+        assert_eq!(
+            told(vec![failed.clone()]),
+            format!(
+                "\n    no space left{folder}  its setup failed (exit 1): `bun install`. Put right what stopped it, then `chauffeur worktree setup fix --again`"
+            )
+        );
+        // The workspace's own folders have no name to give.
+        assert_eq!(
+            super::setups(&[failed], None),
+            "    no space left\nweb  its setup failed (exit 1): `bun install`. Put right what stopped it, then `chauffeur worktree setup --again`"
+        );
+        assert_eq!(super::setups(&[], None), "no setup ran there");
     }
 
     #[test]

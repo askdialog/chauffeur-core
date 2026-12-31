@@ -18,9 +18,11 @@ mod worker;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::Context;
 use chauffeur_protocol::client::*;
+use chauffeur_protocol::events::ProcessKind;
 use chauffeur_protocol::model::{
     AccountStatus, AgentKind, BriefState, ChatInfo, ChatKind, DesignBrief, ImageInput, LinearIssue,
     PermissionMode, RepoInfo, RequestResponse, SectionInfo, SendMode, UpdatePhase, UpdateStatus,
@@ -874,7 +876,8 @@ enum ChatAction {
 
 #[derive(Subcommand)]
 enum WorktreeAction {
-    /// Create a worktree group (one worktree per repo) and print its folder.
+    /// Create a worktree group (one worktree per repo) and print its folder, once its repos' setup
+    /// scripts ran there (90 s at most).
     Add {
         #[arg(long, env = "CHAUFFEUR_WORKSPACE_ID")]
         workspace: String,
@@ -885,6 +888,19 @@ enum WorktreeAction {
         name: Option<String>,
         #[arg(long)]
         branch: Option<String>,
+        /// Return at once, while the setup scripts run.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Wait for the setup scripts of a worktree group, or of the workspace's own folders, and say how
+    /// they ended. Exits with 1 when one failed.
+    Setup {
+        name: Option<String>,
+        /// Run those that failed again first.
+        #[arg(long)]
+        again: bool,
+        #[arg(long, env = "CHAUFFEUR_WORKSPACE_ID")]
+        workspace: String,
     },
     /// Remove agent worktrees by group name, folder, path or id.
     Remove {
@@ -2039,22 +2055,52 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                 repos,
                 name,
                 branch,
+                no_wait,
             } => {
-                let result: AddWorktreeResult = client
+                let added: AddWorktreeResult = client
                     .call(ClientCall::WorktreeAdd(AddWorktreeParams {
-                        workspace,
+                        workspace: workspace.clone(),
                         repos,
                         name,
                         branch,
                     }))
                     .await?;
-                print_or(json, &result, || {
-                    let mut out = result.path.clone();
-                    for t in &result.worktrees {
-                        out.push_str(&format!("\n  {}  {}  [{}]", t.repo, t.path, t.branch));
+                let group = added
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                let within = if no_wait { Duration::ZERO } else { SETUP_WAIT };
+                // The folder is there, whatever is known of its setup.
+                let setups = set_up(&mut client, &workspace, Some(&group), Some(within)).await;
+                let added = AddedWorktrees {
+                    added,
+                    setups: setups.unwrap_or_default(),
+                };
+                print_or(json, &added, || render::added_worktrees(&added, &group));
+            }
+            WorktreeAction::Setup {
+                name,
+                again,
+                workspace,
+            } => {
+                let group = name.as_deref();
+                if again {
+                    for setup in setups(&mut client, &workspace, group).await? {
+                        if !setup.running && setup.exit_code != Some(0) {
+                            let params = SetupScriptParams {
+                                workspace: workspace.clone(),
+                                process: setup.id,
+                            };
+                            let _: ProcessInfo =
+                                client.call(ClientCall::ProcessSetup(params)).await?;
+                        }
                     }
-                    out
-                });
+                }
+                let setups = set_up(&mut client, &workspace, group, None).await?;
+                print_or(json, &setups, || render::setups(&setups, group));
+                return Ok(i32::from(setups.iter().any(|s| s.exit_code != Some(0))));
             }
             WorktreeAction::Remove { target, workspace } => {
                 let result: RemoveWorktreeResult = client
@@ -3184,6 +3230,65 @@ fn canvas_link(share: &str, screen: Option<&str>, page: Option<&str>) -> anyhow:
     Ok(link.into())
 }
 
+/// How long `worktree add` waits for its setups: under the two minutes that an agent's shell gives
+/// a command.
+const SETUP_WAIT: Duration = Duration::from_secs(90);
+
+/// What `worktree add` made, and how each setup it started ended, or that it still runs.
+#[derive(serde::Serialize)]
+pub(crate) struct AddedWorktrees {
+    #[serde(flatten)]
+    pub added: AddWorktreeResult,
+    pub setups: Vec<ProcessInfo>,
+}
+
+/// The last setup of each repo of a worktree group, or of the workspace's own folders.
+async fn setups(
+    client: &mut Client,
+    workspace: &str,
+    group: Option<&str>,
+) -> anyhow::Result<Vec<ProcessInfo>> {
+    let params = WorkspaceParams {
+        workspace: workspace.to_string(),
+    };
+    let listed: ProcessesResult = client.call(ClientCall::ProcessList(params)).await?;
+    Ok(last_setups(listed.processes, group))
+}
+
+/// Oldest first, as the daemon lists them.
+fn last_setups(processes: Vec<ProcessInfo>, group: Option<&str>) -> Vec<ProcessInfo> {
+    let mut last = BTreeMap::new();
+    for process in processes {
+        let repo = process.repo.clone().unwrap_or_default();
+        let name = match group {
+            Some(group) => format!("setup {repo} ({group})"),
+            None => format!("setup {repo}"),
+        };
+        if process.kind == ProcessKind::Setup && process.name == name {
+            last.insert(repo, process);
+        }
+    }
+    last.into_values().collect()
+}
+
+/// Waits for the end of these setups, `within` at most, and gives them as they then are.
+async fn set_up(
+    client: &mut Client,
+    workspace: &str,
+    group: Option<&str>,
+    within: Option<Duration>,
+) -> anyhow::Result<Vec<ProcessInfo>> {
+    let started = std::time::Instant::now();
+    loop {
+        let setups = setups(client, workspace, group).await?;
+        let over = !setups.iter().any(|setup| setup.running);
+        if over || within.is_some_and(|within| started.elapsed() >= within) {
+            return Ok(setups);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 fn print_or<T: serde::Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) {
     if json {
         println!("{}", serde_json::to_string_pretty(value).unwrap());
@@ -3388,6 +3493,32 @@ fn guests_of(viewers: Vec<String>, suggesting: Vec<String>) -> Vec<Guest> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folders_setups_are_the_last_of_each_repo_there() {
+        let process = |id: &str, name: &str, repo: &str, kind: &str| -> ProcessInfo {
+            let process = serde_json::json!({
+                "id": id, "workspace_id": "w", "kind": kind, "repo": repo, "name": name,
+                "command": "true", "running": false, "exit_code": 0, "tail": [],
+            });
+            serde_json::from_value(process).unwrap()
+        };
+        let all = vec![
+            process("1", "setup web", "web", "setup"),
+            process("2", "setup web (fix)", "web", "setup"),
+            process("3", "setup api (fix)", "api", "setup"),
+            process("4", "setup web (fix)", "web", "setup"),
+            process("5", "setup web (other)", "web", "setup"),
+            process("6", "web:dev", "web", "run"),
+        ];
+        let ids = |group| -> Vec<String> {
+            let setups = last_setups(all.clone(), group);
+            setups.into_iter().map(|setup| setup.id).collect()
+        };
+        assert_eq!(ids(Some("fix")), ["3", "4"]);
+        assert_eq!(ids(None), ["1"]);
+        assert!(ids(Some("none")).is_empty());
+    }
 
     #[test]
     fn a_tool_says_its_version_in_one_line() {

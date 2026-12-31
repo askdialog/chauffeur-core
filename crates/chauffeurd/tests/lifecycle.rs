@@ -27615,6 +27615,48 @@ async fn a_failed_setup_is_told_until_one_of_its_repo_passes_or_the_user_has_see
     eventually("it is told again", || failed(&second.id).len() == 1).await;
 }
 
+/// The setup of a folder that an agent opened for itself is told to its agent by the command that
+/// opens it: the user reads of it in the log alone, and no more once the folder is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setup_that_fails_in_an_agents_own_folder_is_not_told_to_the_user() {
+    let scripts =
+        "\n[repos.repo-a.scripts]\nsetup = \"case $PWD in *.worktrees*) exit 5;; esac\"\n";
+    let f = fixture_with(48160, scripts);
+    let d = &f.daemon;
+    let ws = workspace_of(d, "shop", &["repo-a"]).await;
+    let made = d.workspaces.add_agent_worktrees(AddWorktreeParams {
+        workspace: ws.id.clone(),
+        repos: Vec::new(),
+        name: Some("fix".into()),
+        branch: None,
+    });
+    made.await.unwrap();
+    let of_folder = |d: &Daemon| {
+        let listed = d.workspaces.processes(&ws.id).unwrap().processes;
+        listed.into_iter().find(|p| p.name == "setup repo-a (fix)")
+    };
+    eventually("the folder's setup fails", || {
+        of_folder(d).is_some_and(|setup| setup.exit_code == Some(5))
+    })
+    .await;
+    let kept = || {
+        let count = "SELECT count(*) FROM failed_setups";
+        let read = d
+            .store
+            .with(|c| c.query_row(count, [], |r| r.get::<_, i64>(0)));
+        read.unwrap()
+    };
+    eventually("it is kept for the log", || kept() == 1).await;
+    let failed = |d: &Daemon| d.workspaces.get(&ws.id).unwrap().failed_setups;
+    assert!(failed(d).is_empty());
+    let restarted = Daemon::open(d.paths.clone()).unwrap();
+    assert!(failed(&restarted).is_empty() && of_folder(&restarted).is_some());
+
+    let removed = d.workspaces.remove_agent_worktrees(&ws.id, "fix");
+    removed.await.unwrap();
+    assert_eq!(kept(), 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_setup_is_kept_with_its_output_across_a_restart_and_runs_again() {
     let setup = "[ -e fixed ] || { for i in 1 2 3 4 5; do echo line $i; done; exit 4; }";

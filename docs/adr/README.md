@@ -253,7 +253,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Open the main chat on the phone](mobile-main-chat.md) | 2026-12-28 | accepted |
 | [The phone is for everyone](phone-for-everyone.md) | 2026-12-28 | accepted |
 | [Each weekly review proposal gets an answer in the Inbox](review-proposals-in-the-inbox.md) | 2026-12-28 | accepted |
-| [A Run button takes the place of the Processes tab](run-button-replaces-processes.md) | 2026-12-28 | accepted |
+| [A Run button takes the place of the Processes tab](run-button-replaces-processes.md) | 2026-12-28 | accepted; a setup that fails in a folder an agent opened for itself is told to that agent, not in the Inbox, by [an-agents-folder-is-its-own-to-set-up](an-agents-folder-is-its-own-to-set-up.md) |
 | [Search by meaning is turned on in one click](search-by-meaning-in-one-click.md) | 2026-12-28 | accepted |
 | [Settings in nine pages without tabs, what few people change folded](settings-in-nine-pages.md) | 2026-12-28 | accepted |
 | [What is typed stays as typed](what-is-typed-stays-as-typed.md) | 2026-12-29 | accepted |
@@ -265,4 +265,5 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [An update of the Mac app is installed only when the same team signed it](an-update-is-signed-by-the-same-team.md) | 2026-12-30 | accepted |
 | [The phones' pairing page opens from the Chauffeur app only](pairing-page-opens-from-the-app.md) | 2026-12-30 | accepted |
 | [Without a share service, sharing leaves no trace](sharing-hidden-without-a-service.md) | 2026-12-30 | accepted |
+| [An agent's own folder is its own to set up](an-agents-folder-is-its-own-to-set-up.md) | 2026-12-31 | accepted |
 | [The memory of a repo is read by another agent when its own refuses to](memory-read-by-another-agent.md) | 2026-12-31 | accepted |
