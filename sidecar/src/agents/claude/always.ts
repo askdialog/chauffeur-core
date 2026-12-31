@@ -8,6 +8,8 @@
 
 import type { PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
 import { isAbsolute, resolve, sep } from "node:path";
+import type { AlwaysRule } from "../../protocol.ts";
+import { toolRule } from "../always-rule.ts";
 
 export interface Rule {
   toolName: string;
@@ -18,10 +20,12 @@ export interface Rule {
 export interface AlwaysAllow {
   rules: Rule[];
   updatedPermissions: PermissionUpdate[];
+  /** What each rule lets through, and where, for the card that asks. */
+  offered: AlwaysRule[];
 }
 
 /**
- * Claude's suggested allow rules when it suggested any, kept as they are (they may write to the
+ * Claude's suggested allow rules when it suggested any, handed back as they are (they may write to the
  * workspace's `.claude/settings.local.json`, as Claude Code's terminal does). Otherwise a
  * session-only rule built here: the tool (an MCP tool by its full name), or for Bash the exact
  * command, never Bash as a whole.
@@ -34,17 +38,60 @@ export interface AlwaysAllow {
  *   command's path checks. The rule does not need it: Claude Code asks again for a command that
  *   touches a folder outside them whatever its rules, and the chat answers the calls its rules
  *   cover itself.
+ *
+ * Undefined for a command that ends with `:*`: its rule would read as a prefix.
  */
-export function alwaysAllow(toolName: string, input: Record<string, unknown>, suggestions: PermissionUpdate[] | undefined): AlwaysAllow {
+export function alwaysAllow(toolName: string, input: Record<string, unknown>, suggestions: PermissionUpdate[] | undefined): AlwaysAllow | undefined {
   const kept = (suggestions ?? []).filter((update) => update.type !== "setMode" && update.type !== "addDirectories");
-  const suggested = kept.flatMap((update) => (update.type === "addRules" && update.behavior === "allow" ? update.rules : []));
-  if (suggested.length > 0) return { rules: suggested, updatedPermissions: kept };
+  const suggested = kept.flatMap((update) =>
+    update.type === "addRules" && update.behavior === "allow" ? update.rules.map((rule) => ({ ...reachOf(ofTheChat(rule)), ...keptIn(update.destination) })) : [],
+  );
+  if (suggested.length > 0) {
+    // A chain of commands may have the same rule suggested for several: once, for the widest place.
+    const widest = [...suggested].sort((a, b) => PLACES.indexOf(a.kept_in) - PLACES.indexOf(b.kept_in));
+    const places = new Map(widest.map((each) => [each.rule, each]));
+    const offered = [...new Set(suggested.map((each) => each.rule))].flatMap((rule) => places.get(rule) ?? []);
+    return { rules: offered.map(({ rule }) => parseRule(rule)), updatedPermissions: kept, offered };
+  }
   const command = typeof input.command === "string" ? input.command.trim() : "";
-  const rule: Rule = toolName === "Bash" && command ? { toolName, ruleContent: command } : { toolName };
-  return {
-    rules: [rule],
-    updatedPermissions: [...kept, { type: "addRules", rules: [rule], behavior: "allow", destination: "session" }],
-  };
+  const session = (rule: Rule): PermissionUpdate[] => [...kept, { type: "addRules", rules: [rule], behavior: "allow", destination: "session" }];
+  if (toolName !== "Bash" || !command) return { rules: [{ toolName }], updatedPermissions: session({ toolName }), offered: [toolRule(toolName)] };
+  if (command.endsWith(":*")) return undefined;
+  const rule = { toolName, ruleContent: command };
+  // Claude Code reads a bare `*` as anything: escaped, the rule it is given lets this command alone through.
+  const escaped = { toolName, ruleContent: command.includes("*") ? command.replace(/[\\*]/g, "\\$&") : command };
+  return { rules: [rule], updatedPermissions: session(escaped), offered: [{ rule: ruleText(rule), reach: "command", of: command }] };
+}
+
+/**
+ * A suggested rule as the chat keeps it. A prefix is kept as `git push:*`, which Claude Code now
+ * writes `git push *`: that is one command's for the chat, whose own rule it was in older chats.
+ */
+function ofTheChat(rule: Rule): Rule {
+  const prefix = rule.toolName === "Bash" && /^([^*]*[^*\s]) \*$/.exec(rule.ruleContent ?? "")?.[1];
+  return prefix ? { ...rule, ruleContent: `${prefix}:*` } : rule;
+}
+
+/** What a suggested rule lets through, as Claude Code reads it. */
+function reachOf(rule: Rule): AlwaysRule {
+  const { toolName, ruleContent: content } = rule;
+  if (content === undefined) return toolRule(toolName);
+  const text = ruleText(rule);
+  if (toolName === "Bash") {
+    if (content.endsWith(":*")) return { rule: text, reach: "commands", of: content.slice(0, -2) };
+    return { rule: text, reach: content.replace(/\\[\\*]/g, "").includes("*") ? "pattern" : "command", of: content };
+  }
+  if (toolName !== "Read" || !content.startsWith("//")) return { rule: text, reach: "other", of: text };
+  return content.endsWith("/**") ? { rule: text, reach: "folder", of: content.slice(1, -3) || "/" } : { rule: text, reach: "read", of: content.slice(1) };
+}
+
+/** From the chat alone to everywhere. */
+const PLACES: Array<AlwaysRule["kept_in"]> = [undefined, "workspace", "everywhere"];
+
+/** Where a rule given to these settings holds beyond the chat: Claude Code reads the workspace's in each of its chats, the user's everywhere. */
+function keptIn(destination: PermissionUpdate["destination"]): Pick<AlwaysRule, "kept_in"> {
+  if (destination === "userSettings") return { kept_in: "everywhere" };
+  return destination === "localSettings" || destination === "projectSettings" ? { kept_in: "workspace" } : {};
 }
 
 /** A rule as Claude Code writes it in its settings: `Tool` or `Tool(content)`. */
@@ -54,10 +101,10 @@ export function ruleText(rule: Rule): string {
 
 /**
  * Whether `rule` allows this call. Kept narrow, anything unsure is asked: a whole tool (or a whole
- * MCP server, `mcp__server`), Bash commands by exact text or `prefix:*`, never a command that
- * chains, pipes, redirects or substitutes, and reads of an absolute folder (`Read(//abs/**)`, as
- * Claude Code suggests for a file outside the working directories). Other rule contents (relative
- * paths, globs, domains) are left to Claude Code's own matching.
+ * MCP server, `mcp__server`), a Bash command by its exact text or `prefix:*`, the latter never for
+ * one that chains, pipes, redirects or substitutes, and reads of an absolute folder
+ * (`Read(//abs/**)`, as Claude Code suggests for a file outside the working directories). Other rule
+ * contents (relative paths, globs, domains, a pattern) are left to Claude Code's own matching.
  */
 export function ruleCovers(rule: Rule, toolName: string, input: Record<string, unknown>): boolean {
   if (rule.ruleContent === undefined) {
@@ -67,11 +114,10 @@ export function ruleCovers(rule: Rule, toolName: string, input: Record<string, u
   if (rule.toolName === "Read") return readCovers(rule.ruleContent, toolName, input);
   if (rule.toolName !== "Bash" || toolName !== "Bash" || typeof input.command !== "string") return false;
   const command = input.command.trim();
-  if (SHELL_OPERATORS.test(command)) return false;
   const content = rule.ruleContent.trim();
   if (!content.endsWith(":*")) return command === content;
   const prefix = content.slice(0, -2).trim();
-  return prefix !== "" && (command === prefix || command.startsWith(`${prefix} `));
+  return prefix !== "" && !SHELL_OPERATORS.test(command) && (command === prefix || command.startsWith(`${prefix} `));
 }
 
 /** A rule written as `ruleText` writes it, read back (the daemon keeps them as text). */

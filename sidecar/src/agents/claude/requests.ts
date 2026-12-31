@@ -61,6 +61,7 @@ export function claudeCanUseTool(
         input: input as JsonValue,
         title: options.title ?? null,
         ...(agentId && agent ? { agent: agent(agentId) } : {}),
+        always: remember?.offered ?? [],
       }),
       {
         signal: options.signal,

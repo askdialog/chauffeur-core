@@ -37,6 +37,7 @@ export type { AgentTitleParams } from "./AgentTitleParams";
 export type { AgentTitleResult } from "./AgentTitleResult";
 export type { AgentUsage } from "./AgentUsage";
 export type { AgentUsageResult } from "./AgentUsageResult";
+export type { AlwaysRule } from "./AlwaysRule";
 export type { AppSettings } from "./AppSettings";
 export type { Appearance } from "./Appearance";
 export type { AppearanceUpdate } from "./AppearanceUpdate";
@@ -639,6 +640,8 @@ export type { RoutineUpdateSettingsParams } from "./RoutineUpdateSettingsParams"
 export type { RoutineVersion } from "./RoutineVersion";
 export type { RoutinesResult } from "./RoutinesResult";
 export type { RpcError } from "./RpcError";
+export type { RuleKeptIn } from "./RuleKeptIn";
+export type { RuleReach } from "./RuleReach";
 export type { RunCommand } from "./RunCommand";
 export type { RunCommandAnswer } from "./RunCommandAnswer";
 export type { RunLogin } from "./RunLogin";

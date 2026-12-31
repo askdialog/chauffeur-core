@@ -3,6 +3,7 @@
 
 import type {
   AgentKind,
+  AlwaysRule,
   Attachment,
   ChatInfo,
   QueuedMessage,
@@ -18,6 +19,7 @@ import type {
   NoticeLevel,
   Question,
   RequestAgent,
+  RuleKeptIn,
   RunCommandAnswer,
   TaskKind,
   TaskStatus,
@@ -92,6 +94,8 @@ export type PermissionItem = Base & {
   outcome: string | null;
   /** Allowed with Always allow: the rules the chat keeps allowing, or the one that covered it. */
   rules: string[] | null;
+  /** What Always allow would keep: nothing when empty, unknown when absent. */
+  always?: AlwaysRule[];
   /** The subagent asking, when one does rather than the agent itself. */
   agent: RequestAgent | null;
   /** A run command the agent proposed, as the user approved it. */
@@ -594,6 +598,7 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
         outcome: null,
         rules: null,
         agent: event.agent ?? null,
+        ...(event.always ? { always: event.always } : {}),
         ...(call ? { call: call.toolUseId } : {}),
       });
     }
@@ -988,6 +993,29 @@ export function ruleLabel(rule: string, workspace: string | null): string {
     if (rule.endsWith(` in ${folder}`)) return `${rule.slice(0, -folder.length)}the workspace folder`;
   }
   return rule;
+}
+
+/** Whether a folder is the workspace's own, however macOS spells it. */
+export function isWorkspaceFolder(folder: string, workspace: string | null): boolean {
+  return workspace !== null && withoutPrivate(folder) === withoutPrivate(workspace.replace(/\/$/, ""));
+}
+
+/** Where a rule holds: the chat it was given in, or beyond. */
+export type RulePlace = "chat" | RuleKeptIn;
+
+/** Rules by where each holds, in the agent's order. */
+export function rulesByPlace<Rule extends Pick<AlwaysRule, "kept_in">>(rules: Rule[]): Array<[place: RulePlace, rules: Rule[]]> {
+  const places = new Map<RulePlace, Rule[]>();
+  for (const rule of rules) {
+    const place = rule.kept_in ?? "chat";
+    places.set(place, [...(places.get(place) ?? []), rule]);
+  }
+  return [...places];
+}
+
+/** The rules a request was allowed with, as it offered them: another request's holds in the chat, as far as this one tells. */
+export function rulesGiven(item: Pick<PermissionItem, "rules" | "always">): Array<Pick<AlwaysRule, "rule" | "kept_in">> {
+  return (item.rules ?? []).map((text) => item.always?.find(({ rule }) => rule === text) ?? { rule: text });
 }
 
 /** Chauffeur's tool through which the agent proposes a repo for its workspace (story 48), whatever the agent. */

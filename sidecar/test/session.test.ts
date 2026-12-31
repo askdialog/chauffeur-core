@@ -490,7 +490,7 @@ describe("permission requests and questions", () => {
     const decision = canUseTool(query)("Bash", { command: "ls" }, toolOptions());
     await flush();
     expect(host.events).toEqual([
-      { type: "permission_request", request_id: "req-1", tool_name: "Bash", input: { command: "ls" }, title: "Claude wants to run ls" },
+      { type: "permission_request", request_id: "req-1", tool_name: "Bash", input: { command: "ls" }, title: "Claude wants to run ls", always: [{ rule: "Bash(ls:*)", reach: "commands", of: "ls" }] },
     ]);
     session.respond("req-1", { type: "allow", always: true });
     expect(await decision).toEqual({ behavior: "allow", updatedInput: { command: "ls" }, updatedPermissions: SUGGESTIONS });
@@ -622,6 +622,7 @@ describe("permission requests and questions", () => {
     const { session, query, host } = await started();
     const decision = canUseTool(query)("Bash", { command: "ls" }, { ...toolOptions(), suppressAlwaysAllowRule: true });
     await flush();
+    expect(host.events.at(-1)).toMatchObject({ type: "permission_request", always: [] });
     session.respond("req-1", { type: "allow", always: true });
     expect(await decision).toEqual({ behavior: "allow", updatedInput: { command: "ls" } });
     expect(host.events.at(-1)).toEqual({ type: "request_resolved", request_id: "req-1", outcome: "allowed" });
@@ -664,6 +665,7 @@ describe("permission requests and questions", () => {
         input: { command: "ls" },
         title: "Claude wants to run ls",
         agent: { id: "a1b2", subagent_type: "general-purpose", description: "Find the flaky tests", background: true },
+        always: [{ rule: "Bash(ls:*)", reach: "commands", of: "ls" }],
       },
       {
         type: "permission_request",
@@ -672,6 +674,7 @@ describe("permission requests and questions", () => {
         input: { command: "pwd" },
         title: "Claude wants to run ls",
         agent: { id: "zz9", subagent_type: null, description: null, background: false },
+        always: [{ rule: "Bash(ls:*)", reach: "commands", of: "ls" }],
       },
     ]);
   });

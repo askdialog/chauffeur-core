@@ -10,12 +10,13 @@
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { errorMessage } from "../../log.ts";
-import { ErrorCode, type Attachment, type ChatEvent, type ModelUnavailable, type PermissionMode, type RequestResponse, type SessionStartParams, type SessionStartResult } from "../../protocol.ts";
+import { type AlwaysRule, ErrorCode, type Attachment, type ChatEvent, type ModelUnavailable, type PermissionMode, type RequestResponse, type SessionStartParams, type SessionStartResult } from "../../protocol.ts";
 import { isUnanswered, RpcError, type RpcId } from "../../rpc/peer.ts";
 import { settlesWithin } from "../../util/settles-within.ts";
 import { SIDECAR_VERSION, VIBE_VERSION } from "../../version.ts";
 import { type CloneMemory, memoriesGiven, memoriesPrompt, readCloneMemories } from "../clone-memory.ts";
 import type { AgentSession, SessionChanges, SessionHost } from "../agent.ts";
+import { toolRule } from "../always-rule.ts";
 import { attachmentNote, isImage } from "../attachments.ts";
 import { notice } from "../claude/events.ts";
 import { PLAN_NOTE } from "../codex/options.ts";
@@ -636,11 +637,12 @@ export class VibeSession implements AgentSession {
       const once = request.options.find((option) => option.kind === "allow_once");
       if (once) return { outcome: "selected", optionId: once.optionId };
     }
-    const rule = alwaysRule(tool);
+    const always = alwaysRule(tool);
+    const { rule } = always;
     if (this.always.has(rule)) return select(request.options, "allow_once");
     const outcome: Outcome = await this.requests.ask(
       "permission",
-      (requestId) => ({ type: "permission_request", request_id: requestId, tool_name: tool.name, input: tool.input, title: tool.title }),
+      (requestId) => ({ type: "permission_request", request_id: requestId, tool_name: tool.name, input: tool.input, title: tool.title, always: [always] }),
       { subject: { toolName: tool.name, input: tool.input, rules: [rule] }, resolution: (o) => (o.type === "allow" && o.always ? { rules: [rule] } : {}) },
     );
     switch (outcome.type) {
@@ -714,8 +716,8 @@ function select(options: PermissionOption[], kind: "allow_once" | "reject_once")
 }
 
 /** What Always allow on a call stands for: its exact command, or the tool itself. */
-export function alwaysRule(tool: AcpToolCall): string {
-  return tool.command !== null ? `Bash(${tool.command})` : tool.name;
+export function alwaysRule(tool: AcpToolCall): AlwaysRule {
+  return tool.command !== null ? { rule: `Bash(${tool.command})`, reach: "command", of: tool.command } : toolRule(tool.name);
 }
 
 /** The session's option `id` takes `value`; true when Vibe did not list the option at all. */

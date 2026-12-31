@@ -8,6 +8,7 @@ export type {
   AgentBriefResult,
   AgentBrowser,
   AgentKind,
+  AlwaysRule,
   Attachment,
   AgentModel,
   NativeAccountInfo,

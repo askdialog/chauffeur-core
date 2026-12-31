@@ -271,7 +271,7 @@ test("a shell command is put to the user, and Always allow covers the same comma
   const asking = acp.askPermission("t1");
   await flush();
   const request = host.events.find((event) => event.type === "permission_request");
-  expect(request).toMatchObject({ tool_name: "Bash", input: { command: "bun test" } });
+  expect(request).toMatchObject({ tool_name: "Bash", input: { command: "bun test" }, always: [{ rule: "Bash(bun test)", reach: "command", of: "bun test" }] });
   session.respond("req-1", { type: "allow", always: true });
   expect(await asking).toEqual({ outcome: { outcome: "selected", optionId: "allow_once" } });
   expect(host.events.find((event) => event.type === "request_resolved")).toMatchObject({ rules: ["Bash(bun test)"] });

@@ -306,6 +306,7 @@ mod tests {
                     input: json!({ "command": "ls" }),
                     title: None,
                     agent: None,
+                    always: None,
                 },
             );
         }
