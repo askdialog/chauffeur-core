@@ -123,6 +123,7 @@ import { waitingSubagents } from "@/lib/subagent";
 import { type BriefBanner, briefBanner, briefFill, briefMemos } from "@/lib/designBrief";
 import { DropOverlay, ImageStrip, useImageAttachments } from "./ImageAttachments";
 import { ComposerAddMenu } from "./ComposerAddMenu";
+import { DictateButton } from "./DictateButton";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ContextMeter } from "./ContextMeter";
 import { AutoFocusContext } from "./autoFocus";
@@ -2023,6 +2024,7 @@ export const ComposerBox = memo(function ComposerBox({
                 <Kbd>tab</Kbd> to use the suggestion · <Kbd>esc</Kbd> to dismiss
               </span>
             )}
+            <DictateButton focus={() => area.current?.focus()} disabled={disabled} />
             {working && (
               <Button size="sm" variant="ghost" onClick={onInterrupt} title="Interrupt (Esc)">
                 <Square size={10} fill="currentColor" /> Stop

@@ -12,6 +12,8 @@ mod clipboard;
 #[cfg(target_os = "macos")]
 mod clock;
 mod daemon;
+#[cfg(target_os = "macos")]
+mod dictation;
 mod document_window;
 mod downloads;
 mod drops;
@@ -320,6 +322,8 @@ fn main() {
             tray::set_attention,
             #[cfg(target_os = "macos")]
             clock::twenty_four_hour_clock,
+            #[cfg(target_os = "macos")]
+            dictation::start_dictation,
             #[cfg(target_os = "macos")]
             notifications::send_banner,
             #[cfg(target_os = "macos")]
