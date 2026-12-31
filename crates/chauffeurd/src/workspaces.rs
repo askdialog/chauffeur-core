@@ -1102,7 +1102,8 @@ impl WorkspaceManager {
             || params.images.as_ref().is_some_and(|i| !i.is_empty());
         if has_first_message
             && params.chat_kind != Some(ChatKind::Design)
-            && let Some((source, history)) = shared.as_mut().and_then(|copy| copy.take_single())
+            && let Some((source, history, owner)) =
+                shared.as_mut().and_then(|copy| copy.take_single())
         {
             let chat_params = CreateChatParams {
                 workspace: row.id.clone(),
@@ -1117,7 +1118,10 @@ impl WorkspaceManager {
             };
             let prompt = params.prompt.take().unwrap_or_default();
             let images = params.images.take().unwrap_or_default();
-            let continued = match d.workspace_shares.import_chat(chat_params, &history).await {
+            let imported =
+                d.workspace_shares
+                    .import_chat(chat_params, &history, source.kind, &owner);
+            let continued = match imported.await {
                 Ok(chat) => d
                     .chats
                     .hold_first(&chat, Some(prompt), &images, std::mem::take(&mut route))

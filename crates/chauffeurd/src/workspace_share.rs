@@ -17,12 +17,12 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use chauffeur_protocol::client::{
-    SendParams, ShareCommentAddParams, ShareCommentParams, ShareCommentsResult, ShareConnection,
-    SuggestionParams, SuggestionsResult, WorkspaceSharePreview, WorkspaceShareStartParams,
-    WorkspaceShareState,
+    CommentAuthor, SendParams, ShareCommentAddParams, ShareCommentParams, ShareCommentsResult,
+    ShareConnection, SuggestionParams, SuggestionsResult, WorkspaceSharePreview,
+    WorkspaceShareStartParams, WorkspaceShareState,
 };
 use chauffeur_protocol::events::{ChatEvent, Event, EventEnvelope, RegistryEvent, WorkspaceEvent};
-use chauffeur_protocol::model::{ChatInfo, SendMode};
+use chauffeur_protocol::model::{ChatInfo, ChatKind, SendMode};
 use chauffeur_protocol::workspace_share::{
     FromWorkspaceDaemon, NewShareComment, ShareComment, SharedChat, SharedNote, Suggestion,
     SuggestionState, ToWorkspaceDaemon, WORKSPACE_SHARE_PROTOCOL_REVISION,
@@ -67,6 +67,11 @@ fn preview_of(
         title: snapshot.title.clone(),
         owner: snapshot.owner.clone(),
         chats: snapshot.chats.len() as u32,
+        designs: snapshot
+            .chats
+            .iter()
+            .filter(|chat| chat.kind == ChatKind::Design)
+            .count() as u32,
         notes: snapshot.notes.len() as u32,
         last_push_at: snapshot.last_push_at,
     }
@@ -92,12 +97,13 @@ pub struct SharedWorkspaceCopy {
 }
 
 impl SharedWorkspaceCopy {
-    /// The share's chat and its history when it holds only one, taken out of the copy.
-    pub fn take_single(&mut self) -> Option<(SharedChat, Vec<EventEnvelope>)> {
+    /// The share's chat, its history and its owner when it holds only one, taken out of the copy.
+    pub fn take_single(&mut self) -> Option<(SharedChat, Vec<EventEnvelope>, CommentAuthor)> {
         if self.snapshot.chats.len() != 1 || self.histories.len() != 1 {
             return None;
         }
-        Some((self.snapshot.chats.remove(0), self.histories.remove(0)))
+        let chat = self.snapshot.chats.remove(0);
+        Some((chat, self.histories.remove(0), self.snapshot.owner.clone()))
     }
 }
 
@@ -303,24 +309,27 @@ impl WorkspaceShares {
             self.d().workspaces.warn(&workspace.id, message);
         }
         for (source, history) in copy.snapshot.chats.into_iter().zip(copy.histories) {
-            // Design assets are not part of a workspace share: its transcript becomes a normal chat.
             let params = chauffeur_protocol::client::CreateChatParams {
                 workspace: workspace.id.clone(),
                 agent: Some(source.agent),
                 title: source.title,
                 ..Default::default()
             };
-            self.import_chat(params, &history).await?;
+            self.import_chat(params, &history, source.kind, &copy.snapshot.owner)
+                .await?;
         }
         Ok(())
     }
 
     /// A new chat holding a shared chat's conversation, which its agent gets on its first
-    /// message.
+    /// message. A design's canvas is not part of a workspace share: it becomes a chat, which says
+    /// so.
     pub async fn import_chat(
         &self,
         params: chauffeur_protocol::client::CreateChatParams,
         history: &[EventEnvelope],
+        kind: ChatKind,
+        owner: &CommentAuthor,
     ) -> Result<ChatInfo> {
         let d = self.d();
         let mut chat = d.chats.create(params).await?;
@@ -329,6 +338,9 @@ impl WorkspaceShares {
         d.events.announce(events);
         d.events
             .registry(RegistryEvent::ChatUpserted { chat: chat.clone() });
+        if kind == ChatKind::Design {
+            crate::imported::tell_design(&d, &chat, owner);
+        }
         Ok(chat)
     }
 
@@ -1557,12 +1569,12 @@ mod tests {
 
     #[test]
     fn a_share_preview_counts_what_the_import_copies() {
-        let chat = |id: &str| serde_json::json!({ "id": id, "title": null, "kind": "chat", "agent": "claude", "status": "idle", "created_at": "2026-11-04T10:00:00Z" });
+        let chat = |id: &str, kind: &str| serde_json::json!({ "id": id, "title": null, "kind": kind, "agent": "claude", "status": "idle", "created_at": "2026-11-04T10:00:00Z" });
         let author = serde_json::json!({ "name": "Alice", "email": "alice@example.com" });
         let snapshot: chauffeur_protocol::workspace_share::WorkspaceShareSnapshot =
             serde_json::from_value(serde_json::json!({
                 "id": "abcdef12", "title": "Checkout redesign", "owner": author, "me": author,
-                "role": "viewer", "chats": [chat("a"), chat("b"), chat("c")],
+                "role": "viewer", "chats": [chat("a", "chat"), chat("b", "design"), chat("c", "chat")],
                 "notes": [{ "path": "plan.md", "text": "# Plan", "modified_ms": 1 }],
                 "suggestions": [], "viewers": [], "online": false, "last_push_at": 1_762_300_000_000u64,
             }))
@@ -1570,7 +1582,7 @@ mod tests {
         let preview = preview_of(&snapshot);
         assert_eq!(preview.title, "Checkout redesign");
         assert_eq!(preview.owner.name, "Alice");
-        assert_eq!((preview.chats, preview.notes), (3, 1));
+        assert_eq!((preview.chats, preview.designs, preview.notes), (3, 1, 1));
         assert_eq!(preview.last_push_at, Some(1_762_300_000_000));
     }
 

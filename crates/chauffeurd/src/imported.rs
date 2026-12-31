@@ -2,6 +2,7 @@
 //! workspace) is content for the agent, never its configuration: the files an agent or a tool would
 //! take for its own instructions stay out, and the import says how many.
 
+use chauffeur_protocol::client::CommentAuthor;
 use chauffeur_protocol::events::NoticeLevel;
 use chauffeur_protocol::model::ChatInfo;
 
@@ -50,6 +51,17 @@ pub fn tell(daemon: &Daemon, chat: &ChatInfo, left_out: usize) {
     if let Some(message) = came_without(left_out, "this design") {
         daemon.chats.notice(chat, NoticeLevel::Info, message);
     }
+}
+
+/// Says in the chat that a shared design became by importing its workspace what it came without,
+/// and how to have it.
+pub fn tell_design(daemon: &Daemon, chat: &ChatInfo, owner: &CommentAuthor) {
+    let owner = Some(owner.name.trim()).filter(|name| !name.is_empty());
+    let owner = owner.unwrap_or("its owner");
+    let message = format!(
+        "This was a design: sharing a workspace shares what was said, not the canvas, its pages or its screens. Ask {owner} to share the design itself, then open its link from + › Import a shared design"
+    );
+    daemon.chats.notice(chat, NoticeLevel::Warning, message);
 }
 
 #[cfg(test)]

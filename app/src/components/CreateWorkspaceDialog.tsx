@@ -1156,9 +1156,15 @@ function SharePreviewCard({ preview }: { preview: WorkspaceSharePreview }) {
         <div className="text-[12px] text-muted">
           {preview.chats} conversation{preview.chats === 1 ? "" : "s"}
           {preview.notes > 0 && ` and ${preview.notes} note${preview.notes === 1 ? "" : "s"}`} {preview.chats + preview.notes === 1 ? "is" : "are"} copied
-          once into new chats. Code changes and design assets stay behind: pick the repos below.{" "}
+          once into new chats. Code changes stay behind: pick the repos below.{" "}
           {preview.chats === 1 ? "Your first message continues that conversation." : "Your first message opens a chat of its own."}
         </div>
+        {preview.designs > 0 && (
+          <div className="mt-1 text-[12px] text-attention" data-testid="share-preview-designs">
+            {preview.chats === 1 ? "It is a design" : preview.designs === 1 ? "1 of them is a design" : `${preview.designs} of them are designs`}: only what was said
+            comes, not the canvas, its pages or its screens. Ask {owner} to share the design itself.
+          </div>
+        )}
       </div>
     </div>
   );

@@ -474,6 +474,11 @@ function ChatPane({
           }}
           data-testid="share-chat-view"
         >
+          {chat.kind === "design" && (
+            <p className="mx-4 mb-2 rounded-md border border-line px-3 py-2 text-[12px] text-muted" data-testid="share-design-canvas">
+              This conversation makes a design. Its canvas and its screens are not in this share: ask {state.snapshot.owner.name || "its owner"} to share the design itself.
+            </p>
+          )}
           {!view ? (
             <div className="flex h-full items-center justify-center">
               <Spinner size={16} className="text-faint" />

@@ -19528,6 +19528,108 @@ async fn an_imported_design_comes_without_instructions_for_its_agent() {
     }
 }
 
+/// A workspace share holds a design's conversation, not its canvas: the import says so before and
+/// after, and how to have the design.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_design_imported_with_its_workspace_says_that_its_canvas_did_not_come() {
+    use chauffeur_design_share::{Auth, Config, Service, data_paths, store::Store};
+    use chauffeur_protocol::client::WorkspaceShareStartParams;
+    use chauffeur_protocol::events::ChatEvent;
+    use chauffeur_protocol::model::ChatKind;
+    use chauffeur_protocol::workspace_share::{Guest, GuestRole};
+
+    let service_dir = tempfile::tempdir().unwrap();
+    let (db, files) = data_paths(service_dir.path());
+    let config = Config {
+        public_url: "https://design.example".into(),
+        workspace_url: None,
+        cookie_domain: None,
+        member_domain: Some("example.com".into()),
+        site_url: None,
+        session_key: None,
+        web_client_id: None,
+        web_dir: None,
+        secure_cookies: false,
+        mailer: chauffeur_design_share::mail::Mailer::Off,
+    };
+    let service = Service::new(Store::open(&db).unwrap(), files, Auth::InsecureDev, config);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = service.router();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let signed_in = |port: u16, email: &str| {
+        let settings =
+            format!("[design_share]\nurl = \"{base}\"\n\n[office]\ndev_email = \"{email}\"\n");
+        fixture_with(port, &settings)
+    };
+
+    let owner = signed_in(49612, "alice@example.com");
+    let d = &owner.daemon;
+    let ws = workspace_of(d, "checkout", &["repo-a"]).await;
+    let design = d.chats.create(CreateChatParams {
+        workspace: ws.id.clone(),
+        kind: Some(ChatKind::Design),
+        title: Some("Checkout design".into()),
+        ..Default::default()
+    });
+    let design = design.await.unwrap();
+    let said = ChatEvent::AssistantText {
+        message_id: "m".into(),
+        text: "Three screens are on the canvas.".into(),
+        parent_tool_use_id: None,
+    };
+    d.chats.on_event(&design.id, said);
+    let folder = PathBuf::from(&ws.path)
+        .join(".chauffeur/designs")
+        .join(&design.id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("cart.html"), "<h1>Cart</h1>").unwrap();
+    let guest = Guest {
+        email: "bob@example.com".into(),
+        role: GuestRole::Viewer,
+    };
+    let of_design = WorkspaceShareStartParams {
+        chat_ids: Some(vec![design.id.clone()]),
+        all_chats: None,
+        workspace: ws.id.clone(),
+        guests: vec![guest],
+        team: None,
+    };
+    let shared = d.workspace_shares.start(&of_design).await.unwrap();
+    let link = format!("{base}/w/{}", shared.share.unwrap().id);
+
+    let recipient = signed_in(49712, "bob@example.com");
+    let d = &recipient.daemon;
+    let mut shown = d.workspace_shares.preview(&link).await;
+    for _ in 0..100 {
+        if shown.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        shown = d.workspace_shares.preview(&link).await;
+    }
+    let shown = shown.unwrap();
+    assert_eq!((shown.chats, shown.designs), (1, 1));
+    // Alone, or going on at once with a first message.
+    for prompt in [None, Some("Go on".to_string())] {
+        let imported = d.workspaces.create(CreateWorkspaceParams {
+            workspace_share: Some(link.clone()),
+            prompt,
+            ..Default::default()
+        });
+        let imported = imported.await.unwrap().workspace;
+        let chats = d.store.chats_of(&imported.id).unwrap();
+        assert_eq!(chats.len(), 1, "{chats:?}");
+        assert_eq!(chats[0].kind, ChatKind::Chat);
+        let events = d.store.events_of_chat(&chats[0].id).unwrap();
+        let told = events.iter().any(|e| {
+            matches!(&e.event, Event::Chat { event: ChatEvent::Notice { message, .. }, .. }
+                if message.starts_with("This was a design") && message.contains("Ask Alice"))
+        });
+        assert!(told, "{events:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shared_workspace_reaches_its_guests_and_a_suggestion_is_sent_as_the_owner_s() {
     use chauffeur_design_share::{Auth, Config, Service, data_paths, store::Store};
