@@ -742,7 +742,7 @@ describe("permission requests and questions", () => {
     const answers = { "Which database?": "Postgres", "Which features?": "A" };
     session.respond("req-1", { type: "answer", answers });
     expect(await decision).toEqual({ behavior: "allow", updatedInput: { ...input, answers } });
-    expect(host.events[1]).toEqual({ type: "request_resolved", request_id: "req-1", outcome: "answered" });
+    expect(host.events[1]).toEqual({ type: "request_resolved", request_id: "req-1", outcome: "answered", answers });
   });
 
   test("unknown ids and answers to permission requests are refused", async () => {

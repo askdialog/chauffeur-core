@@ -125,7 +125,7 @@ export type QuestionItem = Base & {
   questions: Question[];
   state: RequestState;
   outcome: string | null;
-  /** The answers given, by question, read from the AskUserQuestion tool result. */
+  /** The answers given, by question; in older chats, read from the AskUserQuestion tool result. */
   answers: Record<string, string> | null;
 };
 /**
@@ -650,7 +650,9 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
       return replace(
         view,
         index,
-        item.kind === "question" || item.kind === "session"
+        item.kind === "question"
+          ? { ...item, state: "resolved", outcome: event.outcome, answers: event.answers ?? item.answers }
+          : item.kind === "session"
           ? { ...item, state: "resolved", outcome: event.outcome }
           : { ...item, state: "resolved", outcome: event.outcome, rules: event.rules?.length ? event.rules : null, ...(event.run_command ? { runCommand: event.run_command } : {}) },
       );
@@ -959,7 +961,7 @@ function isQuestionFor(item: ChatItem, input: JsonValue): boolean {
   return typeof first === "string" && item.questions[0]?.question === first;
 }
 
-/** Attaches answers to the latest question card that asked them. */
+/** Attaches answers to the latest question card that asked them, unless its answer said them whole: a tool's result may be cut. */
 function withAnswers(view: ChatView, answers: Record<string, string>): ChatView {
   const asked = Object.keys(answers);
   if (asked.length === 0) return view;
@@ -967,8 +969,8 @@ function withAnswers(view: ChatView, answers: Record<string, string>): ChatView 
     view.items,
     (item) => item.kind === "question" && item.questions.some((q) => asked.includes(q.question)),
   );
-  if (index < 0) return view;
-  return replace(view, index, { ...(view.items[index] as QuestionItem), answers });
+  const question = index < 0 ? null : (view.items[index] as QuestionItem);
+  return question && !question.answers ? replace(view, index, { ...question, answers }) : view;
 }
 
 /**

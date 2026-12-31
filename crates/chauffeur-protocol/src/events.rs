@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -672,6 +674,10 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         run_command: Option<crate::model::RunCommandAnswer>,
+        /// What the user answered, by question, when it was a question they answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        answers: Option<BTreeMap<String, String>>,
     },
     TurnEnded {
         /// The run version's completion policy evaluated when this event occurred.

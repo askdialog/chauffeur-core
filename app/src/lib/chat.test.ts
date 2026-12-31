@@ -331,8 +331,16 @@ describe("reduceChat", () => {
     const item = view.items[0] as QuestionItem;
     expect(item.questions[0].options.map((o) => o.label)).toEqual(["Postgres", "SQLite"]);
     expect(item.state).toBe("open");
-    view = reduceChat(view, p({ type: "request_resolved", request_id: "q1", outcome: "answered" }));
-    expect((view.items[0] as QuestionItem).state).toBe("resolved");
+    const answers = { [item.questions[0].question]: "Postgres" };
+    view = reduceChat(view, p({ type: "request_resolved", request_id: "q1", outcome: "answered", answers }));
+    expect(view.items[0]).toMatchObject({ state: "resolved", outcome: "answered", answers });
+  });
+
+  test("a question withdrawn, or answered before the event said how, tells no answer", () => {
+    const asked = p({ type: "question", request_id: "q", questions: [{ question: "Which?", header: "", multi_select: false, options: [] }] });
+    for (const outcome of ["cancelled", "answered"]) {
+      expect(buildChatView([asked, p({ type: "request_resolved", request_id: "q", outcome })]).items[0]).toMatchObject({ state: "resolved", outcome, answers: null });
+    }
   });
 
   test("the answers come back from the AskUserQuestion tool result", () => {
@@ -355,6 +363,17 @@ describe("reduceChat", () => {
       }),
     ]);
     expect((view.items[1] as QuestionItem).answers).toEqual({ "Which color?": "Red", 'Say "hi"?': "no" });
+  });
+
+  test("the answers given with the request win over the tool result, which may be cut", () => {
+    const answers = { "Which color?": "Red", "Why?": "x".repeat(200) };
+    const view = buildChatView([
+      p({ type: "tool_call", tool_use_id: "ask", name: "AskUserQuestion", input: {}, parent_tool_use_id: null }),
+      p({ type: "question", request_id: "q", questions: Object.keys(answers).map((question) => ({ question, header: "", multi_select: false, options: [] })) }),
+      p({ type: "request_resolved", request_id: "q", outcome: "answered", answers }),
+      p({ type: "tool_result", tool_use_id: "ask", output: 'Your questions have been answered: "Which color?"="Red", "Why?"="xxx…', is_error: false }),
+    ]);
+    expect((view.items[1] as QuestionItem).answers).toEqual(answers);
   });
 
   test("an AskUserQuestion call is shown through its question only, whichever comes first", () => {

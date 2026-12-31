@@ -128,7 +128,11 @@ rules?: Array<string>,
 /**
  * The run command the user kept, as they left it, when a proposed one was allowed.
  */
-run_command?: RunCommandAnswer, } | { "type": "turn_ended", 
+run_command?: RunCommandAnswer, 
+/**
+ * What the user answered, by question, when it was a question they answered.
+ */
+answers?: { [key in string]: string }, } | { "type": "turn_ended", 
 /**
  * The run version's completion policy evaluated when this event occurred.
  */
