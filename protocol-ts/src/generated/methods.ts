@@ -295,9 +295,12 @@ import type { PinWorkspaceParams } from "./PinWorkspaceParams";
 import type { PingParams } from "./PingParams";
 import type { PingResult } from "./PingResult";
 import type { PowerState } from "./PowerState";
+import type { PrChecksParams } from "./PrChecksParams";
+import type { PrChecksResult } from "./PrChecksResult";
 import type { PrDescribeParams } from "./PrDescribeParams";
 import type { PrDescription } from "./PrDescription";
 import type { PrOverviewResult } from "./PrOverviewResult";
+import type { PrStatusParams } from "./PrStatusParams";
 import type { PrStatusResult } from "./PrStatusResult";
 import type { Previews } from "./Previews";
 import type { ProcessInfo } from "./ProcessInfo";
@@ -741,8 +744,9 @@ export type ClientMethods = {
   "terminal.move": [MoveTerminalParams, TerminalsResult];
   "terminal.rename": [RenameTerminalParams, TerminalInfo];
   "terminal.cwd": [TerminalParams, TerminalCwdResult];
-  "pr.status": [WorkspaceParams, PrStatusResult];
+  "pr.status": [PrStatusParams, PrStatusResult];
   "pr.describe": [PrDescribeParams, PrDescription];
+  "pr.checks": [PrChecksParams, PrChecksResult];
   "pr.overview": [EmptyParams, PrOverviewResult];
   "pr.check_merges": [EmptyParams, EmptyParams];
   "pr.create": [CreatePrParams, ChatInfo];
@@ -1223,6 +1227,7 @@ export const METHOD_NAMES = [
   "terminal.cwd",
   "pr.status",
   "pr.describe",
+  "pr.checks",
   "pr.overview",
   "pr.check_merges",
   "pr.create",

@@ -1,6 +1,7 @@
 //! `chauffeur`: every action of the app, from a terminal or from an agent.
 
 mod activity;
+mod checks;
 mod client;
 mod cloud;
 mod daemon_guard;
@@ -23,9 +24,9 @@ use std::time::Duration;
 use anyhow::Context;
 use chauffeur_protocol::client::*;
 use chauffeur_protocol::model::{
-    AccountStatus, AgentKind, BriefState, ChatInfo, ChatKind, DesignBrief, ImageInput, LinearIssue,
-    PermissionMode, RepoInfo, RequestResponse, SectionInfo, SendMode, UpdatePhase, UpdateStatus,
-    WorkspaceInfo,
+    AccountStatus, AgentKind, BriefState, ChatInfo, ChatKind, ChatStatus, DesignBrief, ImageInput,
+    LinearIssue, PermissionMode, RepoInfo, RequestResponse, SectionInfo, SendMode, UpdatePhase,
+    UpdateStatus, WorkspaceInfo,
 };
 use chauffeur_protocol::workspace_share::{Guest, GuestRole};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -599,6 +600,23 @@ enum Command {
         /// lists them); every open PR when absent, APIs first.
         #[arg(long = "pr", value_name = "REPO:BRANCH", value_parser = parse_pr_ref)]
         prs: Vec<PrRef>,
+    },
+    /// Wait until the checks of a pull request are finished, then list those that failed. Exits 1
+    /// when something is left to do: a check failed, or it conflicts, which keeps checks from
+    /// starting. An agent runs it in the background, instead of a loop of its own.
+    Checks {
+        #[arg(long, env = "CHAUFFEUR_WORKSPACE_ID")]
+        workspace: String,
+        /// The PR, as its repo and head branch (repeatable; `chauffeur prs` lists them); by default,
+        /// that of the repo you are in, or every open one from the workspace's folder.
+        #[arg(long = "pr", value_name = "REPO:BRANCH", value_parser = parse_pr_ref)]
+        prs: Vec<PrRef>,
+        /// How long to wait at most, in minutes; exits 2 then.
+        #[arg(long, default_value_t = 180)]
+        timeout: u64,
+        /// Seconds between two readings, for the tests.
+        #[arg(long, hide = true)]
+        every: Option<u64>,
     },
     /// What is left of Claude Code's and Codex's plan limits (5-hour and weekly windows).
     Usage {
@@ -2259,7 +2277,10 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
         }
         Command::Prs { workspace } => {
             let result: PrStatusResult = client
-                .call(ClientCall::PrStatus(WorkspaceParams { workspace }))
+                .call(ClientCall::PrStatus(PrStatusParams {
+                    workspace,
+                    fresh: None,
+                }))
                 .await?;
             print_or(json, &result, || render::pull_requests(&result.prs));
         }
@@ -2290,6 +2311,16 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
             if failed {
                 return Ok(1);
             }
+        }
+        Command::Checks {
+            workspace,
+            prs,
+            timeout,
+            every,
+        } => {
+            let limit = Duration::from_secs(timeout * 60);
+            let pace = every.map(Duration::from_secs);
+            return checks::run(&mut client, workspace, prs, (limit, pace), json).await;
         }
         Command::Pr {
             workspace,
@@ -3012,6 +3043,12 @@ fn wait_text(result: &WaitResult) -> String {
             Some("") => out.push_str("\n    its last turn failed"),
             Some(why) => out.push_str(&format!("\n    its last turn failed: {why}")),
             None => {}
+        }
+        if chat.status == ChatStatus::Idle && chat.running_tasks > 0 {
+            out.push_str(&format!(
+                "\n    its agent goes on once what it left running ends, which `chauffeur wait` does not wait for: for the checks of its pull requests, run `chauffeur checks --workspace {}`",
+                result.workspace.id
+            ));
         }
     }
     if result.timed_out {

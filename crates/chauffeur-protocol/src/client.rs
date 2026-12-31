@@ -1356,13 +1356,20 @@ methods! {
         #[serde(rename = "pr.status")]
         #[access(Any, phone, office)]
         #[relay(Read)]
-        PrStatus(WorkspaceParams) -> PrStatusResult,
+        PrStatus(PrStatusParams) -> PrStatusResult,
         /// What an open pull request of the workspace changes, read at one commit, and what stands
         /// in the way of merging it: enough to decide on it away from the code.
         #[serde(rename = "pr.describe")]
         #[access(Any, phone)]
         #[relay(Read)]
         PrDescribe(PrDescribeParams) -> PrDescription,
+        /// The checks of a pull request alone, for an agent that waits for them
+        /// (`chauffeur checks`). Refused with GitHub's words while the user's quota is used up:
+        /// only what the user looks at is asked for then.
+        #[serde(rename = "pr.checks")]
+        #[access(Any)]
+        #[relay(Read)]
+        PrChecks(PrChecksParams) -> PrChecksResult,
         /// Every ready workspace's pull requests, for the sidebar: GitHub is asked once for all the
         /// open ones, and a workspace is read again only when one of its PRs changed, opened,
         /// merged or closed, or after a few minutes.
@@ -4465,8 +4472,49 @@ pub enum MergePending {
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
 #[ts(export)]
+#[ts(optional_fields)]
+pub struct PrStatusParams {
+    pub workspace: String,
+    /// Asks the forge again even when it answered a moment ago: a pull request may have been opened
+    /// since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
 pub struct PrStatusResult {
     pub prs: Vec<PrInfo>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct PrChecksParams {
+    pub workspace: String,
+    /// Its branch need not be the one its repo's folder is on now.
+    pub pr: PrRef,
+    /// As an earlier answer gave it: the forge is asked one question less.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number")]
+    pub number: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct PrChecksResult {
+    #[ts(type = "number")]
+    pub number: u64,
+    /// `OPEN`, `MERGED` or `CLOSED`.
+    pub state: String,
+    /// The branch it merges into.
+    pub base: String,
+    /// The commit all this was read at.
+    pub head: String,
+    /// In the order of their names.
+    pub checks: Vec<PrCheck>,
+    /// It conflicts with its base, which keeps the forge from starting most checks.
+    pub conflicts: bool,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

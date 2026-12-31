@@ -4775,7 +4775,9 @@ async fn both_agents_receive_chauffeur_reply_and_design_instructions() {
                 assert!(prompt.contains("Design from this chat"), "{start}");
                 assert!(!prompt.contains("chauffeur --json chat"), "{start}");
                 assert!(!prompt.contains("chauffeur activity"), "{start}");
+                assert!(!prompt.contains("chauffeur checks"), "{start}");
             } else {
+                assert!(prompt.contains("run `chauffeur checks`"), "{start}");
                 let command = format!(
                     "chauffeur --json chat {} --design --from {} --agent {}",
                     ws.id,
@@ -9517,6 +9519,114 @@ esac"#,
         (false, Some(MergePending::Unconfirmed))
     );
     assert_eq!(mute.error.as_deref(), Some("connection reset by peer"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_checks_of_a_pull_request_are_read_whatever_its_folder_is_on_and_within_the_quota() {
+    use chauffeur_protocol::client::{PrChecksParams, PrRef};
+    let f = fixture(64560);
+    let d = &f.daemon;
+    // A fake `gh`: repo-a has PR 7 on `tester/cart`, told as the file `pr` says; it records its calls.
+    let bin = f.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let (told, calls) = (f.root.join("pr"), f.root.join("gh-calls"));
+    fake_tool(
+        &bin,
+        "gh",
+        &format!(
+            r#"echo "$1 $2" >> '{calls}'
+case "$(basename "$PWD") $1 $2 $*" in
+  "repo-a pr list "*tester/cart*) echo "[$(cat '{told}')]" ;;
+  *" pr list "*) echo '[]' ;;
+  "repo-a pr view "*"view 7 "*) cat '{told}' ;;
+  *) echo "API rate limit already exceeded for user ID 1." >&2; exit 1 ;;
+esac"#,
+            told = told.display(),
+            calls = calls.display()
+        ),
+    );
+    let mut vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    vars.insert("PATH".into(), format!("{}:{}", bin.display(), vars["PATH"]));
+    d.shell_env.set_vars(vars);
+    let create = CreateWorkspaceParams {
+        name: Some("cart".into()),
+        ..Default::default()
+    };
+    let ws = d.workspaces.create(create).await.unwrap().workspace;
+    assert_eq!(ws.branch, "tester/cart");
+    let tell = |state: &str, mergeable: &str| {
+        let pr = serde_json::json!({
+            "number": 7, "state": state, "baseRefName": "main", "headRefName": "tester/cart",
+            "headRefOid": "4e1c", "isCrossRepository": false, "mergeable": mergeable,
+            "statusCheckRollup": [
+                { "name": "tests", "status": "IN_PROGRESS", "conclusion": "" },
+                { "context": "deploy/preview", "state": "FAILURE" },
+                { "name": "e2e", "status": "COMPLETED", "conclusion": "SKIPPED" },
+            ],
+        });
+        std::fs::write(&told, pr.to_string()).unwrap();
+    };
+    let read = async |repo: &str, branch: &str, number| {
+        let _ = std::fs::remove_file(&calls);
+        let params = PrChecksParams {
+            workspace: ws.id.clone(),
+            pr: PrRef {
+                repo: repo.into(),
+                branch: branch.into(),
+            },
+            number,
+        };
+        let read = chauffeurd::prs::checks(d, &params).await;
+        let asked = std::fs::read_to_string(&calls).unwrap_or_default();
+        (read.map_err(|error| error.to_string()), asked)
+    };
+
+    // The agent went on to another branch in the same folder.
+    let folder = Path::new(&ws.path).join("repo-a");
+    git(&folder, &["switch", "-q", "-c", "tester/next"]);
+    tell("OPEN", "CONFLICTING");
+    let (first, asked) = read("repo-a", "tester/cart", None).await;
+    let first = first.unwrap();
+    assert_eq!(asked, "pr list\npr view\n");
+    assert_eq!(
+        (first.number, &*first.state, &*first.base, &*first.head),
+        (7, "OPEN", "main", "4e1c")
+    );
+    let checks: Vec<_> = (first.checks.iter())
+        .map(|check| (&*check.name, &*check.state))
+        .collect();
+    let expected = [
+        ("deploy/preview", "FAILURE"),
+        ("e2e", "SKIPPED"),
+        ("tests", "PENDING"),
+    ];
+    assert_eq!(checks, expected, "in the order of their names");
+    assert!(first.conflicts);
+    // Once its number is known, nothing else is asked, its end included.
+    tell("MERGED", "UNKNOWN");
+    let (merged, asked) = read("repo-a", "tester/cart", Some(7)).await;
+    let merged = merged.unwrap();
+    assert_eq!(asked, "pr view\n");
+    assert_eq!((&*merged.state, merged.conflicts), ("MERGED", false));
+
+    let (none, _) = read("repo-a", "tester/next", None).await;
+    assert!(none.unwrap_err().contains("repo-a on tester/next"));
+    let (none, asked) = read("repo-c", "tester/cart", None).await;
+    assert!(none.unwrap_err().contains("repo-c on tester/cart"));
+    assert_eq!(asked, "");
+
+    // A folder gh knows no repo from is no pull request without checks.
+    std::fs::write(&told, "[]").unwrap();
+    let (mute, _) = read("repo-a", "tester/cart", Some(7)).await;
+    assert!(mute.unwrap_err().contains("said nothing of it"));
+
+    // GitHub says the quota is used up: it is left alone until it comes back.
+    let (used_up, asked) = read("repo-a", "tester/cart", Some(8)).await;
+    assert!(used_up.unwrap_err().contains("rate limit"));
+    assert_eq!(asked, "pr view\n");
+    let (used_up, asked) = read("repo-a", "tester/cart", Some(7)).await;
+    assert!(used_up.unwrap_err().contains("rate limit"));
+    assert_eq!(asked, "");
 }
 
 #[tokio::test(flavor = "multi_thread")]

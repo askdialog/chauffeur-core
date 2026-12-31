@@ -6466,6 +6466,7 @@ fn system_prompt(
         (!workspace.explore && design.is_none())
             .then(|| DECK_NOTICE.to_string()),
         (!workspace.explore && design.is_none()).then(|| ACTIVITY_NOTICE.to_string()),
+        (!workspace.explore && design.is_none()).then(|| CHECKS_NOTICE.to_string()),
         brands.map(crate::brands::notice),
         subagent.map(str::to_string),
         tool_notices.map(|notices| notices.join("\n\n")),
@@ -6589,6 +6590,8 @@ fn subagent_notice(parent_agent: Option<AgentKind>, parent_title: Option<&str>) 
 /// A recap of the user's own work reads their Chauffeur activity first
 /// (docs/adr/activity-for-recaps.md): git and GitHub alone miss the chats.
 const ACTIVITY_NOTICE: &str = "When the user asks for a recap of their own work over a period (what they did since yesterday morning or since Tuesday 9:00, this week, for a daily or a 1-1), start from `chauffeur activity --since <when>` (a local date such as 2026-11-10, a local time such as '2026-11-10 09:00', or a span back from now such as 36h; `--until` ends the period earlier; `--json` gives the messages and answers whole): it lists every Chauffeur workspace and chat they wrote in during the period, archived ones included, with their messages and each chat's last answer. Then add their pull requests, commits and tickets (gh, git, Linear), and say which sources you read.";
+
+const CHECKS_NOTICE: &str = "To wait for the checks of a pull request, run `chauffeur checks` from its repo's folder, in the background when you can, instead of `gh pr checks --watch` (even where a skill says so) or a loop of your own. It ends once they are all finished and names those that failed; it also says when a conflict keeps them from starting, waits out a network cut, and stops by itself.";
 
 /// Claude's plan, counted into the chat's progress (plan_progress.rs), which the user follows in
 /// the Office.

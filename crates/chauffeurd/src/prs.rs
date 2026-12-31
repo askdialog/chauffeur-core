@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use chauffeur_protocol::client::{
     Forge, MergeMethod, MergeOutcome, MergePending, MergePrsParams, MergeReadyParams, PrCheck,
-    PrDescribeParams, PrDescription, PrHoldup, PrInfo, PrMerging, PrNotReady, PrReadFailure, PrRef,
-    WorkspacePrs,
+    PrChecksParams, PrChecksResult, PrDescribeParams, PrDescription, PrHoldup, PrInfo, PrMerging,
+    PrNotReady, PrReadFailure, PrRef, WorkspacePrs,
 };
 use chauffeur_protocol::model::{WorkspaceState, WorktreeOrigin};
 use futures_util::StreamExt;
@@ -1426,6 +1426,68 @@ pub async fn describe(daemon: &Daemon, params: &PrDescribeParams) -> Result<PrDe
         described.merging = Some(PrMerging::Asked);
     }
     Ok(described)
+}
+
+/// The checks of a PR, for an agent that waits for them: one question to the forge once its number
+/// is known, and none while GitHub's quota is used up.
+pub async fn checks(daemon: &Daemon, params: &PrChecksParams) -> Result<PrChecksResult> {
+    let row = daemon.workspaces.row(&params.workspace)?;
+    let PrRef { repo, branch } = &params.pr;
+    let missing = || no_open_pr(repo, branch);
+    let mut worktrees = daemon.store.worktrees_of(&row.id)?;
+    worktrees.retain(|worktree| worktree.repo == *repo);
+    // The agent may work on another branch by now: any folder of the repo tells where to ask.
+    worktrees.sort_by_key(|worktree| worktree.branch != *branch);
+    let mut worktree = worktrees.into_iter().next().ok_or_else(missing)?;
+    worktree.branch.clone_from(branch);
+    if let Some(rest) = daemon.pr_reads.resting() {
+        return Err(Error::Conflict(rest.why));
+    }
+    let (env, forge) = (&daemon.shell_env, daemon.settings.get().forge);
+    let unanswered = |error: String| {
+        if forge == Forge::Github {
+            open::heed(daemon, &error);
+        }
+        Error::Conflict(error)
+    };
+    let number = match params.number {
+        Some(number) => number,
+        None => {
+            let (store, git) = (&daemon.store, Git::new(env.clone()));
+            let found = find_pr_checked(forge, store, &git, env, &worktree, "open", "number").await;
+            let (pr, _) = found.map_err(unanswered)?.ok_or_else(missing)?;
+            pr["number"].as_u64().ok_or_else(missing)?
+        }
+    };
+    let clone = Path::new(&worktree.clone_path);
+    let pr = match forge {
+        Forge::Github => {
+            const FIELDS: &str = "state,baseRefName,headRefOid,statusCheckRollup,mergeable";
+            let args = ["pr", "view", &number.to_string(), "--json", FIELDS];
+            forge_read(forge, env, clone, &args).await
+        }
+        Forge::Gitlab => {
+            let mr = crate::mrs::whole(env, clone, number).await;
+            mr.ok_or_else(|| "GitLab did not answer".into())
+        }
+    };
+    let pr = pr.map_err(unanswered)?;
+    let text = |field: &str| pr[field].as_str().unwrap_or_default().to_string();
+    let checks = pr["statusCheckRollup"].as_array().into_iter().flatten();
+    let mut checks: Vec<PrCheck> = checks.map(named_check).collect();
+    // Two answers that say the same are the same, whatever the forge's order.
+    checks.sort_by(|one, other| (&one.name, &one.state).cmp(&(&other.name, &other.state)));
+    // Its clone no longer leads to the forge, say: that is no pull request without checks.
+    let state = pr["state"].as_str();
+    let state = state.ok_or_else(|| Error::Conflict("the forge said nothing of it".into()))?;
+    Ok(PrChecksResult {
+        number,
+        state: state.to_string(),
+        base: text("baseRefName"),
+        head: text("headRefOid"),
+        checks,
+        conflicts: pr["mergeable"] == "CONFLICTING",
+    })
 }
 
 /// Merges one open PR as the user read it, and only when nothing stands in its way: what the phone

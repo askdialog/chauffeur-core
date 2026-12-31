@@ -558,8 +558,10 @@ case "\$1 \$2" in
   "repo create") echo "\$*" >> "$T/created.log" ;;
   "pr edit") echo "edit \$3 \$4 \$5" >> "$T/merges.log" ;;
   "pr merge") echo "\$(basename "\$PWD") \$3 \$4" >> "$T/merges.log" ;;
-  # Asked once a merge command is over: whether it is merged, or only in a queue.
-  "pr view") echo "{\"number\":\$3,\"state\":\"MERGED\"}" ;;
+  # As "$T/checks" tells it, one line per reading, the last one again; else asked once a merge
+  # command is over: whether it is merged, or only in a queue.
+  "pr view")
+    if [ -f "$T/checks" ]; then python3 "$T/checks.py" \$3; else echo "{\"number\":\$3,\"state\":\"MERGED\"}"; fi ;;
   # A newer release, once the update step below published one in $T/release.
   "release view") [ -d "$T/release" ] || exit 1
     echo '{"tagName":"v99.0.0","assets":[{"name":"$UPDATE_DMG"},{"name":"$UPDATE_DMG.sha256"}]}' ;;
@@ -569,6 +571,16 @@ case "\$1 \$2" in
 esac
 GH
 printf '#!/bin/bash\nexport PATH="%s/bin:$PATH"\n[ -f "%s/profile" ] && . "%s/profile"\nexec /bin/bash -c "$4"\n' "$T" "$T" "$T" > "$T/login-shell"
+cat > "$T/checks.py" <<PY
+import json, sys
+print(sys.argv[1], file=open("$T/readings", "a"))
+lines = open("$T/checks").read().splitlines()
+if len(lines) > 1: open("$T/checks", "w").write("\\n".join(lines[1:]))
+checks = [dict(zip(("name", "conclusion"), check.split(":"))) for check in lines[0].split() if ":" in check]
+mergeable = "CONFLICTING" if "conflict" in lines[0] else "MERGEABLE"
+print(json.dumps({"number": int(sys.argv[1]), "state": "OPEN", "statusCheckRollup": checks,
+    "baseRefName": "main", "headRefOid": "0123456789abcdef", "mergeable": mergeable}))
+PY
 chmod +x "$T/bin/gh" "$T/login-shell"
 SHELL="$T/login-shell" c daemon start >/dev/null
 echo "== github. an existing login is detected with a gh lacking auth status JSON flags"
@@ -625,6 +637,28 @@ assert subs == [("sub-1", 7, 1), ("sub-2", 8, 1)], prs
 assert [p["repo"] for p in prs if p["group"] is None] == ["alpha", "beta"], prs
 '
 c prs e2e-prs | has "alpha (sub-2)"
+echo "== checks. one command waits for the checks of the PR of the folder it runs in, and says what is left to do"
+SUB=$(c --json show e2e-prs | python3 -c 'import sys,json; print(next(w["path"] for w in json.load(sys.stdin)["worktrees"] if w["group"] == "sub-1"))')
+# A first job ends, the next one starts since, then both are over, as two readings in a row find them.
+printf '%s\n' lint:SUCCESS "lint:SUCCESS test:" "lint:SUCCESS test:FAILURE" > "$T/checks"
+if (cd "$SUB" && c checks --workspace e2e-prs --every 0) > "$T/checks.out"; then exit 1; fi
+test "$(cat "$T/checks.out")" = "alpha #7 at 012345678: 1 of 2 checks failed: test"
+test "$(grep -cx 7 "$T/readings")" -eq 4   # one more once they looked finished
+# From the workspace's folder, every open one.
+echo lint:SUCCESS > "$T/checks"
+(cd "$SUB/../../.." && c checks --workspace e2e-prs --every 0) > "$T/checks.out"
+test "$(sort "$T/checks.out")" = "$(for n in 5 7 8; do echo "alpha #$n at 012345678: its check passed"; done)"
+echo conflict > "$T/checks"
+if c checks --workspace e2e-prs --pr alpha:e2e/e2e-prs --every 0 > "$T/checks.out"; then exit 1; fi
+test "$(cat "$T/checks.out")" = "alpha #5 at 012345678: no check starts on it; it conflicts with main, which keeps checks from starting: solve that first"
+# No longer than asked for: what still runs is named, and the exit code says that it stopped waiting.
+echo "lint:SUCCESS test:" > "$T/checks"
+c checks --workspace e2e-prs --pr alpha:e2e/e2e-prs --timeout 0 > "$T/checks.out" && exit 1 || test $? -eq 2
+test "$(cat "$T/checks.out")" = "alpha #5 at 012345678: still running: test"
+rm "$T/checks"
+test "$(c checks --workspace e2e-prs --pr alpha:e2e/e2e-prs)" = "alpha #5: it was merged"
+if (cd "$SUB/../../../beta" && c checks --workspace e2e-prs) > "$T/checks.out"; then exit 1; fi
+test "$(cat "$T/checks.out")" = "beta: no open pull request on e2e/e2e-prs"
 # Both repos are on the workspace's branch, only alpha has a PR on it: merging beta's merges nothing.
 if c merge e2e-prs --pr beta:e2e/e2e-prs > "$T/merge-beta.out"; then exit 1; fi
 grep -q "beta has no open pull request on e2e/e2e-prs" "$T/merge-beta.out"
