@@ -1034,14 +1034,17 @@ const REACH: Record<RuleReach, string> = {
   other: "",
 };
 
+/** The lines of a command after its first, the only one its summary shows. */
+const moreLines = (command: string | undefined): number => (command?.split("\n").length ?? 1) - 1;
+
 /** What a rule would let through, in words. `asked`: the command the request is for, whose own rule needs no name. */
-function RuleTold({ rule, asked }: { rule: AlwaysRule; asked: JsonValue | undefined }) {
+function RuleTold({ rule, asked }: { rule: AlwaysRule; asked: string | undefined }) {
   const relative = useRelative();
   const workspace = useContext(WorkspacePathContext);
   const named = (text: string) => <span className="font-mono text-muted selectable">{relative(text)}</span>;
   return (
     <>
-      {rule.reach === "command" && rule.of === asked ? "this very command" : <>{REACH[rule.reach]} {named(rule.of)}</>}
+      {rule.reach === "command" && rule.of === asked ? <>this very command{moreLines(asked) > 0 && `, all ${moreLines(asked) + 1} lines`}</> : <>{REACH[rule.reach]} {named(rule.of)}</>}
       {rule.folder && <> in {isWorkspaceFolder(rule.folder, workspace) ? "the workspace folder" : named(rule.folder)}</>}
     </>
   );
@@ -1081,7 +1084,12 @@ function PermissionCard({ item, readOnly, respond, whole }: { item: PermissionIt
         <ToolInput name={item.toolName} input={item.input} />
       ) : (
         <>
-          {item.summary && <div className="mb-2 font-mono text-[11.5px] text-muted selectable">{relative(item.summary)}</div>}
+          {item.summary && (
+            <div className="mb-2 font-mono text-[11.5px] text-muted selectable">
+              {relative(item.summary)}
+              {moreLines(command) > 0 && <span className="text-attention"> +{moreLines(command)} {moreLines(command) > 1 ? "lines" : "line"}</span>}
+            </div>
+          )}
           <ToolInputDisclosure name={item.toolName} input={item.input} />
         </>
       )}

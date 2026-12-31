@@ -40,6 +40,9 @@ domTest("the card says how far Always allow goes, and offers none that would kee
   // Of a chain, Claude suggests each command's.
   const touch = (of: string) => ({ rule: `Bash(${of})`, reach: "command", of });
   expect(await show("touch a && touch b", { always: [touch("touch a"), touch("touch b")] })).toBe("Always allow holds in this chat for the command touch a, the command touch b");
+  // Its summary shows the first line only: the others are said to come with it.
+  expect(await show("\ngit status\ngit push\n", { always: [touch("git status\ngit push")] })).toBe("Always allow holds in this chat for this very command, all 2 lines");
+  expect(document.body.textContent).toContain("git status +1 line");
   // Codex keeps the command in its folder.
   const make = { rule: "Bash(make) in /ws/foo", reach: "command", of: "make", folder: "/ws/foo" };
   expect(await show("make", { always: [make] })).toBe("Always allow holds in this chat for this very command in the workspace folder");
