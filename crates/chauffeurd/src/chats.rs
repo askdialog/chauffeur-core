@@ -6026,10 +6026,11 @@ async fn delegate_choice(
     parent: &ChatInfo,
     params: &ToolDelegateParams,
 ) -> Result<DelegateChoice> {
-    let named = params
-        .model
-        .as_deref()
-        .map(str::trim)
+    let named = params.model.as_deref().map(str::trim);
+    // "gpt-6.1-sol!" is an older model that the user asked for (`named_model`).
+    let meant = named.is_some_and(|model| model.ends_with('!'));
+    let named = named
+        .map(|model| model.trim_end_matches('!'))
         .filter(|model| !model.is_empty());
     let effort = params
         .effort
@@ -6074,7 +6075,7 @@ async fn delegate_choice(
     let (model, inherited, fast) = match named.filter(|_| agent == asked) {
         Some(model) => {
             let model = match listed(agent) {
-                Some(models) => named_model(d, parent, agent, models, model)?,
+                Some(models) => named_model(agent, models, model, meant)?,
                 None => model.to_string(),
             };
             (Some(model), None, false)
@@ -6109,13 +6110,13 @@ async fn delegate_choice(
 }
 
 /// The id of the model of `agent` a call names. An older one of its line is most often the agent's
-/// own idea, from what it learned: it is refused, until the agent names it again having read why.
+/// own idea, from what it learned: it is refused with how to say that the user asked for it, which
+/// only an agent that read the refusal writes.
 fn named_model(
-    d: &Daemon,
-    parent: &ChatInfo,
     agent: AgentKind,
     models: &[AgentModel],
     model: &str,
+    meant: bool,
 ) -> Result<String> {
     use crate::models::{known_model, newer};
     let Some(known) = known_model(models, model) else {
@@ -6127,27 +6128,14 @@ fn named_model(
             ids.join(", ")
         )));
     };
-    if let Some(newest) = newer(models, known) {
-        let why = format!("{} is an older model than {}", known.id, newest.id);
-        if !read_refusal(d, &parent.id, &why)? {
-            return Err(Error::BadRequest(format!(
-                "{why}: name the newer one, or a tier, and this one again only if the user asked for this very version"
-            )));
-        }
+    match newer(models, known) {
+        Some(newest) if !meant => Err(Error::BadRequest(format!(
+            "{id} is an older model than {}: call again with the newer one, or with a tier; if the user asked for this very version, call again with model \"{id}!\"",
+            newest.id,
+            id = known.id
+        ))),
+        _ => Ok(known.id.clone()),
     }
-    Ok(known.id.clone())
-}
-
-/// Whether a chat's agent was answered these words since the user's last message. Not whether the
-/// call failed: an agent may keep a refused one as done.
-fn read_refusal(d: &Daemon, chat: &str, why: &str) -> Result<bool> {
-    let asked = d.chats.last_seq(chat, "user_message")?;
-    let results = d.store.events_of_type_after(chat, "tool_result", asked)?;
-    Ok(results.iter().any(|result| {
-        matches!(&result.event, Event::Chat {
-            event: ChatEvent::ToolResult { output, .. }, ..
-        } if output.contains(why))
-    }))
 }
 
 /// A tier's model of `agent`, with the effort and speed it comes with.
