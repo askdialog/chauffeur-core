@@ -3447,6 +3447,8 @@ impl ChatManager {
             || asked > ended
             || d.store.kv_get(&key)?.as_deref() == Some(&asked.to_string())
             || self.lacks_messages(&chat.id)?
+            // It goes on where its workspace went.
+            || crate::relay::machine_of(&d, &chat.workspace_id).is_some()
             || crate::routines::waits_to_be_sent_on(&d, &chat)?
             || crate::routines::starts_again(&d, &chat.id)?
         {
@@ -3555,6 +3557,10 @@ impl ChatManager {
             .await;
             let Err(error) = resumed else { return };
             tracing::warn!(%error, chat = chat_id, "could not resume a failed turn");
+            // The user is told, once: not again each time they move.
+            if let Err(error) = d.store.kv_set(&turn.key, &turn.asked.to_string()) {
+                tracing::warn!(%error, chat = chat_id, "could not keep a failed turn's resume");
+            }
             if let Ok(chat) = d.chats.current(&chat_id) {
                 d.chats.notice(
                     &chat,

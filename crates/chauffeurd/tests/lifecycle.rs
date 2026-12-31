@@ -7649,6 +7649,35 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
     ends(down);
     assert_eq!(d.chats.last_text(&chat.id).unwrap(), None);
 
+    // One that cannot start says so once, not each time the user moves.
+    d.chats.use_api_reachable(true);
+    d.chats.send(&chat.id, "once more").await.unwrap();
+    ends(down);
+    let refused = || {
+        let notices = d.store.last_events_of_type(&chat.id, "notice", 50).unwrap();
+        let notices = notices.iter().filter(|notice| {
+            let said = serde_json::to_string(&notice.event).unwrap();
+            said.contains("Could not resume the agent's turn")
+        });
+        notices.count()
+    };
+    let kept = d.store.with(|c| {
+        c.execute(
+            "INSERT INTO workspace_restores (workspace_id, operation_id, snapshot_digest, native_root) VALUES (?1, 'o', 'd', 'r')",
+            [&ws.id],
+        )
+    });
+    kept.unwrap();
+    assert_eq!(d.chats.resume_failed_turns().unwrap(), 1);
+    eventually("the refusal is told", || refused() == 1).await;
+    eventually("the try is spent", || {
+        d.chats.resume_failed_turns().unwrap() == 0
+    })
+    .await;
+    let kept = "DELETE FROM workspace_restores";
+    d.store.with(|c| c.execute(kept, [])).unwrap();
+    assert_eq!((refused(), resumes()), (1, 3));
+
     // Turned off, nothing resumes.
     d.settings
         .update(|doc| doc["resume_interrupted_turns"] = toml_edit::value(false))
