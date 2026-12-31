@@ -9,13 +9,18 @@ Each night, one model call per repo reads the day's conversations for the repo's
 
 ## Decision
 
-Decided with Justin 2026-12-31:
+**What an agent refuses to read, another reads** (decided with Justin 2026-12-31): Claude Code for Codex, Codex for Claude Code, on its own default model. The conversation then goes to that agent's provider, so the repo's memory setting is read again right before.
 
-- **What an agent refuses to read, another reads**: Claude Code for Codex, Codex for Claude Code, on its own default model, when it is installed and signed in. The conversation then goes to that agent's provider.
-- **One repo no longer stops the others.** The pass goes on after a refusal, and after a call without an answer until two repos in a row got none. The take-up of older conversations, which follows it, still waits for another night when the pass's last call got no answer.
+What follows from it:
+
+- **Only while its plan leaves room**, as the take-up of older conversations paces itself: known to be signed in, half of a window of hours and four fifths of a window of days at most. An API key is billed by use: it is never asked.
+- **An agent is never given again what it refused.** Until another can read it, it waits, a week at most (as long as a weekly limit lasts), then is given up. Meanwhile the pass's agent reads the rest.
+- **One repo no longer stops the others.** The pass goes on after a refusal, and after a call without an answer until two repos in a row got none. The take-up, which follows it, still waits for another night when the pass's last call got no answer.
 
 ## Consequences
 
 - The agents' process says that a request was refused (`REFUSED`), from the reason Codex and Claude Code give, never from their words.
-- What every agent refuses, or what no other agent can read now, is recorded as read, and the log says so: asked again, they would refuse again, on the user's plan. What those conversations would have taught the memory is lost.
+- What each agent refused is recorded per repo: the part of a conversation, or a workspace's note. A whole request is recorded, since nothing says which of the conversations it held was refused; another agent reads them all.
+- What two agents refuse, or what none could read within a week, is recorded as read, and the log says so. What it would have taught the memory is lost. The take-up does not count it as read by a model.
+- A night makes at most three calls for a repo instead of one: its agent's, another's for what that one refuses, and another's for what waited. In the take-up, each counts against the night's calls.
 - An agent known to be out (signed out, its plan unreadable) still stops the pass before any call.

@@ -25,8 +25,8 @@ function fakeDeps(result: SDKMessage) {
   return { deps, seen };
 }
 
-/** Asks a Codex whose turn fails for `codexErrorInfo`. */
-function askFailingCodex(codexErrorInfo: string) {
+/** Asks a Codex whose turn fails for `codexErrorInfo`; null, an older one that says no reason. */
+function askFailingCodex(codexErrorInfo: string | null) {
   const spawn = (options: ConstructorParameters<typeof FakeAppServer>[0]) => {
     const server = new FakeAppServer(options);
     server.handlers["turn/start"] = () => {
@@ -76,8 +76,10 @@ describe("asking one question", () => {
     for (const policy of ["cyberPolicy", "bioPolicy", "misalignmentPolicyViolation"]) {
       await expect(askFailingCodex(policy)).rejects.toMatchObject({ code: ErrorCode.REFUSED, message: "Codex could not answer: This content was flagged." });
     }
-    const overloaded = await askFailingCodex("serverOverloaded").catch((error: unknown) => error);
-    expect(overloaded).toBeInstanceOf(Error);
-    expect(overloaded).not.toHaveProperty("code");
+    for (const reason of ["serverOverloaded", null]) {
+      const failed = await askFailingCodex(reason).catch((error: unknown) => error);
+      expect(failed).toBeInstanceOf(Error);
+      expect(failed).not.toHaveProperty("code");
+    }
   });
 });
