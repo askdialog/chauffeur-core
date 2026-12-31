@@ -2942,9 +2942,9 @@ impl Store {
         envelopes(rows)
     }
 
-    /// A chat's first event of one `type` after the sequence number `after` that names `id`, a tool
-    /// call's or a task's.
-    pub fn next_event_naming(
+    /// A chat's last event of one `type` after the sequence number `after` whose payload holds
+    /// `id`, a tool call's or a task's.
+    pub fn last_event_naming(
         &self,
         chat_id: &str,
         kind: &str,
@@ -2955,7 +2955,7 @@ impl Store {
             c.query_row(
                 &format!(
                     "SELECT seq, payload FROM events WHERE chat_id = ?1 AND {EVENT_TYPE} = ?2 AND seq > ?3 \
-                     AND instr(payload, ?4) ORDER BY seq LIMIT 1"
+                     AND instr(payload, ?4) ORDER BY seq DESC LIMIT 1"
                 ),
                 params![chat_id, kind, after, id],
                 |row| Ok((row.get(0)?, row.get(1)?)),

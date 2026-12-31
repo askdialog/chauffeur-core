@@ -9649,36 +9649,51 @@ esac"#,
     runs("script", "./ship.sh");
     prints("script", "#7 MERGED 2fcb3e71");
     reopened().await;
-    merged(0, [(&child_chat.id, 1), (&parent_chat.id, 2)]).await;
+    merged(-30, [(&child_chat.id, 1), (&parent_chat.id, 2)]).await;
     assert_eq!(told(&parent_chat.id).len(), 2);
     assert_eq!(told(&child_chat.id).len(), 1, "it read it");
 
-    // A minute later, so that what ended by now ended long before.
-    runs("merge", "gh pr merge 7 --squash");
+    // In doubt, it is told: here its command failed as the user merged by hand.
+    runs("failed", "gh pr merge 7 --squash");
+    logs(
+        json!({ "type": "tool_result", "tool_use_id": "failed", "output": "not mergeable", "is_error": true }),
+    );
     reopened().await;
-    merged(60, [(&child_chat.id, 1), (&parent_chat.id, 3)]).await;
-    assert_eq!(told(&parent_chat.id).len(), 3);
-    assert_eq!(told(&child_chat.id).len(), 1, "its command makes it");
-    prints("merge", "");
-    reopened().await;
-    merged(60, [(&child_chat.id, 2), (&parent_chat.id, 4)]).await;
-    assert_eq!(told(&child_chat.id).len(), 2, "its command had failed");
+    merged(0, [(&child_chat.id, 2), (&parent_chat.id, 3)]).await;
+    assert_eq!(told(&child_chat.id).len(), 2, "it failed");
 
-    runs("cut", "gh pr merge 7 --squash");
-    logs(json!({ "type": "turn_ended", "outcome": "interrupted" }));
-    reopened().await;
-    merged(60, [(&child_chat.id, 3), (&parent_chat.id, 5)]).await;
-    assert_eq!(told(&child_chat.id).len(), 3, "its turn was cut");
-
+    // A task of its own merges it, a minute later so that what ended by now ended long before.
     runs("task", "./green-then-merge.sh 7");
     logs(
         json!({ "type": "task_started", "task_id": "t", "kind": "command", "description": "Merge once green", "subagent_type": null, "tool_use_id": "task", "background": true, "parent_task_id": null }),
     );
     prints("task", "Running in the background");
     reopened().await;
-    merged(60, [(&child_chat.id, 3), (&parent_chat.id, 6)]).await;
-    assert_eq!(told(&parent_chat.id).len(), 6);
-    assert_eq!(told(&child_chat.id).len(), 3, "its task makes it");
+    merged(60, [(&child_chat.id, 2), (&parent_chat.id, 4)]).await;
+    assert_eq!(told(&parent_chat.id).len(), 4);
+    assert_eq!(told(&child_chat.id).len(), 2, "its task makes it");
+    logs(
+        json!({ "type": "task_ended", "task_id": "t", "status": "stopped", "summary": "Chauffeur restarted" }),
+    );
+    reopened().await;
+    merged(0, [(&child_chat.id, 3), (&parent_chat.id, 5)]).await;
+    assert_eq!(told(&child_chat.id).len(), 3, "its task was stopped");
+
+    // Its command waits for the user's word, who merges by hand instead; then one runs.
+    runs("waits", "gh pr merge 7 --squash");
+    logs(json!({ "type": "status_changed", "status": "needs_input" }));
+    reopened().await;
+    merged(60, [(&child_chat.id, 4), (&parent_chat.id, 6)]).await;
+    assert_eq!(told(&child_chat.id).len(), 4, "it waits");
+    runs("merges", "gh pr merge 7 --squash");
+    reopened().await;
+    merged(60, [(&child_chat.id, 4), (&parent_chat.id, 7)]).await;
+    assert_eq!(told(&parent_chat.id).len(), 7);
+    assert_eq!(told(&child_chat.id).len(), 4, "its command makes it");
+    prints("merges", "");
+    reopened().await;
+    merged(60, [(&child_chat.id, 5), (&parent_chat.id, 8)]).await;
+    assert_eq!(told(&child_chat.id).len(), 5, "it had ended without");
 }
 
 #[tokio::test(flavor = "multi_thread")]
