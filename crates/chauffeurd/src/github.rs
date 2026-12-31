@@ -34,7 +34,7 @@ const LOGIN_KEY: &str = "gh_login";
 /// Short forge CLI calls (`gh`, `glab`) the daemon runs at once. Each `gh` is a Go process of some
 /// 45 MB that asks GitHub: a round of the sidebar's pull requests after a night's sleep would
 /// otherwise start one per clone, then one per worktree of every workspace whose PRs changed.
-const CLI_AT_ONCE: usize = 3;
+pub(crate) const CLI_AT_ONCE: usize = 3;
 /// What such a call may take: one that stalls (a connection the machine's sleep cut) never ends by
 /// itself, and would keep its turn, and whoever waits for its answer, for good.
 pub(crate) const CLI_LIMIT: Duration = Duration::from_secs(120);

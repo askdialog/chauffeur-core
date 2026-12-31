@@ -100,7 +100,7 @@ pub async fn check_open(d: &Arc<Daemon>) -> Result<()> {
                 return;
             }
             crate::prs::forget_status(&id);
-            if let Err(error) = crate::prs::cached_status(d, &id).await {
+            if let Err(error) = crate::prs::watched_status(d, &id).await {
                 tracing::warn!(%error, workspace = %id, "could not check for merged pull requests");
             }
         })

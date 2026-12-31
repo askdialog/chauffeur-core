@@ -76,6 +76,16 @@ fn status_cache() -> &'static Mutex<HashMap<String, (Instant, StatusCell)>> {
 /// workspace ends or a merge (`forget_status`). A forge that did not answer is asked again at the
 /// next call.
 pub async fn cached_status(daemon: &Arc<Daemon>, workspace: &str) -> Result<Vec<PrInfo>> {
+    cached(daemon, workspace, Ask::Always).await
+}
+
+/// `cached_status` for Chauffeur itself, not for what the user looks at: GitHub is not asked once
+/// its quota is used up.
+pub(crate) async fn watched_status(daemon: &Arc<Daemon>, workspace: &str) -> Result<Vec<PrInfo>> {
+    cached(daemon, workspace, Ask::WithinQuota).await
+}
+
+async fn cached(daemon: &Arc<Daemon>, workspace: &str, ask: Ask) -> Result<Vec<PrInfo>> {
     let id = daemon.workspaces.row(workspace)?.id;
     let cell = {
         let mut cache = status_cache().lock().unwrap();
@@ -86,7 +96,10 @@ pub async fn cached_status(daemon: &Arc<Daemon>, workspace: &str) -> Result<Vec<
             .1
             .clone()
     };
-    let prs = cell.get_or_try_init(|| status(daemon, &id)).await?;
+    let none = HashSet::new();
+    let prs = cell
+        .get_or_try_init(|| read_status(daemon, &id, ask, &none))
+        .await?;
     if unread(prs) {
         forget_status(&id);
     }
@@ -328,12 +341,12 @@ async fn look(daemon: &Arc<Daemon>, rows: &[WorkspaceRow]) -> Result<()> {
                 return None;
             }
             let read = if due.pushed_only {
-                read_status(daemon, &due.id, &left_out).await
+                read_status(daemon, &due.id, Ask::WithinQuota, &left_out).await
             } else {
                 // A read the header or the Office made seconds ago may predate the change the
                 // signature shows: kept with it, it would stand until `OVERVIEW_FULL`.
                 forget_status(&due.id);
-                cached_status(daemon, &due.id).await
+                watched_status(daemon, &due.id).await
             };
             Some((due, read))
         })
@@ -462,13 +475,23 @@ fn open_signature(
 }
 
 pub async fn status(daemon: &Arc<Daemon>, workspace: &str) -> Result<Vec<PrInfo>> {
-    read_status(daemon, workspace, &HashSet::new()).await
+    read_status(daemon, workspace, Ask::Always, &HashSet::new()).await
 }
 
-/// `status`, the forge not asked for the worktrees of `left_out`: their PRs stand as last read.
+/// Whether the forge is asked for a worktree's PR; when it is not, the PR stands as last read.
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    Always,
+    /// Unless GitHub's quota is used up.
+    WithinQuota,
+    No,
+}
+
+/// `status`, the forge asked as `ask` says, and not for the worktrees of `left_out`.
 async fn read_status(
     daemon: &Arc<Daemon>,
     workspace: &str,
+    ask: Ask,
     left_out: &HashSet<String>,
 ) -> Result<Vec<PrInfo>> {
     let began = Instant::now();
@@ -497,9 +520,13 @@ async fn read_status(
             &b.repo,
         ))
     });
-    let futures = worktrees
-        .iter()
-        .map(|w| repo_status(daemon, forge, &git, w, !left_out.contains(&w.id)));
+    let futures = worktrees.iter().map(|w| {
+        let ask = match left_out.contains(&w.id) {
+            true => Ask::No,
+            false => ask,
+        };
+        repo_status(daemon, forge, &git, w, ask)
+    });
     let prs: Vec<PrInfo> = futures_util::future::join_all(futures).await;
     (daemon.pr_reads).keep(&row.id, &prs, began, left_out.is_empty());
     crate::reviews::prs_read(daemon, &row.id, &prs, began);
@@ -518,14 +545,14 @@ async fn read_status(
     Ok(prs)
 }
 
-/// The worktree's PR; as last read, with why, when the forge does not answer (`read_failure`), or
-/// when it is not to `ask` it.
+/// The worktree's PR; as last read when the forge is not asked (`ask`), and with why when it does
+/// not answer (`read_failure`) or its quota is used up.
 async fn repo_status(
     daemon: &Daemon,
     forge: Forge,
     git: &Git,
     worktree: &WorktreeRow,
-    ask: bool,
+    ask: Ask,
 ) -> PrInfo {
     let (store, env) = (&daemon.store, &daemon.shell_env);
     let dir = Path::new(&worktree.path);
@@ -570,9 +597,20 @@ async fn repo_status(
         return info;
     }
     let last = || daemon.pr_reads.of(&worktree.workspace_id);
-    if !ask {
-        return last_read(&info, last()).map_or(info, |(pr, _)| pr);
-    }
+    // Taken before a turn of the CLI: those that wait here see that the quota was used up meanwhile.
+    static TURNS: tokio::sync::Semaphore =
+        tokio::sync::Semaphore::const_new(crate::github::CLI_AT_ONCE);
+    let _turn = match ask {
+        Ask::No => return last_read(&info, last()).map_or(info, |(pr, _)| pr),
+        Ask::Always => None,
+        Ask::WithinQuota => {
+            let turn = TURNS.acquire().await.expect("the turns are never closed");
+            if let Some(rest) = daemon.pr_reads.resting() {
+                return unanswered(forge, info, last(), rest.why);
+            }
+            Some(turn)
+        }
+    };
     let found = find_pr_checked(forge, store, git, env, worktree, "all", STATUS_FIELDS).await;
     let found = match found {
         Ok(found) => found,
@@ -2564,9 +2602,9 @@ esac"#,
     }
 
     /// GitHub as `gh` shows it, from `github.json` beside it: `prs`, by repo of `acme`, null for one
-    /// it refuses; `hidden`, the number of a PR it says nothing of; `urls`, by clone, null for one on
-    /// no GitHub; `used_up`, its headers once the quota is; `cut`, once it is out of reach. A line of
-    /// `calls` says what each call was for.
+    /// it refuses; `hidden`, the number of a PR it says nothing of; `fails`, what a query must not ask
+    /// for, or it is not answered; `urls`, by clone, null for one on no GitHub; `used_up`, its headers
+    /// once the quota is; `cut`, once it is out of reach. A line of `calls` says what each call was for.
     const GH: &str = r##"import json, os, re, sys
 here, args, clone = os.path.dirname(sys.argv[0]), sys.argv[1:], os.path.basename(os.getcwd())
 github = json.load(open(here + "/github.json"))
@@ -2608,7 +2646,7 @@ elif args[:2] == ["api", "graphql"]:
             nodes = [pr for pr in prs[name] if pr["headRefName"] == given["h" + i] and pr["state"] == "OPEN"]
             data["q" + i] = {"pullRequests": {"nodes": nodes}}
     call("asks", *([] if host == "github.com" else [host]), *named)
-    if github.get("cut"): fail("error connecting to api.github.com")
+    if github.get("cut") or github.get("fails") in named: fail("error connecting to api.github.com")
     answer = {"data": data, "errors": [{"message": why} for why in missing]}
     if used_up is not None:
         missing = ["API rate limit already exceeded for user ID 1."]
@@ -2896,7 +2934,7 @@ else:
             .collect();
         rounds.github["used_up"] = "".into();
         let first = rounds.round().await.len();
-        assert!((1..9).contains(&first), "{first} of 9 were read");
+        assert!((1..=3).contains(&first), "{first} of 9 were asked for");
         for id in &ids {
             if rounds.daemon.pr_reads.of(id).is_some() {
                 rounds.age(id, OVERVIEW_UNREAD);
@@ -2922,6 +2960,44 @@ else:
             rest.until = Instant::now();
         }
         assert_eq!(rounds.round().await.len(), 9);
+    }
+
+    #[tokio::test]
+    async fn the_worktrees_of_a_workspace_are_no_longer_asked_for_once_the_quota_is_used_up() {
+        let repos = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+        let mut rounds = Rounds::new(&repos);
+        let ours = rounds.workspace(&repos.map(|repo| (repo, "jc/local")));
+        rounds.github["used_up"] = "".into();
+        let first = rounds.round().await.len();
+        assert!((1..=3).contains(&first), "{first} of 9 were asked for");
+        // None passes for a branch without a pull request.
+        let prs = rounds.daemon.pr_reads.of(&ours).unwrap().prs;
+        assert!(prs.len() == 9 && prs.iter().all(|pr| pr.read_failure.is_some()));
+    }
+
+    #[tokio::test]
+    async fn a_query_that_fails_hides_nothing_of_what_the_others_of_its_repo_say() {
+        let mut rounds = Rounds::new(&["web"]);
+        let ours = rounds.workspace(&[("web", "jc/ours")]);
+        rounds.pull_request("web", 7, "jc/ours", "OPEN", "SUCCESS");
+        rounds.round().await;
+        // More pull requests of the repo than a query holds, the last ones asked for apart.
+        let others: serde_json::Map<String, Value> = (8..108)
+            .map(|number| (format!("web#{number}"), "OPEN".into()))
+            .collect();
+        let other = rounds.workspace(&[("web", "jc/other")]);
+        let states = Value::Object(others).to_string();
+        let key = format!("merged_prs.states.{other}");
+        rounds.daemon.store.kv_set(&key, &states).unwrap();
+        rounds.github["fails"] = "web#107".into();
+        rounds.pull_request("web", 7, "jc/ours", "MERGED", "SUCCESS");
+        let look = async { crate::merged_prs::check_open(&rounds.daemon).await.unwrap() };
+        let calls = rounds.calls(look).await;
+        assert!(
+            calls.contains(&"reads web:jc/ours".to_string()),
+            "{calls:?}"
+        );
+        assert_eq!(rounds.told(&ours).await, pr_told(7, "MERGED", "SUCCESS"));
     }
 
     #[tokio::test]

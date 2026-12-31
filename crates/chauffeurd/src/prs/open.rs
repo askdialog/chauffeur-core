@@ -273,31 +273,22 @@ pub(super) async fn read(
         queries.map(move |asks| async move { (asks, ask(env, host, asks).await) })
     });
     for (asks, answer) in join_all(queries).await {
-        let data = match answer {
-            Ok(data) => data,
-            Err(refusal) => {
-                refuse(&refusal);
-                for ask in asks {
-                    listings.insert(ask.clone.to_string(), None);
-                }
-                continue;
-            }
-        };
-        answered = true;
+        match &answer {
+            Ok(_) => answered = true,
+            Err(refusal) => refuse(refusal),
+        }
+        let data = answer.unwrap_or_default();
         for (i, Ask { clone, key, .. }) in asks.iter().enumerate() {
-            let listing = listings.entry(clone.to_string());
-            // None when another query for it failed.
-            let Some(listing) = listing.or_insert_with(|| Some(Listing::default())) else {
-                continue;
-            };
+            let listing = listings.entry(clone.to_string()).or_default();
+            let Listing { open, unanswered } = listing.get_or_insert_default();
             match (open_among(&data[format!("q{i}")]), key) {
                 // One asked for by its branch and by its number is there twice.
-                (Some(found), _) => listing.open.extend(found),
+                (Some(found), _) => open.extend(found),
                 (None, Key::Head(head)) => {
-                    listing.unanswered.heads.insert(head.to_string());
+                    unanswered.heads.insert(head.to_string());
                 }
                 (None, Key::Number(number)) => {
-                    listing.unanswered.numbers.insert(*number);
+                    unanswered.numbers.insert(*number);
                 }
             }
         }
