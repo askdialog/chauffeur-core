@@ -290,7 +290,8 @@ export function Modal({
         }
       >
         <div className="flex min-h-10 shrink-0 items-center justify-between gap-3 border-b border-line px-4">
-          <div id={titleId} className="min-w-0 py-2 font-semibold break-words text-fg">{title}</div>
+          {/* Words may take two lines; a control in their place fits the header's height as it is. */}
+          <div id={titleId} className={cx("min-w-0 font-semibold break-words text-fg", typeof title === "string" && "py-2")}>{title}</div>
           {dismissable && (
             <IconButton title="Close" className="shrink-0" onClick={onClose}>
               <X size={14} />
