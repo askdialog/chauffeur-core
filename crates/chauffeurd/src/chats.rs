@@ -182,6 +182,8 @@ struct FailedTurn {
     /// The store's key that keeps the user message it was resumed after, and that message.
     key: String,
     asked: i64,
+    /// The event that ended it.
+    ended: i64,
     error: String,
     /// When the turn ended (RFC 3339).
     failed_at: String,
@@ -2694,29 +2696,30 @@ impl ChatManager {
         });
     }
 
-    /// The user's messages a chat's last turn answers: since the last one before it that was done,
-    /// those of a turn that failed or was stopped in between with them.
+    /// The user's messages of a chat's last turn, and of those that failed just before it, which it
+    /// goes on with; at most `FAILED_BEFORE` of them.
     fn turn_messages(&self, chat_id: &str) -> Vec<String> {
+        const FAILED_BEFORE: usize = 20;
         let d = self.d();
         let ends = d
             .store
-            .last_events_of_type(chat_id, "turn_ended", 20)
+            .last_events_of_type(chat_id, "turn_ended", FAILED_BEFORE as u32 + 2)
             .unwrap_or_default();
-        let done = |end: &&EventEnvelope| {
+        let failed = |end: &&EventEnvelope| {
             matches!(
                 &end.event,
                 Event::Chat {
                     event: ChatEvent::TurnEnded {
-                        outcome: TurnOutcome::Success,
+                        outcome: TurnOutcome::Error,
                         ..
                     },
                     ..
                 }
             )
         };
-        let before = ends.get(1..).unwrap_or_default();
-        let since = before.iter().find(done).or(before.last());
-        let since = since.and_then(|end| end.seq).unwrap_or(0);
+        let failed = ends.iter().skip(1).take(FAILED_BEFORE).take_while(failed);
+        let since = ends.get(1 + failed.count()).and_then(|end| end.seq);
+        let since = since.unwrap_or(0);
         d.store
             .events_of_type_after(chat_id, "user_message", since)
             .unwrap_or_default()
@@ -3383,16 +3386,7 @@ impl ChatManager {
                     tracing::warn!(%error, chat = turn.chat.id, "could not keep a failed turn's resume");
                     continue;
                 }
-                d.chats.notice(
-                    &turn.chat,
-                    NoticeLevel::Warning,
-                    format!(
-                        "The last turn failed ({}): the agent resumes it",
-                        turn.error
-                    ),
-                );
-                d.chats
-                    .resume_failed_turn(turn.chat.id, retry_prompt(&turn.error, &turn.failed_at));
+                d.chats.resume_failed_turn(turn);
             }
         });
         Ok(found)
@@ -3434,17 +3428,22 @@ impl ChatManager {
         else {
             return Ok(None);
         };
-        // What its agent names comes before what its words look like.
+        // What its agent names comes before what its words look like, and an answer of its own,
+        // which a turn may fail on all the same, names no error.
         let passing = match unavailable {
             Some(why) => why == ModelUnavailable::Overloaded,
-            None => is_retryable(&error),
+            None => {
+                let said = self.turn_text(&chat.id)?;
+                is_retryable(&error) && said.is_none_or(|said| said.trim() != error.trim())
+            }
         };
         let asked = self.last_seq(&chat.id, "user_message")?;
+        let ended = seq.unwrap_or(0);
         let key = format!("{FAILED_RESUME_KEY}{}", chat.id);
         if !passing
             // Copied with the conversation it was forked from, which goes on with it.
             || failed_at < chat.created_at
-            || asked > seq.unwrap_or(0)
+            || asked > ended
             || d.store.kv_get(&key)?.as_deref() == Some(&asked.to_string())
             || self.lacks_messages(&chat.id)?
             || crate::routines::waits_to_be_sent_on(&d, &chat)?
@@ -3456,6 +3455,7 @@ impl ChatManager {
             chat,
             key,
             asked,
+            ended,
             error,
             failed_at,
         }))
@@ -3504,18 +3504,43 @@ impl ChatManager {
         *self.apis_down_override.lock().unwrap() = Some(agents.to_vec());
     }
 
+    /// Whether a chat is where its failed turn left it: open, idle, without a word of the user's since.
+    fn still_failed(&self, turn: &FailedTurn) -> Result<bool> {
+        let chat = self.current(&turn.chat.id)?;
+        Ok(!chat.closed
+            && chat.status == ChatStatus::Idle
+            && self.d().settings.get().resume_interrupted_turns
+            && self.last_seq(&chat.id, "user_message")? == turn.asked
+            && self.last_seq(&chat.id, "turn_ended")? == turn.ended)
+    }
+
     /// Hands the agent of a chat whose turn failed the prompt to carry on.
-    fn resume_failed_turn(&self, chat_id: String, prompt: String) {
+    fn resume_failed_turn(&self, turn: FailedTurn) {
         let d = self.d();
         tokio::spawn(async move {
+            let chat_id = turn.chat.id.clone();
+            let prompt = retry_prompt(&turn.error, &turn.failed_at);
             let resumed = async {
                 let chat = d.chats.current(&chat_id)?;
                 let admission = d.execution.admit(&chat.workspace_id)?;
                 let (prompt, said) = d.chats.with_notes(&chat, &prompt);
                 let (prompt, moved) = d.chats.with_moved(&chat, prompt).await;
                 let (prompt, imported) = d.chats.with_import_note(&chat, prompt);
+                d.chats.require_native_context(&chat.id)?;
+                let lock = d.chats.start_lock(&chat.id);
+                let _guard = lock.lock().await;
+                // The user closed it or wrote to it while this was made ready: it is theirs.
+                if !d.chats.still_failed(&turn)? {
+                    return Ok(());
+                }
+                let why = &turn.error;
+                d.chats.notice(
+                    &chat,
+                    NoticeLevel::Warning,
+                    format!("The last turn failed ({why}): the agent resumes it"),
+                );
                 d.chats
-                    .start_session_admitted(&chat, Some(prompt), Vec::new(), None, &admission)
+                    .start_session_locked(&chat, Some(prompt), Vec::new(), None, &admission)
                     .await?;
                 d.chats.told_what_moved(&chat, moved);
                 d.chats.told_where_it_lives(&chat, imported);

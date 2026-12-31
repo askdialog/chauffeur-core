@@ -480,6 +480,8 @@ function thousands(tokens: number): string {
 
 /** Why the turn's model can take no more work, when that is what failed it. */
 function modelUnavailable(error: SDKAssistantMessage["error"], result: SDKResultMessage): ModelUnavailable | undefined {
+  // A limit its end names, whatever its words: `blocking_limit`, a full context, is none of the plan's.
+  if (result.terminal_reason === "five_hour_line_reached" || result.terminal_reason === "budget_exhausted") return "usage_limit";
   switch (error) {
     case "rate_limit":
     case "billing_error":

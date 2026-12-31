@@ -7522,8 +7522,7 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
             model: None,
         },
     );
-    let fails = |error: &str, unavailable: Option<ModelUnavailable>| {
-        d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+    let fails_on = |error: &str, unavailable: Option<ModelUnavailable>| {
         d.chats.on_event(
             &chat.id,
             ChatEvent::TurnEnded {
@@ -7542,6 +7541,10 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
                 unavailable,
             },
         );
+    };
+    let fails = |error: &str, unavailable: Option<ModelUnavailable>| {
+        d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+        fails_on(error, unavailable);
     };
     let ends = |error: &str| fails(error, None);
     let resumes = || {
@@ -7598,6 +7601,7 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
     d.chats.send(&chat.id, "continue").await.unwrap();
     ends(down);
     assert_eq!(d.chats.resume_failed_turns().unwrap(), 1);
+    eventually("the turn to resume again", || resumes() == 2).await;
 
     // A model that can take no more work for now is another such error, whatever its agent's words.
     d.chats.send(&chat.id, "and now?").await.unwrap();
@@ -7612,6 +7616,18 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
         fails("API Error: Request timed out", Some(why));
         assert_eq!(d.chats.resume_failed_turns().unwrap(), 0);
     }
+
+    // Nor is an answer of the agent's own an error, whatever it speaks of.
+    let answer = "API Error: Connection error. I would retry that request twice.";
+    d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+    let said = ChatEvent::AssistantText {
+        message_id: "answer".into(),
+        text: answer.into(),
+        parent_tool_use_id: None,
+    };
+    d.chats.on_event(&chat.id, said);
+    fails_on(answer, None);
+    assert_eq!(d.chats.resume_failed_turns().unwrap(), 0);
 
     // A fork leaves the turn it copied to its original.
     ends(down);
@@ -7707,19 +7723,31 @@ async fn a_slide_comment_is_answered_by_the_turn_that_was_done_with_it() {
             },
         );
     };
-    turn(Some("Here is the deck."), TurnOutcome::Success, None);
-    chauffeurd::file_comments::add(d, &comment).await.unwrap();
-    let asked = chauffeurd::file_comments::send(d, &ws.id, slide).unwrap();
-    d.chats.send(&chat.id, &asked.message).await.unwrap();
-    // Neither the turn that failed nor the one stopped answers it with what was said before.
-    turn(None, TurnOutcome::Error, Some("API Error: 529 Overloaded"));
-    turn(Some("Let me see."), TurnOutcome::Interrupted, None);
-    turn(Some("Shortened it."), TurnOutcome::Success, None);
     let comments = PathBuf::from(&ws.path).join(".chauffeur/comments.json");
-    eventually("the comment's answer", || {
-        std::fs::read_to_string(&comments).is_ok_and(|all| all.contains("Shortened it."))
-    })
-    .await;
+    let asks = async || {
+        chauffeurd::file_comments::add(d, &comment).await.unwrap();
+        let asked = chauffeurd::file_comments::send(d, &ws.id, slide).unwrap();
+        d.chats.send(&chat.id, &asked.message).await.unwrap();
+    };
+    let answered = async |text: &str| {
+        eventually("the comment's answer", || {
+            std::fs::read_to_string(&comments).is_ok_and(|all| all.contains(text))
+        })
+        .await;
+    };
+    // The chat's first turn fails: the one that goes on with it answers.
+    asks().await;
+    turn(None, TurnOutcome::Error, Some("API Error: 529 Overloaded"));
+    turn(Some("Shortened it."), TurnOutcome::Success, None);
+    answered("Shortened it.").await;
+    // One the user stopped, then asked for something else, has no answer.
+    asks().await;
+    turn(Some("Let me see."), TurnOutcome::Interrupted, None);
+    d.chats.send(&chat.id, "Rename the deck.").await.unwrap();
+    turn(Some("Renamed it."), TurnOutcome::Success, None);
+    asks().await;
+    turn(Some("Cut a line."), TurnOutcome::Success, None);
+    answered("Cut a line.").await;
     let listed = chauffeurd::file_comments::list(d, &ws.id, slide)
         .await
         .unwrap();
@@ -7729,7 +7757,7 @@ async fn a_slide_comment_is_answered_by_the_turn_that_was_done_with_it() {
         .filter(|comment| comment.reply_to.is_some())
         .map(|comment| comment.text.as_str())
         .collect();
-    assert_eq!(answers, ["Shortened it."]);
+    assert_eq!(answers, ["Shortened it.", "Cut a line."]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

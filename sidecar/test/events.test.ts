@@ -243,6 +243,11 @@ describe("mapping fabricated messages", () => {
       expect(failed(error, status)).not.toHaveProperty("unavailable");
     }
     expect(failed("rate_limit", 429, "toolu_1")).not.toHaveProperty("unavailable");
+    // A limit that only its end names, in words that read as a lost connection.
+    const ended = (terminal_reason: string) =>
+      new ClaudeEventMapper().map(sdk.result({ is_error: true, result: "API Error: Connection error.", terminal_reason })).at(-1);
+    for (const limit of ["five_hour_line_reached", "budget_exhausted"]) expect(ended(limit)).toHaveProperty("unavailable", "usage_limit");
+    for (const other of ["api_error", "blocking_limit"]) expect(ended(other)).not.toHaveProperty("unavailable");
   });
 
   test("an error the agent got over is not why a later turn failed", () => {
