@@ -348,7 +348,6 @@ export function CommentsPanel({
         <IconButton
           title={hidden ? "Show the comments on the screens" : "Hide the comments on the screens, but the one you open"}
           className="ml-auto"
-          aria-pressed={hidden}
           onClick={() => onHide(!hidden)}
           data-testid="comments-hide"
         >

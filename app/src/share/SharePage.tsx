@@ -1094,7 +1094,7 @@ function OpenShare({
     unread: unreadSet,
     focus: focusThread,
   };
-  if (mobile && !fileName) return <MobileReview key={`${id}:${me.email}`} snapshotEpoch={snapshotEpoch} onReconnect={() => socket.current?.close()} id={id} title={first.title} owner={first.owner.name} me={me} canvas={live.canvas} comments={live.comments} online={live.online} lastPushAt={live.lastPushAt} connected={connected} say={say} serviceError={toast} pins={pins} stale={stale} onFrame={onFrame} elementUnder={elementUnder} mentionSetup={{ ...mentionSetup, canInvite: false }} unreadThreads={unread} onSeen={markSeen} />;
+  if (mobile && !fileName) return <MobileReview key={`${id}:${me.email}`} snapshotEpoch={snapshotEpoch} onReconnect={() => socket.current?.close()} id={id} title={first.title} owner={first.owner.name} me={me} canvas={live.canvas} comments={live.comments} online={live.online} lastPushAt={live.lastPushAt} connected={connected} say={say} serviceError={toast} pins={allPins} stale={stale} onFrame={onFrame} elementUnder={elementUnder} mentionSetup={{ ...mentionSetup, canInvite: false }} unreadThreads={unread} onSeen={markSeen} />;
 
 
   return (

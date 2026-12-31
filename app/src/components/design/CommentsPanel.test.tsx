@@ -181,6 +181,6 @@ domTest("the comments on the screens are hidden from the panel, and shown again"
   await render(panel(false));
   await click('[title="Hide the comments on the screens, but the one you open"]');
   await render(panel(true));
-  await click('[title="Show the comments on the screens"][aria-pressed="true"]');
+  await click('[title="Show the comments on the screens"]');
   expect(asked).toEqual([true, false]);
 });
