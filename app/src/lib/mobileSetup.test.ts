@@ -14,11 +14,12 @@ test("personal setup needs both the relay and a saved key", () => {
 });
 
 test("an idle host offers pairing while a connected one counts phones", () => {
-  expect(mobileSetupHint({ phase: "ready", connected_devices: 0 })).toBe("Ready to connect your phone");
-  expect(mobileSetupHint({ phase: "ready", connected_devices: 1 })).toBe("1 phone connected");
-  expect(mobileSetupHint({ phase: "ready", connected_devices: 2 })).toBe("2 phones connected");
+  expect(mobileSetupHint({ phase: "ready", connected_devices: 0, paired_devices: 0 })).toBe("Ready to connect your phone");
+  expect(mobileSetupHint({ phase: "ready", connected_devices: 0, paired_devices: 1 })).toBe("1 phone paired, not connected now");
+  expect(mobileSetupHint({ phase: "ready", connected_devices: 1, paired_devices: 2 })).toBe("1 phone connected");
+  expect(mobileSetupHint({ phase: "ready", connected_devices: 2, paired_devices: 2 })).toBe("2 phones connected");
 });
 
 test("an unavailable host never claims a phone is ready", () => {
-  expect(mobileSetupHint({ phase: "error", connected_devices: 0 })).toBe("Mobile connection unavailable");
+  expect(mobileSetupHint({ phase: "error", connected_devices: 0, paired_devices: 1 })).toBe("Mobile connection unavailable");
 });

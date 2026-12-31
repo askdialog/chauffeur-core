@@ -35,14 +35,62 @@ domTest("without a key Linear is not asked, and its not answering is no refusal"
   expect(line("linear-key")?.textContent).toBe("LinearLinear does not answer.Manage");
 });
 
-const phone = { enabled: true, relay: "", managed: false, key_saved: true, phase: "ready", error: null, connected_devices: 0 };
+const phone = { enabled: true, relay: "", managed: false, key_saved: true, phase: "ready", error: null, connected_devices: 0, paired_devices: 0 };
+const never = new Promise(() => {});
+
+domTest("the page opens on what it last knew, and says that it checks the first time", file, async (dom) => {
+  const { useApp } = await import("@/state/app");
+  const settings = appSettings({ linear: { ...linear, key_saved: true } });
+  const opens = (answers: Record<string, unknown>) => settingsWindow(dom, { link: "connections", settings, answers });
+  // What a line is for would read as if nothing were connected.
+  await opens({ "linear.viewer": never, "slack.status": never });
+  expect(line("linear-key")?.textContent).toBe("LinearChecking…Manage");
+  expect(line("slack-settings")?.textContent).toBe("SlackChecking…Open");
+  const justin = { identity: { name: "Justin", user_id: "U1" }, pending: false };
+  await opens({ "linear.viewer": { id: "u", name: "Nadia" }, "slack.status": justin });
+  await dom.until(() => line("slack-settings")?.textContent === "SlackConnected as Justin.Manage");
+  expect(line("linear-key")?.textContent).toBe("LinearConnected as Nadia.Manage");
+  // Opened again while they are asked: the last answers, at once.
+  await opens({ "linear.viewer": never, "slack.status": never });
+  expect(line("linear-key")?.textContent).toBe("LinearConnected as Nadia.Manage");
+  expect(line("slack-settings")?.textContent).toBe("SlackConnected as Justin.Manage");
+  // One that no longer answers is not said to be connected.
+  await opens({ "linear.viewer": new Error("timed out"), "slack.status": never });
+  await dom.until(() => line("linear-key")?.textContent === "LinearLinear does not answer.Manage");
+  expect(useApp.getState().slackSignedOut).toBe(false);
+});
+
+domTest("an account signed out in its panel is not said to be connected on the way back", file, async (dom) => {
+  const daemon = await settingsWindow(dom, { link: "connections", answers: { "slack.status": { identity: { name: "Justin", user_id: "U1" }, pending: false }, "slack.logout": {} } });
+  await dom.until(() => line("slack-settings")?.textContent === "SlackConnected as Justin.Manage");
+  await dom.click('button[data-testid="slack-settings"]');
+  await dom.until(() => !!document.querySelector('[data-testid="settings-content"] button.text-fg, [data-testid="slack-settings"] button'));
+  daemon.answers["slack.status"] = { identity: null, pending: false };
+  const out = [...document.querySelectorAll("button")].find((button) => button.textContent === "Se déconnecter")!;
+  const { act } = await import("react");
+  await act(async () => out.click());
+  await dom.until(() => !!document.querySelector('[data-testid="slack-login"]'));
+  daemon.answers["slack.status"] = never;
+  await dom.click('[data-testid="settings-back"]');
+  await dom.until(() => line("slack-settings") !== null);
+  expect(line("slack-settings")?.textContent).toBe("SlackStart a workspace from a message.Connect");
+});
+
+domTest("a phone whose app is closed is paired all the same", file, async (dom) => {
+  const daemon = await settingsWindow(dom, { link: "connections", answers: { "mobile.status": { ...phone, paired_devices: 1 } } });
+  await dom.until(() => line("mobile-settings")?.textContent === "Phone1 phone paired, not connected now.Manage");
+  daemon.answers["mobile.status"] = phone;
+  await dom.click('button[data-testid="mobile-settings"]');
+  await dom.click('[data-testid="settings-back"]');
+  await dom.until(() => line("mobile-settings")?.textContent?.endsWith("Connect") === true);
+});
 
 domTest("the phone's state that cannot be read is said and asked again, its settings still within reach", file, async (dom) => {
   const daemon = await settingsWindow(dom, { link: "connections", answers: { "mobile.status": new Error("timed out") } });
   await dom.until(() => line("mobile-settings")?.textContent === "PhoneIts state could not be read.RetryOpen");
-  daemon.answers["mobile.status"] = { ...phone, connected_devices: 1 };
+  daemon.answers["mobile.status"] = { ...phone, connected_devices: 1, paired_devices: 1 };
   await dom.click('[data-setting="mobile-settings"] [data-control] button');
-  await dom.until(() => line("mobile-settings")?.textContent?.endsWith("1 phone connected") === true);
+  await dom.until(() => line("mobile-settings")?.textContent === "Phone1 phone connected.Manage");
 });
 
 domTest("signed out without a sharing service, the account and phone both lead to phone setup", file, async (dom) => {

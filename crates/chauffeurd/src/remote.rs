@@ -13,6 +13,15 @@ use crate::{Error, Result, store::Store};
 const KEY: &str = "remote.trust.v1";
 const MAX_DEVICES: usize = 16;
 
+/// How many phones are approved. It only reads: this machine gets no identity for being asked.
+pub(crate) fn paired(store: &Store) -> Result<usize> {
+    let Some(value) = store.kv_get(KEY)? else {
+        return Ok(0);
+    };
+    let state: RemoteStateResult = serde_json::from_str(&value)?;
+    Ok(state.devices.len())
+}
+
 pub struct RemoteTrust {
     store: Store,
     lock: Mutex<()>,
@@ -252,7 +261,11 @@ mod tests {
     fn trust_survives_restart_and_revocation_preserves_host_identity() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("trust.db");
-        let trust = RemoteTrust::new(Store::open(&path).unwrap());
+        let store = Store::open(&path).unwrap();
+        // Asked how many phones it has, a machine that never had one keeps no identity.
+        assert_eq!(paired(&store).unwrap(), 0);
+        assert!(store.kv_get(KEY).unwrap().is_none());
+        let trust = RemoteTrust::new(store);
         let seed = trust.state().unwrap().identity_seed;
         let params = || RemoteApproveParams {
             peer_id: format!("12D3KooW{}", "A".repeat(44)),
@@ -261,6 +274,7 @@ mod tests {
         };
         let device = trust.approve(params()).unwrap();
         assert_eq!(trust.approve(params()).unwrap().info.id, device.info.id);
+        assert_eq!(paired(&trust.store).unwrap(), 1);
         drop(trust);
         let trust = RemoteTrust::new(Store::open(&path).unwrap());
         assert_eq!(trust.state().unwrap().identity_seed, seed);
@@ -269,6 +283,7 @@ mod tests {
         assert!(!public.contains(&device.secret));
         trust.revoke(&device.info.id).unwrap();
         assert!(trust.check(&device.info.id).is_err());
+        assert_eq!(paired(&trust.store).unwrap(), 0);
         assert_eq!(trust.state().unwrap().identity_seed, seed);
         assert_ne!(trust.approve(params()).unwrap().info.id, device.info.id);
     }

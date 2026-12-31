@@ -70,7 +70,7 @@ export function MobileSettings() {
     </Button>
   );
   // A phone already here has the app.
-  const getApp = !status.connected_devices && (
+  const getApp = !status.paired_devices && (
     <Line id="phone-app" title="Chauffeur on your phone" hint="Install the app first, for iPhone or Android.">
       <Button data-testid="phone-app" onClick={() => void openExternal(PHONE_APP).catch((err: unknown) => toast(`Could not open the browser: ${errorMessage(err)}`, "error"))}>
         <ExternalLink size={14} /> Get the app

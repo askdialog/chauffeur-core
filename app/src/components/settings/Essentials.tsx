@@ -39,7 +39,7 @@ export function Essentials({ go }: { go: (page: PageId) => void }) {
     repos: w.default_repos,
     linear: account.answer === "refused" ? "refused" : account.waits ?? (account.answer && "connected"),
     slack: slackSignedOut ? "signed_out" : slack.waits ?? (slack.answer?.identity ? "connected" : null),
-    phone: phone.waits ?? (phone.answer?.connected_devices ? "connected" : null),
+    phone: phone.waits ?? (phone.answer?.paired_devices ? "connected" : null),
     bannersBlocked: prefs.banners && (permission === "denied" || permission === "hidden"),
   };
   const needs = needsOf(standing);

@@ -5521,6 +5521,9 @@ pub struct MobileHostStatus {
     pub phase: String,
     pub error: Option<String>,
     pub connected_devices: usize,
+    /// The phones the user approved, connected now or not.
+    #[serde(default)]
+    pub paired_devices: usize,
 }
 
 /// Good for one opening of the pairing page, within a minute.

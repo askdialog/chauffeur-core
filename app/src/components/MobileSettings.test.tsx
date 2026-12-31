@@ -5,7 +5,7 @@ import { domTest, type DomTest } from "@/test/dom";
 const file = import.meta.path;
 const offered = "wss://relay.example";
 const managed = { offered, managed: true, relay: offered, key_saved: false, enabled: false,
-  phase: "disabled", refusal: null, error: null, connected_devices: 0 };
+  phase: "disabled", refusal: null, error: null, connected_devices: 0, paired_devices: 0 };
 async function show(dom: DomTest, change: Partial<MobileHostStatus> = {}, email: string | null = "user@example.test") {
   const { client, useApp } = await import("@/state/app");
   const { MobileSettings } = await import("./MobileSettings");
@@ -27,7 +27,7 @@ domTest("a signed-out user can sign in or choose a personal relay", file, async 
 });
 
 for (const [who, email] of [["signed out", null], ["signed in", "user@example.test"]] as const) {
-  domTest(`someone ${who} is led to the phone app until a phone is connected`, file, async (dom) => {
+  domTest(`someone ${who} is led to the phone app until a phone is paired`, file, async (dom) => {
     const native = await import("@/lib/native");
     const opened = spyOn(native, "openExternal").mockResolvedValue(undefined);
     await show(dom, {}, email);
@@ -36,9 +36,9 @@ for (const [who, email] of [["signed out", null], ["signed in", "user@example.te
   });
 }
 
-domTest("a connected phone has the app already", file, async (dom) => {
-  await show(dom, { enabled: true, phase: "ready", connected_devices: 1 });
-  expect(document.body.textContent).toContain("1 phone connected");
+domTest("a paired phone has the app already, connected now or not", file, async (dom) => {
+  await show(dom, { enabled: true, phase: "ready", paired_devices: 1 });
+  expect(document.body.textContent).toContain("1 phone paired, not connected now");
   expect(document.querySelector('[data-testid="phone-app"]')).toBeNull();
 });
 

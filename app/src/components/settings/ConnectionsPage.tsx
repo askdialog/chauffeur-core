@@ -3,35 +3,41 @@
 import { ErrorCode, type LinearUser, type MobileHostStatus } from "@chauffeur/protocol";
 import { useState } from "react";
 import { signInPurpose } from "@/lib/members";
+import { phonesText } from "@/lib/mobileSetup";
 import { hasCode } from "@/lib/rpc";
 import { plural } from "@/lib/reviews";
 import { client, openSettings, useApp } from "@/state/app";
 import { signIn, signOut, useIdentity } from "@/state/identity";
 import { MobileSettings } from "../MobileSettings";
-import { SlackSettings } from "../SlackSettings";
+import { SLACK, SlackSettings } from "../SlackSettings";
 import { CloudConfiguration, TransferSettings } from "../TransferSettings";
 import { Button, cx, Field, inputClass } from "../ui";
 import { WorkerSettings } from "../WorkerSettings";
 import { Line, Lines, OpenPanel, Row, Switch, useSettings } from "./Row";
-import { type Asked, useAsked } from "./useAsked";
+import { type Asked, learn, useAsked } from "./useAsked";
+
+/** Not yet known, a line says so: what it is for would read as if nothing were connected. */
+const WAITS = { asking: () => "Checking…", silent: (name: string) => `${name} does not answer.` };
+
+const LINEAR = "linear.viewer";
 
 /** Whose the Linear key is, or that Linear refuses it; asked once there is a key to try. */
-export function useLinearAccount(on: boolean, about = ""): Asked<LinearUser | "refused"> {
+export function useLinearAccount(on: boolean): Asked<LinearUser | "refused"> {
   const ask = () => client.call("linear.viewer", {}).catch((error: unknown) => {
     if (hasCode(error, ErrorCode.UNAUTHORIZED)) return "refused" as const;
     throw error;
   });
-  return useAsked(on ? ask : null, about);
+  return useAsked(LINEAR, on ? ask : null);
 }
 
 export function useSlackStatus() {
   const member = useApp((s) => s.identity?.member ?? false);
-  return useAsked(member ? () => client.call("slack.status", {}) : null);
+  return useAsked(SLACK, member ? () => client.call("slack.status", {}) : null);
 }
 
 export function usePhoneStatus(): Asked<MobileHostStatus> {
   const email = useApp((s) => s.identity?.email);
-  return useAsked(() => client.call("mobile.status", {}), email ?? "");
+  return useAsked(`mobile.status ${email ?? ""}`, () => client.call("mobile.status", {}));
 }
 
 function Account() {
@@ -59,7 +65,7 @@ function Linear() {
   const { enabled, key_saved, key_from_env } = useSettings().now.settings.linear;
   const keyed = key_saved || key_from_env;
   const { answer: account, waits } = useLinearAccount(enabled && keyed);
-  const hint = keyed && !enabled ? "Off: tickets are attached by their number only." : waits === "silent" ? "Linear does not answer."
+  const hint = keyed && !enabled ? "Off: tickets are attached by their number only." : waits ? WAITS[waits]("Linear")
     : account === "refused" ? "Linear refuses your key." : account ? `Connected as ${account.name}.` : undefined;
   return (
     <Row id="linear-key" hint={hint}>
@@ -71,14 +77,16 @@ function Linear() {
 function LinearPanel() {
   const { now, update, busy } = useSettings();
   const { enabled, key_saved, key_from_env } = now.settings.linear;
-  const [saves, setSaves] = useState(0);
-  const { answer: account, waits } = useLinearAccount(enabled && (key_saved || key_from_env), String(saves));
+  const { answer: account, waits, again } = useLinearAccount(enabled && (key_saved || key_from_env));
   return (
     <div className="space-y-4">
       <Field label="API key" hint="In Linear: Settings › Security & access › API keys">
         <KeyField saved={key_saved} busy={busy} onSave={async (api_key) => {
           const saved = await update({ linear: { api_key } });
-          if (saved) setSaves(saves + 1);
+          if (saved) {
+            learn(LINEAR, null);
+            again();
+          }
           return saved;
         }} />
       </Field>
@@ -135,7 +143,7 @@ function Slack() {
   const { answer, waits } = useSlackStatus();
   const signedOut = useApp((s) => s.slackSignedOut);
   const name = signedOut ? null : answer?.identity?.name;
-  const hint = signedOut ? "Signed out: messages no longer reach this computer." : waits === "silent" ? "Slack does not answer." : name ? `Connected as ${name}.` : undefined;
+  const hint = signedOut ? "Signed out: messages no longer reach this computer." : waits ? WAITS[waits]("Slack") : name ? `Connected as ${name}.` : undefined;
   return (
     <Row id="slack-settings" hint={hint}>
       <OpenPanel id="slack-settings">{name ? "Manage" : waits && !signedOut ? "Open" : "Connect"}</OpenPanel>
@@ -143,15 +151,14 @@ function Slack() {
   );
 }
 
-const phoneText = ({ connected_devices, enabled }: MobileHostStatus) =>
-  connected_devices ? `${plural(connected_devices, "phone")} connected` : enabled ? "Connect" : "Set up";
-
 function Phone() {
   const { answer, waits, again } = usePhoneStatus();
+  const paired = answer && phonesText(answer);
+  const hint = waits === "silent" ? "Its state could not be read." : paired ? `${paired}.` : undefined;
   return (
-    <Row id="mobile-settings" hint={waits === "silent" ? "Its state could not be read." : undefined}>
+    <Row id="mobile-settings" hint={hint}>
       {waits === "silent" && <Button onClick={again}>Retry</Button>}
-      <OpenPanel id="mobile-settings">{answer ? phoneText(answer) : "Open"}</OpenPanel>
+      <OpenPanel id="mobile-settings">{!answer ? "Open" : paired ? "Manage" : answer.enabled ? "Connect" : "Set up"}</OpenPanel>
     </Row>
   );
 }

@@ -197,6 +197,7 @@ impl MobileHost {
                 None
             },
             connected_devices: if config.enabled { state.connected } else { 0 },
+            paired_devices: crate::remote::paired(store)?,
         })
     }
     pub fn configure(

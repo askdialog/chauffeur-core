@@ -21,7 +21,7 @@ export interface Standing {
   repos: string[];
   linear: Link | "refused";
   slack: Link | "signed_out";
-  /** Whether a phone is connected now. */
+  /** Whether a phone is paired, its app open or not. */
   phone: Link;
   /** macOS keeps from the user the notifications they asked for. */
   bannersBlocked: boolean;

@@ -4,7 +4,11 @@ import { Check, MessageSquare } from "lucide-react";
 import { errorMessage } from "@/lib/rpc";
 import { openExternal } from "@/lib/native";
 import { client } from "@/state/app";
+import { learn } from "./settings/useAsked";
 import { Button, Spinner } from "./ui";
+
+/** The question its line on the Connections page asks too. */
+export const SLACK = "slack.status";
 
 export function SlackSettings() {
   const [status, setStatus] = useState<SlackStatus | null>(null);
@@ -17,6 +21,7 @@ export function SlackSettings() {
     const refresh = async (poll: boolean) => {
       try {
         const next = await client.call(poll ? "slack.poll" : "slack.status", {});
+        learn(SLACK, next);
         if (!active) return;
         setStatus(next);
         if (next.pending) timer = setTimeout(() => void refresh(true), 2000);

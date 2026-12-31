@@ -137,7 +137,7 @@ function SubWorkspacesPanel({ close }: { close: () => void }) {
 }
 
 function LocalModels() {
-  const count = useAsked(() => client.call("ollama.status", {})).answer?.models.length;
+  const count = useAsked("ollama.status", () => client.call("ollama.status", {})).answer?.models.length;
   return (
     <Row id="local-models">
       <OpenPanel id="local-models">{heldText(count, "model", "Install")}</OpenPanel>

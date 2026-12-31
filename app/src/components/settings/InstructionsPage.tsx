@@ -9,7 +9,7 @@ import { heldText, OpenPanel, Row } from "./Row";
 import { useAsked } from "./useAsked";
 
 function ForAllChats() {
-  const count = useAsked(() => client.call("instructions.get", {})).answer?.instructions.length;
+  const count = useAsked("instructions.get", () => client.call("instructions.get", {})).answer?.instructions.length;
   return (
     <Row id="instruction-new">
       <OpenPanel id="instruction-new">{heldText(count, "instruction")}</OpenPanel>
@@ -18,7 +18,7 @@ function ForAllChats() {
 }
 
 function SavedMessages() {
-  const count = useAsked(() => client.call("prompts.list", {})).answer?.length;
+  const count = useAsked("prompts.list", () => client.call("prompts.list", {})).answer?.length;
   return (
     <Row id="prompt-new">
       <OpenPanel id="prompt-new">{heldText(count, "message")}</OpenPanel>
@@ -27,7 +27,7 @@ function SavedMessages() {
 }
 
 function Brands() {
-  const count = useAsked(() => client.call("brands.list", {})).answer?.brands.length;
+  const count = useAsked("brands.list", () => client.call("brands.list", {})).answer?.brands.length;
   return (
     <Row id="brands-settings">
       <OpenPanel id="brands-settings">{heldText(count, "brand")}</OpenPanel>
