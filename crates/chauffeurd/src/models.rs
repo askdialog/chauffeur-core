@@ -214,7 +214,7 @@ impl ModelCatalog {
 }
 
 /// An agent's model, by its catalog id before the one it resolves to; its default for an empty id.
-fn known_model<'a>(catalog: &'a [AgentModel], id: &str) -> Option<&'a AgentModel> {
+pub(crate) fn known_model<'a>(catalog: &'a [AgentModel], id: &str) -> Option<&'a AgentModel> {
     if id.is_empty() {
         return catalog.iter().find(|m| m.is_default);
     }
@@ -239,6 +239,47 @@ pub(crate) fn not_offered(agent: AgentKind, model: &str) -> String {
 
 fn resolved_model<'a>(catalog: &'a [AgentModel], id: &'a str) -> &'a str {
     known_model(catalog, id).map_or(id, |m| m.resolved.as_deref().unwrap_or(&m.id))
+}
+
+/// The line a model belongs to and its version there, from its full id: `gpt-6.1-sol` is 6.1 of gpt
+/// and sol, `claude-haiku-4-5-20251001` 4.5 of claude and haiku. None for a local model.
+fn lineage(model: &AgentModel) -> Option<(Vec<&str>, Vec<u32>)> {
+    let id = model.resolved.as_deref().unwrap_or(&model.id);
+    if crate::ollama::is_local(id) {
+        return None;
+    }
+    // Without its context window: "[1m]".
+    let id = id.split('[').next().unwrap_or(id);
+    let (mut line, mut version) = (Vec::new(), Vec::new());
+    for part in id.split(['-', '.']) {
+        let digits = part.strip_prefix('v').unwrap_or(part);
+        match digits.parse::<u32>() {
+            // A date is no version.
+            Ok(_) if digits.len() > 3 => {}
+            Ok(number) => version.push(number),
+            Err(_) => line.push(part),
+        }
+    }
+    // 4.0 is 4.
+    while version.last() == Some(&0) {
+        version.pop();
+    }
+    (!version.is_empty()).then_some((line, version))
+}
+
+/// The newest model of its line, when this one is older: Opus 5.6 for Opus 5.5.
+pub(crate) fn newer<'a>(models: &'a [AgentModel], model: &AgentModel) -> Option<&'a AgentModel> {
+    let (line, version) = lineage(model)?;
+    // Of two that are the same version, `max_by` keeps the last: the first the agent lists here.
+    let (newest, found) = models
+        .iter()
+        .rev()
+        .filter_map(|other| {
+            let (words, version) = lineage(other)?;
+            (words == line).then_some((version, other))
+        })
+        .max_by(|(one, _), (other, _)| one.cmp(other))?;
+    (newest > version).then_some(found)
 }
 
 /// The models of a tier, by their id in the agent's catalog, the newest first. Kept by hand: the
@@ -268,4 +309,79 @@ pub fn set_loadout(daemon: &Daemon, entries: &[LoadoutEntry]) -> Result<()> {
     daemon
         .store
         .kv_set(LOADOUT_KEY, &serde_json::to_string(entries)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A catalog as an agent lists it: each model's id, and the one it resolves to when it says.
+    fn catalog(models: &[(&str, Option<&str>)]) -> Vec<AgentModel> {
+        let model = |(id, resolved): &(&str, Option<&str>)| AgentModel {
+            id: id.to_string(),
+            resolved: resolved.map(str::to_string),
+            name: id.to_string(),
+            description: String::new(),
+            efforts: Vec::new(),
+            default_effort: None,
+            supports_fast: false,
+            is_default: false,
+        };
+        models.iter().map(model).collect()
+    }
+
+    fn agents() -> Vec<AgentModel> {
+        catalog(&[
+            ("opus", Some("claude-opus-5-6")),
+            ("fable[1m]", Some("claude-fable-5-2")),
+            ("haiku", Some("claude-haiku-5-5")),
+            ("claude-opus-5-6", Some("claude-opus-5-6")),
+            ("claude-opus-5-5", None),
+            ("claude-opus-5", None),
+            ("claude-fable-5-1[1m]", None),
+            ("claude-haiku-4-5-20251001", None),
+            ("gpt-6.2-sol", None),
+            ("gpt-6.1-terra", None),
+            ("gpt-6.1-sol", None),
+            ("gpt-6-sol", None),
+            ("gpt-6-luna", None),
+            ("gpt-5.6-luna", None),
+            ("mistral-large-4-0", None),
+            ("mistral-5-0-flash", None),
+            ("deepseek-v4-1-flash-1017", None),
+            ("deepseek-v5-flash", None),
+            ("ollama/qwen3.8", None),
+            ("ollama/qwen3.6", None),
+        ])
+    }
+
+    #[test]
+    fn an_older_model_gives_the_newest_of_its_own_line() {
+        let models = agents();
+        let newest = |id: &str| newer(&models, known_model(&models, id).unwrap()).map(|m| &*m.id);
+        for (older, by) in [
+            ("claude-opus-5-5", "opus"),
+            ("claude-opus-5", "opus"),
+            ("claude-fable-5-1[1m]", "fable[1m]"),
+            ("claude-haiku-4-5-20251001", "haiku"),
+            ("gpt-6.1-sol", "gpt-6.2-sol"),
+            ("gpt-6-sol", "gpt-6.2-sol"),
+            ("gpt-5.6-luna", "gpt-6-luna"),
+            ("deepseek-v4-1-flash-1017", "deepseek-v5-flash"),
+        ] {
+            assert_eq!(newest(older), Some(by), "{older}");
+        }
+        // The newest of its line, whatever another line is at; a local model has none.
+        for current in [
+            "opus",
+            "claude-opus-5-6",
+            "gpt-6.1-terra",
+            "gpt-6-luna",
+            "mistral-large-4-0",
+            "mistral-5-0-flash",
+            "ollama/qwen3.6",
+        ] {
+            assert_eq!(newest(current), None, "{current}");
+        }
+    }
 }

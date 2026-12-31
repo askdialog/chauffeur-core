@@ -13843,8 +13843,8 @@ async fn a_delegated_chat_runs_on_its_parents_agent_and_model_and_a_review_on_th
     );
     // A model of the other agent takes the task there; the agent named wins over a review.
     assert_eq!(
-        delegate(named("gpt-6.2-astra")).await.unwrap(),
-        (AgentKind::Codex, Some("gpt-6.2-astra".into()), None)
+        delegate(named("gpt-6-luna")).await.unwrap(),
+        (AgentKind::Codex, Some("gpt-6-luna".into()), None)
     );
     assert_eq!(
         delegate(ToolDelegateParams {
@@ -13856,11 +13856,23 @@ async fn a_delegated_chat_runs_on_its_parents_agent_and_model_and_a_review_on_th
         claude("opus", Some("high"))
     );
 
-    // An unknown model, or an effort the model does not take, is refused with what to do.
-    let unknown = delegate(named("gpt-9")).await;
+    // An unknown model, or an effort the model does not take, is refused with what to do: the older
+    // models are left out of those to pick from.
+    let unknown = |model: &str, agent| {
+        delegate(ToolDelegateParams {
+            agent: Some(agent),
+            ..named(model)
+        })
+    };
+    let refused = unknown("gpt-9", AgentKind::Claude).await;
     assert!(
-        matches!(&unknown, Err(Error::BadRequest(why)) if why.contains("opus, claude-fable-5-1[1m]")),
-        "{unknown:?}"
+        matches!(&refused, Err(Error::BadRequest(why)) if why.contains("opus, claude-fable-5-1[1m]")),
+        "{refused:?}"
+    );
+    let refused = unknown("gpt-9", AgentKind::Codex).await;
+    assert!(
+        matches!(&refused, Err(Error::BadRequest(why)) if why.contains("one of gpt-6.1-sol, gpt-6.3-astra, gpt-6-luna")),
+        "{refused:?}"
     );
     let effort = delegate(ToolDelegateParams {
         effort: Some("ultra".into()),
@@ -13871,6 +13883,51 @@ async fn a_delegated_chat_runs_on_its_parents_agent_and_model_and_a_review_on_th
         matches!(&effort, Err(Error::BadRequest(why)) if why.contains("takes no effort ultra")),
         "{effort:?}"
     );
+}
+
+/// An agent that names an older model on its own, from what it learned, is told of the newer one, and
+/// how to say that the user asked for this one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delegated_chat_runs_on_an_older_model_only_when_its_parent_says_the_user_asked() {
+    use chauffeur_protocol::sidecar::ToolDelegateParams;
+    use chauffeurd::Error;
+    let f = fixture(49586);
+    let d = &f.daemon;
+    d.chats
+        .sidecar
+        .use_binary(catalog_sidecar(&f.root, 10, true));
+    let workspace = new_workspace(d, "older").await;
+    let parent = new_chat(d, &workspace).await.id;
+    let delegate = async |model: &str| {
+        let task = ToolDelegateParams {
+            chat_id: parent.clone(),
+            prompt: "Look at repo-a".into(),
+            model: Some(model.into()),
+            ..Default::default()
+        };
+        let started = d.chats.tool_delegate(task).await?;
+        Ok::<_, Error>((started.agent, started.model.unwrap()))
+    };
+
+    // However many times: two calls that left together are both told.
+    for _ in 0..2 {
+        let refused = delegate("gpt-6.2-astra").await;
+        assert!(
+            matches!(&refused, Err(Error::BadRequest(why)) if why.starts_with("gpt-6.2-astra is an older model than gpt-6.3-astra: ") && why.ends_with("call again with model \"gpt-6.2-astra!\"")),
+            "{refused:?}"
+        );
+    }
+    let codex = |model: &str| (AgentKind::Codex, model.to_string());
+    let claude = |model: &str| (AgentKind::Claude, model.to_string());
+    for (named, runs_on) in [
+        ("gpt-6.2-astra!", codex("gpt-6.2-astra")),
+        ("gpt-6.3-astra", codex("gpt-6.3-astra")),
+        ("gpt-6.3-astra!", codex("gpt-6.3-astra")),
+        // The full id of a model the catalog has under a shorter one.
+        ("claude-opus-5-5", claude("opus")),
+    ] {
+        assert_eq!(delegate(named).await.unwrap(), runs_on, "{named}");
+    }
 }
 
 /// The model of a chat delegated to Codex on the strongest tier, its fake catalog changed by `edit`.

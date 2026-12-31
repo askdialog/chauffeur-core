@@ -17,8 +17,8 @@ use chauffeur_protocol::events::{
     RegistryEvent, RoutineNotification, TaskKind, TaskStatus, TurnRemedy,
 };
 use chauffeur_protocol::model::{
-    AgentKind, AgentModels, Attachment, BriefState, ChatInfo, ChatKind, ChatProgress, ChatStatus,
-    DesignBrief, ImageInput, LoadoutEntry, McpServer, PermissionMode, QueuedMessage,
+    AgentKind, AgentModel, AgentModels, Attachment, BriefState, ChatInfo, ChatKind, ChatProgress,
+    ChatStatus, DesignBrief, ImageInput, LoadoutEntry, McpServer, PermissionMode, QueuedMessage,
     RequestResponse, SendMode, SlashCommand, TurnOutcome, UndeliveredMessage, WorkspaceInfo,
     WorkspaceState, WorktreeOrigin,
 };
@@ -6031,6 +6031,9 @@ async fn delegate_choice(
         .as_deref()
         .map(str::trim)
         .filter(|model| !model.is_empty());
+    // "gpt-6.1-sol!" is an older model that the user asked for (`named_model`).
+    let asked_for = named.and_then(|model| model.strip_suffix('!'));
+    let named = asked_for.or(named);
     let effort = params
         .effort
         .as_deref()
@@ -6073,17 +6076,11 @@ async fn delegate_choice(
     }
     let (model, inherited, fast) = match named.filter(|_| agent == asked) {
         Some(model) => {
-            if let Some(models) = listed(agent)
-                && !models.iter().any(|known| known.id == model)
-            {
-                let ids: Vec<&str> = models.iter().map(|known| known.id.as_str()).collect();
-                return Err(Error::BadRequest(format!(
-                    "{} has no model {model}: pick a tier instead, or one of {}",
-                    agent_name(agent),
-                    ids.join(", ")
-                )));
-            }
-            (Some(model.to_string()), None, false)
+            let model = match listed(agent) {
+                Some(models) => named_model(agent, models, model, asked_for.is_some())?,
+                None => model.to_string(),
+            };
+            (Some(model), None, false)
         }
         None => tier_choice(d, parent, agent, params.tier.unwrap_or_default()).await?,
     };
@@ -6114,6 +6111,35 @@ async fn delegate_choice(
     })
 }
 
+/// The id of the model of `agent` a call names. An older one of its line is most often the agent's
+/// own idea, from what it learned: it is refused with how to say that the user asked for it, a `!`
+/// that nothing else tells the agent about.
+fn named_model(
+    agent: AgentKind,
+    models: &[AgentModel],
+    model: &str,
+    asked_for: bool,
+) -> Result<String> {
+    use crate::models::{known_model, newer};
+    let Some(known) = known_model(models, model) else {
+        let current = models.iter().filter(|m| newer(models, m).is_none());
+        let ids: Vec<&str> = current.map(|m| m.id.as_str()).collect();
+        return Err(Error::BadRequest(format!(
+            "{} has no model {model}: pick a tier instead, or one of {}",
+            agent_name(agent),
+            ids.join(", ")
+        )));
+    };
+    match newer(models, known) {
+        Some(newest) if !asked_for => Err(Error::BadRequest(format!(
+            "{id} is an older model than {}: call again with the newer one, or with a tier; if the user asked for this very version, call again with model \"{id}!\"",
+            newest.id,
+            id = known.id
+        ))),
+        _ => Ok(known.id.clone()),
+    }
+}
+
 /// A tier's model of `agent`, with the effort and speed it comes with.
 async fn tier_choice(
     d: &Arc<Daemon>,
@@ -6137,14 +6163,14 @@ async fn tier_choice(
     Ok((model, choice.effort, choice.fast))
 }
 
-/// The agent whose catalog lists `model`; a local model is Codex's.
+/// The agent whose catalog has `model`; a local model is Codex's.
 fn model_owner(catalogs: &[AgentModels], model: &str) -> Option<AgentKind> {
     if crate::ollama::is_local(model) {
         return Some(AgentKind::Codex);
     }
     catalogs
         .iter()
-        .find(|catalog| catalog.models.iter().any(|known| known.id == model))
+        .find(|catalog| crate::models::known_model(&catalog.models, model).is_some())
         .map(|catalog| catalog.agent)
 }
 

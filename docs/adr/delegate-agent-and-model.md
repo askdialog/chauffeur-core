@@ -22,6 +22,8 @@ Decided with Justin 2026-11-09:
 
 `agent` is no longer required, and `review`, `tier`, `model` and `effort` join the tool's input; `tool.delegate` returns the model, the effort and a `notice` when Chauffeur chose another agent than asked. An unknown model, or an effort the model does not take, is refused with the models or what to do.
 
+An agent that names a model on its own takes it from what it learned, so often an older one (GPT-6.1 Sol beside GPT-6.2 Sol). Such a call is refused with the newer one's name, and with how to say that the user asked for this very version: the same id followed by `!`, which the tool's description does not tell. The agent says it rather than Chauffeur looking for it, since only the agent knows where the user did: in a message, an answer or their instructions. The models an unknown one is answered with are the newest of each line; the picker keeps them all (added 2026-12-31).
+
 The tier table is kept by hand in the daemon (`models::tier_model`). A new Claude model comes with a new SDK, so with a release; a new Codex model comes with the user's `codex`, without one. The `release` skill checks the table against `chauffeur models`. Until the table knows a new model, its tiers keep the older one.
 
 A parent on a local model delegates to the hosted agent's default model: a local model is too slow for another chat's task.
