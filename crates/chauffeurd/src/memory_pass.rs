@@ -448,7 +448,7 @@ async fn pass(
         return Ok(Passed::Nothing);
     };
     let refusals = d.store.memory_refusals(repo)?;
-    let turn = Turn::own(d, &refusals)?;
+    let turn = Turn::own(d, &refusals, now)?;
     let reads = d.store.memory_pass_reads(repo)?;
     let (mut fresh, mut refused) = (Vec::new(), Vec::new());
     for new in d.store.memory_pass_fresh(repo, &since)? {
@@ -464,19 +464,17 @@ async fn pass(
             },
             seq: new.last_seq,
         };
+        while let Some(seq) = turn.given_up(&item) {
+            tracing::warn!(
+                repo,
+                chat = item.id,
+                "the pass gives up what no agent reads"
+            );
+            d.store.set_memory_pass_read(repo, &item.id, seq)?;
+            item.after = seq;
+        }
         match turn.refused(&item) {
             None => fresh.push((new, item)),
-            Some(refusal) if turn.gives_up(&item, now) => {
-                tracing::warn!(
-                    repo,
-                    chat = item.id,
-                    "the pass gives up what no agent reads"
-                );
-                d.store
-                    .set_memory_pass_read(repo, &item.id, refusal.seq())?;
-                item.after = refusal.seq();
-                fresh.push((new, item));
-            }
             // What was said since is read after it, by the pass's agent.
             Some(refusal) => {
                 item.seq = refusal.seq();
@@ -490,7 +488,7 @@ async fn pass(
     if refused.is_empty() || nobody || !goes_on() {
         return Ok(passed);
     }
-    match turn.other(d, now, calls).await? {
+    match turn.other(d, calls).await? {
         Ok(other) => {
             go_over(d, repo, &since, refused, &other, now, calls).await?;
         }
@@ -733,7 +731,7 @@ async fn go_over(
     {
         return Ok(Passed::CannotAnswer(why));
     }
-    let answer = match turn.ask(d, &reading, now, calls).await? {
+    let answer = match turn.ask(d, &reading, calls).await? {
         Asked::Answer(answer) => answer,
         Asked::NoAnswer(why) => return Ok(Passed::NoAnswer(why)),
         Asked::PutOff(why) => {

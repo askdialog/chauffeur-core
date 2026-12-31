@@ -166,6 +166,7 @@ impl Calls {
 /// Whose turn it is to read for a repo: the pass's agent, what it never refused; then another,
 /// what the pass's agent did.
 pub(super) struct Turn<'a> {
+    now: DateTime<Utc>,
     refusals: &'a [Refusal],
     pub(super) own: LoadoutEntry,
     other: Option<LoadoutEntry>,
@@ -180,14 +181,15 @@ pub(super) fn pass_agent(d: &Daemon) -> Result<AgentKind> {
 }
 
 impl<'a> Turn<'a> {
-    /// The pass's agent's turn, on the daily review's agent and model, given what was refused for
-    /// the repo so far.
-    pub(super) fn own(d: &Daemon, refusals: &'a [Refusal]) -> Result<Self> {
+    /// The pass's agent's turn at `now`, on the daily review's agent and model, given what was
+    /// refused for the repo so far.
+    pub(super) fn own(d: &Daemon, refusals: &'a [Refusal], now: DateTime<Utc>) -> Result<Self> {
         let mut own = crate::chats::agent_choice(d, pass_agent(d)?)?;
         if let Some(model) = &d.settings.get().daily_review.model {
             own.model = model.clone();
         }
         Ok(Self {
+            now,
             refusals,
             own,
             other: None,
@@ -199,7 +201,6 @@ impl<'a> Turn<'a> {
     pub(super) async fn other(
         &self,
         d: &Arc<Daemon>,
-        now: DateTime<Utc>,
         calls: &Calls,
     ) -> Result<std::result::Result<Self, String>> {
         if calls.left == 0 {
@@ -211,10 +212,11 @@ impl<'a> Turn<'a> {
         let usage = d.usage.get(d, true).await;
         let mut full = Vec::new();
         for agent in crate::chats::fallbacks(self.own.agent) {
-            match plan_full(usage.iter().find(|usage| usage.agent == agent), now) {
+            match plan_full(usage.iter().find(|usage| usage.agent == agent), self.now) {
                 Some(why) => full.push(why),
                 None => {
                     return Ok(Ok(Self {
+                        now: self.now,
                         refusals: self.refusals,
                         own: self.own.clone(),
                         other: Some(crate::chats::agent_choice(d, agent)?),
@@ -236,20 +238,25 @@ impl<'a> Turn<'a> {
         refusals.find(|refusal| refusal.agent == agent && refusal.covers(item))
     }
 
-    /// Whether `item`, which the pass's agent refused, is given up at `now`: another agent refused
-    /// it too, or none could read it in time.
-    pub(super) fn gives_up(&self, item: &Item, now: DateTime<Utc>) -> bool {
-        let late = stamp(now - chrono::Duration::days(WAIT_DAYS));
-        let mut refusals = self.refusals.iter().filter(|refusal| refusal.covers(item));
-        refusals.any(|refusal| refusal.agent != self.own.agent.as_str() || refusal.at < late)
+    /// Up to which event `item`, which the pass's agent refused, is given up: what another agent
+    /// refused too, or all of it when none could read it in time.
+    pub(super) fn given_up(&self, item: &Item) -> Option<i64> {
+        let own = self.refused(item)?;
+        if own.at < stamp(self.now - chrono::Duration::days(WAIT_DAYS)) {
+            return Some(own.item.seq);
+        }
+        let others = self
+            .refusals
+            .iter()
+            .filter(|refusal| refusal.agent != self.own.agent.as_str() && refusal.covers(item));
+        others
+            .map(|refusal| refusal.item.seq.min(own.item.seq))
+            .max()
     }
 
     /// Whether `item` is for the agent whose turn it is.
     pub(super) fn reads(&self, item: &Item) -> bool {
-        match &self.other {
-            None => self.refused(item).is_none(),
-            Some(other) => self.refused(item).is_some() && self.refused_by(other, item).is_none(),
-        }
+        self.refused(item).is_some() != self.is_own() && self.given_up(item).is_none()
     }
 
     pub(super) fn is_own(&self) -> bool {
@@ -263,20 +270,19 @@ impl<'a> Turn<'a> {
         &self,
         d: &Arc<Daemon>,
         reading: &Reading<'_>,
-        now: DateTime<Utc>,
         calls: &mut Calls,
     ) -> Result<Asked> {
-        let asked = self.send(d, reading, now, calls).await?;
+        let asked = self.send(d, reading, calls).await?;
         let (Asked::Refused(why), true) = (&asked, self.is_own()) else {
             return Ok(asked);
         };
         tracing::info!(repo = reading.repo, why, "the pass's agent refuses to read");
-        match self.other(d, now, calls).await? {
+        match self.other(d, calls).await? {
             // As the pass's agent it once was, maybe: the next pass gives it the rest.
             Ok(other) if other.refused_any(&reading.items) => {
                 Ok(Asked::PutOff("it refused part of it before".into()))
             }
-            Ok(other) => other.send(d, reading, now, calls).await,
+            Ok(other) => other.send(d, reading, calls).await,
             Err(why) => Ok(Asked::PutOff(why)),
         }
     }
@@ -296,7 +302,6 @@ impl<'a> Turn<'a> {
         &self,
         d: &Arc<Daemon>,
         reading: &Reading<'_>,
-        now: DateTime<Utc>,
         calls: &mut Calls,
     ) -> Result<Asked> {
         let reader = self.reader();
@@ -330,7 +335,7 @@ impl<'a> Turn<'a> {
             },
             Ok(Err(Error::Refused(why))) => {
                 d.store
-                    .add_memory_refusals(repo, reader.agent, &reading.items, now)?;
+                    .add_memory_refusals(repo, reader.agent, &reading.items, self.now)?;
                 return Ok(Asked::Refused(why));
             }
             // The sidecar says why the agent gave nothing, or the sidecar itself is gone.
@@ -497,14 +502,16 @@ mod tests {
             doc["daily_review"]["agent"] = toml_edit::value("codex");
         };
         f.d.settings.update(codex).unwrap();
+        f.say("scan", "user_message", "How web deploys.", noon());
         said(&f, "other", "A fact.", 4);
         pass(&f.d, "web", days(1)).await.unwrap();
         assert_eq!(f.readers(), ["claude", "codex"]);
         assert!(f.requests_contain(1, "port scan"), "it never refused it");
-        // Refused by both: given up. The rest of that request is the other agent's.
+        // What both refused is given up. The rest of that request is the other agent's.
         pass(&f.d, "web", days(2)).await.unwrap();
         assert_eq!(f.readers(), ["claude", "codex", "claude"]);
-        assert!(f.requests_contain(2, "A fact.") && !f.requests_contain(2, "port scan"));
+        assert!(!f.requests_contain(2, "port scan"));
+        assert!(f.requests_contain(2, "A fact.") && f.requests_contain(2, "How web deploys."));
         pass(&f.d, "web", days(3)).await.unwrap();
         assert_eq!(f.asks().len(), 3, "nothing is left to read");
     }

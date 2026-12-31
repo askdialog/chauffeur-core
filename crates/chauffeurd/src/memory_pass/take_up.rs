@@ -705,7 +705,7 @@ async fn step(
     .map_err(|error| Error::Internal(error.into()))??;
     let reads = d.store.take_up_reads(repo)?;
     let refusals = d.store.memory_refusals(repo)?;
-    let mut turn = Turn::own(d, &refusals)?;
+    let mut turn = Turn::own(d, &refusals, now)?;
     let notes_of = |refused: bool| {
         old_notes(&d.store, &holders, &owners, &reads, &|item| {
             turn.refused(item).is_some() == refused
@@ -771,10 +771,10 @@ async fn step(
         let (notes, unreadable) = notes_of(true)?;
         let (lost_notes, notes): (Vec<OldNote>, Vec<OldNote>) = notes
             .into_iter()
-            .partition(|note| turn.gives_up(&note.item, now));
+            .partition(|note| turn.given_up(&note.item).is_some());
         let (lost, refused): (Vec<Old>, Vec<Old>) = refused
             .into_iter()
-            .partition(|old| turn.gives_up(&old.item, now));
+            .partition(|old| turn.given_up(&old.item).is_some());
         let lost: Vec<Item> = (lost_notes.into_iter().map(|note| note.item))
             .chain(lost.into_iter().map(|old| old.item))
             .collect();
@@ -787,7 +787,7 @@ async fn step(
             if calls.left == 0 {
                 return Ok(Step::Later);
             }
-            turn = match turn.other(d, now, calls).await? {
+            turn = match turn.other(d, calls).await? {
                 Ok(other) => other,
                 Err(why) => return Ok(put_off(&turn, &why)),
             };
@@ -840,7 +840,7 @@ async fn step(
     };
     // The daemon stops, or the writes were turned off meanwhile: what was sent is sent again
     // next time, as the night's pass does; with no answer, the night's calls stop all the same.
-    let asked = turn.ask(d, &reading, now, calls).await?;
+    let asked = turn.ask(d, &reading, calls).await?;
     let items = reading.items;
     let answer = match asked {
         Asked::Interrupted => return Ok(Step::Called),
