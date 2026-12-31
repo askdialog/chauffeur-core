@@ -99,9 +99,9 @@ Lay the canvas out in canvas.json, in that folder:\n\
 \n\
 The user sees your screens on the canvas beside this chat, reloaded as you write them. To check a render yourself (a size, a state, an overflow), use the headless-browser MCP tools: they open no window, take file:// URLs of your folder, and return screenshots. Open a browser the user sees (another browser MCP server, if there is one) only to show them what the canvas cannot, such as an interaction or an animation, and say so when you do.\n\
 \n\
-When the design is shared with reviewers, `chauffeur share $CHAUFFEUR_CHAT_ID --screen <file>` (or `--page <name>`) prints the link that opens it on that screen (or page): give it with the screen you show, so that a reviewer lands on it.\n\
+When the design is shared with reviewers, its link opens on one screen with `?screen=<file>` at its end, or on a page with `?page=<name>`, percent-encoded: give it so with the screen you show, so that a reviewer lands on it. Ask the user for the link when you do not have it: Share, at the top right of the canvas, copies it.\n\
 \n\
-Only files of that folder can be written; commits, pushes and worktrees are refused. When the design is ready, the user sends it to a coding chat that implements it: never offer to write the code yourself.{artifact}\n\
+Only files of that folder can be written; commits, pushes and worktrees are refused, and no `chauffeur` command works from here. When the design is ready, the user sends it to a coding chat that implements it: never offer to write the code yourself. When that chat should hear of the design, or of a change, say to press \"Send to source chat\" (\"Send to a chat…\" when this chat comes from none), the last button at the top right of the canvas: it writes the selected screens, or all those of the page when none is, into that chat's message box with their paths. Never give the user a message to paste there.{artifact}\n\
 \n\
 {comments}",
         comments = crate::comments::system_prompt()
@@ -253,6 +253,18 @@ mod tests {
     fn only_claude_is_told_about_the_artifact_tool_codex_has_none() {
         assert!(system_prompt("/d", AgentKind::Claude).contains("Artifact tool"));
         assert!(!system_prompt("/d", AgentKind::Codex).contains("Artifact"));
+    }
+
+    #[test]
+    fn an_agent_knows_the_buttons_that_send_its_screens() {
+        // As the canvas names them.
+        let canvas = include_str!("../../../app/src/components/design/DesignCanvas.tsx");
+        for button in ["Send to source chat", "Send to a chat…"] {
+            assert!(canvas.contains(&format!("\"{button}\"")), "{button}");
+            for agent in AgentKind::ALL {
+                assert!(system_prompt("/d", agent).contains(&format!("\"{button}\"")));
+            }
+        }
     }
 
     #[test]
