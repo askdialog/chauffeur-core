@@ -8,11 +8,11 @@ import { DesignFollowControls, useDesignFollow } from "@/components/design/Desig
 import { useCanvasFollowView } from "@/components/design/useCanvasFollowView";
 import { followPeers, useViewportPublication } from "@/components/design/useViewportPublication";
 import type { DesignParticipant, DesignViewport, CanvasResult, CommentAuthor, DesignComment, FromReviewer, Mention, ShareSnapshot, ToReviewer } from "@chauffeur/protocol";
-import { ArrowLeft, AtSign, Copy, Download, Lock, LogOut, Mail, MessageSquarePlus, MessageSquareText, Play, Scan, UserRound, Users, X } from "lucide-react";
+import { ArrowLeft, AtSign, Copy, Download, EyeOff, Lock, LogOut, Mail, MessageSquarePlus, MessageSquareText, Play, Scan, UserRound, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { canvasTarget, layoutCanvas, noScreens, pageSections, percent, presentOrder, ZOOM_STEPS } from "@/lib/canvas";
 import { CopyCanvasLink } from "@/components/design/CopyCanvasLink";
-import { counts as commentCounts, type Draft, type Thread, threadsOf } from "@/lib/comments";
+import { counts as commentCounts, type Draft, pinsToDraw, type Thread, threadsOf } from "@/lib/comments";
 import { mentions as mentionsMe, threadParam, unreadThreads } from "@/lib/mentions";
 import { errorMessage } from "@/lib/rpc";
 import { flashFor, initials, liveLabel, noAccessText, refusalText, sharedWithYou, shareIdOf, signInTokenOf, socketUrl } from "@/lib/sharePage";
@@ -844,10 +844,12 @@ function OpenShare({
   // --- comments ---
   const threads = useMemo(() => threadsOf(live.comments), [live.comments]);
   const counts = useMemo(() => commentCounts(live.comments), [live.comments]);
-  const { onFrame, onOverlayFrame, pins, stale, elementUnder } = usePins(threads);
+  const { onFrame, onOverlayFrame, pins: allPins, stale, elementUnder } = usePins(threads);
   const [commentMode, setCommentMode] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [openThread, setOpenThread] = useState<string | null>(null);
+  const [pinsHidden, setPinsHidden] = useState(false);
+  const pins = useMemo(() => pinsToDraw(allPins, pinsHidden, openThread), [allPins, pinsHidden, openThread]);
   const [panel, setPanel] = useState(false);
   const [questionsOpen, setQuestionsOpen] = useState(false);
   const questionsButton = useRef<HTMLButtonElement>(null);
@@ -1092,7 +1094,7 @@ function OpenShare({
     unread: unreadSet,
     focus: focusThread,
   };
-  if (mobile && !fileName) return <MobileReview key={`${id}:${me.email}`} snapshotEpoch={snapshotEpoch} onReconnect={() => socket.current?.close()} id={id} title={first.title} owner={first.owner.name} me={me} canvas={live.canvas} comments={live.comments} online={live.online} lastPushAt={live.lastPushAt} connected={connected} say={say} serviceError={toast} pins={pins} stale={stale} onFrame={onFrame} elementUnder={elementUnder} mentionSetup={{ ...mentionSetup, canInvite: false }} unreadThreads={unread} onSeen={markSeen} />;
+  if (mobile && !fileName) return <MobileReview key={`${id}:${me.email}`} snapshotEpoch={snapshotEpoch} onReconnect={() => socket.current?.close()} id={id} title={first.title} owner={first.owner.name} me={me} canvas={live.canvas} comments={live.comments} online={live.online} lastPushAt={live.lastPushAt} connected={connected} say={say} serviceError={toast} pins={allPins} stale={stale} onFrame={onFrame} elementUnder={elementUnder} mentionSetup={{ ...mentionSetup, canInvite: false }} unreadThreads={unread} onSeen={markSeen} />;
 
 
   return (
@@ -1302,8 +1304,8 @@ function OpenShare({
             follow.navigate();
             if (questionsOpen) closeQuestions();
             setPanel((on) => !on);
-          }} title="The comments, by screen" aria-pressed={panel} data-testid="canvas-comments">
-            <MessageSquareText size={12} /> <span className="hidden @[640px]:inline">Comments</span>
+          }} title={`The comments, by screen${pinsHidden ? " (hidden on the screens)" : ""}`} aria-pressed={panel} data-testid="canvas-comments">
+            {pinsHidden ? <EyeOff size={12} /> : <MessageSquareText size={12} />} <span className="hidden @[640px]:inline">Comments</span>
             {counts.open > 0 && <span className="rounded-full bg-accent/15 px-1 text-[10.5px] text-accent">{counts.open}</span>}
           </Button>
           <QuestionsButton open={questionsOpen} onClick={toggleQuestions} buttonRef={questionsButton} />
@@ -1358,8 +1360,10 @@ function OpenShare({
               busy={false}
               error={null}
               filter={filter}
+              hidden={pinsHidden}
               labelOf={labelOf}
               onFilter={setFilter}
+              onHide={setPinsHidden}
               onOpen={showThread}
               onResolve={(threadId, resolved) => say({ type: "resolve", id: threadId, resolved })}
               onClose={() => setPanel(false)}

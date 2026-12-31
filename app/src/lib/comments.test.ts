@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CanvasScreen, DesignComment } from "@chauffeur/protocol";
 import { layoutCanvas, rowTop, type ShownSection } from "./canvas";
-import { canChange, commentView, counts, isStale, keepMessage, mergeFound, parseCaptureReply, pinsOf, placeOf, POPOVER_GAP, popoverAnchor, selectorsToCheck, THREAD_WIDTH, threadsOf, withCapture } from "./comments";
+import { canChange, commentView, counts, isStale, keepMessage, mergeFound, parseCaptureReply, pinsOf, pinsToDraw, placeOf, POPOVER_GAP, popoverAnchor, selectorsToCheck, THREAD_WIDTH, threadsOf, withCapture } from "./comments";
 
 const me = { name: "Alice", email: "alice@example.com" };
 const bob = { name: "Bob", email: "bob@example.com" };
@@ -77,6 +77,15 @@ describe("pins", () => {
     ]);
     expect(pinsOf(threads, "b/gone.html", null)).toEqual([]);
     expect(pinsOf(threadsOf([comment("w", { screen: "c.html" })]), "c.html", null)[0]).toMatchObject({ x: 0, y: 0, whole: true });
+  });
+
+  test("hidden, only the open thread's is drawn", () => {
+    const threads = threadsOf(comments);
+    const pins = { "a/hover.html": pinsOf(threads, "a/hover.html", null) };
+    const drawn = (hidden: boolean, open: string | null) => pinsToDraw(pins, hidden, open)["a/hover.html"]!.map((pin) => pin.thread.comment.id);
+    expect(drawn(false, "t3")).toEqual(["t1", "t3", "t4"]);
+    expect(drawn(true, null)).toEqual([]);
+    expect(drawn(true, "t3")).toEqual(["t3"]);
   });
 
   test("a pin is stale once its element is no longer found", () => {
