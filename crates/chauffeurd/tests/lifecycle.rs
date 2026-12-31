@@ -9062,8 +9062,8 @@ async fn the_sidebar_shows_a_change_the_header_read_just_before() {
     use serde_json::json;
     let f = fixture(47670);
     let d = &f.daemon;
-    // A fake `gh`: `pr list --head <head>` answers with `<repo>.head.json`, the open PRs of the
-    // repo with `<repo>.open.json`; an empty list without them.
+    // A fake `gh`: `pr list --head <head>` answers with `<repo>.head.json`, an empty list without it;
+    // asked for the PR known to be open, in repo-a, it answers with `open.json`.
     let bin = f.root.join("bin");
     let answers = f.root.join("gh-answers");
     std::fs::create_dir_all(&bin).unwrap();
@@ -9075,7 +9075,8 @@ async fn the_sidebar_shows_a_change_the_header_read_just_before() {
             r#"repo=$(basename "$PWD")
 case "$1 $2 $3" in
   "pr list --head") file="{answers}/$repo.head.json" ;;
-  "pr list --state") file="{answers}/$repo.open.json" ;;
+  "api graphql"*) file="{answers}/open.json" ;;
+  "repo view"*) echo '{{"url":"https://github.com/acme/repo-a"}}'; exit 0 ;;
   *) exit 1 ;;
 esac
 if [ -f "$file" ]; then cat "$file"; else echo '[]'; fi"#,
@@ -9096,15 +9097,16 @@ if [ -f "$file" ]; then cat "$file"; else echo '[]'; fi"#,
         .unwrap()
         .workspace;
     let checks = |conclusion: &str| {
-        let pr = json!([{
+        let pr = json!({
             "number": 7, "baseRefName": "main", "url": "https://example.com/pull/7",
             "state": "OPEN", "title": "Checks", "isDraft": false,
             "statusCheckRollup": [{"conclusion": conclusion}],
             "reviewDecision": "", "mergeable": "MERGEABLE",
             "headRefName": "tester/checks", "isCrossRepository": false,
-        }]);
-        std::fs::write(answers.join("repo-a.head.json"), pr.to_string()).unwrap();
-        std::fs::write(answers.join("repo-a.open.json"), pr.to_string()).unwrap();
+        });
+        let open = json!({"data": {"q0": {"pullRequest": pr}}});
+        std::fs::write(answers.join("open.json"), open.to_string()).unwrap();
+        std::fs::write(answers.join("repo-a.head.json"), json!([pr]).to_string()).unwrap();
     };
     let shown = |prs: Vec<chauffeur_protocol::client::WorkspacePrs>| {
         prs.into_iter()
@@ -9328,13 +9330,9 @@ async fn a_merged_pull_request_is_told_to_its_workspace_s_chat_and_to_its_parent
         "gh",
         &format!(
             r#"case "$(basename "$PWD") $1 $2 $3 $4" in
-  "repo-a pr list --state open")
-    echo list >> '{state}.calls'
-    case "$(cat '{state}')" in
-      OPEN) echo '[{{"number":7}}]' ;;
-      ERROR) exit 1 ;;
-      *) echo '[]' ;;
-    esac ;;
+  *" api graphql "*) echo asked >> '{state}.calls'; [ "$(cat '{state}')" = ERROR ] && exit 1
+    printf '{{"data":{{"q0":{{"pullRequest":{{"number":7,"state":"%s"}}}}}}}}' "$(cat '{state}')" ;;
+  "repo-a repo view "*) echo '{{"url":"https://github.com/acme/repo-a"}}' ;;
   "repo-a pr list --head "*child*) echo read >> '{state}.calls'; printf '[{{"number":7,"baseRefName":"main","url":"https://example.com/pull/7","state":"%s","title":"Child","isDraft":false,"statusCheckRollup":[],"reviewDecision":"","mergeable":"UNKNOWN","headRefName":"%s","isCrossRepository":false}}]' "$(cat '{state}')" "$4" ;;
   *" pr list"*) echo '[]' ;;
   *) exit 1 ;;
@@ -9391,7 +9389,7 @@ esac"#,
     chauffeurd::merged_prs::check_open(d).await.unwrap();
     std::fs::write(&state, "ERROR").unwrap();
     chauffeurd::merged_prs::check_open(d).await.unwrap();
-    assert_eq!(calls(), "read\nlist\nlist\n", "still open or unavailable");
+    assert_eq!(calls(), "read\nasked\nasked\n", "still open or unavailable");
 
     std::fs::write(&state, "MERGED").unwrap();
     // No sidebar or workspace refresh after the merge.
@@ -9447,11 +9445,13 @@ async fn a_pull_request_that_starts_conflicting_is_told_once_to_the_chat_that_op
         &bin,
         "gh",
         &format!(
-            r#"case "$(basename "$PWD")" in repo-a) n=7 ;; repo-b) n=8 ;; *) exit 1 ;; esac
-pr='"number":'$n',"baseRefName":"main","url":"https://example.com/pull/'$n'","mergeable":"'$(cat '{mergeable}')'"'
+            r#"pr() {{ echo '"number":'$1',"state":"OPEN","baseRefName":"main","url":"https://example.com/pull/'$1'","mergeable":"'$(cat '{mergeable}')'"'; }}
+[ "$2" = graphql ] && echo "{{\"data\":{{\"q0\":{{\"pullRequest\":{{$(pr 7)}}}},\"q1\":{{\"pullRequest\":{{$(pr 8)}}}}}}}}" && exit 0
+repo=$(basename "$PWD")
+case "$repo" in repo-a) n=7 ;; repo-b) n=8 ;; *) exit 1 ;; esac
 case "$1 $2 $3 $4" in
-  "pr list --state open") echo "[{{$pr}}]" ;;
-  "pr list --head "*conflicts*) echo "[{{$pr,\"state\":\"OPEN\",\"title\":\"Count discounts\",\"isDraft\":false,\"statusCheckRollup\":[],\"reviewDecision\":\"\",\"headRefName\":\"$4\",\"isCrossRepository\":false}}]" ;;
+  "repo view"*) echo '{{"url":"https://github.com/acme/'$repo'"}}' ;;
+  "pr list --head "*conflicts*) echo "[{{$(pr $n),\"title\":\"Count discounts\",\"isDraft\":false,\"statusCheckRollup\":[],\"reviewDecision\":\"\",\"headRefName\":\"$4\",\"isCrossRepository\":false}}]" ;;
   "pr list"*) echo '[]' ;;
   *) exit 1 ;;
 esac"#,
