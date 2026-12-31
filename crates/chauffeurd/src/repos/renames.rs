@@ -33,7 +33,7 @@ const LATELY: Duration = Duration::from_secs(60);
 
 /// Where the store keeps repos' short names, in a column `repo`.
 const TABLES: &str = "worktrees memory_given memory_notes_written memory_pass_reads \
-    memory_take_up_reads memory_take_up_tries memory_take_up failed_setups";
+    memory_refusals memory_take_up_reads memory_take_up_tries memory_take_up failed_setups";
 /// The JSON it keeps of pull requests as `name#number`, in lists and as keys.
 const PULL_REQUESTS: &str =
     "kv WHERE key GLOB 'merged_prs.states.*' OR key GLOB 'pr_conflicts.clear.*'";

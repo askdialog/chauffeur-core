@@ -16,7 +16,7 @@
 //! plan's usage is past what it leaves to the user, or at the first call that gets no answer; it
 //! resumes where it stopped, and once a repo is done it is never taken up again. Only a call the
 //! model answered counts what it read as read: one that got no answer leaves it to read again, up
-//! to `TRIES` times.
+//! to `TRIES` times, and what the pass's agent refuses to read waits for another (`readers`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,10 +28,10 @@ use chrono::{DateTime, Local, Utc};
 use rusqlite::{OptionalExtension, params};
 
 use super::apply::{self, Operation, Source};
+use super::readers::{Asked, Calls, Item, Reading, Turn};
 use super::{
-    Asked, CONVERSATION_CHARS, Fresh, Holder, NOTE_CHARS, Part, SINCE, ask, data, folder_ids,
-    folders, memory_section, operations, over, pass_agent, shares_a_folder, source, what_goes,
-    write,
+    CONVERSATION_CHARS, Fresh, Holder, NOTE_CHARS, Part, SINCE, data, folder_ids, folders,
+    memory_section, operations, over, shares_a_folder, source, what_goes, write,
 };
 use crate::memory_notes::{self, Repo};
 use crate::store::{Store, now as stamp};
@@ -63,10 +63,9 @@ const REPAIRED: &str = "memory_take_up.repaired_no_answer";
 struct Old {
     /// Where it stands now, as `over` reads it.
     fresh: Fresh,
-    /// Its last event before the 60 days, and before the pass first ran: what is read lies
-    /// between.
-    after: i64,
-    until: i64,
+    /// What is read of it: past its last event before the 60 days, up to its last one before the
+    /// pass first ran.
+    item: Item,
 }
 
 impl Store {
@@ -104,8 +103,11 @@ impl Store {
                         workspace_state: r.get(3)?,
                         last_activity: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
                     },
-                    after: r.get(5)?,
-                    until: r.get(6)?,
+                    item: Item {
+                        id: r.get(0)?,
+                        after: r.get(5)?,
+                        seq: r.get(6)?,
+                    },
                 })
             })?
             .collect()
@@ -197,8 +199,7 @@ impl Store {
         Ok(())
     }
 
-    /// The conversations taken up for `repo`: not those given up after `TRIES` calls without an
-    /// answer, which no model read.
+    /// The conversations taken up for `repo`: not those given up, which no model read.
     fn take_up_conversations_read(&self, repo: &str) -> Result<u32> {
         self.with(|c| {
             c.query_row(
@@ -209,6 +210,18 @@ impl Store {
                 |r| r.get(0),
             )
         })
+    }
+
+    /// Gives `item` of `repo` up: recorded as read, though no model read it.
+    fn give_up_take_up(&self, repo: &str, item: &str) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO memory_take_up_tries (repo, item, tries, at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (repo, item) DO UPDATE SET tries = MAX(tries, excluded.tries)",
+                params![repo, item, TRIES, stamp()],
+            )
+        })?;
+        self.set_take_up_read(repo, item)
     }
 
     /// One more call without an answer for `item` of `repo`: how many it has been in now.
@@ -282,6 +295,8 @@ enum Step {
     Later,
     /// Only conversations not over yet are left, or nothing can be done tonight.
     Waiting,
+    /// Only what the pass's agent refused to read is left, and no other can read it now: why.
+    PutOff(String),
     /// The plan's usage is past what the take-up may spend: why.
     Stopped(String),
     /// A call was made and got no answer: why. What it was to read is read again later.
@@ -342,7 +357,8 @@ async fn night_within(
             repos.push(repo);
         }
     }
-    let mut calls = 0;
+    let mut calls = Calls::of_take_up(if stopped.is_some() { 0 } else { most });
+    let mut put_off = None;
     // After a stop for the plan or a call with no answer, no more calls, but what needs none (old
     // notes about one repo, conversations with nothing to say, repos with nothing left) goes on.
     while !repos.is_empty() {
@@ -351,35 +367,31 @@ async fn night_within(
             if d.shutdown.is_cancelled() {
                 return Ok(());
             }
-            match step(d, &repo, &since, now, calls < most && stopped.is_none()).await {
-                Ok(Step::Called) => {
-                    calls += 1;
-                    again.push(repo);
-                }
-                Ok(Step::Read) => again.push(repo),
+            match step(d, &repo, &since, now, &mut calls).await {
+                Ok(Step::Called | Step::Read) => again.push(repo),
                 Ok(Step::Later) if stopped.is_none() => {
                     stopped = Some(format!("its {most} calls a night were made"));
                 }
                 Ok(Step::Done | Step::Later | Step::Waiting) => {}
+                Ok(Step::PutOff(why)) => put_off = Some(why),
                 Ok(Step::Stopped(why)) => {
                     tracing::info!(why, "the memory stopped taking up what was learned before");
                     stopped = Some(why);
+                    calls.left = 0;
                 }
                 Ok(Step::NoAnswer(why)) => {
-                    calls += 1;
                     again.push(repo);
                     stopped = Some(why);
+                    calls.left = 0;
                 }
                 Err(error) => {
-                    // Counted: the call may have been made before the error.
-                    calls += 1;
                     tracing::warn!(%error, repo, "the memory did not take up what the repo learned before");
                 }
             }
         }
         repos = again;
     }
-    match &stopped {
+    match &stopped.or(put_off) {
         Some(why) => d.store.kv_set(STOPPED, why)?,
         None => d.store.kv_delete(STOPPED)?,
     }
@@ -452,20 +464,27 @@ pub(crate) fn progress(d: &Daemon) -> Result<Option<MemoryTakeUp>> {
         .and_then(|json| serde_json::from_str(&json).ok()))
 }
 
-/// Why the plan leaves no room for a take-up call now, from `usage` of the pass's agent: signed
-/// out, no plan limits to pace it by (an API key is billed by use), limits that could not be
-/// read, or a window used past what the take-up leaves to the user. None when there is room.
+/// Why the plan leaves no room for a call now, from `usage` of the take-up's agent, or of another
+/// that would read what the pass's agent refuses: not known to be signed in, no plan limits to
+/// pace it by (an API key is billed by use), limits that could not be read, or a window used past
+/// what is left to the user. None when there is room.
 pub(crate) fn plan_full(usage: Option<&AgentUsage>, now: DateTime<Utc>) -> Option<String> {
     let Some(usage) = usage else {
         return Some("the plan's limits could not be read".into());
     };
     let name = usage.agent.display_name();
+    if usage.not_installed.is_some() {
+        return Some(format!("{name} is not installed"));
+    }
     if usage.account == AccountStatus::SignedOut {
         return Some(format!("{name} is signed out"));
     }
     // The last reading stays when a new one fails: what is used now is not known.
     if usage.error.is_some() {
         return Some(format!("{name}'s plan limits could not be read"));
+    }
+    if usage.account == AccountStatus::Unknown {
+        return Some(format!("{name} is not known to be signed in"));
     }
     // A plan whose limits come back empty: Claude Code says so when it cannot reach them now.
     if usage.windows.is_empty() && usage.plan.is_some() {
@@ -501,21 +520,22 @@ pub(crate) fn plan_full(usage: Option<&AgentUsage>, now: DateTime<Utc>) -> Optio
         };
         (window.used_percent >= most).then(|| {
             format!(
-                "{name} has used {:.0}% of its {} limit, past the {most:.0}% the take-up may reach",
+                "{name} has used {:.0}% of its {} limit, past the {most:.0}% the memory may reach",
                 window.used_percent, window.label
             )
         })
     })
 }
 
-/// One step over `repo`: the old workspaces' notes about it alone added (no model call), else one
-/// model call over what is left to read, the newest first, when `may_call` and the plan allow it.
+/// One step over `repo`: the old workspaces' notes about it alone added (no model call), else what
+/// is left read, the newest first, when the plan and `calls` allow it: by the pass's agent, then,
+/// once nothing else is left, what that one refused by another.
 async fn step(
     d: &Arc<Daemon>,
     repo: &str,
     since: &str,
     now: DateTime<Utc>,
-    may_call: bool,
+    calls: &mut Calls,
 ) -> Result<Step> {
     let writes_on = |repo: &str| d.settings.get().clone_claude_memory_writes_of(repo);
     if !writes_on(repo) {
@@ -684,7 +704,14 @@ async fn step(
     .await
     .map_err(|error| Error::Internal(error.into()))??;
     let reads = d.store.take_up_reads(repo)?;
-    let (notes, unreadable) = old_notes(&d.store, &holders, &owners, &reads)?;
+    let refusals = d.store.memory_refusals(repo)?;
+    let mut turn = Turn::own(d, &refusals, now)?;
+    let notes_of = |refused: bool| {
+        old_notes(&d.store, &holders, &owners, &reads, &|item| {
+            turn.refused(item).is_some() == refused
+        })
+    };
+    let (notes, mut waiting) = notes_of(false)?;
     let (mut mine_alone, notes): (Vec<OldNote>, Vec<OldNote>) =
         notes.into_iter().partition(|note| note.alone.is_some());
     // What `apply` takes in one go; the rest at the next step.
@@ -723,7 +750,7 @@ async fn step(
         }
         if !applied.retry {
             for note in &mine_alone {
-                d.store.set_take_up_read(repo, &note.item)?;
+                d.store.set_take_up_read(repo, &note.item.id)?;
             }
         }
         for refused in &applied.refused {
@@ -735,43 +762,40 @@ async fn step(
         }
         return Ok(Step::Read);
     }
-    let mut budget = CONVERSATION_CHARS - notes.iter().map(|n| n.size).sum::<usize>();
-    let mut sources: Vec<(Source, String, bool)> = Vec::new();
-    let mut read_now: Vec<String> = notes.iter().map(|n| n.item.clone()).collect();
-    let (mut empty, mut waiting) = (0, unreadable);
-    for old in &olds {
-        // Its end may undo what it says: read once it is over.
-        if !over(&old.fresh, now) {
-            waiting = true;
-            continue;
+    let (refused, olds): (Vec<Old>, Vec<Old>) = olds
+        .into_iter()
+        .partition(|old| turn.refused(&old.item).is_some());
+    let mut batch = gather(d, repo, &holders, notes, &olds, now)?;
+    waiting |= batch.waiting;
+    if batch.items.is_empty() && !batch.read {
+        let (notes, unreadable) = notes_of(true)?;
+        let (lost_notes, notes): (Vec<OldNote>, Vec<OldNote>) = notes
+            .into_iter()
+            .partition(|note| turn.given_up(&note.item).is_some());
+        let (lost, refused): (Vec<Old>, Vec<Old>) = refused
+            .into_iter()
+            .partition(|old| turn.given_up(&old.item).is_some());
+        let lost: Vec<Item> = (lost_notes.into_iter().map(|note| note.item))
+            .chain(lost.into_iter().map(|old| old.item))
+            .collect();
+        if !lost.is_empty() {
+            give_up(d, repo, &lost, "no other agent could read it in time")?;
         }
-        let Some(holder) = holders.get(&old.fresh.workspace) else {
-            continue;
-        };
-        match source(
-            &d.store,
-            holder,
-            &old.fresh.chat,
-            old.after,
-            old.until,
-            Part::Before,
-            sources.len(),
-            &mut budget,
-        )? {
-            Some(Some(source)) => {
-                sources.push(source);
-                read_now.push(old.fresh.chat.clone());
+        let late = gather(d, repo, &holders, notes, &refused, now)?;
+        waiting |= unreadable || late.waiting;
+        if !late.items.is_empty() {
+            if calls.left == 0 {
+                return Ok(Step::Later);
             }
-            Some(None) => {
-                d.store.set_take_up_read(repo, &old.fresh.chat)?;
-                empty += 1;
-            }
-            // The newest first: an older one does not go before it.
-            None => break,
+            turn = match turn.other(d, calls).await? {
+                Ok(other) => other,
+                Err(why) => return Ok(put_off(&turn, &why)),
+            };
+            batch = late;
         }
     }
-    if sources.is_empty() && notes.is_empty() {
-        if empty > 0 {
+    if batch.items.is_empty() {
+        if batch.read {
             return Ok(Step::Read);
         }
         if waiting {
@@ -784,14 +808,22 @@ async fn step(
         );
         return Ok(Step::Done);
     }
-    if !may_call {
+    if calls.left == 0 {
         return Ok(Step::Later);
     }
-    let usage = d.usage.get(d, true).await;
-    let agent = pass_agent(d)?;
-    if let Some(why) = plan_full(usage.iter().find(|u| u.agent == agent), now) {
-        return Ok(Step::Stopped(why));
+    if turn.is_own() {
+        let usage = d.usage.get(d, true).await;
+        let own = usage.iter().find(|u| u.agent == turn.own.agent);
+        if let Some(why) = plan_full(own, now) {
+            return Ok(Step::Stopped(why));
+        }
     }
+    let Batch {
+        notes,
+        sources,
+        items,
+        ..
+    } = batch;
     let request = request(
         repo,
         &date,
@@ -801,19 +833,32 @@ async fn step(
         &notes,
         &sources,
     );
-    // From here on the call is made: whatever follows, it counts against the night's calls.
+    let reading = Reading {
+        repo,
+        items,
+        request,
+    };
     // The daemon stops, or the writes were turned off meanwhile: what was sent is sent again
     // next time, as the night's pass does; with no answer, the night's calls stop all the same.
-    let answer = match ask(d, request).await? {
-        Asked::Stopping => return Ok(Step::Called),
+    let asked = turn.ask(d, &reading, calls).await?;
+    let items = reading.items;
+    let answer = match asked {
+        Asked::Interrupted => return Ok(Step::Called),
         Asked::NoAnswer(why) if !writes_on(repo) => return Ok(Step::NoAnswer(why)),
-        Asked::NoAnswer(why) => return unanswered(d, repo, &read_now, why),
+        Asked::NoAnswer(why) => return unanswered(d, repo, &items, why),
+        // The pass's agent goes on with what else is left.
+        Asked::PutOff(_) if turn.is_own() => return Ok(Step::Called),
+        Asked::PutOff(why) => return Ok(put_off(&turn, &why)),
+        Asked::Refused(why) => {
+            give_up(d, repo, &items, &why)?;
+            return Ok(Step::Called);
+        }
         Asked::Answer(_) if !writes_on(repo) => return Ok(Step::Called),
         Asked::Answer(answer) => answer,
     };
     let (operations, instructions) = match operations(&answer) {
         Ok(read) => read,
-        Err(error) => return given_up(d, repo, &read_now, &error.to_string()),
+        Err(error) => return given_up(d, repo, &items, &error.to_string()),
     };
     let mut refused = Vec::new();
     // Only adds: what the night's pass wrote is the night's to check.
@@ -853,7 +898,7 @@ async fn step(
     .await
     {
         Ok(applied) => applied,
-        Err(error) => return given_up(d, repo, &read_now, &error.to_string()),
+        Err(error) => return given_up(d, repo, &items, &error.to_string()),
     };
     if applied.writes_off {
         // Turned off meanwhile: what was read is read again once they are back on, as the
@@ -862,8 +907,8 @@ async fn step(
     }
     // An operation left for next time: what it rests on is read again then.
     if !applied.retry {
-        for item in &read_now {
-            d.store.set_take_up_read(repo, item)?;
+        for item in &items {
+            d.store.set_take_up_read(repo, &item.id)?;
         }
     }
     applied.refused.extend(refused);
@@ -877,7 +922,7 @@ async fn step(
     tracing::info!(
         repo,
         added = applied.added.len(),
-        read = read_now.len(),
+        read = items.len(),
         instructions,
         "the memory took up part of what the repo learned before"
     );
@@ -885,7 +930,7 @@ async fn step(
         &format!("memory_take_up.last.{repo}"),
         &serde_json::json!({
             "at": now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            "read": read_now.len(),
+            "read": items.len(),
             "proposed": proposed,
             "instructions": instructions,
             "applied": applied,
@@ -895,14 +940,95 @@ async fn step(
     Ok(Step::Called)
 }
 
+/// What one call reads: old notes, and the conversations that fit beside them, the newest first.
+struct Batch {
+    notes: Vec<OldNote>,
+    sources: Vec<(Source, String, bool)>,
+    /// Each of these notes and conversations.
+    items: Vec<Item>,
+    /// Conversations with nothing to say were recorded as read.
+    read: bool,
+    /// Others are not over yet.
+    waiting: bool,
+}
+
+fn gather(
+    d: &Daemon,
+    repo: &str,
+    holders: &BTreeMap<String, Holder>,
+    notes: Vec<OldNote>,
+    olds: &[Old],
+    now: DateTime<Utc>,
+) -> Result<Batch> {
+    let mut budget = CONVERSATION_CHARS - notes.iter().map(|n| n.size).sum::<usize>();
+    let mut batch = Batch {
+        items: notes.iter().map(|n| n.item.clone()).collect(),
+        notes,
+        sources: Vec::new(),
+        read: false,
+        waiting: false,
+    };
+    for old in olds {
+        // Its end may undo what it says: read once it is over.
+        if !over(&old.fresh, now) {
+            batch.waiting = true;
+            continue;
+        }
+        let Some(holder) = holders.get(&old.fresh.workspace) else {
+            continue;
+        };
+        match source(
+            &d.store,
+            holder,
+            &old.item,
+            Part::Before,
+            batch.sources.len(),
+            &mut budget,
+        )? {
+            Some(Some(source)) => {
+                batch.sources.push(source);
+                batch.items.push(old.item.clone());
+            }
+            Some(None) => {
+                d.store.set_take_up_read(repo, &old.item.id)?;
+                batch.read = true;
+            }
+            // The newest first: an older one does not go before it.
+            None => break,
+        }
+    }
+    Ok(batch)
+}
+
+fn put_off(turn: &Turn<'_>, why: &str) -> Step {
+    let agent = turn.own.agent.display_name();
+    Step::PutOff(format!(
+        "what {agent} refuses to read waits for another agent: {why}"
+    ))
+}
+
+/// What no agent reads is recorded as read, but not counted so.
+fn give_up(d: &Daemon, repo: &str, items: &[Item], why: &str) -> Result<()> {
+    tracing::warn!(
+        repo,
+        why,
+        items = items.len(),
+        "the take-up gives up what no agent reads"
+    );
+    for item in items {
+        d.store.give_up_take_up(repo, &item.id)?;
+    }
+    Ok(())
+}
+
 /// A call made that got no answer: nothing the model read, so nothing is recorded as read, and
 /// what it held is read again on a later night; each is given up, recorded as read, once it has
 /// been in `TRIES` such calls, so that one that always fails does not keep its repo open.
-fn unanswered(d: &Daemon, repo: &str, items: &[String], why: String) -> Result<Step> {
+fn unanswered(d: &Daemon, repo: &str, items: &[Item], why: String) -> Result<Step> {
     let mut given_up = 0;
     for item in items {
-        if d.store.add_take_up_try(repo, item)? >= TRIES {
-            d.store.set_take_up_read(repo, item)?;
+        if d.store.add_take_up_try(repo, &item.id)? >= TRIES {
+            d.store.set_take_up_read(repo, &item.id)?;
             given_up += 1;
         }
     }
@@ -919,7 +1045,7 @@ fn unanswered(d: &Daemon, repo: &str, items: &[String], why: String) -> Result<S
 /// A call the model answered whose answer could not be used (not operations, a write that
 /// failed): what it read is recorded as read all the same, so that the plan is never spent twice
 /// on it. What it would have added is lost.
-fn given_up(d: &Daemon, repo: &str, items: &[String], why: &str) -> Result<Step> {
+fn given_up(d: &Daemon, repo: &str, items: &[Item], why: &str) -> Result<Step> {
     tracing::warn!(
         repo,
         why,
@@ -927,7 +1053,7 @@ fn given_up(d: &Daemon, repo: &str, items: &[String], why: &str) -> Result<Step>
         "a take-up call gave nothing: what it read is not read again"
     );
     for item in items {
-        d.store.set_take_up_read(repo, item)?;
+        d.store.set_take_up_read(repo, &item.id)?;
     }
     Ok(Step::Called)
 }
@@ -936,8 +1062,7 @@ fn given_up(d: &Daemon, repo: &str, items: &[String], why: &str) -> Result<Step>
 /// is added from.
 struct OldNote {
     source: Source,
-    /// What it is recorded as once read: `note:<path>`.
-    item: String,
+    item: Item,
     text: String,
     file: String,
     saved: String,
@@ -949,14 +1074,15 @@ struct OldNote {
 /// The notes of the memories of `owners` (the workspaces the night's pass never reads) the
 /// take-up adds or gives to the model: facts (`project`, `reference`) not copied to any repo,
 /// nothing like a credential in them, not saved after their workspace was archived (a folder
-/// keyed from a path may hold another's), not read for this repo before; within `NOTES_CHARS`.
-/// One about this repo alone comes with its note; one about another repo alone is not taken.
+/// keyed from a path may hold another's), not read for this repo before, and that `takes` takes;
+/// within `NOTES_CHARS`. One about this repo alone comes with its note; one about another repo alone is not taken.
 /// Also whether a memory folder could not be read.
 fn old_notes(
     store: &Store,
     holders: &BTreeMap<String, Holder>,
     owners: &BTreeMap<String, Option<String>>,
     reads: &HashSet<String>,
+    takes: &dyn Fn(&Item) -> bool,
 ) -> Result<(Vec<OldNote>, bool)> {
     let copied = store.memory_note_sources()?;
     let mut notes: Vec<OldNote> = Vec::new();
@@ -1022,9 +1148,11 @@ fn old_notes(
             .collect();
         for file in files {
             let path = folder.join(&file);
-            let shown = path.display().to_string();
-            let item = format!("note:{shown}");
-            if copied.contains(&shown) || reads.contains(&item) {
+            let item = Item::note(&path);
+            if copied.contains(&path.display().to_string())
+                || reads.contains(&item.id)
+                || !takes(&item)
+            {
                 continue;
             }
             let modified = match std::fs::symlink_metadata(&path).and_then(|meta| meta.modified()) {
@@ -1178,6 +1306,24 @@ mod tests {
             std::fs::remove_dir_all(self.root.join("workspaces").join(id)).unwrap();
         }
 
+        /// A second repo, api, in an old workspace.
+        fn hold_api(&self, id: &str) {
+            let path = self.root.join("workspaces").join(id).join("api");
+            self.d
+                .store
+                .with(|c| {
+                    c.execute(
+                        "INSERT INTO worktrees(id,workspace_id,repo,clone_path,path,branch,base_branch,origin,created_at) VALUES (?1 || '-api',?1,'api',?2,?3,'b','main','workspace','old')",
+                        params![
+                            id,
+                            self.root.join("clones/api").display().to_string(),
+                            path.display().to_string()
+                        ],
+                    )
+                })
+                .unwrap();
+        }
+
         fn requests(&self) -> Vec<String> {
             self.asks()
                 .iter()
@@ -1207,7 +1353,7 @@ mod tests {
         }
 
         /// The memory folder Claude Code kept for a workspace's folder, gone now.
-        fn workspace_memory(&self, id: &str) -> PathBuf {
+        pub(in super::super) fn workspace_memory(&self, id: &str) -> PathBuf {
             let path = self.root.join("workspaces").join(id).display().to_string();
             let key: String = path
                 .chars()
@@ -1275,7 +1421,7 @@ mod tests {
             "project_ci.md",
             "CI runs on every push."
         )]));
-        super::super::pass(&f.d, "web", noon())
+        super::super::tests::pass(&f.d, "web", noon())
             .await
             .unwrap()
             .went();
@@ -1349,7 +1495,9 @@ mod tests {
             noon() - chrono::Duration::hours(5),
         );
         night(&f.d, noon(), None).await.unwrap();
-        super::super::pass(&f.d, "web", noon()).await.unwrap();
+        super::super::tests::pass(&f.d, "web", noon())
+            .await
+            .unwrap();
         let requests = f.requests();
         assert_eq!(requests.len(), 2);
         let (take_up, pass) = (&requests[0], &requests[1]);
@@ -1540,18 +1688,7 @@ mod tests {
     async fn old_workspace_memories_reach_the_repo_by_their_rules_the_rest_goes_to_the_model() {
         let f = fixture("");
         f.old_workspace("two-repos");
-        // A second repo, api, in the same workspace.
-        f.d.store
-            .with(|c| {
-                c.execute(
-                    "INSERT INTO worktrees(id,workspace_id,repo,clone_path,path,branch,base_branch,origin,created_at) VALUES ('two-repos-api','two-repos','api',?1,?2,'b','main','workspace','old')",
-                    params![
-                        f.root.join("clones/api").display().to_string(),
-                        f.root.join("workspaces/two-repos/api").display().to_string()
-                    ],
-                )
-            })
-            .unwrap();
+        f.hold_api("two-repos");
         let folder = f.workspace_memory("two-repos");
         std::fs::create_dir_all(&folder).unwrap();
         let note = |name: &str, kind: &str, body: &str| {
@@ -1851,6 +1988,190 @@ mod tests {
         assert_eq!(f.asks().len(), 1);
         assert!(!f.done());
         assert_eq!(progress(&f.d).unwrap().unwrap().conversations_left, 1);
+    }
+
+    #[tokio::test]
+    async fn what_every_agent_refuses_to_read_is_not_asked_again() {
+        let f = fixture("");
+        f.old_workspace("old");
+        f.say("old", "user_message", "A fact about web.", days_before(1));
+        f.refuse("claude codex", "");
+        night(&f.d, noon(), None).await.unwrap();
+        assert_eq!(f.readers(), ["claude", "codex"]);
+        assert!(f.done());
+        let progress = progress(&f.d).unwrap().unwrap();
+        assert_eq!(progress.stopped, None);
+        assert_eq!(progress.conversations_read, 0, "no model read it");
+    }
+
+    #[tokio::test]
+    async fn a_refusal_at_the_nights_last_call_waits_for_the_next_night() {
+        let f = fixture("");
+        f.old_workspace("old");
+        f.say("old", "user_message", "A fact about web.", days_before(1));
+        f.refuse("claude", "");
+        night_within(&f.d, noon(), 1, None).await.unwrap();
+        assert_eq!(f.readers(), ["claude"]);
+        assert!(!f.done());
+        // The agent that refused is not asked again.
+        night_within(&f.d, noon() + chrono::Duration::days(1), 1, None)
+            .await
+            .unwrap();
+        assert_eq!(f.readers(), ["claude", "codex"]);
+        assert!(f.done());
+        assert_eq!(progress(&f.d).unwrap().unwrap().conversations_read, 1);
+    }
+
+    #[tokio::test]
+    async fn each_agent_s_call_counts_against_the_nights_calls() {
+        let f = fixture("");
+        // Three long conversations: two calls' worth.
+        for (index, id) in ["first", "second", "third"].iter().enumerate() {
+            f.old_workspace(id);
+            let text = format!("{id}: {}", "word ".repeat(24_000));
+            f.say(id, "user_message", &text, days_before(index as i64 + 1));
+        }
+        f.refuse("claude", "");
+        night_within(&f.d, noon(), 3, None).await.unwrap();
+        assert_eq!(f.readers(), ["claude", "codex", "claude"]);
+    }
+
+    #[tokio::test]
+    async fn another_agent_without_room_in_its_plan_is_not_asked_and_the_rest_goes_on() {
+        let f = fixture("");
+        // Two calls' worth: the first two together, then the third.
+        let said = [
+            ("first", "How a port scan works."),
+            ("second", "Something else."),
+            ("third", "A fact about web."),
+        ];
+        for (index, (id, text)) in said.iter().enumerate() {
+            f.old_workspace(id);
+            let text = format!("{text} {}", "word ".repeat(24_000));
+            f.say(id, "user_message", &text, days_before(index as i64 + 1));
+        }
+        f.refuse("claude", "port scan");
+        let week = |used: u32| serde_json::json!({"plan": "pro", "windows": [{"label": "7d", "used_percent": used, "resets_at": null, "window_secs": 604800}]});
+        for (plan, why) in [
+            (week(85), "Codex has used 85% of its 7d limit"),
+            // An API key is billed by use.
+            (
+                serde_json::json!({"windows": []}),
+                "Codex has no plan limits",
+            ),
+            (
+                serde_json::json!({"signed_out": "logged out", "windows": []}),
+                "Codex is signed out",
+            ),
+            (
+                serde_json::json!({"not_installed": "no codex", "windows": []}),
+                "Codex is not installed",
+            ),
+        ] {
+            f.plan_of("codex", plan);
+            night(&f.d, noon(), None).await.unwrap();
+            // The refused ones once, then the older one, by the same agent.
+            assert_eq!(f.readers(), ["claude", "claude"]);
+            assert!(f.requests()[1].contains("A fact about web."));
+            assert!(!f.done());
+            let stopped = progress(&f.d).unwrap().unwrap().stopped.unwrap();
+            assert!(
+                stopped.starts_with("what Claude Code refuses to read waits for another agent: "),
+                "{stopped}"
+            );
+            assert!(stopped.contains(why), "{stopped}");
+        }
+        f.plan_of("codex", week(10));
+        night(&f.d, noon(), None).await.unwrap();
+        assert_eq!(f.readers(), ["claude", "claude", "codex"]);
+        assert!(f.requests()[2].contains("How a port scan works."));
+        assert!(f.done());
+        assert_eq!(progress(&f.d).unwrap().unwrap().conversations_read, 3);
+    }
+
+    #[tokio::test]
+    async fn another_agent_with_no_answer_is_asked_again_another_night_only() {
+        let f = fixture("");
+        f.old_workspace("old");
+        f.say("old", "user_message", "A fact about web.", days_before(1));
+        f.refuse("claude", "");
+        f.silence("codex");
+        night(&f.d, noon(), None).await.unwrap();
+        assert_eq!(f.readers(), ["claude", "codex"]);
+        assert!(!f.done());
+        f.answers(true);
+        night(&f.d, noon() + chrono::Duration::days(1), None)
+            .await
+            .unwrap();
+        assert_eq!(f.readers(), ["claude", "codex", "codex"]);
+        assert!(f.done());
+        assert_eq!(progress(&f.d).unwrap().unwrap().conversations_read, 1);
+    }
+
+    #[tokio::test]
+    async fn a_refused_note_that_cannot_be_read_now_keeps_its_repo_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture("");
+        f.old_workspace("old");
+        f.hold_api("old");
+        let folder = f.workspace_memory("old");
+        std::fs::create_dir_all(&folder).unwrap();
+        let note = folder.join("project_scan.md");
+        // Of no repo in particular: the model decides.
+        std::fs::write(&note, "---\nname: scan\ndescription: about scans\nmetadata:\n  type: project\n---\n\nHow a port scan works.\n").unwrap();
+        let readable =
+            |mode| std::fs::set_permissions(&note, std::fs::Permissions::from_mode(mode));
+        f.refuse("claude", "");
+        f.plan_of(
+            "codex",
+            serde_json::json!({"signed_out": "logged out", "windows": []}),
+        );
+        for (night_, mode) in [(0, 0o600), (1, 0o000)] {
+            readable(mode).unwrap();
+            night(&f.d, noon() + chrono::Duration::days(night_), None)
+                .await
+                .unwrap();
+            assert_eq!(f.readers(), ["claude"]);
+            assert!(!f.done());
+        }
+        readable(0o600).unwrap();
+        std::fs::remove_file(f.root.join("usage-codex.json")).unwrap();
+        night(&f.d, noon() + chrono::Duration::days(2), None)
+            .await
+            .unwrap();
+        assert_eq!(f.readers(), ["claude", "codex"]);
+        assert!(f.requests()[1].contains("How a port scan works."));
+        assert!(f.done());
+    }
+
+    #[tokio::test]
+    async fn what_no_other_agent_reads_within_a_week_is_given_up() {
+        let f = fixture("");
+        f.old_workspace("old");
+        f.say("old", "user_message", "A fact about web.", days_before(1));
+        f.refuse("claude", "");
+        f.plan_of(
+            "codex",
+            serde_json::json!({"signed_out": "logged out", "windows": []}),
+        );
+        for day in [0, 7] {
+            night(&f.d, noon() + chrono::Duration::days(day), None)
+                .await
+                .unwrap();
+            assert_eq!(f.readers(), ["claude"]);
+            assert!(!f.done());
+        }
+        assert_eq!(progress(&f.d).unwrap().unwrap().conversations_left, 1);
+        night(&f.d, noon() + chrono::Duration::days(8), None)
+            .await
+            .unwrap();
+        assert_eq!(f.readers(), ["claude"]);
+        assert!(f.done());
+        let progress = progress(&f.d).unwrap().unwrap();
+        assert_eq!(
+            (progress.conversations_read, progress.conversations_left),
+            (0, 0)
+        );
     }
 
     #[tokio::test]

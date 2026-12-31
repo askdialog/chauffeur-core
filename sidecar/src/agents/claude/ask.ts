@@ -4,7 +4,8 @@
 import { homedir } from "node:os";
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { errorMessage } from "../../log.ts";
-import type { AgentAskParams } from "../../protocol.ts";
+import { ErrorCode, type AgentAskParams } from "../../protocol.ts";
+import { RpcError } from "../../rpc/peer.ts";
 import { AsyncQueue } from "../../util/async-queue.ts";
 import { SIDECAR_VERSION } from "../../version.ts";
 import { effortLevel } from "./options.ts";
@@ -36,6 +37,7 @@ export async function claudeAsk(deps: ClaudeSessionDeps, params: AgentAskParams)
   const answer = (async () => {
     for await (const message of query) {
       if (message.type !== "result") continue;
+      if (message.stop_reason === "refusal") throw new RpcError(ErrorCode.REFUSED, message.subtype === "success" && message.result || "the model refused");
       if (message.subtype !== "success") throw new Error(message.subtype);
       // An API error (no network, rate limited, overloaded) ends the turn as a success whose
       // result is the error's text: no answer from the model.
@@ -54,7 +56,8 @@ export async function claudeAsk(deps: ClaudeSessionDeps, params: AgentAskParams)
     if (!text) throw new Error("an empty answer");
     return text;
   } catch (error) {
-    throw new Error(`Claude Code could not answer: ${errorMessage(error)}`);
+    const why = `Claude Code could not answer: ${errorMessage(error)}`;
+    throw error instanceof RpcError ? new RpcError(error.code, why) : new Error(why);
   } finally {
     clearTimeout(timer);
     abortController.abort();

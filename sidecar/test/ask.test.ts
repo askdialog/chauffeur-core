@@ -3,6 +3,10 @@ import { homedir } from "node:os";
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { claudeAsk } from "../src/agents/claude/ask.ts";
 import type { ClaudeSessionDeps } from "../src/agents/claude/session.ts";
+import { codexAsk } from "../src/agents/codex/ask.ts";
+import { silentLogger } from "../src/log.ts";
+import { ErrorCode } from "../src/protocol.ts";
+import { codex, FakeAppServer, HOOK, turn } from "./support/codex-fakes.ts";
 
 /** Deps whose query records its options and prompt and answers with `result`. */
 function fakeDeps(result: SDKMessage) {
@@ -19,6 +23,21 @@ function fakeDeps(result: SDKMessage) {
     baseEnv: { HOME: "/home/me" },
   } as unknown as ClaudeSessionDeps;
   return { deps, seen };
+}
+
+/** Asks a Codex whose turn fails for `codexErrorInfo`; null, an older one that says no reason. */
+function askFailingCodex(codexErrorInfo: string | null) {
+  const spawn = (options: ConstructorParameters<typeof FakeAppServer>[0]) => {
+    const server = new FakeAppServer(options);
+    server.handlers["turn/start"] = () => {
+      const error = { message: "This content was flagged.", codexErrorInfo, additionalDetails: null, misalignment: null };
+      setTimeout(() => server.push(codex.turnCompleted("turn-1", "failed", { error })));
+      return { turn: turn("turn-1", "inProgress") };
+    };
+    return server;
+  };
+  const deps = { spawn, resolveExecutable: () => "/opt/codex", baseEnv: {}, hookCommand: () => HOOK };
+  return codexAsk(deps, silentLogger, { ...params, agent: "codex" });
 }
 
 const success = (text: string) => ({ type: "result", subtype: "success", result: text }) as unknown as SDKMessage;
@@ -49,5 +68,18 @@ describe("asking one question", () => {
     await expect(claudeAsk(apiError.deps, params)).rejects.toThrow("Claude Code could not answer: API Error: Connection error.");
     const empty = fakeDeps(success(" "));
     await expect(claudeAsk(empty.deps, params)).rejects.toThrow("Claude Code could not answer: an empty answer");
+  });
+
+  test("tells a model that refuses to read the request from one that did not answer", async () => {
+    const refusal = fakeDeps({ type: "result", subtype: "success", is_error: true, stop_reason: "refusal", result: "API Error: flagged." } as unknown as SDKMessage);
+    await expect(claudeAsk(refusal.deps, params)).rejects.toMatchObject({ code: ErrorCode.REFUSED, message: "Claude Code could not answer: API Error: flagged." });
+    for (const policy of ["cyberPolicy", "bioPolicy", "misalignmentPolicyViolation"]) {
+      await expect(askFailingCodex(policy)).rejects.toMatchObject({ code: ErrorCode.REFUSED, message: "Codex could not answer: This content was flagged." });
+    }
+    for (const reason of ["serverOverloaded", null]) {
+      const failed = await askFailingCodex(reason).catch((error: unknown) => error);
+      expect(failed).toBeInstanceOf(Error);
+      expect(failed).not.toHaveProperty("code");
+    }
   });
 });

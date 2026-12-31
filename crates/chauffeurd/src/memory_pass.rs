@@ -10,6 +10,7 @@
 //! never for a repo whose writes are off, and makes no call at all when nothing is new.
 
 mod apply;
+mod readers;
 pub(crate) mod take_up;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -18,9 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chauffeur_protocol::model::WorkspaceState;
-use chauffeur_protocol::sidecar::{
-    AgentAskParams, AgentAskResult, MemoryFoldersParams, MemoryFoldersResult, SidecarCall,
-};
+use chauffeur_protocol::sidecar::{MemoryFoldersParams, MemoryFoldersResult, SidecarCall};
 use chrono::{DateTime, Days, Local, NaiveDate, TimeZone, Timelike, Utc};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -30,6 +29,7 @@ use crate::store::Store;
 use crate::{Daemon, Error, Result};
 
 use apply::{NewNote, Operation, Source};
+use readers::{Asked, Calls, Item, Reading, Turn, pass_agent};
 
 /// The local hour the night's pass is due: after the evening's work, before the morning's, so the
 /// day's conversations are over and the pass spends the plan while nobody uses it.
@@ -43,29 +43,20 @@ const CONVERSATION_CHARS: usize = 300_000;
 /// What the model reads of each note, and of the repo's memory in all.
 const NOTE_CHARS: usize = 3_000;
 const MEMORY_CHARS: usize = 100_000;
-const ASK_TIMEOUT: Duration = Duration::from_secs(600);
 /// The next local day whose night's pass has not run.
 const CURSOR: &str = "memory_pass.next_day";
 /// From when conversations are read: the first time the pass ran on this machine.
 const SINCE: &str = "memory_pass.since";
+
+/// Repos in a row whose call got no answer before a pass stops: one may be too long to read in
+/// time, two say that the agent does not answer.
+const UNANSWERED_IN_A_ROW: usize = 2;
 
 /// One pass at a time, whether the night's or an archive's.
 static ONE_PASS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// A plan read this recently and failing to be read now says the agent cannot be reached: one
 /// that has failed longer (an agent whose reading always fails) says nothing of the network.
 const READ_WITHIN_HOURS: i64 = 24;
-
-/// What became of a model call.
-#[derive(Debug)]
-enum Asked {
-    /// The model answered, with this text.
-    Answer(String),
-    /// No answer came (none in time, the agent or the sidecar failed, signed out, rate limited):
-    /// why. Nothing it was to read counts as read.
-    NoAnswer(String),
-    /// The daemon stops meanwhile: the call is made again next time.
-    Stopping,
-}
 
 /// What the pass over one repo did.
 #[derive(Debug)]
@@ -76,9 +67,15 @@ pub(crate) enum Passed {
     // What was applied is recorded in the store for the daemon; only the tests read it here.
     #[cfg_attr(not(test), allow(dead_code))]
     Went(apply::Applied),
-    /// The call got no answer, or was not made since none could come: why. Nothing is recorded
-    /// as read; the next pass reads it again.
+    /// Two agents refused to read what the call held: it is recorded as read, for nothing.
+    GivenUp,
+    /// The pass's agent refused to read what the call held, and no other could now: it waits for
+    /// one, not recorded as read.
+    PutOff,
+    /// The call got no answer: why. Nothing is recorded as read; the next pass reads it again.
     NoAnswer(String),
+    /// No call was made, since no answer could come: why. Nothing is recorded as read either.
+    CannotAnswer(String),
 }
 
 /// A conversation with something new for a repo.
@@ -315,29 +312,37 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
     Ok(())
 }
 
-/// The pass over each of `repos` in turn, until one finds that the pass's agent cannot answer
-/// (`Passed::NoAnswer`): the repos left wait for their next occasion. Why it stopped, if it did.
+/// The pass over each of `repos` in turn, until the pass's agent cannot answer, or gave no answer
+/// for `UNANSWERED_IN_A_ROW` of them: the repos left wait for their next occasion. Why no other
+/// call is worth making now, if so: the agent cannot answer, or did not answer the last one.
 async fn over_repos(d: &Arc<Daemon>, repos: Vec<String>, now: DateTime<Utc>) -> Option<String> {
+    let mut unanswered = Vec::new();
+    let mut calls = Calls::of_pass();
     for repo in repos {
         if d.shutdown.is_cancelled() {
             break;
         }
-        match pass(d, &repo, now).await {
+        match pass(d, &repo, now, &mut calls).await {
             Ok(Passed::NoAnswer(why)) => {
-                tracing::warn!(
-                    repo,
-                    why,
-                    "the pass over the repo's memory got no answer: the repos left wait for their next occasion"
-                );
+                tracing::warn!(repo, why, "the pass over the repo's memory got no answer");
+                unanswered.push(why);
+                if unanswered.len() == UNANSWERED_IN_A_ROW {
+                    break;
+                }
+            }
+            Ok(Passed::CannotAnswer(why)) => {
+                tracing::warn!(repo, why, "the pass's agent cannot answer now");
                 return Some(why);
             }
-            Ok(Passed::Nothing | Passed::Went(_)) => {}
+            // The agent answered, or refused to.
+            Ok(Passed::Went(_) | Passed::GivenUp | Passed::PutOff) => unanswered.clear(),
+            Ok(Passed::Nothing) => {}
             Err(error) => {
                 tracing::warn!(%error, repo, "the pass over the repo's memory did not run");
             }
         }
     }
-    None
+    unanswered.pop()
 }
 
 /// Why the pass's agent cannot answer now, from what the daemon last read of its plan (a reading
@@ -426,22 +431,82 @@ struct Holder {
     others: Vec<Repo>,
 }
 
-/// The pass over one repo's memory at `now`.
-pub(crate) async fn pass(d: &Arc<Daemon>, repo: &str, now: DateTime<Utc>) -> Result<Passed> {
-    let writes_on = |repo: &str| d.settings.get().clone_claude_memory_writes_of(repo);
-    if !writes_on(repo) {
+/// The pass over one repo's memory at `now`: its agent reads what is new, then another what that
+/// agent refused another day. What the pass's agent did.
+async fn pass(
+    d: &Arc<Daemon>,
+    repo: &str,
+    now: DateTime<Utc>,
+    calls: &mut Calls,
+) -> Result<Passed> {
+    let goes_on =
+        || !d.shutdown.is_cancelled() && d.settings.get().clone_claude_memory_writes_of(repo);
+    if !goes_on() {
         return Ok(Passed::Nothing);
     }
     let Some(since) = d.store.kv_get(SINCE)? else {
         return Ok(Passed::Nothing);
     };
-    let fresh: Vec<Fresh> = d
-        .store
-        .memory_pass_fresh(repo, &since)?
-        .into_iter()
-        .filter(|fresh| over(fresh, now))
-        .filter(|fresh| crate::relay::machine_of(d, &fresh.workspace).is_none())
-        .collect();
+    let refusals = d.store.memory_refusals(repo)?;
+    let turn = Turn::own(d, &refusals, now)?;
+    let reads = d.store.memory_pass_reads(repo)?;
+    let (mut fresh, mut refused) = (Vec::new(), Vec::new());
+    for new in d.store.memory_pass_fresh(repo, &since)? {
+        if !over(&new, now) || crate::relay::machine_of(d, &new.workspace).is_some() {
+            continue;
+        }
+        let mut item = Item {
+            id: new.chat.clone(),
+            // Never what came before the pass first ran: that is taken up separately.
+            after: match reads.get(&new.chat) {
+                Some(seq) => *seq,
+                None => d.store.memory_pass_last_before(&new.chat, &since)?,
+            },
+            seq: new.last_seq,
+        };
+        while let Some(seq) = turn.given_up(&item) {
+            tracing::warn!(
+                repo,
+                chat = item.id,
+                "the pass gives up what no agent reads"
+            );
+            d.store.set_memory_pass_read(repo, &item.id, seq)?;
+            item.after = seq;
+        }
+        match turn.refused(&item) {
+            None => fresh.push((new, item)),
+            // What was said since is read after it, by the pass's agent.
+            Some(refusal) => {
+                item.seq = refusal.seq();
+                refused.push((new, item));
+            }
+        }
+    }
+    let passed = go_over(d, repo, &since, fresh, &turn, now, calls).await?;
+    // Not when no other agent could a moment ago, nor when the pass's own is out.
+    let nobody = matches!(passed, Passed::PutOff | Passed::CannotAnswer(_));
+    if refused.is_empty() || nobody || !goes_on() {
+        return Ok(passed);
+    }
+    match turn.other(d, calls).await? {
+        Ok(other) => {
+            go_over(d, repo, &since, refused, &other, now, calls).await?;
+        }
+        Err(why) => tracing::info!(repo, why, "what the pass's agent refused still waits"),
+    }
+    Ok(passed)
+}
+
+/// The agent whose `turn` it is reads `fresh`, for one repo's memory at `now`.
+async fn go_over(
+    d: &Arc<Daemon>,
+    repo: &str,
+    since: &str,
+    fresh: Vec<(Fresh, Item)>,
+    turn: &Turn<'_>,
+    now: DateTime<Utc>,
+    calls: &mut Calls,
+) -> Result<Passed> {
     let pending = d.store.memory_notes_of(repo)?.iter().any(|r| {
         r.done && matches!(r.state.as_str(), "chauffeur" | "removed") && r.line != r.want_line
     });
@@ -456,7 +521,7 @@ pub(crate) async fn pass(d: &Arc<Daemon>, repo: &str, now: DateTime<Utc>) -> Res
         String,
         (crate::store::WorkspaceRow, Vec<crate::store::WorktreeRow>),
     > = BTreeMap::new();
-    for fresh in &fresh {
+    for (fresh, _) in &fresh {
         if holders.contains_key(&fresh.workspace) {
             continue;
         }
@@ -581,35 +646,29 @@ pub(crate) async fn pass(d: &Arc<Daemon>, repo: &str, now: DateTime<Utc>) -> Res
     if fresh.is_empty() {
         return Ok(Passed::Nothing);
     }
-    let reads = d.store.memory_pass_reads(repo)?;
     let mut sources: Vec<(Source, String, bool)> = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
     let mut budget = CONVERSATION_CHARS;
     let mut read_now: Vec<(String, i64)> = Vec::new();
-    for fresh in &fresh {
-        // Never what came before the pass first ran: that is taken up separately.
-        let after = match reads.get(&fresh.chat) {
-            Some(seq) => *seq,
-            None => d.store.memory_pass_last_before(&fresh.chat, &since)?,
-        };
+    for (fresh, item) in fresh {
         let Some(holder) = by_workspace.get(&fresh.workspace) else {
             continue;
         };
         match source(
             &d.store,
             holder,
-            &fresh.chat,
-            after,
-            fresh.last_seq,
+            &item,
             Part::New,
             sources.len(),
             &mut budget,
         )? {
             Some(Some(source)) => {
                 sources.push(source);
-                read_now.push((fresh.chat.clone(), fresh.last_seq));
+                read_now.push((item.id.clone(), item.seq));
+                items.push(item);
             }
             // Nothing but turns ending since the last pass: read, nothing to say.
-            Some(None) => read_now.push((fresh.chat.clone(), fresh.last_seq)),
+            Some(None) => read_now.push((item.id, item.seq)),
             // Past the budget: it waits for the next pass.
             None => {}
         }
@@ -634,18 +693,24 @@ pub(crate) async fn pass(d: &Arc<Daemon>, repo: &str, now: DateTime<Utc>) -> Res
         let Some(holder) = by_workspace.get(&state.workspace) else {
             continue;
         };
-        let after = d.store.memory_pass_last_before(&chat, &since)?;
+        let item = Item {
+            after: d.store.memory_pass_last_before(&chat, since)?,
+            seq: state.last_seq,
+            id: chat,
+        };
+        if !turn.reads(&item) {
+            continue;
+        }
         if let Some(Some(source)) = source(
             &d.store,
             holder,
-            &chat,
-            after,
-            state.last_seq,
+            &item,
             Part::NoteSource,
             sources.len(),
             &mut budget,
         )? {
             sources.push(source);
+            items.push(item);
         }
     }
     if !sources.iter().any(|(_, _, new)| *new) {
@@ -654,15 +719,38 @@ pub(crate) async fn pass(d: &Arc<Daemon>, repo: &str, now: DateTime<Utc>) -> Res
         }
         return Ok(Passed::Nothing);
     }
-    let workspace_notes = workspace_notes(&d.store, repo, &by_workspace, &sources)?;
-    let request = request(repo, &date, &surveyed, &workspace_notes, &sources);
-    if let Some(why) = cannot_answer(d, now).await? {
-        return Ok(Passed::NoAnswer(why));
+    let workspace_notes = workspace_notes(&d.store, repo, &by_workspace, &sources, turn)?;
+    items.extend(workspace_notes.iter().map(|note| note.item.clone()));
+    let reading = Reading {
+        repo,
+        items,
+        request: request(repo, &date, &surveyed, &workspace_notes, &sources),
+    };
+    if turn.is_own()
+        && let Some(why) = cannot_answer(d, now).await?
+    {
+        return Ok(Passed::CannotAnswer(why));
     }
-    let answer = match ask(d, request).await? {
+    let answer = match turn.ask(d, &reading, calls).await? {
         Asked::Answer(answer) => answer,
         Asked::NoAnswer(why) => return Ok(Passed::NoAnswer(why)),
-        Asked::Stopping => return Ok(Passed::Nothing),
+        Asked::PutOff(why) => {
+            tracing::info!(repo, why, "what the pass's agent refuses waits for another");
+            return Ok(Passed::PutOff);
+        }
+        Asked::Refused(why) => {
+            tracing::warn!(
+                repo,
+                why,
+                read = read_now.len(),
+                "the pass gives up conversations no agent reads"
+            );
+            for (chat, seq) in read_now {
+                d.store.set_memory_pass_read(repo, &chat, seq)?;
+            }
+            return Ok(Passed::GivenUp);
+        }
+        Asked::Interrupted => return Ok(Passed::Nothing),
     };
     let (operations, instructions) = operations(&answer)?;
     let proposed: Vec<String> = operations
@@ -725,58 +813,6 @@ pub(crate) async fn pass(d: &Arc<Daemon>, repo: &str, now: DateTime<Utc>) -> Res
         .to_string(),
     )?;
     Ok(Passed::Went(applied))
-}
-
-/// The pass's model call, on the daily review's agent and model, without tools. An error only
-/// when no call could be made (the agent's setting).
-async fn ask(d: &Arc<Daemon>, request: String) -> Result<Asked> {
-    let settings = d.settings.get();
-    let choice = match settings.daily_review.agent {
-        Some(agent) => crate::chats::agent_choice(d, agent)?,
-        None => crate::chats::default_choice(d)?,
-    };
-    let model = settings
-        .daily_review
-        .model
-        .clone()
-        .or_else(|| (!choice.model.is_empty()).then(|| choice.model.clone()));
-    let call = d.chats.sidecar.call(SidecarCall::AgentAsk(AgentAskParams {
-        agent: choice.agent,
-        instructions: INSTRUCTIONS.to_string(),
-        request,
-        model,
-        effort: choice.effort.clone(),
-        timeout_ms: ASK_TIMEOUT.as_millis() as u64,
-    }));
-    let answer = tokio::select! {
-        _ = d.shutdown.cancelled() => return Ok(Asked::Stopping),
-        // Past the sidecar's own wait for it, so that its pending call is let go first.
-        answer = tokio::time::timeout(ASK_TIMEOUT + Duration::from_secs(60), call) => answer,
-    };
-    Ok(match answer {
-        Ok(Ok(value)) => match serde_json::from_value::<AgentAskResult>(value) {
-            Ok(result) if result.text.trim().is_empty() => {
-                Asked::NoAnswer(format!("{} gave an empty answer", choice.agent.as_str()))
-            }
-            Ok(result) => Asked::Answer(result.text),
-            Err(error) => Asked::NoAnswer(format!("the sidecar gave no text: {error}")),
-        },
-        // The sidecar says why the agent gave nothing, or the sidecar itself is gone.
-        Ok(Err(error)) => Asked::NoAnswer(error.to_string()),
-        Err(_) => Asked::NoAnswer(format!(
-            "{} did not answer within {} minutes",
-            choice.agent.as_str(),
-            ASK_TIMEOUT.as_secs() / 60
-        )),
-    })
-}
-
-/// The agent the pass's model call runs on.
-fn pass_agent(d: &Daemon) -> Result<chauffeur_protocol::model::AgentKind> {
-    Ok(match d.settings.get().daily_review.agent {
-        Some(agent) => agent,
-        None => crate::chats::default_choice(d)?.agent,
-    })
 }
 
 /// Applies the model's operations to the repo's memory, through the folder opened before the
@@ -869,19 +905,16 @@ enum Part {
 
 /// A conversation as the model reads it, numbered `c<count + 1>`, within `budget`: `None` when it
 /// does not fit, `Some(None)` when it holds no message nor text. The flag says it is new.
-#[allow(clippy::too_many_arguments)] // Each is one thing the pass already has.
 fn source(
     store: &Store,
     holder: &Holder,
-    chat: &str,
-    after: i64,
-    snapshot: i64,
+    item: &Item,
     part: Part,
     count: usize,
     budget: &mut usize,
 ) -> Result<Option<Option<(Source, String, bool)>>> {
     let (events, truncated) =
-        crate::daily_review::history::conversation(store, chat, after, snapshot)?;
+        crate::daily_review::history::conversation(store, &item.id, item.after, item.seq)?;
     let text = conversation_text(&events);
     if text.trim().is_empty() {
         return Ok(Some(None));
@@ -921,7 +954,7 @@ fn source(
     Ok(Some(Some((
         Source {
             id,
-            chat: chat.to_string(),
+            chat: item.id.clone(),
             workspace: holder.slug.clone(),
             this: holder.this.clone(),
             others: holder.others.clone(),
@@ -962,16 +995,25 @@ fn conversation_text(events: &[serde_json::Value]) -> String {
     out
 }
 
+/// A note of a workspace's memory given with its conversations.
+struct WorkspaceNote {
+    workspace: String,
+    file: String,
+    text: String,
+    item: Item,
+}
+
 /// The notes of the conversations' workspaces' memories the pass may write into the repo's: facts
 /// (`project`, `reference`) an agent saved, not copied to any repo's memory nor given to the
-/// take-up's model for this repo, nothing like a credential in them. Each as `(workspace, file,
-/// text)`.
+/// take-up's model for this repo, nothing like a credential in them, for the agent whose `turn` it
+/// is.
 fn workspace_notes(
     store: &Store,
     repo: &str,
     holders: &HashMap<String, Holder>,
     sources: &[(Source, String, bool)],
-) -> Result<Vec<(String, String, String)>> {
+    turn: &Turn<'_>,
+) -> Result<Vec<WorkspaceNote>> {
     let copied = store.memory_note_sources()?;
     // A note the take-up gave a model for this repo already is not given again.
     let taken_up = store.take_up_reads(repo)?;
@@ -1002,8 +1044,10 @@ fn workspace_notes(
         files.sort();
         for file in files {
             let path = folder.join(&file);
+            let item = Item::note(&path);
             if copied.contains(&path.display().to_string())
-                || taken_up.contains(&format!("note:{}", path.display()))
+                || taken_up.contains(&item.id)
+                || !turn.reads(&item)
             {
                 continue;
             }
@@ -1016,11 +1060,12 @@ fn workspace_notes(
             if note.by_chauffeur || !memory_notes::copyable(&note, &text, &file) {
                 continue;
             }
-            notes.push((
-                holder.slug.clone(),
+            notes.push(WorkspaceNote {
+                workspace: holder.slug.clone(),
                 file,
-                crate::find_routines::cut(&text, NOTE_CHARS),
-            ));
+                text: crate::find_routines::cut(&text, NOTE_CHARS),
+                item,
+            });
         }
     }
     Ok(notes)
@@ -1034,7 +1079,7 @@ fn request(
     repo: &str,
     date: &str,
     survey: &apply::Survey,
-    workspace_notes: &[(String, String, String)],
+    workspace_notes: &[WorkspaceNote],
     sources: &[(Source, String, bool)],
 ) -> String {
     let mut out = format!(
@@ -1043,10 +1088,12 @@ fn request(
     out.push_str(&memory_section(survey));
     if !workspace_notes.is_empty() {
         out.push_str("Notes agents saved in their workspaces' own memories, not in the repo's yet: they may be about this repo, another one, or none.\n<workspace_notes>\n");
-        for (workspace, file, text) in workspace_notes {
+        for note in workspace_notes {
             out.push_str(&format!(
-                "<note workspace={workspace:?} file={file:?}>\n{}\n</note>\n",
-                data(text)
+                "<note workspace={:?} file={:?}>\n{}\n</note>\n",
+                note.workspace,
+                note.file,
+                data(&note.text)
             ));
         }
         out.push_str("</workspace_notes>\n\n");
@@ -1222,9 +1269,12 @@ mod tests {
 
     /// A daemon whose sidecar names memory folders under the fixture's own Claude folder (a gone
     /// folder's too, when asked), answers `agent.ask` with the file `answer.json`, keeping each
-    /// request in `asks/`, and `agent.usage` with `usage.json` (a plan barely used without it).
-    /// With the file `no-answer`, `agent.ask` fails as Claude Code did without network, after
-    /// keeping the request; with `usage-fails`, `agent.usage` fails.
+    /// request in `asks/`, and `agent.usage` with `usage-<agent>.json`, else `usage.json` (a plan
+    /// barely used without them). With the file `no-answer`, `agent.ask` fails as Claude Code did
+    /// without network, after keeping the request, for the agents and repos the file names (all
+    /// when it is empty); the agents of the file `refuses` refuse to read a request holding what its
+    /// second line says; no request ends while the file `hold` is there; with `usage-fails`,
+    /// `agent.usage` fails.
     pub(super) fn fixture(settings: &str) -> Fixture {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -1244,7 +1294,7 @@ mod tests {
         std::fs::write(
             &fake,
             r#"#!/usr/bin/env python3
-import json, os, re, sys, pathlib
+import json, os, re, sys, pathlib, time
 root = pathlib.Path(__file__).parent
 for line in sys.stdin:
   q = json.loads(line); mid = q.get('id')
@@ -1255,13 +1305,21 @@ for line in sys.stdin:
   elif q['method'] == 'agent.usage' and (root / 'usage-fails').exists():
     print(json.dumps({'jsonrpc': '2.0', 'id': mid, 'error': {'code': -32000, 'message': 'Claude Code could not read its usage: no answer after 20s'}}), flush=True); continue
   elif q['method'] == 'agent.usage':
-    usage = root / 'usage.json'
+    usage = root / f"usage-{q['params']['agent']}.json"
+    if not usage.exists(): usage = root / 'usage.json'
     result = json.loads(usage.read_text()) if usage.exists() else {'plan': 'max', 'windows': [{'label': '5h', 'used_percent': 3, 'resets_at': None, 'window_secs': 18000}, {'label': '7d', 'used_percent': 10, 'resets_at': None, 'window_secs': 604800}]}
   elif q['method'] == 'agent.ask':
     asks = root / 'asks'; asks.mkdir(exist_ok=True)
     (asks / f'{len(list(asks.iterdir()))}.json').write_text(json.dumps(q['params']))
-    if (root / 'no-answer').exists():
+    while (root / 'hold').exists(): time.sleep(0.02)
+    silent, request = root / 'no-answer', q['params']['request']
+    names = silent.read_text().split() if silent.exists() else []
+    if silent.exists() and (not names or q['params']['agent'] in names or any(f'The repository is "{n}"' in request for n in names)):
       print(json.dumps({'jsonrpc': '2.0', 'id': mid, 'error': {'code': -32000, 'message': 'Claude Code could not answer: no answer after 600s'}}), flush=True); continue
+    refuses = root / 'refuses'
+    agents, _, about = refuses.read_text().partition('\n') if refuses.exists() else ('', '', '')
+    if q['params']['agent'] in agents.split() and about in request:
+      print(json.dumps({'jsonrpc': '2.0', 'id': mid, 'error': {'code': 451, 'message': q['params']['agent'] + ' could not answer: this content was flagged'}}), flush=True); continue
     answer = root / 'answer.json'
     result = {'text': answer.read_text() if answer.exists() else '{"operations": []}'}
   else: result = {}
@@ -1278,6 +1336,11 @@ for line in sys.stdin:
             root,
             d,
         }
+    }
+
+    /// The pass over one repo, on its own.
+    pub(super) async fn pass(d: &Arc<Daemon>, repo: &str, now: DateTime<Utc>) -> Result<Passed> {
+        super::pass(d, repo, now, &mut Calls::of_pass()).await
     }
 
     impl Passed {
@@ -1313,7 +1376,17 @@ for line in sys.stdin:
         }
 
         pub(super) fn say(&self, workspace: &str, kind: &str, text: &str, when: DateTime<Utc>) {
-            let chat = format!("{workspace}-chat");
+            self.say_in(workspace, &format!("{workspace}-chat"), kind, text, when);
+        }
+
+        pub(super) fn say_in(
+            &self,
+            workspace: &str,
+            chat: &str,
+            kind: &str,
+            text: &str,
+            when: DateTime<Utc>,
+        ) {
             let field = if kind == "tool_result" {
                 "output"
             } else {
@@ -1325,7 +1398,7 @@ for line in sys.stdin:
                 .append_event(
                     &at(when),
                     Some(workspace),
-                    Some(&chat),
+                    Some(chat),
                     false,
                     &payload.to_string(),
                 )
@@ -1363,7 +1436,30 @@ for line in sys.stdin:
             }
         }
 
-        fn requests_contain(&self, index: usize, text: &str) -> bool {
+        /// The agents or repos, separated by a space, that no answer comes from or for.
+        pub(super) fn silence(&self, names: &str) {
+            std::fs::write(self.root.join("no-answer"), names).unwrap();
+        }
+
+        /// The agents, separated by a space, that refuse to read what they are given when it holds
+        /// `about`.
+        pub(super) fn refuse(&self, agents: &str, about: &str) {
+            std::fs::write(self.root.join("refuses"), format!("{agents}\n{about}")).unwrap();
+        }
+
+        /// What `agent` says of its plan from now on.
+        pub(super) fn plan_of(&self, agent: &str, usage: serde_json::Value) {
+            let path = self.root.join(format!("usage-{agent}.json"));
+            std::fs::write(path, usage.to_string()).unwrap();
+        }
+
+        /// The agents asked so far, in order.
+        pub(super) fn readers(&self) -> Vec<String> {
+            let agent = |ask: &serde_json::Value| ask["agent"].as_str().unwrap().to_string();
+            self.asks().iter().map(agent).collect()
+        }
+
+        pub(super) fn requests_contain(&self, index: usize, text: &str) -> bool {
             self.asks()[index]["request"]
                 .as_str()
                 .is_some_and(|request| request.contains(text))
@@ -1602,54 +1698,76 @@ for line in sys.stdin:
         assert_eq!(latest_due(&local(30, 4)).to_string(), "2026-11-30");
     }
 
-    /// A second repo, `api`, in workspace `id` (made by `workspace`), from its own clone.
-    fn with_api(f: &Fixture, id: &str) {
-        let clone = f.root.join("clones/api");
+    /// Another repo in workspace `id` (made by `workspace`), from its own clone.
+    pub(super) fn with_repo(f: &Fixture, id: &str, repo: &str) {
+        let clone = f.root.join("clones").join(repo);
         std::fs::create_dir_all(&clone).unwrap();
-        let path = f.root.join("workspaces").join(id).join("api");
+        let path = f.root.join("workspaces").join(id).join(repo);
         std::fs::create_dir_all(&path).unwrap();
         f.d.store
             .with(|c| {
                 c.execute(
-                    "INSERT INTO worktrees(id,workspace_id,repo,clone_path,path,branch,base_branch,origin,created_at) VALUES (?1,?2,'api',?3,?4,'b','main','workspace','old')",
-                    params![format!("{id}-api"), id, clone.display().to_string(), path.display().to_string()],
+                    "INSERT INTO worktrees(id,workspace_id,repo,clone_path,path,branch,base_branch,origin,created_at) VALUES (?1,?2,?3,?4,?5,'b','main','workspace','old')",
+                    params![format!("{id}-{repo}"), id, repo, clone.display().to_string(), path.display().to_string()],
                 )
             })
             .unwrap();
     }
 
-    #[tokio::test]
-    async fn a_call_with_no_answer_reads_nothing_and_stops_the_nights_calls() {
-        let f = fixture("");
-        f.workspace("both", "archived", "chat");
-        with_api(&f, "both");
+    /// The repos `api`, `cli` and `web` in one archived workspace, whose chat says something new.
+    pub(super) fn three_repos(f: &Fixture) -> Vec<String> {
+        f.workspace("all", "archived", "chat");
+        with_repo(f, "all", "api");
+        with_repo(f, "all", "cli");
         f.say(
-            "both",
+            "all",
             "user_message",
-            "A fact about api and web.",
+            "A fact about every repo.",
             noon() - chrono::Duration::hours(5),
         );
+        vec!["api".into(), "cli".into(), "web".into()]
+    }
+
+    #[tokio::test]
+    async fn a_call_with_no_answer_reads_nothing_and_two_in_a_row_stop_the_nights_calls() {
+        let f = fixture("");
+        let repos = three_repos(&f);
         f.answers(false);
-        // `api` first: no answer, so `web` gets no call that night, nor does the take-up.
+        // `api` gets no answer, then `cli`: `web` gets no call that night, nor does the take-up.
         assert!(
-            over_repos(&f.d, vec!["api".into(), "web".into()], noon())
+            over_repos(&f.d, repos.clone(), noon())
                 .await
                 .unwrap()
                 .contains("no answer after 600s")
         );
-        assert_eq!(f.asks().len(), 1);
-        assert!(f.d.store.memory_pass_reads("api").unwrap().is_empty());
-        assert!(f.d.store.memory_pass_reads("web").unwrap().is_empty());
-        // At its next occasion, the agent answering: both are read.
+        assert_eq!(f.asks().len(), 2);
+        for repo in &repos {
+            assert!(f.d.store.memory_pass_reads(repo).unwrap().is_empty());
+        }
+        // At its next occasion, the agent answering: all are read.
         f.answers(true);
+        assert_eq!(over_repos(&f.d, repos.clone(), noon()).await, None);
+        assert_eq!(f.asks().len(), 5);
+        assert!(f.requests_contain(2, "A fact about every repo."));
+        for repo in &repos {
+            assert!(!f.d.store.memory_pass_reads(repo).unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn repos_with_no_answer_that_do_not_follow_each_other_stop_nothing() {
+        let f = fixture("");
+        let mut repos = three_repos(&f);
+        with_repo(&f, "all", "site");
+        repos.insert(2, "site".into());
+        f.silence("api site");
+        assert_eq!(over_repos(&f.d, repos, noon()).await, None);
+        assert_eq!(f.asks().len(), 4);
+        let read = |repo| !f.d.store.memory_pass_reads(repo).unwrap().is_empty();
         assert_eq!(
-            over_repos(&f.d, vec!["api".into(), "web".into()], noon()).await,
-            None
+            ["api", "cli", "site", "web"].map(read),
+            [false, true, false, true]
         );
-        assert_eq!(f.asks().len(), 3);
-        assert!(f.requests_contain(1, "A fact about api and web."));
-        assert!(!f.d.store.memory_pass_reads("api").unwrap().is_empty());
-        assert!(!f.d.store.memory_pass_reads("web").unwrap().is_empty());
     }
 
     #[tokio::test]

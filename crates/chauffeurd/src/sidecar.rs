@@ -299,6 +299,9 @@ impl Sidecar {
             .map_err(|e| Error::Unavailable(format!("writing to the sidecar: {e}")))?;
         let result = match tokio::time::timeout(wait, rx).await {
             Ok(Ok(Ok(value))) => Ok(value),
+            Ok(Ok(Err(error))) if error.code == codes::REFUSED => {
+                Err(Error::Refused(error.message))
+            }
             Ok(Ok(Err(error))) => Err(Error::Unavailable(error.message)),
             Ok(Err(_)) => Err(Error::Unanswered("the agent sidecar exited".into())),
             Err(_) => {

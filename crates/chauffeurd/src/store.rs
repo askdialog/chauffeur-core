@@ -344,6 +344,18 @@ CREATE TABLE IF NOT EXISTS memory_pass_reads (
     seq INTEGER NOT NULL,
     PRIMARY KEY (repo, chat_id)
 );
+-- What an agent refused to read for a repo's memory, for what it says, and since when: the part of
+-- a conversation (its chat id) past `after_seq` and up to `seq`, or a workspace's note
+-- (`note:<path>`, past -1 and up to 0). It is never given to that agent again.
+CREATE TABLE IF NOT EXISTS memory_refusals (
+    repo TEXT NOT NULL,
+    item TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    after_seq INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (repo, item, agent, seq)
+);
 -- What the memory took up, once, of what was learned before its night's pass first ran, per
 -- repo: each conversation (its chat id) and each note of an old workspace's memory
 -- (`note:<path>`) read, never read again.
