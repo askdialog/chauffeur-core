@@ -289,10 +289,10 @@ export function Modal({
             : { width, height, maxWidth: "calc(100vw - 32px)", maxHeight: "min(80vh, calc(100dvh - max(10vh, calc(var(--global-feedback-height, 0px) + 12px)) - 16px))" }
         }
       >
-        <div className="flex h-10 shrink-0 items-center justify-between border-b border-line px-4">
-          <div id={titleId} className="font-semibold text-fg">{title}</div>
+        <div className="flex min-h-10 shrink-0 items-center justify-between gap-3 border-b border-line px-4">
+          <div id={titleId} className="min-w-0 py-2 font-semibold break-words text-fg">{title}</div>
           {dismissable && (
-            <IconButton title="Close" onClick={onClose}>
+            <IconButton title="Close" className="shrink-0" onClick={onClose}>
               <X size={14} />
             </IconButton>
           )}
