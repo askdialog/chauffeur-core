@@ -20,20 +20,27 @@
 // The chat keeps the rules too: it answers what they cover when Codex asks again anyway (a variant
 // the request does not show, a new app-server after the session was closed).
 
+import type { AlwaysRule } from "../../protocol.ts";
 import type { CommandExecutionRequestApprovalParams, FileChangeRequestApprovalParams, FileUpdateChange } from "./protocol.ts";
 import { CODEX_TOOLS, shellScript } from "./events.ts";
 
-/** The rules Always allow on a command approval stands for: none where Codex would ask again. */
-export function commandRules(p: CommandExecutionRequestApprovalParams): string[] {
-  if (p.kind !== "command" || p.approvalId || p.networkApprovalContext || !p.command || !p.cwd) return [];
-  return [`${CODEX_TOOLS.command}(${shellScript(p.command)}) in ${p.cwd}`];
+/**
+ * The rules Always allow on a command approval stands for: none where Codex would ask again,
+ * undefined where it keeps what the request does not show.
+ */
+export function commandRules(p: CommandExecutionRequestApprovalParams): AlwaysRule[] | undefined {
+  if (p.kind !== "command" || p.approvalId) return [];
+  if (p.networkApprovalContext || !p.command || !p.cwd) return undefined;
+  const command = shellScript(p.command);
+  return [{ rule: `${CODEX_TOOLS.command}(${command}) in ${p.cwd}`, reach: "command", of: command, folder: p.cwd }];
 }
 
-/** The rules Always allow on a file change approval stands for: one per file it touches. */
-export function fileRules(p: FileChangeRequestApprovalParams, changes: FileUpdateChange[]): string[] {
-  if (p.reason || p.grantRoot || changes.length === 0) return [];
+/** The rules Always allow on a file change approval stands for, one per file it touches: none, or undefined, as for a command. */
+export function fileRules(p: FileChangeRequestApprovalParams, changes: FileUpdateChange[]): AlwaysRule[] | undefined {
+  if (p.grantRoot || changes.length === 0) return undefined;
+  if (p.reason) return [];
   const paths = changes.flatMap((change) => (change.kind.type === "update" && change.kind.move_path ? [change.path, change.kind.move_path] : [change.path]));
-  return [...new Set(paths)].map((path) => `${CODEX_TOOLS.fileChange}(${path})`);
+  return [...new Set(paths)].map((path) => ({ rule: `${CODEX_TOOLS.fileChange}(${path})`, reach: "change", of: path }));
 }
 
 /** The rules a chat's Always allow answers gave, for the life of its session and the next ones. */

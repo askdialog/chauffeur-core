@@ -1383,6 +1383,7 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
             input: serde_json::Value::Null,
             title,
             agent,
+            always: None,
         },
         ChatEvent::McpElicitation {
             request_id,
@@ -1664,6 +1665,7 @@ mod tests {
             input: serde_json::json!({"command": "cat .env"}),
             title: None,
             agent: None,
+            always: None,
         })))
         else {
             panic!()

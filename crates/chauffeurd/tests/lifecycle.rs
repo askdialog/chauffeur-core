@@ -5953,6 +5953,7 @@ async fn each_request_a_chat_waits_on_is_told_as_it_comes_and_goes() {
                 input: serde_json::json!({ "command": id }),
                 title: None,
                 agent: None,
+                always: None,
             },
         )
     };
@@ -7151,6 +7152,7 @@ async fn a_chat_works_while_its_agent_runs_a_turn_not_while_only_a_background_su
         input: serde_json::json!({ "command": "ls" }),
         title: None,
         agent: None,
+        always: None,
     };
     let resolved = |id: &str| ChatEvent::RequestResolved {
         request_id: id.into(),
@@ -13312,6 +13314,7 @@ async fn an_agent_delegates_a_task_to_a_subagent_chat_and_gets_its_answer() {
             input: serde_json::json!({ "command": "git diff" }),
             title: None,
             agent: None,
+            always: None,
         },
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -26496,6 +26499,7 @@ async fn catch_up_runs_sundays_synthesis_before_monday_and_does_not_wait_for_una
                 input: serde_json::json!({}),
                 title: None,
                 agent: None,
+                always: None,
             },
         );
         assert_eq!(
@@ -29466,6 +29470,7 @@ async fn only_a_run_left_to_itself_goes_on_and_only_for_lack_of_its_model() {
         input: serde_json::json!({ "command": "ls" }),
         title: None,
         agent: None,
+        always: None,
     };
     d.chats.on_event(&run, asks);
     fails(d, &run, Some(UsageLimit));

@@ -15,6 +15,7 @@ import { basename } from "node:path";
 import { errorMessage } from "../../log.ts";
 import {
   ErrorCode,
+  type AlwaysRule,
   type Attachment,
   type ChatEvent,
   type JsonValue,
@@ -37,6 +38,7 @@ import { notice } from "../claude/events.ts";
 import { boardPathsRefusal } from "../../guard/board-guard.ts";
 import { PendingRequests, type Outcome } from "../pending.ts";
 import { askMcpElicitation } from "./elicitation.ts";
+import { toolRule } from "../always-rule.ts";
 import { CodexAlwaysAllowed, commandRules, fileRules } from "./always.ts";
 import type { AppServer, SpawnAppServer } from "./app-server.ts";
 import { FAST_SERVICE_TIER, readCodexModels } from "./models.ts";
@@ -1098,7 +1100,7 @@ export class CodexSession implements AgentSession {
         if (givesFiles(tool) && this.mode !== "bypass_permissions" && !this.params.design_dir) {
           const name = `mcp__${namespace}__${tool}`;
           const input = (message.params.arguments ?? {}) as Record<string, JsonValue>;
-          const outcome = await this.askPermission(message.id, name, input, uploadTitle(tool, input), [name]);
+          const outcome = await this.askPermission(message.id, name, input, uploadTitle(tool, input), [toolRule(name)]);
           if (outcome.type !== "allow") return { contentItems: [{ type: "inputText", text: UPLOAD_REFUSED }], success: false };
         }
         const call = { abort: new AbortController(), detach: new AbortController(), delegate: tool === DELEGATE };
@@ -1135,18 +1137,20 @@ export class CodexSession implements AgentSession {
   }
 
   /**
-   * Puts an approval to the user. `rules`: what Always allow on it stands for, Codex's session
-   * approval (none where Codex would ask again): a request they cover is allowed without asking,
-   * and allowing one always allows the open requests the chat's rules then cover, each for the
-   * session as Codex would have had it.
+   * Puts an approval to the user. `always`: what Always allow on it stands for, Codex's session
+   * approval (none where Codex would ask again, absent where it keeps something the request does
+   * not show, a network port): a request these rules cover is allowed without asking, and allowing
+   * one always allows the open requests the chat's rules then cover, each for the session as Codex
+   * would have had it.
    */
   private async askPermission(
     serverId: RpcId,
     toolName: string,
     input: Record<string, JsonValue>,
     title: string | null,
-    rules: string[] = [],
+    always?: AlwaysRule[],
   ): Promise<Outcome> {
+    const rules = always?.map(({ rule }) => rule) ?? [];
     // Codex asks again for what it does not show (a variant of the command) or no longer knows (a
     // new app-server since the chat's session was closed): the chat's own answer.
     if (this.always.covers(rules)) return { type: "allow", always: true };
@@ -1154,7 +1158,7 @@ export class CodexSession implements AgentSession {
       "permission",
       (requestId) => {
         this.serverRequests.set(serverId, requestId);
-        return { type: "permission_request", request_id: requestId, tool_name: toolName, input, title };
+        return { type: "permission_request", request_id: requestId, tool_name: toolName, input, title, ...(always ? { always } : {}) };
       },
       {
         subject: { toolName, input, rules },

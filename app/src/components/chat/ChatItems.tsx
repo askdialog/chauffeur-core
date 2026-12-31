@@ -1,4 +1,4 @@
-import type { AgentKind, Attachment, JsonValue, RequestResponse } from "@chauffeur/protocol";
+import type { AgentKind, AlwaysRule, Attachment, JsonValue, RequestResponse, RuleReach } from "@chauffeur/protocol";
 import {
   AlertTriangle,
   Brain,
@@ -23,7 +23,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { createContext, memo, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, Fragment, memo, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ElicitationCard } from "./ElicitationCard";
 import { RunCommandCard } from "./RunCommandCard";
 import { SessionRequestCard } from "./SessionRequestCard";
@@ -55,6 +55,7 @@ import {
   type DelegateState,
   delegateState,
   isDelegateCall,
+  isWorkspaceFolder,
   lateAnswer,
   type LateAnswer,
   parseAnswers,
@@ -63,6 +64,9 @@ import {
   repoProposal,
   repoProposalOutcome,
   ruleLabel,
+  type RulePlace,
+  rulesByPlace,
+  rulesGiven,
   runCommandProposal,
 } from "@/lib/chat";
 import { isAgentCall, type SubagentTarget } from "@/lib/subagent";
@@ -1014,6 +1018,35 @@ export function RequestFrame({
   );
 }
 
+/** Where a rule holds. */
+const HOLDS: Record<RulePlace, string> = { chat: "in this chat", workspace: "in this workspace", everywhere: "in every workspace" };
+
+/** What comes before what a rule is of. */
+const REACH: Record<RuleReach, string> = {
+  tool: "every use of",
+  server: "every tool of",
+  commands: "every command that starts with",
+  pattern: "every command like",
+  command: "the command",
+  folder: "reading anything in",
+  read: "reading",
+  change: "any change to",
+  other: "",
+};
+
+/** What a rule would let through, in words. `asked`: the command the request is for, whose own rule needs no name. */
+function RuleTold({ rule, asked }: { rule: AlwaysRule; asked: JsonValue | undefined }) {
+  const relative = useRelative();
+  const workspace = useContext(WorkspacePathContext);
+  const named = (text: string) => <span className="font-mono text-muted selectable">{relative(text)}</span>;
+  return (
+    <>
+      {rule.reach === "command" && rule.of === asked ? "this very command" : <>{REACH[rule.reach]} {named(rule.of)}</>}
+      {rule.folder && <> in {isWorkspaceFolder(rule.folder, workspace) ? "the workspace folder" : named(rule.folder)}</>}
+    </>
+  );
+}
+
 function PermissionCard({ item, readOnly, respond, whole }: { item: PermissionItem; readOnly: boolean; respond: Respond; whole: boolean }) {
   const [busy, setBusy] = useState<string | null>(null);
   const relative = useRelative();
@@ -1027,6 +1060,8 @@ function PermissionCard({ item, readOnly, respond, whole }: { item: PermissionIt
     }
   };
   const open = item.state === "open" && !readOnly;
+  const input = item.input;
+  const command = input && typeof input === "object" && !Array.isArray(input) && typeof input.command === "string" ? input.command.trim() : undefined;
   return (
     <RequestFrame
       icon={<ShieldQuestion size={14} />}
@@ -1052,8 +1087,30 @@ function PermissionCard({ item, readOnly, respond, whole }: { item: PermissionIt
       )}
       {item.rules && (
         <div className="mt-1.5 text-[11.5px] text-faint" data-testid="request-always">
-          Not asked again in this chat:{" "}
-          <span className="font-mono text-muted selectable">{item.rules.map((rule) => relative(ruleLabel(rule, workspace))).join(", ")}</span>
+          Not asked again{" "}
+          {rulesByPlace(rulesGiven(item)).map(([place, rules], at) => (
+            <Fragment key={place}>
+              {at > 0 && "; "}
+              {HOLDS[place]}: <span className="font-mono text-muted selectable">{rules.map(({ rule }) => relative(ruleLabel(rule, workspace))).join(", ")}</span>
+            </Fragment>
+          ))}
+        </div>
+      )}
+      {open && item.always && item.always.length > 0 && (
+        <div className="mt-1.5 text-[11.5px] text-faint" data-testid="request-offers">
+          Always allow holds{" "}
+          {rulesByPlace(item.always).map(([place, rules], at) => (
+            <Fragment key={place}>
+              {at > 0 && "; "}
+              {HOLDS[place]} for{" "}
+              {rules.map((rule, index) => (
+                <Fragment key={rule.rule}>
+                  {index > 0 && ", "}
+                  <RuleTold rule={rule} asked={command} />
+                </Fragment>
+              ))}
+            </Fragment>
+          ))}
         </div>
       )}
       {open && (
@@ -1061,9 +1118,11 @@ function PermissionCard({ item, readOnly, respond, whole }: { item: PermissionIt
           <Button variant="primary" size="sm" busy={busy === "allow"} onClick={() => answer("allow", { type: "allow", always: false })}>
             Allow
           </Button>
-          <Button size="sm" busy={busy === "always"} onClick={() => answer("always", { type: "allow", always: true })}>
-            Always allow
-          </Button>
+          {item.always?.length !== 0 && (
+            <Button size="sm" busy={busy === "always"} onClick={() => answer("always", { type: "allow", always: true })}>
+              Always allow
+            </Button>
+          )}
           <Button variant="danger" size="sm" busy={busy === "deny"} onClick={() => answer("deny", { type: "deny", message: null })}>
             Deny
           </Button>

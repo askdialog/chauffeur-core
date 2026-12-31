@@ -619,6 +619,11 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         agent: Option<RequestAgent>,
+        /// What Always allow on it would keep allowing; empty when nothing would be kept, absent
+        /// when the agent does not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        always: Option<Vec<AlwaysRule>>,
     },
     McpElicitation {
         request_id: String,
@@ -994,6 +999,61 @@ pub struct ContextItem {
     pub source: String,
     #[ts(type = "number")]
     pub tokens: u64,
+}
+
+/// A rule that Always allow would keep, as the agent that keeps it reads it.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
+pub struct AlwaysRule {
+    /// Its text, as `request_resolved` gives it once kept.
+    pub rule: String,
+    pub reach: RuleReach,
+    /// What it is of: the tool, the server, the command or how it starts, the path.
+    pub of: String,
+    /// The one folder a command is allowed in; absent when in any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folder: Option<String>,
+    /// Where it holds beyond this chat; absent when in this chat only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kept_in: Option<RuleKeptIn>,
+}
+
+/// What a rule lets through without asking.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum RuleReach {
+    /// Every use of a tool.
+    Tool,
+    /// Every tool of an MCP server.
+    Server,
+    /// The commands that start so, arguments or none.
+    Commands,
+    /// The commands a pattern fits, its `*` standing for anything.
+    Pattern,
+    /// One command, as typed.
+    Command,
+    /// Reading a folder's files.
+    Folder,
+    /// Reading a file.
+    Read,
+    /// Changing a file.
+    Change,
+    /// What only its text says.
+    Other,
+}
+
+/// Where a rule holds beyond the chat it is given in.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum RuleKeptIn {
+    /// In each chat of the workspace: Claude Code writes it to its settings there.
+    Workspace,
+    /// In every workspace: the user's own settings.
+    Everywhere,
 }
 
 /// The subagent behind a permission request: its task's id, and what its `task_started` said

@@ -25,23 +25,54 @@ describe("alwaysAllow", () => {
     expect(alwaysAllow("mcp__notes__write_note", {}, MCP_SUGGESTION)).toEqual({
       rules: [{ toolName: "mcp__notes__write_note" }],
       updatedPermissions: MCP_SUGGESTION,
+      offered: [{ rule: "mcp__notes__write_note", reach: "tool", of: "write_note (notes)", kept_in: "workspace" }],
     });
     expect(alwaysAllow("Bash", { command: "touch a.txt" }, BASH_SUGGESTIONS)).toEqual({
       rules: [{ toolName: "Bash", ruleContent: "touch a.txt" }],
       updatedPermissions: BASH_SUGGESTIONS.slice(0, 1),
+      offered: [{ rule: "Bash(touch a.txt)", reach: "command", of: "touch a.txt", kept_in: "workspace" }],
     });
+  });
+
+  // What Claude Code 2.1.354 suggests: a prefix ends with ` *`, and it reads a bare `*` as anything.
+  test("says what each suggested rule lets through, and where it is kept", () => {
+    const suggest = (destination: PermissionUpdate["destination"], ...rules: Array<{ toolName: string; ruleContent?: string }>): PermissionUpdate =>
+      ({ type: "addRules", rules, behavior: "allow", destination });
+    const bash = (ruleContent: string) => ({ toolName: "Bash", ruleContent });
+    const told = (...suggestions: PermissionUpdate[]) => alwaysAllow("Bash", { command: "x" }, suggestions)?.offered;
+    expect(told(suggest("localSettings", bash("pnpm test *"), bash("pnpm a *"), bash("pnpm a *")), suggest("session", { toolName: "Read", ruleContent: "//tmp/out/**" }))).toEqual([
+      { rule: "Bash(pnpm test:*)", reach: "commands", of: "pnpm test", kept_in: "workspace" },
+      { rule: "Bash(pnpm a:*)", reach: "commands", of: "pnpm a", kept_in: "workspace" },
+      { rule: "Read(//tmp/out/**)", reach: "folder", of: "/tmp/out" },
+    ]);
+    // Suggested for two places, in either order: the widest.
+    for (const twice of [["localSettings", "session"], ["session", "localSettings"]] as const) {
+      expect(told(...twice.map((to) => suggest(to, bash("make"))))).toEqual([{ rule: "Bash(make)", reach: "command", of: "make", kept_in: "workspace" }]);
+    }
+    expect(told(suggest("session", bash("rm *.log"), bash("git * main"), bash("find . -name \\*.log"), bash("npm run:*")))?.map(({ reach, of }) => [reach, of])).toEqual([
+      ["pattern", "rm *.log"],
+      ["pattern", "git * main"],
+      ["command", "find . -name \\*.log"],
+      ["commands", "npm run"],
+    ]);
+    expect(told(suggest("userSettings", { toolName: "mcp__notes" }), suggest("projectSettings", { toolName: "Read", ruleContent: "//etc/hosts" }), suggest("session", { toolName: "WebFetch", ruleContent: "domain:x.com" }))).toEqual([
+      { rule: "mcp__notes", reach: "server", of: "notes", kept_in: "everywhere" },
+      { rule: "Read(//etc/hosts)", reach: "read", of: "/etc/hosts", kept_in: "workspace" },
+      { rule: "WebFetch(domain:x.com)", reach: "other", of: "WebFetch(domain:x.com)" },
+    ]);
   });
 
   test("never changes the chat's mode nor adds a working directory", () => {
     for (const suggestions of [BASH_SUGGESTIONS, OUTSIDE_SUGGESTIONS]) {
-      const { updatedPermissions } = alwaysAllow("Bash", { command: "mkdir -p /tmp/out/x" }, suggestions);
-      expect(updatedPermissions.filter((u) => u.type === "setMode" || u.type === "addDirectories")).toEqual([]);
+      const given = alwaysAllow("Bash", { command: "mkdir -p /tmp/out/x" }, suggestions);
+      expect(given?.updatedPermissions.filter((u) => u.type === "setMode" || u.type === "addDirectories")).toEqual([]);
     }
     expect(alwaysAllow("Bash", { command: "mkdir -p /tmp/out/x" }, OUTSIDE_SUGGESTIONS)).toEqual({
       rules: [{ toolName: "Bash", ruleContent: "mkdir -p /tmp/out/x" }],
       updatedPermissions: [
         { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "mkdir -p /tmp/out/x" }], behavior: "allow", destination: "session" },
       ],
+      offered: [{ rule: "Bash(mkdir -p /tmp/out/x)", reach: "command", of: "mkdir -p /tmp/out/x" }],
     });
   });
 
@@ -49,7 +80,7 @@ describe("alwaysAllow", () => {
     const read: PermissionUpdate[] = [
       { type: "addRules", rules: [{ toolName: "Read", ruleContent: "//tmp/out/**" }], behavior: "allow", destination: "session" },
     ];
-    expect(alwaysAllow("Bash", { command: "cat /tmp/out/a" }, read)).toEqual({ rules: [{ toolName: "Read", ruleContent: "//tmp/out/**" }], updatedPermissions: read });
+    expect(alwaysAllow("Bash", { command: "cat /tmp/out/a" }, read)).toMatchObject({ rules: [{ toolName: "Read", ruleContent: "//tmp/out/**" }], updatedPermissions: read });
   });
 
   test("builds a session rule for the tool when Claude suggests none (plan mode)", () => {
@@ -59,6 +90,7 @@ describe("alwaysAllow", () => {
         updatedPermissions: [
           { type: "addRules", rules: [{ toolName: "mcp__claude_ai_Linear__save_issue" }], behavior: "allow", destination: "session" },
         ],
+        offered: [{ rule: "mcp__claude_ai_Linear__save_issue", reach: "tool", of: "save_issue (claude_ai_Linear)" }],
       });
     }
   });
@@ -68,16 +100,40 @@ describe("alwaysAllow", () => {
     expect(alwaysAllow("Write", { file_path: "/a" }, mode)).toEqual({
       rules: [{ toolName: "Write" }],
       updatedPermissions: [{ type: "addRules", rules: [{ toolName: "Write" }], behavior: "allow", destination: "session" }],
+      offered: [{ rule: "Write", reach: "tool", of: "Write" }],
     });
   });
 
   test("never remembers Bash as a whole", () => {
-    expect(alwaysAllow("Bash", { command: " npm test " }, undefined).rules).toEqual([{ toolName: "Bash", ruleContent: "npm test" }]);
+    expect(alwaysAllow("Bash", { command: " npm test " }, undefined)?.rules).toEqual([{ toolName: "Bash", ruleContent: "npm test" }]);
+  });
+
+  // Given as they are, Claude Code would read `rm -rf *` as every `rm -rf`.
+  test("a command that holds a star is kept as itself, and given to Claude Code escaped", () => {
+    const given: Array<[command: string, escaped: string]> = [
+      ["rm -rf *", "rm -rf \\*"],
+      ["ls *.ts | wc -l", "ls \\*.ts | wc -l"],
+      ["find . -name \\*.log", "find . -name \\\\\\*.log"],
+      ["grep 'a\\.b' c", "grep 'a\\.b' c"],
+    ];
+    for (const [command, escaped] of given) {
+      const always = alwaysAllow("Bash", { command }, undefined);
+      const rule = { toolName: "Bash", ruleContent: command };
+      expect(always).toEqual({
+        rules: [rule],
+        updatedPermissions: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: escaped }], behavior: "allow", destination: "session" }],
+        offered: [{ rule: `Bash(${command})`, reach: "command", of: command }],
+      });
+      expect([command, ruleCovers(rule, "Bash", { command })]).toEqual([command, true]);
+    }
+    expect(["rm -rf src", "rm -rf", "rm -rf \\*"].filter((command) => ruleCovers({ toolName: "Bash", ruleContent: "rm -rf *" }, "Bash", { command }))).toEqual([]);
+    // Its rule would read as a prefix: allowed once.
+    expect(alwaysAllow("Bash", { command: "grep x:*" }, undefined)).toBeUndefined();
   });
 });
 
 describe("permissionResult", () => {
-  const remember = alwaysAllow("mcp__notes__write_note", {}, undefined);
+  const remember = alwaysAllow("mcp__notes__write_note", {}, undefined)!;
   test("always hands Claude Code the rules, with or without suggestions", () => {
     expect(permissionResult({ type: "allow", always: true }, { a: 1 }, remember)).toEqual({
       behavior: "allow",
@@ -101,8 +157,12 @@ describe("ruleCovers", () => {
     expect(ruleCovers({ toolName: "mcp__a" }, "mcp__ab__y", {})).toBe(false);
   });
 
-  test("Bash: exact text or prefix, never a chained command", () => {
+  test("Bash: exact text or prefix, the latter never for a chained command", () => {
     const exact = { toolName: "Bash", ruleContent: "make test" };
+    const chained = { toolName: "Bash", ruleContent: "cd api && make > out.txt" };
+    expect(ruleCovers(exact, "Bash", { command: "make test && rm a" })).toBe(false);
+    expect(ruleCovers(chained, "Bash", { command: "cd api && make > out.txt" })).toBe(true);
+    expect(ruleCovers(chained, "Bash", { command: "cd api && make > other.txt" })).toBe(false);
     const prefix = { toolName: "Bash", ruleContent: "npm run:*" };
     expect(ruleCovers(exact, "Bash", { command: "make test" })).toBe(true);
     expect(ruleCovers(exact, "Bash", { command: "make test2" })).toBe(false);
@@ -160,4 +220,8 @@ test("rules read back from the daemon seed a new session", () => {
   const always = new AlwaysAllowed(["mcp__a__x", "Bash(npm run:*)"]);
   expect(always.covering("mcp__a__x", {})).toBeDefined();
   expect(always.covering("Bash", { command: "npm run build" })).toBeDefined();
+  // One command's, as it was typed: a star or an escape in it is its own.
+  const typed = new AlwaysAllowed(["Bash(ls *)", "Bash(echo \\*)"]);
+  const covered = ["ls *", "ls docs", "echo \\*", "echo *"].filter((command) => typed.covering("Bash", { command }));
+  expect(covered).toEqual(["ls *", "echo \\*"]);
 });

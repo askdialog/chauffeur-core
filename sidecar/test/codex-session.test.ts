@@ -884,6 +884,7 @@ describe("approvals", () => {
       tool_name: "Bash",
       input: { command: "touch x.txt", cwd: "/w", reason: "needs to write" },
       title: "needs to write",
+      always: [{ rule: "Bash(touch x.txt) in /w", reach: "command", of: "touch x.txt", folder: "/w" }],
     });
     session.respond("req-1", { type: "allow", always: true });
     expect(await answer).toEqual({ decision: "acceptForSession" });
@@ -944,6 +945,7 @@ describe("approvals", () => {
     // Asked again after the sandbox refused it: Codex never remembers it.
     const retried = server.ask(codex.fileApproval(3, "p4", "the sandbox refused the write"));
     await flush();
+    expect(host.events.filter((e) => e.type === "permission_request").at(-1)).toMatchObject({ request_id: "req-4", always: [] });
     session.respond("req-1", { type: "allow", always: true });
     expect(await first).toEqual({ decision: "acceptForSession" });
     expect(await moved).toEqual({ decision: "acceptForSession" });
@@ -967,6 +969,8 @@ describe("approvals", () => {
       codex.commandApproval(2, "", "network", "turn-1", { command: null, cwd: null, networkApprovalContext: { host: "example.com", protocol: "https" } }),
     ].map((request) => server.ask(request));
     await flush();
+    // Each says so before it is answered; the network's may be kept, for a port it does not show.
+    expect(host.events.filter((e) => e.type === "permission_request").map((e) => e.always)).toEqual([[], [], undefined]);
     for (const id of ["req-1", "req-2", "req-3"]) session.respond(id, { type: "allow", always: true });
     await Promise.all(asks);
     expect(host.events.filter((e) => e.type === "request_resolved")).toEqual(
@@ -1038,6 +1042,8 @@ describe("approvals", () => {
       tool_name: "apply_patch",
       input: { changes: [{ path: "/w/a.txt", kind: "update", diff: "-a\n+b\n" }], reason: "outside the workspace" },
       title: "outside the workspace",
+      // Codex keeps nothing of a change it asks with a reason.
+      always: [],
     });
     session.respond("req-1", { type: "allow", always: false });
     expect(await answer).toEqual({ decision: "accept" });

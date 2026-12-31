@@ -14,14 +14,54 @@ use chauffeur_protocol::client::{
     OpenRequest, PrInfo, ProcessInfo, SubagentMessagesResult,
 };
 use chauffeur_protocol::events::{
-    ChatEvent, CompactionBy, ContextCategoryKind, Event, EventEnvelope, RegistryEvent, TaskKind,
-    WorkspaceEvent,
+    AlwaysRule, ChatEvent, CompactionBy, ContextCategoryKind, Event, EventEnvelope, RegistryEvent,
+    RuleKeptIn, RuleReach, TaskKind, WorkspaceEvent,
 };
 use chauffeur_protocol::model::{
     Activity, AgentModels, ChatInfo, ChatStatus, KeepAwake, PowerHold, PowerState, RepoInfo,
     SectionInfo, SlashCommand, UpdatePhase, UpdateStatus, WorkspaceInfo, WorkspaceState,
     WorktreeOrigin,
 };
+
+/// What Always allow would keep allowing, by where it holds. `input`: the call it is asked on.
+fn rules_told(rules: &[AlwaysRule], input: &serde_json::Value) -> String {
+    let asked = input["command"].as_str().map(str::trim);
+    let told = |rule: &AlwaysRule| {
+        let of = &rule.of;
+        let what = match rule.reach {
+            RuleReach::Tool => format!("every use of {of}"),
+            RuleReach::Server => format!("every tool of {of}"),
+            RuleReach::Commands => format!("every command that starts with {of}"),
+            RuleReach::Pattern => format!("every command like {of}"),
+            RuleReach::Command if asked == Some(of) => "this very command".into(),
+            RuleReach::Command => format!("the command {of}"),
+            RuleReach::Folder => format!("reading anything in {of}"),
+            RuleReach::Read => format!("reading {of}"),
+            RuleReach::Change => format!("any change to {of}"),
+            RuleReach::Other => of.clone(),
+        };
+        match &rule.folder {
+            Some(folder) => format!("{what} in {folder}"),
+            None => what,
+        }
+    };
+    let mut places: Vec<(Option<RuleKeptIn>, Vec<String>)> = Vec::new();
+    for rule in rules {
+        match places.iter_mut().find(|(place, _)| *place == rule.kept_in) {
+            Some((_, there)) => there.push(told(rule)),
+            None => places.push((rule.kept_in, vec![told(rule)])),
+        }
+    }
+    let told = places.iter().map(|(place, rules)| {
+        let place = match place {
+            None => "this chat",
+            Some(RuleKeptIn::Workspace) => "this workspace",
+            Some(RuleKeptIn::Everywhere) => "every workspace",
+        };
+        format!("in {place} for {}", rules.join(", "))
+    });
+    told.collect::<Vec<_>>().join("; ")
+}
 
 /// Text safe to print to a terminal: without the C0 controls other than `\n` and `\t` (so no
 /// ESC, BEL or `\r`), DEL, and the C1 controls U+0080–U+009F. Letters, emoji and layout stay.
@@ -1091,6 +1131,7 @@ fn chat_event(event: &ChatEvent, chat_hint: &str) -> Option<String> {
             input,
             title,
             agent,
+            always,
         } => {
             let asker = agent.as_ref().map(|agent| {
                 format!(
@@ -1100,12 +1141,17 @@ fn chat_event(event: &ChatEvent, chat_hint: &str) -> Option<String> {
                 )
             });
             format!(
-                "? {}{}\n  {tool_name}({})\n  answer: chauffeur respond {chat_hint} {request_id} allow|deny",
+                "? {}{}\n  {tool_name}({})\n  answer: chauffeur respond {chat_hint} {request_id} allow|deny{}",
                 title
                     .clone()
                     .unwrap_or_else(|| format!("{tool_name} wants permission")),
                 asker.unwrap_or_default(),
-                summarize_input(input)
+                summarize_input(input),
+                match always.as_deref() {
+                    Some(rules) if !rules.is_empty() =>
+                        format!("\n  allow --always holds {}", rules_told(rules, input)),
+                    _ => String::new(),
+                }
             )
         }
         ChatEvent::SessionRequest {
@@ -1961,6 +2007,7 @@ mod tests {
             input: serde_json::json!({ "command": "ls" }),
             title: Some("Claude wants to run ls".into()),
             agent,
+            always: None,
         };
         let own = chat_event(&request(None), "c").unwrap();
         assert!(own.starts_with("? Claude wants to run ls\n"), "{own}");
@@ -1975,6 +2022,54 @@ mod tests {
             sub.starts_with("? Claude wants to run ls (subagent general-purpose, background)\n"),
             "{sub}"
         );
+    }
+
+    #[test]
+    fn a_permission_request_says_what_always_would_keep() {
+        let rule = |reach, of: &str, folder: Option<&str>, kept_in| AlwaysRule {
+            rule: "r".into(),
+            reach,
+            of: of.into(),
+            folder: folder.map(Into::into),
+            kept_in,
+        };
+        let told = |always: Vec<AlwaysRule>| {
+            let asked = chat_event(
+                &ChatEvent::PermissionRequest {
+                    request_id: "r1".into(),
+                    tool_name: "Bash".into(),
+                    input: serde_json::json!({ "command": "git push" }),
+                    title: None,
+                    agent: None,
+                    always: Some(always),
+                },
+                "c",
+            )
+            .unwrap();
+            asked.split_once("allow|deny").unwrap().1.to_string()
+        };
+        assert_eq!(
+            told(vec![rule(RuleReach::Tool, "Write", None, None)]),
+            "\n  allow --always holds in this chat for every use of Write"
+        );
+        let workspace = Some(RuleKeptIn::Workspace);
+        assert_eq!(
+            told(vec![
+                rule(RuleReach::Commands, "git push", None, workspace),
+                rule(RuleReach::Folder, "/etc/ssh", None, None),
+                rule(RuleReach::Pattern, "rm *.log", None, workspace),
+            ]),
+            "\n  allow --always holds in this workspace for every command that starts with git push, \
+             every command like rm *.log; in this chat for reading anything in /etc/ssh"
+        );
+        assert_eq!(
+            told(vec![
+                rule(RuleReach::Command, "git push", Some("/w/api"), None),
+                rule(RuleReach::Command, "make", None, None),
+            ]),
+            "\n  allow --always holds in this chat for this very command in /w/api, the command make"
+        );
+        assert_eq!(told(vec![]), "");
     }
 
     /// The live chat's envelope around a chat event, as `chauffeur attach` receives it.

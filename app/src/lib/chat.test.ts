@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ChatEvent, ChatInfo, ContextUsage, EventEnvelope } from "@chauffeur/protocol";
+import type { AlwaysRule, ChatEvent, ChatInfo, ContextUsage, EventEnvelope } from "@chauffeur/protocol";
 import { formatElapsed, formatTokens } from "./format";
 import {
   type ActivityGroup,
@@ -25,6 +25,8 @@ import {
   runCommandOutcome,
   runCommandProposal,
   ruleLabel,
+  rulesByPlace,
+  rulesGiven,
   type QuestionItem,
   reduceChat,
   type ThinkingItem,
@@ -258,6 +260,24 @@ describe("reduceChat", () => {
     expect(ruleLabel("Bash(make) in /ws/foo/alpha", "/ws/foo")).toBe("Bash(make) in /ws/foo/alpha");
     expect(ruleLabel("Bash(npm test:*)", "/ws/foo")).toBe("Bash(npm test:*)");
     expect(ruleLabel("Bash(make) in /ws/foo", null)).toBe("Bash(make) in /ws/foo");
+  });
+
+  test("a request keeps what Always allow would, and where: nothing, or unknown when its agent does not say", () => {
+    const kept: AlwaysRule[] = [
+      { rule: "Bash(git push:*)", reach: "commands", of: "git push", kept_in: "workspace" },
+      { rule: "Read(//etc/ssh/**)", reach: "folder", of: "/etc/ssh" },
+      { rule: "Bash(git tag:*)", reach: "commands", of: "git tag", kept_in: "workspace" },
+    ];
+    const asks = (always?: AlwaysRule[], rules?: string[]) =>
+      buildChatView([
+        p({ type: "permission_request", request_id: "r", tool_name: "Bash", input: { command: "ls" }, title: null, ...(always ? { always } : {}) }),
+        ...(rules ? [p({ type: "request_resolved" as const, request_id: "r", outcome: "allowed", rules })] : []),
+      ]).items[0] as PermissionItem;
+    expect([asks(kept).always, asks([]).always, asks().always]).toEqual([kept, [], undefined]);
+    expect(rulesByPlace(kept)).toEqual([["workspace", [kept[0], kept[2]]], ["chat", [kept[1]]]] as never);
+    // Once given, as it offered them; one of another request's, which covered it, as it is.
+    expect(rulesGiven(asks(kept, ["Read(//etc/ssh/**)", "Bash(git push:*)"]))).toEqual([kept[1], kept[0]] as never);
+    expect(rulesGiven(asks(kept, ["Bash"]))).toEqual([{ rule: "Bash" }]);
   });
 
   test("a request allowed always keeps the rules the chat remembers", () => {
