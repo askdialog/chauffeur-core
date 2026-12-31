@@ -283,7 +283,9 @@ const theme = EditorView.theme(
   {
     "&": { maxHeight: "40vh", minHeight: "38px", fontSize: "13px", color: "var(--color-fg)" },
     "&.cm-focused": { outline: "none" },
-    ".cm-scroller": { overflow: "auto", fontFamily: "var(--font-sans)", lineHeight: "1.45" },
+    // Lines wrap: in WebKit, the bar of a sideways scroll came and went under a line that wraps, and
+    // the field's height with it.
+    ".cm-scroller": { overflow: "hidden auto", fontFamily: "var(--font-sans)", lineHeight: "1.45" },
     ".cm-content": { padding: "10px 0 4px", caretColor: "var(--color-fg)" },
     ".cm-line": { padding: "0 12px" },
     ".cm-placeholder": { color: "var(--color-faint)" },

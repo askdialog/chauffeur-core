@@ -38,6 +38,8 @@ pub struct Slack {
     pending: Mutex<Option<Pending>>,
     credential: StdMutex<Option<Option<String>>>,
     receive_down: AtomicBool,
+    /// What the service last said of the session, for the polls it does not answer.
+    signed_out: AtomicBool,
 }
 fn unavailable() -> Error {
     Error::Unavailable(
@@ -52,9 +54,9 @@ fn unreachable(error: reqwest::Error) -> Error {
     unavailable()
 }
 /// The app polls in the background: the service is down, Settings would not help.
-fn offline() -> Error {
+fn broken() -> Error {
     Error::Unavailable(
-        "Le service d’import Slack est injoignable ; Chauffeur réessaie tout seul.".into(),
+        "« Ouvrir dans Chauffeur » n’arrive plus sur ce Mac : le service Slack est en panne. Chauffeur réessaie tout seul.".into(),
     )
 }
 fn signed_out() -> Error {
@@ -85,6 +87,7 @@ impl Slack {
             pending: Mutex::new(None),
             credential: StdMutex::new(None),
             receive_down: AtomicBool::new(false),
+            signed_out: AtomicBool::new(false),
         }
     }
     /// The Slack service, without a trailing slash; refused while `[slack] url` is empty.
@@ -228,6 +231,7 @@ impl Slack {
             return Err(Error::Unavailable("Impossible de conserver la connexion Slack ; vérifie le trousseau système puis réessaie.".into()));
         }
         *self.credential.lock().unwrap() = Some(Some(credential));
+        self.signed_out.store(false, Ordering::Relaxed);
         *pending = None;
         Ok(SlackStatus {
             identity: Some(identity),
@@ -290,16 +294,27 @@ impl Slack {
             .await
         {
             Ok(response) => response,
-            Err(error) => return Err(self.receive_failed(error.without_url())),
+            // No answer is the Mac's own connection far more than the service: macOS says it is
+            // online on a Wi-Fi that leads nowhere. Nothing came, and the next poll asks again.
+            Err(error) => {
+                self.receive_failed(error.without_url());
+                return Ok(SlackDelivery {
+                    link: None,
+                    signed_out: self.signed_out.load(Ordering::Relaxed),
+                });
+            }
         };
         let status = response.status();
-        if !status.is_success() && status != reqwest::StatusCode::UNAUTHORIZED {
-            return Err(self.receive_failed(status));
+        let signed_out = status == reqwest::StatusCode::UNAUTHORIZED;
+        if !status.is_success() && !signed_out {
+            self.receive_failed(status);
+            return Err(broken());
         }
         if self.receive_down.swap(false, Ordering::Relaxed) {
             tracing::info!("imports from Slack reach this desktop again");
         }
-        if status == reqwest::StatusCode::UNAUTHORIZED {
+        self.signed_out.store(signed_out, Ordering::Relaxed);
+        if signed_out {
             // An expired or revoked session fails no poll: the app says it once, until the user
             // signs in again.
             return Ok(SlackDelivery {
@@ -307,7 +322,7 @@ impl Slack {
                 signed_out: true,
             });
         }
-        let delivery: SlackDelivery = read(response).await.map_err(|_| offline())?;
+        let delivery: SlackDelivery = read(response).await.map_err(|_| broken())?;
         if delivery
             .link
             .as_ref()
@@ -319,11 +334,10 @@ impl Slack {
         Ok(delivery)
     }
     /// Logs only when imports stop: the app polls every few seconds, offline for hours at times.
-    fn receive_failed(&self, error: impl std::fmt::Display) -> Error {
+    fn receive_failed(&self, error: impl std::fmt::Display) {
         if !self.receive_down.swap(true, Ordering::Relaxed) {
             tracing::warn!(%error, "imports from Slack stopped reaching this desktop");
         }
-        offline()
     }
     pub async fn context(&self, link: &str) -> Result<SlackContext> {
         let path = context_path(link).ok_or_else(|| {
@@ -469,21 +483,26 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let dir = tempfile::tempdir().unwrap();
-        let paths = crate::paths::Paths::new(
-            dir.path().join("home"),
-            dir.path().join("workspaces"),
-            dir.path().join("repos"),
-        );
-        std::fs::create_dir_all(dir.path().join("home")).unwrap();
+        let (paths, settings) = served_at(port, dir.path());
+        let slack = Slack::new(Secrets::for_paths(&paths), settings);
+        *slack.credential.lock().unwrap() = Some(Some("a".repeat(43)));
+        (dir, slack)
+    }
+    /// The settings of a daemon whose Slack service is on this port of the machine.
+    fn served_at(
+        port: u16,
+        dir: &std::path::Path,
+    ) -> (crate::paths::Paths, std::sync::Arc<LiveSettings>) {
+        let paths =
+            crate::paths::Paths::new(dir.join("home"), dir.join("workspaces"), dir.join("repos"));
+        std::fs::create_dir_all(dir.join("home")).unwrap();
         std::fs::write(
             &paths.settings,
             format!("[slack]\nurl = \"http://127.0.0.1:{port}\"\n"),
         )
         .unwrap();
-        let settings = std::sync::Arc::new(LiveSettings::load(&paths).unwrap());
-        let slack = Slack::new(Secrets::for_paths(&paths), settings);
-        *slack.credential.lock().unwrap() = Some(Some("a".repeat(43)));
-        (dir, slack)
+        let settings = LiveSettings::load(&paths).unwrap();
+        (paths, std::sync::Arc::new(settings))
     }
     fn poll() -> SlackReceiveParams {
         SlackReceiveParams {
@@ -504,8 +523,22 @@ mod tests {
     async fn a_service_outage_says_chauffeur_retries_rather_than_sending_to_settings() {
         let (_dir, slack) = signed_in_against(502).await;
         let message = slack.receive(poll()).await.unwrap_err().to_string();
-        assert!(message.contains("injoignable"), "{message}");
-        assert!(!message.contains("Réglages"), "{message}");
+        assert!(message.contains("en panne"), "{message}");
+        assert!(!message.contains("Settings"), "{message}");
+    }
+    #[tokio::test]
+    async fn a_mac_without_a_connection_receives_nothing_rather_than_an_error() {
+        let (dir, mut slack) = signed_in_against(401).await;
+        assert!(slack.receive(poll()).await.unwrap().signed_out);
+        // Nothing listens on this port any more: no answer comes, as with the network gone.
+        let port = {
+            let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            closed.local_addr().unwrap().port()
+        };
+        slack.settings = served_at(port, dir.path()).1;
+        let delivery = slack.receive(poll()).await.unwrap();
+        // What was last said of the session still holds.
+        assert!(delivery.link.is_none() && delivery.signed_out);
     }
     #[test]
     fn a_context_link_cannot_redirect_the_session_credential_elsewhere() {

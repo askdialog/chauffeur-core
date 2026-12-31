@@ -97,7 +97,7 @@ test("an outage of the Slack imports service is reported only once it lasts a mi
   clock += SLACK_OUTAGE_GRACE - 1; await poll();
   expect(reports).toEqual([]);
   clock += 1; await poll(); clock += SLACK_OUTAGE_GRACE; await poll();
-  expect(reports).toEqual(["Could not receive Slack imports for a minute: Offline"]);
+  expect(reports).toEqual(["Offline"]);
 });
 
 test("background imports stay silent offline and restart the outage timer on reconnect", async () => {
@@ -130,7 +130,7 @@ test("background imports stay silent offline and restart the outage timer on rec
   expect(reports).toEqual([]);
   clock += SLACK_OUTAGE_GRACE;
   await poll();
-  expect(reports).toEqual(["Could not receive Slack imports for a minute: Service unreachable"]);
+  expect(reports).toEqual(["Service unreachable"]);
   await poll();
   expect(prompts).toEqual(["Slack message"]);
 });
@@ -141,7 +141,7 @@ test("a Slack message that keeps failing to load is reported once", async () => 
   const poll = slackDesktopReceiver(async () => ({ link: `chauffeur://slack/${"c".repeat(43)}?scope=message`, signed_out: false }),
     async () => { throw new Error("Expired"); }, () => {}, async () => {}, message => reports.push(message), () => {});
   await poll(); await poll(); await poll();
-  expect(reports).toEqual(["Could not open the Slack message: Expired"]);
+  expect(reports).toEqual(["Impossible d’ouvrir le message Slack : Expired"]);
 });
 
 test("a session that is over is said after each answer, and no longer once signed in again", async () => {

@@ -1,5 +1,5 @@
 import { type RefObject, useLayoutEffect } from "react";
-import { type Box, toastRoom } from "@/lib/toastPlace";
+import { type Box, type Kept, toastRoom } from "@/lib/toastPlace";
 
 /** What a toast never covers: a message field with its Send, what a dialog asks to write and its buttons, a request still open. */
 const KEPT = '[data-keep-clear], [role=dialog] textarea, [data-request-state="open"]';
@@ -11,8 +11,9 @@ const WATCHED = ["class", "style", "hidden", "open", "data-request-state"];
 const PACE_MS = 100;
 
 /**
- * Places the stack of toasts where it covers none of that, and again at each change of the page. Watched
- * only while one shows.
+ * Places the stack of toasts where it covers none of that, and again at each change of the page: only to
+ * uncover something while the same things show, wherever is best once one comes or goes. Watched only
+ * while a toast shows.
  */
 export function useToastPlace(stack: RefObject<HTMLElement | null>, showing: boolean) {
   useLayoutEffect(() => {
@@ -20,6 +21,7 @@ export function useToastPlace(stack: RefObject<HTMLElement | null>, showing: boo
     if (!showing || !element) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let last = -PACE_MS;
+    let held: { bottom: number; by: Element[] } | undefined;
     const place = () => {
       timer = undefined;
       last = performance.now();
@@ -29,7 +31,11 @@ export function useToastPlace(stack: RefObject<HTMLElement | null>, showing: boo
       const [latest, oldest] = [element.firstElementChild, element.lastElementChild];
       if (!latest || !oldest) return;
       const height = latest.getBoundingClientRect().bottom - oldest.getBoundingClientRect().top;
-      const room = toastRoom(column, height, keptBoxes());
+      const kept = keptInSight();
+      const by = kept.map(({ element }) => element);
+      const same = held?.by.length === by.length && held.by.every((element, i) => element === by[i]);
+      const room = toastRoom(column, height, kept, same ? held?.bottom : undefined);
+      held = { bottom: room.bottom, by };
       const cut = height > room.bottom - room.top;
       element.toggleAttribute("data-cut", cut);
       // Written only when it changes: the page's changes are watched, these too.
@@ -40,21 +46,29 @@ export function useToastPlace(stack: RefObject<HTMLElement | null>, showing: boo
     place();
     const changes = new MutationObserver(changed);
     changes.observe(document.body, { subtree: true, childList: true, attributeFilter: WATCHED });
-    window.addEventListener("resize", changed);
+    const resized = () => {
+      held = undefined;
+      changed();
+    };
+    window.addEventListener("resize", resized);
     window.addEventListener("scroll", changed, true);
     return () => {
       clearTimeout(timer);
       changes.disconnect();
-      window.removeEventListener("resize", changed);
+      window.removeEventListener("resize", resized);
       window.removeEventListener("scroll", changed, true);
     };
   }, [showing]);
 }
 
-/** The boxes of what is to be left in sight; behind a dialog, nothing is in reach. */
-function keptBoxes(): Box[] {
+/** What is to be left in sight, with its box; behind a dialog, nothing is in reach. */
+function keptInSight(): (Kept & { element: Element })[] {
   const dialog = [...document.querySelectorAll("[aria-modal=true]")].at(-1);
-  return [...(dialog ?? document).querySelectorAll(KEPT)].flatMap((element) => shownBox(element) ?? []);
+  return [...(dialog ?? document).querySelectorAll(KEPT)].flatMap((element) => {
+    const box = shownBox(element);
+    // The chat's field alone grows with its text (ComposerEditor); the others scroll.
+    return box ? [{ ...box, element, grows: element.querySelector("[contenteditable=true]") !== null }] : [];
+  });
 }
 
 /** The part of an element that shows: a view kept mounted behind another has none, nor what was scrolled away. */
