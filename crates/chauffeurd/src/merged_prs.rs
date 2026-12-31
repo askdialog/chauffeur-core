@@ -379,8 +379,8 @@ impl Named<'_> {
             if given.contains("auto") {
                 return None;
             }
-            let script = merge.get(1).is_some();
-            let within = match script || waits.is_match(&command[..merge.get(0)?.start()]) {
+            let before = &command[..merge.get(0)?.start()];
+            let within = match merge.get(1).is_some() || waits.is_match(before) {
                 true => LONGEST,
                 false => AT_ONCE,
             };
@@ -388,8 +388,9 @@ impl Named<'_> {
                 return self.is_number_in(given).then_some(within);
             }
             let variable = variable.captures(given)?.get(1)?.as_str();
-            if pattern(&format!(r#"\b{variable}=["']?{}\b"#, self.number)).is_match(command) {
-                return Some(within);
+            let set = pattern(&format!(r#"\b{variable}=["']?(\d+)\b"#));
+            if let Some(set) = set.captures_iter(before).last() {
+                return (set[1] == self.number.to_string()).then_some(within);
             }
             // One of a loop's: its merge may have failed, and the next wait for its checks.
             self.is_number_in(command).then_some(AT_ONCE)
@@ -530,6 +531,7 @@ mod tests {
             "gh pr merge 410 --auto --squash",
             "gh pr merge 410 --disable-auto",
             "gh pr merge 410 --auto && gh pr merge 411 --match-head-commit \"$sha\"",
+            "P=410; gh pr merge $P --auto; P=411; gh pr checks $P --watch && gh pr merge $P",
             "gh pr view 410 --json state && gh pr merge 411 --squash",
             "gh pr view 410 --json state,mergeable,mergeStateStatus -q .mergeCommit.oid",
             "gh pr checks 410 --watch; git merge-tree --write-tree HEAD origin/main && echo merge ok",
