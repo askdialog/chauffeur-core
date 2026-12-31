@@ -531,6 +531,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
             })
             .await
         }
+        ClientCall::WorktreeSetups(params) => to_value(daemon.workspaces.worktree_setups(&params)?),
         call @ (ClientCall::SecurityAuditList(_)
         | ClientCall::SecurityAuditReport(_)
         | ClientCall::SecurityAuditCancel(_)) => handle_security_audits(daemon, call).await,

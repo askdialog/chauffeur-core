@@ -14,6 +14,7 @@ use chauffeur_protocol::model::{FailedSetup, WorktreeOrigin};
 use regex::Regex;
 use rusqlite::{Row, params};
 
+use crate::store::WorktreeRow;
 use crate::{Daemon, Result};
 
 /// `kv` key prefix, by repo: the ways its setup fails that the user has seen, until it passes.
@@ -221,6 +222,23 @@ pub fn processes(d: &Daemon, workspace_id: &str) -> Result<Vec<ProcessInfo>> {
     }
     processes.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(processes)
+}
+
+/// The last setup of a worktree: none from before it was made, for one of its name was there.
+pub fn last_of(d: &Daemon, worktree: &WorktreeRow) -> Result<Option<ProcessInfo>> {
+    let path = Path::new(&worktree.path);
+    let here = |setup: &ProcessInfo| {
+        setup.kind == ProcessKind::Setup
+            && d.procs.directory(&setup.id).as_deref() == Some(path)
+            && setup.started_at.as_deref() >= Some(worktree.created_at.as_str())
+    };
+    let ran = d.procs.list(&worktree.workspace_id);
+    if let Some(setup) = ran.into_iter().filter(here).max_by(|a, b| a.id.cmp(&b.id)) {
+        return Ok(Some(setup));
+    }
+    // From before the daemon started again.
+    let kept = kept_of(d, "worktree", &worktree.path)?.pop();
+    Ok(kept.map(|kept| kept.setup))
 }
 
 /// A setup that ran, or runs, and its worktree.

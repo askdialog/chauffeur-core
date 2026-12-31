@@ -310,6 +310,15 @@ test("the phone logs in to a declared session through its remote login only", ()
   expect(allowedRequest("session.login", { workspace: "w", name: "aws-sso", remote: true, command: "sh" })).toBe(false);
 });
 
+test("the phone runs a failed setup again, or marks it as seen, and never another command", () => {
+  expect(allowedRequest("process.setup", { workspace: "w", process: "p" })).toBe(true);
+  for (const params of [{ workspace: "w" }, { workspace: "w", process: "p", command: "sh" }]) expect(allowedRequest("process.setup", params)).toBe(false);
+  expect(allowedRequest("setup.seen", { repo: "web", command: "bun install", exit_code: 1 })).toBe(true);
+  expect(allowedRequest("setup.seen", { repo: "web", command: "bun install", exit_code: null })).toBe(true);
+  for (const params of [{ repo: "web", command: "bun install" }, { repo: "web", command: "bun install", exit_code: 1, all: true }]) expect(allowedRequest("setup.seen", params)).toBe(false);
+  expect(allowedRequest("process.run", { workspace: "w", repo: "web" })).toBe(false);
+});
+
 test("the phone reaches the weekly review's four calls with their own params only", () => {
   const key = "0190f1c2-0000-7000-8000-000000000000";
   expect(allowedRequest("reviews.info", {})).toBe(true);

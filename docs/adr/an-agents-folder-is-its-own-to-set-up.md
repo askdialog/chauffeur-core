@@ -14,10 +14,13 @@ An agent that needs a second checkout opens a folder with `chauffeur worktree ad
 - **The instructions of each workspace say that Chauffeur runs the setups**, and never to install at the same time.
 - **A setup that fails in a folder an agent opened for itself is told to that agent, not to the user**: no line in the Inbox, nothing in the workspace's header nor in the sidebar. It is in the workspace's log. What it changes in [run-button-replaces-processes](run-button-replaces-processes.md): there, any setup that fails comes to the Inbox.
 
+- **From the phone**, the user can run a setup that failed again, or mark it as seen, as on the Mac: until then, its line there only opened the workspace.
+
 ## Consequences
 
 - A setup that fails for everyone still reaches the user: it fails in each workspace's own folders as well.
 - The rule is read where the workspace says its failed setups (`WorkspaceInfo::failed_setups`), so that the app, the phone and the command line agree, and what was kept before it applies as well.
+- The daemon says which setup is the last of each folder there now (`worktree.setups`), on the machine that runs the workspace: one of a folder removed since, or of another that had its name, is none of them.
 - An agent's folder that is removed takes its failed setup along: until now, it stayed until the workspace was archived.
 - An agent whose commands leave their sandbox with the user's approval (Codex in Ask) is refused `--again`, as any call that has the workspace's own commands run: its instructions send it to the user.
 - Claude Code's own worktrees (its `WorktreeCreate` hook) are given at once, their setup still running: the agent reads the instructions above.

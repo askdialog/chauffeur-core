@@ -11,7 +11,7 @@ use chauffeur_protocol::client::{
     AddWorktreeParams, AddWorktreeResult, CreateChatParams, CreateWorkspaceParams,
     CreateWorkspaceResult, Forge, OpenRequest, ProcessInfo, ProcessesResult, PromoteLeftovers,
     RemoveWorktreeResult, RepoLeftovers, SectionChoice, SetTicketsResult, WaitResult,
-    WorkspaceDesign,
+    WorkspaceDesign, WorktreeSetupsParams, WorktreeSetupsResult,
 };
 use chauffeur_protocol::events::{ProcessKind, RegistryEvent, WorkspaceEvent};
 use chauffeur_protocol::model::{
@@ -2993,6 +2993,31 @@ impl WorkspaceManager {
             path: group_dir.to_string_lossy().into_owned(),
             worktrees: created,
         })
+    }
+
+    /// The last setup of each folder of a worktree group, or of the workspace's own.
+    pub fn worktree_setups(&self, params: &WorktreeSetupsParams) -> Result<WorktreeSetupsResult> {
+        let d = self.d();
+        let row = self.row(&params.workspace)?;
+        let mut folders = d.store.worktrees_of(&row.id)?;
+        folders.retain(|w| !w.removed);
+        let group = match &params.name {
+            None => None,
+            Some(name) => {
+                let slug = slug::slugify(name, 40);
+                let mut groups = folders.iter().filter_map(|w| w.group.as_ref());
+                let group = groups.find(|group| *group == name || **group == slug);
+                Some(group.cloned().ok_or_else(|| {
+                    Error::not_found(format!("worktree group {name} in {}", row.slug))
+                })?)
+            }
+        };
+        folders.retain(|w| w.group == group);
+        let mut setups = Vec::new();
+        for folder in &folders {
+            setups.extend(crate::setups::last_of(&d, folder)?);
+        }
+        Ok(WorktreeSetupsResult { group, setups })
     }
 
     /// Removes agent worktrees by id, path, group folder or group name.
