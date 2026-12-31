@@ -469,8 +469,10 @@ import type { WorktreeCreateParams } from "./WorktreeCreateParams";
 import type { WorktreeCreateResult } from "./WorktreeCreateResult";
 import type { WorktreeObservedParams } from "./WorktreeObservedParams";
 import type { WorktreeRemoveParams } from "./WorktreeRemoveParams";
+import type { WorktreeSetupsParams } from "./WorktreeSetupsParams";
+import type { WorktreeSetupsResult } from "./WorktreeSetupsResult";
 
-export const PROTOCOL_VERSION = 34;
+export const PROTOCOL_VERSION = 35;
 export const MIN_PROTOCOL_VERSION = 1;
 export const PEER_PROTOCOL_VERSION = 4;
 
@@ -606,6 +608,7 @@ export type ClientMethods = {
   "workspace.wait": [WaitParams, WaitResult];
   "worktree.add": [AddWorktreeParams, AddWorktreeResult];
   "worktree.remove": [RemoveWorktreeParams, RemoveWorktreeResult];
+  "worktree.setups": [WorktreeSetupsParams, WorktreeSetupsResult];
   "security_audit.list": [WorkspaceParams, Array<SecurityAudit>];
   "security_audit.report": [SecurityAuditParams, string];
   "security_audit.cancel": [SecurityAuditParams, EmptyParams];
@@ -1084,6 +1087,7 @@ export const METHOD_NAMES = [
   "workspace.wait",
   "worktree.add",
   "worktree.remove",
+  "worktree.setups",
   "security_audit.list",
   "security_audit.report",
   "security_audit.cancel",
@@ -1338,6 +1342,8 @@ export const PHONE_METHODS = [
   "reviews.undo",
   "reviews.prepare_fix",
   "workspace.wait",
+  "process.setup",
+  "setup.seen",
   "session.login",
   "chat.list",
   "attachment.read",

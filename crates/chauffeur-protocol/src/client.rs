@@ -678,6 +678,11 @@ methods! {
         #[access(Any)]
         #[relay(Act)]
         WorktreeRemove(RemoveWorktreeParams) -> RemoveWorktreeResult,
+        /// The last setup of each folder of a worktree group, or of the workspace's own folders.
+        #[serde(rename = "worktree.setups")]
+        #[access(Any)]
+        #[relay(Read)]
+        WorktreeSetups(WorktreeSetupsParams) -> WorktreeSetupsResult,
         #[serde(rename = "security_audit.list")]
         #[access(User)]
         #[relay(Local)]
@@ -706,13 +711,13 @@ methods! {
         #[relay(Act)]
         ProcessSaveCommand(SaveRunCommandParams) -> RunCommand,
         #[serde(rename = "process.setup")]
-        #[access(Any)]
+        #[access(Any, phone)]
         #[relay(Act)]
         ProcessSetup(SetupScriptParams) -> ProcessInfo,
         /// The user has seen how a repo's setup fails: no workspace says so any more, until it fails
         /// another way, or again after it passed.
         #[serde(rename = "setup.seen")]
-        #[access(User)]
+        #[access(User, phone)]
         #[relay(Local)]
         SetupSeen(SetupSeenParams) -> EmptyParams,
         /// The logins the workspace's repos and the user declare, checked again when their last
@@ -2635,6 +2640,26 @@ pub struct RemoveWorktreeParams {
 #[ts(export)]
 pub struct RemoveWorktreeResult {
     pub removed: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[ts(optional_fields)]
+pub struct WorktreeSetupsParams {
+    pub workspace: String,
+    /// A worktree group, named as when it was made or as its folder is; the workspace's own folders
+    /// without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct WorktreeSetupsResult {
+    /// The group, as its folder is named.
+    pub group: Option<String>,
+    /// One per repo at most: one whose repo has no setup script has none.
+    pub setups: Vec<ProcessInfo>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]

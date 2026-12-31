@@ -75,6 +75,10 @@ export function allowedRequest(method: string, params: unknown): boolean {
   if (method === "inbox.later") return Object.keys(p).length === 0;
   if (method === "inbox.set_later") return only(p, "key", "at", "until", "to_tell") && text(p.key, 400) && [p.at, p.until].every(value => value === undefined || text(value, 40)) &&
     (p.to_tell === undefined || (names(p.to_tell, 2) && (p.to_tell as unknown[]).every(screen => screen === "desktop" || screen === "phone")));
+  // A setup that failed: run it again, by the one that did, or say that the user has seen it.
+  if (method === "process.setup") return only(p, "workspace", "process") && text(p.workspace, 200) && text(p.process, 200);
+  if (method === "setup.seen") return only(p, "repo", "command", "exit_code") && text(p.repo, 200) && typeof p.command === "string" &&
+    (p.exit_code === null || Number.isInteger(p.exit_code));
   if (method === "pr.status" || method === "board.get") return only(p, "workspace") && text(p.workspace, 200);
   if (method === "pr.describe") return only(p, "workspace", "pr") && text(p.workspace, 200) && pullRequest(p.pr);
   // One pull request, as the phone showed it: the daemon merges it only when it is ready and still that one.

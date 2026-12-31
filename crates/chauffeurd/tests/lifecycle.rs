@@ -27717,6 +27717,98 @@ async fn a_failed_setup_is_told_until_one_of_its_repo_passes_or_the_user_has_see
     eventually("it is told again", || failed(&second.id).len() == 1).await;
 }
 
+/// The setup of a folder that an agent opened for itself is told to its agent by the command that
+/// opens it: the user reads of it in the log alone, and no more once the folder is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setup_that_fails_in_an_agents_own_folder_is_not_told_to_the_user() {
+    let scripts =
+        "\n[repos.repo-b.scripts]\nsetup = \"case $PWD in *.worktrees*) exit 5;; esac\"\n";
+    let f = fixture_with(48160, scripts);
+    let d = &f.daemon;
+    let ws = workspace_of(d, "shop", &["repo-a", "repo-b"]).await;
+    let made = d.workspaces.add_agent_worktrees(AddWorktreeParams {
+        workspace: ws.id.clone(),
+        repos: Vec::new(),
+        name: Some("Fix (API)".into()),
+        branch: None,
+    });
+    made.await.unwrap();
+    // (group, each setup's name and exit code)
+    let setups = |d: &Daemon, name: Option<&str>| {
+        let params = chauffeur_protocol::client::WorktreeSetupsParams {
+            workspace: ws.id.clone(),
+            name: name.map(String::from),
+        };
+        let read = d.workspaces.worktree_setups(&params).unwrap();
+        let setups = read.setups.into_iter().map(|s| (s.name, s.exit_code));
+        (read.group, setups.collect::<Vec<_>>())
+    };
+    // By the name it was given or its folder's. repo-a's own script passes.
+    let of_folder = || {
+        let setup = |repo, code| (format!("setup {repo} (fix-api)"), Some(code));
+        let both = vec![setup("repo-a", 0), setup("repo-b", 5)];
+        (Some("fix-api".to_string()), both)
+    };
+    eventually("the folder's setup fails", || {
+        setups(d, Some("Fix (API)")) == of_folder()
+    })
+    .await;
+    assert_eq!(setups(d, Some("fix-api")), of_folder());
+    eventually("the workspace's own pass", || {
+        let own = ["repo-a", "repo-b"].map(|repo| (format!("setup {repo}"), Some(0)));
+        setups(d, None) == (None, own.into())
+    })
+    .await;
+    let kept = || {
+        let count = "SELECT count(*) FROM failed_setups";
+        let read = d
+            .store
+            .with(|c| c.query_row(count, [], |r| r.get::<_, i64>(0)));
+        read.unwrap()
+    };
+    eventually("it is kept for the log", || kept() == 1).await;
+    let failed = |d: &Daemon| d.workspaces.get(&ws.id).unwrap().failed_setups;
+    assert!(failed(d).is_empty());
+    let restarted = Daemon::open(d.paths.clone()).unwrap();
+    assert!(failed(&restarted).is_empty());
+    let kept_setups = setups(&restarted, Some("fix-api")).1;
+    assert_eq!(kept_setups, [of_folder().1[1].clone()]);
+
+    let removed = d.workspaces.remove_agent_worktrees(&ws.id, "fix-api");
+    removed.await.unwrap();
+    assert_eq!(kept(), 0);
+    let unknown = chauffeur_protocol::client::WorktreeSetupsParams {
+        workspace: ws.id.clone(),
+        name: Some("fix-api".into()),
+    };
+    let unknown = d.workspaces.worktree_setups(&unknown).unwrap_err();
+    assert!(
+        unknown.to_string().contains("worktree group fix-api"),
+        "{unknown}"
+    );
+    // One of the same name, without a setup script, has nothing of the one before.
+    d.settings
+        .update(|doc| {
+            let scripts = doc["repos"]["repo-b"]["scripts"].as_table_mut().unwrap();
+            scripts.remove("setup");
+        })
+        .unwrap();
+    let again = d.workspaces.add_agent_worktrees(AddWorktreeParams {
+        workspace: ws.id.clone(),
+        repos: vec!["repo-b".into()],
+        name: Some("fix-api".into()),
+        branch: None,
+    });
+    let again = again.await.unwrap();
+    assert_eq!(setups(d, Some("fix-api")).1, []);
+    // Nor what an older version kept of it.
+    let older = "INSERT INTO failed_setups VALUES ('old', ?1, ?2, 'repo-b', 'setup repo-b (fix-api)', 'false', 1, '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:01.000Z', '')";
+    d.store
+        .with(|c| c.execute(older, [&ws.id, &again.worktrees[0].path]))
+        .unwrap();
+    assert_eq!(setups(d, Some("fix-api")).1, []);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_setup_is_kept_with_its_output_across_a_restart_and_runs_again() {
     let setup = "[ -e fixed ] || { for i in 1 2 3 4 5; do echo line $i; done; exit 4; }";

@@ -1,17 +1,20 @@
 //! Setup scripts that fail, which the clients say in the Inbox
 //! (docs/adr/run-button-replaces-processes.md): each worktree's last failure is kept with its output,
 //! until a setup of the same repo passes, in any workspace. Once the user has seen how it fails, it
-//! is said no more as long as it fails that way.
+//! is said no more as long as it fails that way. One of a folder that an agent opened for itself is
+//! its agent's business (docs/adr/an-agents-folder-is-its-own-to-set-up.md): `chauffeur worktree`
+//! tells it.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use chauffeur_protocol::client::{ProcessInfo, SetupSeenParams};
 use chauffeur_protocol::events::ProcessKind;
-use chauffeur_protocol::model::FailedSetup;
+use chauffeur_protocol::model::{FailedSetup, WorktreeOrigin};
 use regex::Regex;
 use rusqlite::{Row, params};
 
+use crate::store::WorktreeRow;
 use crate::{Daemon, Result};
 
 /// `kv` key prefix, by repo: the ways its setup fails that the user has seen, until it passes.
@@ -121,8 +124,8 @@ fn keep(d: &Daemon, setup: &ProcessInfo, repo: &str, worktree: &Path) -> Result<
     Ok(())
 }
 
-/// The setups that failed in a workspace, but those the user has seen; `moved` gives those of a
-/// workspace that runs on another machine, as it says them.
+/// The setups that failed in a workspace's own folders, but those the user has seen; `moved` gives
+/// those of a workspace that runs on another machine, as it says them.
 pub fn failed(
     d: &Daemon,
     workspace_id: &str,
@@ -131,11 +134,16 @@ pub fn failed(
     let mut failed = match moved {
         Some(there) => there.to_vec(),
         None => {
-            let here = kept_of(d, "workspace_id", workspace_id)?.into_iter();
-            here.map(|kept| told(d, kept)).collect()
+            let mut here = kept_of(d, "workspace_id", workspace_id)?;
+            // Most workspaces have none.
+            if !here.is_empty() {
+                let mut own = d.store.worktrees_of(workspace_id)?;
+                own.retain(|w| !w.removed && w.origin == WorktreeOrigin::Workspace);
+                here.retain(|kept| own.iter().any(|w| Path::new(&w.path) == kept.worktree));
+            }
+            here.into_iter().map(|kept| told(d, kept)).collect()
         }
     };
-    // Most workspaces have none.
     if !failed.is_empty() {
         let mut unseen = Vec::new();
         for setup in failed {
@@ -216,6 +224,25 @@ pub fn processes(d: &Daemon, workspace_id: &str) -> Result<Vec<ProcessInfo>> {
     Ok(processes)
 }
 
+/// The last setup of a worktree: none from before it was made, for one of its name was there.
+pub fn last_of(d: &Daemon, worktree: &WorktreeRow) -> Result<Option<ProcessInfo>> {
+    let path = Path::new(&worktree.path);
+    let since =
+        |setup: &ProcessInfo| setup.started_at.as_deref() >= Some(worktree.created_at.as_str());
+    let here = |setup: &ProcessInfo| {
+        setup.kind == ProcessKind::Setup
+            && d.procs.directory(&setup.id).as_deref() == Some(path)
+            && since(setup)
+    };
+    let ran = d.procs.list(&worktree.workspace_id);
+    if let Some(setup) = ran.into_iter().filter(here).max_by(|a, b| a.id.cmp(&b.id)) {
+        return Ok(Some(setup));
+    }
+    // From before the daemon started again.
+    let kept = kept_of(d, "worktree", &worktree.path)?.pop();
+    Ok(kept.map(|kept| kept.setup).filter(since))
+}
+
 /// A setup that ran, or runs, and its worktree.
 pub fn find(d: &Daemon, process_id: &str) -> Result<Option<(ProcessInfo, PathBuf)>> {
     if let (Some(setup), Some(worktree)) = (d.procs.get(process_id), d.procs.directory(process_id))
@@ -226,7 +253,14 @@ pub fn find(d: &Daemon, process_id: &str) -> Result<Option<(ProcessInfo, PathBuf
     Ok(kept.map(|kept| (kept.setup, kept.worktree)))
 }
 
-/// Nothing is left to set up in an archived workspace.
+/// Nothing is left to set up in a folder that was removed.
+pub fn forget_folder(d: &Daemon, worktree: &str) -> Result<()> {
+    d.store
+        .with(|c| c.execute("DELETE FROM failed_setups WHERE worktree = ?1", [worktree]))?;
+    Ok(())
+}
+
+/// Nor in an archived workspace.
 pub fn forget(d: &Daemon, workspace_id: &str) -> Result<()> {
     d.store.with(|c| {
         c.execute(

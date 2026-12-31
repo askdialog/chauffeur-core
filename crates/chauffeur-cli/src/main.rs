@@ -18,6 +18,7 @@ mod worker;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::Context;
 use chauffeur_protocol::client::*;
@@ -874,7 +875,8 @@ enum ChatAction {
 
 #[derive(Subcommand)]
 enum WorktreeAction {
-    /// Create a worktree group (one worktree per repo) and print its folder.
+    /// Create a worktree group (one worktree per repo) and print its folder, once its repos' setup
+    /// scripts ran there (90 s at most).
     Add {
         #[arg(long, env = "CHAUFFEUR_WORKSPACE_ID")]
         workspace: String,
@@ -885,6 +887,19 @@ enum WorktreeAction {
         name: Option<String>,
         #[arg(long)]
         branch: Option<String>,
+        /// Return at once, while the setup scripts run.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Wait for the setup scripts of a worktree group, or of the workspace's own folders, and say how
+    /// they ended. Exits with 1 when one failed.
+    Setup {
+        name: Option<String>,
+        /// Run those that failed again first.
+        #[arg(long)]
+        again: bool,
+        #[arg(long, env = "CHAUFFEUR_WORKSPACE_ID")]
+        workspace: String,
     },
     /// Remove agent worktrees by group name, folder, path or id.
     Remove {
@@ -2039,22 +2054,63 @@ async fn run(cli: Cli) -> anyhow::Result<i32> {
                 repos,
                 name,
                 branch,
+                no_wait,
             } => {
-                let result: AddWorktreeResult = client
+                let added: AddWorktreeResult = client
                     .call(ClientCall::WorktreeAdd(AddWorktreeParams {
-                        workspace,
+                        workspace: workspace.clone(),
                         repos,
                         name,
                         branch,
                     }))
                     .await?;
-                print_or(json, &result, || {
-                    let mut out = result.path.clone();
-                    for t in &result.worktrees {
-                        out.push_str(&format!("\n  {}  {}  [{}]", t.repo, t.path, t.branch));
-                    }
-                    out
+                let group = added
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                let within = if no_wait { Duration::ZERO } else { SETUP_WAIT };
+                let params = WorktreeSetupsParams {
+                    workspace,
+                    name: Some(group.clone()),
+                };
+                let setups = wait_for_setups(&mut client, &params, Some(within));
+                // A machine that no longer answers does not hold the folder back.
+                let setups = tokio::time::timeout(within + SETUP_READ, setups).await;
+                let setups = setups.ok().and_then(Result::ok).map(|read| read.setups);
+                let setups = setups.unwrap_or_else(|| {
+                    eprintln!("warning: how the setup goes could not be read: `chauffeur worktree setup {group}` says it");
+                    Vec::new()
                 });
+                let added = AddedWorktrees { added, setups };
+                print_or(json, &added, || render::added_worktrees(&added, &group));
+            }
+            WorktreeAction::Setup {
+                name,
+                again,
+                workspace,
+            } => {
+                let params = WorktreeSetupsParams { workspace, name };
+                if again {
+                    let last: WorktreeSetupsResult = client
+                        .call(ClientCall::WorktreeSetups(params.clone()))
+                        .await?;
+                    for setup in last.setups {
+                        if !setup.running && setup.exit_code != Some(0) {
+                            let params = SetupScriptParams {
+                                workspace: params.workspace.clone(),
+                                process: setup.id,
+                            };
+                            let _: ProcessInfo =
+                                client.call(ClientCall::ProcessSetup(params)).await?;
+                        }
+                    }
+                }
+                let WorktreeSetupsResult { group, setups } =
+                    wait_for_setups(&mut client, &params, None).await?;
+                print_or(json, &setups, || render::setups(&setups, group.as_deref()));
+                return Ok(i32::from(setups.iter().any(|s| s.exit_code != Some(0))));
             }
             WorktreeAction::Remove { target, workspace } => {
                 let result: RemoveWorktreeResult = client
@@ -3182,6 +3238,39 @@ fn canvas_link(share: &str, screen: Option<&str>, page: Option<&str>) -> anyhow:
         (None, None) => return Ok(link.into()),
     };
     Ok(link.into())
+}
+
+/// How long `worktree add` waits for its setups: under the two minutes that an agent's shell gives
+/// a command.
+const SETUP_WAIT: Duration = Duration::from_secs(90);
+
+/// What `worktree add` made, and how each setup it started ended, or that it still runs.
+#[derive(serde::Serialize)]
+pub(crate) struct AddedWorktrees {
+    #[serde(flatten)]
+    pub added: AddWorktreeResult,
+    pub setups: Vec<ProcessInfo>,
+}
+
+/// How long more it waits for the workspace's machine to answer.
+const SETUP_READ: Duration = Duration::from_secs(10);
+
+/// Waits for the end of the setups asked for, `within` at most, and gives them as they then are.
+async fn wait_for_setups(
+    client: &mut Client,
+    of: &WorktreeSetupsParams,
+    within: Option<Duration>,
+) -> anyhow::Result<WorktreeSetupsResult> {
+    let started = std::time::Instant::now();
+    loop {
+        let read: WorktreeSetupsResult =
+            client.call(ClientCall::WorktreeSetups(of.clone())).await?;
+        let over = !read.setups.iter().any(|setup| setup.running);
+        if over || within.is_some_and(|within| started.elapsed() >= within) {
+            return Ok(read);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
 fn print_or<T: serde::Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) {

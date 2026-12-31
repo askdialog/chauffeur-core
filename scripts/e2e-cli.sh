@@ -85,7 +85,7 @@ if [[ -f distribution/e2e-extensions.sh ]]; then
   source distribution/e2e-extensions.sh
 fi
 echo "== slack. a fresh daemon has no connected account and cannot import before sign-in"
-bun scripts/app-call.ts slack.receive '{"focused":true,"ack":null}' | python3 -c 'import sys,json; r=json.load(sys.stdin); assert r == {"link":None,"signed_out":False}, r'
+bun scripts/app-call.ts slack.receive '{"focused":true,"ack":null}' | python3 -c 'import sys,json; r=json.load(sys.stdin); assert r == {"link":None,"signed_out":False,"unanswered":False}, r'
 bun scripts/app-call.ts slack.status '{}' | python3 -c 'import sys,json; r=json.load(sys.stdin); assert r == {"identity":None,"pending":False}, r'
 if bun scripts/app-call.ts slack.context '{"link":"chauffeur://slack/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?scope=message"}' >"$T/slack-error" 2>&1; then
   echo "a signed-out daemon imported Slack context"; exit 1
@@ -288,6 +288,16 @@ for _ in $(seq 1 100); do [ "$(failed_setups)" != "[]" ] && break; sleep 0.1; do
 [ "$(failed_setups)" = "[('beta', 3, ['why'])]" ] || { echo "a setup that failed: $(failed_setups)"; exit 1; }
 bun scripts/app-call.ts setup.seen '{"repo":"beta","command":"echo why; exit 3","exit_code":3}' >/dev/null
 [ "$(failed_setups)" = "[]" ] || { echo "a setup the user has seen: $(failed_setups)"; exit 1; }
+echo "== setup. one in an agent's own folder is waited for, told to the agent, and run again"
+sed -i.bak 's/^setup = "echo why; exit 3"$/setup = "sleep 1; [ -e fixed ] || { echo missing; exit 4; }"/' "$CHAUFFEUR_HOME/settings.toml"
+sleep 1.5
+c worktree add --workspace e2e-setup --repo beta --name own | tail -1 | has "beta/*  \[.*its setup failed (exit 4).*chauffeur worktree setup own --again"
+[ "$(failed_setups)" = "[]" ] || { echo "a setup of an agent's own folder: $(failed_setups)"; exit 1; }
+set +e; own=$(c worktree setup own --workspace e2e-setup); status=$?; set -e
+[ "$status" = 1 ] && has "its setup failed (exit 4)" <<< "$own" || { echo "a setup that failed ($status): $own"; exit 1; }
+touch "$CHAUFFEUR_WORKSPACES_DIR/e2e-setup/.worktrees/own/beta/fixed"
+c worktree setup own --again --workspace e2e-setup | has "^beta  set up: "
+c worktree remove own --workspace e2e-setup
 mv "$T/settings-before-run.toml" "$CHAUFFEUR_HOME/settings.toml"
 sleep 1.5
 c archive e2e-run --force

@@ -308,6 +308,7 @@ mod tests {
                     | ClientMethod::PrMergeReady
                     | ClientMethod::InboxLater
                     | ClientMethod::InboxSetLater
+                    | ClientMethod::SetupSeen
             ) {
                 assert!(method.phone());
                 assert!(!method.office());

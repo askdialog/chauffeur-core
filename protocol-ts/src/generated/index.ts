@@ -840,5 +840,7 @@ export type { WorktreeInfo } from "./WorktreeInfo";
 export type { WorktreeObservedParams } from "./WorktreeObservedParams";
 export type { WorktreeOrigin } from "./WorktreeOrigin";
 export type { WorktreeRemoveParams } from "./WorktreeRemoveParams";
+export type { WorktreeSetupsParams } from "./WorktreeSetupsParams";
+export type { WorktreeSetupsResult } from "./WorktreeSetupsResult";
 export type { JsonValue } from "./serde_json/JsonValue";
 export * from "./methods";

@@ -1,7 +1,7 @@
 # A Run button takes the place of the Processes tab
 
 - **Date:** 2026-12-28
-- **Status:** accepted
+- **Status:** accepted; a setup that fails in a folder an agent opened for itself is told to that agent, not in the Inbox, by [an-agents-folder-is-its-own-to-set-up](an-agents-folder-is-its-own-to-set-up.md)
 
 ## Context
 

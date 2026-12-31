@@ -188,6 +188,9 @@ deployed before this change refuses the new kind (400): redeploy it for the push
 
 ## Reminders
 
+A setup that failed is run again from the phone's Inbox (`process.setup`, by the one that did: never a
+command of the phone's), or marked as seen (`setup.seen`).
+
 What the user put off in the Inbox, and what they asked to be reminded of, pushes at its moment by
 the kind the item has, `completed` for a conversation where nothing waits, and only if it still
 waits: the host works that out on the Mac, by the Inbox's own rules (`app/src/lib/comeBack.ts`; see
