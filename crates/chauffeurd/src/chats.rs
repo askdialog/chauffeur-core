@@ -2696,8 +2696,8 @@ impl ChatManager {
         });
     }
 
-    /// The user's messages a chat's last turn answers: its own, or those of the failed turn before it
-    /// when it has none, which Chauffeur had it go on with.
+    /// The user's messages a chat's last turn answers: its own, or, when Chauffeur resumed the failed
+    /// turn before it, that one's.
     fn turn_messages(&self, chat_id: &str) -> Vec<String> {
         let d = self.d();
         let ends = d
@@ -2731,7 +2731,13 @@ impl ChatManager {
             )
         });
         let own = since(before);
-        if own.is_empty() && failed {
+        // Without a message of its own, it may as well be a background task's end that started it.
+        let resumed = || {
+            let key = format!("{FAILED_RESUME_KEY}{chat_id}");
+            let asked = self.last_seq(chat_id, "user_message").unwrap_or(0);
+            d.store.kv_get(&key).ok().flatten() == Some(asked.to_string())
+        };
+        if own.is_empty() && failed && resumed() {
             return since(ends.get(2));
         }
         own

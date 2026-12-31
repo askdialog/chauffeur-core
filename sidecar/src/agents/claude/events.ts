@@ -511,8 +511,9 @@ function resultError(result: SDKResultMessage, answer: string | undefined): stri
   if (result.subtype === "success") {
     // Flagged as failed on Claude's own answer, whose words are not why.
     const why = result.result.trim() === answer?.trim() ? "" : result.result;
-    const reason = result.terminal_reason && result.terminal_reason !== "completed" ? ` (${result.terminal_reason})` : "";
-    return why || `Claude ended the turn with an error${reason}`;
+    if (why) return why;
+    const reason = result.api_error_status ? `HTTP ${result.api_error_status}` : result.terminal_reason;
+    return `Claude ended the turn with an error${reason && reason !== "completed" ? ` (${reason})` : ""}`;
   }
   if (result.errors.length > 0) return result.errors.join("\n");
   switch (result.subtype) {

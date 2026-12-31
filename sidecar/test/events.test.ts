@@ -166,8 +166,8 @@ describe("mapping fabricated messages", () => {
       mapper.map(sdk.text("m1", "All done."));
       const [ended] = mapper.map(sdk.result({ is_error: true, stop_reason: "end_turn", result: "All done.", ...named }));
       // The answer is in the chat: its words are not why.
-      const reason = named.terminal_reason ? ` (${named.terminal_reason})` : "";
-      expect(ended).toMatchObject({ outcome: "error", error: `Claude ended the turn with an error${reason}` });
+      const reason = named.terminal_reason ?? `HTTP ${named.api_error_status}`;
+      expect(ended).toMatchObject({ outcome: "error", error: `Claude ended the turn with an error (${reason})` });
     }
   });
 

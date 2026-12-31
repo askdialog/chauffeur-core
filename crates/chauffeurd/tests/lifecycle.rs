@@ -7522,8 +7522,7 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
             model: None,
         },
     );
-    let fails = |error: &str, unavailable: Option<ModelUnavailable>| {
-        d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+    let ended = |error: &str, unavailable: Option<ModelUnavailable>| {
         d.chats.on_event(
             &chat.id,
             ChatEvent::TurnEnded {
@@ -7542,6 +7541,10 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
                 unavailable,
             },
         );
+    };
+    let fails = |error: &str, unavailable: Option<ModelUnavailable>| {
+        d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+        ended(error, unavailable);
     };
     let ends = |error: &str| fails(error, None);
     let resumes = || {
@@ -7602,8 +7605,9 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
         text: down.into(),
         parent_tool_use_id: None,
     };
+    d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
     d.chats.on_event(&chat.id, said);
-    ends(down);
+    ended(down, None);
     assert_eq!(d.chats.resume_failed_turns().unwrap(), 1);
     eventually("the turn to resume again", || resumes() == 2).await;
 
@@ -7727,11 +7731,26 @@ async fn a_slide_comment_is_answered_by_the_turn_that_was_done_with_it() {
         })
         .await;
     };
-    // The chat's first turn fails: the one that goes on with it answers.
+    // The chat's first turn fails: the one Chauffeur resumes for it answers.
     asks().await;
+    let started = ChatEvent::SessionStarted {
+        agent_session_id: "s-pitch".into(),
+        model: None,
+    };
+    d.chats.on_event(&chat.id, started);
     turn(None, TurnOutcome::Error, Some("API Error: 529 Overloaded"));
+    d.chats.use_api_reachable(true);
+    assert_eq!(d.chats.resume_failed_turns().unwrap(), 1);
+    eventually("the turn to resume", || {
+        std::fs::read_to_string(&log).is_ok_and(|all| all.contains("trying again could cure"))
+    })
+    .await;
     turn(Some("Shortened it."), TurnOutcome::Success, None);
     answered("Shortened it.").await;
+    // Not one that a background task's end started.
+    asks().await;
+    turn(None, TurnOutcome::Error, Some("crashed"));
+    turn(Some("The build is over."), TurnOutcome::Success, None);
     // One that failed or was stopped, then the user asked for something else, has no answer.
     for outcome in [TurnOutcome::Error, TurnOutcome::Interrupted] {
         asks().await;
