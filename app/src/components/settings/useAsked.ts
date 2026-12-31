@@ -16,8 +16,11 @@ export function learn(question: string, answer: unknown) {
   else known.set(question, answer);
 }
 
-/** What `ask` answers to `question`, asked as what shows it opens; null when there is nothing to ask. */
-export function useAsked<T>(question: string, ask: (() => Promise<T>) | null): Asked<T> {
+/**
+ * What `ask` answers to `question`, asked as what shows it opens, then every `every` ms if given; null when there is
+ * nothing to ask.
+ */
+export function useAsked<T>(question: string, ask: (() => Promise<T>) | null, every?: number): Asked<T> {
   const last = () => (ask && (known.get(question) as T | undefined)) ?? null;
   const [answer, setAnswer] = useState<T | null>(last);
   const [silent, setSilent] = useState(false);
@@ -33,9 +36,12 @@ export function useAsked<T>(question: string, ask: (() => Promise<T>) | null): A
     };
     setAnswer(last());
     setSilent(false);
-    ask?.().then(hear, () => hear(null));
+    const asks = () => void ask?.().then(hear, () => hear(null));
+    asks();
+    const timer = every && setInterval(asks, every);
     return () => {
       left = true;
+      if (timer) clearInterval(timer);
     };
   }, [question, ask === null, times]);
   return { answer, waits: !ask || answer ? null : silent ? "silent" : "asking", again: () => setTimes(times + 1) };

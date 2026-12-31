@@ -1,4 +1,4 @@
-import { expect } from "bun:test";
+import { expect, type Mock } from "bun:test";
 import { domTest } from "@/test/dom";
 import { appSettings } from "@/test/settings";
 import { settingsWindow } from "@/test/settingsWindow";
@@ -96,6 +96,48 @@ domTest("the answer about a key that was replaced meanwhile is left out", file, 
   await dom.click('[data-testid="settings-back"]');
   await dom.until(() => line("linear-key") !== null);
   expect(line("linear-key")?.textContent).toBe("LinearConnected as Nadia.Manage");
+});
+
+domTest("a key replaced once the user is back on the page takes the place of the one asked about", file, async (dom) => {
+  const { act } = await import("react");
+  const { client } = await import("@/state/app");
+  let late = (_: unknown) => {};
+  let saves = () => {};
+  const old = new Promise((resolve) => (late = resolve));
+  const daemon = await settingsWindow(dom, { link: "connections", settings: appSettings({ linear: { ...linear, key_saved: true } }), answers: { "linear.viewer": old } });
+  const call = client.call as unknown as Mock<(method: string, params: unknown) => Promise<unknown>>;
+  const answers = call.getMockImplementation()!;
+  const saved = new Promise<void>((resolve) => (saves = resolve));
+  call.mockImplementation(async (method, params) => {
+    if (method === "settings.set") await saved;
+    return answers(method, params);
+  });
+  await dom.click('button[data-testid="linear-key"]');
+  await dom.click('[data-testid="linear-key-replace"]');
+  await dom.fill('[data-testid="linear-key-field"]', "lin_api_new");
+  await dom.click('[data-testid="settings-content"] button[type="submit"]');
+  await dom.click('[data-testid="settings-back"]');
+  await dom.until(() => line("linear-key")?.textContent === "LinearChecking…Manage");
+  daemon.answers["linear.viewer"] = { id: "u", name: "Nadia" };
+  await act(async () => saves());
+  await dom.until(() => line("linear-key")?.textContent === "LinearConnected as Nadia.Manage");
+  await act(async () => late({ id: "o", name: "Omar" }));
+  expect(line("linear-key")?.textContent).toBe("LinearConnected as Nadia.Manage");
+});
+
+domTest("mobile access turned off in its settings is off on the way back", file, async (dom) => {
+  const paired = { ...phone, connected_devices: 1, paired_devices: 1 };
+  const off = { ...paired, enabled: false, phase: "disabled", connected_devices: 0 };
+  const daemon = await settingsWindow(dom, { link: "connections", answers: { "mobile.status": paired, "mobile.configure": off } });
+  await dom.until(() => line("mobile-settings")?.textContent === "Phone1 phone connected.Manage");
+  await dom.click('button[data-testid="mobile-settings"]');
+  await dom.until(() => document.querySelector('[data-testid="phone-access"]') !== null);
+  // Back before anything more is read.
+  daemon.answers["mobile.status"] = never;
+  await dom.click('[data-testid="phone-access"]');
+  await dom.click('[data-testid="settings-back"]');
+  await dom.until(() => line("mobile-settings") !== null);
+  expect(line("mobile-settings")?.textContent).toBe("PhoneMobile access is off.Manage");
 });
 
 domTest("a phone whose app is closed is paired all the same, until it is revoked", file, async (dom) => {

@@ -8,18 +8,16 @@ import { hasCode } from "@/lib/rpc";
 import { plural } from "@/lib/reviews";
 import { client, openSettings, useApp } from "@/state/app";
 import { signIn, signOut, useIdentity } from "@/state/identity";
-import { MobileSettings } from "../MobileSettings";
+import { MobileSettings, usePhoneQuestion } from "../MobileSettings";
 import { SLACK, SlackSettings } from "../SlackSettings";
 import { CloudConfiguration, TransferSettings } from "../TransferSettings";
 import { Button, cx, Field, inputClass } from "../ui";
 import { WorkerSettings } from "../WorkerSettings";
 import { Line, Lines, OpenPanel, Row, Switch, useSettings } from "./Row";
-import { type Asked, learn, useAsked } from "./useAsked";
+import { type Asked, useAsked } from "./useAsked";
 
 /** Not yet known, a line says so: what it is for would read as if nothing were connected. */
 const WAITS = { asking: () => "Checking…", silent: (name: string) => `${name} does not answer.` };
-
-const LINEAR = "linear.viewer";
 
 /** Whose the Linear key is, or that Linear refuses it; asked once there is a key to try. */
 export function useLinearAccount(on: boolean): Asked<LinearUser | "refused"> {
@@ -27,7 +25,9 @@ export function useLinearAccount(on: boolean): Asked<LinearUser | "refused"> {
     if (hasCode(error, ErrorCode.UNAUTHORIZED)) return "refused" as const;
     throw error;
   });
-  return useAsked(LINEAR, on ? ask : null);
+  // Of the key before, an answer may still be on its way.
+  const keys = useApp((s) => s.linearKeys);
+  return useAsked(`linear.viewer ${keys}`, on ? ask : null);
 }
 
 export function useSlackStatus() {
@@ -35,11 +35,9 @@ export function useSlackStatus() {
   return useAsked(SLACK, member ? () => client.call("slack.status", {}) : null);
 }
 
+/** Asked again while it shows, as its own settings do: phones come and go. */
 export function usePhoneStatus(): Asked<MobileHostStatus> {
-  const email = useApp((s) => s.identity?.email);
-  // A phone approved or revoked makes the last answer wrong.
-  const trust = useApp((s) => s.phoneTrust);
-  return useAsked(`mobile.status ${email ?? ""} ${trust}`, () => client.call("mobile.status", {}));
+  return useAsked(usePhoneQuestion(), () => client.call("mobile.status", {}), 2000);
 }
 
 function Account() {
@@ -79,16 +77,13 @@ function Linear() {
 function LinearPanel() {
   const { now, update, busy } = useSettings();
   const { enabled, key_saved, key_from_env } = now.settings.linear;
-  const { answer: account, waits, again } = useLinearAccount(enabled && (key_saved || key_from_env));
+  const { answer: account, waits } = useLinearAccount(enabled && (key_saved || key_from_env));
   return (
     <div className="space-y-4">
       <Field label="API key" hint="In Linear: Settings › Security & access › API keys">
         <KeyField saved={key_saved} busy={busy} onSave={async (api_key) => {
           const saved = await update({ linear: { api_key } });
-          if (saved) {
-            learn(LINEAR, null);
-            again();
-          }
+          if (saved) useApp.setState((s) => ({ linearKeys: s.linearKeys + 1 }));
           return saved;
         }} />
       </Field>

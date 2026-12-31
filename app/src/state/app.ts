@@ -277,6 +277,8 @@ export type AppState = {
   slackSignedOut: boolean;
   /** How many times a phone was approved or revoked since the app started. */
   phoneTrust: number;
+  /** How many times the Linear key was changed in Settings since the app started. */
+  linearKeys: number;
   /** A thread a design chat's canvas, or a shared workspace's chat, opens once it shows (a mention clicked in the sidebar). */
   threadTarget: { chat: string; thread: string } | null;
   /** A design chat's tab shows its canvas alone, the chat column hidden (⌘\, kept for the app). */
@@ -398,6 +400,7 @@ export const useApp = create<AppState>(() => ({
   mentionsConnection: { state: "off" },
   slackSignedOut: false,
   phoneTrust: 0,
+  linearKeys: 0,
   threadTarget: null,
   designChatHidden: localStorage.getItem(DESIGN_CHAT_HIDDEN_KEY) === "1",
   workspaceColors: storedWorkspaceColors(localStorage.getItem(WORKSPACE_COLORS_KEY)),

@@ -197,7 +197,12 @@ impl MobileHost {
             } else {
                 None
             },
-            connected_devices: if config.enabled { state.connected } else { 0 },
+            // The host counts its phones each second: one revoked since is none.
+            connected_devices: if config.enabled {
+                state.connected.min(paired_devices)
+            } else {
+                0
+            },
             paired_devices,
         })
     }
