@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { SDKControlGetContextUsageResponse } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKControlGetContextUsageResponse, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { contextUsageOf } from "../src/agents/claude/context.ts";
 import { ClaudeSession } from "../src/agents/claude/session.ts";
 import { RpcError } from "../src/rpc/peer.ts";
@@ -143,6 +143,19 @@ describe("the session's context readings", () => {
     const stopped = await session.contextUsage("summary").catch((error: unknown) => error);
     expect(stopped).toBeInstanceOf(RpcError);
     expect((stopped as RpcError).code).toBe(404);
+  });
+
+  test("an error is told though the session closes while the context is read", async () => {
+    const { session, host, query } = await started();
+    query.getContextUsage = () => new Promise(() => {});
+    session.send("hi");
+    await query.waitForSent(1);
+    const why = "API Error: Connection lost mid-response.";
+    query.push({ ...sdk.text("m1", why), error: "server_error" } as SDKMessage, sdk.result({ is_error: true, result: why }));
+    await flush();
+    expect(host.types()).toEqual(["turn_started"]);
+    await session.stop();
+    expect(host.types()).toEqual(["turn_started", "assistant_text", "turn_ended"]);
   });
 
   test("a turn still ends when the reading fails or hangs, without a reading", async () => {

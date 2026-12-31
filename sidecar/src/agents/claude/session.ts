@@ -844,11 +844,12 @@ export class ClaudeSession implements AgentSession {
     // Keep turn_started / turn_ended paired even for a turn the CLI started on its own.
     const turn = this.openTurn();
     turn.over = true;
-    let events = this.mapper.map(result, { interrupted: turn.stopped || turn.stop });
+    const interrupted = turn.stopped || turn.stop;
     // One reading of the context per turn, for the app's meter.
     const reading = await this.readContext();
     // The session's own end closed it meanwhile.
     if (this.turn !== turn) return;
+    let events = this.mapper.map(result, { interrupted });
     if (!this.announces) {
       // Those sent while the context was read as well: the next reply has read them all.
       for (const message of this.waiting.values()) {
@@ -996,8 +997,10 @@ export class ClaudeSession implements AgentSession {
       context_tokens: null,
       error: end.error,
     };
-    if (force) this.host.emit(event);
-    else this.emit(event);
+    for (const told of [...this.mapper.unsaid(end.error), event]) {
+      if (force) this.host.emit(told);
+      else this.emit(told);
+    }
   }
 
   /** Ends the input, aborts the CLI and releases a pending start. */

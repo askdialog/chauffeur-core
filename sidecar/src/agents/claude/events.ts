@@ -11,6 +11,7 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ChatEvent, ImageInput, JsonValue, ModelUnavailable, NoticeLevel, TurnOutcome } from "../../protocol.ts";
+import type { TurnEnded } from "../turn-end.ts";
 import { ApiRetries } from "./api-retries.ts";
 import { ClaudeTasks } from "./tasks.ts";
 
@@ -95,8 +96,12 @@ export class ClaudeEventMapper {
   private lastMessage: string | undefined;
   /** The main thread's last message in the turn is Claude's own: an API error comes as one too, marked. */
   private answered = false;
+  /** What Claude said last in the turn, its errors left out. */
+  private answer: string | undefined;
   /** The error the main thread's last message in the turn tells of. */
   private lastError: SDKAssistantMessage["error"];
+  /** Its words, held until the turn's end gives them as why it failed: Claude Code's, not the agent's answer. */
+  private errorText: ChatEvent[] = [];
   private rateLimitStatus: string | undefined;
   private readonly reported = new Set<string>();
   /** Tool use id → the file a tool read, which names the images of its result. */
@@ -111,6 +116,20 @@ export class ClaudeEventMapper {
   constructor(private readonly onUnknown?: (kind: string) => void) {}
 
   map(message: SDKMessage, context: MapContext = {}): ChatEvent[] {
+    // The agent goes on after the error: it stays in the chat, where it came.
+    const own = message.type === "assistant" || message.type === "user" || message.type === "stream_event";
+    const goesOn = own && message.parent_tool_use_id === null;
+    return goesOn ? [...this.unsaid(null), ...this.mapOne(message, context)] : this.mapOne(message, context);
+  }
+
+  /** What was held of the last error, but the words that are `why` the turn failed. */
+  unsaid(why: string | null): ChatEvent[] {
+    const held = this.errorText;
+    this.errorText = [];
+    return held.filter((event) => event.type !== "assistant_text" || event.text.trim() !== why?.trim());
+  }
+
+  private mapOne(message: SDKMessage, context: MapContext): ChatEvent[] {
     switch (message.type) {
       case "system":
         return this.mapSystem(message);
@@ -121,14 +140,21 @@ export class ClaudeEventMapper {
           this.lastMessage = message.uuid;
           this.answered = !message.error;
           this.lastError = message.error;
+          if (message.error) {
+            this.errorText = this.mapAssistant(message);
+            return [];
+          }
+          for (const block of message.message.content) if (block.type === "text") this.answer = block.text;
         }
         return this.mapAssistant(message);
       case "user":
         if (message.parent_tool_use_id === null && message.uuid) this.lastMessage = message.uuid;
         return this.mapUser(message);
-      case "result":
+      case "result": {
+        const ended = this.turnEnded(message, context.interrupted === true);
         // A foreground task cannot outlive its turn.
-        return [...this.tasks.turnEnded(), this.turnEnded(message, context.interrupted === true)];
+        return [...this.tasks.turnEnded(), ...this.unsaid(ended.error), ended];
+      }
       case "prompt_suggestion":
         // Ephemeral: the daemon fans it out without keeping it.
         return message.suggestion.trim() ? [{ type: "prompt_suggestion", text: message.suggestion.trim() }] : [];
@@ -363,7 +389,7 @@ export class ClaudeEventMapper {
     return this.answered && result.stop_reason === "end_turn" && !named;
   }
 
-  turnEnded(result: SDKResultMessage, interruptRequested: boolean): ChatEvent {
+  turnEnded(result: SDKResultMessage, interruptRequested: boolean): TurnEnded {
     // Asked as the turn ended by itself, an interrupt stopped nothing. A compaction or a local
     // command does not say how it ended.
     const reason = result.terminal_reason;
@@ -373,19 +399,20 @@ export class ClaudeEventMapper {
     // A finished turn's transcript ends on a whole exchange: a fork can stop there.
     const forkPoint = outcome === "success" && this.session && this.lastMessage ? { session_id: this.session.id, up_to: this.lastMessage } : undefined;
     const unavailable = outcome === "error" ? modelUnavailable(this.lastError, result) : undefined;
-    const event: ChatEvent = {
+    const event: TurnEnded = {
       type: "turn_ended",
       outcome,
       duration_ms: Number.isFinite(result.duration_ms) ? result.duration_ms : null,
       cost_usd: Number.isFinite(result.total_cost_usd) ? result.total_cost_usd : null,
       ...withSessionTokens(result),
       context_tokens: this.contextTokens(result),
-      error: outcome === "error" ? resultError(result) : null,
+      error: outcome === "error" ? resultError(result, this.answer) : null,
       ...(forkPoint ? { fork_point: forkPoint } : {}),
       ...(unavailable ? { unavailable } : {}),
     };
     this.lastMessage = undefined;
     this.answered = false;
+    this.answer = undefined;
     this.lastError = undefined;
     this.streaming.clear();
     this.streamedBlocks.clear();
@@ -457,6 +484,8 @@ function thousands(tokens: number): string {
 
 /** Why the turn's model can take no more work, when that is what failed it. */
 function modelUnavailable(error: SDKAssistantMessage["error"], result: SDKResultMessage): ModelUnavailable | undefined {
+  // A limit its end names, whatever its words: `blocking_limit`, a full context, is none of the plan's.
+  if (result.terminal_reason === "five_hour_line_reached" || result.terminal_reason === "budget_exhausted") return "usage_limit";
   switch (error) {
     case "rate_limit":
     case "billing_error":
@@ -478,8 +507,14 @@ function modelUnavailable(error: SDKAssistantMessage["error"], result: SDKResult
   }
 }
 
-function resultError(result: SDKResultMessage): string {
-  if (result.subtype === "success") return result.result || "Claude ended the turn with an error";
+function resultError(result: SDKResultMessage, answer: string | undefined): string {
+  if (result.subtype === "success") {
+    // Flagged as failed on Claude's own answer, whose words are not why.
+    const why = result.result.trim() === answer?.trim() ? "" : result.result;
+    if (why) return why;
+    const reason = result.api_error_status ? `HTTP ${result.api_error_status}` : result.terminal_reason;
+    return `Claude ended the turn with an error${reason && reason !== "completed" ? ` (${reason})` : ""}`;
+  }
   if (result.errors.length > 0) return result.errors.join("\n");
   switch (result.subtype) {
     case "error_max_turns":

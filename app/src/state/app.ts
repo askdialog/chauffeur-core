@@ -2161,6 +2161,9 @@ function announceTransferEnded(transfer: TransferInfo) {
 
 let started = false;
 
+/** Between two times the user's hand on the app asks whether what the network cut can go on. */
+const RESUME_ASK_MS = 60_000;
+
 /** The user is back: the chats whose turn failed on a network error resume it, once. */
 function resumeFailedTurns() {
   if (get().connection.status !== "open") return;
@@ -2218,6 +2221,15 @@ export function startApp() {
   window.addEventListener("online", () => {
     if (windowFocused()) resumeFailedTurns();
   });
+  // It says so of the Wi-Fi alone: a connection that was slow, or led nowhere, comes back without a
+  // word. The user's hand on the app then asks, never a timer: the window stays in front without them.
+  let asked = Date.now();
+  const present = () => {
+    if (Date.now() - asked < RESUME_ASK_MS) return;
+    asked = Date.now();
+    resumeFailedTurns();
+  };
+  for (const sign of ["pointermove", "keydown", "wheel"]) window.addEventListener(sign, present, { capture: true, passive: true });
   // A theme file the user's tools rewrite (a new wallpaper): read again every few seconds while
   // the app is in front.
   setInterval(() => {

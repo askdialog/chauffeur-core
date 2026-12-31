@@ -13,8 +13,8 @@ use chauffeur_protocol::client::{
 };
 use chauffeur_protocol::events::{
     ChatEvent, CompactionBy, ConflictingPr, ContextCategoryKind, ContextCompaction, ContextUsage,
-    DelegatedAnswer, Event, EventEnvelope, ForkPoint, MergedPr, NoticeLevel, RegistryEvent,
-    RoutineNotification, TaskKind, TaskStatus, TurnRemedy,
+    DelegatedAnswer, Event, EventEnvelope, ForkPoint, MergedPr, ModelUnavailable, NoticeLevel,
+    RegistryEvent, RoutineNotification, TaskKind, TaskStatus, TurnRemedy,
 };
 use chauffeur_protocol::model::{
     AgentKind, AgentModels, Attachment, BriefState, ChatInfo, ChatKind, ChatProgress, ChatStatus,
@@ -182,6 +182,8 @@ struct FailedTurn {
     /// The store's key that keeps the user message it was resumed after, and that message.
     key: String,
     asked: i64,
+    /// The event that ended it.
+    ended: i64,
     error: String,
     /// When the turn ended (RFC 3339).
     failed_at: String,
@@ -2409,8 +2411,11 @@ impl ChatManager {
         };
         let turn_ended = match &event {
             ChatEvent::TurnEnded {
-                error, cost_usd, ..
-            } => Some((error.clone(), *cost_usd)),
+                outcome,
+                error,
+                cost_usd,
+                ..
+            } => Some((*outcome, error.clone(), *cost_usd)),
             _ => None,
         };
         let request_changed =
@@ -2540,9 +2545,9 @@ impl ChatManager {
         if turn_done {
             self.name_workspace_again(&chat.workspace_id);
         }
-        if let Some((error, cost)) = turn_ended {
+        if let Some((outcome, error, cost)) = turn_ended {
             self.forget_auto_resume(&chat.id);
-            self.after_turn(&chat);
+            self.after_turn(&chat, outcome);
             crate::reviews::fix_turn_ended(&d, &chat.id, &chat.workspace_id, error, cost);
         }
         let Some(status) = next.filter(|_| chat.status != ChatStatus::Closed) else {
@@ -2560,9 +2565,9 @@ impl ChatManager {
         }
     }
 
-    /// After a turn: a version of each deliverable it changed, and the agent's answer in the
-    /// threads of the slide comments the turn was sent (docs/adr/slide-decks.md).
-    fn after_turn(&self, chat: &ChatInfo) {
+    /// After a turn: a version of each deliverable it changed, and, once done, the agent's answer in
+    /// the threads of the slide comments it was sent (docs/adr/slide-decks.md).
+    fn after_turn(&self, chat: &ChatInfo, outcome: TurnOutcome) {
         if chat.kind != ChatKind::Chat {
             return;
         }
@@ -2576,7 +2581,9 @@ impl ChatManager {
         if chat.agent == AgentKind::Claude {
             Self::copy_memory_notes(&d, chat, &workspace);
         }
-        let answer = self.last_text(&chat.id).ok().flatten();
+        let answer = (outcome == TurnOutcome::Success)
+            .then(|| self.turn_text(&chat.id).ok().flatten())
+            .flatten();
         let asked = self.turn_messages(&chat.id);
         let chat = chat.clone();
         tokio::task::spawn_blocking(move || {
@@ -2689,20 +2696,19 @@ impl ChatManager {
         });
     }
 
-    /// The user's messages of a chat's last turn, between the two last `turn_ended`.
+    /// The user's messages a chat's last turn answers: its own, or, when Chauffeur resumed the failed
+    /// turn before it, that one's.
     fn turn_messages(&self, chat_id: &str) -> Vec<String> {
         let d = self.d();
-        let since = d
+        let ends = d
             .store
-            .last_events_of_type(chat_id, "turn_ended", 2)
-            .ok()
-            .and_then(|ends| ends.get(1).and_then(|e| e.seq))
-            .unwrap_or(0);
-        d.store
-            .events_of_type_after(chat_id, "user_message", since)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|envelope| match envelope.event {
+            .last_events_of_type(chat_id, "turn_ended", 3)
+            .unwrap_or_default();
+        let since = |end: Option<&EventEnvelope>| -> Vec<String> {
+            let seq = end.and_then(|end| end.seq).unwrap_or(0);
+            let sent = d.store.events_of_type_after(chat_id, "user_message", seq);
+            let sent = sent.unwrap_or_default().into_iter();
+            sent.filter_map(|envelope| match envelope.event {
                 Event::Chat {
                     event: ChatEvent::UserMessage { text, .. },
                     ..
@@ -2710,6 +2716,31 @@ impl ChatManager {
                 _ => None,
             })
             .collect()
+        };
+        let before = ends.get(1);
+        let failed = before.is_some_and(|end| {
+            matches!(
+                &end.event,
+                Event::Chat {
+                    event: ChatEvent::TurnEnded {
+                        outcome: TurnOutcome::Error,
+                        ..
+                    },
+                    ..
+                }
+            )
+        });
+        let own = since(before);
+        // Without a message of its own, it may as well be a background task's end that started it.
+        let resumed = || {
+            let key = format!("{FAILED_RESUME_KEY}{chat_id}");
+            let asked = self.last_seq(chat_id, "user_message").unwrap_or(0);
+            d.store.kv_get(&key).ok().flatten() == Some(asked.to_string())
+        };
+        if own.is_empty() && failed && resumed() {
+            return since(ends.get(2));
+        }
+        own
     }
 
     /// The agent said which permission mode it runs in: clients see it on the chat.
@@ -3354,75 +3385,83 @@ impl ChatManager {
                 if !up {
                     continue;
                 }
-                if let Err(error) = d.store.kv_set(&turn.key, &turn.asked.to_string()) {
-                    tracing::warn!(%error, chat = turn.chat.id, "could not keep a failed turn's resume");
+                // The user may have written to it, or closed it, while the API was asked.
+                let chat = d.store.chat(&turn.chat.id).ok().flatten();
+                let Some(turn) = chat.and_then(|chat| d.chats.failed_turn(chat).ok().flatten())
+                else {
                     continue;
-                }
-                d.chats.notice(
-                    &turn.chat,
-                    NoticeLevel::Warning,
-                    format!(
-                        "The last turn failed ({}): the agent resumes it",
-                        turn.error
-                    ),
-                );
-                d.chats
-                    .resume_failed_turn(turn.chat.id, retry_prompt(&turn.error, &turn.failed_at));
+                };
+                d.chats.resume_failed_turn(turn);
             }
         });
         Ok(found)
     }
 
-    /// The idle chats whose last turn failed on an error that trying again could cure, with no
-    /// message of the user's since and not resumed yet for the last one. Not one whose agent did
-    /// not get a message, which is the user's to send, nor a run that waits for them to send it on
-    /// with another model, nor one on its way there or started again soon.
     fn failed_turns(&self) -> Result<Vec<FailedTurn>> {
-        let d = self.d();
         let mut found = Vec::new();
-        for chat in d.store.all_chats()? {
-            if chat.status != ChatStatus::Idle || chat.closed || chat.agent_session_id.is_none() {
-                continue;
-            }
-            let Some(failed) = d
-                .store
-                .last_events_of_type(&chat.id, "turn_ended", 1)?
-                .pop()
-            else {
-                continue;
-            };
-            let Event::Chat {
-                event:
-                    ChatEvent::TurnEnded {
-                        outcome: TurnOutcome::Error,
-                        error: Some(error),
-                        ..
-                    },
-                ..
-            } = &failed.event
-            else {
-                continue;
-            };
-            let asked = self.last_seq(&chat.id, "user_message")?;
-            let key = format!("{FAILED_RESUME_KEY}{}", chat.id);
-            if !is_retryable(error)
-                || asked > failed.seq.unwrap_or(0)
-                || d.store.kv_get(&key)?.as_deref() == Some(&asked.to_string())
-                || self.lacks_messages(&chat.id)?
-                || crate::routines::waits_to_be_sent_on(&d, &chat)?
-                || crate::routines::starts_again(&d, &chat.id)?
-            {
-                continue;
-            }
-            found.push(FailedTurn {
-                error: error.clone(),
-                failed_at: failed.ts.clone(),
-                chat,
-                key,
-                asked,
-            });
+        for chat in self.d().store.all_chats()? {
+            found.extend(self.failed_turn(chat)?);
         }
         Ok(found)
+    }
+
+    /// The last turn of an idle chat, failed on an error that trying again could cure, with no
+    /// message of the user's since and not resumed yet for the last one. Not that of a chat whose
+    /// agent did not get a message, which is the user's to send, nor of a run that waits for them
+    /// to send it on with another model, nor of one on its way there or started again soon.
+    fn failed_turn(&self, chat: ChatInfo) -> Result<Option<FailedTurn>> {
+        let d = self.d();
+        if chat.status != ChatStatus::Idle || chat.closed || chat.agent_session_id.is_none() {
+            return Ok(None);
+        }
+        let last = d.store.last_events_of_type(&chat.id, "turn_ended", 1)?;
+        let Some(EventEnvelope {
+            seq,
+            ts: failed_at,
+            event:
+                Event::Chat {
+                    event:
+                        ChatEvent::TurnEnded {
+                            outcome: TurnOutcome::Error,
+                            error: Some(error),
+                            unavailable,
+                            ..
+                        },
+                    ..
+                },
+        }) = last.into_iter().next()
+        else {
+            return Ok(None);
+        };
+        // What its agent names comes before what its words look like.
+        let passing = match unavailable {
+            Some(why) => why == ModelUnavailable::Overloaded,
+            None => is_retryable(&error),
+        };
+        let asked = self.last_seq(&chat.id, "user_message")?;
+        let ended = seq.unwrap_or(0);
+        let key = format!("{FAILED_RESUME_KEY}{}", chat.id);
+        if !passing
+            // Copied with the conversation it was forked from, which goes on with it.
+            || failed_at < chat.created_at
+            || asked > ended
+            || d.store.kv_get(&key)?.as_deref() == Some(&asked.to_string())
+            || self.lacks_messages(&chat.id)?
+            // It goes on where its workspace went.
+            || crate::relay::machine_of(&d, &chat.workspace_id).is_some()
+            || crate::routines::waits_to_be_sent_on(&d, &chat)?
+            || crate::routines::starts_again(&d, &chat.id)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(FailedTurn {
+            chat,
+            key,
+            asked,
+            ended,
+            error,
+            failed_at,
+        }))
     }
 
     /// Whether `agent`'s API answers over HTTPS: any HTTP answer will do, even an error; no
@@ -3468,18 +3507,47 @@ impl ChatManager {
         *self.apis_down_override.lock().unwrap() = Some(agents.to_vec());
     }
 
+    /// Whether a chat is where its failed turn left it: open, idle, without a word of the user's
+    /// since, and not resumed yet.
+    fn still_failed(&self, turn: &FailedTurn) -> Result<bool> {
+        let d = self.d();
+        let chat = self.current(&turn.chat.id)?;
+        Ok(!chat.closed
+            && chat.status == ChatStatus::Idle
+            && d.settings.get().resume_interrupted_turns
+            && d.store.kv_get(&turn.key)?.as_deref() != Some(&turn.asked.to_string())
+            && self.last_seq(&chat.id, "user_message")? == turn.asked
+            && self.last_seq(&chat.id, "turn_ended")? == turn.ended)
+    }
+
     /// Hands the agent of a chat whose turn failed the prompt to carry on.
-    fn resume_failed_turn(&self, chat_id: String, prompt: String) {
+    fn resume_failed_turn(&self, turn: FailedTurn) {
         let d = self.d();
         tokio::spawn(async move {
+            let chat_id = turn.chat.id.clone();
+            let prompt = retry_prompt(&turn.error, &turn.failed_at);
             let resumed = async {
                 let chat = d.chats.current(&chat_id)?;
                 let admission = d.execution.admit(&chat.workspace_id)?;
                 let (prompt, said) = d.chats.with_notes(&chat, &prompt);
                 let (prompt, moved) = d.chats.with_moved(&chat, prompt).await;
                 let (prompt, imported) = d.chats.with_import_note(&chat, prompt);
+                d.chats.require_native_context(&chat.id)?;
+                let lock = d.chats.start_lock(&chat.id);
+                let _guard = lock.lock().await;
+                // The user closed it or wrote to it while this was made ready: it is theirs.
+                if !d.chats.still_failed(&turn)? {
+                    return Ok(());
+                }
+                d.store.kv_set(&turn.key, &turn.asked.to_string())?;
+                let why = &turn.error;
+                d.chats.notice(
+                    &chat,
+                    NoticeLevel::Warning,
+                    format!("The last turn failed ({why}): the agent resumes it"),
+                );
                 d.chats
-                    .start_session_admitted(&chat, Some(prompt), Vec::new(), None, &admission)
+                    .start_session_locked(&chat, Some(prompt), Vec::new(), None, &admission)
                     .await?;
                 d.chats.told_what_moved(&chat, moved);
                 d.chats.told_where_it_lives(&chat, imported);
@@ -3489,6 +3557,10 @@ impl ChatManager {
             .await;
             let Err(error) = resumed else { return };
             tracing::warn!(%error, chat = chat_id, "could not resume a failed turn");
+            // The user is told, once: not again each time they move.
+            if let Err(error) = d.store.kv_set(&turn.key, &turn.asked.to_string()) {
+                tracing::warn!(%error, chat = chat_id, "could not keep a failed turn's resume");
+            }
             if let Ok(chat) = d.chats.current(&chat_id) {
                 d.chats.notice(
                     &chat,
@@ -4956,10 +5028,27 @@ impl ChatManager {
         }
     }
 
-    /// Last assistant text of the main agent (not of its subagents).
+    /// What the agent last said, not its subagents. When its last turn failed, in that turn alone:
+    /// an older answer is none to what it was asked since.
     pub fn last_text(&self, chat_id: &str) -> Result<Option<String>> {
+        let chat = self.d().store.chat(chat_id)?;
+        if chat.is_some_and(|chat| chat.last_turn_error.is_some()) {
+            return self.turn_text(chat_id);
+        }
+        self.text_after(chat_id, 0)
+    }
+
+    /// What the agent last said in the chat's last turn.
+    fn turn_text(&self, chat_id: &str) -> Result<Option<String>> {
+        self.text_after(chat_id, self.last_seq(chat_id, "turn_started")?)
+    }
+
+    fn text_after(&self, chat_id: &str, seq: i64) -> Result<Option<String>> {
         let d = self.d();
         for envelope in d.store.last_events_of_type(chat_id, "assistant_text", 50)? {
+            if envelope.seq.is_some_and(|at| at < seq) {
+                break;
+            }
             if let Event::Chat {
                 event:
                     ChatEvent::AssistantText {
@@ -6586,8 +6675,19 @@ fn always_allowed(store: &crate::store::Store, chat_id: &str) -> Vec<String> {
 /// Never a login, a quota or a budget.
 fn is_retryable(error: &str) -> bool {
     let error = error.to_lowercase();
-    const CAUSES: [&str; 18] = [
+    const CAUSES: &[&str] = &[
         "can't reach the api server",
+        "unable to connect to api",
+        "no response from api",
+        "request timed out",
+        "connection timed out",
+        "discovery timed out",
+        // Claude Code's words for an answer cut on its way, by the network or a Mac that slept.
+        "mid-response",
+        "went to sleep",
+        "response stalled",
+        "never arrived",
+        "connection closed before",
         "connection error",
         "fetch failed",
         "socket hang up",
@@ -6601,6 +6701,11 @@ fn is_retryable(error: &str) -> bool {
         "ehostunreach",
         "econnaborted",
         "eai_again",
+        // Python's, which Vibe tells: a name that does not resolve, an answer cut.
+        "nodename nor servname",
+        "name resolution",
+        "(connecterror)",
+        "(readerror)",
         // A captive portal or a network that intercepts HTTPS: Node's and rustls's wordings.
         "certificate",
         "self-signed",
@@ -6721,6 +6826,15 @@ mod tests {
             "stream error: error sending request for url (https://chatgpt.com/backend-api/codex/responses): invalid peer certificate: UnknownIssuer",
             "stream disconnected before completion: error sending request",
             "connect EHOSTUNREACH 160.79.104.10:443",
+            "API Error: No response from API (waited 4m, then 10m on the retry). If a proxy or gateway on your network holds responses until they complete, raise API_TIMEOUT_MS or CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS to wait longer.",
+            "API Error: Unable to connect to API. Check your internet connection",
+            "API Error: Request timed out. Check your internet connection and proxy settings",
+            "API Error: Connection lost mid-response. The response above may be incomplete.",
+            "API Error: Your computer went to sleep mid-response. The response above may be incomplete.",
+            "API Error: The response stalled before a response was produced. Try again.",
+            "API Error: Part of the response never arrived. The response above may be incomplete.",
+            "[Errno 8] nodename nor servname provided, or not known",
+            "The model request failed (ReadError).",
         ] {
             assert!(is_retryable(error), "{error}");
         }
@@ -6729,6 +6843,9 @@ mod tests {
             "Claude reached the maximum budget",
             "Claude reached the maximum number of turns",
             "Credit balance is too low",
+            "You've hit your session limit \u{b7} resets 3pm (Europe/Paris)",
+            "Failed to authenticate: OAuth session expired and could not be refreshed",
+            "No conversation found with session ID: 1e2f",
         ] {
             assert!(!is_retryable(error), "{error}");
         }
