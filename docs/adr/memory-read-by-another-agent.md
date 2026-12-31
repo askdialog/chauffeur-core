@@ -14,7 +14,8 @@ Each night, one model call per repo reads the day's conversations for the repo's
 What follows from it:
 
 - **Only while its plan leaves room**, as the take-up of older conversations paces itself: known to be signed in, half of a window of hours and four fifths of a window of days at most. An API key is billed by use: it is never asked.
-- **An agent is never given again what it refused.** Until another can read it, it waits, a week at most (as long as a weekly limit lasts), then is given up. Meanwhile the pass's agent reads the rest.
+- **An agent is never given again what it refused.** Until another can read it, it waits, a week at most (as long as a weekly limit lasts), then is given up. What was said later in the same conversation waits with it, then goes to the pass's agent, which meanwhile reads every other conversation.
+- **Another agent that does not answer is left alone**: after two calls in a night's pass, one in the take-up. The pass's agent goes on.
 - **One repo no longer stops the others.** The pass goes on after a refusal, and after a call without an answer until two repos in a row got none. The take-up, which follows it, still waits for another night when the pass's last call got no answer.
 
 ## Consequences

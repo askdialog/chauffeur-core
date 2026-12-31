@@ -28,7 +28,7 @@ use chrono::{DateTime, Local, Utc};
 use rusqlite::{OptionalExtension, params};
 
 use super::apply::{self, Operation, Source};
-use super::readers::{Asked, Item, Reading, Turn};
+use super::readers::{Asked, Calls, Item, Reading, Turn};
 use super::{
     CONVERSATION_CHARS, Fresh, Holder, NOTE_CHARS, Part, SINCE, data, folder_ids, folders,
     memory_section, operations, over, shares_a_folder, source, what_goes, write,
@@ -357,7 +357,7 @@ async fn night_within(
             repos.push(repo);
         }
     }
-    let mut left = if stopped.is_some() { 0 } else { most };
+    let mut calls = Calls::of_take_up(if stopped.is_some() { 0 } else { most });
     let mut put_off = None;
     // After a stop for the plan or a call with no answer, no more calls, but what needs none (old
     // notes about one repo, conversations with nothing to say, repos with nothing left) goes on.
@@ -367,7 +367,7 @@ async fn night_within(
             if d.shutdown.is_cancelled() {
                 return Ok(());
             }
-            match step(d, &repo, &since, now, &mut left).await {
+            match step(d, &repo, &since, now, &mut calls).await {
                 Ok(Step::Called | Step::Read) => again.push(repo),
                 Ok(Step::Later) if stopped.is_none() => {
                     stopped = Some(format!("its {most} calls a night were made"));
@@ -377,12 +377,12 @@ async fn night_within(
                 Ok(Step::Stopped(why)) => {
                     tracing::info!(why, "the memory stopped taking up what was learned before");
                     stopped = Some(why);
-                    left = 0;
+                    calls.left = 0;
                 }
                 Ok(Step::NoAnswer(why)) => {
                     again.push(repo);
                     stopped = Some(why);
-                    left = 0;
+                    calls.left = 0;
                 }
                 Err(error) => {
                     tracing::warn!(%error, repo, "the memory did not take up what the repo learned before");
@@ -528,14 +528,14 @@ pub(crate) fn plan_full(usage: Option<&AgentUsage>, now: DateTime<Utc>) -> Optio
 }
 
 /// One step over `repo`: the old workspaces' notes about it alone added (no model call), else what
-/// is left read, the newest first, when the plan and the calls `left` allow it: by the pass's
-/// agent, then, once nothing else is left, what that one refused by another.
+/// is left read, the newest first, when the plan and `calls` allow it: by the pass's agent, then,
+/// once nothing else is left, what that one refused by another.
 async fn step(
     d: &Arc<Daemon>,
     repo: &str,
     since: &str,
     now: DateTime<Utc>,
-    left: &mut u32,
+    calls: &mut Calls,
 ) -> Result<Step> {
     let writes_on = |repo: &str| d.settings.get().clone_claude_memory_writes_of(repo);
     if !writes_on(repo) {
@@ -711,7 +711,7 @@ async fn step(
             turn.refused(item).is_some() == refused
         })
     };
-    let (notes, unreadable) = notes_of(false)?;
+    let (notes, mut waiting) = notes_of(false)?;
     let (mut mine_alone, notes): (Vec<OldNote>, Vec<OldNote>) =
         notes.into_iter().partition(|note| note.alone.is_some());
     // What `apply` takes in one go; the rest at the next step.
@@ -766,17 +766,30 @@ async fn step(
         .into_iter()
         .partition(|old| turn.refused(&old.item).is_some());
     let mut batch = gather(d, repo, &holders, notes, &olds, now)?;
-    let mut waiting = unreadable || batch.waiting;
+    waiting |= batch.waiting;
     if batch.items.is_empty() && !batch.read {
-        let late = gather(d, repo, &holders, notes_of(true)?.0, &refused, now)?;
-        waiting |= late.waiting;
+        let (notes, unreadable) = notes_of(true)?;
+        let (lost_notes, notes): (Vec<OldNote>, Vec<OldNote>) = notes
+            .into_iter()
+            .partition(|note| turn.gives_up(&note.item, now));
+        let (lost, refused): (Vec<Old>, Vec<Old>) = refused
+            .into_iter()
+            .partition(|old| turn.gives_up(&old.item, now));
+        let lost: Vec<Item> = (lost_notes.into_iter().map(|note| note.item))
+            .chain(lost.into_iter().map(|old| old.item))
+            .collect();
+        if !lost.is_empty() {
+            give_up(d, repo, &lost, "no other agent could read it in time")?;
+        }
+        let late = gather(d, repo, &holders, notes, &refused, now)?;
+        waiting |= unreadable || late.waiting;
         if !late.items.is_empty() {
-            if *left == 0 {
+            if calls.left == 0 {
                 return Ok(Step::Later);
             }
-            turn = match turn.other(d, now).await? {
+            turn = match turn.other(d, now, calls).await? {
                 Ok(other) => other,
-                Err(why) => return put_off(d, repo, &turn, &late.items, &why, now),
+                Err(why) => return Ok(put_off(&turn, &why)),
             };
             batch = late;
         }
@@ -795,7 +808,7 @@ async fn step(
         );
         return Ok(Step::Done);
     }
-    if *left == 0 {
+    if calls.left == 0 {
         return Ok(Step::Later);
     }
     if turn.is_own() {
@@ -827,7 +840,7 @@ async fn step(
     };
     // The daemon stops, or the writes were turned off meanwhile: what was sent is sent again
     // next time, as the night's pass does; with no answer, the night's calls stop all the same.
-    let asked = turn.ask(d, &reading, now, left).await?;
+    let asked = turn.ask(d, &reading, now, calls).await?;
     let items = reading.items;
     let answer = match asked {
         Asked::Interrupted => return Ok(Step::Called),
@@ -835,8 +848,11 @@ async fn step(
         Asked::NoAnswer(why) => return unanswered(d, repo, &items, why),
         // The pass's agent goes on with what else is left.
         Asked::PutOff(_) if turn.is_own() => return Ok(Step::Called),
-        Asked::PutOff(why) => return put_off(d, repo, &turn, &items, &why, now),
-        Asked::Refused(why) => return refused_by_two(d, repo, &items, &why),
+        Asked::PutOff(why) => return Ok(put_off(&turn, &why)),
+        Asked::Refused(why) => {
+            give_up(d, repo, &items, &why)?;
+            return Ok(Step::Called);
+        }
         Asked::Answer(_) if !writes_on(repo) => return Ok(Step::Called),
         Asked::Answer(answer) => answer,
     };
@@ -984,44 +1000,25 @@ fn gather(
     Ok(batch)
 }
 
-/// What the pass's agent refused and no other can read now waits; what waited too long is given
-/// up.
-fn put_off(
-    d: &Daemon,
-    repo: &str,
-    turn: &Turn<'_>,
-    items: &[Item],
-    why: &str,
-    now: DateTime<Utc>,
-) -> Result<Step> {
-    for item in items {
-        if turn.refused(item).is_some_and(|r| r.is_late(now)) {
-            tracing::warn!(
-                repo,
-                item = item.id,
-                "the take-up gives up what no other agent could read in time"
-            );
-            d.store.give_up_take_up(repo, &item.id)?;
-        }
-    }
-    Ok(Step::PutOff(format!(
-        "what {} refuses to read waits for another agent: {why}",
-        turn.own.agent.display_name()
-    )))
+fn put_off(turn: &Turn<'_>, why: &str) -> Step {
+    let agent = turn.own.agent.display_name();
+    Step::PutOff(format!(
+        "what {agent} refuses to read waits for another agent: {why}"
+    ))
 }
 
-/// What two agents refused to read is given up: asked again, they would refuse again.
-fn refused_by_two(d: &Daemon, repo: &str, items: &[Item], why: &str) -> Result<Step> {
+/// What no agent reads is recorded as read, but not counted so.
+fn give_up(d: &Daemon, repo: &str, items: &[Item], why: &str) -> Result<()> {
     tracing::warn!(
         repo,
         why,
-        read = items.len(),
+        items = items.len(),
         "the take-up gives up what no agent reads"
     );
     for item in items {
         d.store.give_up_take_up(repo, &item.id)?;
     }
-    Ok(Step::Called)
+    Ok(())
 }
 
 /// A call made that got no answer: nothing the model read, so nothing is recorded as read, and
@@ -1309,6 +1306,24 @@ mod tests {
             std::fs::remove_dir_all(self.root.join("workspaces").join(id)).unwrap();
         }
 
+        /// A second repo, api, in an old workspace.
+        fn hold_api(&self, id: &str) {
+            let path = self.root.join("workspaces").join(id).join("api");
+            self.d
+                .store
+                .with(|c| {
+                    c.execute(
+                        "INSERT INTO worktrees(id,workspace_id,repo,clone_path,path,branch,base_branch,origin,created_at) VALUES (?1 || '-api',?1,'api',?2,?3,'b','main','workspace','old')",
+                        params![
+                            id,
+                            self.root.join("clones/api").display().to_string(),
+                            path.display().to_string()
+                        ],
+                    )
+                })
+                .unwrap();
+        }
+
         fn requests(&self) -> Vec<String> {
             self.asks()
                 .iter()
@@ -1406,7 +1421,7 @@ mod tests {
             "project_ci.md",
             "CI runs on every push."
         )]));
-        super::super::pass(&f.d, "web", noon())
+        super::super::tests::pass(&f.d, "web", noon())
             .await
             .unwrap()
             .went();
@@ -1480,7 +1495,9 @@ mod tests {
             noon() - chrono::Duration::hours(5),
         );
         night(&f.d, noon(), None).await.unwrap();
-        super::super::pass(&f.d, "web", noon()).await.unwrap();
+        super::super::tests::pass(&f.d, "web", noon())
+            .await
+            .unwrap();
         let requests = f.requests();
         assert_eq!(requests.len(), 2);
         let (take_up, pass) = (&requests[0], &requests[1]);
@@ -1671,18 +1688,7 @@ mod tests {
     async fn old_workspace_memories_reach_the_repo_by_their_rules_the_rest_goes_to_the_model() {
         let f = fixture("");
         f.old_workspace("two-repos");
-        // A second repo, api, in the same workspace.
-        f.d.store
-            .with(|c| {
-                c.execute(
-                    "INSERT INTO worktrees(id,workspace_id,repo,clone_path,path,branch,base_branch,origin,created_at) VALUES ('two-repos-api','two-repos','api',?1,?2,'b','main','workspace','old')",
-                    params![
-                        f.root.join("clones/api").display().to_string(),
-                        f.root.join("workspaces/two-repos/api").display().to_string()
-                    ],
-                )
-            })
-            .unwrap();
+        f.hold_api("two-repos");
         let folder = f.workspace_memory("two-repos");
         std::fs::create_dir_all(&folder).unwrap();
         let note = |name: &str, kind: &str, body: &str| {
@@ -2084,6 +2090,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn another_agent_with_no_answer_is_asked_again_another_night_only() {
+        let f = fixture("");
+        f.old_workspace("old");
+        f.say("old", "user_message", "A fact about web.", days_before(1));
+        f.refuse("claude", "");
+        f.silence("codex");
+        night(&f.d, noon(), None).await.unwrap();
+        assert_eq!(f.readers(), ["claude", "codex"]);
+        assert!(!f.done());
+        f.answers(true);
+        night(&f.d, noon() + chrono::Duration::days(1), None)
+            .await
+            .unwrap();
+        assert_eq!(f.readers(), ["claude", "codex", "codex"]);
+        assert!(f.done());
+        assert_eq!(progress(&f.d).unwrap().unwrap().conversations_read, 1);
+    }
+
+    #[tokio::test]
+    async fn a_refused_note_that_cannot_be_read_now_keeps_its_repo_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture("");
+        f.old_workspace("old");
+        f.hold_api("old");
+        let folder = f.workspace_memory("old");
+        std::fs::create_dir_all(&folder).unwrap();
+        let note = folder.join("project_scan.md");
+        // Of no repo in particular: the model decides.
+        std::fs::write(&note, "---\nname: scan\ndescription: about scans\nmetadata:\n  type: project\n---\n\nHow a port scan works.\n").unwrap();
+        let readable =
+            |mode| std::fs::set_permissions(&note, std::fs::Permissions::from_mode(mode));
+        f.refuse("claude", "");
+        f.plan_of(
+            "codex",
+            serde_json::json!({"signed_out": "logged out", "windows": []}),
+        );
+        for (night_, mode) in [(0, 0o600), (1, 0o000)] {
+            readable(mode).unwrap();
+            night(&f.d, noon() + chrono::Duration::days(night_), None)
+                .await
+                .unwrap();
+            assert_eq!(f.readers(), ["claude"]);
+            assert!(!f.done());
+        }
+        readable(0o600).unwrap();
+        std::fs::remove_file(f.root.join("usage-codex.json")).unwrap();
+        night(&f.d, noon() + chrono::Duration::days(2), None)
+            .await
+            .unwrap();
+        assert_eq!(f.readers(), ["claude", "codex"]);
+        assert!(f.requests()[1].contains("How a port scan works."));
+        assert!(f.done());
+    }
+
+    #[tokio::test]
     async fn what_no_other_agent_reads_within_a_week_is_given_up() {
         let f = fixture("");
         f.old_workspace("old");
@@ -2101,11 +2162,10 @@ mod tests {
             assert!(!f.done());
         }
         assert_eq!(progress(&f.d).unwrap().unwrap().conversations_left, 1);
-        for day in [8, 9] {
-            night(&f.d, noon() + chrono::Duration::days(day), None)
-                .await
-                .unwrap();
-        }
+        night(&f.d, noon() + chrono::Duration::days(8), None)
+            .await
+            .unwrap();
+        assert_eq!(f.readers(), ["claude"]);
         assert!(f.done());
         let progress = progress(&f.d).unwrap().unwrap();
         assert_eq!(

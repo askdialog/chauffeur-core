@@ -29,7 +29,7 @@ use crate::store::Store;
 use crate::{Daemon, Error, Result};
 
 use apply::{NewNote, Operation, Source};
-use readers::{Asked, Item, Reading, Turn, pass_agent};
+use readers::{Asked, Calls, Item, Reading, Turn, pass_agent};
 
 /// The local hour the night's pass is due: after the evening's work, before the morning's, so the
 /// day's conversations are over and the pass spends the plan while nobody uses it.
@@ -51,8 +51,6 @@ const SINCE: &str = "memory_pass.since";
 /// Repos in a row whose call got no answer before a pass stops: one may be too long to read in
 /// time, two say that the agent does not answer.
 const UNANSWERED_IN_A_ROW: usize = 2;
-/// Calls over a repo's conversations: the pass's agent's, and another's when that one refuses.
-const CALLS_A_REPO: u32 = 2;
 
 /// One pass at a time, whether the night's or an archive's.
 static ONE_PASS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -319,11 +317,12 @@ pub async fn run_due(d: &Arc<Daemon>, now: DateTime<Local>) -> Result<()> {
 /// call is worth making now, if so: the agent cannot answer, or did not answer the last one.
 async fn over_repos(d: &Arc<Daemon>, repos: Vec<String>, now: DateTime<Utc>) -> Option<String> {
     let mut unanswered = Vec::new();
+    let mut calls = Calls::of_pass();
     for repo in repos {
         if d.shutdown.is_cancelled() {
             break;
         }
-        match pass(d, &repo, now).await {
+        match pass(d, &repo, now, &mut calls).await {
             Ok(Passed::NoAnswer(why)) => {
                 tracing::warn!(repo, why, "the pass over the repo's memory got no answer");
                 unanswered.push(why);
@@ -434,7 +433,12 @@ struct Holder {
 
 /// The pass over one repo's memory at `now`: its agent reads what is new, then another what that
 /// agent refused another day. What the pass's agent did.
-pub(crate) async fn pass(d: &Arc<Daemon>, repo: &str, now: DateTime<Utc>) -> Result<Passed> {
+async fn pass(
+    d: &Arc<Daemon>,
+    repo: &str,
+    now: DateTime<Utc>,
+    calls: &mut Calls,
+) -> Result<Passed> {
     let goes_on =
         || !d.shutdown.is_cancelled() && d.settings.get().clone_claude_memory_writes_of(repo);
     if !goes_on() {
@@ -451,7 +455,7 @@ pub(crate) async fn pass(d: &Arc<Daemon>, repo: &str, now: DateTime<Utc>) -> Res
         if !over(&new, now) || crate::relay::machine_of(d, &new.workspace).is_some() {
             continue;
         }
-        let item = Item {
+        let mut item = Item {
             id: new.chat.clone(),
             // Never what came before the pass first ran: that is taken up separately.
             after: match reads.get(&new.chat) {
@@ -461,55 +465,38 @@ pub(crate) async fn pass(d: &Arc<Daemon>, repo: &str, now: DateTime<Utc>) -> Res
             seq: new.last_seq,
         };
         match turn.refused(&item) {
-            Some(refusal) => refused.push((new, item, refusal)),
             None => fresh.push((new, item)),
+            Some(refusal) if turn.gives_up(&item, now) => {
+                tracing::warn!(
+                    repo,
+                    chat = item.id,
+                    "the pass gives up what no agent reads"
+                );
+                d.store
+                    .set_memory_pass_read(repo, &item.id, refusal.seq())?;
+                item.after = refusal.seq();
+                fresh.push((new, item));
+            }
+            // What was said since is read after it, by the pass's agent.
+            Some(refusal) => {
+                item.seq = refusal.seq();
+                refused.push((new, item));
+            }
         }
     }
-    let passed = go_over(d, repo, &since, fresh, &turn, now).await?;
-    if refused.is_empty() || !goes_on() || matches!(passed, Passed::CannotAnswer(_)) {
+    let passed = go_over(d, repo, &since, fresh, &turn, now, calls).await?;
+    // Not when no other agent could a moment ago, nor when the pass's own is out.
+    let nobody = matches!(passed, Passed::PutOff | Passed::CannotAnswer(_));
+    if refused.is_empty() || nobody || !goes_on() {
         return Ok(passed);
     }
-    let late: Vec<(String, i64)> = refused
-        .iter()
-        .filter(|(_, _, refusal)| refusal.is_late(now))
-        .map(|(_, item, refusal)| (item.id.clone(), refusal.seq()))
-        .collect();
-    let refused = refused.into_iter().map(|(new, item, _)| (new, item));
-    // Not when no other agent could a moment ago.
-    let read = !matches!(passed, Passed::PutOff)
-        && read_by_another(d, repo, &since, refused.collect(), &turn, now).await?;
-    if !read && !late.is_empty() {
-        tracing::warn!(
-            repo,
-            conversations = late.len(),
-            "the pass gives up conversations no other agent could read in time"
-        );
-        for (chat, seq) in late {
-            d.store.set_memory_pass_read(repo, &chat, seq)?;
+    match turn.other(d, now, calls).await? {
+        Ok(other) => {
+            go_over(d, repo, &since, refused, &other, now, calls).await?;
         }
+        Err(why) => tracing::info!(repo, why, "what the pass's agent refused still waits"),
     }
     Ok(passed)
-}
-
-/// Has another agent read `refused`, what the one whose `turn` it was refused: whether one could.
-async fn read_by_another(
-    d: &Arc<Daemon>,
-    repo: &str,
-    since: &str,
-    refused: Vec<(Fresh, Item)>,
-    turn: &Turn<'_>,
-    now: DateTime<Utc>,
-) -> Result<bool> {
-    match turn.other(d, now).await? {
-        Ok(other) => {
-            let passed = go_over(d, repo, since, refused, &other, now).await?;
-            Ok(!matches!(passed, Passed::PutOff))
-        }
-        Err(why) => {
-            tracing::info!(repo, why, "what the pass's agent refused still waits");
-            Ok(false)
-        }
-    }
 }
 
 /// The agent whose `turn` it is reads `fresh`, for one repo's memory at `now`.
@@ -520,6 +507,7 @@ async fn go_over(
     fresh: Vec<(Fresh, Item)>,
     turn: &Turn<'_>,
     now: DateTime<Utc>,
+    calls: &mut Calls,
 ) -> Result<Passed> {
     let pending = d.store.memory_notes_of(repo)?.iter().any(|r| {
         r.done && matches!(r.state.as_str(), "chauffeur" | "removed") && r.line != r.want_line
@@ -678,11 +666,11 @@ async fn go_over(
         )? {
             Some(Some(source)) => {
                 sources.push(source);
-                read_now.push((fresh.chat, fresh.last_seq));
+                read_now.push((item.id.clone(), item.seq));
                 items.push(item);
             }
             // Nothing but turns ending since the last pass: read, nothing to say.
-            Some(None) => read_now.push((fresh.chat, fresh.last_seq)),
+            Some(None) => read_now.push((item.id, item.seq)),
             // Past the budget: it waits for the next pass.
             None => {}
         }
@@ -745,8 +733,7 @@ async fn go_over(
     {
         return Ok(Passed::CannotAnswer(why));
     }
-    let mut calls = CALLS_A_REPO;
-    let answer = match turn.ask(d, &reading, now, &mut calls).await? {
+    let answer = match turn.ask(d, &reading, now, calls).await? {
         Asked::Answer(answer) => answer,
         Asked::NoAnswer(why) => return Ok(Passed::NoAnswer(why)),
         Asked::PutOff(why) => {
@@ -1351,6 +1338,11 @@ for line in sys.stdin:
             root,
             d,
         }
+    }
+
+    /// The pass over one repo, on its own.
+    pub(super) async fn pass(d: &Arc<Daemon>, repo: &str, now: DateTime<Utc>) -> Result<Passed> {
+        super::pass(d, repo, now, &mut Calls::of_pass()).await
     }
 
     impl Passed {
