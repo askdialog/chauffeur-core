@@ -191,13 +191,19 @@ impl Default for Updates {
     }
 }
 
-/// Looks for a newer version at start, then every 10 minutes.
+/// Looks for a newer version at start, then every 10 minutes. The app the last update replaced goes
+/// then, once the app that ran from it quit.
 pub fn spawn(daemon: Arc<Daemon>) {
-    if daemon.updates.bundle.is_none() || release_repo().is_none() {
+    let Some(bundle) = daemon.updates.bundle.clone() else {
+        return;
+    };
+    if release_repo().is_none() {
         return;
     }
     tokio::spawn(async move {
         loop {
+            let bundle = bundle.clone();
+            tokio::task::spawn_blocking(move || remove_replaced(&bundle));
             daemon.updates.check(&daemon).await;
             tokio::time::sleep(CHECK_EVERY).await;
         }
@@ -478,6 +484,45 @@ fn ensure_whole(app: &Path, requirement: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Held while an app takes the place of another, which is put back if that fails, and while a replaced
+/// one is removed.
+static REPLACING: Mutex<()> = Mutex::new(());
+
+/// Whether `name` is an app that an update of `app` replaced, hidden beside it: `.Chauffeur.app.old`,
+/// then when it was replaced.
+fn is_replaced(name: &str, app: &str) -> bool {
+    match name.strip_prefix(&format!(".{app}.old")) {
+        Some("") => true,
+        Some(after) => after
+            .strip_prefix('-')
+            .is_some_and(|when| when.parse::<u64>().is_ok()),
+        None => false,
+    }
+}
+
+/// Removes the apps that updates replaced, but one that something still runs from. macOS finds what a
+/// running app may read (the Desktop, the Documents) by the file it runs from: once that is gone, it
+/// refuses those folders to the app, to its daemon and to every agent, until Chauffeur is restarted.
+fn remove_replaced(bundle: &Path) {
+    let _replacing = REPLACING.lock().unwrap();
+    let (Some(parent), Some(app)) = (bundle.parent(), bundle.file_name()) else {
+        return;
+    };
+    let app = app.to_string_lossy();
+    let beside = std::fs::read_dir(parent).into_iter().flatten().flatten();
+    for old in beside.filter(|entry| is_replaced(&entry.file_name().to_string_lossy(), &app)) {
+        let old = old.path();
+        let removed = match crate::workspace_processes::runs_from(&old) {
+            Ok(false) => std::fs::remove_dir_all(&old).map_err(anyhow::Error::from),
+            Ok(true) => continue,
+            Err(error) => Err(error.into()),
+        };
+        if let Err(error) = removed {
+            tracing::warn!(%error, path = %old.display(), "could not remove a replaced app");
+        }
+    }
+}
+
 /// Mounts the disk image at `mount` and puts its Chauffeur.app in place of `bundle`, signed by
 /// `team` when the one it replaces is. The new app is copied beside the old one first, so that a
 /// failure leaves the old one as it was.
@@ -515,7 +560,8 @@ fn install_image(
         .context("the app bundle has no name")?
         .to_string_lossy();
     let staged = parent.join(format!(".{name}.update"));
-    let old = parent.join(format!(".{name}.old"));
+    let now = chrono::Utc::now().timestamp_millis();
+    let old = parent.join(format!(".{name}.old-{now}"));
     let _ = std::fs::remove_dir_all(&staged);
     run(
         Command::new("/usr/bin/ditto").arg(&source).arg(&staged),
@@ -539,7 +585,7 @@ fn install_image(
         .args(["-dr", "com.apple.quarantine"])
         .arg(&staged)
         .status();
-    let _ = std::fs::remove_dir_all(&old);
+    let replacing = REPLACING.lock().unwrap();
     let had_old = bundle.exists();
     if had_old {
         std::fs::rename(bundle, &old)
@@ -552,12 +598,8 @@ fn install_image(
         let _ = std::fs::remove_dir_all(&staged);
         return Err(error).with_context(|| format!("putting the new app at {}", bundle.display()));
     }
-    // The running app and daemon keep their open files: removing the old bundle is safe.
-    if let Err(error) = std::fs::remove_dir_all(&old)
-        && had_old
-    {
-        tracing::warn!(%error, path = %old.display(), "could not remove the previous app");
-    }
+    drop(replacing);
+    remove_replaced(bundle);
     Ok(())
 }
 
@@ -778,6 +820,32 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dmg).unwrap(), "tampered");
     }
 
+    #[test]
+    fn only_what_an_update_put_aside_is_a_replaced_app() {
+        for replaced in [".Chauffeur.app.old", ".Chauffeur.app.old-1767223333000"] {
+            assert!(is_replaced(replaced, "Chauffeur.app"), "{replaced}");
+        }
+        for kept in [
+            "Chauffeur.app",
+            ".Chauffeur.app.update",
+            ".Chauffeur.app.old-",
+            ".Chauffeur.app.old-backup",
+            ".Chauffeur.app.older",
+            ".Chauffeur Staging.app.old",
+        ] {
+            assert!(!is_replaced(kept, "Chauffeur.app"), "{kept}");
+        }
+    }
+
+    const RUNS_ON: &str = "CHAUFFEUR_TEST_RUNS_ON";
+
+    #[test]
+    fn a_copy_runs_until_it_is_stopped() {
+        if std::env::var_os(RUNS_ON).is_some() {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn the_app_of_the_disk_image_replaces_the_installed_one() {
@@ -803,8 +871,19 @@ mod tests {
         std::fs::create_dir_all(&installed).unwrap();
         std::fs::write(installed.join("chauffeurd"), "old daemon").unwrap();
         std::fs::write(installed.join("leftover"), "").unwrap();
+        // The app runs: a copy of this very program, macOS running no copy of its own.
+        std::fs::copy(std::env::current_exe().unwrap(), installed.join("app")).unwrap();
+        let mut running = Command::new(installed.join("app"))
+            .args(["--exact", "update::tests::a_copy_runs_until_it_is_stopped"])
+            .env(RUNS_ON, "1")
+            .spawn()
+            .unwrap();
         let mount = root.join("mnt");
         let app = applications.join("Chauffeur.app");
+        while !crate::workspace_processes::runs_from(&app).unwrap() {
+            assert_eq!(running.try_wait().unwrap(), None);
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(team_of(&app).unwrap(), None, "nobody signed it");
         install_image(&dmg, &mount, &app, None).unwrap();
 
@@ -813,12 +892,25 @@ mod tests {
             "new daemon"
         );
         assert!(!installed.join("leftover").exists());
-        let mut left: Vec<_> = std::fs::read_dir(&applications)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        left.sort();
-        assert_eq!(left, ["Chauffeur.app"], "no staged or old copy is left");
+        // The replaced app runs on: its file stays, wherever it was moved, until it quits.
+        let beside = || {
+            let entries = std::fs::read_dir(&applications).unwrap();
+            let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+            let mut names: Vec<String> = names.collect();
+            names.sort();
+            names
+        };
+        let [old, new] = &beside()[..] else {
+            panic!("{:?}", beside());
+        };
+        assert!(old.starts_with(".Chauffeur.app.old-"), "{old}");
+        assert_eq!(new, "Chauffeur.app");
+        remove_replaced(&app);
+        assert!(applications.join(old).exists(), "something runs from it");
+        running.kill().unwrap();
+        running.wait().unwrap();
+        remove_replaced(&app);
+        assert_eq!(beside(), ["Chauffeur.app"]);
         assert!(
             !mount.join("Chauffeur.app").exists(),
             "the disk image is detached"

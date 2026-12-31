@@ -189,6 +189,13 @@ pub fn working_directory(pid: u32) -> Option<PathBuf> {
     platform::working_directory(pid)
 }
 
+/// Whether a process runs a program under `folder`, where that program's file is now: renaming its
+/// folder moves it.
+pub fn runs_from(folder: &Path) -> Result<bool> {
+    let mut programs = platform::pids()?.into_iter().filter_map(platform::program);
+    Ok(programs.any(|program| program.starts_with(folder)))
+}
+
 /// A zombie counts as gone: it runs nothing and holds no file.
 pub fn is_gone(process: &ObservedProcess) -> bool {
     platform::live_stamp(process.pid).as_deref() != Some(process.stamp.as_str())
@@ -358,6 +365,16 @@ mod platform {
             touch,
             unsettled: false,
         }))
+    }
+
+    /// The file of a process's program; None once it is removed.
+    pub fn program(pid: u32) -> Option<PathBuf> {
+        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: the buffer holds the number of bytes passed.
+        let length =
+            unsafe { libc::proc_pidpath(pid as i32, path.as_mut_ptr().cast(), path.len() as u32) };
+        let path = path.get(..usize::try_from(length).ok()?)?;
+        (!path.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
     }
 
     pub fn working_directory(pid: u32) -> Option<PathBuf> {
@@ -542,6 +559,10 @@ mod platform {
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
     }
 
+    pub fn program(pid: u32) -> Option<PathBuf> {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
+
     pub fn pids() -> Result<Vec<u32>> {
         let mut pids = Vec::new();
         for entry in std::fs::read_dir("/proc").map_err(|_| unavailable())? {
@@ -685,6 +706,10 @@ mod platform {
         None
     }
 
+    pub fn program(_: u32) -> Option<PathBuf> {
+        None
+    }
+
     pub fn live_stamp(_: u32) -> Option<String> {
         None
     }
@@ -758,16 +783,8 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         for child in children {
             loop {
-                let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-                // SAFETY: the buffer holds the number of bytes passed.
-                let length = unsafe {
-                    libc::proc_pidpath(
-                        child.id() as i32,
-                        path.as_mut_ptr().cast(),
-                        path.len() as u32,
-                    )
-                };
-                if length > 0 && path[..length as usize].ends_with(b"/sleep") {
+                let program = platform::program(child.id());
+                if program.is_some_and(|program| program.ends_with("sleep")) {
                     break;
                 }
                 assert!(
