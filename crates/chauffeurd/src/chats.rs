@@ -78,6 +78,10 @@ in (a command may have run halfway), then carry on with what you were doing.";
 /// (`resume_failed_turns`): the same message's turn is resumed once.
 const FAILED_RESUME_KEY: &str = "failed_turn_resumed:";
 
+/// The store's key prefix, by chat, for the turn the user last stopped, named by the seq of its
+/// `turn_started`: cut before its agent had stopped, it is not resumed (`turns_cut`).
+const STOPPED_TURN_KEY: &str = "stopped_turn:";
+
 /// Where a chat's progress is kept between runs (`3/7`), by chat id.
 const PROGRESS_KEY: &str = "chat_progress:";
 
@@ -1620,6 +1624,11 @@ impl ChatManager {
 
     async fn interrupt_with(&self, key: &str, send_now: bool) -> Result<ChatInfo> {
         let chat = self.resolve(key)?;
+        if !send_now {
+            let turn = self.last_seq(&chat.id, "turn_started")?;
+            let key = format!("{STOPPED_TURN_KEY}{}", chat.id);
+            self.d().store.kv_set(&key, &turn.to_string())?;
+        }
         if self.is_live(&chat.id) {
             self.sidecar
                 .call(SidecarCall::SessionInterrupt(SessionInterruptParams {
@@ -2366,6 +2375,11 @@ impl ChatManager {
     /// Ingests an event the sidecar reported for a chat.
     pub fn on_event(&self, chat_id: &str, event: ChatEvent) {
         let d = self.d();
+        // A machine that shuts down stops the agents along with the daemon: their chats keep their
+        // status, for its next start to resume their turns, as in `on_sidecar_exit`.
+        if d.shutdown.is_cancelled() && is_cut(&event) {
+            return;
+        }
         let Ok(Some(mut chat)) = d.store.chat(chat_id) else {
             tracing::warn!(chat_id, "event for an unknown chat");
             return;
@@ -3180,8 +3194,8 @@ impl ChatManager {
 
     /// The agents' sessions went away under their chats (`why` says how, to the user), `but` some
     /// that are left as they are. A chat cut while working resumes its turn on its own
-    /// (`resume_interrupted_turns`), unless it was resumed so already since its last turn; one
-    /// waiting for the user waits for a message.
+    /// (`resume_interrupted_turns`), unless it was resumed so already since its last turn, or the
+    /// user had just stopped it; one waiting for the user waits for a message.
     fn turns_cut(&self, why: &str, level: NoticeLevel, but: &HashSet<String>) {
         let d = self.d();
         // First, while the chats still read as they were: a call that waits sees none answer.
@@ -3206,6 +3220,12 @@ impl ChatManager {
                 continue;
             }
             let again = self.forget_auto_resume(&chat.id);
+            // Its agent went before it could say so.
+            if !starting && self.stopped_by_the_user(&chat.id).unwrap_or(false) {
+                self.cancel_open_requests(&chat);
+                self.on_event(&chat.id, interrupted());
+                continue;
+            }
             // What waits is then the user's message, not a turn to resume.
             let unread = self.cut_before_it_read(&chat).unwrap_or_default();
             let resumes = resume
@@ -3252,6 +3272,16 @@ impl ChatManager {
         for (parent, child) in owed {
             self.bring_answer(parent, child);
         }
+    }
+
+    /// Whether the user stopped the turn under way in a chat.
+    fn stopped_by_the_user(&self, chat_id: &str) -> Result<bool> {
+        let key = format!("{STOPPED_TURN_KEY}{chat_id}");
+        let Some(stopped) = self.d().store.kv_get(&key)? else {
+            return Ok(false);
+        };
+        let began = self.last_seq(chat_id, "turn_started")?;
+        Ok(stopped == began.to_string() && began > self.last_seq(chat_id, "turn_ended")?)
     }
 
     /// Whether an agent that was cut did not get the message it was to work on, or may not have
@@ -6592,6 +6622,34 @@ fn open_requests(store: &crate::store::Store, chat_id: &str) -> Vec<String> {
         .into_iter()
         .filter_map(|event| request_id(&event).map(str::to_string))
         .collect()
+}
+
+/// How an agent tells that the user stopped its turn.
+fn interrupted() -> ChatEvent {
+    ChatEvent::TurnEnded {
+        routine_notification: None,
+        outcome: TurnOutcome::Interrupted,
+        duration_ms: None,
+        cost_usd: None,
+        estimated_cost_usd: None,
+        session_tokens: None,
+        tokens: None,
+        context_tokens: None,
+        error: None,
+        fork_point: None,
+        remedy: None,
+        waiting: None,
+        unavailable: None,
+    }
+}
+
+/// Whether an event says that an agent stopped in the middle of its turn, or of what it asked.
+fn is_cut(event: &ChatEvent) -> bool {
+    match event {
+        ChatEvent::TurnEnded { outcome, .. } => *outcome != TurnOutcome::Success,
+        ChatEvent::RequestResolved { outcome, .. } => outcome == "cancelled",
+        _ => false,
+    }
 }
 
 fn request_id(event: &ChatEvent) -> Option<&str> {

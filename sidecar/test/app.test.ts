@@ -570,6 +570,35 @@ describe("the sidecar over JSON-RPC", () => {
     await serving;
     expect(agent.sessions.map((s) => s.calls)).toEqual([["stop"], ["stop"]]);
   });
+
+  // The daemon resumes the turns a stop cuts (the machine shuts down), unless it is told here that
+  // they were interrupted.
+  test.each(["SIGTERM", "the end of the input"])("says only what became of the messages as %s stops the sessions", async (how) => {
+    const { call, agent, app, input, messages, serving } = sidecar();
+    await call("session.start", START);
+    const session = agent.sessions[0]!;
+    session.stop = async () => {
+      session.host.emit({ type: "user_message_undelivered", message_id: "m1" });
+      session.host.emit({ type: "request_resolved", request_id: "q1", outcome: "cancelled" });
+      await session.host.createWorktree("late").catch(() => {});
+      session.calls.push("stop");
+    };
+    const said = messages().length;
+    if (how === "SIGTERM") {
+      const stopped = app.stop(how);
+      expect(await call("session.start", { ...START, chat_id: "c2" })).toBeUndefined();
+      await stopped;
+      expect(agent.sessions).toEqual([session]);
+    } else {
+      input.end();
+      await serving;
+    }
+    expect(session.calls).toEqual(["stop"]);
+    const events = messages().slice(said).filter((message) => "method" in message);
+    expect(events).toEqual([
+      { jsonrpc: "2.0", method: "session.event", params: { chat_id: "c1", event: { type: "user_message_undelivered", message_id: "m1" } } },
+    ]);
+  });
 });
 
 test("the SDK version reported matches the pinned dependency", () => {
