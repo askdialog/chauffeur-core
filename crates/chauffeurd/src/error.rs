@@ -30,6 +30,9 @@ pub enum Error {
     /// The system keyring holds what was asked but stays locked: the user unlocks it and retries.
     #[error("{0}")]
     Locked(String),
+    /// The model's provider does not let it read what it was asked, for what it says.
+    #[error("{0}")]
+    Refused(String),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
     /// Another daemon's error, passed on as it gave it (`relay`).
@@ -63,6 +66,7 @@ impl Error {
                 codes::UNAVAILABLE
             }
             Error::Locked(_) => codes::LOCKED,
+            Error::Refused(_) => codes::REFUSED,
             Error::Internal(_) => codes::INTERNAL,
             Error::Remote(error) => return error.clone(),
         };

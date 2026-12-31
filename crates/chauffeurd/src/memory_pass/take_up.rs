@@ -804,11 +804,12 @@ async fn step(
     // From here on the call is made: whatever follows, it counts against the night's calls.
     // The daemon stops, or the writes were turned off meanwhile: what was sent is sent again
     // next time, as the night's pass does; with no answer, the night's calls stop all the same.
-    let answer = match ask(d, request).await? {
+    let answer = match ask(d, request, now).await? {
         Asked::Stopping => return Ok(Step::Called),
         Asked::NoAnswer(why) if !writes_on(repo) => return Ok(Step::NoAnswer(why)),
         Asked::NoAnswer(why) => return unanswered(d, repo, &read_now, why),
-        Asked::Answer(_) if !writes_on(repo) => return Ok(Step::Called),
+        Asked::Answer(_) | Asked::Refused(_) if !writes_on(repo) => return Ok(Step::Called),
+        Asked::Refused(why) => return given_up(d, repo, &read_now, &why),
         Asked::Answer(answer) => answer,
     };
     let (operations, instructions) = match operations(&answer) {
@@ -1851,6 +1852,18 @@ mod tests {
         assert_eq!(f.asks().len(), 1);
         assert!(!f.done());
         assert_eq!(progress(&f.d).unwrap().unwrap().conversations_left, 1);
+    }
+
+    #[tokio::test]
+    async fn what_every_agent_refuses_to_read_is_not_asked_again() {
+        let f = fixture("");
+        f.old_workspace("old");
+        f.say("old", "user_message", "A fact about web.", days_before(1));
+        f.refuse("claude codex");
+        night(&f.d, noon(), None).await.unwrap();
+        assert_eq!(f.asks().len(), 2, "one agent, then the other");
+        assert!(f.done());
+        assert_eq!(progress(&f.d).unwrap().unwrap().stopped, None);
     }
 
     #[tokio::test]

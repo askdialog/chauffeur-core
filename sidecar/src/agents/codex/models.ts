@@ -91,7 +91,9 @@ export async function probeCodex<T>(
       }),
     ]);
   } catch (error) {
-    throw new Error(`Codex could not ${what}: ${errorMessage(error)}`);
+    const why = `Codex could not ${what}: ${errorMessage(error)}`;
+    const refused = error instanceof RpcError && error.code === ErrorCode.REFUSED;
+    throw refused ? new RpcError(ErrorCode.REFUSED, why) : new Error(why);
   } finally {
     clearTimeout(timer);
     await server.close();

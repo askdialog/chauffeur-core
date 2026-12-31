@@ -265,3 +265,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [An update of the Mac app is installed only when the same team signed it](an-update-is-signed-by-the-same-team.md) | 2026-12-30 | accepted |
 | [The phones' pairing page opens from the Chauffeur app only](pairing-page-opens-from-the-app.md) | 2026-12-30 | accepted |
 | [Without a share service, sharing leaves no trace](sharing-hidden-without-a-service.md) | 2026-12-30 | accepted |
+| [The memory of a repo is read by another agent when its own refuses to](memory-read-by-another-agent.md) | 2026-12-31 | accepted |

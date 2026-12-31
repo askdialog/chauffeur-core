@@ -6070,7 +6070,7 @@ fn reviewer(agent: AgentKind) -> AgentKind {
 
 /// The agents a task goes to, in order, when `agent` cannot work: never Vibe, which runs a
 /// delegated chat only when it is the parent's agent or the call names it.
-fn fallbacks(agent: AgentKind) -> Vec<AgentKind> {
+pub(crate) fn fallbacks(agent: AgentKind) -> Vec<AgentKind> {
     match agent {
         AgentKind::Claude => vec![AgentKind::Codex],
         AgentKind::Codex => vec![AgentKind::Claude],

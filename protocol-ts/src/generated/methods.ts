@@ -1385,4 +1385,5 @@ export const ErrorCode = {
   UNAUTHORIZED: 401,
   UNAVAILABLE: 503,
   LOCKED: 423,
+  REFUSED: 451,
 } as const;

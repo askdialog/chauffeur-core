@@ -112,6 +112,8 @@ codes! {
     UNAVAILABLE = 503,
     /// The system keyring holding the asked secret is locked: unlocking it lets a retry succeed.
     LOCKED = 423,
+    /// The model's provider does not let it read a request, for what it says: another agent may.
+    REFUSED = 451,
 }
 
 /// A message read off the wire before it is known to be a request, a notification or a response.
