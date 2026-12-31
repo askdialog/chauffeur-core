@@ -1040,6 +1040,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         }),
         call @ (ClientCall::PrStatus(_)
         | ClientCall::PrDescribe(_)
+        | ClientCall::PrChecks(_)
         | ClientCall::PrOverview(_)
         | ClientCall::PrCheckMerges(_)
         | ClientCall::PrMerge(_)
@@ -1491,10 +1492,20 @@ fn handle_prs(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>> {
     Box::pin(async move {
         match call {
-            ClientCall::PrStatus(params) => to_value(PrStatusResult {
-                prs: prs::cached_status(daemon, &params.workspace).await?,
-            }),
+            ClientCall::PrStatus(params) => {
+                let workspace = &params.workspace;
+                let prs = match params.fresh {
+                    // An agent's: the user looks at nothing.
+                    Some(true) => {
+                        prs::forget_status(&daemon.workspaces.row(workspace)?.id);
+                        prs::watched_status(daemon, workspace).await?
+                    }
+                    _ => prs::cached_status(daemon, workspace).await?,
+                };
+                to_value(PrStatusResult { prs })
+            }
             ClientCall::PrDescribe(params) => to_value(prs::describe(daemon, &params).await?),
+            ClientCall::PrChecks(params) => to_value(prs::checks(daemon, &params).await?),
             ClientCall::PrOverview(_) => to_value(PrOverviewResult {
                 workspaces: prs::overview(daemon).await?,
             }),

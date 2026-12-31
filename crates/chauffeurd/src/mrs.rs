@@ -107,7 +107,10 @@ pub async fn whole(env: &ShellEnv, clone: &Path, number: u64) -> Option<Value> {
     whole["statusCheckRollup"] = match mr["head_pipeline"]["status"].as_str() {
         None => json!([]),
         // It ran nothing, or waits for someone to start it: it says nothing of the change.
-        Some("skipped" | "manual") => json!([{ "name": "Pipeline", "conclusion": "SKIPPED" }]),
+        Some("skipped") => json!([{ "name": "Pipeline", "conclusion": "SKIPPED" }]),
+        Some("manual") => {
+            json!([{ "name": "Pipeline, to start by hand", "conclusion": "SKIPPED" }])
+        }
         status => {
             let mut pipeline = pipeline_rollup(status);
             pipeline[0]["name"] = "Pipeline".into();

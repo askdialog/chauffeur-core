@@ -247,7 +247,7 @@ fn ago(seconds: u64) -> String {
 
 /// What git says in `dir`, or its error, as the daemon reads a repo by itself (its `Git::command`): it
 /// starts none of the programs git is set to start there, which may be files of the worktree.
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let said = Command::new("git")
         .arg("-C")
         .arg(dir)
