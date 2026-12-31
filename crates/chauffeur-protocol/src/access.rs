@@ -289,6 +289,7 @@ mod tests {
     fn uploads_stay_here_and_images_are_read_where_the_workspace_runs() {
         assert_eq!(ClientMethod::AttachmentUpload.relay(), Relay::Local);
         assert_eq!(ClientMethod::AttachmentRead.relay(), Relay::Read);
+        assert_eq!(ClientMethod::ChatImage.relay(), Relay::Read);
     }
 
     #[test]
@@ -297,6 +298,7 @@ mod tests {
             if matches!(
                 method,
                 ClientMethod::AttachmentRead
+                    | ClientMethod::ChatImage
                     | ClientMethod::AttachmentUpload
                     | ClientMethod::DesignResource
                     | ClientMethod::SessionLogin

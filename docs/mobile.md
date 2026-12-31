@@ -144,6 +144,11 @@ For an image sent by a user or captured by a tool, call `attachment.read` with
 This works with archived notes and remote workspaces. See
 [Files from the phone](adr/files-from-the-phone.md).
 
+For an image that an answer shows (`![](shot.png)`), call `chat.image` with `chat`,
+`path` as the answer writes it, percent-decoded, and byte `offset`; the reply is that of
+`attachment.read`. The path is absolute or under the workspace's folder. The Mac reads only
+an image that an answer of this chat names.
+
 ## Several Macs
 
 The phone keeps several paired Macs and has a session with one at a time ([decision](adr/several-macs-on-the-phone.md)). Each Mac knows only its own phones, and nothing of the phone's other Macs.

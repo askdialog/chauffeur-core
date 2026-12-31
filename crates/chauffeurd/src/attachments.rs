@@ -2,11 +2,13 @@
 //! tool returned: saved in the workspace's notes folder, so they survive the worktrees and
 //! archiving. Images are served back to clients over HTTP; other files are only named to the agent.
 
+use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use chauffeur_protocol::client::{AttachmentReadParams, AttachmentReadResult};
+use chauffeur_protocol::client::{AttachmentReadParams, AttachmentReadResult, ChatImageParams};
+use chauffeur_protocol::events::{ChatEvent, Event};
 use chauffeur_protocol::model::{Attachment, ImageInput};
 
 use crate::paths::NOTES_DIR;
@@ -240,7 +242,7 @@ pub fn valid_file_name(file: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// Read the signature and the requested bytes through the same file, without following links.
+/// An attachment's image, without following links.
 pub(crate) fn image(
     notes: &Path,
     file: &str,
@@ -250,11 +252,19 @@ pub(crate) fn image(
     if !valid_file_name(file) {
         return Err(Error::BadRequest("Choose a valid attachment name".into()));
     }
-    let missing = || Error::NotFound("This image is no longer available".into());
     let source = crate::cloud_workspace_snapshot::open_file(notes, &format!("{DIR}/{file}"))
         .ok()
         .flatten()
         .ok_or_else(missing)?;
+    piece(&source, offset, limit)
+}
+
+fn missing() -> Error {
+    Error::NotFound("This image is no longer available".into())
+}
+
+/// The signature and the requested bytes, read through the same file.
+fn piece(source: &File, offset: usize, limit: usize) -> Result<(Vec<u8>, &'static str, usize)> {
     let total = source.metadata()?.len() as usize;
     if total > MAX_BYTES {
         return Err(missing());
@@ -277,12 +287,49 @@ pub(crate) fn read(
 ) -> Result<AttachmentReadResult> {
     let row = daemon.workspaces.row(&params.workspace)?;
     let notes = daemon.workspaces.notes_dir(&row);
-    let (bytes, mime, total) = image(&notes, &params.file, params.offset as usize, 256 << 10)?;
-    Ok(AttachmentReadResult {
+    let read = image(&notes, &params.file, params.offset as usize, PIECE)?;
+    Ok(answer(read))
+}
+
+/// An image an answer of the chat shows. Only one that an answer names: a phone reads no other file
+/// of the Mac.
+pub(crate) fn shown(
+    daemon: &crate::Daemon,
+    params: ChatImageParams,
+) -> Result<AttachmentReadResult> {
+    let chat = daemon.chats.resolve(&params.chat)?;
+    let answers = daemon
+        .store
+        .events_of_type_after(&chat.id, "assistant_text", 0)?;
+    let names_it = |text: &str| {
+        text.contains("](") && crate::linked_files::references(text).contains(&params.path)
+    };
+    let named = answers.iter().rev().any(|answer| {
+        matches!(&answer.event, Event::Chat { event: ChatEvent::AssistantText { text, .. }, .. } if names_it(text))
+    });
+    if !named {
+        return Err(missing());
+    }
+    let row = daemon.workspaces.row(&chat.workspace_id)?;
+    let path = params.path.strip_prefix("file://").unwrap_or(&params.path);
+    let path = Path::new(&row.path).join(path);
+    // Opening a pipe would wait for its other end.
+    if !path.is_file() {
+        return Err(missing());
+    }
+    let source = File::open(path).map_err(|_| missing())?;
+    Ok(answer(piece(&source, params.offset as usize, PIECE)?))
+}
+
+/// The bytes of an image an answer to a phone carries.
+const PIECE: usize = 256 << 10;
+
+fn answer((bytes, mime, total): (Vec<u8>, &str, usize)) -> AttachmentReadResult {
+    AttachmentReadResult {
         mime: mime.into(),
         base64: base64::engine::general_purpose::STANDARD.encode(bytes),
         total: total as u32,
-    })
+    }
 }
 
 #[cfg(test)]

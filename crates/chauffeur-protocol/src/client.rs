@@ -762,6 +762,12 @@ methods! {
         #[access(User, phone)]
         #[relay(Read)]
         AttachmentRead(AttachmentReadParams) -> AttachmentReadResult,
+        /// An image an answer of the chat shows (`![](shot.png)`), a piece at a time as
+        /// `attachment.read`: a phone cannot reach the daemon's `/images` address.
+        #[serde(rename = "chat.image")]
+        #[access(User, phone)]
+        #[relay(Read)]
+        ChatImage(ChatImageParams) -> AttachmentReadResult,
         #[serde(rename = "attachment.upload")]
         #[access(User, phone)]
         #[relay(Local)]
@@ -3572,6 +3578,16 @@ pub struct ChatForkParams {
 pub struct AttachmentReadParams {
     pub workspace: String,
     pub file: String,
+    pub offset: u32,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+#[serde(deny_unknown_fields)]
+pub struct ChatImageParams {
+    pub chat: String,
+    /// As the answer writes it, decoded: absolute, or under the workspace's folder.
+    pub path: String,
     pub offset: u32,
 }
 

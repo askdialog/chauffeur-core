@@ -34220,6 +34220,57 @@ async fn the_phone_sends_a_photo_once_and_reads_it_after_archive() {
     server.abort();
 }
 
+/// An answer's image is beside the workspace, or anywhere its agent left it: a phone reads it by the
+/// path the answer gives, and nothing the answers do not name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_phone_reads_an_image_that_an_answer_shows_and_no_other() {
+    use base64::{Engine, prelude::BASE64_STANDARD as STANDARD};
+    use serde_json::json;
+    let f = fixture(47860);
+    let d = &f.daemon;
+    let workspace = new_workspace(d, "shown").await;
+    let chat = new_chat(d, &workspace).await.id;
+    let folder = PathBuf::from(d.workspaces.row(&workspace).unwrap().path);
+    let mut shot = b"GIF89a".to_vec();
+    shot.resize((256 << 10) + 1, 42);
+    let elsewhere = f.root.join("a (first) shot.gif");
+    for path in [
+        &folder.join("shot.gif"),
+        &elsewhere,
+        &folder.join("private.gif"),
+    ] {
+        std::fs::write(path, &shot).unwrap();
+    }
+    std::fs::write(folder.join("notes.gif"), "not an image").unwrap();
+    let encoded = elsewhere.to_str().unwrap().replace(' ', "%20");
+    let answer = format!(
+        "Two shots: ![before](shot.gif \"Before\") and ![after](<{encoded}>), ![](notes.gif), ![](gone.gif).\n```\n![](private.gif)\n```"
+    );
+    let said = json!({ "type": "assistant_text", "message_id": "m", "text": answer, "parent_tool_use_id": null });
+    d.events
+        .chat(&workspace, &chat, serde_json::from_value(said).unwrap());
+
+    let read = async |path: &str, offset: usize| {
+        let call = json!({ "method": "chat.image", "params": { "chat": chat, "path": path, "offset": offset } });
+        chauffeurd::rpc::handle(d, serde_json::from_value(call).unwrap()).await
+    };
+    for path in ["shot.gif", elsewhere.to_str().unwrap()] {
+        let first = read(path, 0).await.unwrap();
+        assert_eq!(first["mime"], "image/gif", "{path}");
+        assert_eq!(first["total"], shot.len());
+        assert_eq!(first["base64"], STANDARD.encode(&shot[..256 << 10]));
+        let last = read(path, 256 << 10).await.unwrap();
+        assert_eq!(last["base64"], STANDARD.encode([42]));
+    }
+    for path in ["private.gif", "notes.gif", "gone.gif", "./shot.gif", "."] {
+        let refused = read(path, 0).await;
+        assert!(
+            matches!(&refused, Err(chauffeurd::Error::NotFound(_))),
+            "{path}: {refused:?}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_phone_sends_a_photo_to_another_daemon_and_reads_it_there() {
     use serde_json::json;
