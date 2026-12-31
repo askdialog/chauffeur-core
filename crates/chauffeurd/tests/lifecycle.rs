@@ -4285,8 +4285,10 @@ async fn a_start_cut_by_a_restart_leaves_the_message_to_the_user_rather_than_res
         model: None,
     };
     d.chats.on_event(&chat, started);
+    // The user stopped its turn, cut before the agent could say so.
     d.chats.on_event(&chat, ChatEvent::TurnStarted);
-    end_turn(d, &chat);
+    d.chats.interrupt(&chat).await.unwrap();
+    d.chats.recover_after_restart();
     std::fs::write(root.join("start-fails"), "").unwrap();
     d.shutdown.cancel();
     assert!(d.chats.send(&chat, "go on").await.is_err());
@@ -7369,9 +7371,9 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
 
     // A turn that ends lets the next cut resume again.
     d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
-    let ended = || ChatEvent::TurnEnded {
+    let ended_as = |outcome| ChatEvent::TurnEnded {
         routine_notification: None,
-        outcome: TurnOutcome::Success,
+        outcome,
         duration_ms: None,
         cost_usd: None,
         estimated_cost_usd: None,
@@ -7384,10 +7386,55 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
         waiting: None,
         unavailable: None,
     };
+    let ended = || ended_as(TurnOutcome::Success);
     d.chats.on_event(&chat.id, ended());
     d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
     d.chats.recover_after_restart();
     eventually("the second cut turn to resume", || resumes().len() == 2).await;
+
+    // The user stopped a turn, and its agent was cut before it could say so: it stays stopped.
+    d.chats.on_event(&chat.id, ended());
+    d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+    d.chats.interrupt(&chat.id).await.unwrap();
+    let said = notices(d, &chat.id).len();
+    d.chats.recover_after_restart();
+    assert_eq!(status(&chat.id), ChatStatus::Idle);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(resumes().len(), 2);
+    assert_eq!(notices(d, &chat.id).len(), said);
+    let last = d.store.last_events_of_type(&chat.id, "turn_ended", 1);
+    assert!(
+        matches!(
+            last.unwrap()[0].event,
+            Event::Chat {
+                event: ChatEvent::TurnEnded {
+                    outcome: TurnOutcome::Interrupted,
+                    ..
+                },
+                ..
+            }
+        ),
+        "the turn is over, for the next message to be told apart from it"
+    );
+    // It was over already where only a background subagent still asked: it does not end twice.
+    let asks = ChatEvent::Question {
+        request_id: "q-sub".into(),
+        questions: Vec::new(),
+    };
+    d.chats.on_event(&chat.id, asks);
+    d.chats.on_sidecar_exit();
+    assert_eq!(status(&chat.id), ChatStatus::Idle);
+    let ends = d.store.last_events_of_type(&chat.id, "turn_ended", 2);
+    assert!(!matches!(
+        ends.unwrap()[1].event,
+        Event::Chat {
+            event: ChatEvent::TurnEnded {
+                outcome: TurnOutcome::Interrupted,
+                ..
+            },
+            ..
+        }
+    ));
 
     // One that cannot resume says why: it does not read as a turn that ended well.
     d.chats.on_event(&chat.id, ended());
@@ -7419,11 +7466,37 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(resumes().len(), 3);
 
-    // While the daemon stops, the sidecar's exit leaves the turn for the next start to resume.
+    // While the daemon stops, the sidecar's exit leaves the turn for the next start to resume. So
+    // do agents stopped along with it, as the machine shuts down, that say how they were cut.
     d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
+    d.chats.on_event(&waiting.id, ChatEvent::TurnStarted);
+    d.chats.on_event(
+        &waiting.id,
+        ChatEvent::Question {
+            request_id: "q2".into(),
+            questions: Vec::new(),
+        },
+    );
     d.shutdown.cancel();
+    d.chats.on_event(
+        &waiting.id,
+        ChatEvent::RequestResolved {
+            request_id: "q2".into(),
+            outcome: "cancelled".into(),
+            rules: None,
+            run_command: None,
+            answers: None,
+        },
+    );
+    for id in [&chat.id, &waiting.id] {
+        d.chats.on_event(id, ended_as(TurnOutcome::Interrupted));
+    }
     d.chats.on_sidecar_exit();
     assert_eq!(status(&chat.id), ChatStatus::Working);
+    assert_eq!(status(&waiting.id), ChatStatus::NeedsInput);
+    // A turn that had just ended well has nothing to resume.
+    d.chats.on_event(&chat.id, ended());
+    assert_eq!(status(&chat.id), ChatStatus::Idle);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -14874,7 +14947,8 @@ async fn a_restart_brings_the_answers_owed_and_closes_the_delegated_chats_left_o
         .with(|c| c.execute(forget, [&old, &old_written, &old_lost]))
         .unwrap();
 
-    // One the parent waits for as the stopping daemon ends its agent: that end is no answer.
+    // One that answers as the daemon stops: the call that waits for it is heard no more. The turn
+    // of an agent stopped along with the daemon is not over: the next one resumes it.
     let stopped = delegate(&daemon, "Fonts").await;
     let wait = {
         let (daemon, of_parent) = (daemon.clone(), of_parent(&stopped));
@@ -14884,9 +14958,10 @@ async fn a_restart_brings_the_answers_owed_and_closes_the_delegated_chats_left_o
 
     let paths = daemon.paths.clone();
     daemon.shutdown.cancel();
+    answers(&daemon, &stopped);
     end_turn_as(
         &daemon,
-        &stopped,
+        &waited,
         chauffeur_protocol::model::TurnOutcome::Interrupted,
     );
     wait.await.unwrap().unwrap();

@@ -116,7 +116,7 @@ impl ChatManager {
     /// background, so that the parent does not wait for the agent to stop.
     pub(super) fn answer_given(&self, result: &ToolDelegateResult) {
         let d = self.d();
-        // The end of an agent stopped with its daemon is no answer: the next one brings it.
+        // The call that waits is heard no more as the daemon stops: the next one brings the answer.
         if d.shutdown.is_cancelled() {
             return;
         }

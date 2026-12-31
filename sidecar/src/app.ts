@@ -4,7 +4,7 @@
 import type { Agent } from "./agents/agent.ts";
 import { createDispatcher } from "./dispatch.ts";
 import type { Logger } from "./log.ts";
-import { ErrorCode, type DaemonHookMethods, type SidecarNotifications } from "./protocol.ts";
+import { ErrorCode, type ChatEvent, type DaemonHookMethods, type SidecarNotifications } from "./protocol.ts";
 import { JsonRpcPeer, RpcError } from "./rpc/peer.ts";
 import { SessionManager } from "./sessions.ts";
 import type { BrowserHost } from "./browser/client.ts";
@@ -14,12 +14,21 @@ export interface Sidecar {
   sessions: SessionManager;
   /** Serves until the input ends, then stops every session. */
   serve(input: AsyncIterable<Uint8Array | string>): Promise<void>;
+  /**
+   * Stops every session. The daemon sees the sidecar go, and resumes the turns: told that they were
+   * interrupted and their questions cancelled, it would not. It hears what became of the messages.
+   */
+  stop(reason: string): Promise<void>;
 }
+
+/** What became of a message its agent was given. */
+const DELIVERY: ReadonlySet<ChatEvent["type"]> = new Set(["user_message_delivered", "user_message_undelivered", "user_message_withdrawn"]);
 
 export function createSidecar(options: { agents: Agent[]; write: (line: string) => void; log: Logger; browser?: BrowserHost }): Sidecar {
   const { log } = options;
   // The manager reaches the daemon through the peer, built right after it.
   let peer: JsonRpcPeer | undefined;
+  let stopping = false;
   const connection = (): JsonRpcPeer => {
     if (!peer) throw new RpcError(ErrorCode.UNAVAILABLE, "not connected");
     return peer;
@@ -32,7 +41,12 @@ export function createSidecar(options: { agents: Agent[]; write: (line: string) 
   const sessions = new SessionManager(
     options.agents,
     {
-      emit: (chatId, event) => notify("session.event", { chat_id: chatId, event }),
+      emit: (chatId, event) => {
+        const params = { chat_id: chatId, event };
+        if (!stopping) notify("session.event", params);
+        // Past the closed link: the daemon reads the output to its end.
+        else if (DELIVERY.has(event.type)) options.write(`${JSON.stringify({ jsonrpc: "2.0", method: "session.event", params })}\n`);
+      },
       createWorktree: async (chatId, name) => {
         const result = await request("hook.worktree_create", { chat_id: chatId, name });
         if (typeof result?.path !== "string" || result.path === "") {
@@ -80,18 +94,28 @@ export function createSidecar(options: { agents: Agent[]; write: (line: string) 
     write: options.write,
     log: log.child("rpc"),
     handlers: {
-      onRequest: dispatch,
+      onRequest: (method, params) => {
+        // Left unanswered, as by a sidecar that is gone: the daemon tells the message as in doubt and
+        // resumes the turn. A session started now would be cut without its turn having been told.
+        return stopping ? new Promise(() => {}) : dispatch(method, params);
+      },
       onNotification: (method) => log.warn(`ignoring notification ${method}`),
     },
   });
 
+  const stop = async (reason: string): Promise<void> => {
+    if (sessions.size > 0) log.info(`${reason}: stopping ${sessions.size} session(s)`);
+    stopping = true;
+    connection().close(reason);
+    await sessions.stopAll();
+  };
   return {
     peer,
     sessions,
     async serve(input) {
       await connection().run(input);
-      log.info(`input closed: stopping ${sessions.size} session(s)`);
-      await sessions.stopAll();
+      await stop("input closed");
     },
+    stop,
   };
 }

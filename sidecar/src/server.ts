@@ -34,11 +34,9 @@ let exiting = false;
 async function exit(code: number, reason: string): Promise<void> {
   if (exiting) return;
   exiting = true;
-  if (sidecar.sessions.size > 0) log.info(`${reason}: stopping ${sidecar.sessions.size} session(s)`);
   const deadline = new Promise((resolve) => setTimeout(resolve, STOP_TIMEOUT_MS));
-  await Promise.race([sidecar.sessions.stopAll(), deadline]);
+  await Promise.race([sidecar.stop(reason), deadline]);
   await Promise.race([browser.stop(), deadline]);
-  sidecar.peer.close(reason);
   // Let buffered protocol lines reach the daemon before exiting.
   await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
   log.info(`exiting (${reason})`);
