@@ -157,3 +157,28 @@ test("a session that is over is said after each answer, and no longer once signe
   await poll(); await poll(); await poll(); await poll();
   expect(said).toEqual([true, true, false]);
 });
+
+test("a service that gives no answer is never said to be down, nor hides that it is", async () => {
+  const { slackDesktopReceiver, SLACK_OUTAGE_GRACE } = await import("./slackLinks");
+  let clock = 0;
+  const answers: ("none" | "error" | "good" | "signed out")[] = [];
+  const reports: string[] = [];
+  const said: boolean[] = [];
+  const poll = slackDesktopReceiver(async () => {
+    const answer = answers.shift();
+    if (answer === "error") throw new Error("Service down");
+    return { link: null, signed_out: answer === "signed out", unanswered: answer === "none" };
+  }, async () => ({ prompt: "", warning: null }), () => {}, async () => {}, message => reports.push(message), over => said.push(over), () => clock, () => true);
+  const polls = async (...next: typeof answers) => {
+    answers.push(...next);
+    while (answers.length > 0) { await poll(); clock += SLACK_OUTAGE_GRACE / 2; }
+  };
+  await polls("signed out", "none", "none", "none", "none");
+  expect(reports).toEqual([]);
+  // What was said of the session still holds.
+  expect(said).toEqual([true]);
+  await polls("error", "none", "error", "none", "error");
+  expect(reports).toEqual(["Service down"]);
+  await polls("good", "error", "none");
+  expect(reports).toHaveLength(1);
+});

@@ -5,4 +5,9 @@ export type SlackDelivery = { link: string | null,
  * The desktop's Slack session expired or was revoked: nothing sent from Slack reaches it until
  * the user signs in again. False for a desktop never signed in.
  */
-signed_out: boolean, };
+signed_out: boolean, 
+/**
+ * The service gave no answer, most often because the Mac lost its connection: the rest says
+ * nothing, of the session either.
+ */
+unanswered: boolean, };

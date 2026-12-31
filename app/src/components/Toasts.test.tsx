@@ -69,26 +69,32 @@ domTest("a toast stays where it is while one writes, until the message reaches i
   const { toast, useToasts } = await import("@/state/toasts");
   const lines: Record<string, Lines> = { form: [440, 560] };
   const measured = layOut(lines);
-  const page = (text: string) => render(<><Toasts /><form data-keep-clear><div contentEditable suppressContentEditableWarning key={text}>{text}</div></form></>);
+  // The DOM of the tests lays nothing out: it is told of the field's new size.
+  let grew = () => {};
+  globalThis.ResizeObserver = class {
+    constructor(callback: () => void) { grew = callback; }
+    observe() {}
+    disconnect() {}
+  } as never;
   useToasts.setState({ toasts: [] });
-  await page("");
+  await render(<><Toasts /><form data-keep-clear><div contentEditable /></form></>);
   await act(async () => toast("Could not create it", "error"));
   const stack = document.querySelector<HTMLElement>("[data-global-feedback]")!;
-  const write = async (text: string, top: number) => {
+  const write = async (top: number) => {
     const before = measured();
     lines.form = [top, 560];
-    await page(text);
+    grew();
     await until(() => measured() > before);
   };
   const above = `${560 - 440 + 8 + FOUR_LINES}px`;
-  await write("two lines", 421);
+  await write(421);
   expect(stack.style.bottom).toBe(above);
-  await write("five lines", 364);
+  await write(364);
   expect(stack.style.bottom).toBe(above);
-  await write("one line again", 440);
+  await write(440);
   expect(stack.style.bottom).toBe(above);
-  await write("six lines", 345);
-  await until(() => stack.style.bottom === `${560 - 345 + 8 + FOUR_LINES}px`);
+  await write(345);
+  expect(stack.style.bottom).toBe(`${560 - 345 + 8 + FOUR_LINES}px`);
 });
 
 domTest("behind a dialog nothing is in reach: only its buttons are left in sight", file, async ({ render, until }) => {

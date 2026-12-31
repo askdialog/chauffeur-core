@@ -79,11 +79,11 @@ export async function listenForSlackLinks(
 export const SLACK_OUTAGE_GRACE = 60_000;
 
 /** Retries lost acknowledgements without appending the same import twice. Reports sustained
- * outages while online, in the daemon's words (without a connection it answers that nothing came),
- * and a message that fails to load once per message; says after each answer whether the desktop's
- * session is over. In French, as the integration's settings are. */
+ * outages, once the service answered with errors alone for a minute, and a message that fails to
+ * load once per message; says after each answer whether the desktop's session is over. In French,
+ * as the integration's settings are. */
 export function slackDesktopReceiver(
-  receive: (ack: string | null) => Promise<{ link: string | null; signed_out: boolean }>,
+  receive: (ack: string | null) => Promise<{ link: string | null; signed_out: boolean; unanswered?: boolean }>,
   read: (link: string) => Promise<SlackContext>,
   prefill: (prompt: string) => void,
   focus: () => Promise<void>,
@@ -101,6 +101,8 @@ export function slackDesktopReceiver(
     try {
       if (isOnline()) {
         const delivery = await receive(ack);
+        // Neither an outage nor the end of one.
+        if (delivery.unanswered) return;
         link = delivery.link;
         signedOut(delivery.signed_out);
       }

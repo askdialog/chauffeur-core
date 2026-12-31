@@ -34,6 +34,10 @@ export function useToastPlace(stack: RefObject<HTMLElement | null>, showing: boo
       const kept = keptInSight();
       const by = kept.map(({ element }) => element);
       const same = held?.by.length === by.length && held.by.every((element, i) => element === by[i]);
+      if (!same) {
+        sizes.disconnect();
+        by.forEach((element) => sizes.observe(element));
+      }
       const room = toastRoom(column, height, kept, same ? held?.bottom : undefined);
       held = { bottom: room.bottom, by };
       const cut = height > room.bottom - room.top;
@@ -43,6 +47,8 @@ export function useToastPlace(stack: RefObject<HTMLElement | null>, showing: boo
       if (element.style.bottom !== style.bottom || element.style.maxHeight !== style.maxHeight) Object.assign(element.style, style);
     };
     const changed = () => void (timer ??= setTimeout(place, Math.max(0, last + PACE_MS - performance.now())));
+    // What one writes in a field changes no element of the page, only its size.
+    const sizes = new ResizeObserver(changed);
     place();
     const changes = new MutationObserver(changed);
     changes.observe(document.body, { subtree: true, childList: true, attributeFilter: WATCHED });
@@ -54,6 +60,7 @@ export function useToastPlace(stack: RefObject<HTMLElement | null>, showing: boo
     window.addEventListener("scroll", changed, true);
     return () => {
       clearTimeout(timer);
+      sizes.disconnect();
       changes.disconnect();
       window.removeEventListener("resize", resized);
       window.removeEventListener("scroll", changed, true);

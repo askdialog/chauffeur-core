@@ -5913,7 +5913,7 @@ pub struct SlackReceiveParams {
     pub ack: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[derive(Serialize, Deserialize, TS, Clone, Debug, Default)]
 #[ts(export)]
 pub struct SlackDelivery {
     pub link: Option<String>,
@@ -5921,6 +5921,10 @@ pub struct SlackDelivery {
     /// the user signs in again. False for a desktop never signed in.
     #[serde(default)]
     pub signed_out: bool,
+    /// The service gave no answer, most often because the Mac lost its connection: the rest says
+    /// nothing, of the session either.
+    #[serde(default)]
+    pub unanswered: bool,
 }
 
 /// An active outgoing link, including designs whose source is archived.

@@ -38,8 +38,6 @@ pub struct Slack {
     pending: Mutex<Option<Pending>>,
     credential: StdMutex<Option<Option<String>>>,
     receive_down: AtomicBool,
-    /// What the service last said of the session, for the polls it does not answer.
-    signed_out: AtomicBool,
 }
 fn unavailable() -> Error {
     Error::Unavailable(
@@ -87,7 +85,6 @@ impl Slack {
             pending: Mutex::new(None),
             credential: StdMutex::new(None),
             receive_down: AtomicBool::new(false),
-            signed_out: AtomicBool::new(false),
         }
     }
     /// The Slack service, without a trailing slash; refused while `[slack] url` is empty.
@@ -231,7 +228,6 @@ impl Slack {
             return Err(Error::Unavailable("Impossible de conserver la connexion Slack ; vérifie le trousseau système puis réessaie.".into()));
         }
         *self.credential.lock().unwrap() = Some(Some(credential));
-        self.signed_out.store(false, Ordering::Relaxed);
         *pending = None;
         Ok(SlackStatus {
             identity: Some(identity),
@@ -281,10 +277,7 @@ impl Slack {
             ));
         }
         let Some(token) = self.credential()? else {
-            return Ok(SlackDelivery {
-                link: None,
-                signed_out: false,
-            });
+            return Ok(SlackDelivery::default());
         };
         let response = match client()?
             .post(format!("{}/slack/desktop", self.service()?))
@@ -294,32 +287,30 @@ impl Slack {
             .await
         {
             Ok(response) => response,
-            // No answer is the Mac's own connection far more than the service: macOS says it is
-            // online on a Wi-Fi that leads nowhere. Nothing came, and the next poll asks again.
+            // The Mac's own connection far more than the service: macOS says it is online on a
+            // Wi-Fi that leads nowhere.
             Err(error) => {
                 self.receive_failed(error.without_url());
                 return Ok(SlackDelivery {
-                    link: None,
-                    signed_out: self.signed_out.load(Ordering::Relaxed),
+                    unanswered: true,
+                    ..SlackDelivery::default()
                 });
             }
         };
         let status = response.status();
-        let signed_out = status == reqwest::StatusCode::UNAUTHORIZED;
-        if !status.is_success() && !signed_out {
+        if !status.is_success() && status != reqwest::StatusCode::UNAUTHORIZED {
             self.receive_failed(status);
             return Err(broken());
         }
         if self.receive_down.swap(false, Ordering::Relaxed) {
             tracing::info!("imports from Slack reach this desktop again");
         }
-        self.signed_out.store(signed_out, Ordering::Relaxed);
-        if signed_out {
+        if status == reqwest::StatusCode::UNAUTHORIZED {
             // An expired or revoked session fails no poll: the app says it once, until the user
             // signs in again.
             return Ok(SlackDelivery {
-                link: None,
                 signed_out: true,
+                ..SlackDelivery::default()
             });
         }
         let delivery: SlackDelivery = read(response).await.map_err(|_| broken())?;
@@ -527,18 +518,16 @@ mod tests {
         assert!(!message.contains("Settings"), "{message}");
     }
     #[tokio::test]
-    async fn a_mac_without_a_connection_receives_nothing_rather_than_an_error() {
+    async fn a_service_that_gives_no_answer_is_not_said_to_be_down() {
         let (dir, mut slack) = signed_in_against(401).await;
-        assert!(slack.receive(poll()).await.unwrap().signed_out);
+        assert!(!slack.receive(poll()).await.unwrap().unanswered);
         // Nothing listens on this port any more: no answer comes, as with the network gone.
         let port = {
             let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             closed.local_addr().unwrap().port()
         };
         slack.settings = served_at(port, dir.path()).1;
-        let delivery = slack.receive(poll()).await.unwrap();
-        // What was last said of the session still holds.
-        assert!(delivery.link.is_none() && delivery.signed_out);
+        assert!(slack.receive(poll()).await.unwrap().unanswered);
     }
     #[test]
     fn a_context_link_cannot_redirect_the_session_credential_elsewhere() {
