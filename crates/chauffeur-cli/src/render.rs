@@ -1347,6 +1347,14 @@ fn first_lines(text: &str, n: usize) -> String {
 }
 
 fn summarize_input(input: &serde_json::Value) -> String {
+    let cut = |text: &str| -> String {
+        let kept: String = text.chars().take(120).collect();
+        if kept.len() < text.len() {
+            kept + "…"
+        } else {
+            kept
+        }
+    };
     for key in [
         "command",
         "file_path",
@@ -1356,12 +1364,11 @@ fn summarize_input(input: &serde_json::Value) -> String {
         "prompt",
     ] {
         if let Some(value) = input.get(key).and_then(|v| v.as_str()) {
-            let value: String = value.chars().take(120).collect();
-            return value.replace('\n', " ");
+            // A line of its own is a command of its own.
+            return cut(value.trim()).replace('\n', " ↵ ");
         }
     }
-    let text = input.to_string();
-    text.chars().take(120).collect()
+    cut(&input.to_string())
 }
 
 /// One block per agent: each model with its effort levels, the default marked.
@@ -2022,6 +2029,14 @@ mod tests {
             sub.starts_with("? Claude wants to run ls (subagent general-purpose, background)\n"),
             "{sub}"
         );
+    }
+
+    #[test]
+    fn a_summed_up_call_shows_its_lines_apart_and_says_when_it_is_cut() {
+        let of = |command: &str| summarize_input(&serde_json::json!({ "command": command }));
+        assert_eq!(of("\necho ok\ngit push\n"), "echo ok ↵ git push");
+        assert_eq!(of(&"é".repeat(120)), "é".repeat(120));
+        assert_eq!(of(&"é".repeat(121)), format!("{}…", "é".repeat(120)));
     }
 
     #[test]

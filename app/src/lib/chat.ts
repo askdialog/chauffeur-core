@@ -1223,7 +1223,7 @@ export function toolSummary(name: string, input: JsonValue): string {
     return typeof input === "string" ? input : "";
   }
   const field = (key: string) => str(input[key]);
-  const firstLine = (text: string | null) => (text ? text.split("\n")[0] : null);
+  const firstLine = (text: string | null) => (text ? text.trimStart().split("\n")[0] : null);
   const lower = name.toLowerCase();
   if (lower === "bash" || lower === "shell" || lower === "exec_command" || lower === "local_shell") {
     const command = input.command;
