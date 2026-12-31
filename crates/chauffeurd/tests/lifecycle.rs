@@ -13909,11 +13909,14 @@ async fn a_delegated_chat_runs_on_an_older_model_only_when_its_parent_says_the_u
         Ok::<_, Error>((started.agent, started.model.unwrap()))
     };
 
-    let refused = delegate("gpt-6.2-astra").await;
-    assert!(
-        matches!(&refused, Err(Error::BadRequest(why)) if why.starts_with("gpt-6.2-astra is an older model than gpt-6.3-astra: ") && why.ends_with("call again with model \"gpt-6.2-astra!\"")),
-        "{refused:?}"
-    );
+    // However many times: two calls that left together are both told.
+    for _ in 0..2 {
+        let refused = delegate("gpt-6.2-astra").await;
+        assert!(
+            matches!(&refused, Err(Error::BadRequest(why)) if why.starts_with("gpt-6.2-astra is an older model than gpt-6.3-astra: ") && why.ends_with("call again with model \"gpt-6.2-astra!\"")),
+            "{refused:?}"
+        );
+    }
     let codex = |model: &str| (AgentKind::Codex, model.to_string());
     let claude = |model: &str| (AgentKind::Claude, model.to_string());
     for (named, runs_on) in [

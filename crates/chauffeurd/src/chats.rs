@@ -6026,12 +6026,14 @@ async fn delegate_choice(
     parent: &ChatInfo,
     params: &ToolDelegateParams,
 ) -> Result<DelegateChoice> {
-    let named = params.model.as_deref().map(str::trim);
-    // "gpt-6.1-sol!" is an older model that the user asked for (`named_model`).
-    let meant = named.is_some_and(|model| model.ends_with('!'));
-    let named = named
-        .map(|model| model.trim_end_matches('!'))
+    let named = params
+        .model
+        .as_deref()
+        .map(str::trim)
         .filter(|model| !model.is_empty());
+    // "gpt-6.1-sol!" is an older model that the user asked for (`named_model`).
+    let asked_for = named.and_then(|model| model.strip_suffix('!'));
+    let named = asked_for.or(named);
     let effort = params
         .effort
         .as_deref()
@@ -6075,7 +6077,7 @@ async fn delegate_choice(
     let (model, inherited, fast) = match named.filter(|_| agent == asked) {
         Some(model) => {
             let model = match listed(agent) {
-                Some(models) => named_model(agent, models, model, meant)?,
+                Some(models) => named_model(agent, models, model, asked_for.is_some())?,
                 None => model.to_string(),
             };
             (Some(model), None, false)
@@ -6110,13 +6112,13 @@ async fn delegate_choice(
 }
 
 /// The id of the model of `agent` a call names. An older one of its line is most often the agent's
-/// own idea, from what it learned: it is refused with how to say that the user asked for it, which
-/// only an agent that read the refusal writes.
+/// own idea, from what it learned: it is refused with how to say that the user asked for it, a `!`
+/// that nothing else tells the agent about.
 fn named_model(
     agent: AgentKind,
     models: &[AgentModel],
     model: &str,
-    meant: bool,
+    asked_for: bool,
 ) -> Result<String> {
     use crate::models::{known_model, newer};
     let Some(known) = known_model(models, model) else {
@@ -6129,7 +6131,7 @@ fn named_model(
         )));
     };
     match newer(models, known) {
-        Some(newest) if !meant => Err(Error::BadRequest(format!(
+        Some(newest) if !asked_for => Err(Error::BadRequest(format!(
             "{id} is an older model than {}: call again with the newer one, or with a tier; if the user asked for this very version, call again with model \"{id}!\"",
             newest.id,
             id = known.id
