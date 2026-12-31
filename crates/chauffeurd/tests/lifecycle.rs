@@ -34280,11 +34280,16 @@ async fn the_phone_reads_an_image_that_an_answer_shows_and_no_other() {
 
     // Taken again under the same name, of the same size: its pieces are never put together.
     let first = read("shot.gif", 0, None).await.unwrap();
+    shot[6..].fill(43);
     std::fs::write(folder.join("shot.gif"), &shot).unwrap();
     for version in [first["version"].as_str(), None] {
         let refused = read("shot.gif", 256 << 10, version).await;
         assert!(matches!(&refused, Err(Error::Conflict(_))), "{refused:?}");
     }
+    let anew = read("shot.gif", 0, None).await.unwrap();
+    assert_eq!(anew["base64"], STANDARD.encode(&shot[..256 << 10]));
+    let last = read("shot.gif", 256 << 10, anew["version"].as_str()).await;
+    assert_eq!(last.unwrap()["base64"], STANDARD.encode([43]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
