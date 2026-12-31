@@ -6004,6 +6004,7 @@ async fn each_request_a_chat_waits_on_is_told_as_it_comes_and_goes() {
             outcome: "allowed".into(),
             rules: None,
             run_command: None,
+            answers: None,
         },
     );
     assert_eq!(last(), (ChatStatus::NeedsInput, vec!["second".into()]));
@@ -7159,6 +7160,7 @@ async fn a_chat_works_while_its_agent_runs_a_turn_not_while_only_a_background_su
         outcome: "allowed".into(),
         rules: None,
         run_command: None,
+        answers: None,
     };
 
     // The turn starts a background subagent and ends: the chat rests, its task runs on.
@@ -11588,6 +11590,7 @@ async fn a_codex_chat_s_next_session_keeps_the_rules_allowed_always() {
             outcome: "allowed".into(),
             rules: Some(vec!["Bash(git commit -m x) in /w".into()]),
             run_command: None,
+            answers: None,
         },
     );
     // Closed when idle, then resumed by the next message: Codex forgot, the chat did not.
@@ -12520,6 +12523,7 @@ async fn a_chat_is_forked_into_a_new_tab_with_its_conversation() {
             outcome: "allowed".into(),
             rules: Some(vec!["Bash(npm test:*)".into()]),
             run_command: None,
+            answers: None,
         },
     );
     d.chats.on_event(
@@ -13329,6 +13333,7 @@ async fn an_agent_delegates_a_task_to_a_subagent_chat_and_gets_its_answer() {
             outcome: "allowed".into(),
             rules: None,
             run_command: None,
+            answers: None,
         },
     );
     d.chats.on_event(
@@ -14693,6 +14698,7 @@ async fn a_delegated_chat_closes_once_answered_unless_the_user_took_part_in_it()
                     outcome: "answered".into(),
                     rules: None,
                     run_command: None,
+                    answers: None,
                 },
             );
         },
@@ -16195,6 +16201,7 @@ async fn mcp_confirmations_wait_for_user_input_and_forward_typed_responses() {
             outcome: "allowed".into(),
             rules: None,
             run_command: None,
+            answers: None,
         },
     );
     assert_eq!(
@@ -29481,6 +29488,7 @@ async fn only_a_run_left_to_itself_goes_on_and_only_for_lack_of_its_model() {
         outcome: "allow".into(),
         rules: None,
         run_command: None,
+        answers: None,
     };
     d.chats.on_event(&run, answered);
     stays(&run);

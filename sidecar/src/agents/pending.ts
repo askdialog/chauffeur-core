@@ -145,6 +145,7 @@ export class PendingRequests {
       outcome: outcomeName(outcome),
       ...(rules && rules.length > 0 ? { rules } : {}),
       ...(run_command ? { run_command } : {}),
+      ...(outcome.type === "answer" ? { answers: outcome.answers } : {}),
     });
     pending.settle(outcome);
   }

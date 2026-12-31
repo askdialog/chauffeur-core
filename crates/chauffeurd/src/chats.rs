@@ -3301,6 +3301,7 @@ impl ChatManager {
                     outcome: "cancelled".into(),
                     rules: None,
                     run_command: None,
+                    answers: None,
                 },
             );
         }
@@ -6926,6 +6927,7 @@ mod tests {
             outcome: "allowed".into(),
             rules: rules.map(|r| r.into_iter().map(String::from).collect()),
             run_command: None,
+            answers: None,
         };
         bus.chat(
             "w",

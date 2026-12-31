@@ -361,6 +361,7 @@ impl Sessions {
                     outcome: resolved.into(),
                     rules: None,
                     run_command: None,
+                    answers: None,
                 },
             );
             request.outcome.send_replace(Some(outcome));

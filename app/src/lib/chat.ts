@@ -125,7 +125,7 @@ export type QuestionItem = Base & {
   questions: Question[];
   state: RequestState;
   outcome: string | null;
-  /** The answers given, by question, read from the AskUserQuestion tool result. */
+  /** The answers given, by question; in older chats, read from the AskUserQuestion tool result. */
   answers: Record<string, string> | null;
 };
 /**
@@ -650,7 +650,9 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
       return replace(
         view,
         index,
-        item.kind === "question" || item.kind === "session"
+        item.kind === "question"
+          ? { ...item, state: "resolved", outcome: event.outcome, answers: event.answers ?? item.answers }
+          : item.kind === "session"
           ? { ...item, state: "resolved", outcome: event.outcome }
           : { ...item, state: "resolved", outcome: event.outcome, rules: event.rules?.length ? event.rules : null, ...(event.run_command ? { runCommand: event.run_command } : {}) },
       );

@@ -1204,9 +1204,21 @@ fn chat_event(event: &ChatEvent, chat_hint: &str) -> Option<String> {
             ));
             out
         }
-        ChatEvent::RequestResolved { outcome, rules, .. } => match rules {
-            Some(rules) if !rules.is_empty() => {
+        ChatEvent::RequestResolved {
+            outcome,
+            rules,
+            answers,
+            ..
+        } => match (rules, answers) {
+            (Some(rules), _) if !rules.is_empty() => {
                 format!("  ({outcome}, always: {})", rules.join(", "))
+            }
+            (_, Some(answers)) if !answers.is_empty() => {
+                let told: Vec<String> = answers
+                    .iter()
+                    .map(|(question, answer)| format!("{question} → {answer}"))
+                    .collect();
+                format!("  ({outcome}: {})", told.join("; "))
             }
             _ => format!("  ({outcome})"),
         },
@@ -2037,6 +2049,28 @@ mod tests {
         assert_eq!(of("\necho ok\ngit push\n"), "echo ok ↵ git push");
         assert_eq!(of(&"é".repeat(120)), "é".repeat(120));
         assert_eq!(of(&"é".repeat(121)), format!("{}…", "é".repeat(120)));
+    }
+
+    #[test]
+    fn an_answered_question_says_the_answer() {
+        let resolved = |answers: &[(&str, &str)]| ChatEvent::RequestResolved {
+            request_id: "r1".into(),
+            outcome: "answered".into(),
+            rules: None,
+            run_command: None,
+            answers: Some(
+                answers
+                    .iter()
+                    .map(|(question, answer)| (question.to_string(), answer.to_string()))
+                    .collect(),
+            ),
+        };
+        let told = |answers| chat_event(&resolved(answers), "c").unwrap();
+        assert_eq!(
+            told(&[("Which DB?", "Postgres"), ("Why?", "It is there")]),
+            "  (answered: Which DB? → Postgres; Why? → It is there)"
+        );
+        assert_eq!(told(&[]), "  (answered)");
     }
 
     #[test]

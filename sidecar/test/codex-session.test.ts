@@ -855,8 +855,11 @@ describe("questions", () => {
         { question: "Why?", header: "Why", multi_select: false, options: [] },
       ],
     });
-    session.respond("req-1", { type: "answer", answers: { "Which colour?": "Red", "Why?": "It is warm" } });
+    const answers = { "Which colour?": "Red", "Why?": "It is warm" };
+    session.respond("req-1", { type: "answer", answers });
     expect(await answer).toEqual({ answers: { colour: { answers: ["Red"] }, why: { answers: ["It is warm"] } } });
+    // No tool result says it again, as Claude's does: the event does.
+    expect(host.events.at(-1)).toEqual({ type: "request_resolved", request_id: "req-1", outcome: "answered", answers });
   });
 
   test("a declined question sends no answer and tells the turn why", async () => {
