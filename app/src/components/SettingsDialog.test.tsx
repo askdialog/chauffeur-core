@@ -9,7 +9,7 @@ const line = (id: string) => document.querySelector(`[data-setting="${id}"]`);
 const search = '[aria-label="Search settings"]';
 const advanced = () => document.querySelector('[data-testid="settings-advanced"]');
 const releases = { "update.status": { current: "1.0.0", available: null, phase: "idle", error: null, releases_url: "https://example.com/releases" } };
-const phone = { "mobile.status": { enabled: true, relay: "", managed: true, key_saved: true, phase: "ready", error: null, connected_devices: 0 } };
+const phone = { "mobile.status": { enabled: true, relay: "", managed: true, key_saved: true, phase: "ready", error: null, connected_devices: 0, paired_devices: 0 } };
 const spotlight = { "spotlight.status": { state: "indexed", folder: "/Users/nadia/chauffeur", offered: true } };
 
 domTest("nine pages and no tab hold every setting, each with what changes it, the less used ones folded under Advanced", file, async ({ render, click, until }) => {

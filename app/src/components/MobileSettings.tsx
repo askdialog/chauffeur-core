@@ -9,6 +9,7 @@ import { openExternal } from "@/lib/native";
 import { errorMessage, RpcCallError } from "@/lib/rpc";
 import { secretStore } from "@/lib/secretStore";
 import { Line, Lines, Switch } from "./settings/Row";
+import { learn } from "./settings/useAsked";
 import { Button, Field, inputClass } from "./ui";
 import guide from "../../../relay/README.md?raw";
 import { Markdown } from "./Markdown";
@@ -16,8 +17,12 @@ import { Markdown } from "./Markdown";
 /** Where a phone gets the app: a page, so that it stays right between two versions. */
 const PHONE_APP = "https://chauffeur.askdialog.com/phone";
 
+/** What Settings asks of the phones: an answer from before one was approved or revoked is no longer right. */
+export const usePhoneQuestion = () => useApp((s) => `mobile.status ${s.identity?.email ?? ""} ${s.phoneTrust}`);
+
 export function MobileSettings() {
   const identity = useApp((s) => s.identity);
+  const question = usePhoneQuestion();
   const signingIn = useIdentity((s) => s.signingIn);
   const [status, setStatus] = useState<MobileHostStatus | null>(null);
   const [draft, setRelay] = useState<string>();
@@ -35,12 +40,13 @@ export function MobileSettings() {
         if (disposed) return;
         setOffline(false);
         setStatus(value);
+        learn(question, value);
       } catch { if (!disposed) setOffline(true); }
     };
     void refresh();
     const timer = setInterval(() => void refresh(), 2000);
     return () => { disposed = true; clearInterval(timer); };
-  }, [busy, identity?.email]);
+  }, [busy, question]);
 
   async function save(enabled: boolean, address: string, credential: string | null = null) {
     setBusy(true);
@@ -49,6 +55,7 @@ export function MobileSettings() {
       const value = await client.call("mobile.configure", { enabled, relay: address, operator_token: credential });
       setToken("");
       setStatus(value);
+      learn(question, value);
       setRelay(undefined);
     } catch (err) { setError(err); }
     finally { setBusy(false); }
@@ -70,7 +77,7 @@ export function MobileSettings() {
     </Button>
   );
   // A phone already here has the app.
-  const getApp = !status.connected_devices && (
+  const getApp = !status.paired_devices && (
     <Line id="phone-app" title="Chauffeur on your phone" hint="Install the app first, for iPhone or Android.">
       <Button data-testid="phone-app" onClick={() => void openExternal(PHONE_APP).catch((err: unknown) => toast(`Could not open the browser: ${errorMessage(err)}`, "error"))}>
         <ExternalLink size={14} /> Get the app

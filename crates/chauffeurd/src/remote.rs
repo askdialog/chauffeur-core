@@ -13,6 +13,24 @@ use crate::{Error, Result, store::Store};
 const KEY: &str = "remote.trust.v1";
 const MAX_DEVICES: usize = 16;
 
+/// How many phones are approved on this relay, the only one the host follows. It only reads: this
+/// machine gets no identity for being asked.
+pub(crate) fn paired(store: &Store, relay: &str) -> Result<usize> {
+    let Some(value) = store.kv_get(KEY)? else {
+        return Ok(0);
+    };
+    let state: RemoteStateResult = serde_json::from_str(&value)?;
+    let relay = origin(relay);
+    let on_relay = |device: &&RemoteDevice| origin(&device.info.relay) == relay;
+    Ok(state.devices.iter().filter(on_relay).count())
+}
+
+/// A relay's address as the host keeps it with a phone: one the user typed may end with a slash.
+fn origin(relay: &str) -> String {
+    reqwest::Url::parse(relay)
+        .map_or_else(|_| relay.into(), |url| url.origin().ascii_serialization())
+}
+
 pub struct RemoteTrust {
     store: Store,
     lock: Mutex<()>,
@@ -252,15 +270,23 @@ mod tests {
     fn trust_survives_restart_and_revocation_preserves_host_identity() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("trust.db");
-        let trust = RemoteTrust::new(Store::open(&path).unwrap());
+        let store = Store::open(&path).unwrap();
+        // Asked how many phones it has, a machine that never had one keeps no identity.
+        let relay = "ws://127.0.0.1:41240";
+        assert_eq!(paired(&store, relay).unwrap(), 0);
+        assert!(store.kv_get(KEY).unwrap().is_none());
+        let trust = RemoteTrust::new(store);
         let seed = trust.state().unwrap().identity_seed;
         let params = || RemoteApproveParams {
             peer_id: format!("12D3KooW{}", "A".repeat(44)),
             name: "Pixel".into(),
-            relay: "ws://127.0.0.1:41240".into(),
+            relay: relay.into(),
         };
         let device = trust.approve(params()).unwrap();
         assert_eq!(trust.approve(params()).unwrap().info.id, device.info.id);
+        assert_eq!(paired(&trust.store, relay).unwrap(), 1);
+        assert_eq!(paired(&trust.store, "ws://127.0.0.1:41240/").unwrap(), 1);
+        assert_eq!(paired(&trust.store, "wss://other.example").unwrap(), 0);
         drop(trust);
         let trust = RemoteTrust::new(Store::open(&path).unwrap());
         assert_eq!(trust.state().unwrap().identity_seed, seed);
@@ -269,6 +295,7 @@ mod tests {
         assert!(!public.contains(&device.secret));
         trust.revoke(&device.info.id).unwrap();
         assert!(trust.check(&device.info.id).is_err());
+        assert_eq!(paired(&trust.store, relay).unwrap(), 0);
         assert_eq!(trust.state().unwrap().identity_seed, seed);
         assert_ne!(trust.approve(params()).unwrap().info.id, device.info.id);
     }

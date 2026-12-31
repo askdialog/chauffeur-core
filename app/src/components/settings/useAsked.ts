@@ -7,23 +7,44 @@ export interface Asked<T> {
   again: () => void;
 }
 
-/** What `ask` answers, asked as what shows it opens and again when `about` changes; null when there is nothing to ask. */
-export function useAsked<T>(ask: (() => Promise<T>) | null, about = ""): Asked<T> {
-  const [answer, setAnswer] = useState<T | null>(null);
+/** The last answer to each question: what shows it opens on it, and asks again behind. */
+const known = new Map<string, unknown>();
+
+/** Another part of Settings heard the answer to `question`, or made the last one wrong (null). */
+export function learn(question: string, answer: unknown) {
+  if (answer === null) known.delete(question);
+  else known.set(question, answer);
+}
+
+/**
+ * What `ask` answers to `question`, asked as what shows it opens, then again `every` ms after each answer if given;
+ * null when there is nothing to ask.
+ */
+export function useAsked<T>(question: string, ask: (() => Promise<T>) | null, every?: number): Asked<T> {
+  const last = () => (ask && (known.get(question) as T | undefined)) ?? null;
+  const [answer, setAnswer] = useState<T | null>(last);
   const [silent, setSilent] = useState(false);
   const [times, setTimes] = useState(1);
   useEffect(() => {
     let left = false;
-    setAnswer(null);
+    let next: ReturnType<typeof setTimeout> | undefined;
+    const hear = (heard: T | null) => {
+      // Asked before the page closed, or before what it is about changed: another answer may be in.
+      if (left) return;
+      learn(question, heard);
+      setAnswer(heard);
+      setSilent(heard === null);
+      // One at a time: they would pile up while the daemon is away.
+      if (every) next = setTimeout(asks, every);
+    };
+    const asks = () => void ask?.().then(hear, () => hear(null));
+    setAnswer(last());
     setSilent(false);
-    ask?.().then((next) => {
-      if (!left) setAnswer(next);
-    }).catch(() => {
-      if (!left) setSilent(true);
-    });
+    asks();
     return () => {
       left = true;
+      clearTimeout(next);
     };
-  }, [about, ask === null, times]);
+  }, [question, ask === null, times]);
   return { answer, waits: !ask || answer ? null : silent ? "silent" : "asking", again: () => setTimes(times + 1) };
 }

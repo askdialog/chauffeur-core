@@ -37,6 +37,8 @@ domTest("the user is told of each phone added, and of no other change of trust",
 
   announce({ type: "remote_trust_changed" });
   expect(told()).toEqual([]);
+  // Settings asks for the phones again.
+  expect(useApp.getState().phoneTrust).toBe(1);
   // The pairing window is in front of the app, or another program is.
   announce({ type: "remote_trust_changed", added: "Phone …7Xk2mPqR" });
   expect(told()).toEqual([expect.stringContaining("Phone …7Xk2mPqR")]);
