@@ -1315,8 +1315,9 @@ fn guest_emails(status: &WorkspaceShareStatus) -> Vec<String> {
 }
 
 /// A chat event as guests get it, or none for what stays on the Mac: the user's shell commands
-/// and their output, images and files, a permission's input, a tool's long result, and what the
-/// app keeps beside the conversation (tasks' progress, context, MCP servers, shares).
+/// and their output, images and files, a permission's input, the user's answers as they gave them, a
+/// tool's long result, and what the app keeps beside the conversation (tasks' progress, context, MCP
+/// servers, shares).
 pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
     let Event::Chat {
         workspace_id,
@@ -1400,6 +1401,19 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
             url: None,
             error,
             rule,
+        },
+        ChatEvent::RequestResolved {
+            request_id,
+            outcome,
+            rules,
+            run_command,
+            ..
+        } => ChatEvent::RequestResolved {
+            request_id,
+            outcome,
+            rules,
+            run_command,
+            answers: None,
         },
         other => other,
     };
@@ -1673,6 +1687,18 @@ mod tests {
         assert_eq!(
             (tool_name.as_str(), input),
             ("Bash", serde_json::Value::Null)
+        );
+        let answered = |answers| ChatEvent::RequestResolved {
+            request_id: "q".into(),
+            outcome: "answered".into(),
+            rules: None,
+            run_command: None,
+            answers,
+        };
+        let answers = [("Which key?".to_string(), "hunter2".to_string())].into();
+        assert_eq!(
+            event_of(trimmed(&envelope(answered(Some(answers))))),
+            answered(None)
         );
         let text = ChatEvent::AssistantText {
             message_id: "m".into(),

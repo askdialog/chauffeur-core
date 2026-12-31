@@ -365,6 +365,17 @@ describe("reduceChat", () => {
     expect((view.items[1] as QuestionItem).answers).toEqual({ "Which color?": "Red", 'Say "hi"?': "no" });
   });
 
+  test("the answers given with the request win over the tool result, which may be cut", () => {
+    const answers = { "Which color?": "Red", "Why?": "x".repeat(200) };
+    const view = buildChatView([
+      p({ type: "tool_call", tool_use_id: "ask", name: "AskUserQuestion", input: {}, parent_tool_use_id: null }),
+      p({ type: "question", request_id: "q", questions: Object.keys(answers).map((question) => ({ question, header: "", multi_select: false, options: [] })) }),
+      p({ type: "request_resolved", request_id: "q", outcome: "answered", answers }),
+      p({ type: "tool_result", tool_use_id: "ask", output: 'Your questions have been answered: "Which color?"="Red", "Why?"="xxx…', is_error: false }),
+    ]);
+    expect((view.items[1] as QuestionItem).answers).toEqual(answers);
+  });
+
   test("an AskUserQuestion call is shown through its question only, whichever comes first", () => {
     const questions = [{ question: "Which color?", header: "", multi_select: false, options: [] }];
     const input = { questions: [{ question: "Which color?" }] };
