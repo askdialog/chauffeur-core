@@ -75,13 +75,15 @@ pub async fn check_open(d: &Arc<Daemon>) -> Result<()> {
     let listings = crate::prs::open_prs(d, &wanted.collect()).await;
     let mut due = HashSet::new();
     for (clone, prs) in watched {
-        let Some(Some(open)) = listings.get(&clone) else {
+        let Some(Some(listing)) = listings.get(&clone) else {
             continue;
         };
         let mut listed = HashMap::<String, Vec<_>>::new();
         for (id, repo, number) in prs {
-            match open.iter().find(|pr| pr["number"].as_u64() == Some(number)) {
+            let mut open = listing.open.iter();
+            match open.find(|pr| pr["number"].as_u64() == Some(number)) {
                 Some(pr) => listed.entry(id).or_default().push((repo, pr)),
+                None if listing.unanswered.numbers.contains(&number) => {}
                 None => {
                     due.insert(id);
                 }
@@ -93,6 +95,10 @@ pub async fn check_open(d: &Arc<Daemon>) -> Result<()> {
     }
     futures_util::stream::iter(due)
         .for_each_concurrent(3, |id| async move {
+            // One of them may have found GitHub's quota used up.
+            if d.pr_reads.rests() {
+                return;
+            }
             crate::prs::forget_status(&id);
             if let Err(error) = crate::prs::cached_status(d, &id).await {
                 tracing::warn!(%error, workspace = %id, "could not check for merged pull requests");

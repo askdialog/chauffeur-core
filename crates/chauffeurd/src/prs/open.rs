@@ -31,12 +31,21 @@ const LONGEST_REST: Duration = Duration::from_secs(3600);
 const FIELDS: &str = "fragment pr on PullRequest { number url title state isDraft baseRefName headRefName headRefOid isCrossRepository mergeable reviewDecision commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }";
 
 /// What is asked of a clone's repo.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct Wanted {
     /// The branches whose open pull requests are wanted, as GitHub names them.
     pub heads: BTreeSet<String>,
     /// Pull requests followed by their number, for as long as they are open.
     pub numbers: BTreeSet<u64>,
+}
+
+/// What the forge says of a clone's repo.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Listing {
+    /// The open pull requests wanted, in `pr_list`'s shape.
+    pub open: Vec<Value>,
+    /// What was wanted and it says nothing of: there may be one, open or not.
+    pub unanswered: Wanted,
 }
 
 impl Wanted {
@@ -223,8 +232,8 @@ enum Key<'a> {
 pub(super) async fn read(
     daemon: &Daemon,
     wanted: &BTreeMap<String, Wanted>,
-) -> HashMap<String, Option<Vec<Value>>> {
-    if daemon.pr_reads.resting().is_some() {
+) -> HashMap<String, Option<Listing>> {
+    if daemon.pr_reads.rests() {
         return wanted.keys().map(|clone| (clone.clone(), None)).collect();
     }
     let env = &daemon.shell_env;
@@ -236,7 +245,7 @@ pub(super) async fn read(
         );
     let repos = join_all(repos).await;
 
-    let mut listings: HashMap<String, Option<Vec<Value>>> = HashMap::new();
+    let mut listings: HashMap<String, Option<Listing>> = HashMap::new();
     let (mut answered, mut refused) = (false, false);
     let mut refuse = |refusal: &Refusal| {
         refused = true;
@@ -251,7 +260,7 @@ pub(super) async fn read(
                 asks.entry(&repo.host).or_default().extend(its);
             }
             Ok(None) => {
-                listings.insert(clone.to_string(), Some(Vec::new()));
+                listings.insert(clone.to_string(), Some(Listing::default()));
             }
             Err(refusal) => {
                 refuse(refusal);
@@ -264,30 +273,53 @@ pub(super) async fn read(
         queries.map(move |asks| async move { (asks, ask(env, host, asks).await) })
     });
     for (asks, answer) in join_all(queries).await {
-        match &answer {
-            Ok(_) => answered = true,
-            Err(refusal) => refuse(refusal),
-        }
-        let data = answer.unwrap_or_default();
-        for (i, ask) in asks.iter().enumerate() {
-            let listing = listings
-                .entry(ask.clone.to_string())
-                .or_insert_with(|| Some(Vec::new()));
-            // One asked for by its branch and by its number is there twice.
-            match (open_among(&data[format!("q{i}")]), &mut *listing) {
-                (Some(found), Some(open)) => open.extend(found),
-                _ => *listing = None,
+        let data = match answer {
+            Ok(data) => data,
+            Err(refusal) => {
+                refuse(&refusal);
+                for ask in asks {
+                    listings.insert(ask.clone.to_string(), None);
+                }
+                continue;
+            }
+        };
+        answered = true;
+        for (i, Ask { clone, key, .. }) in asks.iter().enumerate() {
+            let listing = listings.entry(clone.to_string());
+            // None when another query for it failed.
+            let Some(listing) = listing.or_insert_with(|| Some(Listing::default())) else {
+                continue;
+            };
+            match (open_among(&data[format!("q{i}")]), key) {
+                // One asked for by its branch and by its number is there twice.
+                (Some(found), _) => listing.open.extend(found),
+                (None, Key::Head(head)) => {
+                    listing.unanswered.heads.insert(head.to_string());
+                }
+                (None, Key::Number(number)) => {
+                    listing.unanswered.numbers.insert(*number);
+                }
             }
         }
     }
     // A clone nothing is asked for has none open; unless GitHub does not answer at all.
     let silent = refused && !answered;
-    for clone in wanted.keys() {
-        listings
-            .entry(clone.clone())
-            .or_insert_with(|| (!silent).then(Vec::new));
+    for (clone, wanted) in wanted {
+        let listing = listings.entry(clone.clone());
+        let listing = listing.or_insert_with(|| (!silent).then(Listing::default));
+        let nothing_said =
+            |its: &Listing| its.unanswered == *wanted && *wanted != Wanted::default();
+        if listing.as_ref().is_some_and(nothing_said) {
+            *listing = None;
+        }
     }
     listings
+}
+
+/// Leaves GitHub alone for a while when `error`, why a pull request could not be read, says that
+/// the quota is used up.
+pub(super) fn heed(daemon: &Daemon, error: &str) {
+    Refusal::new(error.to_string(), "").heed(daemon);
 }
 
 /// Why GitHub did not answer, and for how long to leave it alone when its quota is used up.
@@ -309,8 +341,9 @@ impl Refusal {
         let Refusal { why, rest } = self;
         match rest {
             Some(wait) => {
-                tracing::warn!(error = %why, seconds = wait.as_secs(), "the github quota is used up: the open pull requests are not asked for meanwhile");
-                daemon.pr_reads.rest(*wait, why.clone());
+                if daemon.pr_reads.rest(*wait, why.clone()) {
+                    tracing::warn!(error = %why, seconds = wait.as_secs(), "the github quota is used up: the open pull requests are not asked for meanwhile");
+                }
             }
             None => {
                 tracing::debug!(error = %why, "could not ask github for the open pull requests")
