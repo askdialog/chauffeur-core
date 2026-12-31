@@ -54,6 +54,8 @@ export type UserItem = Base & {
   mergedPr?: MergedPr;
   /** The pull requests Chauffeur saw start conflicting, told to the chat that opened them. */
   conflictingPrs?: ConflictingPr[];
+  /** The question it answers, whose agent a restart had stopped: the answers read on the question (`shownItems`). */
+  answersTo?: string;
 };
 export type AssistantItem = Base & {
   kind: "assistant";
@@ -336,7 +338,7 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
         key: key("user"),
         ts,
         depth: 0,
-        text: event.text,
+        text: event.answers_to ? answersOf(event.text) : event.text,
         queued: event.queued,
         attachments: event.attachments ?? [],
         messageId: event.message_id ?? null,
@@ -344,6 +346,7 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
         ...(event.delegated_answer ? { delegatedAnswer: event.delegated_answer } : {}),
         ...(event.merged_pr ? { mergedPr: event.merged_pr } : {}),
         ...(event.conflicting_prs ? { conflictingPrs: event.conflicting_prs } : {}),
+        ...(event.answers_to ? { answersTo: event.answers_to } : {}),
       });
 
     case "user_message_delivered": {
@@ -1177,7 +1180,27 @@ export function delegatedAgent(item: Pick<ToolItem, "input">, chat: ChatInfo | n
 
 /** A message of the user's own: not a guest's suggestion, nor one Chauffeur sent the agent. */
 export const isWrittenByUser = (item: ChatItem): item is UserItem =>
-  item.kind === "user" && item.depth === 0 && !item.suggestedBy && !item.delegatedAnswer && !item.mergedPr && !item.conflictingPrs;
+  item.kind === "user" && item.depth === 0 && !item.suggestedBy && !item.delegatedAnswer && !item.mergedPr && !item.conflictingPrs && !item.answersTo;
+
+/** The questions and their answers, in a message that says to the agent first why it gets them now. */
+function answersOf(text: string): string {
+  const first = text.indexOf("\n> ");
+  return first < 0 ? text : text.slice(first + 1);
+}
+
+/**
+ * The conversation as it reads: a question holds the call that asked it and its answers, so that
+ * neither shows on its own, but answers it does not show (words said instead of answering, a question
+ * mistyped in a terminal) or that its agent did not get, which say so.
+ */
+export function shownItems(items: readonly ChatItem[], undelivered: ChatInfo["undelivered"]): ChatItem[] {
+  const shows = (item: ChatItem, message: UserItem) =>
+    item.kind === "question" && item.requestId === message.answersTo && !!item.answers &&
+    Object.keys(item.answers).every((asked) => item.questions.some(({ question }) => question === asked));
+  const read = (message: UserItem) =>
+    items.some((item) => shows(item, message)) && !undelivered?.some((lost) => lost.message_id === message.messageId);
+  return items.filter((item) => !(item.kind === "tool" && item.asked) && !(item.kind === "user" && item.answersTo && read(item)));
+}
 
 /**
  * The message of the user that the turn under way answers, put back in an empty composer when the

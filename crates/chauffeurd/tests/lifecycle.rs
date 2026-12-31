@@ -13,7 +13,7 @@ use chauffeur_protocol::client::{
 };
 use chauffeur_protocol::events::{ChatEvent, Event, RoutineNotification as Told, WorkspaceEvent};
 use chauffeur_protocol::model::{
-    AgentKind, ChatStatus, LoadoutEntry, RequestResponse, WorkspaceState, WorktreeOrigin,
+    AgentKind, ChatInfo, ChatStatus, LoadoutEntry, RequestResponse, WorkspaceState, WorktreeOrigin,
 };
 use chauffeurd::Daemon;
 use chauffeurd::paths::Paths;
@@ -7296,13 +7296,15 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
         );
         d.chats.on_event(id, ChatEvent::TurnStarted);
     }
-    d.chats.on_event(
-        &waiting.id,
-        ChatEvent::Question {
-            request_id: "q1".into(),
-            questions: Vec::new(),
-        },
-    );
+    let asks = |id: &str| ChatEvent::PermissionRequest {
+        request_id: id.into(),
+        tool_name: "Bash".into(),
+        input: serde_json::json!({ "command": "ls" }),
+        title: None,
+        agent: None,
+        always: None,
+    };
+    d.chats.on_event(&waiting.id, asks("p1"));
     let status = |id: &str| d.chats.resolve(id).unwrap().status;
     assert_eq!(status(&waiting.id), ChatStatus::NeedsInput);
     let resumes = || {
@@ -7315,7 +7317,7 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
     };
 
     // The daemon restarts: the working chat resumes its session and is told why, the one waiting
-    // for the user waits for a message.
+    // for a permission waits for a message.
     d.chats.recover_after_restart();
     eventually("the cut turn to resume", || resumes().len() == 1).await;
     assert!(
@@ -7341,7 +7343,7 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
             .iter()
             .any(|n| n.ends_with("send a message to resume"))
     );
-    // Its question is closed: the card must not stay answerable, no session is left to hear it.
+    // Its request is closed: the card must not stay answerable, the call it was for is gone.
     let cancelled = d
         .store
         .last_events_of_type(&waiting.id, "request_resolved", 10)
@@ -7352,7 +7354,7 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
             Some(Event::Chat {
                 event: ChatEvent::RequestResolved { request_id, outcome, .. },
                 ..
-            }) if request_id == "q1" && outcome == "cancelled"
+            }) if request_id == "p1" && outcome == "cancelled"
         ),
         "{cancelled:?}"
     );
@@ -7417,11 +7419,7 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
         "the turn is over, for the next message to be told apart from it"
     );
     // It was over already where only a background subagent still asked: it does not end twice.
-    let asks = ChatEvent::Question {
-        request_id: "q-sub".into(),
-        questions: Vec::new(),
-    };
-    d.chats.on_event(&chat.id, asks);
+    d.chats.on_event(&chat.id, asks("p-sub"));
     d.chats.on_sidecar_exit();
     assert_eq!(status(&chat.id), ChatStatus::Idle);
     let ends = d.store.last_events_of_type(&chat.id, "turn_ended", 2);
@@ -7470,18 +7468,12 @@ async fn a_turn_cut_by_a_restart_resumes_on_its_own_once() {
     // do agents stopped along with it, as the machine shuts down, that say how they were cut.
     d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
     d.chats.on_event(&waiting.id, ChatEvent::TurnStarted);
-    d.chats.on_event(
-        &waiting.id,
-        ChatEvent::Question {
-            request_id: "q2".into(),
-            questions: Vec::new(),
-        },
-    );
+    d.chats.on_event(&waiting.id, asks("p2"));
     d.shutdown.cancel();
     d.chats.on_event(
         &waiting.id,
         ChatEvent::RequestResolved {
-            request_id: "q2".into(),
+            request_id: "p2".into(),
             outcome: "cancelled".into(),
             rules: None,
             run_command: None,
@@ -7571,6 +7563,388 @@ async fn a_daemon_stopped_while_it_resumes_a_turn_leaves_it_to_the_next_one() {
     );
     next.shutdown.cancel();
     next.chats.sidecar.shutdown().await;
+}
+
+/// The agent of a chat asks which database to use, in the middle of its turn.
+fn asks_which_database(d: &Daemon, chat: &str) {
+    let question = chauffeur_protocol::model::Question {
+        question: "Which database?".into(),
+        header: "Database".into(),
+        options: Vec::new(),
+        multi_select: false,
+    };
+    let events = [
+        ChatEvent::SessionStarted {
+            agent_session_id: format!("s-{chat}"),
+            model: None,
+        },
+        ChatEvent::TurnStarted,
+        ChatEvent::Question {
+            request_id: "q1".into(),
+            questions: vec![question],
+        },
+    ];
+    for event in events {
+        d.chats.on_event(chat, event);
+    }
+}
+
+async fn answers_postgres(d: &Daemon, chat: &str) -> chauffeurd::Result<ChatInfo> {
+    let answers = [("Which database?".to_string(), "Postgres".to_string())];
+    let answer = RequestResponse::Answer {
+        answers: answers.into(),
+    };
+    d.chats.respond(chat, "q1", answer).await
+}
+
+/// How the question of `asks_which_database` was closed, if it was.
+fn closed_as(d: &Daemon, chat: &str) -> Option<String> {
+    let closed = d.store.last_events_of_type(chat, "request_resolved", 10);
+    closed
+        .unwrap()
+        .into_iter()
+        .find_map(|told| match told.event {
+            Event::Chat {
+                event:
+                    ChatEvent::RequestResolved {
+                        request_id,
+                        outcome,
+                        ..
+                    },
+                ..
+            } if request_id == "q1" => Some(outcome),
+            _ => None,
+        })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_outlives_a_restart_and_its_answer_starts_the_agent_again() {
+    let Fixture { _dir, root, daemon } = fixture(64400);
+    let log = root.join("sidecar.log");
+    let ws = new_workspace(&daemon, "asked").await;
+    let chat = new_chat(&daemon, &ws).await.id;
+    asks_which_database(&daemon, &chat);
+    let permission = ChatEvent::PermissionRequest {
+        request_id: "p1".into(),
+        tool_name: "Bash".into(),
+        input: serde_json::json!({ "command": "ls" }),
+        title: None,
+        agent: None,
+        always: None,
+    };
+    daemon.chats.on_event(&chat, permission);
+    // Twice: the user is told once.
+    let mut daemon = daemon;
+    for _ in 0..2 {
+        let paths = daemon.paths.clone();
+        drop(daemon);
+        daemon = Daemon::open(paths).unwrap();
+        daemon.chats.recover_after_restart();
+    }
+    let d = &daemon;
+    d.chats.sidecar.use_binary(fake_sidecar(&root, &log));
+    let shown = d.chats.resolve(&chat).unwrap();
+    assert_eq!(shown.status, ChatStatus::NeedsInput);
+    assert_eq!(shown.open_requests, ["q1"], "the permission's call is gone");
+    assert_eq!(shown.last_turn_error, None);
+    assert_eq!(
+        notices(d, &chat),
+        [
+            "Chauffeur restarted and interrupted the agent: your answer to its question will start it again"
+        ]
+    );
+    let waited = d.workspaces.wait(&ws, Some(Duration::ZERO)).await.unwrap();
+    assert_eq!(waited.open_requests.len(), 1);
+    assert_eq!(given_to(d, &root, &chat), [""; 0]);
+
+    let notice = d.store.last_events_of_type(&chat, "notice", 1).unwrap();
+    let restarted = notice[0].seq.unwrap();
+    answers_postgres(d, &chat).await.unwrap();
+    let given = given_to(d, &root, &chat);
+    assert_eq!(given.len(), 1, "{given:?}");
+    assert!(given[0].ends_with("\n\n> Which database?\n\nPostgres"));
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("session.start")
+    );
+    let since = EventFilter {
+        chats: vec![chat.clone()],
+        ..Default::default()
+    };
+    let mut told = d.store.events_after(restarted, &since).unwrap().into_iter();
+    let mut next = || match told.next().unwrap().event {
+        Event::Chat { event, .. } => event,
+        other => panic!("{other:?}"),
+    };
+    // First, lest a daemon that stops in between lose it.
+    assert!(
+        matches!(next(), ChatEvent::UserMessage { answers_to: Some(question), queued: false, .. }
+            if question == "q1")
+    );
+    assert!(
+        matches!(next(), ChatEvent::RequestResolved { outcome, answers: Some(answers), .. }
+            if outcome == "answered" && answers["Which database?"] == "Postgres")
+    );
+    // Never idle on the way, as if it had finished.
+    assert!(matches!(
+        next(),
+        ChatEvent::StatusChanged {
+            status: ChatStatus::Starting
+        }
+    ));
+    assert_eq!(d.chats.resolve(&chat).unwrap().open_requests, [""; 0]);
+
+    // The phone had it open too.
+    let late = answers_postgres(d, &chat).await;
+    assert!(matches!(late, Err(chauffeurd::Error::NotFound(_))));
+    assert_eq!(given_to(d, &root, &chat).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_question_goes_when_the_user_does_something_else() {
+    use chauffeur_protocol::model::QUESTIONS_DECLINED;
+    let f = fixture(64420);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "instead").await;
+    let asked = async || {
+        let chat = new_chat(d, &ws).await.id;
+        asks_which_database(d, &chat);
+        d.chats.on_sidecar_exit();
+        assert_eq!(closed_as(d, &chat), None);
+        chat
+    };
+    let refuses = async |chat: &str, message: Option<&str>| {
+        let message = message.map(Into::into);
+        let refused = d
+            .chats
+            .respond(chat, "q1", RequestResponse::Deny { message });
+        refused.await.unwrap()
+    };
+    let status = |chat: &str| d.chats.resolve(chat).unwrap().status;
+
+    let chat = asked().await;
+    d.chats.send(&chat, "Use SQLite").await.unwrap();
+    assert_eq!(closed_as(d, &chat).as_deref(), Some("cancelled"));
+    assert_eq!(given_to(d, &f.root, &chat), ["Use SQLite"]);
+
+    let chat = asked().await;
+    d.chats.interrupt(&chat).await.unwrap();
+    assert_eq!(closed_as(d, &chat).as_deref(), Some("cancelled"));
+    assert_eq!(status(&chat), ChatStatus::Idle);
+
+    // Escape: the user writes in the chat instead, and the agent waits for it.
+    let chat = asked().await;
+    let refused = refuses(&chat, Some(QUESTIONS_DECLINED)).await;
+    assert_eq!(refused.status, ChatStatus::Idle);
+    assert_eq!(closed_as(d, &chat).as_deref(), Some("denied"));
+    assert_eq!(given_to(d, &f.root, &chat), [""; 0]);
+
+    let chat = asked().await;
+    refuses(&chat, Some("Decide yourself")).await;
+    assert_eq!(closed_as(d, &chat).as_deref(), Some("denied"));
+    let given = given_to(d, &f.root, &chat);
+    assert_eq!(given.len(), 1, "{given:?}");
+    assert!(given[0].ends_with("\n\n> Which database?\n\nDecide yourself"));
+
+    let chat = asked().await;
+    let allow = RequestResponse::Allow {
+        always: false,
+        run_command: None,
+    };
+    let allowed = d.chats.respond(&chat, "q1", allow).await;
+    assert!(matches!(allowed, Err(chauffeurd::Error::BadRequest(_))));
+    assert_eq!(closed_as(d, &chat), None);
+    d.chats.close(&chat, true).await.unwrap();
+    assert_eq!(closed_as(d, &chat).as_deref(), Some("cancelled"));
+
+    let chat = asked().await;
+    d.chats.close_workspace(&ws).await;
+    assert_eq!(closed_as(d, &chat).as_deref(), Some("cancelled"));
+    assert_eq!(status(&chat), ChatStatus::Closed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_the_agent_could_not_start_on_stays_in_the_chat() {
+    let f = fixture(64440);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "lost").await;
+    let chat = new_chat(d, &ws).await.id;
+    asks_which_database(d, &chat);
+    d.chats.on_sidecar_exit();
+    let merged = chauffeurd::chats::Sender::MergedPr(chauffeur_protocol::events::MergedPr {
+        workspace: ws.clone(),
+        repo: "repo-a".into(),
+        number: 7,
+        url: None,
+    });
+    let steer = chauffeur_protocol::model::SendMode::Steer;
+    let told = d
+        .chats
+        .send_from(&chat, "it was merged", &[], steer, merged);
+    told.await.unwrap();
+    let fails = f.root.join("start-fails");
+    std::fs::write(&fails, "").unwrap();
+    let shown = answers_postgres(d, &chat).await.unwrap();
+    assert_eq!(shown.status, ChatStatus::Error);
+    assert_eq!(closed_as(d, &chat).as_deref(), Some("answered"));
+    let lost = not_received(d, &chat);
+    let lost: Vec<&str> = lost.iter().map(|(text, _)| text.as_str()).collect();
+    assert!(lost.len() == 2 && lost[1].ends_with("Postgres"), "{lost:?}");
+    std::fs::remove_file(fails).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    d.chats.retry(&chat, None).await.unwrap();
+    assert_eq!(given_to(d, &f.root, &chat), [lost[1], lost[0]]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_chauffeur_tells_an_agent_waits_for_the_answer_to_its_question() {
+    use chauffeur_protocol::client::PrInfo;
+    use chauffeur_protocol::sidecar::{ToolDelegateChildParams, ToolDelegateParams};
+    let f = fixture(64460);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "told").await;
+    let chat = new_chat(d, &ws).await.id;
+    d.chats.on_event(&chat, ChatEvent::TurnStarted);
+    let task = ToolDelegateParams {
+        chat_id: chat.clone(),
+        prompt: "Review it".into(),
+        tool_use_id: Some("call".into()),
+        ..Default::default()
+    };
+    let child = d.chats.tool_delegate(task).await.unwrap().chat;
+    let detach = ToolDelegateChildParams {
+        chat_id: chat.clone(),
+        child: child.clone(),
+    };
+    d.chats.tool_delegate_detach(detach).await.unwrap();
+    asks_which_database(d, &chat);
+    d.chats.on_sidecar_exit();
+
+    // The delegated chat answers, and a pull request of the workspace is merged.
+    d.chats.on_event(&child, ChatEvent::TurnStarted);
+    end_turn(d, &child);
+    let read = |state: &str| {
+        let pr = serde_json::json!({
+            "repo": "repo-a", "branch": "b", "base_branch": "main", "ahead": 1, "dirty": false,
+            "number": 7, "url": null, "state": state, "title": null, "is_draft": false, "checks": null
+        });
+        let pr: PrInfo = serde_json::from_value(pr).unwrap();
+        chauffeurd::merged_prs::on_read(d, &ws, &[pr], &[None]);
+    };
+    // A command of the user's runs all along: its output goes with what they send, not with these.
+    d.chats
+        .shell(&chat, "sleep 1.5; echo it-ran")
+        .await
+        .unwrap();
+    read("OPEN");
+    read("MERGED");
+    eventually("both to be in the chat", || {
+        messages_of(d, &chat).len() == 2
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(not_received(d, &chat).len(), 2);
+    assert_eq!(closed_as(d, &chat), None);
+    assert_eq!(given_to(d, &f.root, &chat), [""; 0]);
+
+    // It holds the answer back, and what goes after it too.
+    answers_postgres(d, &chat).await.unwrap();
+    eventually("the agent to be told", || {
+        given_to(d, &f.root, &chat).len() == 3
+    })
+    .await;
+    let given = given_to(d, &f.root, &chat);
+    assert!(
+        given[0].ends_with("Postgres") && given[0].contains("it-ran"),
+        "{given:?}"
+    );
+    let told = |what: &str| given[1..].iter().any(|told| told.contains(what));
+    assert!(told("repo-a #7") && told(&child), "{given:?}");
+    assert_eq!(not_received(d, &chat), []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_whose_start_a_restart_cut_waits_for_the_user_to_try_again() {
+    let Fixture { _dir, root, daemon } = fixture(64480);
+    let d = &daemon;
+    let log = root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&root, &log));
+    let ws = new_workspace(d, "cut-answer").await;
+    let chat = new_chat(d, &ws).await.id;
+    asks_which_database(d, &chat);
+    d.chats.on_sidecar_exit();
+    let fails = root.join("start-fails");
+    std::fs::write(&fails, "").unwrap();
+    d.shutdown.cancel();
+    let _ = answers_postgres(d, &chat).await;
+    assert_eq!(d.chats.resolve(&chat).unwrap().status, ChatStatus::Starting);
+    std::fs::remove_file(fails).unwrap();
+
+    // The turn that asked never ended: it is not taken for one to resume, without the answer.
+    let paths = daemon.paths.clone();
+    drop(daemon);
+    let next = Daemon::open(paths).unwrap();
+    let d = &next;
+    d.chats.sidecar.use_binary(fake_sidecar(&root, &log));
+    d.chats.recover_after_restart();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(d.chats.resolve(&chat).unwrap().status, ChatStatus::Idle);
+    assert_eq!(given_to(d, &root, &chat), [""; 0]);
+    let lost = not_received(d, &chat);
+    assert!(
+        lost.len() == 1 && lost[0].0.ends_with("Postgres"),
+        "{lost:?}"
+    );
+    d.chats.retry(&chat, None).await.unwrap();
+    assert_eq!(given_to(d, &root, &chat), [lost[0].0.as_str()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_answered_as_the_daemon_stopped_is_not_asked_again() {
+    let f = fixture(64540);
+    let d = &f.daemon;
+    d.chats
+        .sidecar
+        .use_binary(fake_sidecar(&f.root, &f.root.join("sidecar.log")));
+    let ws = new_workspace(d, "half-answered").await;
+    let chat = new_chat(d, &ws).await.id;
+    asks_which_database(d, &chat);
+    let answer = serde_json::json!({
+        "type": "user_message", "text": "> Which database?\n\nPostgres", "queued": false,
+        "message_id": "m1", "answers_to": "q1"
+    });
+    let answer = serde_json::from_value(answer).unwrap();
+    d.events.chat(&ws, &chat, answer);
+    d.chats.on_sidecar_exit();
+    let shown = d.chats.resolve(&chat).unwrap();
+    assert_eq!(shown.status, ChatStatus::Idle);
+    assert_eq!(shown.open_requests, [""; 0]);
+    assert_eq!(closed_as(d, &chat).as_deref(), Some("cancelled"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_subagents_question_is_kept_though_the_turn_ended_since() {
+    let f = fixture(64500);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&f.root, &log));
+    let ws = new_workspace(d, "background").await;
+    let chat = new_chat(d, &ws).await.id;
+    asks_which_database(d, &chat);
+    end_turn(d, &chat);
+    d.chats.on_sidecar_exit();
+    let shown = d.chats.resolve(&chat).unwrap();
+    assert_eq!(shown.status, ChatStatus::NeedsInput);
+    assert_eq!(shown.open_requests, ["q1"]);
+    answers_postgres(d, &chat).await.unwrap();
+    assert_eq!(given_to(d, &f.root, &chat).len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -20746,6 +21120,7 @@ async fn a_published_package_restores_into_linked_worktrees_with_its_chats_quara
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            answers_to: None,
         },
     );
     use chauffeurd::workspace_development_profile::{self as profiles, Profile};
@@ -26225,6 +26600,7 @@ async fn daily_reviews_catch_up_once_with_evidence_and_the_chosen_model() {
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            answers_to: None,
         },
     );
     d.chats.close(&chat.id, true).await.unwrap();
@@ -26354,6 +26730,7 @@ async fn weekly_reviews_wait_for_daily_reports_retry_once_and_carry_history() {
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            answers_to: None,
         },
     );
     let today = Local::now().date_naive();
@@ -26421,6 +26798,7 @@ async fn weekly_reviews_wait_for_daily_reports_retry_once_and_carry_history() {
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            answers_to: None,
         },
     );
     // The historical workspace files can disappear; its stored conversation remains readable.
@@ -26716,6 +27094,7 @@ async fn daily_reviews_retry_failed_and_interrupted_starts_in_the_same_chat() {
                 delegated_answer: None,
                 merged_pr: None,
                 conflicting_prs: None,
+                answers_to: None,
             },
         );
         let today = Local::now().date_naive();
@@ -26989,6 +27368,7 @@ async fn worked_in(d: &Daemon, name: &str, repos: &[&str]) {
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            answers_to: None,
         },
     );
 }

@@ -42,6 +42,7 @@ use crate::store::{WorkspaceRow, now};
 use crate::{Daemon, Error, Result, attachments, design};
 
 mod delegated;
+mod kept_questions;
 mod undelivered;
 pub(crate) use delegated::AgentCall;
 use undelivered::{Delivery, Lost, Underway};
@@ -230,6 +231,12 @@ pub enum Sender {
     MergedPr(MergedPr),
     /// Chauffeur, telling that pull requests of the workspace started conflicting with their base.
     ConflictingPrs(Vec<ConflictingPr>),
+    /// The user, whose answer to a question starts again the agent that was cut on it
+    /// (`answer_kept`). `closed` closes the question, once the answer is in the log.
+    Answer {
+        question: String,
+        closed: Box<ChatEvent>,
+    },
     /// The task of an automation's run, of a review, or of an agent that delegates it (story 49).
     Task,
 }
@@ -242,16 +249,26 @@ impl Sender {
         }
     }
 
-    /// What the agent did not get goes before a message the user sent, and no other: nothing is
-    /// sent again by itself.
+    /// What the agent did not get goes with a message the user sent, and no other: nothing is sent
+    /// again by itself.
     fn takes_along(&self) -> Lost<'static> {
         match self {
-            Sender::User | Sender::Named(_) | Sender::Guest(_) => Lost::Sure,
+            Sender::User | Sender::Named(_) | Sender::Guest(_) | Sender::Answer { .. } => {
+                Lost::Sure
+            }
             Sender::DelegatedChat(_)
             | Sender::MergedPr(_)
             | Sender::ConflictingPrs(_)
             | Sender::Task => Lost::Nothing,
         }
+    }
+
+    /// What Chauffeur tells an agent, which nobody asked.
+    fn is_news(&self) -> bool {
+        matches!(
+            self,
+            Sender::DelegatedChat(_) | Sender::MergedPr(_) | Sender::ConflictingPrs(_)
+        )
     }
 }
 
@@ -903,9 +920,17 @@ impl ChatManager {
         let attachments =
             attachments::moved_to(&d.workspaces.row(&chat.workspace_id)?.path, attachments);
         self.touch(&chat.id);
-        let queued = matches!(chat.status, ChatStatus::Working | ChatStatus::NeedsInput);
+        let asked = self.keeps_question(&chat);
+        let queued = matches!(chat.status, ChatStatus::Working | ChatStatus::NeedsInput) && !asked;
+        // Given now, it would start the agent without the answer to its question: it goes with it.
+        let held = asked && from.is_news() && !chat.open_requests.is_empty();
         let lost = from.takes_along();
         let message_id = from.message_id();
+        let closed = match &from {
+            Sender::Answer { closed, .. } => Some((**closed).clone()),
+            _ => None,
+        };
+        let answers = closed.is_some();
         self.name_workspace_from(&chat.workspace_id, text);
         if let Err(error) = d.store.count_turn(&chat.workspace_id) {
             tracing::warn!(%error, workspace = chat.workspace_id, "could not count the message");
@@ -916,7 +941,7 @@ impl ChatManager {
         let since = self.last_seq(&chat.id, "user_message")?;
         self.track(&chat.id, &message_id)?;
         // Right before the message is logged: the commands running now end as its own.
-        let waits = self.claim_shells(&chat.id, &message_id);
+        let waits = !held && self.claim_shells(&chat.id, &message_id);
         let sent = d
             .events
             .chat(
@@ -939,6 +964,10 @@ impl ChatManager {
                         Sender::MergedPr(pr) => Some(pr.clone()),
                         _ => None,
                     },
+                    answers_to: match &from {
+                        Sender::Answer { question, .. } => Some(question.clone()),
+                        _ => None,
+                    },
                     conflicting_prs: match from {
                         Sender::ConflictingPrs(prs) => Some(prs),
                         _ => None,
@@ -947,6 +976,13 @@ impl ChatManager {
             )
             .seq
             .unwrap_or(i64::MAX);
+        if let Some(closed) = closed {
+            d.events.chat(&chat.workspace_id, &chat.id, closed);
+        }
+        if held {
+            self.not_received(&chat.id, &message_id, false);
+            return self.current(&chat.id);
+        }
         let message = Delivery {
             text: text.to_string(),
             attachments,
@@ -954,6 +990,7 @@ impl ChatManager {
             since,
             sent,
             read_now,
+            answers,
         };
         // Its place in the line, taken before anything waits: a message sent right after it comes
         // after it.
@@ -1636,6 +1673,8 @@ impl ChatManager {
                     send_now,
                 }))
                 .await?;
+        } else if !send_now && self.keeps_question(&chat) {
+            self.set_status(&chat, ChatStatus::Idle);
         }
         self.current(&chat.id)
     }
@@ -2046,7 +2085,7 @@ impl ChatManager {
         response: RequestResponse,
     ) -> Result<ChatInfo> {
         let chat = self.resolve(key)?;
-        let _admission = self.d().execution.admit(&chat.workspace_id)?;
+        let admission = self.d().execution.admit(&chat.workspace_id)?;
         if self.d().sessions.is_request(request_id) {
             return match response {
                 RequestResponse::Deny { .. } if self.d().sessions.decline(request_id) => {
@@ -2066,10 +2105,16 @@ impl ChatManager {
             .unwrap()
             .get(&chat.id)
             .is_some_and(|ids| ids.contains(request_id));
-        if !open || !self.is_live(&chat.id) {
-            return Err(Error::NotFound(format!(
-                "no open request {request_id} in this chat: it was answered or withdrawn already (the user may have answered it in the app), so do not send the answer again as a message"
-            )));
+        if !open {
+            return Err(not_open(request_id));
+        }
+        if self.keeps_question(&chat) {
+            return self
+                .answer_kept(&chat, request_id, response, admission)
+                .await;
+        }
+        if !self.is_live(&chat.id) {
+            return Err(not_open(request_id));
         }
         self.sidecar
             .call(SidecarCall::SessionRespond(SessionRespondParams {
@@ -3040,6 +3085,10 @@ impl ChatManager {
             return;
         }
         let before = chat.status;
+        if self.keeps_question(&chat) {
+            self.withdraw_questions(&chat);
+            chat.open_requests = Vec::new();
+        }
         chat.status = status;
         if let Err(error) = d.store.update_chat(&chat) {
             tracing::error!(%error, "could not store a chat status");
@@ -3195,7 +3244,8 @@ impl ChatManager {
     /// The agents' sessions went away under their chats (`why` says how, to the user), `but` some
     /// that are left as they are. A chat cut while working resumes its turn on its own
     /// (`resume_interrupted_turns`), unless it was resumed so already since its last turn, or the
-    /// user had just stopped it; one waiting for the user waits for a message.
+    /// user had just stopped it; one waiting for the user waits for their answer to its question, or
+    /// for a message.
     fn turns_cut(&self, why: &str, level: NoticeLevel, but: &HashSet<String>) {
         let d = self.d();
         // First, while the chats still read as they were: a call that waits sees none answer.
@@ -3222,8 +3272,13 @@ impl ChatManager {
             let again = self.forget_auto_resume(&chat.id);
             // Its agent went before it could say so.
             if !starting && self.stopped_by_the_user(&chat.id).unwrap_or(false) {
-                self.cancel_open_requests(&chat);
+                self.cancel_open_requests(&chat, &HashSet::new());
                 self.on_event(&chat.id, interrupted());
+                continue;
+            }
+            if chat.status == ChatStatus::NeedsInput
+                && self.keep_questions(&chat, why).unwrap_or(false)
+            {
                 continue;
             }
             // What waits is then the user's message, not a turn to resume.
@@ -3247,7 +3302,7 @@ impl ChatManager {
             } else {
                 format!("{why}; send a message to resume")
             };
-            self.cancel_open_requests(&chat);
+            self.cancel_open_requests(&chat, &HashSet::new());
             self.notice(&chat, level, message);
             if !resumes {
                 // The user has to send a message, even where the agent had only started.
@@ -3290,7 +3345,8 @@ impl ChatManager {
     fn cut_before_it_read(&self, chat: &ChatInfo) -> Result<Option<bool>> {
         let ended = self.last_seq(&chat.id, "turn_ended")?;
         let began = self.last_seq(&chat.id, "turn_started")?;
-        let in_turn = began > ended;
+        // A start is of a turn to come, whether or not the one before was cut.
+        let in_turn = began > ended && chat.status != ChatStatus::Starting;
         let sent = self
             .d()
             .store
@@ -3315,26 +3371,33 @@ impl ChatManager {
             .filter(|in_doubt| !(in_turn && *in_doubt)))
     }
 
-    /// Closes the permission requests, questions and elicitations a cut session left open: their
-    /// cards would stay answerable on screen, and no answer could reach a session that is gone.
-    fn cancel_open_requests(&self, chat: &ChatInfo) {
-        let d = self.d();
-        for request_id in open_requests(&d.store, &chat.id) {
-            if d.sessions.is_request(&request_id) {
-                continue;
+    /// Closes the permission requests, questions and elicitations a cut session left open, `but`
+    /// some: their cards would stay answerable on screen, and no answer could reach a session that
+    /// is gone.
+    fn cancel_open_requests(&self, chat: &ChatInfo, but: &HashSet<String>) {
+        for request_id in open_requests(&self.d().store, &chat.id) {
+            if !but.contains(&request_id) {
+                self.cancel_request(chat, request_id);
             }
-            d.events.chat(
-                &chat.workspace_id,
-                &chat.id,
-                ChatEvent::RequestResolved {
-                    request_id,
-                    outcome: "cancelled".into(),
-                    rules: None,
-                    run_command: None,
-                    answers: None,
-                },
-            );
         }
+    }
+
+    fn cancel_request(&self, chat: &ChatInfo, request_id: String) {
+        let d = self.d();
+        if d.sessions.is_request(&request_id) {
+            return;
+        }
+        d.events.chat(
+            &chat.workspace_id,
+            &chat.id,
+            ChatEvent::RequestResolved {
+                request_id,
+                outcome: "cancelled".into(),
+                rules: None,
+                run_command: None,
+                answers: None,
+            },
+        );
     }
 
     /// Starts the session of a chat whose turn was cut, telling the agent what happened.
@@ -3692,7 +3755,7 @@ impl ChatManager {
                     .await;
                 self.live.lock().unwrap().remove(&chat.id);
             }
-            self.pending.lock().unwrap().remove(&chat.id);
+            self.withdraw_questions(&chat);
             self.in_turn.lock().unwrap().remove(&chat.id);
             self.end_tasks(&chat.id, "The workspace was archived");
             self.set_status(&chat, ChatStatus::Closed);
@@ -3778,6 +3841,7 @@ impl ChatManager {
                     delegated_answer: None,
                     merged_pr: None,
                     conflicting_prs: None,
+                    answers_to: None,
                 },
             )
             .seq
@@ -3789,6 +3853,7 @@ impl ChatManager {
             since,
             sent,
             read_now: false,
+            answers: false,
         })
     }
 
@@ -4312,7 +4377,9 @@ impl ChatManager {
             }
             self.session_over(chat_id);
         }
-        self.pending.lock().unwrap().remove(chat_id);
+        if let Ok(chat) = self.current(chat_id) {
+            self.withdraw_questions(&chat);
+        }
         self.stale_briefing.lock().unwrap().remove(chat_id);
         self.end_tasks(chat_id, why);
     }
@@ -6614,6 +6681,12 @@ fn repos_for_agent(
         state: workspace.state,
         repos,
     }
+}
+
+fn not_open(request_id: &str) -> Error {
+    Error::NotFound(format!(
+        "no open request {request_id} in this chat: it was answered or withdrawn already (the user may have answered it in the app), so do not send the answer again as a message"
+    ))
 }
 
 /// The ids of the requests of a chat's last turn no `request_resolved` event closed, oldest first.

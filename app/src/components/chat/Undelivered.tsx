@@ -13,6 +13,8 @@ export interface Undelivered {
    * told when it fails. Null where nothing can be sent.
    */
   retry: ((messageId?: string) => Promise<void>) | null;
+  /** The agent, stopped by a restart, waits for an answer: what it did not get goes right after it. */
+  withAnswer?: boolean;
 }
 
 export const NOTHING_UNDELIVERED: ReadonlyMap<string, boolean> = new Map();
@@ -21,6 +23,14 @@ export const UndeliveredContext = createContext<Undelivered>({ messages: NOTHING
 
 /** On a message the agent did not get; in doubt, whether it goes again is the user's to say. */
 export function NotReceivedMark({ messageId, inDoubt }: { messageId: string; inDoubt: boolean }) {
+  const { withAnswer } = useContext(UndeliveredContext);
+  if (!inDoubt && withAnswer) {
+    return (
+      <Badge tone="neutral" title="The agent gets this message once you have answered its question">
+        goes with your answer
+      </Badge>
+    );
+  }
   if (!inDoubt) {
     return (
       <Badge tone="danger" title="The agent did not get this message">

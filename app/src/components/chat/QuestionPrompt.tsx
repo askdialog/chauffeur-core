@@ -3,7 +3,7 @@
 // chat instead. Or among other tasks (the Tasks view), where the options are framed as buttons and
 // the free answer has its field at once.
 
-import type { RequestResponse } from "@chauffeur/protocol";
+import { QUESTIONS_DECLINED, type RequestResponse } from "@chauffeur/protocol";
 import { ArrowUp, Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { QuestionItem } from "@/lib/chat";
@@ -28,9 +28,6 @@ import { AutoFocusContext } from "./autoFocus";
 import { Markdown } from "../Markdown";
 import { cx, IconButton, proseFieldProps, Spinner } from "../ui";
 import { SETTLE_MS, useSteadyPresses } from "../useSteadyPresses";
-
-export const DECLINED =
-  "The user declined to answer these questions and will reply in the chat instead.";
 
 /**
  * Whether the user is in another view (the Tasks view beside the chat) or types in a field: a question that
@@ -100,7 +97,7 @@ export function QuestionPrompt({
     if (!send && !decline) return;
     setBusy(true);
     try {
-      if (decline) await respond(item.requestId, { type: "deny", message: DECLINED });
+      if (decline) await respond(item.requestId, { type: "deny", message: QUESTIONS_DECLINED });
       else {
         const answers: Record<string, string> = {};
         questions.forEach((q, i) => {

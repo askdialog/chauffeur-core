@@ -1340,7 +1340,12 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
         | ChatEvent::AccountLost { .. }
         | ChatEvent::PermissionModeEffective { .. }
         | ChatEvent::ShellStarted { .. }
-        | ChatEvent::ShellEnded { .. } => return None,
+        | ChatEvent::ShellEnded { .. }
+        // What was answered to a question stays between the user and the agent.
+        | ChatEvent::UserMessage {
+            answers_to: Some(_),
+            ..
+        } => return None,
         ChatEvent::UserMessage {
             text,
             queued,
@@ -1359,6 +1364,7 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
             delegated_answer,
             merged_pr,
             conflicting_prs,
+            answers_to: None,
         },
         ChatEvent::ToolResult {
             tool_use_id,
@@ -1648,6 +1654,7 @@ mod tests {
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            answers_to: None,
         })))
         else {
             panic!()
@@ -1700,6 +1707,19 @@ mod tests {
             event_of(trimmed(&envelope(answered(Some(answers))))),
             answered(None)
         );
+        // Those that started the agent again after a restart.
+        let answer = ChatEvent::UserMessage {
+            text: "> Which key?\n\nhunter2".into(),
+            queued: false,
+            attachments: None,
+            message_id: None,
+            suggested_by: None,
+            delegated_answer: None,
+            merged_pr: None,
+            conflicting_prs: None,
+            answers_to: Some("q".into()),
+        };
+        assert!(trimmed(&envelope(answer)).is_none());
         let text = ChatEvent::AssistantText {
             message_id: "m".into(),
             text: "Here is the plan".into(),

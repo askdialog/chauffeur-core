@@ -16,6 +16,8 @@ pub(super) struct Delivery {
     pub sent: i64,
     /// An agent at work reads it at once (`send_now`), whenever it gets it.
     pub read_now: bool,
+    /// An answer to the question the agent was cut on (`answer_kept`): it goes before the rest.
+    pub answers: bool,
 }
 
 impl Delivery {
@@ -265,6 +267,7 @@ impl ChatManager {
                         text,
                         attachments,
                         message_id: Some(message_id),
+                        answers_to,
                         ..
                     },
                 ..
@@ -278,6 +281,7 @@ impl ChatManager {
                     since,
                     sent,
                     read_now: false,
+                    answers: answers_to.is_some(),
                 });
             }
             since = sent;
@@ -328,7 +332,8 @@ impl ChatManager {
     }
 
     /// Gives the agent the messages it did not get that `lost` names, then `message`, in the order
-    /// they were sent, each as it was, starting its session if needed.
+    /// they were sent but for an answer to its question, first, each as it was, starting its session
+    /// if needed.
     pub(super) async fn hand_over(
         &self,
         chat_id: &str,
@@ -367,6 +372,7 @@ impl ChatManager {
             Vec::new()
         });
         messages.extend(message);
+        messages.sort_by_key(|message| !message.answers);
         let mut repeated: Vec<&Delivery> = Vec::new();
         let mut alone = true;
         let mut waits = false;

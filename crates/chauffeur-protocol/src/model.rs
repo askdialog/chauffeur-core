@@ -682,6 +682,10 @@ pub struct QuestionOption {
     pub preview: Option<String>,
 }
 
+/// What the app refuses an agent's questions with when the user writes in the chat instead.
+pub const QUESTIONS_DECLINED: &str =
+    "The user declined to answer these questions and will reply in the chat instead.";
+
 /// The user's answer to a permission request or a question.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]

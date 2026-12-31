@@ -477,6 +477,8 @@ import type { WorktreeSetupsResult } from "./WorktreeSetupsResult";
 export const PROTOCOL_VERSION = 36;
 export const MIN_PROTOCOL_VERSION = 1;
 export const PEER_PROTOCOL_VERSION = 4;
+/** What the app refuses an agent's questions with when the user writes in the chat instead. */
+export const QUESTIONS_DECLINED = "The user declined to answer these questions and will reply in the chat instead.";
 
 /** Client → daemon methods (`ClientCall`): `[params, result]`. */
 export type ClientMethods = {

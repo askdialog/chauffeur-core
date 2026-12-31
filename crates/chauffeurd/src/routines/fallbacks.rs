@@ -339,6 +339,7 @@ pub(crate) fn taken_up(d: &Daemon, chat: &str) -> Result<bool> {
                     delegated_answer: None,
                     merged_pr: None,
                     conflicting_prs: None,
+                    answers_to: None,
                     ..
                 },
             ..
