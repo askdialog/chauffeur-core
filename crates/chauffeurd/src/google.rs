@@ -232,7 +232,9 @@ impl Client {
             ("code_challenge_method", "S256"),
             ("state", &state),
             ("access_type", "offline"),
-            ("prompt", "consent"),
+            // The user chooses: Google takes the only account the browser knows without asking.
+            // `consent` is what brings a refresh token.
+            ("prompt", "select_account consent"),
         ];
         if !self.hosted_domain.is_empty() {
             params.push(("hd", &self.hosted_domain));
@@ -346,6 +348,28 @@ mod tests {
                 assert!(!page.contains(loads), "{loads}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn google_asks_which_account_to_sign_in_with() {
+        let client = Client::from_settings(&OfficeSettings {
+            google_client_id: "id".into(),
+            google_client_secret: "secret".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut opened = String::new();
+        let signed_in = client
+            .sign_in(|url| {
+                opened = url;
+                Err(std::io::Error::other("no browser"))
+            })
+            .await;
+        assert!(signed_in.is_err());
+        assert!(
+            opened.contains("&prompt=select_account%20consent"),
+            "{opened}"
+        );
     }
 
     #[test]
