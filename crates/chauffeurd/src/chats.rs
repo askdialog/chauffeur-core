@@ -6074,11 +6074,7 @@ async fn delegate_choice(
     let (model, inherited, fast) = match named.filter(|_| agent == asked) {
         Some(model) => {
             let model = match listed(agent) {
-                Some(models) => {
-                    let (known, instead) = named_model(d, parent, agent, models, model)?;
-                    notice = instead;
-                    known.id.clone()
-                }
+                Some(models) => named_model(d, parent, agent, models, model)?,
                 None => model.to_string(),
             };
             (Some(model), None, false)
@@ -6112,17 +6108,16 @@ async fn delegate_choice(
     })
 }
 
-/// The model of `agent` a call names. An older one of its line is the agent's own idea unless the
-/// user wrote it to the parent or runs the parent on it: the newest takes its place, and the words
-/// say so.
-fn named_model<'a>(
+/// The id of the model of `agent` a call names. An older one of its line is most often the agent's
+/// own idea, from what it learned: it is refused, until the agent names it again having read why.
+fn named_model(
     d: &Daemon,
     parent: &ChatInfo,
     agent: AgentKind,
-    models: &'a [AgentModel],
+    models: &[AgentModel],
     model: &str,
-) -> Result<(&'a AgentModel, Option<String>)> {
-    use crate::models::{known_model, names, newer};
+) -> Result<String> {
+    use crate::models::{known_model, newer};
     let Some(known) = known_model(models, model) else {
         let current = models.iter().filter(|m| newer(models, m).is_none());
         let ids: Vec<&str> = current.map(|m| m.id.as_str()).collect();
@@ -6132,47 +6127,27 @@ fn named_model<'a>(
             ids.join(", ")
         )));
     };
-    let Some(newest) = newer(models, known) else {
-        return Ok((known, None));
-    };
-    let parents_own = parent
-        .model
-        .as_deref()
-        .filter(|_| parent.agent == agent)
-        .and_then(|own| known_model(models, own))
-        .is_some_and(|own| own.id == known.id);
-    if parents_own
-        || user_words(d, &parent.id)?
-            .iter()
-            .any(|text| names(text, known))
-    {
-        return Ok((known, None));
+    if let Some(newest) = newer(models, known) {
+        let why = format!("{} is an older model than {}", known.id, newest.id);
+        if !read_refusal(d, &parent.id, &why)? {
+            return Err(Error::BadRequest(format!(
+                "{why}: name the newer one, or a tier, and this one again only if the user asked for this very version"
+            )));
+        }
     }
-    let notice = format!(
-        "{} is an older model, which the user did not name in this chat: the task went to {} instead.",
-        known.name, newest.name
-    );
-    Ok((newest, Some(notice)))
+    Ok(known.id.clone())
 }
 
-/// What the user wrote in a chat, without the messages Chauffeur sends there itself.
-fn user_words(d: &Daemon, chat: &str) -> Result<Vec<String>> {
-    let sent = d.store.events_of_type_after(chat, "user_message", 0)?;
-    let own = |envelope: EventEnvelope| match envelope.event {
-        Event::Chat {
-            event:
-                ChatEvent::UserMessage {
-                    text,
-                    delegated_answer: None,
-                    merged_pr: None,
-                    conflicting_prs: None,
-                    ..
-                },
-            ..
-        } => Some(text),
-        _ => None,
-    };
-    Ok(sent.into_iter().filter_map(own).collect())
+/// Whether a chat's agent was answered these words since the user's last message. Not whether the
+/// call failed: an agent may keep a refused one as done.
+fn read_refusal(d: &Daemon, chat: &str, why: &str) -> Result<bool> {
+    let asked = d.chats.last_seq(chat, "user_message")?;
+    let results = d.store.events_of_type_after(chat, "tool_result", asked)?;
+    Ok(results.iter().any(|result| {
+        matches!(&result.event, Event::Chat {
+            event: ChatEvent::ToolResult { output, .. }, ..
+        } if output.contains(why))
+    }))
 }
 
 /// A tier's model of `agent`, with the effort and speed it comes with.

@@ -13885,63 +13885,61 @@ async fn a_delegated_chat_runs_on_its_parents_agent_and_model_and_a_review_on_th
     );
 }
 
-/// An agent that names an older model on its own, from what it learned, gets the newest of the same
-/// line and is told so; the user gets the one they wrote, or the one they run the parent on.
+/// An agent that names an older model on its own, from what it learned, is told of the newer one; it
+/// names it again, having read that, when the user asked for it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_delegated_chat_runs_on_an_older_model_only_when_the_user_named_it() {
+async fn a_delegated_chat_runs_on_an_older_model_only_once_its_parent_read_that_it_is() {
     use chauffeur_protocol::sidecar::ToolDelegateParams;
+    use chauffeurd::Error;
     let f = fixture(49586);
     let d = &f.daemon;
     d.chats
         .sidecar
         .use_binary(catalog_sidecar(&f.root, 10, true));
     let workspace = new_workspace(d, "older").await;
-    let parent = |agent, model: &str| {
-        d.chats.create(CreateChatParams {
-            workspace: workspace.clone(),
-            agent: Some(agent),
-            model: Some(model.into()),
-            ..Default::default()
-        })
-    };
-    let delegate = async |chat: &str, model: &str| {
+    let parent = new_chat(d, &workspace).await.id;
+    let delegate = async |model: &str| {
         let task = ToolDelegateParams {
-            chat_id: chat.into(),
+            chat_id: parent.clone(),
             prompt: "Look at repo-a".into(),
             model: Some(model.into()),
             ..Default::default()
         };
-        let started = d.chats.tool_delegate(task).await.unwrap();
-        (started.model.unwrap(), started.notice)
+        let started = d.chats.tool_delegate(task).await?;
+        Ok::<_, Error>(started.model.unwrap())
     };
-    let says = |chat: &str, text: &str, answer: Option<serde_json::Value>| {
-        let mut said = serde_json::json!({ "type": "user_message", "text": text, "queued": false });
-        if let Some(answer) = answer {
-            said["delegated_answer"] = answer;
-        }
-        let said = serde_json::from_value(said).unwrap();
-        d.events.chat(&workspace, chat, said);
+    let refusal = async || match delegate("gpt-6.2-astra").await {
+        Err(Error::BadRequest(why)) => why,
+        other => panic!("{other:?}"),
     };
+    let logs = |event: serde_json::Value| {
+        d.events
+            .chat(&workspace, &parent, serde_json::from_value(event).unwrap());
+    };
+    let message =
+        serde_json::json!({ "type": "user_message", "text": "Ask Astra", "queued": false });
+    let user = || logs(message.clone());
 
-    let claude = parent(AgentKind::Claude, "opus").await.unwrap().id;
-    let why = "gpt-6.2-astra is an older model, which the user did not name in this chat: \
-               the task went to gpt-6.3-astra instead.";
-    let moved = ("gpt-6.3-astra".to_string(), Some(why.to_string()));
-    says(&claude, "Have Astra review it", None);
-    assert_eq!(delegate(&claude, "gpt-6.2-astra").await, moved);
-    // Another chat's answer is not the user's word.
-    let answer = serde_json::json!({ "chat": "c", "agent": "codex" });
-    says(&claude, "Reviewed on GPT-6.2 Astra", Some(answer));
-    assert_eq!(delegate(&claude, "gpt-6.2-astra").await, moved);
-    says(&claude, "Use astra 6.2 for this one", None);
-    let kept = ("gpt-6.2-astra".to_string(), None);
-    assert_eq!(delegate(&claude, "gpt-6.2-astra").await, kept);
+    user();
+    let why = refusal().await;
+    assert!(
+        why.starts_with("gpt-6.2-astra is an older model than gpt-6.3-astra: "),
+        "{why}"
+    );
+    // Another call that left with the first one: the agent has not read why yet.
+    assert_eq!(refusal().await, why);
+    logs(serde_json::json!({
+        "type": "tool_result", "tool_use_id": "t", "is_error": true,
+        "output": format!("Chauffeur could not give the task to a delegated chat: {why}"),
+    }));
+    assert_eq!(delegate("gpt-6.2-astra").await.unwrap(), "gpt-6.2-astra");
+    // What the user says next may not be about that model.
+    user();
+    assert_eq!(refusal().await, why);
 
-    let codex = parent(AgentKind::Codex, "gpt-6.2-astra").await.unwrap().id;
-    assert_eq!(delegate(&codex, "gpt-6.2-astra").await, kept);
-    // The full id of a model the catalog has under a shorter one.
-    let opus = ("opus".to_string(), None);
-    assert_eq!(delegate(&codex, "claude-opus-5-5").await, opus);
+    // The newest of its line needs nothing, by its full id too.
+    assert_eq!(delegate("gpt-6.3-astra").await.unwrap(), "gpt-6.3-astra");
+    assert_eq!(delegate("claude-opus-5-5").await.unwrap(), "opus");
 }
 
 /// The model of a chat delegated to Codex on the strongest tier, its fake catalog changed by `edit`.
