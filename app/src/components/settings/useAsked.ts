@@ -17,8 +17,8 @@ export function learn(question: string, answer: unknown) {
 }
 
 /**
- * What `ask` answers to `question`, asked as what shows it opens, then every `every` ms if given; null when there is
- * nothing to ask.
+ * What `ask` answers to `question`, asked as what shows it opens, then again `every` ms after each answer if given;
+ * null when there is nothing to ask.
  */
 export function useAsked<T>(question: string, ask: (() => Promise<T>) | null, every?: number): Asked<T> {
   const last = () => (ask && (known.get(question) as T | undefined)) ?? null;
@@ -27,21 +27,23 @@ export function useAsked<T>(question: string, ask: (() => Promise<T>) | null, ev
   const [times, setTimes] = useState(1);
   useEffect(() => {
     let left = false;
-    const hear = (next: T | null) => {
+    let next: ReturnType<typeof setTimeout> | undefined;
+    const hear = (heard: T | null) => {
       // Asked before the page closed, or before what it is about changed: another answer may be in.
       if (left) return;
-      learn(question, next);
-      setAnswer(next);
-      setSilent(next === null);
+      learn(question, heard);
+      setAnswer(heard);
+      setSilent(heard === null);
+      // One at a time: they would pile up while the daemon is away.
+      if (every) next = setTimeout(asks, every);
     };
+    const asks = () => void ask?.().then(hear, () => hear(null));
     setAnswer(last());
     setSilent(false);
-    const asks = () => void ask?.().then(hear, () => hear(null));
     asks();
-    const timer = every && setInterval(asks, every);
     return () => {
       left = true;
-      if (timer) clearInterval(timer);
+      clearTimeout(next);
     };
   }, [question, ask === null, times]);
   return { answer, waits: !ask || answer ? null : silent ? "silent" : "asking", again: () => setTimes(times + 1) };
