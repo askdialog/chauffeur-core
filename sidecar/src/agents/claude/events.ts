@@ -96,6 +96,8 @@ export class ClaudeEventMapper {
   private lastMessage: string | undefined;
   /** The main thread's last message in the turn is Claude's own: an API error comes as one too, marked. */
   private answered = false;
+  /** What Claude said last in the turn, its errors left out. */
+  private answer: string | undefined;
   /** The error the main thread's last message in the turn tells of. */
   private lastError: SDKAssistantMessage["error"];
   /** Its words, held until the turn's end gives them as why it failed: Claude Code's, not the agent's answer. */
@@ -142,6 +144,7 @@ export class ClaudeEventMapper {
             this.errorText = this.mapAssistant(message);
             return [];
           }
+          for (const block of message.message.content) if (block.type === "text") this.answer = block.text;
         }
         return this.mapAssistant(message);
       case "user":
@@ -403,12 +406,13 @@ export class ClaudeEventMapper {
       cost_usd: Number.isFinite(result.total_cost_usd) ? result.total_cost_usd : null,
       ...withSessionTokens(result),
       context_tokens: this.contextTokens(result),
-      error: outcome === "error" ? resultError(result) : null,
+      error: outcome === "error" ? resultError(result, this.answer) : null,
       ...(forkPoint ? { fork_point: forkPoint } : {}),
       ...(unavailable ? { unavailable } : {}),
     };
     this.lastMessage = undefined;
     this.answered = false;
+    this.answer = undefined;
     this.lastError = undefined;
     this.streaming.clear();
     this.streamedBlocks.clear();
@@ -503,8 +507,13 @@ function modelUnavailable(error: SDKAssistantMessage["error"], result: SDKResult
   }
 }
 
-function resultError(result: SDKResultMessage): string {
-  if (result.subtype === "success") return result.result || "Claude ended the turn with an error";
+function resultError(result: SDKResultMessage, answer: string | undefined): string {
+  if (result.subtype === "success") {
+    // Flagged as failed on Claude's own answer, whose words are not why.
+    const why = result.result.trim() === answer?.trim() ? "" : result.result;
+    const reason = result.terminal_reason && result.terminal_reason !== "completed" ? ` (${result.terminal_reason})` : "";
+    return why || `Claude ended the turn with an error${reason}`;
+  }
   if (result.errors.length > 0) return result.errors.join("\n");
   switch (result.subtype) {
     case "error_max_turns":

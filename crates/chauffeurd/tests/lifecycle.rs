@@ -7522,7 +7522,8 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
             model: None,
         },
     );
-    let fails_on = |error: &str, unavailable: Option<ModelUnavailable>| {
+    let fails = |error: &str, unavailable: Option<ModelUnavailable>| {
+        d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
         d.chats.on_event(
             &chat.id,
             ChatEvent::TurnEnded {
@@ -7541,10 +7542,6 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
                 unavailable,
             },
         );
-    };
-    let fails = |error: &str, unavailable: Option<ModelUnavailable>| {
-        d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
-        fails_on(error, unavailable);
     };
     let ends = |error: &str| fails(error, None);
     let resumes = || {
@@ -7599,6 +7596,13 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
 
     // After a new message of the user's that failed in turn, it resumes again.
     d.chats.send(&chat.id, "continue").await.unwrap();
+    // As the versions before kept such an error: said by the agent too.
+    let said = ChatEvent::AssistantText {
+        message_id: "error".into(),
+        text: down.into(),
+        parent_tool_use_id: None,
+    };
+    d.chats.on_event(&chat.id, said);
     ends(down);
     assert_eq!(d.chats.resume_failed_turns().unwrap(), 1);
     eventually("the turn to resume again", || resumes() == 2).await;
@@ -7616,18 +7620,6 @@ async fn a_turn_that_failed_on_the_network_resumes_when_the_user_is_back_once() 
         fails("API Error: Request timed out", Some(why));
         assert_eq!(d.chats.resume_failed_turns().unwrap(), 0);
     }
-
-    // Nor is an answer of the agent's own an error, whatever it speaks of.
-    let answer = "API Error: Connection error. I would retry that request twice.";
-    d.chats.on_event(&chat.id, ChatEvent::TurnStarted);
-    let said = ChatEvent::AssistantText {
-        message_id: "answer".into(),
-        text: answer.into(),
-        parent_tool_use_id: None,
-    };
-    d.chats.on_event(&chat.id, said);
-    fails_on(answer, None);
-    assert_eq!(d.chats.resume_failed_turns().unwrap(), 0);
 
     // A fork leaves the turn it copied to its original.
     ends(down);
@@ -7740,11 +7732,13 @@ async fn a_slide_comment_is_answered_by_the_turn_that_was_done_with_it() {
     turn(None, TurnOutcome::Error, Some("API Error: 529 Overloaded"));
     turn(Some("Shortened it."), TurnOutcome::Success, None);
     answered("Shortened it.").await;
-    // One the user stopped, then asked for something else, has no answer.
-    asks().await;
-    turn(Some("Let me see."), TurnOutcome::Interrupted, None);
-    d.chats.send(&chat.id, "Rename the deck.").await.unwrap();
-    turn(Some("Renamed it."), TurnOutcome::Success, None);
+    // One that failed or was stopped, then the user asked for something else, has no answer.
+    for outcome in [TurnOutcome::Error, TurnOutcome::Interrupted] {
+        asks().await;
+        turn(Some("Let me see."), outcome, None);
+        d.chats.send(&chat.id, "Rename the deck.").await.unwrap();
+        turn(Some("Renamed it."), TurnOutcome::Success, None);
+    }
     asks().await;
     turn(Some("Cut a line."), TurnOutcome::Success, None);
     answered("Cut a line.").await;

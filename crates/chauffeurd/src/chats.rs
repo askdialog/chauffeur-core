@@ -2696,16 +2696,29 @@ impl ChatManager {
         });
     }
 
-    /// The user's messages of a chat's last turn, and of those that failed just before it, which it
-    /// goes on with; at most `FAILED_BEFORE` of them.
+    /// The user's messages a chat's last turn answers: its own, or those of the failed turn before it
+    /// when it has none, which Chauffeur had it go on with.
     fn turn_messages(&self, chat_id: &str) -> Vec<String> {
-        const FAILED_BEFORE: usize = 20;
         let d = self.d();
         let ends = d
             .store
-            .last_events_of_type(chat_id, "turn_ended", FAILED_BEFORE as u32 + 2)
+            .last_events_of_type(chat_id, "turn_ended", 3)
             .unwrap_or_default();
-        let failed = |end: &&EventEnvelope| {
+        let since = |end: Option<&EventEnvelope>| -> Vec<String> {
+            let seq = end.and_then(|end| end.seq).unwrap_or(0);
+            let sent = d.store.events_of_type_after(chat_id, "user_message", seq);
+            let sent = sent.unwrap_or_default().into_iter();
+            sent.filter_map(|envelope| match envelope.event {
+                Event::Chat {
+                    event: ChatEvent::UserMessage { text, .. },
+                    ..
+                } => Some(text),
+                _ => None,
+            })
+            .collect()
+        };
+        let before = ends.get(1);
+        let failed = before.is_some_and(|end| {
             matches!(
                 &end.event,
                 Event::Chat {
@@ -2716,22 +2729,12 @@ impl ChatManager {
                     ..
                 }
             )
-        };
-        let failed = ends.iter().skip(1).take(FAILED_BEFORE).take_while(failed);
-        let since = ends.get(1 + failed.count()).and_then(|end| end.seq);
-        let since = since.unwrap_or(0);
-        d.store
-            .events_of_type_after(chat_id, "user_message", since)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|envelope| match envelope.event {
-                Event::Chat {
-                    event: ChatEvent::UserMessage { text, .. },
-                    ..
-                } => Some(text),
-                _ => None,
-            })
-            .collect()
+        });
+        let own = since(before);
+        if own.is_empty() && failed {
+            return since(ends.get(2));
+        }
+        own
     }
 
     /// The agent said which permission mode it runs in: clients see it on the chat.
@@ -3382,10 +3385,6 @@ impl ChatManager {
                 else {
                     continue;
                 };
-                if let Err(error) = d.store.kv_set(&turn.key, &turn.asked.to_string()) {
-                    tracing::warn!(%error, chat = turn.chat.id, "could not keep a failed turn's resume");
-                    continue;
-                }
                 d.chats.resume_failed_turn(turn);
             }
         });
@@ -3428,14 +3427,10 @@ impl ChatManager {
         else {
             return Ok(None);
         };
-        // What its agent names comes before what its words look like, and an answer of its own,
-        // which a turn may fail on all the same, names no error.
+        // What its agent names comes before what its words look like.
         let passing = match unavailable {
             Some(why) => why == ModelUnavailable::Overloaded,
-            None => {
-                let said = self.turn_text(&chat.id)?;
-                is_retryable(&error) && said.is_none_or(|said| said.trim() != error.trim())
-            }
+            None => is_retryable(&error),
         };
         let asked = self.last_seq(&chat.id, "user_message")?;
         let ended = seq.unwrap_or(0);
@@ -3504,12 +3499,15 @@ impl ChatManager {
         *self.apis_down_override.lock().unwrap() = Some(agents.to_vec());
     }
 
-    /// Whether a chat is where its failed turn left it: open, idle, without a word of the user's since.
+    /// Whether a chat is where its failed turn left it: open, idle, without a word of the user's
+    /// since, and not resumed yet.
     fn still_failed(&self, turn: &FailedTurn) -> Result<bool> {
+        let d = self.d();
         let chat = self.current(&turn.chat.id)?;
         Ok(!chat.closed
             && chat.status == ChatStatus::Idle
-            && self.d().settings.get().resume_interrupted_turns
+            && d.settings.get().resume_interrupted_turns
+            && d.store.kv_get(&turn.key)?.as_deref() != Some(&turn.asked.to_string())
             && self.last_seq(&chat.id, "user_message")? == turn.asked
             && self.last_seq(&chat.id, "turn_ended")? == turn.ended)
     }
@@ -3533,6 +3531,7 @@ impl ChatManager {
                 if !d.chats.still_failed(&turn)? {
                     return Ok(());
                 }
+                d.store.kv_set(&turn.key, &turn.asked.to_string())?;
                 let why = &turn.error;
                 d.chats.notice(
                     &chat,

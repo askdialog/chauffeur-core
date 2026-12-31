@@ -164,7 +164,10 @@ describe("mapping fabricated messages", () => {
     for (const named of [{ api_error_status: 529 }, { terminal_reason: "blocking_limit" }, { terminal_reason: "api_error" }]) {
       const mapper = new ClaudeEventMapper();
       mapper.map(sdk.text("m1", "All done."));
-      expect(mapper.map(sdk.result({ is_error: true, stop_reason: "end_turn", result: "All done.", ...named }))[0]).toMatchObject({ outcome: "error" });
+      const [ended] = mapper.map(sdk.result({ is_error: true, stop_reason: "end_turn", result: "All done.", ...named }));
+      // The answer is in the chat: its words are not why.
+      const reason = named.terminal_reason ? ` (${named.terminal_reason})` : "";
+      expect(ended).toMatchObject({ outcome: "error", error: `Claude ended the turn with an error${reason}` });
     }
   });
 
