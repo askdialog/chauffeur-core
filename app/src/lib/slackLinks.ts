@@ -1,4 +1,4 @@
-import type { SlackContext } from "@chauffeur/protocol";
+import type { SlackContext, SlackDelivery } from "@chauffeur/protocol";
 import { isTauri } from "./native";
 import { errorMessage } from "./rpc";
 
@@ -83,7 +83,7 @@ export const SLACK_OUTAGE_GRACE = 60_000;
  * load once per message; says after each answer whether the desktop's session is over. In French,
  * as the integration's settings are. */
 export function slackDesktopReceiver(
-  receive: (ack: string | null) => Promise<{ link: string | null; signed_out: boolean; unanswered?: boolean }>,
+  receive: (ack: string | null) => Promise<SlackDelivery>,
   read: (link: string) => Promise<SlackContext>,
   prefill: (prompt: string) => void,
   focus: () => Promise<void>,

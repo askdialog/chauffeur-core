@@ -69,12 +69,12 @@ domTest("a toast stays where it is while one writes, until the message reaches i
   const { toast, useToasts } = await import("@/state/toasts");
   const lines: Record<string, Lines> = { form: [440, 560] };
   const measured = layOut(lines);
-  // The DOM of the tests lays nothing out: it is told of the field's new size.
-  let grew = () => {};
+  // The DOM of the tests lays nothing out: what watches the field is told of its new size.
+  const watching = new Map<Element, () => void>();
   globalThis.ResizeObserver = class {
-    constructor(callback: () => void) { grew = callback; }
-    observe() {}
-    disconnect() {}
+    constructor(private readonly callback: () => void) {}
+    observe(element: Element) { watching.set(element, this.callback); }
+    disconnect() { watching.clear(); }
   } as never;
   useToasts.setState({ toasts: [] });
   await render(<><Toasts /><form data-keep-clear><div contentEditable /></form></>);
@@ -83,7 +83,7 @@ domTest("a toast stays where it is while one writes, until the message reaches i
   const write = async (top: number) => {
     const before = measured();
     lines.form = [top, 560];
-    grew();
+    watching.get(document.querySelector("form")!)?.();
     await until(() => measured() > before);
   };
   const above = `${560 - 440 + 8 + FOUR_LINES}px`;

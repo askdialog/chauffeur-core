@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
+import type { SlackDelivery } from "@chauffeur/protocol";
 import { slackLinkReceiver } from "./slackLinks";
+
+const NOTHING: SlackDelivery = { link: null, signed_out: false, unanswered: false };
 
 test("startup and live links import once, in order, without submitting any workspace", async () => {
   const batches = [["first"], ["first", "second"]];
@@ -52,7 +55,7 @@ test("direct delivery retries lost acknowledgements without duplicating the draf
   const poll = slackDesktopReceiver(async (ack) => {
     acknowledgements.push(ack);
     if (++attempts === 2) throw new Error("Lost response");
-    return { link: `chauffeur://slack/${token}?scope=thread`, signed_out: false };
+    return { ...NOTHING, link: `chauffeur://slack/${token}?scope=thread` };
   }, async () => ({ prompt: "The thread", warning: null }), text => prompts.push(text),
   async () => { focuses++; }, () => {}, () => {});
   await poll(); await poll(); await poll();
@@ -70,7 +73,7 @@ test("failed direct imports stay unacknowledged until their context has loaded",
   const reports: string[] = [];
   const poll = slackDesktopReceiver(async ack => {
     acknowledgements.push(ack);
-    return { link: ack ? null : `chauffeur://slack/${token}?scope=thread`, signed_out: false };
+    return { ...NOTHING, link: ack ? null : `chauffeur://slack/${token}?scope=thread` };
   }, async () => {
     if (++reads === 1) throw new Error("Offline");
     return { prompt: "Message only", warning: "Thread unavailable" };
@@ -88,7 +91,7 @@ test("an outage of the Slack imports service is reported only once it lasts a mi
   const reports: string[] = [];
   const poll = slackDesktopReceiver(async () => {
     if (down) throw new Error("Offline");
-    return { link: null, signed_out: false };
+    return NOTHING;
   }, async () => ({ prompt: "", warning: null }), () => {}, async () => {}, message => reports.push(message), () => {}, () => clock);
   // Waking from sleep: a few failed polls, then the network is back.
   await poll(); clock = SLACK_OUTAGE_GRACE - 1; await poll();
@@ -112,7 +115,7 @@ test("background imports stay silent offline and restart the outage timer on rec
     attempts++;
     if (attempts === 2) online = false;
     if (attempts <= 4) throw new Error("Service unreachable");
-    return { link: `chauffeur://slack/${token}?scope=message`, signed_out: false };
+    return { ...NOTHING, link: `chauffeur://slack/${token}?scope=message` };
   }, async () => ({ prompt: "Slack message", warning: null }), prompt => prompts.push(prompt),
   async () => {}, message => reports.push(message), () => {}, () => clock, () => online);
 
@@ -138,7 +141,7 @@ test("background imports stay silent offline and restart the outage timer on rec
 test("a Slack message that keeps failing to load is reported once", async () => {
   const { slackDesktopReceiver } = await import("./slackLinks");
   const reports: string[] = [];
-  const poll = slackDesktopReceiver(async () => ({ link: `chauffeur://slack/${"c".repeat(43)}?scope=message`, signed_out: false }),
+  const poll = slackDesktopReceiver(async () => ({ ...NOTHING, link: `chauffeur://slack/${"c".repeat(43)}?scope=message` }),
     async () => { throw new Error("Expired"); }, () => {}, async () => {}, message => reports.push(message), () => {});
   await poll(); await poll(); await poll();
   expect(reports).toEqual(["Impossible d’ouvrir le message Slack : Expired"]);
@@ -152,7 +155,7 @@ test("a session that is over is said after each answer, and no longer once signe
     const signed_out = answers.shift();
     // The service out of reach says nothing of the session.
     if (signed_out == null) throw new Error("Offline");
-    return { link: null, signed_out };
+    return { ...NOTHING, signed_out };
   }, async () => ({ prompt: "", warning: null }), () => {}, async () => {}, () => {}, over => said.push(over));
   await poll(); await poll(); await poll(); await poll();
   expect(said).toEqual([true, true, false]);
@@ -167,7 +170,7 @@ test("a service that gives no answer is never said to be down, nor hides that it
   const poll = slackDesktopReceiver(async () => {
     const answer = answers.shift();
     if (answer === "error") throw new Error("Service down");
-    return { link: null, signed_out: answer === "signed out", unanswered: answer === "none" };
+    return { ...NOTHING, signed_out: answer === "signed out", unanswered: answer === "none" };
   }, async () => ({ prompt: "", warning: null }), () => {}, async () => {}, message => reports.push(message), over => said.push(over), () => clock, () => true);
   const polls = async (...next: typeof answers) => {
     answers.push(...next);
