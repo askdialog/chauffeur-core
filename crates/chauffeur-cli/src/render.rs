@@ -786,12 +786,20 @@ pub fn process_line(p: &ProcessInfo) -> String {
 /// ```
 pub fn added_worktrees(made: &crate::AddedWorktrees, group: &str) -> String {
     let mut out = made.added.path.clone();
+    let of = |repo: &String| made.setups.iter().find(|s| s.repo.as_ref() == Some(repo));
+    let added = |repo: &String| made.added.worktrees.iter().any(|t| t.repo == *repo);
+    // The group's other folders, whose setup runs again with these.
+    for setup in &made.setups {
+        if let Some(repo) = setup.repo.as_ref().filter(|repo| !added(repo))
+            && (setup.running || setup.exit_code != Some(0))
+        {
+            let (said, state) = setup_state(setup, Some(group));
+            out.push_str(&format!("{said}\n  {repo}  {state}"));
+        }
+    }
     for t in &made.added.worktrees {
-        let setup = made
-            .setups
-            .iter()
-            .find(|s| s.repo.as_ref() == Some(&t.repo));
-        let (said, state) = setup.map_or_else(Default::default, |s| setup_state(s, Some(group)));
+        let (said, state) =
+            of(&t.repo).map_or_else(Default::default, |s| setup_state(s, Some(group)));
         out.push_str(&format!("{said}\n  {}  {}  [{}]", t.repo, t.path, t.branch));
         if !state.is_empty() {
             out.push_str(&format!("  {state}"));
@@ -1668,6 +1676,19 @@ mod tests {
             told(vec![failed.clone()]),
             format!(
                 "\n    no space left{folder}  its setup failed (exit 1): `bun install`. Put right what stopped it, then `chauffeur worktree setup fix --again`"
+            )
+        );
+        // Another repo's folder of the group, opened before: said when there is something to say.
+        let other = |exit_code: i32| {
+            setup(
+                serde_json::json!({"repo": "api", "name": "setup api (fix)", "exit_code": exit_code}),
+            )
+        };
+        assert_eq!(told(vec![other(0)]), folder);
+        assert_eq!(
+            told(vec![other(2)]),
+            format!(
+                "\n  api  its setup failed (exit 2): `bun install`. Put right what stopped it, then `chauffeur worktree setup fix --again`{folder}"
             )
         );
         // The workspace's own folders have no name to give.

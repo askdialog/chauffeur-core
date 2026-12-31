@@ -27697,7 +27697,13 @@ async fn a_setup_that_fails_in_an_agents_own_folder_is_not_told_to_the_user() {
         name: Some("fix-api".into()),
         branch: None,
     });
-    again.await.unwrap();
+    let again = again.await.unwrap();
+    assert_eq!(setups(d, Some("fix-api")).1, []);
+    // Nor what an older version kept of it.
+    let older = "INSERT INTO failed_setups VALUES ('old', ?1, ?2, 'repo-b', 'setup repo-b (fix-api)', 'false', 1, '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:01.000Z', '')";
+    d.store
+        .with(|c| c.execute(older, [&ws.id, &again.worktrees[0].path]))
+        .unwrap();
     assert_eq!(setups(d, Some("fix-api")).1, []);
 }
 
