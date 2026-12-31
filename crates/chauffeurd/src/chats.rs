@@ -17,8 +17,8 @@ use chauffeur_protocol::events::{
     RegistryEvent, RoutineNotification, TaskKind, TaskStatus, TurnRemedy,
 };
 use chauffeur_protocol::model::{
-    AgentKind, AgentModels, Attachment, BriefState, ChatInfo, ChatKind, ChatProgress, ChatStatus,
-    DesignBrief, ImageInput, LoadoutEntry, McpServer, PermissionMode, QueuedMessage,
+    AgentKind, AgentModel, AgentModels, Attachment, BriefState, ChatInfo, ChatKind, ChatProgress,
+    ChatStatus, DesignBrief, ImageInput, LoadoutEntry, McpServer, PermissionMode, QueuedMessage,
     RequestResponse, SendMode, SlashCommand, TurnOutcome, UndeliveredMessage, WorkspaceInfo,
     WorkspaceState, WorktreeOrigin,
 };
@@ -6073,17 +6073,15 @@ async fn delegate_choice(
     }
     let (model, inherited, fast) = match named.filter(|_| agent == asked) {
         Some(model) => {
-            if let Some(models) = listed(agent)
-                && !models.iter().any(|known| known.id == model)
-            {
-                let ids: Vec<&str> = models.iter().map(|known| known.id.as_str()).collect();
-                return Err(Error::BadRequest(format!(
-                    "{} has no model {model}: pick a tier instead, or one of {}",
-                    agent_name(agent),
-                    ids.join(", ")
-                )));
-            }
-            (Some(model.to_string()), None, false)
+            let model = match listed(agent) {
+                Some(models) => {
+                    let (known, instead) = named_model(d, parent, agent, models, model)?;
+                    notice = instead;
+                    known.id.clone()
+                }
+                None => model.to_string(),
+            };
+            (Some(model), None, false)
         }
         None => tier_choice(d, parent, agent, params.tier.unwrap_or_default()).await?,
     };
@@ -6114,6 +6112,69 @@ async fn delegate_choice(
     })
 }
 
+/// The model of `agent` a call names. An older one of its line is the agent's own idea unless the
+/// user wrote it to the parent or runs the parent on it: the newest takes its place, and the words
+/// say so.
+fn named_model<'a>(
+    d: &Daemon,
+    parent: &ChatInfo,
+    agent: AgentKind,
+    models: &'a [AgentModel],
+    model: &str,
+) -> Result<(&'a AgentModel, Option<String>)> {
+    use crate::models::{known_model, names, newer};
+    let Some(known) = known_model(models, model) else {
+        let current = models.iter().filter(|m| newer(models, m).is_none());
+        let ids: Vec<&str> = current.map(|m| m.id.as_str()).collect();
+        return Err(Error::BadRequest(format!(
+            "{} has no model {model}: pick a tier instead, or one of {}",
+            agent_name(agent),
+            ids.join(", ")
+        )));
+    };
+    let Some(newest) = newer(models, known) else {
+        return Ok((known, None));
+    };
+    let parents_own = parent
+        .model
+        .as_deref()
+        .filter(|_| parent.agent == agent)
+        .and_then(|own| known_model(models, own))
+        .is_some_and(|own| own.id == known.id);
+    if parents_own
+        || user_words(d, &parent.id)?
+            .iter()
+            .any(|text| names(text, known))
+    {
+        return Ok((known, None));
+    }
+    let notice = format!(
+        "{} is an older model, which the user did not name in this chat: the task went to {} instead.",
+        known.name, newest.name
+    );
+    Ok((newest, Some(notice)))
+}
+
+/// What the user wrote in a chat, without the messages Chauffeur sends there itself.
+fn user_words(d: &Daemon, chat: &str) -> Result<Vec<String>> {
+    let sent = d.store.events_of_type_after(chat, "user_message", 0)?;
+    let own = |envelope: EventEnvelope| match envelope.event {
+        Event::Chat {
+            event:
+                ChatEvent::UserMessage {
+                    text,
+                    delegated_answer: None,
+                    merged_pr: None,
+                    conflicting_prs: None,
+                    ..
+                },
+            ..
+        } => Some(text),
+        _ => None,
+    };
+    Ok(sent.into_iter().filter_map(own).collect())
+}
+
 /// A tier's model of `agent`, with the effort and speed it comes with.
 async fn tier_choice(
     d: &Arc<Daemon>,
@@ -6137,14 +6198,14 @@ async fn tier_choice(
     Ok((model, choice.effort, choice.fast))
 }
 
-/// The agent whose catalog lists `model`; a local model is Codex's.
+/// The agent whose catalog has `model`; a local model is Codex's.
 fn model_owner(catalogs: &[AgentModels], model: &str) -> Option<AgentKind> {
     if crate::ollama::is_local(model) {
         return Some(AgentKind::Codex);
     }
     catalogs
         .iter()
-        .find(|catalog| catalog.models.iter().any(|known| known.id == model))
+        .find(|catalog| crate::models::known_model(&catalog.models, model).is_some())
         .map(|catalog| catalog.agent)
 }
 

@@ -1,7 +1,7 @@
 //! The agents' model catalogs, asked of the sidecar and cached: listing starts an agent process.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use chauffeur_protocol::client::ChildModelRule;
@@ -214,7 +214,7 @@ impl ModelCatalog {
 }
 
 /// An agent's model, by its catalog id before the one it resolves to; its default for an empty id.
-fn known_model<'a>(catalog: &'a [AgentModel], id: &str) -> Option<&'a AgentModel> {
+pub(crate) fn known_model<'a>(catalog: &'a [AgentModel], id: &str) -> Option<&'a AgentModel> {
     if id.is_empty() {
         return catalog.iter().find(|m| m.is_default);
     }
@@ -239,6 +239,85 @@ pub(crate) fn not_offered(agent: AgentKind, model: &str) -> String {
 
 fn resolved_model<'a>(catalog: &'a [AgentModel], id: &'a str) -> &'a str {
     known_model(catalog, id).map_or(id, |m| m.resolved.as_deref().unwrap_or(&m.id))
+}
+
+/// What a text says of models: its words, and the version numbers among them.
+#[derive(PartialEq)]
+enum Part {
+    Word(String),
+    /// Without its last zeros: 4.0 is 4.
+    Version(Vec<u32>),
+}
+
+/// "GPT-6.1 Sol" is gpt, 6.1, sol. A number of four digits or more is a date, not a version's.
+fn parts(text: &str) -> Vec<Part> {
+    static PARTS: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"[a-z]+|\d+(?:[.-]\d+)*").expect("valid regex"));
+    let text = text.to_lowercase();
+    let part = |found: regex::Match| {
+        let found = found.as_str();
+        if found.starts_with(|first: char| first.is_ascii_lowercase()) {
+            return Some(Part::Word(found.to_string()));
+        }
+        let mut version: Vec<u32> = found
+            .split(['.', '-'])
+            .filter(|number| number.len() < 4)
+            .filter_map(|number| number.parse().ok())
+            .collect();
+        while version.len() > 1 && version.last() == Some(&0) {
+            version.pop();
+        }
+        (!version.is_empty()).then_some(Part::Version(version))
+    };
+    PARTS.find_iter(&text).filter_map(part).collect()
+}
+
+/// The line a model belongs to and its version there: `claude-opus-5-6` is 5.6 of claude and opus.
+/// None for a local model, or for one that says no version.
+fn lineage(model: &AgentModel) -> Option<(Vec<String>, Vec<u32>)> {
+    if crate::ollama::is_local(&model.id) {
+        return None;
+    }
+    let id = model.resolved.as_deref().unwrap_or(&model.id);
+    // A context window ("[1m]") is no version.
+    let id = id.split('[').next().unwrap_or(id);
+    let (mut line, mut version) = (Vec::new(), Vec::new());
+    for part in parts(id) {
+        match part {
+            Part::Word(word) => line.push(word),
+            Part::Version(numbers) => version.extend(numbers),
+        }
+    }
+    (!version.is_empty()).then_some((line, version))
+}
+
+/// The newest model of its line, when this one is older: Opus 5.6 for Opus 5.5.
+pub(crate) fn newer<'a>(models: &'a [AgentModel], model: &AgentModel) -> Option<&'a AgentModel> {
+    let (line, version) = lineage(model)?;
+    // Of two that are the same version, `max_by` keeps the last: the first the agent lists here.
+    let (newest, found) = models
+        .iter()
+        .rev()
+        .filter_map(|other| {
+            let (words, version) = lineage(other)?;
+            (words == line).then_some((version, other))
+        })
+        .max_by(|(one, _), (other, _)| one.cmp(other))?;
+    (newest > version).then_some(found)
+}
+
+/// Whether a text names this very version of a model: its number beside a word of its id ("Sol 6.1",
+/// "opus5.5", "gpt-6.1-sol").
+pub(crate) fn names(text: &str, model: &AgentModel) -> bool {
+    let Some((line, version)) = lineage(model) else {
+        return false;
+    };
+    let version = Part::Version(version);
+    let of_line = |part: &Part| matches!(part, Part::Word(word) if line.contains(word));
+    parts(text).windows(2).any(|pair| match pair {
+        [one, other] => (*one == version && of_line(other)) || (of_line(one) && *other == version),
+        _ => false,
+    })
 }
 
 /// The models of a tier, by their id in the agent's catalog, the newest first. Kept by hand: the
@@ -268,4 +347,104 @@ pub fn set_loadout(daemon: &Daemon, entries: &[LoadoutEntry]) -> Result<()> {
     daemon
         .store
         .kv_set(LOADOUT_KEY, &serde_json::to_string(entries)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A catalog as an agent lists it: each model's id, and the one it resolves to when it says.
+    fn catalog(models: &[(&str, Option<&str>)]) -> Vec<AgentModel> {
+        let model = |(id, resolved): &(&str, Option<&str>)| AgentModel {
+            id: id.to_string(),
+            resolved: resolved.map(str::to_string),
+            name: id.to_string(),
+            description: String::new(),
+            efforts: Vec::new(),
+            default_effort: None,
+            supports_fast: false,
+            is_default: false,
+        };
+        models.iter().map(model).collect()
+    }
+
+    fn agents() -> Vec<AgentModel> {
+        catalog(&[
+            ("opus", Some("claude-opus-5-6")),
+            ("fable[1m]", Some("claude-fable-5-2")),
+            ("haiku", Some("claude-haiku-5-5")),
+            ("claude-opus-5-6", Some("claude-opus-5-6")),
+            ("claude-opus-5-5", None),
+            ("claude-opus-5", None),
+            ("claude-fable-5-1[1m]", None),
+            ("claude-haiku-4-5-20251001", None),
+            ("gpt-6.2-sol", None),
+            ("gpt-6.1-terra", None),
+            ("gpt-6.1-sol", None),
+            ("gpt-6-sol", None),
+            ("gpt-6-luna", None),
+            ("gpt-5.6-luna", None),
+            ("mistral-large-4-0", None),
+            ("mistral-5-0-flash", None),
+            ("ollama/qwen3.8", None),
+            ("ollama/qwen3.6", None),
+        ])
+    }
+
+    #[test]
+    fn an_older_model_gives_the_newest_of_its_own_line() {
+        let models = agents();
+        let newest = |id: &str| newer(&models, known_model(&models, id).unwrap()).map(|m| &*m.id);
+        for (older, by) in [
+            ("claude-opus-5-5", "opus"),
+            ("claude-opus-5", "opus"),
+            ("claude-fable-5-1[1m]", "fable[1m]"),
+            ("claude-haiku-4-5-20251001", "haiku"),
+            ("gpt-6.1-sol", "gpt-6.2-sol"),
+            ("gpt-6-sol", "gpt-6.2-sol"),
+            ("gpt-5.6-luna", "gpt-6-luna"),
+        ] {
+            assert_eq!(newest(older), Some(by), "{older}");
+        }
+        // The newest of its line, whatever another line is at; a local model has none.
+        for current in [
+            "opus",
+            "claude-opus-5-6",
+            "gpt-6.1-terra",
+            "gpt-6-luna",
+            "mistral-large-4-0",
+            "mistral-5-0-flash",
+            "ollama/qwen3.6",
+        ] {
+            assert_eq!(newest(current), None, "{current}");
+        }
+    }
+
+    #[test]
+    fn a_text_names_a_model_by_its_version_beside_a_word_of_it() {
+        let models = agents();
+        let named = |text: &str, id: &str| names(text, known_model(&models, id).unwrap());
+        for (text, id) in [
+            ("Ask Sol 6.1 to look at it", "gpt-6.1-sol"),
+            ("prends gpt-6.1-sol", "gpt-6.1-sol"),
+            ("GPT 6.1, please", "gpt-6.1-sol"),
+            ("relis avec opus5.5.", "claude-opus-5-5"),
+            ("with claude-opus-5-5", "claude-opus-5-5"),
+            ("Haiku 4.5 is enough", "claude-haiku-4-5-20251001"),
+            ("claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001"),
+            ("Opus 5, 3 files", "claude-opus-5"),
+            ("Mistral Large 4", "mistral-large-4-0"),
+        ] {
+            assert!(named(text, id), "{text}");
+        }
+        for (text, id) in [
+            ("Ask Sol", "gpt-6.1-sol"),
+            ("Ask Sol 6.2", "gpt-6.1-sol"),
+            ("version 6.1 of the console", "gpt-6.1-sol"),
+            ("Opus 5.6", "claude-opus-5"),
+            ("Opus on 5 files", "claude-opus-5"),
+        ] {
+            assert!(!named(text, id), "{text}");
+        }
+    }
 }
