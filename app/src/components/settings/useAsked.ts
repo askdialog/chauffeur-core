@@ -25,8 +25,9 @@ export function useAsked<T>(question: string, ask: (() => Promise<T>) | null): A
   useEffect(() => {
     let left = false;
     const hear = (next: T | null) => {
-      learn(question, next);
+      // Asked before the page closed, or before what it is about changed: another answer may be in.
       if (left) return;
+      learn(question, next);
       setAnswer(next);
       setSilent(next === null);
     };

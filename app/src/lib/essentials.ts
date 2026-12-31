@@ -21,8 +21,8 @@ export interface Standing {
   repos: string[];
   linear: Link | "refused";
   slack: Link | "signed_out";
-  /** Whether a phone is paired, its app open or not. */
-  phone: Link;
+  /** Whether a phone is connected now, or paired and able to be. */
+  phone: Link | "paired";
   /** macOS keeps from the user the notifications they asked for. */
   bannersBlocked: boolean;
 }
@@ -100,5 +100,6 @@ export function codeText({ forge, forgeAccount, repos }: Standing): string {
 export function connectionsText({ linear, slack, phone }: Standing): string {
   const links = [[linear, "Linear"], [slack, "Slack"], [phone, phone === "silent" ? "phone access" : "your phone"]] as const;
   const those = (is: Link) => links.filter(([link]) => link === is).map(([, name]) => name);
-  return standText(those("connected"), those("silent")) || (those("asking").length ? "Asking them…" : "Nothing is connected yet.");
+  const said = [standText(those("connected"), those("silent")), phone === "paired" && "Your phone is paired."].filter(Boolean).join(" ");
+  return said || (those("asking").length ? "Asking them…" : "Nothing is connected yet.");
 }

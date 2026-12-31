@@ -5521,7 +5521,7 @@ pub struct MobileHostStatus {
     pub phase: String,
     pub error: Option<String>,
     pub connected_devices: usize,
-    /// The phones the user approved, connected now or not.
+    /// The phones the user approved on this relay, connected now or not.
     #[serde(default)]
     pub paired_devices: usize,
 }

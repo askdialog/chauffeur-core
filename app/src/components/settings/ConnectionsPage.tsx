@@ -3,7 +3,7 @@
 import { ErrorCode, type LinearUser, type MobileHostStatus } from "@chauffeur/protocol";
 import { useState } from "react";
 import { signInPurpose } from "@/lib/members";
-import { phonesText } from "@/lib/mobileSetup";
+import { mobileSetupHint } from "@/lib/mobileSetup";
 import { hasCode } from "@/lib/rpc";
 import { plural } from "@/lib/reviews";
 import { client, openSettings, useApp } from "@/state/app";
@@ -37,7 +37,9 @@ export function useSlackStatus() {
 
 export function usePhoneStatus(): Asked<MobileHostStatus> {
   const email = useApp((s) => s.identity?.email);
-  return useAsked(`mobile.status ${email ?? ""}`, () => client.call("mobile.status", {}));
+  // A phone approved or revoked makes the last answer wrong.
+  const trust = useApp((s) => s.phoneTrust);
+  return useAsked(`mobile.status ${email ?? ""} ${trust}`, () => client.call("mobile.status", {}));
 }
 
 function Account() {
@@ -153,8 +155,9 @@ function Slack() {
 
 function Phone() {
   const { answer, waits, again } = usePhoneStatus();
-  const paired = answer && phonesText(answer);
-  const hint = waits === "silent" ? "Its state could not be read." : paired ? `${paired}.` : undefined;
+  const paired = !!answer?.paired_devices;
+  const stands = paired ? mobileSetupHint(answer) : undefined;
+  const hint = waits === "silent" ? "Its state could not be read." : stands?.replace(/[^…]$/, "$&.");
   return (
     <Row id="mobile-settings" hint={hint}>
       {waits === "silent" && <Button onClick={again}>Retry</Button>}

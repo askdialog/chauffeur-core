@@ -175,6 +175,7 @@ impl MobileHost {
         let config = self.config(store)?;
         let managed = self.managed(&config.relay);
         let key_saved = !managed && self.key().is_some();
+        let paired_devices = crate::remote::paired(store, &config.relay)?;
         let state = self.runtime.lock().unwrap();
         let offered = self.settings.get().mobile.relay.trim().to_owned();
         Ok(MobileHostStatus {
@@ -197,7 +198,7 @@ impl MobileHost {
                 None
             },
             connected_devices: if config.enabled { state.connected } else { 0 },
-            paired_devices: crate::remote::paired(store)?,
+            paired_devices,
         })
     }
     pub fn configure(

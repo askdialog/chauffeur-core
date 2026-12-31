@@ -60,29 +60,59 @@ domTest("the page opens on what it last knew, and says that it checks the first 
   expect(useApp.getState().slackSignedOut).toBe(false);
 });
 
+/** Presses the button that says `text`. */
+async function press(text: string) {
+  const { act } = await import("react");
+  const button = [...document.querySelectorAll("button")].find((one) => one.textContent === text);
+  if (!button) throw new Error(`no button says ${text}`);
+  await act(async () => button.click());
+}
+
 domTest("an account signed out in its panel is not said to be connected on the way back", file, async (dom) => {
   const daemon = await settingsWindow(dom, { link: "connections", answers: { "slack.status": { identity: { name: "Justin", user_id: "U1" }, pending: false }, "slack.logout": {} } });
   await dom.until(() => line("slack-settings")?.textContent === "SlackConnected as Justin.Manage");
   await dom.click('button[data-testid="slack-settings"]');
-  await dom.until(() => !!document.querySelector('[data-testid="settings-content"] button.text-fg, [data-testid="slack-settings"] button'));
-  daemon.answers["slack.status"] = { identity: null, pending: false };
-  const out = [...document.querySelectorAll("button")].find((button) => button.textContent === "Se déconnecter")!;
-  const { act } = await import("react");
-  await act(async () => out.click());
-  await dom.until(() => !!document.querySelector('[data-testid="slack-login"]'));
+  await dom.until(() => document.body.textContent?.includes("Se déconnecter") === true);
+  // Back before the panel heard what the account is now.
   daemon.answers["slack.status"] = never;
+  await press("Se déconnecter");
   await dom.click('[data-testid="settings-back"]');
   await dom.until(() => line("slack-settings") !== null);
-  expect(line("slack-settings")?.textContent).toBe("SlackStart a workspace from a message.Connect");
+  expect(line("slack-settings")?.textContent).toBe("SlackChecking…Open");
 });
 
-domTest("a phone whose app is closed is paired all the same", file, async (dom) => {
-  const daemon = await settingsWindow(dom, { link: "connections", answers: { "mobile.status": { ...phone, paired_devices: 1 } } });
-  await dom.until(() => line("mobile-settings")?.textContent === "Phone1 phone paired, not connected now.Manage");
-  daemon.answers["mobile.status"] = phone;
-  await dom.click('button[data-testid="mobile-settings"]');
+domTest("the answer about a key that was replaced meanwhile is left out", file, async (dom) => {
+  let late = (_: unknown) => {};
+  const old = new Promise((resolve) => (late = resolve));
+  const daemon = await settingsWindow(dom, { link: "connections", settings: appSettings({ linear: { ...linear, key_saved: true } }), answers: { "linear.viewer": old } });
+  await dom.click('button[data-testid="linear-key"]');
+  await dom.click('[data-testid="linear-key-replace"]');
+  daemon.answers["linear.viewer"] = { id: "u", name: "Nadia" };
+  await dom.fill('[data-testid="linear-key-field"]', "lin_api_new");
+  await dom.click('[data-testid="settings-content"] button[type="submit"]');
+  await dom.until(() => document.body.textContent?.includes("It works: you are Nadia.") === true);
+  late({ id: "o", name: "Omar" });
+  daemon.answers["linear.viewer"] = never;
   await dom.click('[data-testid="settings-back"]');
-  await dom.until(() => line("mobile-settings")?.textContent?.endsWith("Connect") === true);
+  await dom.until(() => line("linear-key") !== null);
+  expect(line("linear-key")?.textContent).toBe("LinearConnected as Nadia.Manage");
+});
+
+domTest("a phone whose app is closed is paired all the same, until it is revoked", file, async (dom) => {
+  const { useApp } = await import("@/state/app");
+  const { act } = await import("react");
+  const paired = { ...phone, paired_devices: 1 };
+  const daemon = await settingsWindow(dom, { link: "connections", answers: { "mobile.status": paired } });
+  await dom.until(() => line("mobile-settings")?.textContent === "Phone1 phone paired, not connected now.Manage");
+  for (const [change, said] of [[{ enabled: false, phase: "disabled" }, "Mobile access is off."], [{ phase: "error" }, "Mobile connection unavailable."], [{ phase: "starting" }, "Starting the mobile connection…"]] as const) {
+    daemon.answers["mobile.status"] = { ...paired, ...change };
+    await act(async () => useApp.setState((state) => ({ phoneTrust: state.phoneTrust + 1 })));
+    await dom.until(() => line("mobile-settings")?.textContent === `Phone${said}Manage`);
+  }
+  // Revoked from its own window: the old count is not said while the new one is read.
+  daemon.answers["mobile.status"] = never;
+  await act(async () => useApp.setState((state) => ({ phoneTrust: state.phoneTrust + 1 })));
+  expect(line("mobile-settings")?.textContent).not.toContain("Manage");
 });
 
 domTest("the phone's state that cannot be read is said and asked again, its settings still within reach", file, async (dom) => {

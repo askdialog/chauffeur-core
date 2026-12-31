@@ -10,6 +10,6 @@ offered: string | null,
  */
 refusal: string | null, enabled: boolean, relay: string, managed: boolean, key_saved: boolean, phase: string, error: string | null, connected_devices: number, 
 /**
- * The phones the user approved, connected now or not.
+ * The phones the user approved on this relay, connected now or not.
  */
 paired_devices: number, };

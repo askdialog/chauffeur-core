@@ -5,6 +5,7 @@ import { Bell, Code, GitBranch, type LucideIcon, MessageSquare, Moon, Plug, Spar
 import type { ReactNode } from "react";
 import { useDesktopNotifications } from "@/lib/desktopNotifications";
 import { agentsSignedOut, agentsText, codeText, connectionsText, type LineId, linesUnder, type Need, needsOf, type Standing } from "@/lib/essentials";
+import { phoneLink } from "@/lib/mobileSetup";
 import { AGENT_SHORT_NAMES } from "@/lib/models";
 import { type PageId, pageName, settingOf } from "@/lib/settings";
 import { signIn, useApp } from "@/state/app";
@@ -39,7 +40,7 @@ export function Essentials({ go }: { go: (page: PageId) => void }) {
     repos: w.default_repos,
     linear: account.answer === "refused" ? "refused" : account.waits ?? (account.answer && "connected"),
     slack: slackSignedOut ? "signed_out" : slack.waits ?? (slack.answer?.identity ? "connected" : null),
-    phone: phone.waits ?? (phone.answer?.paired_devices ? "connected" : null),
+    phone: phone.waits ?? (phone.answer && phoneLink(phone.answer)),
     bannersBlocked: prefs.banners && (permission === "denied" || permission === "hidden"),
   };
   const needs = needsOf(standing);

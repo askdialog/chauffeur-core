@@ -5,17 +5,18 @@ export function relaySetupMissing(status: Pick<MobileHostStatus, "managed" | "re
   return !status.managed && (!status.relay || !status.key_saved);
 }
 
-type Phones = Pick<MobileHostStatus, "connected_devices" | "paired_devices">;
+type Phones = Pick<MobileHostStatus, "connected_devices" | "paired_devices" | "phase">;
 
-/** The user's phones, null without any: one whose app is closed is paired all the same. */
-export function phonesText({ connected_devices, paired_devices }: Phones): string | null {
-  if (connected_devices) return `${plural(connected_devices, "phone")} connected`;
-  return paired_devices ? `${plural(paired_devices, "phone")} paired, not connected now` : null;
+/** Whether a phone is connected, or paired and able to be: its app is closed, say. */
+export function phoneLink({ connected_devices, paired_devices, phase }: Phones): "connected" | "paired" | null {
+  return connected_devices ? "connected" : paired_devices && phase === "ready" ? "paired" : null;
 }
 
-export function mobileSetupHint({ phase, ...phones }: Phones & Pick<MobileHostStatus, "phase">): string {
+export function mobileSetupHint({ phase, connected_devices, paired_devices }: Phones): string {
   switch (phase) {
-    case "ready": return phonesText(phones) ?? "Ready to connect your phone";
+    case "ready":
+      if (connected_devices) return `${plural(connected_devices, "phone")} connected`;
+      return paired_devices ? `${plural(paired_devices, "phone")} paired, not connected now` : "Ready to connect your phone";
     case "disabled": return "Mobile access is off";
     case "error": return "Mobile connection unavailable";
     default: return "Starting the mobile connection…";

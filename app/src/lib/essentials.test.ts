@@ -53,7 +53,8 @@ test("what does not answer, or not yet, is not told disconnected", () => {
   const none = { linear: null, slack: null, phone: null };
   const said: [change: Partial<Standing>, text: string][] = [
     [{ linear: "silent", slack: "silent" }, "Linear and Slack do not answer."], [{ linear: "silent", slack: "connected" }, "Slack is connected. Linear does not answer."],
-    [{ phone: "silent" }, "Phone access does not answer."], [{ linear: "asking" }, "Asking them…"], [{ linear: "asking", slack: "connected" }, "Slack is connected."],
+    [{ phone: "silent" }, "Phone access does not answer."], [{ phone: "paired" }, "Your phone is paired."],
+    [{ linear: "connected", phone: "paired" }, "Linear is connected. Your phone is paired."], [{ linear: "asking" }, "Asking them…"], [{ linear: "asking", slack: "connected" }, "Slack is connected."],
   ];
   for (const [change, text] of said) expect(connectionsText(standing({ ...none, ...change }))).toBe(text);
 });

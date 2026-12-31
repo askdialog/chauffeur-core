@@ -21,8 +21,8 @@ export function SlackSettings() {
     const refresh = async (poll: boolean) => {
       try {
         const next = await client.call(poll ? "slack.poll" : "slack.status", {});
-        learn(SLACK, next);
         if (!active) return;
+        learn(SLACK, next);
         setStatus(next);
         if (next.pending) timer = setTimeout(() => void refresh(true), 2000);
       } catch (err) { if (active) { setError(errorMessage(err)); setStatus(previous => previous ? { ...previous, pending: false } : previous); } }
@@ -39,7 +39,10 @@ export function SlackSettings() {
         try { await openExternal(url); }
         catch (err) { await client.call("slack.cancel", {}); throw err; }
       } else if (action === "cancel") await client.call("slack.cancel", {});
-      else await client.call("slack.logout", {});
+      else {
+        await client.call("slack.logout", {});
+        learn(SLACK, null);
+      }
     } catch (err) { setError(errorMessage(err)); }
     finally { setBusy(false); setRevision(value => value + 1); }
   }

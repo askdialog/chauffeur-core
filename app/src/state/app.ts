@@ -275,6 +275,8 @@ export type AppState = {
   inboxLater: InboxLater[];
   /** The desktop's Slack session expired or was revoked: « Ouvrir dans Chauffeur » no longer reaches it. */
   slackSignedOut: boolean;
+  /** How many times a phone was approved or revoked since the app started. */
+  phoneTrust: number;
   /** A thread a design chat's canvas, or a shared workspace's chat, opens once it shows (a mention clicked in the sidebar). */
   threadTarget: { chat: string; thread: string } | null;
   /** A design chat's tab shows its canvas alone, the chat column hidden (⌘\, kept for the app). */
@@ -395,6 +397,7 @@ export const useApp = create<AppState>(() => ({
   inboxLater: [],
   mentionsConnection: { state: "off" },
   slackSignedOut: false,
+  phoneTrust: 0,
   threadTarget: null,
   designChatHidden: localStorage.getItem(DESIGN_CHAT_HIDDEN_KEY) === "1",
   workspaceColors: storedWorkspaceColors(localStorage.getItem(WORKSPACE_COLORS_KEY)),
@@ -2106,7 +2109,8 @@ function onRegistry(envelope: EventEnvelope) {
   } else if (event.event.type === "worker_stop_changed") {
     void loadWorkersStillOn(true);
   } else if (event.event.type === "remote_trust_changed") {
-    // Mostly for the mobile host: Settings › Connections reads its devices from it.
+    // Settings › Connections reads the phones again.
+    set((s) => ({ phoneTrust: s.phoneTrust + 1 }));
     if (event.event.added) tellPhoneAdded(event.event.added);
   } else {
     // A creation that failed: nothing of it is kept.

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mobileSetupHint, relaySetupMissing } from "./mobileSetup";
+import { mobileSetupHint, phoneLink, relaySetupMissing } from "./mobileSetup";
 
 const relay = "wss://relay.example";
 
@@ -18,6 +18,14 @@ test("an idle host offers pairing while a connected one counts phones", () => {
   expect(mobileSetupHint({ phase: "ready", connected_devices: 0, paired_devices: 1 })).toBe("1 phone paired, not connected now");
   expect(mobileSetupHint({ phase: "ready", connected_devices: 1, paired_devices: 2 })).toBe("1 phone connected");
   expect(mobileSetupHint({ phase: "ready", connected_devices: 2, paired_devices: 2 })).toBe("2 phones connected");
+});
+
+test("a phone is paired where it can connect, never with mobile access off or refused", () => {
+  const paired = { connected_devices: 0, paired_devices: 1 };
+  expect(phoneLink({ ...paired, phase: "ready" })).toBe("paired");
+  expect(phoneLink({ ...paired, connected_devices: 1, phase: "ready" })).toBe("connected");
+  for (const phase of ["disabled", "error", "starting"]) expect(phoneLink({ ...paired, phase })).toBeNull();
+  expect(phoneLink({ connected_devices: 0, paired_devices: 0, phase: "ready" })).toBeNull();
 });
 
 test("an unavailable host never claims a phone is ready", () => {
