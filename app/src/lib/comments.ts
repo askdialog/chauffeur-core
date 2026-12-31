@@ -97,6 +97,12 @@ export function pinsOf(threads: readonly Thread[], screen: string, found: Readon
     });
 }
 
+/** The pins to draw, by screen: once the user hid them, only that of the open thread. */
+export function pinsToDraw(pins: Record<string, DrawnPin[]>, hidden: boolean, openThread: string | null): Record<string, DrawnPin[]> {
+  if (!hidden) return pins;
+  return Object.fromEntries(Object.entries(pins).map(([screen, drawn]) => [screen, drawn.filter(({ thread }) => thread.comment.id === openThread)]));
+}
+
 /** Which pins' selectors a version (`src`) of a screen was seen to hold, by selector. */
 export type FoundIn = { src: string; selectors: Record<string, boolean> };
 

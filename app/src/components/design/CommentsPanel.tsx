@@ -4,7 +4,7 @@
 // resolved, "Send N new to the agent"). The rules live in lib/comments.ts; the calls stay in DesignCanvas.
 
 import type { CommentAuthor, DesignComment, Mention } from "@chauffeur/protocol";
-import { Check, CornerDownRight, MessageSquare, Pencil, RotateCcw, Send, Trash2, X } from "lucide-react";
+import { Check, CornerDownRight, Eye, EyeOff, MessageSquare, Pencil, RotateCcw, Send, Trash2, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { canChange, type Counts, placeOf, type Thread } from "@/lib/comments";
 import { relativeTime } from "@/lib/format";
@@ -290,8 +290,10 @@ export function CommentsPanel({
   busy,
   error,
   filter,
+  hidden,
   labelOf,
   onFilter,
+  onHide,
   onSend,
   onSendThread,
   onOpen,
@@ -313,8 +315,11 @@ export function CommentsPanel({
   busy: boolean;
   error: string | null;
   filter: Filter;
+  /** The screens show no pin but the open thread's. */
+  hidden: boolean;
   labelOf: (screen: string) => string;
   onFilter: (filter: Filter) => void;
+  onHide: (hidden: boolean) => void;
   /** None for a reviewer of a share: nothing goes to the agent from there. */
   onSend?: () => void;
   /** Sends one thread alone to the agent: none for a reviewer of a share. */
@@ -340,7 +345,16 @@ export function CommentsPanel({
         <span className="text-[11.5px] text-faint">
           {counts.open} open · {counts.resolved} resolved
         </span>
-        <IconButton title="Close (Esc)" className="ml-auto" onClick={onClose} data-testid="comments-close">
+        <IconButton
+          title={hidden ? "Show the comments on the screens" : "Hide the comments on the screens, but the one you open"}
+          className="ml-auto"
+          aria-pressed={hidden}
+          onClick={() => onHide(!hidden)}
+          data-testid="comments-hide"
+        >
+          {hidden ? <EyeOff size={13} /> : <Eye size={13} />}
+        </IconButton>
+        <IconButton title="Close (Esc)" onClick={onClose} data-testid="comments-close">
           <X size={14} />
         </IconButton>
       </div>

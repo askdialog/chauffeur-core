@@ -13,18 +13,18 @@ import { DesignFollowControls, useDesignFollow } from "@/components/design/Desig
 import { useCanvasFollowView } from "@/components/design/useCanvasFollowView";
 import { followPeers, useViewportPublication } from "@/components/design/useViewportPublication";
 import type { DesignParticipant, DesignViewport, CanvasResult, ChatInfo, CommentAuthor, DesignComment, DesignQuestion, DesignQuestionOption, Mention } from "@chauffeur/protocol";
-import { Check, Crosshair, ImageDown, MessageSquare, MessageSquarePlus, MessageSquareText, Play, RotateCw, Scan, Send, Share2 } from "lucide-react";
+import { Check, Crosshair, EyeOff, ImageDown, MessageSquare, MessageSquarePlus, MessageSquareText, Play, RotateCw, Scan, Send, Share2 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { canvasRevision, changedScreens, layoutCanvas, modifiedTimes, noScreens, pageSections, percent, presentOrder, type ShownSection, ZOOM_STEPS } from "@/lib/canvas";
 import type { ChatView } from "@/lib/chat";
 import { chatLabel } from "@/lib/chatTabs";
-import { counts as commentCounts, type Draft, keepMessage, type Thread, threadsOf } from "@/lib/comments";
+import { counts as commentCounts, type Draft, keepMessage, pinsToDraw, type Thread, threadsOf } from "@/lib/comments";
 import { type ExportRequest, exportedMessage, sectionExport, selectionExport } from "@/lib/designExport";
 import { chatsToSendTo, handoffMessage, pageScreens, publishedScreens, screensToSend, sourceChatOf } from "@/lib/designHandoff";
 import { picturesScreens } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
 import { isShared, shareTitle } from "@/lib/share";
-import { chatsOf, client, markMentionSeen, openThreadDone, sendNow, sendToChat, setCanvasPage, setCanvasSelection, setDesignShare, toast, useApp } from "@/state/app";
+import { chatsOf, client, hideCanvasPins, markMentionSeen, openThreadDone, sendNow, sendToChat, setCanvasPage, setCanvasSelection, setDesignShare, toast, useApp } from "@/state/app";
 import { useSharingOffered } from "@/state/identity";
 import { ContextMenu, type MenuItem } from "../ContextMenu";
 import { Button, cx, Select, type SelectOption, Spinner } from "../ui";
@@ -185,7 +185,9 @@ export function DesignCanvas({ chat, view, headerStart }: { chat: ChatInfo; view
   const [panel, setPanel] = useState(false);
   const [filter, setFilter] = useState<Filter>("open");
   const [busy, setBusy] = useState(false);
-  const { onFrame, onOverlayFrame, pins, stale, unchecked, elementUnder } = usePins(threads);
+  const { onFrame, onOverlayFrame, pins: allPins, stale, unchecked, elementUnder } = usePins(threads);
+  const pinsHidden = useApp((s) => !!s.canvasPinsHidden[chat.id]);
+  const pins = useMemo(() => pinsToDraw(allPins, pinsHidden, openThread), [allPins, pinsHidden, openThread]);
   const labelOf = useCallback(
     (file: string) => {
       for (const section of sections) for (const screen of section.screens) if (screen.file === file) return screen.label || file;
@@ -584,11 +586,11 @@ export function DesignCanvas({ chat, view, headerStart }: { chat: ChatInfo; view
               if (questionsOpen) closeQuestions();
               setPanel((on) => !on);
             }}
-            title="The comments, by screen, and sending the new ones to the agent"
+            title={`The comments, by screen, and sending the new ones to the agent${pinsHidden ? " (hidden on the screens)" : ""}`}
             aria-pressed={panel}
             data-testid="canvas-comments"
           >
-            <MessageSquareText size={12} /> <span className="hidden @[960px]:inline">Comments</span>
+            {pinsHidden ? <EyeOff size={12} /> : <MessageSquareText size={12} />} <span className="hidden @[960px]:inline">Comments</span>
             {counts.open > 0 && <span className="rounded-full bg-accent/15 px-1 text-[10.5px] text-accent">{counts.open}</span>}
             {counts.unsent > 0 && <span className="h-1.5 w-1.5 rounded-full bg-accent" title={`${counts.unsent} not sent to the agent`} />}
           </Button>
@@ -728,8 +730,10 @@ export function DesignCanvas({ chat, view, headerStart }: { chat: ChatInfo; view
               busy={busy}
               error={commentsState.error}
               filter={filter}
+              hidden={pinsHidden}
               labelOf={labelOf}
               onFilter={setFilter}
+              onHide={(hidden) => hideCanvasPins(chat.id, hidden)}
               onSend={() => void sendComments()}
               onSendThread={(threadId) => void sendThread(threadId)}
               onOpen={showThread}

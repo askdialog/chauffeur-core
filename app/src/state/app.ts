@@ -258,6 +258,8 @@ export type AppState = {
   connectingMcp: Record<string, string[]>;
   /** The screens selected on a design chat's canvas, by chat (their files; story 47). */
   canvasSelection: Record<string, string[]>;
+  /** The design chats whose canvas hides its comments' pins, until the app closes. */
+  canvasPinsHidden: Record<string, boolean>;
   /** The screens of the canvas page a design chat shows, by chat: Open › Browser opens one. */
   canvasPage: Record<string, PageScreen[]>;
   /** Each design chat's share (story 51), by chat, as the daemon last told it. */
@@ -389,6 +391,7 @@ export const useApp = create<AppState>(() => ({
   signingIn: [],
   connectingMcp: {},
   canvasSelection: {},
+  canvasPinsHidden: {},
   canvasPage: {},
   designShares: {},
   mentions: [],
@@ -1210,6 +1213,10 @@ export function zoomApp(direction: 1 | -1 | 0) {
   set({ zoom });
   void setAppZoom(zoom);
   toast(`Zoom ${Math.round(zoom * 100)}%`);
+}
+
+export function hideCanvasPins(chatId: string, hidden: boolean) {
+  set((s) => ({ canvasPinsHidden: { ...s.canvasPinsHidden, [chatId]: hidden } }));
 }
 
 /** The screens selected on a design chat's canvas (stage 9c sends them to the source chat). */

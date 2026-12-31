@@ -3,7 +3,8 @@ import { Window } from "happy-dom";
 import { act, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import type { Thread } from "@/lib/comments";
-import { CommentComposer, ThreadView } from "./CommentsPanel";
+import { domTest } from "@/test/dom";
+import { CommentComposer, CommentsPanel, ThreadView } from "./CommentsPanel";
 
 type Key = { key: string; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean };
 
@@ -166,4 +167,20 @@ test("a thread is sent alone to the agent from its popover, never from a reviewe
       else Reflect.deleteProperty(globalThis, key);
     }
   }
+});
+
+domTest("the comments on the screens are hidden from the panel, and shown again", import.meta.path, async ({ render, click }) => {
+  const asked: boolean[] = [];
+  const nothing = () => {};
+  const panel = (hidden: boolean) => (
+    <CommentsPanel
+      threads={[]} counts={{ open: 0, resolved: 0, unsent: 0 }} stale={new Set()} busy={false} error={null} filter="open" hidden={hidden}
+      labelOf={(file) => file} onFilter={nothing} onHide={(hide) => asked.push(hide)} onOpen={nothing} onResolve={nothing} onClose={nothing}
+    />
+  );
+  await render(panel(false));
+  await click('[title="Hide the comments on the screens, but the one you open"]');
+  await render(panel(true));
+  await click('[title="Show the comments on the screens"][aria-pressed="true"]');
+  expect(asked).toEqual([true, false]);
 });
