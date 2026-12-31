@@ -4759,6 +4759,17 @@ async fn both_agents_receive_chauffeur_reply_and_design_instructions() {
                     "{start}"
                 );
             }
+            // Codex's session starts with the hook the generated settings give Claude's.
+            let settings = std::fs::read(Path::new(&ws.path).join(".claude/settings.json"));
+            let settings: serde_json::Value = serde_json::from_slice(&settings.unwrap()).unwrap();
+            let hook = &settings["hooks"]["SessionStart"][0]["hooks"][0]["command"];
+            assert!(hook.as_str().unwrap().ends_with("/repo-a'"), "{hook}");
+            let base = &start["params"]["env"]["CHAUFFEUR_REPO_BASE_REPO_A"];
+            assert_eq!(*base, format!("origin/{}", ws.worktrees[0].base_branch));
+            match agent {
+                AgentKind::Codex => assert_eq!(start["params"]["start_hook"], *hook),
+                _ => assert!(start["params"].get("start_hook").is_none(), "{start}"),
+            }
             if explore {
                 assert!(start["params"]["read_only"].as_bool().unwrap(), "{start}");
                 assert!(prompt.contains("Design from this chat"), "{start}");
@@ -34196,6 +34207,7 @@ async fn a_vibe_chat_is_told_to_keep_the_board_beside_its_own_plan_but_no_design
             d.chats.send(&chat.id, "Where do we stand?").await.unwrap();
             let start = session_start(&log, &chat.id);
             let prompt = start["params"]["append_system_prompt"].as_str().unwrap();
+            assert!(start["params"].get("start_hook").is_none(), "{start}");
             if kind == ChatKind::Design {
                 assert!(!prompt.contains("board"), "{start}");
                 assert!(start["params"].get("board_file").is_none(), "{start}");

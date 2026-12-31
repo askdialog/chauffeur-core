@@ -211,14 +211,22 @@ export function threadConfig(
 }
 
 /**
- * `codex app-server` arguments: Chauffeur's PreToolUse hook on shell commands and `apply_patch`, and
- * on MCP tools in a routine's run, as a session flag (config override), which the sidecar then trusts
- * per thread (see CodexSession).
+ * `codex app-server` arguments: Chauffeur's hooks, as session flags (config overrides), which the
+ * sidecar then trusts per thread (see CodexSession). The guard runs before shell commands and
+ * `apply_patch`, and before MCP tools in a routine's run; the start hook's output joins the context.
  */
-export function appServerArgs(hookCommand: string | undefined, routineRun = false): string[] {
-  if (!hookCommand) return [];
-  const hook = `{type="command", command=${JSON.stringify(hookCommand)}}`;
-  return ["-c", `hooks.PreToolUse=[{matcher=${JSON.stringify(hookMatcher(routineRun))}, hooks=[${hook}]}]`];
+export function appServerArgs({ guard, start }: ChauffeurHooks, routineRun = false): string[] {
+  const hook = (command: string) => `hooks=[{type="command", command=${JSON.stringify(command)}}]`;
+  return [
+    ...(guard ? ["-c", `hooks.PreToolUse=[{matcher=${JSON.stringify(hookMatcher(routineRun))}, ${hook(guard)}}]`] : []),
+    ...(start ? ["-c", `hooks.SessionStart=[{${hook(start)}}]`] : []),
+  ];
+}
+
+/** The commands of Chauffeur's own hooks in a session. */
+export interface ChauffeurHooks {
+  guard?: string;
+  start?: string;
 }
 
 /** A chat's model that Ollama serves (story 52) is `ollama/<name>`. */

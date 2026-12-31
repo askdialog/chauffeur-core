@@ -1506,6 +1506,7 @@ impl ChatManager {
         // The workspace's repos: their clones are guarded and their memories given in every chat;
         // their local allow rules are a Claude session's only.
         let workspace_repos = d.workspaces.config_repos(&workspace.id)?;
+        env.extend(d.workspaces.repo_bases(&workspace_repos).await);
         let config_repos: &[crate::genconfig::RepoEntry] = match chat.agent {
             AgentKind::Claude => &workspace_repos,
             AgentKind::Codex | AgentKind::Vibe => &[],
@@ -1585,6 +1586,9 @@ impl ChatManager {
             ),
             board_notice: (chat.agent == AgentKind::Codex && design_dir.is_none())
                 .then(|| CODEX_BOARD_NOTICE.to_owned()),
+            start_hook: (chat.agent == AgentKind::Codex && design_dir.is_none()).then(|| {
+                crate::genconfig::start_hook(&crate::workspaces::cli_path(), &workspace_repos)
+            }),
             design_dir,
             prompt,
             prompt_attachments: attachments,

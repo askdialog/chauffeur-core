@@ -2512,6 +2512,22 @@ impl WorkspaceManager {
         paths
     }
 
+    /// The variables that say which branch each repo starts from, as its clone knows it
+    /// (`origin/main`, `upstream/main` in a fork's).
+    pub(crate) async fn repo_bases(
+        &self,
+        repos: &[genconfig::RepoEntry],
+    ) -> BTreeMap<String, String> {
+        let git = self.git();
+        let mut bases = BTreeMap::new();
+        for repo in repos {
+            let name = format!("CHAUFFEUR_REPO_BASE_{}", variable(&repo.repo));
+            let remote = git.base_remote(&repo.path).await;
+            bases.insert(name, format!("{remote}/{}", repo.base_branch));
+        }
+        bases
+    }
+
     /// Variables of a script running in `worktree`. Conductor's names are set too, so that
     /// repos still configured for Conductor keep working.
     pub fn script_env(
@@ -4067,8 +4083,11 @@ fn port_owner(workspace_id: &str, group: Option<&str>) -> String {
 }
 
 pub fn repo_path_var(repo: &str) -> String {
-    let name: String = repo
-        .chars()
+    format!("CHAUFFEUR_REPO_PATH_{}", variable(repo))
+}
+
+fn variable(repo: &str) -> String {
+    repo.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() {
                 c.to_ascii_uppercase()
@@ -4076,8 +4095,7 @@ pub fn repo_path_var(repo: &str) -> String {
                 '_'
             }
         })
-        .collect();
-    format!("CHAUFFEUR_REPO_PATH_{name}")
+        .collect()
 }
 
 /// The ticket that names a workspace and its branch: the one the user picked, when they picked one,
