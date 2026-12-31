@@ -6,7 +6,7 @@
 //! while it was closed is told once it opens again.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use chauffeur_protocol::client::PrInfo;
@@ -260,8 +260,8 @@ async fn send(
 /// By how much the forge's clock and this machine's may differ.
 const CLOCKS: TimeDelta = TimeDelta::seconds(2);
 
-/// How long after its start a command may merge a pull request: when nothing in it waits before, and
-/// when something does, the checks say. Past the first, its merge failed and it went on.
+/// How long after its start a command may merge a pull request: with nothing to wait for first, then
+/// with something, the checks. Later than the former, its merge failed and it went on.
 const AT_ONCE: TimeDelta = TimeDelta::minutes(1);
 const LONGEST: TimeDelta = TimeDelta::hours(3);
 
@@ -348,19 +348,20 @@ struct Named<'a> {
 
 impl Named<'_> {
     /// How long after its start a tool call may merge it, None if it does not: by `gh` or `glab`, by
-    /// the forge's API or tool, or by a script named after merging. The number is what that is
-    /// given, or the value of a variable it is given. Not once its checks pass (`--auto`): the
-    /// forge does it later.
+    /// the forge's API or tool, or by a script named after merging, which are given its number. Not
+    /// once its checks pass (`--auto`): the forge does it later.
     fn merged_by(&self, tool: &str, input: &Value) -> Option<TimeDelta> {
-        static MERGE: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(
+        let pattern = |text: &str| Regex::new(text).expect("a valid pattern");
+        static MERGE: OnceLock<Regex> = OnceLock::new();
+        static WAITS: OnceLock<Regex> = OnceLock::new();
+        static VARIABLE: OnceLock<Regex> = OnceLock::new();
+        let merge = MERGE.get_or_init(|| {
+            pattern(
                 r"(?i)(?:\b[pm]r merge\b|(\bmerge[\w-]*\.(?:sh|py|rb|m?[jt]s)\b))([^\n;|&]*)|/(?:pulls|merge_requests)/([^/\s]+)/merge\b",
             )
-            .expect("a valid pattern")
         });
-        static WAITS: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"--watch\b|\b(?:sleep|wait|until|while|for)\b").expect("a valid pattern")
-        });
+        let waits = WAITS.get_or_init(|| pattern(r"--watch\b|\b(?:sleep|wait|until|while|for)\b"));
+        let variable = VARIABLE.get_or_init(|| pattern(r"\$\{?(\w+)"));
         let Some(command) = input["command"].as_str() else {
             let made =
                 tool.ends_with("merge_pull_request") && self.is_number_in(&input.to_string());
@@ -369,21 +370,31 @@ impl Named<'_> {
         if !self.is_repo_in(command) {
             return None;
         }
-        let its = MERGE.captures_iter(command).filter(|merge| {
+        let names_one = |arg: &str| {
+            let number = arg.trim_matches(['"', '\'', '#', '!']).parse::<u64>();
+            number.is_ok() || arg.contains("/pull/") || arg.contains("/merge_requests/")
+        };
+        let reach = |merge: regex::Captures| {
             let given = merge.get(2).or(merge.get(3)).map_or("", |m| m.as_str());
-            let by_name = given.contains('$') && self.is_number_in(command);
-            !given.contains("auto") && (by_name || self.is_number_in(given))
-        });
-        its.map(|merge| {
-            let before = &command[..merge.get(0).map_or(0, |m| m.start())];
-            let script = merge.get(1).is_some();
-            if script || WAITS.is_match(before) {
-                LONGEST
-            } else {
-                AT_ONCE
+            if given.contains("auto") {
+                return None;
             }
-        })
-        .max()
+            let script = merge.get(1).is_some();
+            let within = match script || waits.is_match(&command[..merge.get(0)?.start()]) {
+                true => LONGEST,
+                false => AT_ONCE,
+            };
+            if given.split_whitespace().any(names_one) {
+                return self.is_number_in(given).then_some(within);
+            }
+            let variable = variable.captures(given)?.get(1)?.as_str();
+            if pattern(&format!(r#"\b{variable}=["']?{}\b"#, self.number)).is_match(command) {
+                return Some(within);
+            }
+            // One of a loop's: its merge may have failed, and the next wait for its checks.
+            self.is_number_in(command).then_some(AT_ONCE)
+        };
+        merge.captures_iter(command).filter_map(reach).max()
     }
 
     fn is_number_in(&self, text: &str) -> bool {
@@ -518,6 +529,7 @@ mod tests {
             "gh pr merge --squash",
             "gh pr merge 410 --auto --squash",
             "gh pr merge 410 --disable-auto",
+            "gh pr merge 410 --auto && gh pr merge 411 --match-head-commit \"$sha\"",
             "gh pr view 410 --json state && gh pr merge 411 --squash",
             "gh pr view 410 --json state,mergeable,mergeStateStatus -q .mergeCommit.oid",
             "gh pr checks 410 --watch; git merge-tree --write-tree HEAD origin/main && echo merge ok",
@@ -536,10 +548,15 @@ mod tests {
         // One whose merge failed may go on for long.
         let within =
             |command: &str| alone.merged_by("Bash", &serde_json::json!({ "command": command }));
-        let goes_on = "gh pr merge 410 --squash || gh pr checks 411 --watch";
-        assert_eq!(within(goes_on), Some(AT_ONCE));
+        for goes_on in [
+            "gh pr merge 410 --squash || gh pr checks 411 --watch",
+            "for n in 410 411; do gh pr checks $n --watch && gh pr merge $n; done",
+        ] {
+            assert_eq!(within(goes_on), Some(AT_ONCE), "{goes_on}");
+        }
         for waits in [
             "gh pr checks 410 --watch && gh pr merge 410 --squash",
+            "P=410; gh pr checks $P --watch && gh pr merge \"$P\" --squash",
             "until green; do sleep 30; done; gh pr merge 410 --squash",
             "./green-then-merge.sh 410",
         ] {
