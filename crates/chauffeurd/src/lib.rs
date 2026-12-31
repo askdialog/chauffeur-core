@@ -16,6 +16,7 @@ pub mod attachments;
 pub mod board;
 pub mod brands;
 pub mod canvas;
+mod changed_screens;
 pub mod chat_sends;
 pub mod chat_shell;
 pub mod chats;

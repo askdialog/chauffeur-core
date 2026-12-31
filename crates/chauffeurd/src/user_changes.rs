@@ -1,7 +1,8 @@
-//! What the user changed outside a chat since its agent last read a message: its decks' slides
-//! changed by hand (docs/adr/slide-decks.md), its workspace's board (docs/adr/workspace-board.md).
-//! The agent reads it once, after its next message, so that it builds on those changes instead of
-//! undoing them. Kept in memory: a restart forgets what was not told yet.
+//! What changed outside a chat since its agent last read a message: its decks' slides, changed by
+//! hand (docs/adr/slide-decks.md), its workspace's board (docs/adr/workspace-board.md), the screens it
+//! was sent from a design chat. The agent reads it once, after its next message, so that it builds on
+//! those changes instead of undoing or missing them. Kept in memory: a restart forgets what was not
+//! told yet.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -11,10 +12,11 @@ use std::sync::Mutex;
 pub(crate) enum About {
     Decks,
     Board,
+    Designs,
 }
 
 impl About {
-    const ALL: [About; 2] = [About::Decks, About::Board];
+    const ALL: [About; 3] = [About::Decks, About::Board, About::Designs];
 
     fn note(self) -> &'static str {
         match self {
@@ -23,6 +25,9 @@ impl About {
             }
             About::Board => {
                 "the user changed the workspace's board; keep these changes, and read the board again before changing it"
+            }
+            About::Designs => {
+                "a design chat changed the screens you were sent; read these files again before building on them"
             }
         }
     }
@@ -58,6 +63,10 @@ pub(crate) fn tell(chat: &str, about: About, lines: &[String]) {
     let changes = chats.entry(chat.to_string()).or_default();
     for line in lines {
         *last_seq += 1;
+        // A screen changed several times reads once.
+        if about == About::Designs {
+            changes.retain(|change| change.about != about || change.line != *line);
+        }
         changes.push(Change {
             seq: *last_seq,
             about,
@@ -157,6 +166,22 @@ mod tests {
         );
         told(chat, said);
         assert_eq!(with_user_changes(chat, "Then"), ("Then".to_string(), None));
+    }
+
+    #[test]
+    fn a_screen_changed_again_while_a_message_says_so_is_told_again_once() {
+        let chat = "chat-design";
+        let cart = [".chauffeur/designs/d/cart.html".to_string()];
+        tell(chat, About::Designs, &cart);
+        tell(chat, About::Designs, &cart);
+        let (text, said) = with_user_changes(chat, "Hello");
+        assert_eq!(text.matches("cart.html").count(), 1, "{text}");
+        tell(chat, About::Designs, &cart);
+        told(chat, said);
+        let (text, said) = with_user_changes(chat, "Again");
+        assert_eq!(text.matches("cart.html").count(), 1, "{text}");
+        told(chat, said);
+        assert_eq!(with_user_changes(chat, "Then").1, None);
     }
 
     #[test]

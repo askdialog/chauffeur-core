@@ -2627,10 +2627,10 @@ impl ChatManager {
     /// After a turn: a version of each deliverable it changed, and, once done, the agent's answer in
     /// the threads of the slide comments it was sent (docs/adr/slide-decks.md).
     fn after_turn(&self, chat: &ChatInfo, outcome: TurnOutcome) {
-        if chat.kind != ChatKind::Chat {
-            return;
-        }
         let d = self.d();
+        if chat.kind == ChatKind::Design {
+            return crate::changed_screens::after_turn(&d, chat);
+        }
         let Ok(workspace) = d.workspaces.row(&chat.workspace_id) else {
             return;
         };
@@ -4442,9 +4442,9 @@ impl ChatManager {
             .clone()
     }
 
-    /// A chat's message, followed by what the user changed of its decks and its workspace's board
-    /// since its agent's last message, with how far it said (`user_changes::told` once the agent
-    /// has it); a design chat's, by why its canvas.json is invalid, when it is: the user sees a
+    /// A chat's message, followed by what changed of its decks, its workspace's board and the screens
+    /// it was sent since its agent's last message, with how far it said (`user_changes::told` once the
+    /// agent has it); a design chat's, by why its canvas.json is invalid, when it is: the user sees a
     /// banner on the canvas, the agent reads it at its next turn.
     fn with_notes(&self, chat: &ChatInfo, text: &str) -> (String, Option<u64>) {
         if chat.kind != ChatKind::Design {
@@ -5005,6 +5005,12 @@ impl ChatManager {
         };
         // Its agent goes on from the conversation: told what the original's was not yet.
         crate::user_changes::copy(&source.id, &chat.id);
+        if up_to.is_some() {
+            let (d, fork) = (d.clone(), chat.clone());
+            let told =
+                tokio::task::spawn_blocking(move || crate::changed_screens::of_fork(&d, &fork));
+            told.await.map_err(anyhow::Error::from)?;
+        }
         // A fork of an imported chat goes on from the same folders: kept off them, and told.
         if let Err(error) = crate::claudecode::resume::forked(&d, &source.id, &chat.id) {
             tracing::warn!(%error, chat = chat.id, "could not keep where a fork of an imported chat ran");
