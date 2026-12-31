@@ -39,9 +39,9 @@
     "@xterm/xterm": "^6.0.0",
     "codemirror": "^6.0.2",
     "highlight.js": "^11.13.0",
-    "katex": "^0.19.1",
+    "katex": "^0.19.4",
     "lucide-react": "^1.94.0",
-    "mermaid": "^12.4.1",
+    "mermaid": "^13.0.0",
     "react": "^19",
     "react-dom": "^19",
     "react-markdown": "^10.1.0",
@@ -53,7 +53,7 @@
     "remark-parse": "^11.0.0",
     "remark-rehype": "^11.1.2",
     "unified": "^11.0.5",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
@@ -61,7 +61,7 @@
     "@types/bun": "^1.5.0",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "happy-dom": "^21.0.4",
     "micromark-extension-math": "^3.1.0",
     "micromark-util-types": "^2.0.3",

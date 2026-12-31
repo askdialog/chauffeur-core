@@ -13,16 +13,16 @@
   "dependencies": {
     "@chainsafe/libp2p-noise": "17.0.0",
     "@chauffeur/protocol": "file:../../protocol-ts",
-    "@libp2p/crypto": "5.2.1",
-    "@libp2p/interface": "^3.0.0",
-    "@libp2p/peer-id": "^6.0.19",
-    "@libp2p/utils": "^7.4.7",
+    "@libp2p/crypto": "5.2.2",
+    "@libp2p/interface": "^3.5.0",
+    "@libp2p/peer-id": "^6.0.20",
+    "@libp2p/utils": "^7.4.9",
     "fflate": "0.8.4",
     "uint8arraylist": "^3.0.2",
     "uint8arrays": "^6.1.1"
   },
   "devDependencies": {
-    "@types/bun": "1.4.5",
-    "typescript": "~7.0.2"
+    "@types/bun": "1.5.0",
+    "typescript": "~7.1.2"
   }
 }
