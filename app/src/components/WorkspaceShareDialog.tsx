@@ -193,6 +193,11 @@ export function WorkspaceShareDialog({ workspace, onClose }: { workspace: Worksp
             {selection.length === 0 && <span className="text-[11.5px] text-danger">Pick at least one chat.</span>}
           </div>
         )}
+        {chats.some((chat) => chat.kind === "design" && (selection === null || selection.includes(chat.id))) && (
+          <p className="text-[11.5px] text-faint" data-testid="workspace-share-designs">
+            Of a design, guests read what is said, not the canvas: to show its screens, share it from its own Share button.
+          </p>
+        )}
         {shared && reselected && (
           <p className="text-[11.5px] text-faint">At Update, guests see the new chats at once; a chat taken out leaves their page with its suggestions and comments.</p>
         )}

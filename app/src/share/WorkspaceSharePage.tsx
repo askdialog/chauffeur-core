@@ -459,6 +459,12 @@ function ChatPane({
   return (
     <ActivityContext.Provider value={activity}>
       <ShareCommentsContext.Provider value={shareComments}>
+        {chat.kind === "design" && (
+          <p className="shrink-0 border-b border-line px-4 py-2 text-[12px] text-muted" data-testid="share-design-canvas">
+            This conversation makes a design. Its canvas and its screens are not in this share
+            {me === state.snapshot.owner.email ? "." : `: ask ${state.snapshot.owner.name || "its owner"} to share the design itself.`}
+          </p>
+        )}
         <div
           ref={scroller}
           className="min-h-0 flex-1 overflow-y-auto pb-4 pt-2"

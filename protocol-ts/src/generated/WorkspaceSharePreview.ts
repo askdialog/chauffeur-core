@@ -10,6 +10,10 @@ export type WorkspaceSharePreview = { title: string, owner: CommentAuthor,
  */
 chats: number, 
 /**
+ * Those of them that are designs: what was said is copied, not their canvas.
+ */
+designs: number, 
+/**
  * Notes copied into `.chauffeur/shared-notes`.
  */
 notes: number, 

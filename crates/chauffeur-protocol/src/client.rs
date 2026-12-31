@@ -3239,6 +3239,9 @@ pub struct WorkspaceSharePreview {
     pub owner: CommentAuthor,
     /// Conversations copied into new chats.
     pub chats: u32,
+    /// Those of them that are designs: what was said is copied, not their canvas.
+    #[serde(default)]
+    pub designs: u32,
     /// Notes copied into `.chauffeur/shared-notes`.
     pub notes: u32,
     /// When its owner's daemon last pushed it, in milliseconds since the epoch.
