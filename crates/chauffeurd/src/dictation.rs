@@ -182,6 +182,8 @@ fn pinned_for(os: &str, arch: &str) -> Option<Pinned> {
 /// How long it waits; tests wait less.
 #[derive(Clone, Copy, Debug)]
 pub struct Waits {
+    /// How long to keep the recognizer between previews.
+    pub idle: Duration,
     /// For more of a download, before its connection is taken for lost.
     pub stalled: Duration,
     /// Before it looks again whether the internet is back.
@@ -224,6 +226,7 @@ impl Dictation {
             http: reqwest::Client::new(),
             pinned: Mutex::new(pinned_for(std::env::consts::OS, std::env::consts::ARCH)),
             waits: Mutex::new(Waits {
+                idle: Duration::from_secs(10),
                 stalled: fetch::STALLED,
                 back: Duration::from_secs(15),
                 process: Duration::from_secs(120),

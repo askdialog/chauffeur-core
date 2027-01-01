@@ -40,6 +40,7 @@ const MODEL: [&str; 4] = [
     "tokens.txt",
 ];
 const WAITS: Waits = Waits {
+    idle: Duration::from_secs(10),
     stalled: Duration::from_secs(20),
     back: Duration::from_millis(100),
     process: Duration::from_secs(20),
@@ -1033,6 +1034,18 @@ impl Fixture {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn preview_through_a_symlink_uses_the_real_bundle_paths() {
+    let f = fixture();
+    f.ready().await;
+    f.bundle();
+    let link = f.root.join("linked-app");
+    std::os::unix::fs::symlink(f.folder().join(NAME), &link).unwrap();
+    f.daemon.dictation.use_helper_dir(link);
+    assert_eq!(f.preview(&[]).await, json!({"settled":null,"text":""}));
+}
+
 #[tokio::test]
 async fn done_uses_the_same_process_then_releases_it() {
     let f = fixture();
@@ -1126,11 +1139,13 @@ async fn only_the_last_waiting_preview_survives() {
 #[tokio::test]
 async fn an_idle_preview_leaves_and_a_new_one_can_start() {
     let f = fixture();
+    let idle = Duration::from_millis(800);
+    f.daemon.dictation.assume_waits(Waits { idle, ..WAITS });
     f.ready().await;
     f.bundle();
     f.preview(&[]).await;
     f.runs(true).await;
-    tokio::time::sleep(Duration::from_secs(9)).await;
+    tokio::time::sleep(idle / 4).await;
     assert!(!f.running().is_empty());
     tokio::time::timeout(Duration::from_secs(3), f.runs(false))
         .await

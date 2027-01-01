@@ -18,7 +18,6 @@ pub(super) const RUNTIME: &str = if cfg!(target_os = "macos") {
 } else {
     "libonnxruntime.so"
 };
-const IDLE: Duration = Duration::from_secs(10);
 tokio::task_local! {pub(crate) static CONNECTION:(Uuid,CancellationToken);}
 pub(super) type Turn = Arc<tokio::sync::Mutex<Option<Live>>>;
 pub(super) struct Live {
@@ -84,6 +83,7 @@ impl Dictation {
             let dir = custom
                 .as_deref()
                 .or_else(|| exe.parent())
+                .and_then(|path| path.canonicalize().ok())
                 .ok_or_else(unavailable)?;
             let helper = dir.join("chauffeur-dictation");
             if !is_executable(&helper) || !dir.join(API).is_file() || !dir.join(RUNTIME).is_file() {
@@ -92,7 +92,7 @@ impl Dictation {
             let tokens = std::fs::read_to_string(folder.join(TOKENS))?;
             let words = words::favoured(&tokens, &self.repo_names()?);
             let given = [unnamed(&self.d().paths.home, words.as_bytes())?];
-            let mut command = program(&folder, &given, Some((&helper, dir)));
+            let mut command = program(&folder, &given, Some((&helper, &dir)));
             let child = spawn_when_free(|| command.spawn())
                 .await
                 .map_err(|_| unavailable())?;
@@ -108,13 +108,14 @@ impl Dictation {
         worker.idle.cancel();
         worker.idle = CancellationToken::new();
         let idle = worker.idle.clone();
+        let idle_timeout = self.waits().idle;
         let shutdown = self.d().shutdown.clone();
         let turn = Arc::downgrade(&self.turn);
         tokio::spawn(async move {
             tokio::select! {
                 ()=closed.cancelled()=>{},
                 ()=shutdown.cancelled()=>{},
-                ()=tokio::time::sleep(IDLE)=>{},
+                ()=tokio::time::sleep(idle_timeout)=>{},
                 ()=idle.cancelled()=>return,
             }
             if let Some(turn) = turn.upgrade() {
