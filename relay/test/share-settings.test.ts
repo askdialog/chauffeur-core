@@ -15,3 +15,10 @@ test("optional share settings reach the existing container and leave the relay's
   expect(startup).toMatch(/--name chauffeur-design-share .*--memory 384m --cpus 0\.5 /);
   expect(startup).toMatch(/--name chauffeur-relay .*--memory \$relay_memory --cpus \$relay_cpus /);
 });
+
+test("shared hosts keep connection and header limits with time for uploads", () => {
+  expect(startup).not.toContain('if [[ -z "$share_image" ]]; then');
+  expect(startup).toContain("ct count over 500");
+  expect(startup).toContain("read_header 10s");
+  expect(startup).toContain("body_timeout=15m");
+});

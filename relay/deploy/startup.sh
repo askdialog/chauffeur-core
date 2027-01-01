@@ -102,32 +102,29 @@ SystemMaxUse=100M
 MaxRetentionSec=7day
 JOURNAL
 systemctl restart systemd-journald
-if [[ -z "$share_image" ]]; then
-  # A machine that is the relay's alone keeps strangers within bounds before the relay hears of them.
-  # One address has 500 connections at once and opens 50 a second, 500 at first: an office behind one
-  # address, not a flood.
-  apt-get install -y --no-install-recommends nftables
-  nft -f - <<'NFT' || echo 'The firewall refused the limits per address: the relay starts without them.' >&2
+# One address has 500 connections at once and opens 50 a second, 500 at first: an office behind one
+# address, not a flood.
+apt-get install -y --no-install-recommends nftables
+nft -f - <<'NFT' || echo 'The firewall refused the limits per address: the relay starts without them.' >&2
 table inet chauffeur_relay
 delete table inet chauffeur_relay
 table inet chauffeur_relay {
-  set open { type ipv4_addr; size 65535; flags dynamic; }
-  set opening { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 1m; }
-  chain input {
-    type filter hook input priority filter; policy accept;
-    tcp dport { 80, 443 } ct state new update @opening { ip saddr limit rate over 50/second burst 500 packets } drop
-    tcp dport { 80, 443 } ct state new add @open { ip saddr ct count over 500 } drop
-  }
+set open { type ipv4_addr; size 65535; flags dynamic; }
+set opening { type ipv4_addr; size 65535; flags dynamic,timeout; timeout 1m; }
+chain input {
+  type filter hook input priority filter; policy accept;
+  tcp dport { 80, 443 } ct state new update @opening { ip saddr limit rate over 50/second burst 500 packets } drop
+  tcp dport { 80, 443 } ct state new add @open { ip saddr ct count over 500 } drop
+}
 }
 NFT
-  # What the kernel holds for one that sends and never reads: up to 10 MB each by default, and a
-  # connection the relay has closed would hold it for as long as its other end likes.
-  cat > /etc/sysctl.d/90-chauffeur-relay.conf <<'SYSCTL'
+# What the kernel holds for one that sends and never reads: up to 10 MB each by default, and a
+# connection the relay has closed would hold it for as long as its other end likes.
+cat > /etc/sysctl.d/90-chauffeur-relay.conf <<'SYSCTL'
 net.ipv4.tcp_rmem = 4096 87380 524288
 net.ipv4.tcp_wmem = 4096 16384 524288
 SYSCTL
-  sysctl --quiet --load /etc/sysctl.d/90-chauffeur-relay.conf
-fi
+sysctl --quiet --load /etc/sysctl.d/90-chauffeur-relay.conf
 install -d -m 0755 /opt/chauffeur-relay
 artifact_tmp=$(mktemp -d)
 relay_env=""
@@ -208,21 +205,18 @@ fi
 # Caddy's configuration is written aside and replaces the live one only once it validates: a run
 # that stops halfway leaves the sites served as they were.
 caddyfile="$artifact_tmp/Caddyfile"
-# Alone on its machine, the relay takes small requests that come at once: a stranger's connection
-# that says nothing, or a byte at a time, is closed. An open WebSocket is held to none of this. The
-# share service, beside other relays, takes whole files.
-caddy_limits=""
-if [[ -z "$share_image" ]]; then
-  caddy_limits='
+# Keep header deadlines on both hosts. Allow slow uploads on the shared host.
+body_timeout=10s
+if [[ -n "$share_image" ]]; then body_timeout=15m; fi
+caddy_limits="
     servers {
         max_header_size 16KB
         timeouts {
             read_header 10s
-            read_body 10s
+            read_body $body_timeout
             idle 1m
         }
-    }'
-fi
+    }"
 if $ip_mode; then
   # Serve ACME HTTP-01 without stopping the relay during renewals. Public IP
   # certificates require Certbot >=5.4 and Let's Encrypt's shortlived profile.
