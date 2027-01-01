@@ -13,7 +13,7 @@ use chauffeur_protocol::workspace_share::{
     FromGuest, FromWorkspaceDaemon, GuestRole, NewShareComment, ShareComment, SuggestionState,
     ToGuest, ToWorkspaceDaemon, WORKSPACE_SHARE_PROTOCOL_VERSION,
 };
-use tokio::sync::{OwnedSemaphorePermit, mpsc};
+use tokio::sync::mpsc;
 
 use crate::workspace::{
     GuestConnection, delete_comment, delete_suggestion, merge_suggestions, new_comment,
@@ -41,7 +41,7 @@ pub async fn daemon_socket(
     service: Arc<Service>,
     share_id: String,
     mut socket: WebSocket,
-    room: Option<OwnedSemaphorePermit>,
+    room: Option<crate::Room>,
 ) {
     let refused = |reason: String| ToWorkspaceDaemon::Refused { reason };
     let hello = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;

@@ -14,7 +14,7 @@ use chauffeur_protocol::design_share::{
     ToMentionsDaemon, ToReviewer,
 };
 use chauffeur_protocol::workspace_share::{ShareComment, ToGuest};
-use tokio::sync::{OwnedSemaphorePermit, mpsc};
+use tokio::sync::mpsc;
 
 use crate::store::{ShareRow, WantedDigest, WantedMention, WorkspaceShareRow};
 use crate::{Identity, Service, first_name, now_ms};
@@ -619,11 +619,7 @@ fn text<T: serde::Serialize>(message: &T) -> Message {
 
 /// A signed-in daemon: a Hello with its user's Google ID token first; then their mentions, whole,
 /// at once and after each change; mentions read from the app come up.
-pub async fn user_socket(
-    service: Arc<Service>,
-    mut socket: WebSocket,
-    room: Option<OwnedSemaphorePermit>,
-) {
+pub async fn user_socket(service: Arc<Service>, mut socket: WebSocket, room: Option<crate::Room>) {
     let refused = |reason: String| text(&ToMentionsDaemon::Refused { reason });
     let hello = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
 

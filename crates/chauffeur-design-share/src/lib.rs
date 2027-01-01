@@ -76,6 +76,8 @@ const MAX_OPEN_SHARES: u64 = 100;
 const DISK_KEPT: u64 = 2 * 1024 * MB;
 /// What the daemons that have not said who they are yet may make the service hold, together.
 const UNKNOWN_MB: usize = 96;
+const OUTSIDE_MB: usize = 96;
+type Room = (OwnedSemaphorePermit, Option<OwnedSemaphorePermit>);
 /// How long such a daemon waits for its turn.
 const ROOM_TIMEOUT: Duration = Duration::from_secs(5);
 /// A reader's largest message: a comment with its passage.
@@ -201,7 +203,8 @@ pub struct Service {
     /// Held from counting an address's or owner's e-mails to recording those sent, so that two
     /// requests at once never pass a limit together.
     mail_count: Mutex<()>,
-    /// The megabytes left to daemons that have not said who they are yet (`admit`).
+    legacy_page: Arc<Semaphore>,
+    outside_mb: Arc<Semaphore>,
     accounts: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
     unknown_mb: Arc<Semaphore>,
 }
@@ -290,6 +293,8 @@ impl Service {
             users: Mutex::new(HashMap::new()),
             mail_count: Mutex::new(()),
             accounts: Mutex::default(),
+            legacy_page: Arc::new(Semaphore::new(1)),
+            outside_mb: Arc::new(Semaphore::new(OUTSIDE_MB)),
             unknown_mb: Arc::new(Semaphore::new(UNKNOWN_MB)),
         })
     }
@@ -457,25 +462,20 @@ impl Service {
     }
 
     /// Reserve room for the first message, including older clients that identify in Hello.
-    pub(crate) async fn admit(
-        &self,
-        headers: &HeaderMap,
-        mb: u32,
-    ) -> Result<Option<OwnedSemaphorePermit>, Reject> {
+    pub(crate) async fn admit(&self, headers: &HeaderMap, mb: u32) -> Result<Option<Room>, Reject> {
         if headers.contains_key(header::AUTHORIZATION) {
             let identity = self.bearer(headers).await?;
             if self.current(&identity).is_ok() {
                 return self.account_room(&identity, mb).await;
             }
         }
-        Self::reserve(self.unknown_mb.clone(), mb).await
+        Ok(Some((
+            Self::reserve(self.unknown_mb.clone(), mb).await?,
+            None,
+        )))
     }
 
-    async fn account_room(
-        &self,
-        identity: &Identity,
-        mb: u32,
-    ) -> Result<Option<OwnedSemaphorePermit>, Reject> {
+    async fn account_room(&self, identity: &Identity, mb: u32) -> Result<Option<Room>, Reject> {
         if identity.hd.is_some() && identity.hd == self.config.member_domain {
             return Ok(None);
         }
@@ -489,16 +489,20 @@ impl Service {
                 pool
             })
         };
-        Self::reserve(pool, mb).await
+        let account = Self::reserve(pool, mb).await?;
+        // A mentions listener only exchanges small notifications and stays open all day.
+        let shared = if mb > 1 {
+            Some(Self::reserve(self.outside_mb.clone(), mb).await?)
+        } else {
+            None
+        };
+        Ok(Some((account, shared)))
     }
 
-    async fn reserve(
-        pool: Arc<Semaphore>,
-        mb: u32,
-    ) -> Result<Option<OwnedSemaphorePermit>, Reject> {
+    async fn reserve(pool: Arc<Semaphore>, mb: u32) -> Result<OwnedSemaphorePermit, Reject> {
         let room = pool.acquire_many_owned(mb);
         match tokio::time::timeout(ROOM_TIMEOUT, room).await {
-            Ok(Ok(room)) => Ok(Some(room)),
+            Ok(Ok(room)) => Ok(room),
             _ => Err(Reject(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Too many connections at once; try again".into(),
@@ -1232,7 +1236,7 @@ async fn read_upload(
     destination: Option<&std::path::Path>,
     body: Body,
     max: usize,
-) -> Result<(Bytes, Option<OwnedSemaphorePermit>), Reject> {
+) -> Result<(Bytes, Option<Room>), Reject> {
     let old = destination
         .and_then(|path| path.metadata().ok())
         .map_or(0, |m| m.len());
@@ -1411,10 +1415,41 @@ async fn snapshot(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
-) -> Result<Json<ShareSnapshot>, Reject> {
+) -> Result<Response, Reject> {
     let identity = service.viewer_identity(&headers).await?;
     let share = service.viewable(&id, &identity)?;
-    Ok(Json(service.snapshot(&share, &identity)?))
+    let size = service.store.comment_bytes(&id).map_err(internal)?;
+    if size <= 4 * MB {
+        return Ok(Json(service.snapshot(&share, &identity)?).into_response());
+    }
+    // Older discussions can be larger. Keep one in flight until the transport
+    // releases the last byte, and check access again after waiting.
+    struct LegacyPage {
+        json: Vec<u8>,
+        _permit: OwnedSemaphorePermit,
+    }
+    impl AsRef<[u8]> for LegacyPage {
+        fn as_ref(&self) -> &[u8] {
+            &self.json
+        }
+    }
+    let permit = Service::reserve(service.legacy_page.clone(), 1).await?;
+    let identity = service.viewer_identity(&headers).await?;
+    let share = service.viewable(&id, &identity)?;
+    let page = tokio::task::spawn_blocking(move || {
+        let snapshot = service.snapshot(&share, &identity)?;
+        // Allow for the canvas and file list without repeatedly growing the buffer.
+        let mut json = Vec::with_capacity(size as usize + 64 * 1024);
+        serde_json::to_writer(&mut json, &snapshot).map_err(internal)?;
+        Ok::<_, Reject>(LegacyPage {
+            json,
+            _permit: permit,
+        })
+    })
+    .await
+    .map_err(internal)??;
+    let body = Bytes::from_owner(page);
+    Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
 }
 
 /// The canvas again, after the page heard `Files`.
@@ -1666,6 +1701,35 @@ pub fn data_paths(data_dir: &Path) -> (PathBuf, Files) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn large_legacy_pages_wait_until_the_previous_response_is_released() {
+        let (dir, service) = service(Auth::InsecureDev);
+        let owner = Identity::new("reader@example.org", None).author();
+        service
+            .store
+            .create_share("ab", &owner, "title", &[], None, 1)
+            .unwrap();
+        rusqlite::Connection::open(data_paths(dir.path()).0)
+            .unwrap()
+            .execute("UPDATE shares SET comment_bytes=5000000", [])
+            .unwrap();
+        let read = || {
+            snapshot(
+                State(service.clone()),
+                headers(&[("authorization", "Bearer dev:reader@example.org")]),
+                UrlPath("ab".to_owned()),
+            )
+        };
+        let held = read().await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), read())
+                .await
+                .is_err()
+        );
+        drop(held);
+        assert!(read().await.is_ok());
+    }
 
     #[test]
     fn an_identity_has_a_name_from_google_or_its_email() {
@@ -1947,6 +2011,15 @@ mod tests {
                 .await
                 .is_err()
         );
+        let another = headers(&[("authorization", "Bearer dev:other@example.org")]);
+        let third = service.admit(&another, 32).await.unwrap().unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), service.admit(&another, 32))
+                .await
+                .is_err()
+        );
+        assert!(service.admit(&known, 32).await.unwrap().is_none());
+        drop(third);
         drop((first, second));
         let liar = headers(&[("authorization", "Bearer nothing")]);
         let refused = service.admit(&liar, 32).await.unwrap_err();

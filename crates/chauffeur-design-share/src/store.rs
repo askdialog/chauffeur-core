@@ -407,6 +407,14 @@ impl Store {
         Ok(emails)
     }
 
+    pub(crate) fn comment_bytes(&self, id: &str) -> anyhow::Result<u64> {
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT comment_bytes FROM shares WHERE id=?1",
+            [id],
+            |row| row.get::<_, i64>(0).map(|size| size as u64),
+        )?)
+    }
+
     pub fn comments(&self, share_id: &str) -> anyhow::Result<Vec<DesignComment>> {
         let conn = self.conn.lock().unwrap();
         let mut statement =

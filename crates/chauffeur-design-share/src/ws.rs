@@ -17,7 +17,7 @@ use chauffeur_protocol::design_share::{
     DesignParticipant, DesignViewport, FromDaemon, FromReviewer, MAX_OWNER_VIEWS, MentionPlace,
     SHARE_PROTOCOL_VERSION, ToDaemon, ToReviewer, valid_session,
 };
-use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 
 use crate::mentions::{self, Audience};
 use crate::{Identity, Service, now_ms, random_hex};
@@ -301,7 +301,7 @@ pub async fn daemon_socket(
     service: Arc<Service>,
     share_id: String,
     mut socket: WebSocket,
-    room: Option<OwnedSemaphorePermit>,
+    room: Option<crate::Room>,
 ) {
     let hello = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
 
