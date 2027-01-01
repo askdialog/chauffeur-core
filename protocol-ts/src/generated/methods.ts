@@ -145,6 +145,9 @@ import type { DesignViewportParams } from "./DesignViewportParams";
 import type { DevServices } from "./DevServices";
 import type { DevServicesDetected } from "./DevServicesDetected";
 import type { DevServicesSaveParams } from "./DevServicesSaveParams";
+import type { DictationStatus } from "./DictationStatus";
+import type { DictationTranscribeParams } from "./DictationTranscribeParams";
+import type { DictationTranscribeResult } from "./DictationTranscribeResult";
 import type { DiffParams } from "./DiffParams";
 import type { DiffResult } from "./DiffResult";
 import type { Empty } from "./Empty";
@@ -569,6 +572,10 @@ export type ClientMethods = {
   "search.status": [EmptyParams, SearchStatus];
   "search.turn_on": [EmptyParams, SearchStatus];
   "search.turn_off": [SearchTurnOffParams, SearchStatus];
+  "dictation.status": [EmptyParams, DictationStatus];
+  "dictation.download": [EmptyParams, DictationStatus];
+  "dictation.remove": [EmptyParams, DictationStatus];
+  "dictation.transcribe": [DictationTranscribeParams, DictationTranscribeResult];
   "workspace.get": [WorkspaceParams, WorkspaceInfo];
   "workspace.add_repo": [AddRepoParams, WorkspaceInfo];
   "workspace.archive": [ArchiveParams, WorkspaceInfo];
@@ -1052,6 +1059,10 @@ export const METHOD_NAMES = [
   "search.status",
   "search.turn_on",
   "search.turn_off",
+  "dictation.status",
+  "dictation.download",
+  "dictation.remove",
+  "dictation.transcribe",
   "workspace.get",
   "workspace.add_repo",
   "workspace.archive",

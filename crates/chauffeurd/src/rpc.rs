@@ -449,6 +449,12 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::SearchStatus(_) => answer(|| daemon.search.status()).await,
         ClientCall::SearchTurnOn(_) => answer(|| daemon.search.turn_on()).await,
         ClientCall::SearchTurnOff(params) => answer(|| daemon.search.turn_off(params.free)).await,
+        ClientCall::DictationStatus(_)
+        | ClientCall::DictationDownload(_)
+        | ClientCall::DictationRemove(_)
+        | ClientCall::DictationTranscribe(_) => {
+            Err(Error::Unavailable("dictation is not there yet".into()))
+        }
         ClientCall::WorkspaceGet(params) => to_value(daemon.workspaces.get(&params.workspace)?),
         ClientCall::ServicesGet(p) => {
             to_value(crate::workspace_dev_services::get(daemon, &p.workspace)?)
