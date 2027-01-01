@@ -453,6 +453,31 @@ pub struct ConflictingPr {
     pub base: String,
 }
 
+/// A release Chauffeur saw published, told to a chat as a message (`user_message`) once what it
+/// started had ended: it holds pull requests of the chat's workspace, or of a child of it.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct ReleasedPrs {
+    pub repo: String,
+    pub tag: String,
+    pub url: String,
+    pub outcome: ReleaseOutcome,
+    pub prs: Vec<MergedPr>,
+}
+
+/// How a release ended, with the workflows its publication started.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReleaseOutcome {
+    /// It started none.
+    Published,
+    /// All ended well.
+    Passed,
+    /// One did not.
+    Failed,
+}
+
 /// What the user can do about a failed turn (`turn_ended`'s `remedy`) or a chat whose agent
 /// could not start (`notice`'s).
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
@@ -520,6 +545,11 @@ pub enum ChatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         conflicting_prs: Option<Vec<ConflictingPr>>,
+        /// The release this message tells, with the pull requests it holds, sent by Chauffeur once
+        /// what it started had ended: shown to people; the agent reads it in the text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        released_prs: Option<Box<ReleasedPrs>>,
         /// The question whose answers this message brings to an agent that was cut while it waited
         /// for them: people read them on the question, the agent in the text.
         #[serde(default, skip_serializing_if = "Option::is_none")]

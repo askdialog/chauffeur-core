@@ -221,6 +221,7 @@ mod tests {
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            released_prs: None,
             answers_to: None,
         }
     }
@@ -285,6 +286,7 @@ mod tests {
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            released_prs: None,
             answers_to: None,
         };
         let events = vec![

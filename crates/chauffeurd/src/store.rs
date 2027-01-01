@@ -2291,6 +2291,7 @@ impl Store {
                         delegated_answer: None,
                         merged_pr: None,
                         conflicting_prs: None,
+                        released_prs: None,
                         answers_to: None,
                     },
                     ChatEvent::AssistantText {
@@ -3962,6 +3963,7 @@ mod tests {
                 delegated_answer: None,
                 merged_pr: None,
                 conflicting_prs: None,
+                released_prs: None,
                 answers_to: None,
             },
         )];

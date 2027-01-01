@@ -544,6 +544,8 @@ export type { QueueSetParams } from "./QueueSetParams";
 export type { QueuedMessage } from "./QueuedMessage";
 export type { RecoveryBackup } from "./RecoveryBackup";
 export type { RegistryEvent } from "./RegistryEvent";
+export type { ReleaseOutcome } from "./ReleaseOutcome";
+export type { ReleasedPrs } from "./ReleasedPrs";
 export type { RemindLaterParams } from "./RemindLaterParams";
 export type { RemoteApproveParams } from "./RemoteApproveParams";
 export type { RemoteDevice } from "./RemoteDevice";

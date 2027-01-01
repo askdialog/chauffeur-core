@@ -4776,8 +4776,10 @@ async fn both_agents_receive_chauffeur_reply_and_design_instructions() {
                 assert!(!prompt.contains("chauffeur --json chat"), "{start}");
                 assert!(!prompt.contains("chauffeur activity"), "{start}");
                 assert!(!prompt.contains("chauffeur checks"), "{start}");
+                assert!(!prompt.contains("nor to publish its release"), "{start}");
             } else {
                 assert!(prompt.contains("run `chauffeur checks`"), "{start}");
+                assert!(prompt.contains("nor to publish its release"), "{start}");
                 let command = format!(
                     "chauffeur --json chat {} --design --from {} --agent {}",
                     ws.id,
@@ -10338,6 +10340,255 @@ esac"#,
     merged(30, [(&child_chat.id, 6), (&parent_chat.id, 7)]).await;
     assert_eq!(told(&child_chat.id).len(), 6);
     assert_eq!(told(&parent_chat.id).len(), 7, "it made it");
+}
+
+/// GitHub as `gh` shows it, from `github.json` beside it: `prs`, the state of repo-a's pull requests
+/// by number, each on the branch of the workspace `child-<number>`; `releases`, by tag, with the pull
+/// requests each `holds`, when it was published (`at`) and the `runs` it started, null when it does
+/// not say; `latest`, a tag; `hidden`, the one it says nothing of when asked by its tag; `unsaid`, the
+/// pull requests it does not compare with a tag; `silent`, once it does not answer. A word of `calls`
+/// says what each query about releases was for.
+const GH_RELEASES: &str = r##"import json, os, re, sys
+here, args, repo = os.path.dirname(sys.argv[0]), sys.argv[1:], os.path.basename(os.getcwd())
+github = json.load(open(here + "/github.json"))
+def release(tag):
+    its = github["releases"].get(tag)
+    if not its: return None
+    suites = None if its["runs"] is None else {"nodes": [{
+        "status": status, "conclusion": conclusion, "branch": {"name": tag, "prefix": "refs/tags/"},
+        "workflowRun": {"event": "release", "url": "https://example.com/runs/1", "workflow": {"name": "Deploy production"}},
+    } for status, conclusion in its["runs"]]}
+    url = "https://github.com/acme/repo-a/releases/tag/" + tag
+    return {"tagName": tag, "url": url, "publishedAt": its["at"], "tagCommit": {"checkSuites": suites}}
+def answers(query):
+    if "latestRelease" in query:
+        said = {"latestRelease": release(github["latest"])}
+        for i, tag in re.findall(r't(\d+): release\(tagName: "(.*?)"\)', query):
+            said["t" + i] = None if tag == github["hidden"] else release(tag)
+        for n in re.findall(r"p(\d+): pullRequest", query): said["p" + n] = {"mergeCommit": {"oid": n.zfill(40)}}
+        return {"r0": said}
+    if "compare(" in query:
+        holds = github["releases"][re.search(r'refs/tags/(.*?)"', query)[1]]["holds"]
+        status = lambda n: None if n in github["unsaid"] else {"status": "BEHIND" if n in holds else "AHEAD"}
+        return {"r0": {"ref": {"c" + n: status(int(n)) for n in re.findall(r"c(\d+): compare", query)}}}
+    asked = re.findall(r"^q(\d+): .*pullRequest\(number: (\d+)\)", query, re.M)
+    return {"q" + i: {"pullRequest": {"number": int(n), "state": github["prs"][n]}} for i, n in asked}
+
+if args[:2] == ["api", "graphql"]:
+    query = [arg for arg in args if arg.startswith("query=")][0]
+    for about, word in (("latestRelease", "latest"), ("compare(", "held")):
+        if about in query: open(here + "/calls", "a").write(word + " ")
+    if github["silent"]: sys.exit("error connecting to api.github.com")
+    print(json.dumps({"data": answers(query)}))
+elif args[:2] == ["repo", "view"]:
+    print(json.dumps({"url": "https://github.com/acme/" + repo}))
+elif args[:2] == ["pr", "list"]:
+    head = args[args.index("--head") + 1]
+    mine = [n for n in github["prs"] if repo == "repo-a" and head.endswith("child-" + n)]
+    print(json.dumps([{
+        "number": int(n), "url": "https://example.com/pull/" + n, "state": github["prs"][n], "title": "A change",
+        "baseRefName": "main", "headRefName": head, "isCrossRepository": False, "isDraft": False,
+        "statusCheckRollup": [], "reviewDecision": "", "mergeable": "UNKNOWN", "mergedAt": None,
+    } for n in mine]))
+else:
+    sys.exit("unknown command")
+"##;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_holds_merged_pull_requests_is_told_once_what_it_started_has_ended() {
+    use chauffeur_protocol::events::{ChatEvent, MergedPr, ReleaseOutcome, ReleasedPrs};
+    use chauffeurd::{merged_prs, released_prs};
+    use serde_json::{Value, json};
+    let f = fixture(49420);
+    let d = &f.daemon;
+    d.chats
+        .sidecar
+        .use_binary(fake_sidecar(&f.root, &f.root.join("sidecar.log")));
+    let bin = f.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    fake_tool(&bin, "gh", r#"exec python3 "$0.py" "$@""#);
+    std::fs::write(bin.join("gh.py"), GH_RELEASES).unwrap();
+    let mut vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    vars.insert("PATH".into(), format!("{}:{}", bin.display(), vars["PATH"]));
+    d.shell_env.set_vars(vars);
+    let github = std::cell::RefCell::new(
+        json!({ "prs": {}, "releases": {}, "latest": null, "hidden": null, "unsaid": [], "silent": false }),
+    );
+    let says = |key: &str, value: Value| {
+        github.borrow_mut()[key] = value;
+        std::fs::write(bin.join("github.json"), github.borrow().to_string()).unwrap();
+    };
+    // A release published ten minutes ago, the latest unless another is since.
+    let at = (chrono::Utc::now() - chrono::TimeDelta::minutes(10)).to_rfc3339();
+    let released = |tag: &str, holds: &[u64], runs: Value| {
+        let mut releases = github.borrow()["releases"].clone();
+        releases[tag] = json!({ "holds": holds, "at": at, "runs": runs });
+        says("releases", releases);
+        says("latest", json!(tag));
+    };
+    let ended = |how: &str| json!([["COMPLETED", how]]);
+    let under_way = json!([["IN_PROGRESS", null]]);
+
+    let create = async |name: &str, parent: Option<String>| {
+        let params = CreateWorkspaceParams {
+            name: Some(name.into()),
+            parent,
+            ..Default::default()
+        };
+        d.workspaces.create(params).await.unwrap().workspace
+    };
+    let parent = create("orchestrator", None).await;
+    let seven = create("child-7", Some(parent.id.clone())).await;
+    let eight = create("child-8", Some(parent.id.clone())).await;
+    let mut chats = Vec::new();
+    for workspace in [&seven, &eight, &parent] {
+        chats.push(new_chat(d, &workspace.id).await.id);
+    }
+    // What a chat was told of releases, the last first.
+    let told = |chat: &str| -> Vec<(String, ReleasedPrs)> {
+        let messages = d.store.last_events_of_type(chat, "user_message", 50);
+        let released = messages.unwrap().into_iter().filter_map(|e| match e.event {
+            Event::Chat {
+                event:
+                    ChatEvent::UserMessage {
+                        text,
+                        released_prs: Some(release),
+                        ..
+                    },
+                ..
+            } => Some((text, *release)),
+            _ => None,
+        });
+        released.collect()
+    };
+    let times = || -> Vec<usize> { chats.iter().map(|chat| told(chat).len()).collect() };
+    let calls = || {
+        let calls = std::fs::read_to_string(bin.join("calls")).unwrap_or_default();
+        let _ = std::fs::remove_file(bin.join("calls"));
+        calls
+    };
+    let look = async || released_prs::look(d).await.unwrap();
+    let merged = async || {
+        for state in ["OPEN", "MERGED"] {
+            says("prs", json!({ "7": state, "8": state }));
+            for child in [&seven, &eight] {
+                chauffeurd::prs::status(d, &child.id).await.unwrap();
+            }
+        }
+    };
+
+    // Nothing waits for a release until a merge is seen.
+    released("1.0.0", &[], ended("SUCCESS"));
+    says("prs", json!({ "7": "OPEN", "8": "OPEN" }));
+    for child in [&seven, &eight] {
+        chauffeurd::prs::status(d, &child.id).await.unwrap();
+    }
+    assert!(!look().await);
+    assert_eq!(calls(), "");
+    says("prs", json!({ "7": "MERGED", "8": "MERGED" }));
+    merged_prs::check_open(d).await.unwrap();
+    assert!(!look().await, "the latest release came before");
+    assert!(!look().await);
+    assert_eq!(
+        calls(),
+        "latest held latest ",
+        "looked for once in a release"
+    );
+
+    // The next one holds both: its end is waited for, whatever GitHub leaves unsaid meanwhile, and
+    // though a release of another branch becomes the latest.
+    released("1.1.0", &[7, 8], under_way);
+    assert!(look().await);
+    released("1.1.0", &[7, 8], json!(null));
+    assert!(look().await, "what it started is not said");
+    says("silent", json!(true));
+    assert!(look().await, "no network");
+    says("silent", json!(false));
+    released("1.0.1", &[], ended("SUCCESS"));
+    says("hidden", json!("1.1.0"));
+    assert!(look().await, "the other one goes on, as far as is known");
+    says("hidden", json!(null));
+    assert!(look().await, "the other one goes on");
+    calls();
+    assert!(look().await);
+    assert_eq!(calls(), "latest ", "looked for once in the latest");
+    assert_eq!(times(), [0, 0, 0]);
+    released("1.1.0", &[7, 8], ended("FAILURE"));
+    says("latest", json!("1.0.1"));
+    assert!(!look().await);
+    assert!(!look().await);
+    assert_eq!(times(), [1, 1, 1], "a failure is told once, and together");
+    let (text, release) = told(&chats[0]).remove(0);
+    assert_eq!(release.outcome, ReleaseOutcome::Failed);
+    assert!(text.contains("release 1.1.0 of repo-a"), "{text}");
+    assert!(text.contains("#7 (https://example.com/pull/7)."), "{text}");
+    // Hours later, GitHub no longer says what it started: it failed all the same.
+    let long_ago = chrono::Utc::now() - chrono::TimeDelta::hours(4);
+    let mut releases = github.borrow()["releases"].clone();
+    releases["1.1.0"]["at"] = json!(long_ago.to_rfc3339());
+    releases["1.1.0"]["runs"] = json!(null);
+    says("releases", releases);
+    assert!(!look().await);
+    assert_eq!(times(), [1, 1, 1]);
+
+    // Started again, it ends well: nothing is left to wait for.
+    released("1.1.0", &[7, 8], json!([["QUEUED", null]]));
+    assert!(look().await);
+    released("1.1.0", &[7, 8], ended("SUCCESS"));
+    assert!(!look().await);
+    assert_eq!(times(), [2, 2, 2]);
+    calls();
+    assert!(!look().await);
+    assert_eq!(calls(), "", "a release told is no longer asked for");
+    let (text, release) = told(&chats[2]).remove(0);
+    let (child, title) = (&seven.id, seven.title.as_ref().unwrap_or(&seven.slug));
+    let of_child =
+        format!("#7 (https://example.com/pull/7) of the child workspace {title} ({child}), #8");
+    assert!(text.contains(&of_child), "{text}");
+    let pr = |child: &str, number: u64| MergedPr {
+        workspace: child.into(),
+        repo: "repo-a".into(),
+        number,
+        url: Some(format!("https://example.com/pull/{number}")),
+    };
+    let expected = ReleasedPrs {
+        repo: "repo-a".into(),
+        tag: "1.1.0".into(),
+        url: "https://github.com/acme/repo-a/releases/tag/1.1.0".into(),
+        outcome: ReleaseOutcome::Passed,
+        prs: vec![pr(&seven.id, 7), pr(&eight.id, 8)],
+    };
+    assert_eq!(release, expected);
+
+    // GitHub says at first of one alone that the next holds it: the parent waits for the other.
+    merged().await;
+    released("1.2.0", &[7, 8], ended("SUCCESS"));
+    says("unsaid", json!([8]));
+    assert!(look().await);
+    assert_eq!(times(), [3, 2, 2]);
+    says("unsaid", json!([]));
+    assert!(!look().await);
+    assert_eq!(times(), [3, 3, 3]);
+    assert_eq!(told(&chats[2])[0].1.prs.len(), 2);
+
+    // The first child's agent publishes the next one: the others are told.
+    merged().await;
+    released("1.3.0", &[7, 8], ended("SUCCESS"));
+    let publishes = json!({ "type": "tool_call", "tool_use_id": "publishes", "name": "Bash", "input": { "command": "gh release edit 1.3.0 --draft=false" }, "parent_tool_use_id": null });
+    let ends = json!({ "type": "tool_result", "tool_use_id": "publishes", "output": "", "is_error": false });
+    let at = chrono::DateTime::parse_from_rfc3339(&at).unwrap();
+    for (event, after) in [(publishes, -1), (ends, 1)] {
+        let ts = (at + chrono::TimeDelta::seconds(after)).to_rfc3339();
+        let (ws, chat) = (&seven.id, &chats[0]);
+        let event = json!({ "scope": "chat", "workspace_id": ws, "chat_id": chat, "event": event });
+        let logged = json!({ "seq": null, "ts": ts, "event": event }).to_string();
+        let store = &d.store;
+        store
+            .append_event(&ts, Some(ws), Some(chat), false, &logged)
+            .unwrap();
+    }
+    assert!(!look().await);
+    assert_eq!(times(), [3, 4, 4], "it published it");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -21434,6 +21685,7 @@ async fn a_published_package_restores_into_linked_worktrees_with_its_chats_quara
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            released_prs: None,
             answers_to: None,
         },
     );
@@ -26914,6 +27166,7 @@ async fn daily_reviews_catch_up_once_with_evidence_and_the_chosen_model() {
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            released_prs: None,
             answers_to: None,
         },
     );
@@ -27044,6 +27297,7 @@ async fn weekly_reviews_wait_for_daily_reports_retry_once_and_carry_history() {
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            released_prs: None,
             answers_to: None,
         },
     );
@@ -27112,6 +27366,7 @@ async fn weekly_reviews_wait_for_daily_reports_retry_once_and_carry_history() {
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            released_prs: None,
             answers_to: None,
         },
     );
@@ -27408,6 +27663,7 @@ async fn daily_reviews_retry_failed_and_interrupted_starts_in_the_same_chat() {
                 delegated_answer: None,
                 merged_pr: None,
                 conflicting_prs: None,
+                released_prs: None,
                 answers_to: None,
             },
         );
@@ -27682,6 +27938,7 @@ async fn worked_in(d: &Daemon, name: &str, repos: &[&str]) {
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            released_prs: None,
             answers_to: None,
         },
     );

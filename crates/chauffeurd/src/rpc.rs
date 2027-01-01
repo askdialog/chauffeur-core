@@ -1500,17 +1500,25 @@ fn handle_prs(
                         prs::forget_status(&daemon.workspaces.row(workspace)?.id);
                         prs::watched_status(daemon, workspace).await?
                     }
-                    _ => prs::cached_status(daemon, workspace).await?,
+                    _ => {
+                        let prs = prs::cached_status(daemon, workspace).await?;
+                        // On a worker, all that the app asks for while it shows.
+                        crate::released_prs::look_soon(daemon);
+                        prs
+                    }
                 };
                 to_value(PrStatusResult { prs })
             }
             ClientCall::PrDescribe(params) => to_value(prs::describe(daemon, &params).await?),
             ClientCall::PrChecks(params) => to_value(prs::checks(daemon, &params).await?),
-            ClientCall::PrOverview(_) => to_value(PrOverviewResult {
-                workspaces: prs::overview(daemon).await?,
-            }),
+            ClientCall::PrOverview(_) => {
+                let workspaces = prs::overview(daemon).await?;
+                crate::released_prs::look_soon(daemon);
+                to_value(PrOverviewResult { workspaces })
+            }
             ClientCall::PrCheckMerges(_) => {
                 crate::merged_prs::check_open(daemon).await?;
+                crate::released_prs::look_soon(daemon);
                 to_value(EmptyParams {})
             }
             ClientCall::PrMerge(params) => to_value(MergePrsResult {

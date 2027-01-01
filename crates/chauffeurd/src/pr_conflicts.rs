@@ -14,7 +14,7 @@ use chauffeur_protocol::model::{ChatInfo, SendMode, WorkspaceState};
 use serde_json::Value;
 
 use crate::chats::Sender;
-use crate::merged_prs::{listeners, named};
+use crate::merged_prs::{is_kept, last_message, listeners, named};
 use crate::{Daemon, Result};
 
 /// Per workspace, its open pull requests last read without conflicts, and not told of since, as
@@ -234,20 +234,16 @@ async fn tell(
     chat: &ChatInfo,
     prs: Vec<ConflictingPr>,
 ) -> Result<()> {
-    let last_message = || -> Result<Option<i64>> {
-        let last = d.store.last_events_of_type(&chat.id, "user_message", 1)?;
-        Ok(last.first().and_then(|message| message.seq))
-    };
-    let before = last_message()?;
+    let before = last_message(d, &chat.id);
     let text = message(&prs);
     let from = Sender::ConflictingPrs(prs.clone());
     let sent = d
         .chats
         .send_from(&chat.id, &text, &[], SendMode::Steer, from)
         .await;
-    // An agent that could not start leaves the message in its chat, with the reason: said all the
-    // same, or each read would add another. Without the message, the next read finds them again.
-    if sent.is_err() && last_message()? == before {
+    // Left in the chat, it is said all the same, or each read would add another. Otherwise the next
+    // read finds them again.
+    if sent.is_err() && !is_kept(d, &chat.id, before, &text) {
         let _held = news();
         let mut clear = kept(d, workspace)?;
         clear.extend(prs.iter().map(id));

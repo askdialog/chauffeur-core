@@ -19,6 +19,7 @@ import type { PermissionMode } from "./PermissionMode";
 import type { PlanStep } from "./PlanStep";
 import type { Question } from "./Question";
 import type { QueuedMessage } from "./QueuedMessage";
+import type { ReleasedPrs } from "./ReleasedPrs";
 import type { RequestAgent } from "./RequestAgent";
 import type { RoutineNotification } from "./RoutineNotification";
 import type { RunCommandAnswer } from "./RunCommandAnswer";
@@ -67,6 +68,11 @@ merged_pr?: MergedPr,
  * them conflict with their base: shown to people; the agent reads it in the text.
  */
 conflicting_prs?: Array<ConflictingPr>, 
+/**
+ * The release this message tells, with the pull requests it holds, sent by Chauffeur once
+ * what it started had ended: shown to people; the agent reads it in the text.
+ */
+released_prs?: ReleasedPrs, 
 /**
  * The question whose answers this message brings to an agent that was cut while it waited
  * for them: people read them on the question, the agent in the text.

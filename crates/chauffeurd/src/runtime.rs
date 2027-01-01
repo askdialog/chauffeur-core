@@ -86,6 +86,7 @@ async fn run(paths: Paths, extensions: Vec<crate::extensions::Registration>) -> 
     crate::cloud_transfer_driver::recover(&daemon);
     crate::relay_events::spawn_watch(daemon.clone());
     crate::idle_reminders::spawn(daemon.clone());
+    crate::released_prs::look_soon(&daemon);
     crate::relay_ports::spawn(daemon.clone());
     crate::workers::resume(&daemon);
     crate::worker_lifecycle::spawn(daemon.clone());

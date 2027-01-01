@@ -1489,6 +1489,7 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
             delegated_answer,
             merged_pr,
             conflicting_prs,
+            released_prs,
             ..
         } => ChatEvent::UserMessage {
             text,
@@ -1499,6 +1500,7 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
             delegated_answer,
             merged_pr,
             conflicting_prs,
+            released_prs,
             answers_to: None,
         },
         ChatEvent::ToolResult {
@@ -1801,6 +1803,7 @@ mod tests {
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            released_prs: None,
             answers_to: None,
         })))
         else {
@@ -1864,6 +1867,7 @@ mod tests {
             delegated_answer: None,
             merged_pr: None,
             conflicting_prs: None,
+            released_prs: None,
             answers_to: Some("q".into()),
         };
         assert!(trimmed(&envelope(answer)).is_none());

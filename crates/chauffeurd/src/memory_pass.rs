@@ -981,6 +981,7 @@ fn conversation_text(events: &[serde_json::Value]) -> String {
         let role = match inner["type"].as_str() {
             Some("user_message") if !inner["merged_pr"].is_null() => "merged_pr",
             Some("user_message") if !inner["conflicting_prs"].is_null() => "conflicting_prs",
+            Some("user_message") if !inner["released_prs"].is_null() => "released_prs",
             Some("user_message") if inner["delegated_answer"].is_null() => "user",
             Some("user_message") => "delegated_answer",
             Some("assistant_text") => "agent",

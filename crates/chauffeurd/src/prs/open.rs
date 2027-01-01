@@ -165,16 +165,16 @@ fn kept(remotes: &str) -> Option<Vec<String>> {
 
 /// A repo on GitHub.
 #[derive(Debug, PartialEq)]
-struct Repo {
-    host: String,
-    owner: String,
-    name: String,
+pub(super) struct Repo {
+    pub(super) host: String,
+    pub(super) owner: String,
+    pub(super) name: String,
 }
 
 /// The repo `gh` takes a clone's pull requests from; none for a clone that is not on GitHub. git
 /// says which when it leaves no doubt ([`named_by_git`]); else `gh` does, at most once an hour: an
 /// SSH alias, several remotes, a GitHub Enterprise.
-async fn repo_of(env: &ShellEnv, clone: &Path) -> Result<Option<Repo>, Refusal> {
+pub(super) async fn repo_of(env: &ShellEnv, clone: &Path) -> Result<Option<Repo>, Refusal> {
     let git = Git::new(env.clone());
     if let Some(repo) = named_by_git(&remotes(&git, clone).await) {
         return Ok(Some(repo));
@@ -314,7 +314,7 @@ pub(super) fn heed(daemon: &Daemon, error: &str) {
 }
 
 /// Why GitHub did not answer, and for how long to leave it alone when its quota is used up.
-struct Refusal {
+pub(super) struct Refusal {
     why: String,
     rest: Option<Duration>,
 }
@@ -328,7 +328,7 @@ impl Refusal {
         Refusal { why, rest }
     }
 
-    fn heed(&self, daemon: &Daemon) {
+    pub(super) fn heed(&self, daemon: &Daemon) {
         let Refusal { why, rest } = self;
         match rest {
             Some(wait) => {
@@ -346,9 +346,19 @@ impl Refusal {
 /// What GitHub says of `asks`, each under its place among them (`q0`, `q1`…): null for one it says
 /// nothing of.
 async fn ask(env: &ShellEnv, host: &str, asks: &[Ask<'_>]) -> Result<Value, Refusal> {
+    graphql(env, host, &fields(asks)).await
+}
+
+/// The data of GitHub's answer to a query, `fields` being those of `gh api graphql`: null for a repo
+/// it says nothing of.
+pub(super) async fn graphql(
+    env: &ShellEnv,
+    host: &str,
+    fields: &[String],
+) -> Result<Value, Refusal> {
     let mut gh = tokio::process::Command::new("gh");
     gh.args(["api", "graphql", "--include", "--hostname", host])
-        .args(fields(asks).iter().flat_map(|field| ["-f", field]));
+        .args(fields.iter().flat_map(|field| ["-f", field]));
     let output = crate::github::cli_output(gh.env_clear().envs(env.vars())).await;
     let printed = match &output {
         Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -363,7 +373,7 @@ async fn ask(env: &ShellEnv, host: &str, asks: &[Ask<'_>]) -> Result<Value, Refu
     }
     let why = match cli_answer(Forge::Github, output) {
         Err(why) => why.trim_start_matches("gh: ").to_string(),
-        Ok(_) => "GitHub CLI answered something else than pull requests".into(),
+        Ok(_) => "GitHub CLI answered something else than what it was asked".into(),
     };
     Err(Refusal::new(why, headers))
 }

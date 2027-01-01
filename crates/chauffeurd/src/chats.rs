@@ -14,7 +14,7 @@ use chauffeur_protocol::client::{
 use chauffeur_protocol::events::{
     ChatEvent, CompactionBy, ConflictingPr, ContextCategoryKind, ContextCompaction, ContextUsage,
     DelegatedAnswer, Event, EventEnvelope, ForkPoint, MergedPr, ModelUnavailable, NoticeLevel,
-    RegistryEvent, RoutineNotification, TaskKind, TaskStatus, TurnRemedy,
+    RegistryEvent, ReleasedPrs, RoutineNotification, TaskKind, TaskStatus, TurnRemedy,
 };
 use chauffeur_protocol::model::{
     AgentKind, AgentModel, AgentModels, Attachment, BriefState, ChatInfo, ChatKind, ChatProgress,
@@ -231,6 +231,8 @@ pub enum Sender {
     MergedPr(MergedPr),
     /// Chauffeur, telling that pull requests of the workspace started conflicting with their base.
     ConflictingPrs(Vec<ConflictingPr>),
+    /// Chauffeur, telling that a release holds pull requests of the workspace or of a child of it.
+    ReleasedPrs(Box<ReleasedPrs>),
     /// The user, whose answer to a question starts again the agent that was cut on it
     /// (`answer_kept`). `closed` closes the question, once the answer is in the log.
     Answer {
@@ -259,6 +261,7 @@ impl Sender {
             Sender::DelegatedChat(_)
             | Sender::MergedPr(_)
             | Sender::ConflictingPrs(_)
+            | Sender::ReleasedPrs(_)
             | Sender::Task => Lost::Nothing,
         }
     }
@@ -267,7 +270,10 @@ impl Sender {
     fn is_news(&self) -> bool {
         matches!(
             self,
-            Sender::DelegatedChat(_) | Sender::MergedPr(_) | Sender::ConflictingPrs(_)
+            Sender::DelegatedChat(_)
+                | Sender::MergedPr(_)
+                | Sender::ConflictingPrs(_)
+                | Sender::ReleasedPrs(_)
         )
     }
 }
@@ -932,7 +938,9 @@ impl ChatManager {
         };
         let answers = closed.is_some();
         self.name_workspace_from(&chat.workspace_id, text);
-        if let Err(error) = d.store.count_turn(&chat.workspace_id) {
+        if !from.is_news()
+            && let Err(error) = d.store.count_turn(&chat.workspace_id)
+        {
             tracing::warn!(%error, workspace = chat.workspace_id, "could not count the message");
         }
         if chat.brief.is_some() {
@@ -968,8 +976,12 @@ impl ChatManager {
                         Sender::Answer { question, .. } => Some(question.clone()),
                         _ => None,
                     },
-                    conflicting_prs: match from {
-                        Sender::ConflictingPrs(prs) => Some(prs),
+                    conflicting_prs: match &from {
+                        Sender::ConflictingPrs(prs) => Some(prs.clone()),
+                        _ => None,
+                    },
+                    released_prs: match from {
+                        Sender::ReleasedPrs(release) => Some(release),
                         _ => None,
                     },
                 },
@@ -3844,6 +3856,7 @@ impl ChatManager {
                     delegated_answer: None,
                     merged_pr: None,
                     conflicting_prs: None,
+                    released_prs: None,
                     answers_to: None,
                 },
             )
@@ -6457,6 +6470,7 @@ fn system_prompt(
             agent = chat.agent.as_str(),
         )),
     };
+    let on_github = settings.forge == chauffeur_protocol::client::Forge::Github;
     let parts: Vec<String> = [
         Some(change_request_links(settings)),
         Some("You are replying in Chauffeur. It does not render the `visualize` skill's inline content references: never emit a visualize marker or rely on the Codex inline visualization runtime. Interface mockups belong in a Chauffeur design chat's canvas, as self-contained HTML screens, not HTML fragments written into the notes and referenced in a reply.".to_string()),
@@ -6466,6 +6480,8 @@ fn system_prompt(
             .then(|| DECK_NOTICE.to_string()),
         (!workspace.explore && design.is_none()).then(|| ACTIVITY_NOTICE.to_string()),
         (!workspace.explore && design.is_none()).then(|| CHECKS_NOTICE.to_string()),
+        (!workspace.explore && design.is_none() && chat.parent_chat.is_none() && on_github)
+            .then(|| RELEASE_NOTICE.to_string()),
         brands.map(crate::brands::notice),
         subagent.map(str::to_string),
         tool_notices.map(|notices| notices.join("\n\n")),
@@ -6591,6 +6607,9 @@ fn subagent_notice(parent_agent: Option<AgentKind>, parent_title: Option<&str>) 
 const ACTIVITY_NOTICE: &str = "When the user asks for a recap of their own work over a period (what they did since yesterday morning or since Tuesday 9:00, this week, for a daily or a 1-1), start from `chauffeur activity --since <when>` (a local date such as 2026-11-10, a local time such as '2026-11-10 09:00', or a span back from now such as 36h; `--until` ends the period earlier; `--json` gives the messages and answers whole): it lists every Chauffeur workspace and chat they wrote in during the period, archived ones included, with their messages and each chat's last answer. Then add their pull requests, commits and tickets (gh, git, Linear), and say which sources you read.";
 
 const CHECKS_NOTICE: &str = "To wait for the checks of a pull request, run `chauffeur checks` from its repo's folder, in the background when you can, instead of `gh pr checks --watch` (even where a skill says so) or a loop of your own. It ends once they are all finished and names those that failed; it also says when a conflict keeps them from starting, waits out a network cut, and stops by itself.";
+
+/// For a chat that is told of them (`merged_prs::listeners`).
+const RELEASE_NOTICE: &str = "Do not wait in a loop for someone else to merge a pull request of this workspace, nor to publish its release: end your turn. Chauffeur tells the workspace's last active chat once it is merged, then once a release that holds it, the one GitHub shows as the latest of its repo, was published and the workflows it started (its deployment) have ended. A merge or a release that you make yourself is not told to you: follow that one yourself.";
 
 /// Claude's plan, counted into the chat's progress (plan_progress.rs), which the user follows in
 /// the Office.
