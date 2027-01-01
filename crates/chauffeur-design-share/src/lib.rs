@@ -1323,6 +1323,19 @@ async fn canvas(
     Ok(Json(service.render_canvas(&share.id, &identity)))
 }
 
+fn require_frame(headers: &HeaderMap) -> Result<(), Reject> {
+    if headers
+        .get("sec-fetch-dest")
+        .is_some_and(|v| v == "document")
+    {
+        return Err(Reject(
+            StatusCode::FORBIDDEN,
+            "Open this screen in its share".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn get_file(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
@@ -1331,14 +1344,17 @@ async fn get_file(
 ) -> Result<Response, Reject> {
     let identity = service.viewer_identity(&headers).await?;
     service.viewable(&id, &identity)?;
+    require_frame(&headers)?;
     file_response(&service, &id, &path, query.as_deref())
 }
 
 async fn render_file(
+    headers: HeaderMap,
     State(service): State<Arc<Service>>,
     UrlPath((id, token, path)): UrlPath<(String, String, String)>,
     RawQuery(query): RawQuery,
 ) -> Result<Response, Reject> {
+    require_frame(&headers)?;
     let identity = service.renders.identity(&id, &token).ok_or_else(|| {
         Reject(
             StatusCode::UNAUTHORIZED,

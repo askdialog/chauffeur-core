@@ -563,6 +563,29 @@ async fn a_reviewer_s_page_gets_the_canvas_laid_out_and_a_refusal_of_one_message
     let screen_url = screens[0].url.as_deref().unwrap();
     assert!(screen_url.starts_with(&format!("/v1/shares/{}/render/", share.id)));
     assert!(screen_url.ends_with("/a/hover.html"));
+    let url = format!("{}{}", s.base, screen_url);
+    assert_eq!(
+        http.get(&url)
+            .header("sec-fetch-dest", "document")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let frame = http
+        .get(url)
+        .header("sec-fetch-dest", "iframe")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(frame.status(), 200);
+    assert!(
+        frame.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("frame-ancestors 'self'")
+    );
     assert_eq!((screens[0].width, screens[0].height), (400, 300));
     assert!(screens[0].modified_ms.is_some());
     assert!(screens[1].url.is_none(), "a missing file");
