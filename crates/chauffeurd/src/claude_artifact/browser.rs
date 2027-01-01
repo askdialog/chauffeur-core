@@ -7,6 +7,7 @@ use reqwest::Url;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::procs::Lasting;
 use crate::{Error, Result};
 
 const TIMEOUT: Duration = Duration::from_secs(40);
@@ -78,6 +79,7 @@ pub async fn resolve(chrome: &Path, url: &Url) -> Result<Url> {
         .stderr(Stdio::null())
         .process_group(0)
         .kill_on_drop(true)
+        .lasting()
         .spawn()
         .map_err(|e| {
             Error::Unavailable(format!("Could not start Chrome for the Claude import: {e}"))

@@ -19,6 +19,7 @@ use chauffeur_protocol::model::AgentModel;
 use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 
+use crate::procs::Lasting;
 use crate::{Daemon, Error, Result};
 
 /// A chat's model that Ollama serves is `ollama/<name>`.
@@ -485,6 +486,7 @@ impl Ollama {
             .stderr(Stdio::from(log))
             .process_group(0)
             .kill_on_drop(true)
+            .lasting()
             .spawn()
             .with_context(|| format!("starting {} serve", binary.display()))?;
         tracing::info!(binary = %binary.display(), "ollama started");

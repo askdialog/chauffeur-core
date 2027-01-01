@@ -12,6 +12,8 @@ use std::time::Duration;
 use chauffeur_protocol::events::ChatEvent;
 use tokio::io::AsyncReadExt;
 
+use crate::procs::Lasting;
+
 /// How long a command may run before its process group is killed.
 pub const TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -49,6 +51,7 @@ pub fn spawn(command: &str, cwd: &Path, env: &BTreeMap<String, String>) -> anyho
         .stderr(writer)
         .process_group(0)
         .kill_on_drop(true)
+        .lasting()
         .spawn()?;
     let output = Arc::new(Mutex::new(Capped::default()));
     let mut pipe = tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into())?;

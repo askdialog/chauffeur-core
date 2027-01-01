@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use chauffeur_protocol::client::{OpenParams, OpenResult};
 use chauffeur_protocol::model::{OpenApp, OpenAppKind, WorkspaceState, WorktreeOrigin};
 
+use crate::procs::Lasting;
 use crate::{Daemon, Error, Result};
 
 const LAST_APP_KEY: &str = "open_app";
@@ -274,6 +275,7 @@ async fn launch(daemon: &Daemon, program: &str, args: &[String]) -> Result<()> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .process_group(0)
+        .lasting()
         .spawn()
         .map_err(|e| Error::Unavailable(format!("could not start {program}: {e}")))?;
     tokio::spawn(async move {
@@ -622,6 +624,7 @@ async fn launch_cli(daemon: &Daemon, program: &str, args: &[String]) -> Result<(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .process_group(0)
+        .lasting()
         .spawn()
         .map_err(|e| Error::Unavailable(format!("could not start {program}: {e}")))?;
     tokio::spawn(async move {

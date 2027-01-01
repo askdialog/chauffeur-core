@@ -20,6 +20,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
 
 use crate::cloud_process::NativeProcessPin;
+use crate::procs::Lasting;
 use crate::{Daemon, Error, Result};
 
 type Pending =
@@ -155,7 +156,8 @@ impl Sidecar {
             // Its own group: the agents it starts are killed with it (`kill_group`), so that none
             // outlives it under PID 1, where `access::is_agent` could not tell it from the user.
             .process_group(0)
-            .kill_on_drop(true);
+            .kill_on_drop(true)
+            .lasting();
         let mut child = crate::procs::spawn_when_free(|| command.spawn())
             .await
             .with_context(|| format!("spawning {}", binary.display()))?;

@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 
 use crate::Daemon;
 use crate::cloud_transfer_driver::Peer;
+use crate::procs::Lasting;
 
 const MARKER: &str = "managed-by-chauffeur";
 const INITIAL_SETTINGS: &str =
@@ -172,6 +173,7 @@ impl TransferController {
                 .stdout(log.try_clone()?)
                 .stderr(log)
                 .kill_on_drop(true)
+                .lasting()
                 .spawn()
                 .context("starting the automatic transfer controller")?,
         );

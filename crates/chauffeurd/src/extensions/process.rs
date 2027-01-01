@@ -1,5 +1,6 @@
 //! Supervised official engines. Process pipes are private capabilities; an app or browser can
 //! never issue a host callback through the public daemon socket.
+use crate::procs::Lasting;
 use crate::{Error, Result};
 use chauffeur_extension_api::{Failure, Frame, HOST_API_VERSION, Init};
 use futures_util::future::BoxFuture;
@@ -67,7 +68,8 @@ impl Process {
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(Stdio::inherit())
+            .lasting();
         let mut child = crate::procs::spawn_when_free(|| command.spawn())
             .await
             .map_err(|error| {

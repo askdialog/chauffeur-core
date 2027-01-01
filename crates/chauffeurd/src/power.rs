@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use chauffeur_protocol::model::{ChatStatus, KeepAwake, PowerHold, PowerState};
 
 use crate::Daemon;
+use crate::procs::Lasting;
 
 /// The hold is kept this long after the last work ended: an agent's next turn, a queued message
 /// or a child workspace's agent often follows within a minute.
@@ -311,7 +312,7 @@ impl Assertion {
             .stderr(Stdio::null())
             .process_group(0);
         self.spawned_at = Some(Instant::now());
-        self.child = Some(command.spawn()?);
+        self.child = Some(command.lasting().spawn()?);
         Ok(())
     }
 

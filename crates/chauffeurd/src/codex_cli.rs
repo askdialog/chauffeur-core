@@ -18,6 +18,7 @@ use chauffeur_protocol::events::RegistryEvent;
 use chauffeur_protocol::model::AgentKind;
 use tokio::process::Command;
 
+use crate::procs::Lasting;
 use crate::{Daemon, Error, Result};
 
 /// npm's record of Codex's latest release: Codex publishes every release there.
@@ -411,6 +412,7 @@ async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
+        .lasting()
         .spawn()
         .map_err(|error| format!("could not run {what}: {error}"))?;
     let output = tokio::time::timeout(UPDATE_TIMEOUT, child.wait_with_output())
