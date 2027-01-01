@@ -1,5 +1,6 @@
 import { expect, spyOn } from "bun:test";
 import type { Board, BoardUpdateParams, WorkspaceInfo } from "@chauffeur/protocol";
+import { plannedText } from "@/lib/board";
 import type { WorkspaceSession } from "@/state/session";
 import { boardDaemon } from "@/test/boardDaemon";
 import { deferred, domTest } from "@/test/dom";
@@ -71,7 +72,8 @@ domTest("the view waits for the board, then shows its steps to come in order, th
     daemon.send({ type: "replayed" });
     await until(() => steps().length === 4);
     expect(document.querySelector('[data-testid="board-loading"]')).toBeNull();
-    const planned = new Date(2026, 11, 2).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+    // With its year once that is over.
+    const planned = plannedText("2026-12-02", new Date());
     expect(steps()).toEqual([
       ["in_progress", `In progress: Test on stagingIn progress · Planned ${planned}`],
       ["blocked", "Blocked: <b>Wait</b> for the reviewBlocked"],
