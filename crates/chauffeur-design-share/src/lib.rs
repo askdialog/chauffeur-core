@@ -199,6 +199,7 @@ pub struct Service {
     /// requests at once never pass a limit together.
     mail_count: Mutex<()>,
     /// The megabytes left to daemons that have not said who they are yet (`admit`).
+    accounts: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
     unknown_mb: Arc<Semaphore>,
 }
 
@@ -288,6 +289,7 @@ impl Service {
             workspace_live: Mutex::new(HashMap::new()),
             users: Mutex::new(HashMap::new()),
             mail_count: Mutex::new(()),
+            accounts: Mutex::default(),
             unknown_mb: Arc::new(Semaphore::new(UNKNOWN_MB)),
         })
     }
@@ -448,21 +450,47 @@ impl Service {
             .map_err(|reason| Reject(StatusCode::UNAUTHORIZED, reason))
     }
 
-    /// Lets a daemon's socket in, whose messages hold `mb` megabytes at most. One that says who it is
-    /// in its request takes no room. Another says it in its first message (before 1.0.3): until
-    /// then it takes `mb` of what all of those have together, so that nobody unknown can use the
-    /// service's memory up.
+    /// Reserve room for the first message, including older clients that identify in Hello.
     pub(crate) async fn admit(
         &self,
         headers: &HeaderMap,
         mb: u32,
     ) -> Result<Option<OwnedSemaphorePermit>, Reject> {
         if headers.contains_key(header::AUTHORIZATION) {
-            // The socket answers a verified owner with the stop reason in the Hello exchange.
-            self.bearer(headers).await?;
+            let identity = self.bearer(headers).await?;
+            if self.current(&identity).is_ok() {
+                return self.account_room(&identity, mb).await;
+            }
+        }
+        Self::reserve(self.unknown_mb.clone(), mb).await
+    }
+
+    async fn account_room(
+        &self,
+        identity: &Identity,
+        mb: u32,
+    ) -> Result<Option<OwnedSemaphorePermit>, Reject> {
+        if identity.hd.is_some() && identity.hd == self.config.member_domain {
             return Ok(None);
         }
-        let room = self.unknown_mb.clone().acquire_many_owned(mb);
+        let pool = {
+            let mut accounts = self.accounts.lock().unwrap();
+            accounts.retain(|_, pool| pool.strong_count() > 0);
+            let slot = accounts.entry(identity.email.clone()).or_default();
+            slot.upgrade().unwrap_or_else(|| {
+                let pool = Arc::new(Semaphore::new(64));
+                *slot = Arc::downgrade(&pool);
+                pool
+            })
+        };
+        Self::reserve(pool, mb).await
+    }
+
+    async fn reserve(
+        pool: Arc<Semaphore>,
+        mb: u32,
+    ) -> Result<Option<OwnedSemaphorePermit>, Reject> {
+        let room = pool.acquire_many_owned(mb);
         match tokio::time::timeout(ROOM_TIMEOUT, room).await {
             Ok(Ok(room)) => Ok(Some(room)),
             _ => Err(Reject(
@@ -1168,13 +1196,16 @@ async fn put_file(
     UrlPath((id, path)): UrlPath<(String, String)>,
     body: Body,
 ) -> Result<StatusCode, Reject> {
-    let (_, share) = service.owned(&headers, &id).await?;
+    let (sender, share) = service.owned(&headers, &id).await?;
     if share.stopped() {
         return Err(Reject(StatusCode::GONE, service.stopped_reason(&id)));
     }
     if let Some(reason) = service.full(&id, &share.owner.email).map_err(internal)? {
         return Err(Reject(StatusCode::INSUFFICIENT_STORAGE, reason));
     }
+    let _reservation = service
+        .account_room(&sender, megabytes(files::MAX_FILE_BYTES))
+        .await?;
     let body = read(body, files::MAX_FILE_BYTES).await?;
     if service.share(&id)?.stopped() {
         return Err(Reject(StatusCode::GONE, service.stopped_reason(&id)));
@@ -1488,7 +1519,7 @@ async fn put_preview(
     UrlPath(id): UrlPath<String>,
     body: Body,
 ) -> Result<StatusCode, Reject> {
-    let (_, share) = service.owned(&headers, &id).await?;
+    let (sender, share) = service.owned(&headers, &id).await?;
     if share.stopped() {
         return Err(Reject(StatusCode::GONE, "This share was stopped".into()));
     }
@@ -1498,6 +1529,9 @@ async fn put_preview(
             "Only a design's link has a preview".into(),
         ));
     }
+    let _reservation = service
+        .account_room(&sender, megabytes(files::MAX_PREVIEW_BYTES))
+        .await?;
     let body = read(body, files::MAX_PREVIEW_BYTES).await?;
     service.store.change_file(
         &id,
@@ -1690,9 +1724,32 @@ mod tests {
         // One that says it takes none of it, and is refused at once when it lies.
         let known = headers(&[("authorization", "Bearer dev:carol@example.com")]);
         assert!(service.admit(&known, 32).await.unwrap().is_none());
+        let outside = headers(&[("authorization", "Bearer dev:guest@gmail.com")]);
+        let first = service.admit(&outside, 32).await.unwrap().unwrap();
+        let second = service.admit(&outside, 32).await.unwrap().unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), service.admit(&outside, 1))
+                .await
+                .is_err()
+        );
+        drop((first, second));
         let liar = headers(&[("authorization", "Bearer nothing")]);
         let refused = service.admit(&liar, 32).await.unwrap_err();
         assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
+        service
+            .store
+            .moderate(
+                &service.files,
+                crate::store::Command::Block {
+                    email: "guest@gmail.com".into(),
+                },
+            )
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), service.admit(&outside, 1))
+                .await
+                .is_err()
+        );
         drop(room);
         assert!(service.admit(&unknown, 1).await.unwrap().is_some());
     }

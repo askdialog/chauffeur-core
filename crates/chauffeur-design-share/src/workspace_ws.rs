@@ -45,7 +45,7 @@ pub async fn daemon_socket(
 ) {
     let refused = |reason: String| ToWorkspaceDaemon::Refused { reason };
     let hello = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
-    drop(room);
+
     let Ok(Some(Ok(Message::Text(first)))) = hello else {
         let _ = socket.send(text(&refused("Say hello first".into()))).await;
         return;
@@ -76,6 +76,11 @@ pub async fn daemon_socket(
             let _ = socket.send(text(&refused("Say hello first".into()))).await;
             return;
         }
+    };
+    drop(first);
+    drop(room);
+    let Ok(_reservation) = service.account_room(&identity, 32).await else {
+        return;
     };
     let mut access = service.access.subscribe();
     let share = match service.store.workspace_share(&share_id) {

@@ -492,10 +492,14 @@ impl Store {
     }
 
     pub fn add_comment(&self, id: &str, comment: &ShareComment) -> anyhow::Result<()> {
-        self.conn.lock().unwrap().execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO workspace_comments (share_id, id, json) VALUES (?1, ?2, ?3)",
             params![id, comment.id, serde_json::to_string(comment)?],
         )?;
+        self.check_comments(&tx, id, "workspace_shares")?;
+        tx.commit()?;
         Ok(())
     }
 

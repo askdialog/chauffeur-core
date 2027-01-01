@@ -626,7 +626,7 @@ pub async fn user_socket(
 ) {
     let refused = |reason: String| text(&ToMentionsDaemon::Refused { reason });
     let hello = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
-    drop(room);
+
     let Ok(Some(Ok(Message::Text(first)))) = hello else {
         let _ = socket.send(refused("Say hello first".into())).await;
         return;
@@ -657,6 +657,11 @@ pub async fn user_socket(
         }
     };
 
+    drop(first);
+    drop(room);
+    let Ok(_reservation) = service.account_room(&identity, 1).await else {
+        return;
+    };
     let mut access = service.access.subscribe();
     if let Err(error) = service.account_generation(&identity.email) {
         let _ = socket.send(refused(error.1)).await;

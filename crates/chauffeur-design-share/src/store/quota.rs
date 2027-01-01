@@ -32,8 +32,8 @@ impl Allowance {
         }
         conn.query_row(
             "SELECT COALESCE(SUM(bytes),0) FROM (
-             SELECT owner_email,bytes FROM shares WHERE stopped_at IS NULL UNION ALL
-             SELECT owner_email,bytes FROM workspace_shares WHERE stopped_at IS NULL)
+             SELECT owner_email,bytes+comment_bytes AS bytes FROM shares WHERE stopped_at IS NULL UNION ALL
+             SELECT owner_email,bytes+comment_bytes AS bytes FROM workspace_shares WHERE stopped_at IS NULL)
              WHERE ?1 IS NULL OR SUBSTR(owner_email,-LENGTH(?1)) != ?1",
             [&self.member_suffix],
             |row| Ok(row.get::<_, i64>(0)? as u64),
@@ -42,6 +42,30 @@ impl Allowance {
 }
 
 impl Store {
+    pub(super) fn check_comments(
+        &self,
+        conn: &Connection,
+        id: &str,
+        table: &str,
+    ) -> anyhow::Result<()> {
+        let comments = if table == "shares" {
+            "comments"
+        } else {
+            "workspace_comments"
+        };
+        let (owner,bytes,count):(String,i64,i64)=conn.query_row(&format!("SELECT owner_email,comment_bytes,(SELECT count(*) FROM {comments} WHERE share_id=?1) FROM {table} WHERE id=?1 AND stopped_at IS NULL"),[id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
+        anyhow::ensure!(
+            count <= 500 && bytes <= 4 * crate::MB as i64,
+            "This share has reached its comment limit"
+        );
+        if let Some(limit) = &self.allowance
+            && limit.used(conn, &owner)? > limit.bytes
+        {
+            anyhow::bail!(StorageFull)
+        }
+        Ok(())
+    }
+
     pub(crate) fn outside_full(&self, owner: &str) -> anyhow::Result<bool> {
         let Some(limit) = &self.allowance else {
             return Ok(false);

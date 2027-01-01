@@ -152,6 +152,25 @@ impl Store {
             }
         }
         conn.execute_batch(workspace::KEEP_BYTES)?;
+        for (table, comments) in [
+            ("shares", "comments"),
+            ("workspace_shares", "workspace_comments"),
+        ] {
+            if !has(table, "comment_bytes")? {
+                conn.execute_batch(&format!("BEGIN;
+                    ALTER TABLE {table} ADD COLUMN comment_bytes INTEGER NOT NULL DEFAULT 0;
+                    UPDATE {table} SET comment_bytes=COALESCE((SELECT SUM(length(CAST(json AS BLOB))) FROM {comments} WHERE share_id={table}.id),0);
+                    COMMIT;"))?;
+            }
+            conn.execute_batch(&format!("
+                CREATE TRIGGER IF NOT EXISTS {comments}_insert_size AFTER INSERT ON {comments}
+                BEGIN UPDATE {table} SET comment_bytes=comment_bytes+length(CAST(NEW.json AS BLOB)) WHERE id=NEW.share_id; END;
+                CREATE TRIGGER IF NOT EXISTS {comments}_delete_size AFTER DELETE ON {comments}
+                BEGIN UPDATE {table} SET comment_bytes=comment_bytes-length(CAST(OLD.json AS BLOB)) WHERE id=OLD.share_id; END;
+                CREATE TRIGGER IF NOT EXISTS {comments}_update_size AFTER UPDATE ON {comments}
+                BEGIN UPDATE {table} SET comment_bytes=comment_bytes+length(CAST(NEW.json AS BLOB))-length(CAST(OLD.json AS BLOB)) WHERE id=NEW.share_id; END;
+            "))?;
+        }
         Ok(Store {
             allowance: None,
             conn: Mutex::new(conn),
@@ -343,7 +362,7 @@ impl Store {
     /// What a share of either kind holds, in bytes.
     pub fn bytes(&self, id: &str) -> anyhow::Result<u64> {
         let bytes: i64 = self.conn.lock().unwrap().query_row(
-            "SELECT COALESCE(SUM(bytes), 0) FROM (SELECT id, bytes FROM shares UNION ALL SELECT id, bytes FROM workspace_shares) WHERE id = ?1",
+            "SELECT COALESCE(SUM(bytes), 0) FROM (SELECT id, bytes+comment_bytes AS bytes FROM shares UNION ALL SELECT id, bytes+comment_bytes AS bytes FROM workspace_shares) WHERE id = ?1",
             params![id],
             |row| row.get(0),
         )?;
@@ -354,8 +373,8 @@ impl Store {
     pub fn open_shares(&self, owner_email: &str) -> anyhow::Result<(u64, u64)> {
         let (shares, bytes): (i64, i64) = self.conn.lock().unwrap().query_row(
             "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM ( \
-             SELECT bytes FROM shares WHERE owner_email = ?1 AND stopped_at IS NULL UNION ALL \
-             SELECT bytes FROM workspace_shares WHERE owner_email = ?1 AND stopped_at IS NULL)",
+             SELECT bytes+comment_bytes AS bytes FROM shares WHERE owner_email = ?1 AND stopped_at IS NULL UNION ALL \
+             SELECT bytes+comment_bytes AS bytes FROM workspace_shares WHERE owner_email = ?1 AND stopped_at IS NULL)",
             params![owner_email.to_lowercase()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
@@ -418,16 +437,22 @@ impl Store {
                 params![share_id, comment.id, serde_json::to_string(comment)?],
             )?;
         }
+
+        self.check_comments(&tx, share_id, "shares")?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn upsert_comment(&self, share_id: &str, comment: &DesignComment) -> anyhow::Result<()> {
-        self.conn.lock().unwrap().execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO comments (share_id, id, json) VALUES (?1, ?2, ?3) \
              ON CONFLICT (share_id, id) DO UPDATE SET json = excluded.json",
             params![share_id, comment.id, serde_json::to_string(comment)?],
         )?;
+        self.check_comments(&tx, share_id, "shares")?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -574,6 +599,24 @@ mod tests {
     }
 
     #[test]
+    fn comment_limits_include_replacements() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .create_share("s1", &carol(), "a", &[], None, 1)
+            .unwrap();
+        let comments = (0..500)
+            .map(|i| comment(&i.to_string(), "note"))
+            .collect::<Vec<_>>();
+        store.replace_comments("s1", &comments).unwrap();
+        assert!(
+            store
+                .upsert_comment("s1", &comment("extra", "note"))
+                .is_err()
+        );
+        assert_eq!(store.comments("s1").unwrap().len(), 500);
+    }
+
+    #[test]
     fn comments_are_replaced_whole_by_the_daemon_and_changed_one_by_one_by_reviewers() {
         let store = Store::open_in_memory().unwrap();
         store
@@ -595,6 +638,7 @@ mod tests {
             .upsert_comment("s1", &comment("c1", "edited"))
             .unwrap();
         store.upsert_comment("s1", &comment("c3", "third")).unwrap();
+        assert!(store.bytes("s1").unwrap() > 10);
         let comments = store.comments("s1").unwrap();
         assert_eq!(
             comments.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
