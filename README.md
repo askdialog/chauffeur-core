@@ -42,7 +42,8 @@ See [release and packaging details](docs/releases.md), or build Core from source
 - `git` and the GitHub CLI `gh` (Chauffeur can also install its own `gh` and sign it in from the app).
 - Claude Code and/or Codex, logged in with your own account: Chauffeur runs the agents' own
   CLIs and never handles their tokens.
-- To build the desktop app, Tauri v2's system prerequisites (on Linux, WebKitGTK 4.1).
+- To build the desktop app, Tauri v2's system prerequisites (on Linux, WebKitGTK 4.1) and, on Linux, ALSA's headers
+  (`libasound2-dev` on Ubuntu, `alsa-lib` on Arch), for the microphone.
 
 ## Build and run from source
 

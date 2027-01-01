@@ -3,10 +3,10 @@
 // previewed as chips and cards while the caret is elsewhere. The text stays the markdown typed,
 // sent as it is: the preview only hides its marks, no language is picked elsewhere.
 
-import { history, historyKeymap, insertNewline, standardKeymap } from "@codemirror/commands";
+import { history, historyKeymap, insertNewline, isolateHistory, standardKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/language";
-import { Compartment, EditorState, type Extension, Prec, type Range } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Extension, Prec, type Range } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -19,6 +19,7 @@ import {
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
+import { type Left, type Place, spaced } from "@/lib/caret";
 import { fenceLanguage } from "@/lib/codeLanguages";
 import { codePreview } from "@/lib/codePreview";
 import { editedByUser, externalText } from "@/lib/composerText";
@@ -29,6 +30,11 @@ export type ComposerEditorHandle = {
   edges: () => { top: boolean; bottom: boolean };
   /** Types `text` at the caret, over the selection if any, the caret after it, and focuses the editor. */
   insert: (text: string) => void;
+  /**
+   * Where words that come later go: typed there, before what is written meanwhile, the keyboard left
+   * where it is. Once the editor is gone, `keep` writes them in its message.
+   */
+  place: (keep: (left: Left, words: string) => void) => Place;
 };
 
 type Box = { top: number; bottom: number };
@@ -79,6 +85,8 @@ export function ComposerEditor({
   const props = useRef({ value, onChange, onKeyDown, onPaste });
   props.current = { value, onChange, onKeyDown, onPaste };
   const options = useRef(new Compartment());
+  /** Where words still to come go: from `hold` on, followed as the text changes. */
+  const places = useRef(new Set<Left & { held: boolean }>());
   const deferredKeys = useRef(false);
   const handleKey = (event: KeyboardEvent) => {
     // WebKit may finish composition before its confirming Enter (keyCode 229).
@@ -108,6 +116,37 @@ export function ComposerEditor({
         // As typed: it reaches `onChange` and the undo history.
         current.dispatch(current.state.replaceSelection(text), { userEvent: "input", scrollIntoView: true });
         current.focus();
+      },
+      place: (keep) => {
+        const place = { text: "", start: 0, end: 0, held: false };
+        places.current.add(place);
+        return {
+          keeps: true,
+          hold: () => {
+            if (view.current) leave(view.current.state, place);
+            place.held = true;
+          },
+          write: (words) => {
+            places.current.delete(place);
+            const current = view.current;
+            if (!current) return keep(place, words);
+            const { state } = current;
+            const { start: from, end: to } = place;
+            const insert = spaced(state.sliceDoc(0, from), words, state.sliceDoc(to));
+            const changes = state.changes({ from, to, insert });
+            const { main } = state.selection;
+            current.dispatch({
+              changes,
+              // Left there, the caret comes after the words; elsewhere, it follows its own text.
+              selection: main.from === from && main.to === to ? EditorSelection.cursor(from + insert.length) : state.selection.map(changes, 1),
+              // ⌘Z takes them back, without what is typed right before or after.
+              annotations: isolateHistory.of("full"),
+              userEvent: "input",
+              scrollIntoView: true,
+            });
+          },
+          drop: () => places.current.delete(place),
+        };
       },
     }),
     [],
@@ -144,6 +183,7 @@ export function ComposerEditor({
             }),
           ),
           EditorView.updateListener.of((update) => {
+            if (update.docChanged) for (const place of places.current) if (place.held) follow(update, place);
             if (editedByUser(update.transactions)) props.current.onChange(update.state.doc.toString());
           }),
         ],
@@ -151,6 +191,7 @@ export function ComposerEditor({
     });
     view.current = created;
     return () => {
+      for (const place of places.current) leave(created.state, place);
       created.destroy();
       view.current = null;
     };
@@ -178,6 +219,20 @@ export function ComposerEditor({
       }}
     />
   );
+}
+
+/** What `place` is to go by once the editor is gone: its text, and where the words go in it. */
+function leave(state: EditorState, place: Left & { held: boolean }) {
+  place.text = state.doc.toString();
+  if (!place.held) [place.start, place.end] = [state.selection.main.from, state.selection.main.to];
+}
+
+/** What is written at a place comes after the words. What was selected there and is written over leaves its place alone. */
+function follow({ startState, state, changes }: ViewUpdate, place: Left) {
+  const selected = startState.sliceDoc(place.start, place.end);
+  place.start = changes.mapPos(place.start, -1);
+  place.end = Math.max(place.start, changes.mapPos(place.end, -1));
+  if (state.sliceDoc(place.start, place.end) !== selected) place.end = place.start;
 }
 
 function optionsFor(disabled: boolean, placeholder: string): Extension {

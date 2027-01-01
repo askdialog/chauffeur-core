@@ -7,8 +7,9 @@ import { X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pageName } from "@/lib/settings";
 import { errorMessage } from "@/lib/rpc";
-import { type SetupRow, setupRow } from "@/lib/searchSetup";
+import { setupRow } from "@/lib/searchSetup";
 import { client, toast } from "@/state/app";
+import { SetupProgress } from "./SetupProgress";
 import { Button, IconButton } from "./ui";
 
 /** The daemon's word on search by meaning, read again while it is on screen. */
@@ -59,22 +60,6 @@ export function useSearchSwitch(onStatus: (status: SearchStatus) => void) {
   };
 }
 
-export function SearchProgress({ row }: { row: SetupRow }) {
-  return (
-    <div className="min-w-0 flex-1">
-      <div className="text-[12.5px] text-fg">{row.title}</div>
-      {/* The step alone: read out at each percent, it would never stop. */}
-      <span role="status" className="sr-only">{row.action ? "" : row.title.split(/, \d/)[0]}</span>
-      <p role={row.action === "Try again" ? "alert" : undefined} className="text-[11.5px] leading-snug text-muted selectable">{row.detail}</p>
-      {row.percent !== undefined && (
-        <div role="progressbar" aria-label={row.title} aria-valuenow={row.percent} aria-valuemin={0} aria-valuemax={100} className="mt-1.5 h-1 overflow-hidden rounded bg-line">
-          <div className="h-full bg-accent transition-[width]" style={{ width: `${row.percent}%` }} />
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** At the bottom of ⌘K: nothing once it is ready, or once the user turned it off. */
 export function SearchByMeaningRow({ status, onStatus, onDone }: { status: SearchStatus; onStatus: (status: SearchStatus) => void; onDone: () => void }) {
   const { busy, turnOn, turnOff } = useSearchSwitch(onStatus);
@@ -86,7 +71,7 @@ export function SearchByMeaningRow({ status, onStatus, onDone }: { status: Searc
   };
   return (
     <div role="group" aria-label="Search by meaning" className="flex items-center gap-3 border-t border-line px-3 py-2" data-testid="search-semantic">
-      <SearchProgress row={row} />
+      <SetupProgress row={row} />
       <div className="flex shrink-0 items-center gap-1.5 empty:hidden">
         {row.action && <Button size="sm" variant="primary" busy={busy === "on"} disabled={!!busy} onClick={() => void turnOn().then(onDone)}>{row.action}</Button>}
         {row.action === "Turn on" && <IconButton title="Do not offer it again" disabled={!!busy} onClick={() => void hide()}><X size={13} /></IconButton>}

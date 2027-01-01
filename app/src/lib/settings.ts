@@ -501,6 +501,12 @@ const LIST = {
     words: "semantic ollama words find history",
     first: daemon((s) => s.search.semantic, (semantic) => ({ search: { semantic } }), onOff),
   },
+  dictation: {
+    page: "machine",
+    title: "Dictation",
+    hint: `Your voice becomes text, on this ${MACHINE}.`,
+    words: "voice speech microphone speak talk say transcribe parakeet nvidia",
+  },
   "keep-awake-min-battery": {
     page: "machine",
     advanced: true,

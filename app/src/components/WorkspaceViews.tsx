@@ -40,7 +40,7 @@ import { FilesPanel } from "./FilesPanel";
 import { SecurityAuditCard } from "./SecurityAuditCard";
 import { TasksOpener, useTasks } from "./tasks/TasksProvider";
 import { TasksView } from "./tasks/TasksView";
-import { cx, IconButton, Spinner } from "./ui";
+import { cx, DragCover, IconButton, Spinner } from "./ui";
 
 import { WORKSPACE_EXTENSION_VIEWS, WorkspaceExtensionViews } from "@/extensions";
 import { availableLayout, viewAvailable } from "@/lib/extensions";
@@ -483,13 +483,12 @@ export function WorkspaceViews({
             </span>
           </div>
         )}
-        {resizing && <div className={cx("fixed inset-0 z-[65]", layout.position === "right" ? "cursor-col-resize" : "cursor-row-resize")} />}
+        {resizing && <DragCover cursor={layout.position === "right" ? "cursor-col-resize" : "cursor-row-resize"} />}
       </div>
 
       {drag && (
         <>
-          {/* Keeps the panes (a terminal, an editor) from reacting to the pointer meanwhile. */}
-          <div className="fixed inset-0 z-[65] cursor-grabbing" />
+          <DragCover cursor="cursor-grabbing" />
           <div
             className="pointer-events-none fixed z-[66] rounded-md border border-line-strong bg-raised px-2 py-0.5 text-[12px] text-fg shadow-xl"
             style={{ left: drag.x + 12, top: drag.y + 10 }}

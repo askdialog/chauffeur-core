@@ -1,7 +1,7 @@
 # The first launch takes three steps, and ends on a first answer
 
 - **Date:** 2026-12-28
-- **Status:** accepted
+- **Status:** accepted; its last step and "Getting started" also offer dictation since [dictation-where-one-writes](dictation-where-one-writes.md)
 
 ## Context
 

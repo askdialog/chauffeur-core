@@ -74,6 +74,7 @@ import {
 } from "@/state/app";
 import { useSharingOffered } from "@/state/identity";
 import { CatalogContext, useCatalog, useRemoteCatalog, useWorkspaceCatalog } from "@/state/catalog";
+import { type Field, finishDictating, useDictating } from "@/state/dictation";
 import { useWorkspaceSelector, type WorkspaceSession } from "@/state/session";
 import { AGENTS, AGENT_NAMES, designChoice, effectiveLoadout, isLocalModel, newChatChoice, type ModelChoice } from "@/lib/models";
 import { StoppedRun } from "../automations/RunAgain";
@@ -116,6 +117,7 @@ import { useImageSource } from "../useImageSource";
 import { useTabDrag } from "../useTabDrag";
 import { type PendingImage, toImageInputs } from "@/lib/images";
 import type { ChildRequest } from "@/lib/childRequests";
+import { wordsIn } from "@/lib/caret";
 import { drafts } from "@/lib/drafts";
 import { fieldPress } from "@/lib/fieldPress";
 import { inShellMode, messageText, shellCommand } from "@/lib/shell";
@@ -123,6 +125,7 @@ import { waitingSubagents } from "@/lib/subagent";
 import { type BriefBanner, briefBanner, briefFill, briefMemos } from "@/lib/designBrief";
 import { DropOverlay, ImageStrip, useImageAttachments } from "./ImageAttachments";
 import { ComposerAddMenu } from "./ComposerAddMenu";
+import { DictateButton } from "./DictateButton";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ContextMeter } from "./ContextMeter";
 import { AutoFocusContext } from "./autoFocus";
@@ -1871,6 +1874,12 @@ export const ComposerBox = memo(function ComposerBox({
     setDismissed(key);
     dismissedSuggestions.set(draftKey, key);
   };
+  const speech: Field = {
+    id: draftKey,
+    focus: () => area.current?.focus(),
+    // Once the user is looking at something else, the words wait with the rest of the draft.
+    place: () => area.current!.place((left, words) => drafts.setText(draftKey, wordsIn(drafts.text(draftKey), left, words))),
+  };
   const autoFocus = useContext(AutoFocusContext);
   useEffect(() => {
     if (autoFocus) area.current?.focus();
@@ -1887,9 +1896,12 @@ export const ComposerBox = memo(function ComposerBox({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftKey, brief?.state, brief?.text]);
 
-  const canSend = (text.trim() !== "" || images.length > 0) && reading === 0;
+  const dictating = useDictating(draftKey);
+  const canSend = (text.trim() !== "" || images.length > 0) && reading === 0 && !dictating;
   const shell = shellOffered && inShellMode(text);
   const submit = async (mode: SendMode = "steer") => {
+    // ↵ is done speaking: the words come first, and are sent once read.
+    if (dictating) return finishDictating(draftKey);
     const value = text.trim();
     if (!canSend || sending) return;
     const asked = drafts.unanswered(draftKey) ?? { id: crypto.randomUUID(), mode };
@@ -2017,12 +2029,13 @@ export const ComposerBox = memo(function ComposerBox({
             onResult={(card) => void attachments.addResult(card)}
           />
           {controls}
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
             {ghost && (
               <span className="mr-1 text-[11px] text-faint" data-testid="prompt-suggestion" title="The agent's guess at your next message">
                 <Kbd>tab</Kbd> to use the suggestion · <Kbd>esc</Kbd> to dismiss
               </span>
             )}
+            <DictateButton field={speech} disabled={disabled} />
             {working && (
               <Button size="sm" variant="ghost" onClick={onInterrupt} title="Interrupt (Esc)">
                 <Square size={10} fill="currentColor" /> Stop

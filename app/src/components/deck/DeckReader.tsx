@@ -19,7 +19,7 @@ import { CommentComposer, ThreadView } from "../design/CommentsPanel";
 import { type ScreenCommenting, ScreenComments } from "../design/ScreenComments";
 import { usePins } from "../design/usePins";
 import { useFileComments } from "../FileComments";
-import { Button, cx, EmptyState, IconButton, proseFieldProps, Select, Spinner } from "../ui";
+import { Button, cx, EmptyState, IconButton, Modal, proseFieldProps, Select, Spinner } from "../ui";
 
 type Mode = "view" | "edit" | "comment";
 type Draft = { x: number; y: number; element: PinElement | null };
@@ -256,6 +256,9 @@ export function DeckReader({ workspaceId, chat, document, revision, expanded, on
   const [slideMenu, setSlideMenu] = useState<{ file: string; anchor: HTMLButtonElement } | null>(null);
   const menuIndex = slideMenu ? slides.findIndex((slide) => slide.file === slideMenu.file) : -1;
   const menuSlide = slides[menuIndex];
+  /** The slide the user is asked about, by its file: the agent may move the others meanwhile. */
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const deletedIndex = slides.findIndex((slide) => slide.file === deleting);
   const versionOptions = [
     { value: "current", label: "Current version" },
     ...versions.map((v) => ({ value: String(v.n), label: `Version ${v.n}`, description: `${v.by === "agent" ? "By the agent" : v.by === "hand" ? "By hand" : "Restored"} · ${new Date(v.at).toLocaleString()}` })),
@@ -358,12 +361,21 @@ export function DeckReader({ workspaceId, chat, document, revision, expanded, on
               <ContextMenu x={0} y={0} anchor={slideMenu.anchor} label={`Actions for slide ${menuIndex + 1}`} onClose={() => setSlideMenu(null)} items={[
                 { label: "Duplicate", icon: <Copy size={14} />, onSelect: () => void change("duplicate the slide", { op: "duplicate", file: menuSlide.file }) },
                 { label: menuSlide.skip ? "Include when presenting" : "Skip when presenting", hint: "Also applies to downloads", icon: menuSlide.skip ? <Eye size={14} /> : <EyeOff size={14} />, onSelect: () => void change("skip the slide", { op: "skip", file: menuSlide.file, skip: !menuSlide.skip }) },
-                { label: "Delete", icon: <Trash2 size={14} />, danger: true, onSelect: () => {
-                  if (!window.confirm(`Delete slide ${menuIndex + 1}? It stays in the deck's versions.`)) return;
-                  setAt(Math.max(0, Math.min(at, slides.length - 2)));
-                  void change("delete the slide", { op: "delete", file: menuSlide.file });
-                } },
+                { label: "Delete", icon: <Trash2 size={14} />, danger: true, onSelect: () => setDeleting(menuSlide.file) },
               ]} />
+            )}
+            {deleting && deletedIndex >= 0 && (
+              // Asked by the app: the system's own question stops the page, and with it the chat beside the deck.
+              <Modal open width={440} title={`Delete slide ${deletedIndex + 1}?`} onClose={() => setDeleting(null)} footer={<>
+                <Button variant="ghost" onClick={() => setDeleting(null)}>Cancel</Button>
+                <Button variant="danger" autoFocus data-testid="confirm-delete-slide" onClick={() => {
+                  setDeleting(null);
+                  setAt(Math.max(0, Math.min(at, slides.length - 2)));
+                  void change("delete the slide", { op: "delete", file: deleting });
+                }}>Delete</Button>
+              </>}>
+                <p className="text-[12.5px] text-muted">It stays in the deck's versions.</p>
+              </Modal>
             )}
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
               <div ref={box} className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-raised" data-testid="deck-stage">

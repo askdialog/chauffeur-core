@@ -2,22 +2,25 @@
 // each, gone once done. Beside the conversation when there is room, else at the foot of the sidebar.
 // No tour. Closed, it never comes back (docs/adr/first-launch-in-three-steps.md).
 
-import { Bell, type LucideIcon, Plug, Repeat, Rocket, Smartphone, X } from "lucide-react";
+import { Bell, type LucideIcon, Mic, Plug, Repeat, Rocket, Smartphone, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { useDesktopNotifications } from "@/lib/desktopNotifications";
 import { client, designChatShown, mainView, openSettings, showPage, splitOf, useApp } from "@/state/app";
 import { allowBanners, useBannerPermission } from "@/state/bannerPermission";
+import { downloadDictation, useDictation } from "@/state/dictation";
 import { loadFirstRun, setFirstRun, useFirstRun } from "@/state/firstRun";
 import { signIn } from "@/state/identity";
 import { FootCard } from "../FootCard";
 import { Button, IconButton } from "../ui";
 import { useAtLeast } from "../useAtLeast";
+import { useDictationOffer } from "./DictationOffer";
 
 /** The narrowest a workspace's views are for the card to sit beside a conversation. */
 const ROOM = 980;
 
-type Tip = { id: string; icon: LucideIcon; title: string; detail: string; action: string; run: () => void };
+/** Without `run`, it is under way: `action` is how far. */
+type Tip = { id: string; icon: LucideIcon; title: string; detail: string; action: string; run?: () => void };
 
 /** What the daemon says of the lines; null until it did. */
 type Links = { phone: boolean; linear: boolean; slack: boolean };
@@ -41,6 +44,8 @@ function useTips(): Tip[] | null {
   const settingsOpen = useApp((s) => s.settingsOpen);
   const automated = useApp((s) => Object.keys(s.routines).length > 0);
   const banners = useBannerPermission();
+  const dictation = useDictationOffer();
+  const dictationRead = useDictation((s) => s.status !== null || s.unread !== null);
   const [links, setLinks] = useState<Links | null>(null);
   useEffect(() => {
     // Read again once the settings close, and when the window comes back from a phone or a browser.
@@ -63,8 +68,14 @@ function useTips(): Tip[] | null {
     return () => { live = false; window.removeEventListener("focus", look); };
   }, [settingsOpen, member]);
 
-  const tips: (Tip | false)[] | null = links && [
+  const tips: (Tip | false)[] | null = links && dictationRead ? [
     banners === "unasked" && { id: "banners", icon: Bell, title: "Get notified", detail: "When an agent is done, or waits for you.", action: "Turn on", run: () => void allowBanners("unasked") },
+    !!dictation && {
+      id: "dictation", icon: Mic, title: "Dictate messages",
+      ...(dictation.action
+        ? { detail: dictation.detail, action: dictation.action, run: () => void downloadDictation() }
+        : { detail: dictation.title, action: dictation.percent === undefined ? "…" : `${dictation.percent}%` }),
+    },
     links.phone && !paired && {
       id: "phone", icon: Smartphone, title: "Pair your phone", detail: "To answer away from your computer.", action: "Pair",
       run: () => void (async () => { if (identity?.email || (await signIn())) openSettings(true, "mobile"); })(),
@@ -74,7 +85,7 @@ function useTips(): Tip[] | null {
       run: () => openSettings(true, "linear"),
     },
     !automated && { id: "automation", icon: Repeat, title: "A first automation", detail: "For instance, sort the morning's tickets.", action: "Choose", run: () => showPage("automations") },
-  ];
+  ] : null;
   const left = tips?.filter((tip) => tip !== false) ?? null;
   const done = left?.length === 0;
   useEffect(() => {
@@ -118,7 +129,7 @@ function Aside() {
               <div>
                 <div className="text-[13px] font-semibold text-fg">{title}</div>
                 <p className="mb-1.5 text-[12.5px] text-muted">{detail}</p>
-                <Button size="sm" onClick={run} aria-label={`${action}: ${title}`}>{action}</Button>
+                {run && <Button size="sm" onClick={run} aria-label={`${action}: ${title}`}>{action}</Button>}
               </div>
             </li>
           ))}
@@ -150,7 +161,7 @@ function Card() {
           {tips.map(({ id, title, detail, action, run }) => (
             <li key={id} className="flex items-center gap-2" title={detail} data-tip={id}>
               <span className="min-w-0 flex-1 text-muted">{title}</span>
-              <Button size="sm" onClick={run} aria-label={`${action}: ${title}`}>{action}</Button>
+              {run ? <Button size="sm" onClick={run} aria-label={`${action}: ${title}`}>{action}</Button> : <span className="text-muted tabular-nums">{action}</span>}
             </li>
           ))}
         </ul>

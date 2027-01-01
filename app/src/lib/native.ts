@@ -6,7 +6,7 @@ import { browserConnection, inBrowserOffice } from "./browserOffice";
 import { bannerEnabled, type BannerCategory, type BannerTarget } from "./desktopNotifications";
 import type { FileDrop } from "./fileDrops";
 import type { SnapshotRequest } from "./screenSnapshots";
-import type { ConnectionInfo } from "./rpc";
+import { type ConnectionInfo, errorMessage } from "./rpc";
 
 declare global {
   interface Window {
@@ -94,6 +94,44 @@ export async function twentyFourHourClock(): Promise<boolean | null> {
     console.warn("could not read how this Mac writes hours", error);
     return null;
   });
+}
+
+/** Why the microphone closed by itself; `hidden` once the user no longer sees its window or, on Linux, writes in another. */
+export type Ending = "too_long" | "microphone_gone" | "hidden";
+/** What the shell tells while it records: how loud it is, from 0 to 1, or that it is over (src-tauri/src/recording.rs). */
+export type Heard = { level: number } | { over: Ending };
+/** Why the microphone did not open; `given_up` when it was no longer wanted once it could. */
+export type Refusal = { why: "denied" } | { why: "no_microphone" } | { why: "given_up" } | { why: "failed"; detail: string };
+
+const isRefusal = (error: unknown): error is Refusal => typeof error === "object" && error !== null && "why" in error;
+
+/** Opens the microphone, for the one recording there is at a time; null once it hears, for `onHeard` to follow. */
+export async function startRecording(onHeard: (heard: Heard) => void): Promise<Refusal | null> {
+  const { Channel, invoke } = await import("@tauri-apps/api/core");
+  try {
+    await invoke("start_recording", { heard: new Channel<Heard>(onHeard) });
+    return null;
+  } catch (error) {
+    return isRefusal(error) ? error : { why: "failed", detail: errorMessage(error) };
+  }
+}
+
+/** Closes the microphone and gives what it heard, as `dictation.transcribe` takes it. */
+export async function stopRecording(): Promise<string> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string>("stop_recording");
+}
+
+/** Closes the microphone, one still opening included, and forgets what it heard. */
+export async function cancelRecording(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("cancel_recording");
+}
+
+/** System Settings, on who may hear the microphone. */
+export async function openMicrophoneSettings(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("open_microphone_settings");
 }
 
 /** Listen before draining a click that launched the app. */
