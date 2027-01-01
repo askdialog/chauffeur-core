@@ -22,3 +22,12 @@ test("shared hosts keep connection and header limits with time for uploads", () 
   expect(startup).toContain("read_header 10s");
   expect(startup).toContain("body_timeout=15m");
 });
+
+test("every share socket uses a small read buffer", () => {
+  for (const file of ["lib", "workspace"]) {
+    const source = readFileSync(new URL("../../crates/chauffeur-design-share/src/" + file + ".rs", import.meta.url), "utf8");
+    const sockets = source.split(".on_upgrade(");
+    expect(sockets.length).toBeGreaterThan(1);
+    for (const socket of sockets.slice(0, -1)) expect(socket).toContain(".read_buffer_size(4 * 1024)");
+  }
+});

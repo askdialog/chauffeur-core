@@ -1214,6 +1214,7 @@ async fn mentions_upgrade(
 ) -> Result<Response, Reject> {
     let room = service.admit(&headers, 1).await?;
     Ok(upgrade
+        .read_buffer_size(4 * 1024)
         .max_message_size(mentions::MAX_MESSAGE)
         .max_frame_size(mentions::MAX_MESSAGE)
         .on_upgrade(move |socket| mentions::user_socket(service, socket, room)))
@@ -1227,6 +1228,7 @@ async fn daemon_upgrade(
 ) -> Result<Response, Reject> {
     let room = service.admit(&headers, megabytes(ws::MAX_MESSAGE)).await?;
     Ok(upgrade
+        .read_buffer_size(4 * 1024)
         .max_message_size(ws::MAX_MESSAGE)
         .max_frame_size(ws::MAX_MESSAGE)
         .on_upgrade(move |socket| ws::daemon_socket(service, id, socket, room)))
@@ -1397,6 +1399,7 @@ async fn reviewer_upgrade(
     let identity = service.reviewer_identity(&headers)?;
     service.viewable(&id, &identity)?;
     Ok(upgrade
+        .read_buffer_size(4 * 1024)
         .max_message_size(MAX_READER_MESSAGE)
         .max_frame_size(MAX_READER_MESSAGE)
         .on_upgrade(move |socket| ws::reviewer_socket(service, id, identity, socket)))

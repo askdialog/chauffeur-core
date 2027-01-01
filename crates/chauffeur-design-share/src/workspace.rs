@@ -693,6 +693,7 @@ pub(crate) async fn daemon_upgrade(
         .admit(&headers, crate::megabytes(MAX_DAEMON_MESSAGE))
         .await?;
     Ok(upgrade
+        .read_buffer_size(4 * 1024)
         .max_message_size(MAX_DAEMON_MESSAGE)
         .max_frame_size(MAX_DAEMON_MESSAGE)
         .on_upgrade(move |socket| daemon_socket(service, id, socket, room)))
@@ -740,6 +741,7 @@ pub(crate) async fn guest_upgrade(
     let identity = service.reviewer_identity(&headers)?;
     service.workspace_viewable(&id, &identity)?;
     Ok(upgrade
+        .read_buffer_size(4 * 1024)
         .max_message_size(crate::MAX_READER_MESSAGE)
         .max_frame_size(crate::MAX_READER_MESSAGE)
         .on_upgrade(move |socket| crate::workspace_ws::guest_socket(service, id, identity, socket))
