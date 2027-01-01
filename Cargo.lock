@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "chauffeur-app"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "block2",
@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "chauffeur-cli"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "chauffeur-protocol",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "chauffeur-design"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "chauffeur-protocol",
  "libc",
@@ -706,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "chauffeur-design-share"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "chauffeur-extension-api"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "chauffeur-protocol",
  "futures-util",
@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "chauffeur-protocol"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "chauffeurd"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "axum",
