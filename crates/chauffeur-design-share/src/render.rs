@@ -28,7 +28,7 @@ impl Renders {
         leases.retain(|_, lease| lease.expires > now);
         if let Some((token, lease)) = leases
             .iter_mut()
-            .find(|(_, lease)| lease.share == share && lease.identity.email == identity.email)
+            .find(|(_, lease)| lease.share == share && lease.identity == *identity)
         {
             lease.expires = now + LEASE_MS;
             return token.clone();

@@ -88,6 +88,8 @@ const DEFAULT_TITLE: &str = "Design";
 pub struct Identity {
     #[serde(skip)]
     generation: u64,
+    #[serde(skip)]
+    session: Option<String>,
     /// Lowercase.
     pub email: String,
     pub name: String,
@@ -111,6 +113,7 @@ impl Identity {
             name,
             hd: None,
             generation: 0,
+            session: None,
         }
     }
 
@@ -1315,7 +1318,7 @@ async fn end_session(
 ) -> Result<Response, Reject> {
     service.same_site(&headers)?;
     if let Ok(identity) = service.reviewer_identity(&headers) {
-        service.store.sign_out(&identity.email).map_err(internal)?;
+        service.store.sign_out(&identity).map_err(internal)?;
         let _ = service.access.send(Some(identity.email));
     }
     let cleared = service.sessions.clear(host(&headers));

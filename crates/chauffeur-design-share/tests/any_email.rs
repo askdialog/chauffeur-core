@@ -672,7 +672,7 @@ async fn an_email_sign_in_preserves_the_mobile_pkce_continuation_and_exact_revie
 }
 
 #[tokio::test]
-async fn signing_out_ends_every_existing_session_but_allows_a_new_one() {
+async fn signing_out_ends_only_this_browser_session() {
     let s = server().await;
     let email = "guest@example.org";
     let cookie = s.cookie(email).await;
@@ -680,12 +680,12 @@ async fn signing_out_ends_every_existing_session_but_allows_a_new_one() {
     let end = s
         .http
         .delete(format!("{}/v1/session", s.base))
-        .header("cookie", cookie)
+        .header("cookie", &cookie)
         .send()
         .await
         .unwrap();
     assert_eq!(end.status(), 204);
-    for (cookie, status) in [(other, 401), (s.cookie(email).await, 200)] {
+    for (cookie, status) in [(cookie, 401), (other, 200), (s.cookie(email).await, 200)] {
         assert_eq!(
             s.http
                 .get(format!("{}/v1/me", s.base))

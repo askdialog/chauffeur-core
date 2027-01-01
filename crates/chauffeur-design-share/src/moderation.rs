@@ -80,7 +80,12 @@ impl Service {
     }
 
     pub(crate) fn current(&self, identity: &Identity) -> Result<(), Reject> {
-        if self.account_generation(&identity.email)? != identity.generation {
+        if self.account_generation(&identity.email)? != identity.generation
+            || self
+                .store
+                .revoked(identity.session.as_deref())
+                .map_err(internal)?
+        {
             return Err(Reject(
                 StatusCode::UNAUTHORIZED,
                 "Sign in again to open this share".into(),

@@ -5,6 +5,7 @@ use anyhow::ensure;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS revoked_sessions(id TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS verified_domains(email TEXT PRIMARY KEY, domain TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS share_accounts (
     email TEXT PRIMARY KEY,
@@ -68,13 +69,31 @@ impl Store {
             .unwrap_or_default())
     }
 
-    pub(crate) fn sign_out(&self, email: &str) -> anyhow::Result<()> {
-        self.conn.lock().unwrap().execute(
-            "INSERT INTO share_accounts(email,generation) VALUES (?1,1)
-             ON CONFLICT(email) DO UPDATE SET generation=generation+1",
-            [email],
+    pub(crate) fn revoked(&self, id: Option<&str>) -> rusqlite::Result<bool> {
+        let Some(id) = id else { return Ok(false) };
+        self.conn
+            .lock()
+            .unwrap()
+            .prepare("SELECT 1 FROM revoked_sessions WHERE id=?1")?
+            .exists([id])
+    }
+
+    pub(crate) fn sign_out(&self, identity: &crate::Identity) -> anyhow::Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM revoked_sessions WHERE at<?1",
+            [(now_ms().saturating_sub(31 * crate::DAY_MS)) as i64],
         )?;
-        Ok(())
+        tx.execute(
+            "INSERT OR IGNORE INTO revoked_sessions VALUES (?1,?2)",
+            params![identity.session, now_ms() as i64],
+        )?;
+        tx.execute(
+            "DELETE FROM sign_in_links WHERE email=?1",
+            [&identity.email],
+        )?;
+        Ok(tx.commit()?)
     }
 
     pub(crate) fn removed(&self, id: &str) -> anyhow::Result<bool> {

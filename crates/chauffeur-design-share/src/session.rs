@@ -109,6 +109,7 @@ impl Sessions {
                 &identity.name,
                 &identity.hd,
                 identity.generation,
+                crate::random_hex(16),
             ))
             .expect("a session serializes"),
         );
@@ -145,7 +146,11 @@ impl Sessions {
         let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
         // Cookies issued before server-side sign-out belong to generation zero.
         let (expires, email, name, hd, generation): (u64, String, String, Option<String>, u64) =
-            serde_json::from_slice(&bytes)
+            serde_json::from_slice::<(u64, String, String, Option<String>, u64, String)>(&bytes)
+                .map(|(expires, email, name, hd, generation, _)| {
+                    (expires, email, name, hd, generation)
+                })
+                .or_else(|_| serde_json::from_slice(&bytes))
                 .or_else(|_| {
                     serde_json::from_slice(&bytes)
                         .map(|(expires, email, name, hd)| (expires, email, name, hd, 0))
@@ -156,6 +161,7 @@ impl Sessions {
             name,
             hd,
             generation,
+            session: Some(signature.to_owned()),
         })
     }
 }
@@ -190,6 +196,10 @@ fn hmac(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
 mod tests {
     use super::*;
 
+    fn profile(mut who: Identity) -> Identity {
+        assert!(who.session.take().is_some());
+        who
+    }
     fn alice() -> Identity {
         Identity::new("alice@example.com", Some("Alice")).in_workspace(Some("example.com"))
     }
@@ -202,7 +212,9 @@ mod tests {
         );
         let signed = URL_SAFE_NO_PAD.encode(hmac(&sessions.key, payload.as_bytes()));
         assert_eq!(
-            sessions.identity(Some(&format!("{COOKIE}={payload}.{signed}"))),
+            sessions
+                .identity(Some(&format!("{COOKIE}={payload}.{signed}")))
+                .map(profile),
             Some(alice())
         );
     }
@@ -216,7 +228,9 @@ mod tests {
         );
         let cookie = set.split(';').next().unwrap().to_string();
         assert_eq!(
-            sessions.identity(Some(&format!("other=1; {cookie}"))),
+            sessions
+                .identity(Some(&format!("other=1; {cookie}")))
+                .map(profile),
             Some(alice())
         );
         assert_eq!(sessions.identity(None), None);
@@ -246,7 +260,10 @@ mod tests {
         assert!(set.contains(&format!("Max-Age={}", 30 * 24 * 3600)));
         let cookie = set.split(';').next().unwrap().to_string();
         let restarted = Sessions::new(Some(key), true);
-        assert_eq!(restarted.identity(Some(&cookie)), Some(alice()));
+        assert_eq!(
+            restarted.identity(Some(&cookie)).map(profile),
+            Some(alice())
+        );
         assert_eq!(
             restarted.identity(Some(&cookie)).unwrap().hd.as_deref(),
             Some("example.com")
@@ -304,9 +321,11 @@ mod tests {
         let stale = sessions.token(&alice(), now() - 1);
         let valid = sessions.token(&alice(), now() + 60);
         assert_eq!(
-            sessions.identity(Some(&format!(
-                "share_session={stale}; share_session={valid}"
-            ))),
+            sessions
+                .identity(Some(&format!(
+                    "share_session={stale}; share_session={valid}"
+                )))
+                .map(profile),
             Some(alice())
         );
     }

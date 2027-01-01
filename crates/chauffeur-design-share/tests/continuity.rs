@@ -1,0 +1,304 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chauffeur_design_share::mail::{Email, Mailer};
+use chauffeur_design_share::{Auth, Config, Policies, Service, data_paths, store::Store};
+
+use chauffeur_protocol::design_share::{
+    FromDaemon, SHARE_PROTOCOL_VERSION, ShareSnapshot, ShareStatus, ToDaemon,
+};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+struct Server {
+    service: Arc<Service>,
+    dir: tempfile::TempDir,
+    base: String,
+    sent: Arc<Mutex<Vec<Email>>>,
+    http: reqwest::Client,
+}
+
+fn service_on(
+    dir: &std::path::Path,
+    sent: Arc<Mutex<Vec<Email>>>,
+    mb: Option<u64>,
+    daily: Option<u32>,
+) -> Arc<Service> {
+    let (db, files) = data_paths(dir);
+    Service::with_policies(
+        Store::open(&db).unwrap(),
+        files,
+        Auth::InsecureDev,
+        Config {
+            public_url: "https://share.example".into(),
+            workspace_url: None,
+            cookie_domain: None,
+            member_domain: Some("example.com".into()),
+            site_url: None,
+            session_key: Some([3; 32]),
+            web_client_id: None,
+            web_dir: None,
+            secure_cookies: false,
+            mailer: Mailer::Memory(sent),
+        },
+        Policies {
+            contact: Some("contact@example.org".into()),
+            outside_storage_mb: mb,
+            outside_invitations_per_day: daily,
+            ..Default::default()
+        },
+    )
+}
+
+async fn server(mb: Option<u64>, daily: Option<u32>) -> Server {
+    let dir = tempfile::tempdir().unwrap();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let service = service_on(dir.path(), sent.clone(), mb, daily);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = service.router();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    Server {
+        service,
+        dir,
+        base,
+        sent,
+        http: reqwest::Client::new(),
+    }
+}
+
+impl Server {
+    fn sent(&self) -> Vec<Email> {
+        self.sent.lock().unwrap().drain(..).collect()
+    }
+    async fn share(&self, owner: &str, body: serde_json::Value) -> ShareStatus {
+        let r = self
+            .http
+            .post(format!("{}/v1/shares", self.base))
+            .bearer_auth(format!("dev:{owner}"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{}", r.status());
+        r.json().await.unwrap()
+    }
+    async fn put(&self, owner: &str, id: &str, path: &str, body: Vec<u8>) -> u16 {
+        self.http
+            .put(format!("{}/v1/shares/{id}/files/{path}", self.base))
+            .bearer_auth(format!("dev:{owner}"))
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    }
+    async fn cookie(&self, email: &str) -> String {
+        let r = self
+            .http
+            .post(format!("{}/v1/session", self.base))
+            .json(&json!({"id_token": format!("dev:{email}")}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        cookie_of(&r)
+    }
+    async fn snapshot(&self, id: &str, cookie: &str) -> ShareSnapshot {
+        self.http
+            .get(format!("{}/v1/shares/{id}/snapshot", self.base))
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+    async fn sign_out(&self, cookie: &str) -> u16 {
+        self.http
+            .delete(format!("{}/v1/session", self.base))
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    }
+    fn admin(&self, args: &[&str]) -> std::process::Output {
+        std::process::Command::new(env!("CARGO_BIN_EXE_chauffeur-design-share"))
+            .arg("--data")
+            .arg(self.dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    }
+}
+
+fn cookie_of(r: &reqwest::Response) -> String {
+    r.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+fn first_screen(snapshot: &ShareSnapshot) -> String {
+    snapshot
+        .canvas
+        .pages
+        .iter()
+        .flat_map(|p| p.sections.iter().flat_map(|s| &s.screens))
+        .chain(&snapshot.canvas.unsorted)
+        .find_map(|s| s.url.clone())
+        .expect("a screen with a URL")
+}
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect(url: &str, headers: &[(&'static str, String)]) -> Socket {
+    let mut request = url.into_client_request().unwrap();
+    for (name, value) in headers {
+        request.headers_mut().insert(*name, value.parse().unwrap());
+    }
+    tokio_tungstenite::connect_async(request).await.unwrap().0
+}
+
+fn say<T: serde::Serialize>(m: &T) -> Message {
+    Message::Text(serde_json::to_string(m).unwrap().into())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn screens_still_load_after_signing_out_and_in_again() {
+    let s = server(None, None).await;
+    let share = s
+        .share(
+            "owner@example.com",
+            json!({"reviewers":["reader@example.com"]}),
+        )
+        .await;
+    assert_eq!(
+        s.put(
+            "owner@example.com",
+            &share.id,
+            "home.html",
+            b"<p>home</p>".to_vec()
+        )
+        .await,
+        204
+    );
+    let get = |url: String| s.http.get(format!("{}{url}", s.base)).send();
+    let cookie = s.cookie("reader@example.com").await;
+    let before = first_screen(&s.snapshot(&share.id, &cookie).await);
+    assert_eq!(s.sign_out(&cookie).await, 204);
+    assert_eq!(get(before).await.unwrap().status(), 401);
+    let again = s.cookie("reader@example.com").await;
+    let after = first_screen(&s.snapshot(&share.id, &again).await);
+    assert_eq!(get(after).await.unwrap().status(), 200);
+    let again_canvas = s.snapshot(&share.id, &again).await;
+    let third = get(first_screen(&again_canvas)).await.unwrap().status();
+    assert_eq!(third, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blocking_closes_every_open_socket_of_the_account() {
+    let s = server(None, None).await;
+    let owner = "stranger@gmail.com";
+    let share = s
+        .share(owner, json!({"reviewers":["guest@example.org"]}))
+        .await;
+    let ws = s.base.replace("http", "ws");
+    let bearer = [("authorization", format!("Bearer dev:{owner}"))];
+    let hello = || {
+        say(&FromDaemon::Hello {
+            id_token: format!("dev:{owner}"),
+            version: SHARE_PROTOCOL_VERSION,
+        })
+    };
+    let mut daemon = connect(&format!("{ws}/v1/shares/{}/daemon", share.id), &bearer).await;
+    daemon.send(hello()).await.unwrap();
+    let mut mentions = connect(&format!("{ws}/v1/mentions/daemon"), &bearer).await;
+    mentions.send(hello()).await.unwrap();
+    let guest = s.cookie("guest@example.org").await;
+    let page = connect(
+        &format!("{ws}/v1/shares/{}/reviewer", share.id),
+        &[("cookie", guest)],
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    assert!(s.admin(&["block", owner]).status.success());
+
+    let ended = |mut socket: Socket, _name: &'static str| async move {
+        let over = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(m)) = socket.next().await {
+                match m {
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .is_ok();
+        over
+    };
+    let (a, b, c) = tokio::join!(
+        ended(daemon, "daemon"),
+        ended(page, "guest"),
+        ended(mentions, "mentions")
+    );
+    assert!(a && b && c);
+    assert_eq!(s.service.store.open_shares(owner).unwrap().0, 0);
+    let mut daemon = connect(&format!("{ws}/v1/shares/{}/daemon", share.id), &bearer).await;
+    daemon.send(hello()).await.unwrap();
+    if let Some(Ok(Message::Text(t))) = daemon.next().await {
+        assert!(matches!(
+            serde_json::from_str(&t).unwrap(),
+            ToDaemon::Refused { .. }
+        ));
+    } else {
+        panic!("expected a refusal")
+    }
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn old_cookies_and_pending_sign_in_links_after_a_sign_out() {
+    let s = server(None, None).await;
+    let share = s
+        .share(
+            "owner@gmail.com",
+            json!({"reviewers":["guest@example.org"]}),
+        )
+        .await;
+    s.sent();
+    let cookie = s.cookie("guest@example.org").await;
+    s.http
+        .post(format!("{}/v1/shares/{}/sign-in-link", s.base, share.id))
+        .json(&json!({"email":"guest@example.org"}))
+        .send()
+        .await
+        .unwrap();
+    let mail = s.sent().pop().unwrap();
+    let at = mail.text.find("#sign-in=").unwrap() + "#sign-in=".len();
+    let token: String = mail.text[at..]
+        .chars()
+        .take_while(char::is_ascii_hexdigit)
+        .collect();
+    assert_eq!(s.sign_out(&cookie).await, 204);
+    let r = s
+        .http
+        .post(format!("{}/v1/session/link", s.base))
+        .json(&json!({"token": token}))
+        .send()
+        .await
+        .unwrap();
+    assert!(!r.status().is_success());
+}
