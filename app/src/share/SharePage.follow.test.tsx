@@ -2,11 +2,14 @@ import { expect, spyOn, test } from "bun:test";
 import type { DesignViewport, ShareSnapshot, ToReviewer } from "@chauffeur/protocol";
 import { Window } from "happy-dom";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { domTest } from "@/test/dom";
 import { api } from "./api";
 import { SharePage } from "./SharePage";
 
-test("a reviewer keeps the presented variant when opening its pin or stopping, and leaves it on Close", async () => {
+test("a reviewer keeps the presented variant when opening its pin or stopping, and leaves it on Close", () => presentedPin(false));
+domTest("a reviewer can retry the same reply after the share refuses it", import.meta.path, () => presentedPin(true));
+
+async function presentedPin(reply: boolean) {
   const me = { name: "Reader", email: "reader@example.com" };
   const owner = { name: "Presenter", email: "presenter@example.com" };
   const screens = ["a.html", "b.html"].map(file => ({ file, width: 300, height: 300 }));
@@ -42,6 +45,7 @@ test("a reviewer keeps the presented variant when opening its pin or stopping, a
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, configurable: true });
   const who = spyOn(api, "me").mockResolvedValue(me);
   const read = spyOn(api, "snapshot").mockResolvedValue(snapshot);
+  const { createRoot } = await import("react-dom/client");
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   const dialog = () => document.querySelector<HTMLElement>('[aria-label="Present"]');
   const click = async (label: string) => {
@@ -83,6 +87,25 @@ test("a reviewer keeps the presented variant when opening its pin or stopping, a
     expect(dialog()?.textContent).toContain("2 / 2");
     await act(() => dialog()!.querySelector<HTMLButtonElement>('[data-testid="canvas-pin"]')!.click());
     expect(dialog()?.textContent).toContain("Second variant");
+    if (reply) {
+      const button = (name: string) => document.querySelector<HTMLButtonElement>(`[data-testid="${name}"]`)!;
+      await act(() => button("comment-reply-open").click());
+      const input = document.querySelector("textarea")!;
+      await act(() => {
+        Object.getOwnPropertyDescriptor(browser.HTMLTextAreaElement.prototype, "value")!.set!.call(input, "My reply");
+        input.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+      });
+      const receive = (message: ToReviewer) => act(() => connection.onmessage({ data: JSON.stringify(message) }));
+      await act(() => button("comment-submit").click());
+      await receive({ type: "error", reason: "This share is full." });
+      expect(document.body.textContent).toContain("This share is full.");
+      expect(document.querySelector("textarea")?.value).toBe("My reply");
+      await act(() => button("comment-submit").click());
+      expect(connection!.sent.filter((body) => JSON.parse(body).type === "add")).toHaveLength(2);
+      await receive({ type: "comment", comment: { id: "new", screen: "b.html", reply_to: "thread", author: me, at: 2, text: "My reply" } });
+      expect(document.querySelector("textarea")).toBeNull();
+      return;
+    }
     expect(dialog()?.textContent).toContain("You have control");
     await click("Resume following");
     await click("Stop");
@@ -101,4 +124,4 @@ test("a reviewer keeps the presented variant when opening its pin or stopping, a
       else Reflect.deleteProperty(globalThis, key);
     }
   }
-});
+}

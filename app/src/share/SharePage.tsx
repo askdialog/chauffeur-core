@@ -723,6 +723,7 @@ function OpenShare({
     setTimeout(() => setFlash((current) => Object.fromEntries(Object.entries(current).filter(([, at]) => at !== stamp))), FLASH_MS);
   }, []);
 
+  const pendingComment = useRef<{ matches: (comment: DesignComment) => boolean; finish: (ok: boolean) => void } | null>(null);
   // The reviewer socket: the snapshot again at each (re)connection, then what changes; reconnects
   // with backoff until the share refuses the reviewer.
   useEffect(() => {
@@ -769,6 +770,7 @@ function OpenShare({
             break;
           case "comment": {
             const comment = message.comment;
+            if (comment.author.email === me.email && pendingComment.current?.matches(comment)) pendingComment.current.finish(true);
             // A comment that mentions the reader for the first time: told, and unread until opened.
             const known = liveRef.current.comments.some((c) => c.id === comment.id && mentionsMe(c, me.email));
             const fresh = !known && comment.author.email !== me.email && mentionsMe(comment, me.email);
@@ -799,6 +801,7 @@ function OpenShare({
             setLive((l) => ({ ...l, people: message.people }));
             break;
           case "error":
+            pendingComment.current?.finish(false);
             setToast(message.reason);
             break;
           case "refused":
@@ -809,6 +812,7 @@ function OpenShare({
       };
       ws.onclose = () => {
         if (socket.current !== ws) return;
+        pendingComment.current?.finish(false);
         setRoster(null);
         setConnected(false);
         socket.current = null;
@@ -835,6 +839,28 @@ function OpenShare({
     ws.send(JSON.stringify(message));
     return true;
   };
+
+  // Only the echo from the service confirms a write. Keep the editor on a refusal.
+  const post = (message: Extract<FromReviewer, { type: "add" | "edit" }>) =>
+    new Promise<boolean>((resolve) => {
+      if (pendingComment.current || !say(message)) return resolve(false);
+      const finish = (ok: boolean) => {
+        clearTimeout(timer);
+        pendingComment.current = null;
+        resolve(ok);
+      };
+      const timer = setTimeout(() => {
+        setToast("Could not confirm your comment. Check the thread before retrying.");
+        finish(false);
+      }, 30000);
+      const matches = (comment: DesignComment) => {
+        if (comment.text !== message.text.trim()) return false;
+        if (message.type === "edit") return comment.id === message.id;
+        if (liveRef.current.comments.some((c) => c.id === comment.id)) return false;
+        return message.reply_to ? comment.reply_to === message.reply_to : !comment.reply_to && comment.screen === message.screen;
+      };
+      pendingComment.current = { matches, finish };
+    });
 
   // --- the canvas ---
   const [page, setPage] = useState(0);
@@ -935,11 +961,10 @@ function OpenShare({
   };
   const withMentions = (mentions: Mention[]) => (mentions.length > 0 ? mentions : undefined);
   const addComment = (d: Draft, text: string, mentions: Mention[]) => {
-    void inviteMentioned(mentions).then((ok) => {
+    void inviteMentioned(mentions).then(async (ok) => {
       if (!ok) return;
-      say({ type: "add", screen: d.file, pin: d.whole ? undefined : { x: d.x, y: d.y, element: d.element ?? undefined }, text, mentions: withMentions(mentions) });
+      if (await post({ type: "add", screen: d.file, pin: d.whole ? undefined : { x: d.x, y: d.y, element: d.element ?? undefined }, text, mentions: withMentions(mentions) })) setDraft(null);
     });
-    setDraft(null);
   };
   // The threads mentioning the reader that they have not opened; opening one reads it.
   const unread = useMemo(() => unreadThreads(live.comments, live.unread), [live.comments, live.unread]);
@@ -1026,10 +1051,10 @@ function OpenShare({
           stale={stale.has(shownThread.comment.id)}
           mentionSetup={mentionSetup}
           onReply={(threadId, text, mentions) =>
-            void inviteMentioned(mentions).then((ok) => ok && say({ type: "add", screen: "", text, reply_to: threadId, mentions: withMentions(mentions) }))
+            inviteMentioned(mentions).then((ok) => ok && post({ type: "add", screen: "", text, reply_to: threadId, mentions: withMentions(mentions) }))
           }
           onResolve={(threadId, resolved) => say({ type: "resolve", id: threadId, resolved })}
-          onEdit={(commentId, text, mentions) => void inviteMentioned(mentions).then((ok) => ok && say({ type: "edit", id: commentId, text, mentions }))}
+          onEdit={(commentId, text, mentions) => inviteMentioned(mentions).then((ok) => ok && post({ type: "edit", id: commentId, text, mentions }))}
           onDelete={(commentId) => {
             say({ type: "delete", id: commentId });
             setOpenThread((current) => (current === commentId ? null : current));
@@ -1075,16 +1100,16 @@ function OpenShare({
   const documentActions: CommentActions = {
     // A comment not sent (no socket, an invitation refused) rejects: its draft stays.
     add: async (quote, text, mentions) => {
-      if (!fileName || !(await inviteMentioned(mentions)) || !say({ type: "add", screen: shown ?? fileName, quote, text, mentions: withMentions(mentions) })) {
+      if (!fileName || !(await inviteMentioned(mentions)) || !await post({ type: "add", screen: shown ?? fileName, quote, text, mentions: withMentions(mentions) })) {
         throw new Error("not sent");
       }
     },
     reply: async (threadId, text, mentions) => {
-      if (!(await inviteMentioned(mentions)) || !say({ type: "add", screen: "", text, reply_to: threadId, mentions: withMentions(mentions) })) {
+      if (!(await inviteMentioned(mentions)) || !await post({ type: "add", screen: "", text, reply_to: threadId, mentions: withMentions(mentions) })) {
         throw new Error("not sent");
       }
     },
-    edit: (commentId, text, mentions) => void inviteMentioned(mentions).then((ok) => ok && say({ type: "edit", id: commentId, text, mentions })),
+    edit: (commentId, text, mentions) => inviteMentioned(mentions).then((ok) => ok && post({ type: "edit", id: commentId, text, mentions })),
     remove: (commentId) => say({ type: "delete", id: commentId }),
     resolve: (threadId, resolved) => say({ type: "resolve", id: threadId, resolved }),
     opened: markSeen,
