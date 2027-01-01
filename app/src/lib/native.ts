@@ -96,15 +96,6 @@ export async function twentyFourHourClock(): Promise<boolean | null> {
   });
 }
 
-/** Starts macOS's dictation where the caret is; false when macOS does not take the request. */
-export async function startDictation(): Promise<boolean> {
-  const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<boolean>("start_dictation").catch((error: unknown) => {
-    console.warn("could not start the dictation", error);
-    return false;
-  });
-}
-
 /** Listen before draining a click that launched the app. */
 export async function listenForBanners(open: (target: BannerTarget) => Promise<void>) {
   if (!macDesktop) return;
