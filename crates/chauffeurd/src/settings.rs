@@ -378,7 +378,10 @@ const NAMED_KEYS: &[&str] = &[
 const RESERVED: &[(&str, &str)] = &[
     ("⌘A", "Select All"),
     ("⌘C", "Copy, and the terminal's interrupt outside macOS"),
-    ("⌘D", "the terminal's end of input outside macOS"),
+    (
+        "⌘D",
+        "Dictate, and the terminal's end of input outside macOS",
+    ),
     ("⌘H", "macOS's Hide"),
     ("⌘M", "macOS's Minimize"),
     ("⌘Q", "Quit"),

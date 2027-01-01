@@ -1,6 +1,7 @@
 import { expect, spyOn } from "bun:test";
 import { act, type ReactNode, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { kbd } from "@/lib/keys";
 import { dictationDaemon, MISSING, putWindowAway, READY, speakFor } from "@/test/dictationDaemon";
 import { type DomTest, domTest, press } from "@/test/dom";
 
@@ -90,7 +91,7 @@ domTest("the download shows on the microphone and in its bubble, goes on once cl
   daemon.status = { ...MISSING, state: "preparing" };
   await dom.until(() => bubble().includes("Getting it ready…"));
   daemon.status = READY;
-  await dom.until(() => mic().title === "Dictate");
+  await dom.until(() => mic().title === `Dictate (${kbd("⌘D")})`);
   expect(byId("dictate-bubble")).toBeNull();
   const { useToasts } = await import("@/state/toasts");
   expect(useToasts.getState().toasts.map(({ message }) => message)).toEqual(["Dictation is ready: press the microphone and speak."]);
@@ -120,6 +121,7 @@ domTest("ready, a press records, Done writes what was said at the caret, and not
   area.setSelectionRange(6, 6);
   await speak(dom);
   expect(daemon.asked).toEqual(["start_recording"]);
+  expect(done()!.title).toBe(`Write what I said (${kbd("⌘D")})`);
   expect(document.activeElement).toBe(area);
   expect(byId("dictating")!.textContent).toContain("0:00");
   speakFor(7000);

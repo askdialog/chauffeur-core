@@ -12,6 +12,7 @@ import type { Notice } from "@/lib/dictation";
 import { livePreview } from "@/lib/livePreview";
 import { cancelRecording, type Ending, readRecording, startRecording, stopRecording } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
+import { letsGo, pressed } from "@/lib/shortcuts";
 import { withinReach } from "@/lib/withinReach";
 import { client, toast, useApp } from "./app";
 
@@ -314,6 +315,15 @@ async function transcribe(field: string, sound: Promise<string>, place: Place, s
   else tell(field, null);
 }
 
+// --- its keys ---
+
+/** What is around a message, the nearest text to `beside`, and its microphone. */
+function aroundMessage(beside: HTMLElement): HTMLElement | null {
+  let box = beside.parentElement;
+  while (box && !box.querySelector("textarea, [contenteditable=true]")) box = box.parentElement;
+  return box;
+}
+
 /**
  * Whether Esc is for what is said in the message `shown` is beside: the keyboard is in it, or nowhere
  * and nothing opened over it. A menu, a terminal or another chat keeps its own, and a view one moves is
@@ -323,14 +333,59 @@ function takesEscape(shown: HTMLElement): boolean {
   if (shown.closest("[inert]") || document.querySelector("[data-drag-cover].cursor-grabbing")) return false;
   const typed = document.activeElement?.closest("input, textarea, [contenteditable=true]");
   if (!typed) return ![...document.querySelectorAll("[role=dialog], [role=menu], [data-popover]")].some((one) => !one.contains(shown) && !one.closest("[inert]"));
-  // The message is the nearest text around its microphone.
-  let box = shown.parentElement;
-  while (box && !box.querySelector("textarea, [contenteditable=true]")) box = box.parentElement;
+  const box = aroundMessage(shown);
   return !!box?.contains(typed) && !box.querySelector("[data-popover]");
 }
 
-// Before the dialog the message is in, which would close, and the agent, which would be interrupted.
+/** Let go sooner, the shortcut was only pressed: the microphone stays open until its next press. */
+const HELD_MS = 500;
+/** The shortcut's keys are down since then, and the microphone open. */
+let held: { keys: KeyboardEvent; since: number } | null = null;
+/** The shortcut's own key, when it is the last one pressed. */
+let lastKey: string | null = null;
+
+/**
+ * The microphone the shortcut presses: of the message the keyboard is in, else of the one in sight. None
+ * behind a dialog. Where words are being written, it has nothing to press, and no other is pressed for it.
+ */
+function microphone(): HTMLElement | undefined {
+  const inSight = [...document.querySelectorAll<HTMLElement>("[data-dictate], [data-dictating]")].filter(withinReach);
+  return inSight.find((one) => aroundMessage(one)?.contains(document.activeElement)) ?? inSight[0];
+}
+
+/** The shortcut is pressed: as the microphone is, or as Done while it hears. */
+function shortcut(event: KeyboardEvent) {
+  if (event.repeat) {
+    // Each repeat would ring on macOS, and be typed once ⌘ is let go a moment before it.
+    if (event.code === lastKey) event.preventDefault();
+    return;
+  }
+  lastKey = !event.defaultPrevented && pressed(event, "dictation.toggle") ? event.code : null;
+  if (lastKey === null) return;
+  const { recording } = get();
+  if (recording) finishDictating(recording.field.id);
+  else {
+    const pressable = microphone();
+    if (!pressable) return;
+    pressable.click();
+  }
+  event.preventDefault();
+  held = get().recording && { keys: event, since: Date.now() };
+}
+
+/** The shortcut is let go, or nobody can tell any more, the window being behind another: who held it is done. */
+function letGo() {
+  const { recording } = get();
+  if (held && recording && Date.now() - held.since >= HELD_MS) putAway(recording);
+  held = null;
+}
+
 if (typeof window !== "undefined") {
+  // After the editors, which may have a use for the same keys.
+  window.addEventListener("keydown", shortcut);
+  window.addEventListener("keyup", (event) => { if (held && letsGo(event, held.keys)) letGo(); }, true);
+  window.addEventListener("blur", letGo);
+  // Before the dialog the message is in, which would close, and the agent, which would be interrupted.
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.isComposing) return;
     const shown = [...document.querySelectorAll<HTMLElement>("[data-dictating]")].find(takesEscape);

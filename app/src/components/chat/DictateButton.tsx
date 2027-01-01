@@ -8,6 +8,7 @@ import { dictationRow, type Notice, noticeText, spokenFor } from "@/lib/dictatio
 import { isTauri, openMicrophoneSettings } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
 import type { SetupRow } from "@/lib/searchSetup";
+import { labelOf } from "@/lib/shortcuts";
 import { withinReach } from "@/lib/withinReach";
 import { cancelDictating, dictate, downloadDictation, type Field, finishDictating, forget, leaveField, readDictation, type Recording, useDictation, useDictationStatus, useTold, useWriting } from "@/state/dictation";
 import { toast } from "@/state/toasts";
@@ -48,7 +49,7 @@ export function DictateButton({ field, disabled }: { field: Field; disabled?: bo
     // One that stopped may have gone on by itself since.
     void readDictation();
   };
-  const title = waiting ?? (!row || row.action === "Download" ? "Dictate" : `Dictate: ${row.title}`);
+  const title = waiting ?? (!row || row.action === "Download" ? `Dictate (${labelOf("dictation.toggle")})` : `Dictate: ${row.title}`);
   return (
     <>
       <span role="status" className="sr-only">{recording ? (recording.since === null ? "Opening the microphone" : "Recording") : writing ? "Writing what you said" : ""}</span>
@@ -60,7 +61,7 @@ export function DictateButton({ field, disabled }: { field: Field; disabled?: bo
         </span>
       ) : (
         // Not for the second press of a double click on Done, whose place it takes once the words are there.
-        <IconButton ref={button} title={title} aria-expanded={told || row ? open : undefined} className="relative" onClick={({ detail }) => { if (detail < 2) press(); }} disabled={disabled} data-testid="dictate">
+        <IconButton ref={button} title={title} aria-expanded={told || row ? open : undefined} className="relative" onClick={({ detail }) => { if (detail < 2) press(); }} disabled={disabled} data-dictate data-testid="dictate">
           <Mic size={13} />
           {row && !row.action && <Ring percent={row.percent} />}
           {(waiting || row?.action === "Try again") && <span className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-attention" />}
@@ -99,7 +100,7 @@ function Hearing({ recording: { field, since, levels } }: { recording: Recording
         <span className="min-w-[30px] px-0.5 text-right text-[12px] text-fg tabular-nums">{spokenFor(Date.now() - since)}</span>
       </>}
       <GiveUp field={field} />
-      <Button size="sm" variant="primary" disabled={since === null} onClick={() => finishDictating(field.id)} title="Write what I said" data-testid="dictate-done">Done</Button>
+      <Button size="sm" variant="primary" disabled={since === null} onClick={() => finishDictating(field.id)} title={`Write what I said (${labelOf("dictation.toggle")})`} data-testid="dictate-done">Done</Button>
     </div>
   );
 }

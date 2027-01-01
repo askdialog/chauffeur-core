@@ -5,12 +5,14 @@ import {
   forApp,
   keysOf,
   labelOf,
+  letsGo,
   onceIn,
   parseBinding,
   pressed,
   rebind,
   recordBinding,
   reservedAs,
+  reservedHere,
   SHORTCUT_IDS,
   tabKey,
   terminalTabKey,
@@ -69,6 +71,31 @@ describe("the registry", () => {
       expect(reservedAs(keys)).toBeNull();
     }
     expect(reservedAs("⌘C")).toBe("Copy, and the terminal's interrupt outside macOS");
+  });
+
+  test("⌘D dictates, but is the shell's in a terminal outside macOS, and goes to no other shortcut", () => {
+    const d = (more: object) => press("d", { code: "KeyD", ...more });
+    expect(pressed(d({ metaKey: true, target: xterm }), "dictation.toggle", true, {})).toBe(true);
+    expect(pressed(d({ ctrlKey: true, target: xterm }), "dictation.toggle", true, {})).toBe(false);
+    expect(pressed(d({ ctrlKey: true }), "dictation.toggle", false, {})).toBe(true);
+    expect(pressed(d({ ctrlKey: true, target: xterm }), "dictation.toggle", false, {})).toBe(false);
+    expect(recordBinding(d({ metaKey: true }), true, "chat.new").refused).toBe("⌘D stays Dictate, and the terminal's end of input outside macOS: press other keys");
+    // Given other keys, it gets them back.
+    expect(recordBinding(d({ metaKey: true }), true, "dictation.toggle").keys).toBe("⌘D");
+    expect(rebind({ "dictation.toggle": "⌘J" }, "dictation.toggle", "⌘D", true)).toEqual({});
+    expect(reservedHere(true)).not.toContain("⌘D");
+    expect(reservedHere(false)).toContain("Ctrl+D");
+    expect(reservedHere(false)).not.toContain("Ctrl+Alt+C");
+  });
+
+  test("a shortcut is let go of with any of its keys, and with no other", () => {
+    const down = press("d", { code: "KeyD", metaKey: true });
+    expect(letsGo(press("d", { code: "KeyD", metaKey: true }), down)).toBe(true);
+    expect(letsGo(press("Meta", { code: "MetaLeft" }), down)).toBe(true);
+    // WebKitGTK still says Ctrl held, as it is let go.
+    expect(letsGo(press("Control", { code: "ControlLeft", ctrlKey: true }), press("d", { code: "KeyD", ctrlKey: true }))).toBe(true);
+    expect(letsGo(press("Shift", { code: "ShiftLeft", metaKey: true }), down)).toBe(false);
+    expect(letsGo(press("a", { code: "KeyA", metaKey: true }), down)).toBe(false);
   });
 
   test("keys other handlers read are listed, so a shortcut given them shows a conflict", () => {

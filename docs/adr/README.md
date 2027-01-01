@@ -61,7 +61,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [0019. Workspace view, terminal tabs and run scripts](0019-workspace-view-terminals-and-run-scripts.md) | 2026-10-18 | accepted; the Processes view superseded by [run-button-replaces-processes](run-button-replaces-processes.md) |
 | [0020. Codex in a multi-repo workspace](0020-codex-in-a-multi-repo-workspace.md) | 2026-10-18 | accepted |
 | [0021. The daemon's commands refused from inside a workspace](0021-daemon-commands-from-inside.md) | 2026-10-18 | accepted |
-| [0022. Keyboard shortcuts, custom bindings and workspace history](0022-shortcuts-and-navigation.md) | 2026-10-18 | accepted; the Processes view's key gone with it ([run-button-replaces-processes](run-button-replaces-processes.md)) |
+| [0022. Keyboard shortcuts, custom bindings and workspace history](0022-shortcuts-and-navigation.md) | 2026-10-18 | accepted; the Processes view's key gone with it ([run-button-replaces-processes](run-button-replaces-processes.md)); ⌘D, reserved here, is dictation's by default ([dictation-where-one-writes](dictation-where-one-writes.md)) |
 | [0023. Mobile companion, relay and pairing](0023-mobile-companion.md) | 2026-10-18 | accepted; one saved Mac superseded by [several-macs-on-the-phone](several-macs-on-the-phone.md) |
 | [0024. Repos the agent proposes to add](0024-repos-the-agent-proposes.md) | 2026-10-19 | accepted |
 | [0025. Subagent chats through `delegate`](0025-subagent-chats.md) | 2026-10-19 | accepted |

@@ -5358,6 +5358,8 @@ pub enum ShortcutId {
     ModelFast,
     #[serde(rename = "prompts.open")]
     PromptsOpen,
+    #[serde(rename = "dictation.toggle")]
+    DictationToggle,
 }
 
 impl ShortcutId {

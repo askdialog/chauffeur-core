@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { isMac, kbd } from "@/lib/keys";
 import { domTest, press } from "@/test/dom";
 import { appSettings } from "@/test/settings";
 import { settingsWindow } from "@/test/settingsWindow";
@@ -22,4 +23,20 @@ domTest("a shortcut recorded, then given its first keys back, leaves the others 
   await press("Backspace");
   expect(Object.keys(bindings())).toEqual(["settings.open", "sidebar.toggle"]);
   expect(document.querySelector(keys)?.textContent).not.toBe(recorded);
+});
+
+domTest("dictating takes other keys as any shortcut does, and its own back, which no other can have", file, async (dom) => {
+  const daemon = await settingsWindow(dom, { link: "keyboard" });
+  const bindings = () => daemon.settings.keyboard.bindings;
+  const dictate = '[data-testid="shortcut-keys-dictation.toggle"]';
+  expect(document.querySelector(dictate)?.textContent).toBe(kbd("⌘D"));
+  await dom.click(dictate);
+  await press("j", { code: "KeyJ", ctrlKey: true });
+  expect(Object.keys(bindings())).toEqual(["dictation.toggle"]);
+  await dom.click(dictate);
+  await press("d", { code: "KeyD", metaKey: isMac, ctrlKey: !isMac });
+  expect(bindings()).toEqual({});
+  await dom.click(keys);
+  await press("d", { code: "KeyD", metaKey: isMac, ctrlKey: !isMac });
+  expect(document.querySelector('[data-testid="shortcut-refused-chat.new"]')?.textContent).toContain("stays Dictate");
 });
