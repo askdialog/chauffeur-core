@@ -78,10 +78,10 @@ impl Store {
         address: Option<&str>,
         since: u64,
     ) -> anyhow::Result<u32> {
-        let member = domain.map(|domain| format!("@{domain}"));
+        let member = domain;
         Ok(self.conn.lock().unwrap().query_row(
             "SELECT COUNT(*) FROM emails_sent WHERE (kind = ?1 OR kind = 'sign_in_link') AND owner_email IS NOT NULL AND at > ?2 \
-             AND (?3 IS NULL OR SUBSTR(owner_email, -LENGTH(?3)) != ?3) AND (?4 IS NULL OR address = ?4)",
+             AND owner_email NOT IN (SELECT email FROM verified_domains WHERE domain=?3) AND (?4 IS NULL OR address = ?4)",
             params![EmailKind::Invitation.name(), since as i64, member, address],
             |row| row.get(0),
         )?)
@@ -188,6 +188,7 @@ mod tests {
         store
             .log_email(EmailKind::Invitation, Some("dave@z.org"), "a@y.com", 40)
             .unwrap();
+        store.verified_domain("carol@x.com", Some("x.com")).unwrap();
         let outside = |domain, to| store.outside_invitations_since(domain, to, 15).unwrap();
         assert_eq!(outside(None, None), 3);
         assert_eq!(outside(Some("ex.com"), None), 3, "another domain");

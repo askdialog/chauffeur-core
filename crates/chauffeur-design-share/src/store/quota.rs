@@ -18,15 +18,14 @@ impl std::error::Error for StorageFull {}
 
 pub(crate) struct Allowance {
     pub bytes: u64,
-    pub member_suffix: Option<String>,
+    pub member_domain: Option<String>,
 }
 
 impl Allowance {
     fn used(&self, conn: &Connection, owner: &str) -> rusqlite::Result<u64> {
-        if self
-            .member_suffix
-            .as_deref()
-            .is_some_and(|s| owner.ends_with(s))
+        if conn
+            .prepare("SELECT 1 FROM verified_domains WHERE email=?1 AND domain=?2")?
+            .exists(params![owner, self.member_domain])?
         {
             return Ok(0);
         }
@@ -34,8 +33,8 @@ impl Allowance {
             "SELECT COALESCE(SUM(bytes),0) FROM (
              SELECT owner_email,bytes+comment_bytes AS bytes FROM shares WHERE stopped_at IS NULL UNION ALL
              SELECT owner_email,bytes+comment_bytes AS bytes FROM workspace_shares WHERE stopped_at IS NULL)
-             WHERE ?1 IS NULL OR SUBSTR(owner_email,-LENGTH(?1)) != ?1",
-            [&self.member_suffix],
+             WHERE owner_email NOT IN (SELECT email FROM verified_domains WHERE domain=?1)",
+            [&self.member_domain],
             |row| Ok(row.get::<_, i64>(0)? as u64),
         )
     }

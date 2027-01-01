@@ -5,6 +5,7 @@ use anyhow::ensure;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS verified_domains(email TEXT PRIMARY KEY, domain TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS share_accounts (
     email TEXT PRIMARY KEY,
     generation INTEGER NOT NULL,
@@ -35,6 +36,24 @@ pub enum Command {
 }
 
 impl Store {
+    pub(crate) fn verified_domain(&self, email: &str, domain: Option<&str>) -> anyhow::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        if let Some(domain) = domain {
+            conn.execute("INSERT INTO verified_domains VALUES(?1,?2) ON CONFLICT(email) DO UPDATE SET domain=excluded.domain WHERE domain!=excluded.domain",params![email,domain])?;
+        } else {
+            conn.execute("DELETE FROM verified_domains WHERE email=?1", [email])?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn member(&self, email: &str, domain: &str) -> rusqlite::Result<bool> {
+        self.conn
+            .lock()
+            .unwrap()
+            .prepare("SELECT 1 FROM verified_domains WHERE email=?1 AND domain=?2")?
+            .exists(params![email, domain])
+    }
+
     pub(crate) fn account(&self, email: &str) -> anyhow::Result<(u64, bool)> {
         Ok(self
             .conn

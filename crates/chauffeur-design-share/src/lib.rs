@@ -263,10 +263,7 @@ impl Service {
         files.clear_pending();
         store.allowance = policies.outside_storage_mb.map(|mb| store::Allowance {
             bytes: mb * MB,
-            member_suffix: config
-                .member_domain
-                .as_ref()
-                .map(|domain| format!("@{domain}")),
+            member_domain: config.member_domain.clone(),
         });
         for share in store.shares_to_count().unwrap_or_default() {
             if let Err(error) = store.set_bytes(&share, files.bytes(&share)) {
@@ -419,6 +416,9 @@ impl Service {
                 Identity::new(email, None).in_workspace(hd)
             }
         };
+        self.store
+            .verified_domain(&identity.email, identity.hd.as_deref())
+            .map_err(|e| internal(e).1)?;
         identity.generation = self
             .store
             .account(&identity.email)
@@ -735,7 +735,7 @@ impl Service {
         self.config
             .member_domain
             .as_deref()
-            .is_some_and(|domain| email.ends_with(&format!("@{domain}")))
+            .is_some_and(|domain| self.store.member(email, domain).unwrap_or(false))
     }
 
     /// How many people a share of `owner` names, at most.
@@ -1684,6 +1684,10 @@ mod tests {
         let full = |id: &str, owner: &str| service.full(id, owner).unwrap();
         let (outsider, member) = ("dan@acme.com", "carol@example.com");
         open("d1", outsider, MAX_HELD / 2);
+        service
+            .store
+            .verified_domain(member, Some("example.com"))
+            .unwrap();
         open("c1", member, MAX_HELD / 2);
         assert_eq!((full("d1", outsider), full("c1", member)), (None, None));
         open("d2", outsider, MAX_HELD / 2);
@@ -1711,6 +1715,12 @@ mod tests {
             )
         };
         pairs.iter().map(parsed).collect()
+    }
+
+    #[test]
+    fn membership_needs_a_verified_workspace() {
+        let (_dir, service) = service(Auth::InsecureDev);
+        assert!(!service.member("personal@example.com"));
     }
 
     #[tokio::test]
