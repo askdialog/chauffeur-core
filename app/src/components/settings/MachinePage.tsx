@@ -6,6 +6,7 @@ import { settingOf, SLEEP_TEXT } from "@/lib/settings";
 import { spotlightText } from "@/lib/spotlight";
 import { excludeFromSpotlight, useSpotlightStatus } from "@/state/spotlight";
 import { Button } from "../ui";
+import { Dictation } from "./Dictation";
 import { Choice, NumberControl, Row, Switch, useSettings } from "./Row";
 import { searchRows } from "./SearchByMeaning";
 
@@ -83,6 +84,7 @@ export const machineRows = {
   "keep-awake-never": Sleep,
   "start-at-login": StartAtLogin,
   ...searchRows,
+  dictation: Dictation,
   "keep-awake-min-battery": LowestBattery,
   "spotlight-row": Spotlight,
   "daemon-port": Port,

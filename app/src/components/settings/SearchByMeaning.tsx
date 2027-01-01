@@ -1,5 +1,6 @@
 import { keptSize, settledRow, setupRow, UNREAD_ROW } from "@/lib/searchSetup";
-import { SearchProgress, useSearchStatus, useSearchSwitch } from "../SearchByMeaning";
+import { useSearchStatus, useSearchSwitch } from "../SearchByMeaning";
+import { SetupProgress } from "../SetupProgress";
 import { Button } from "../ui";
 import { Row, TextControl, useSettings } from "./Row";
 
@@ -19,7 +20,7 @@ function SearchByMeaning() {
   const kept = status && keptSize(status);
   const action = row.action ? turnOn : turnOff;
   return (
-    <Row id="search-semantic" hint={<SearchProgress row={row} />}>
+    <Row id="search-semantic" hint={<SetupProgress row={row} />}>
       {kept && <Button size="sm" busy={busy === "free"} disabled={!!busy} onClick={() => void free()}>Free up {kept}</Button>}
       <Button
         size="sm"

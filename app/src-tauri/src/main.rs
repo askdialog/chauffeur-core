@@ -19,8 +19,10 @@ mod menu;
 #[cfg(target_os = "macos")]
 mod notifications;
 mod own_env;
+mod recording;
 mod screen_snapshot;
 mod slack;
+mod sound;
 #[cfg(target_os = "linux")]
 mod tray;
 #[cfg(target_os = "macos")]
@@ -298,8 +300,11 @@ fn main() {
         .manage(SharedWorkspaceLink::default())
         .manage(drops::LastDrop::default())
         .manage(slack::PendingLinks::default())
+        .manage(recording::Recorder::default())
         .on_window_event(drops::on_window_event)
         .on_window_event(about_window::on_window_event)
+        .on_window_event(recording::on_window_event)
+        .on_page_load(recording::on_page_load)
         .invoke_handler(tauri::generate_handler![
             daemon_connection,
             clipboard::copy_text,
@@ -320,6 +325,11 @@ fn main() {
             tray::set_attention,
             #[cfg(target_os = "macos")]
             clock::twenty_four_hour_clock,
+            recording::start_recording,
+            recording::stop_recording,
+            recording::cancel_recording,
+            #[cfg(target_os = "macos")]
+            recording::open_microphone_settings,
             #[cfg(target_os = "macos")]
             notifications::send_banner,
             #[cfg(target_os = "macos")]
@@ -349,7 +359,10 @@ fn main() {
                 app.set_menu(menu::build(app.handle(), &menu::MenuState::default())?)?;
             }
             #[cfg(target_os = "linux")]
-            webkit_media::enable(app.handle());
+            {
+                webkit_media::enable(app.handle());
+                recording::follow_page(app.handle());
+            }
             // macOS says what needs the user with the Dock's badge, not a menu-bar icon.
             #[cfg(target_os = "linux")]
             if let Err(error) = tray::create(app.handle()) {

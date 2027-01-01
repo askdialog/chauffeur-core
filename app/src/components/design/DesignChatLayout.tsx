@@ -10,7 +10,7 @@ import { CHAT_WIDTH_KEY, designPanes, DIVIDER, storedChatWidth } from "@/lib/can
 import type { ChatView } from "@/lib/chat";
 import { kbd } from "@/lib/keys";
 import { toggleDesignChat, useApp } from "@/state/app";
-import { cx, IconButton } from "../ui";
+import { cx, DragCover, IconButton } from "../ui";
 import { DesignCanvas } from "./DesignCanvas";
 
 type Pane = "chat" | "canvas";
@@ -109,8 +109,7 @@ export function DesignChatLayout({ chat, view, children }: { chat: ChatInfo; vie
       <div className={cx("min-h-0 min-w-0 flex-1", narrow && shown === "chat" && "hidden")}>
         <DesignCanvas chat={chat} view={view} headerStart={switcher} />
       </div>
-      {/* While resizing, the screens' iframes must not take the pointer. */}
-      {resizing && <div className="fixed inset-0 z-[65] cursor-col-resize" />}
+      {resizing && <DragCover cursor="cursor-col-resize" />}
     </div>
   );
 }

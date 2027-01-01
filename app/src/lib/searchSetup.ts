@@ -10,7 +10,7 @@ export type SetupRow = {
   detail: string;
   /** How far it is, in whole percent, when that is known. */
   percent?: number;
-  action?: "Turn on" | "Try again";
+  action?: "Turn on" | "Download" | "Try again";
 };
 
 const TITLE = "Find it even when the words differ";

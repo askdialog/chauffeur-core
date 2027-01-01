@@ -63,6 +63,14 @@ export function IconButton({
   );
 }
 
+/**
+ * Over the whole page while something is dragged, so that what it goes over (a terminal, an editor, a
+ * screen's frame) does not take the pointer. It hides nothing: `withinReach` sees through it.
+ */
+export function DragCover({ cursor }: { cursor: "cursor-col-resize" | "cursor-row-resize" | "cursor-grabbing" }) {
+  return <div className={cx("fixed inset-0 z-[65]", cursor)} data-drag-cover />;
+}
+
 /** An on/off switch's look; the clickable element around it holds the state. */
 export function Toggle({ on }: { on: boolean }) {
   return (

@@ -7,6 +7,6 @@
 	<key>NSCameraUsageDescription</key>
 	<string>In the Office, your camera opens to the colleagues who come near you, once you turn it on.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>In the Office, your microphone opens to the colleagues who come near you, once you turn it on.</string>
+	<string>When you dictate, what you say is written down on this Mac, and the sound is not kept. In the Office, your microphone opens to the colleagues who come near you, once you turn it on.</string>
 </dict>
 </plist>

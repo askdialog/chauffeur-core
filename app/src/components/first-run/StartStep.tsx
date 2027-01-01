@@ -2,16 +2,20 @@
 // what follows is the conversation itself, not a page that says it is ready.
 
 import { FilePenLine, Folder, History, type LucideIcon, MessageCircleQuestion } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { placeIn, wordsIn } from "@/lib/caret";
 import { fieldPress } from "@/lib/fieldPress";
 import { example, FIRST_NAMES, lastWorkedFirst, type Start } from "@/lib/firstRun";
 import { hasMod } from "@/lib/keys";
 import { errorMessage } from "@/lib/rpc";
 import { useApp } from "@/state/app";
+import { type Field, finishDictating, useDictating, useDictation, useTold } from "@/state/dictation";
 import { firstChoice, lookAround, setFirstRun, startFirst, useDraft, useFirstRun } from "@/state/firstRun";
 import { useRepoCatalog } from "@/state/repos";
 import { AgentIcon } from "../AgentIcon";
+import { DictateButton } from "../chat/DictateButton";
 import { Button, cx, proseFieldProps, Select } from "../ui";
+import { DictationOffer, useDictationOffer } from "./DictationOffer";
 import { PickUpDialog } from "./PickUpDialog";
 import { StepPage } from "./StepPage";
 
@@ -35,6 +39,13 @@ export function StartStep() {
   const [listing, setListing] = useState(false);
   const go = useRef<HTMLButtonElement>(null);
   const message = useRef<HTMLTextAreaElement>(null);
+  /** Whether the user was in this message since it shows: its caret is where they left it, and not at its start. */
+  const entered = useRef(false);
+  const showMessage = useCallback((field: HTMLTextAreaElement | null) => {
+    message.current = field;
+    entered.current = false;
+  }, []);
+  const offer = useDictationOffer();
   const ready = !!repo;
   useEffect(() => {
     if (ready && document.activeElement === document.body) go.current?.focus();
@@ -42,6 +53,12 @@ export function StartStep() {
 
   const conversations = found?.conversations ?? 0;
   const start = draft.start === "pick_up" && conversations === 0 ? "ask" : draft.start;
+  // What is said for one start goes in its message, whichever the user turned to since.
+  const field = `first-launch:${start}`;
+  const dictating = useDictating(field);
+  const told = useTold(field);
+  // Whatever becomes of the model, what one said is still to be written, or given up.
+  const canSpeak = useDictation((s) => s.status?.state === "ready") || dictating || !!told;
   const cards: Card[] = [
     { start: "ask", icon: MessageCircleQuestion, title: "Ask a question", detail: "Read-only, nothing changes." },
     { start: "change", icon: FilePenLine, title: "Ask for a change", detail: "On a copy. You review it first." },
@@ -65,7 +82,21 @@ export function StartStep() {
     );
   }
   const text = start === "pick_up" ? "" : (written[start] ?? example(start, repo.name));
+  const own = () => useDraft.getState().written[start];
+  const speech: Field = {
+    id: field,
+    focus: () => {
+      const area = message.current!;
+      if (!entered.current) area.setSelectionRange(area.value.length, area.value.length);
+      area.focus();
+    },
+    place: () => placeIn(message.current!, {
+      example: () => own() === undefined,
+      keep: (left, words) => change({ written: { ...useDraft.getState().written, [start]: wordsIn(own() ?? "", left, words) } }),
+    }),
+  };
   const send = async () => {
+    if (dictating) return finishDictating(field);
     if (start === "pick_up" || busy || !text.trim()) return;
     setBusy(true);
     setError(null);
@@ -121,8 +152,10 @@ export function StartStep() {
           data-keep-clear
         >
           <textarea
+            key={start}
             {...proseFieldProps}
-            ref={message}
+            ref={showMessage}
+            onFocus={() => { entered.current = true; }}
             aria-label={start === "ask" ? "Your question" : "The change you want"}
             rows={3}
             value={text}
@@ -130,7 +163,8 @@ export function StartStep() {
             onKeyDown={(event) => {
               if (event.key !== "Enter" || !hasMod(event)) return;
               event.preventDefault();
-              void send();
+              // Held, it starts once: its repeats would start with what one just said, before it is read.
+              if (!event.repeat) void send();
             }}
             className="block w-full resize-none bg-transparent text-[14px] leading-normal text-fg focus:outline-none"
             data-testid="first-message"
@@ -145,12 +179,14 @@ export function StartStep() {
             />
             <span className="flex items-center gap-1.5 text-[12.5px] text-muted"><AgentIcon agent={agent} size={14} /> {FIRST_NAMES[agent]}</span>
             <span className="min-w-0 flex-1 text-right text-[12.5px]">{error && <span role="alert" className="text-danger selectable">{error}</span>}</span>
-            <Button ref={go} variant="primary" className="h-8 px-3.5 text-[13px]" busy={busy} disabled={!text.trim()} onClick={() => void send()} data-testid="first-run-go">
+            {canSpeak && <DictateButton field={speech} />}
+            <Button ref={go} variant="primary" className="h-8 px-3.5 text-[13px]" busy={busy} disabled={!text.trim() || dictating} onClick={() => void send()} data-testid="first-run-go">
               {start === "ask" ? "Ask" : "Start"}
             </Button>
           </div>
         </div>
       )}
+      {offer && start !== "pick_up" && <DictationOffer row={offer} onDone={() => go.current?.focus()} />}
       {listing && <PickUpDialog onClose={() => setListing(false)} />}
     </StepPage>
   );

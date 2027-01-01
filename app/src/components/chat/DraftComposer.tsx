@@ -6,15 +6,18 @@
 
 import type { ImageInput, PermissionMode } from "@chauffeur/protocol";
 import { ArrowUp } from "lucide-react";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
+import { placeIn } from "@/lib/caret";
 import { fieldPress } from "@/lib/fieldPress";
 import { toImageInputs } from "@/lib/images";
 import { effectiveLoadout, initialChoice, type ModelChoice } from "@/lib/models";
 import { DEFAULT_PERMISSION_MODE } from "@/lib/permissions";
 import { useApp } from "@/state/app";
+import { finishDictating, useDictating } from "@/state/dictation";
 import { ModelPicker } from "../ModelPicker";
 import { PermissionPicker } from "../PermissionPicker";
 import { cx, Kbd, proseFieldProps, ReadOnlyMode } from "../ui";
+import { DictateButton } from "./DictateButton";
 import { AttachButton, DropOverlay, ImageStrip, useImageAttachments } from "./ImageAttachments";
 import { useSlashMenu } from "./useSlashMenu";
 
@@ -63,10 +66,13 @@ export function DraftComposer({
     setText(`/${command.name} `);
     ref.current?.focus();
   });
+  const field = useId();
+  const dictating = useDictating(field);
   const empty = !text.trim() && attachments.images.length === 0;
-  const disabled = busy || sending || attachments.reading > 0;
+  const disabled = busy || sending || attachments.reading > 0 || dictating;
 
   const submit = async () => {
+    if (dictating) return finishDictating(field);
     if (empty || disabled) return;
     setSending(true);
     try {
@@ -105,7 +111,8 @@ export function DraftComposer({
           if (slash.onKeyDown(event.nativeEvent)) return;
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
-            void submit();
+            // A held ↵ sends once: its repeats would send what one just said, before it is read.
+            if (!event.repeat) void submit();
           }
         }}
         onPaste={attachments.onPaste}
@@ -114,15 +121,18 @@ export function DraftComposer({
         disabled={sending}
         className="block min-h-[76px] w-full resize-none bg-transparent px-3 pt-[11px] pb-1.5 text-[13.5px] leading-normal text-fg placeholder:text-faint focus:outline-none"
       />
-      {/* In a narrow side panel, the keyboard hint goes first, then nothing wraps. */}
+      {/* In a narrow side panel, the keyboard hint goes first, then the end of the model's name, and nothing wraps: what one says takes the pickers' room. */}
       <div className="flex min-w-0 items-center gap-1 px-1.5 pb-1.5">
-        <AttachButton onFiles={(files) => void attachments.addFiles(files)} disabled={sending} />
-        <ModelPicker value={choice} onChange={setPicked} shortcuts />
-        {readOnly ? <ReadOnlyMode /> : <PermissionPicker value={mode} onChange={setMode} />}
+        <div className={cx("flex min-w-0 items-center gap-1 [&>[data-testid=model-picker]]:min-w-0 [&_svg]:shrink-0", dictating && "@max-[500px]:hidden")}>
+          <AttachButton onFiles={(files) => void attachments.addFiles(files)} disabled={sending} />
+          <ModelPicker value={choice} onChange={setPicked} shortcuts />
+          {readOnly ? <ReadOnlyMode /> : <PermissionPicker value={mode} onChange={setMode} />}
+        </div>
         <span className="ml-auto hidden truncate pr-1 text-[11px] whitespace-nowrap text-faint @[480px]:inline">
           <Kbd>/</Kbd> skills · <Kbd>↵</Kbd> send
         </span>
         <span className="ml-auto @[480px]:hidden" />
+        <DictateButton field={{ id: field, focus: () => ref.current?.focus(), place: () => placeIn(ref.current!) }} disabled={sending} />
         <button
           type="button"
           onClick={() => void submit()}

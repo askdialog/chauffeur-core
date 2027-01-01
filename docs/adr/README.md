@@ -247,7 +247,7 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [An extension has its page, asks the user's agent, and hands results to a chat](extension-pages.md) | 2026-12-28 | accepted |
 | [After an update, an extension that can no longer run gives way to the one Chauffeur brings](extensions-after-a-chauffeur-update.md) | 2026-12-28 | accepted |
 | [Files from the phone](files-from-the-phone.md) | 2026-12-28 | accepted |
-| [The first launch takes three steps, and ends on a first answer](first-launch-in-three-steps.md) | 2026-12-28 | accepted |
+| [The first launch takes three steps, and ends on a first answer](first-launch-in-three-steps.md) | 2026-12-28 | accepted; its last step and "Getting started" also offer dictation since [dictation-where-one-writes](dictation-where-one-writes.md) |
 | [What an agent did not get goes with the next message, or on "Try again", never by itself](messages-an-agent-did-not-get.md) | 2026-12-28 | accepted |
 | [A conversation opens at its end on the phone](mobile-conversation-tail.md) | 2026-12-28 | accepted |
 | [Open the main chat on the phone](mobile-main-chat.md) | 2026-12-28 | accepted |
@@ -274,4 +274,5 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [What a share holds, and what its guests read](what-a-share-holds-and-shows.md) | 2026-12-31 | accepted |
 | [An agent is told once its work is released](agents-told-of-releases.md) | 2027-01-01 | accepted |
 | [Dictation runs on this computer, with Parakeet](dictation-on-this-computer.md) | 2027-01-01 | accepted |
+| [Dictation is offered where one writes, and from the first launch](dictation-where-one-writes.md) | 2027-01-01 | accepted |
 | [The phone is quiet while the Mac is used](the-phone-is-quiet-while-the-mac-is-used.md) | 2027-01-01 | accepted |

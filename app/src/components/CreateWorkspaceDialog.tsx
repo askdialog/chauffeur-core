@@ -46,6 +46,7 @@ import {
   useApp,
 } from "@/state/app";
 import { AGENT_SHORT_NAMES, designChoice, effectiveLoadout, initialChoice, modelName, type ModelChoice } from "@/lib/models";
+import { placeIn } from "@/lib/caret";
 import { childChoice, childWorkspaceRule, creationModelFields } from "@/lib/childWorkspaceModel";
 import { toImageInputs } from "@/lib/images";
 import {
@@ -62,6 +63,7 @@ import {
   startsTicket,
 } from "@/lib/newWorkspace";
 import { offeredSections } from "@/lib/newWorkspaceSection";
+import { DictateButton } from "./chat/DictateButton";
 import { AttachButton, DropOverlay, ImageStrip, useImageAttachments } from "./chat/ImageAttachments";
 import { useSlashMenu } from "./chat/useSlashMenu";
 import { ModelPicker } from "./ModelPicker";
@@ -77,12 +79,16 @@ import { SectionIcon } from "./SectionIcon";
 import { useSectionChoice } from "./useSectionChoice";
 import { useWorkspaceRepoSelection } from "./useWorkspaceRepoSelection";
 import { Button, cx, DesignOnlyMode, Kbd, Modal, Popover, proseFieldProps, ReadOnlyMode, searchFieldProps, SelectMenu, type SelectOption } from "./ui";
+import { finishDictating, useDictating } from "@/state/dictation";
 import { signIn, useIdentity, useSharingOffered } from "@/state/identity";
 import { kbd } from "../lib/keys";
 import { suggestSpotlightExclusion } from "@/state/spotlight";
 
 // The Office's, loaded with it: offered only from the 3D view.
 const DesignPicker = lazy(() => import("./DesignPicker").then((m) => ({ default: m.DesignPicker })));
+
+/** What is said in its message (`dictate`). */
+const FIELD = "new-workspace";
 
 export function CreateWorkspaceDialog() {
   const open = useApp((s) => s.createOpen);
@@ -255,7 +261,9 @@ function CreateForm({ onClose }: { onClose: () => void }) {
   const sharedDesign = canShare && isDesignShareLink(designLink);
   const [claudeReadyLink, setClaudeReadyLink] = useState("");
 
+  const dictating = useDictating(FIELD);
   const submit = async () => {
+    if (dictating) return finishDictating(FIELD);
     if (creating || rulePending || holdsLink) return;
     if (attachments.reading > 0) {
       setError({ message: "The images are still loading.", created: false, branch: null });
@@ -437,7 +445,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
             variant="primary"
             onClick={submit}
             busy={creating}
-            disabled={rulePending || holdsLink || reposPending || (noRepo && !designChat) || !!sectionField.problem || (claudeImport && claudeReadyLink !== designLink)}
+            disabled={dictating || rulePending || holdsLink || reposPending || (noRepo && !designChat) || !!sectionField.problem || (claudeImport && claudeReadyLink !== designLink)}
             title={holdsLink ? "Close the import to create a workspace without it" : reposPending ? "Listing the repos…" : noRepo && !designChat ? "Pick at least one repo" : sectionField.problem?.reason}
             data-testid="create-workspace"
           >
@@ -451,7 +459,8 @@ function CreateForm({ onClose }: { onClose: () => void }) {
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
-            void submit();
+            // Held, it creates once: its repeats would create with what one just said, before it is read.
+            if (!event.repeat) void submit();
           }
         }}
       >
@@ -582,6 +591,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
               <span className="ml-auto truncate pr-1 text-[11px] text-faint">
                 <Kbd>/</Kbd> skills · paste or drop images
               </span>
+              <DictateButton field={{ id: FIELD, focus: () => promptRef.current?.focus(), place: () => placeIn(promptRef.current!) }} />
             </div>
           </div>
 
