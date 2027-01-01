@@ -742,6 +742,7 @@ mod tests {
             format!(
                 r#"#!/bin/sh
 case "$*" in
+  "") exit 0 ;;
   "api --hostname github.com user") echo '{body}'; exit {exit} ;;
   "api --hostname github.com user/orgs --paginate --jq .[].login") echo acme; exit {org_exit} ;;
   *) echo 'unsupported command or flag' >&2; exit 1 ;;
@@ -751,6 +752,12 @@ esac
         )
         .unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // On Linux a concurrent fork can still hold the writer open (ETXTBSY).
+        // Probe the script, never retry the account lookup itself.
+        let mut probe = crate::procs::spawn_when_free(|| Command::new(&gh).spawn())
+            .await
+            .unwrap();
+        assert!(probe.wait().await.unwrap().success());
         read_account(&gh, &BTreeMap::new()).await
     }
 
