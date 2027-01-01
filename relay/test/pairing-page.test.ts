@@ -182,3 +182,12 @@ test("a key opens the page for a minute, and only once", () => {
   expect(door.admits(null)).toBe(false);
   expect(new PageDoor().admits("")).toBe(false);
 });
+
+test("sleep and wake come only from the daemon supervising this host", async () => {
+  const { ask } = await startHost();
+  for (const route of ["/sleep", "/wake"]) {
+    expect((await ask(route, { method: "POST" })).status).toBe(403);
+    expect((await ask(route, { headers: asDaemon.headers })).status).toBe(404);
+    expect((await ask(route, asDaemon)).status).toBe(204);
+  }
+});

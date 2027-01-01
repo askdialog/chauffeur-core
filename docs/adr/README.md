@@ -273,3 +273,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [The memory of a repo is read by another agent when its own refuses to](memory-read-by-another-agent.md) | 2026-12-31 | accepted |
 | [What a share holds, and what its guests read](what-a-share-holds-and-shows.md) | 2026-12-31 | accepted |
 | [An agent is told once its work is released](agents-told-of-releases.md) | 2027-01-01 | accepted |
+| [The phone is quiet while the Mac is used](the-phone-is-quiet-while-the-mac-is-used.md) | 2027-01-01 | accepted |

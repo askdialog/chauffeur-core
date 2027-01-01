@@ -16,4 +16,9 @@ sessions: boolean,
  * The weekly review is ready to decide. On for a phone that opts in now; off when absent,
  * as `idle_reminders`: a phone build that predates it has no way to turn it off.
  */
-weekly_review: boolean, show_workspace: boolean, language: string, };
+weekly_review: boolean, 
+/**
+ * A phone with this switch sends false by default. Omit it for older phones, which always
+ * ring and copy the preferences they read back into their next registration.
+ */
+while_at_mac?: boolean, show_workspace: boolean, language: string, };

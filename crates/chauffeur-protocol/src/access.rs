@@ -125,6 +125,16 @@ mod tests {
     }
 
     #[test]
+    fn only_the_owner_can_read_presence_and_phone_receipts() {
+        for method in ["remote.presence", "inbox.phone"] {
+            let request = call(method, json!({}));
+            assert!(check(Access::Private, &request).is_ok());
+            assert!(check(Access::Agent, &request).is_err());
+            assert!(!request.method().phone());
+        }
+    }
+
+    #[test]
     fn endpoint_trust_is_the_user_s_over_the_private_socket_only() {
         let revoke = ClientCall::RemoteRevoke(RemoteDeviceParams {
             device_id: "d".into(),

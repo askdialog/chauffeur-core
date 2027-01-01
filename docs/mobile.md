@@ -188,9 +188,39 @@ and what moved only; one still over the session's message limit is refused with 
 by the daemon and again by the host, rather than closing the session.
 The Sunday review sends one push, `review`, a fixed sentence ("Your weekly review is ready.")
 and no subject; the notification's data names its kind so that a tap opens the list. Like the
-other kinds, it is sent live only: a host not running at that moment, or a relay refusing it, does
+ends of turns, it is sent live only: a host not running at that moment, or a relay refusing it, does
 not send it later, but for a relay asked twice within a second, which the host asks again. A relay
 deployed before this change refuses the new kind (400): redeploy it for the push.
+
+## Quiet phones
+
+Send `preferences.while_at_mac: false` by default with `push.configure`. True
+means always notify. Omitting the field preserves the behaviour of older apps.
+Linux and an unreadable presence also keep notifications on. Only the Mac host
+asks for presence, and only while a phone with this setting has something to hear.
+
+The phone stays quiet while its owner has used the awake, unlocked Mac in the past
+two minutes. On lock, idle or sleep, the host checks the Inbox for questions,
+approvals (including MCP confirmations on every phone), logins, blocked runs,
+automations that could not start and due reminders. It skips answered and postponed
+items and past ends of turns. Opening the app briefly at the Mac leaves requests
+pending. The host checks the current grant and preferences before sending.
+
+Each phone gets one alert for all requests open in a conversation at departure.
+While away, requests in the same conversation within ten seconds share that alert
+if an earlier request is still open; one that still waits once the earlier ones are
+answered then rings in its turn. A new question after an answer rings again.
+Older apps without the switch keep the ten-second limit per conversation and
+notification kind, including reminders.
+
+New activity can bring a postponed question back before its due time. The host
+checks again within 15 seconds of that activity, and before sleep. A reminder covers a question once
+sent to that phone. Opening the conversation can clear the reminder while the
+question still waits.
+
+The daemon gives the host up to five seconds before sleep. On wake the host checks
+presence again. Outstanding deliveries survive a restart and retry with increasing
+delays up to ten minutes when the relay is unavailable. See [Quiet phones](adr/the-phone-is-quiet-while-the-mac-is-used.md).
 
 ## Reminders
 
@@ -201,6 +231,6 @@ What the user put off in the Inbox, and what they asked to be reminded of, pushe
 the kind the item has, `completed` for a conversation where nothing waits, and only if it still
 waits: the host works that out on the Mac, by the Inbox's own rules (`app/src/lib/comeBack.ts`; see
 [The Inbox](adr/inbox.md#reminders-2026-12-27)). The daemon keeps which ones the phone is still to
-be told of: unlike the other pushes, one that comes while no host runs, or that a relay cannot take,
-is sent later. No new kind: no relay to deploy again.
+be told of. A reminder that comes while no host runs, or that a relay cannot take,
+is sent later. The relay uses the existing push kinds.
 

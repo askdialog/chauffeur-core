@@ -312,6 +312,13 @@ mod push_tests {
             "show_workspace": false, "language": "fr",
         }))
         .expect("legacy preferences decode");
+        assert_eq!(legacy.while_at_mac, None);
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("while_at_mac")
+                .is_none()
+        );
         assert!(!legacy.idle_reminders);
         assert!(PushPreferences::default().idle_reminders);
     }
@@ -337,6 +344,7 @@ mod push_tests {
             .expect("approved phone");
         let preferences = PushPreferences {
             enabled: true,
+            while_at_mac: Some(false),
             ..Default::default()
         };
         let set = |token: Option<String>, provider: Option<PushProvider>| RemotePushParams {
@@ -364,6 +372,10 @@ mod push_tests {
             .expect("preferences preserve provider");
         drop(trust);
         let trust = RemoteTrust::new(Store::open(&path).expect("reopened store"));
+        assert_eq!(
+            trust.push_get(&device.info.id).unwrap().while_at_mac,
+            Some(false)
+        );
         assert_eq!(
             trust.load().expect("saved trust").devices[0]
                 .push

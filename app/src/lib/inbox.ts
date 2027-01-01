@@ -122,12 +122,12 @@ function inboxLists(source: InboxSource, now: Date): Lists {
     const { proposal } = answerable(routine, source.workspaces[routine.workspace_id]);
     if (proposal) items.push({ kind: "proposal", key: `proposal:${proposal.id}`, at: proposal.created_at, routine, proposal });
     // The reason is part of the item: another one is news, however long the first was put off.
-    if (routine.error) items.push({ kind: "routine", key: `routine:${routine.id}:${digestOf(routine.error)}`, at: null, routine });
+    if (routine.error) items.push({ kind: "routine", key: routineErrorKey(routine.id, routine.error), at: null, routine });
   }
   const asking = Object.values(source.routines).filter((routine) => source.workspaces[routine.workspace_id]?.state === "ready");
   for (const { key, login, routines } of awaitedLogins(asking)) {
     const since = routines.map((routine) => routine.last_run!.started_at).sort();
-    items.push({ kind: "login", key: `login:${digestOf(key)}`, at: since[0]!, login, routines });
+    items.push({ kind: "login", key: loginItemKey(key), at: since[0]!, login, routines });
   }
   items.push(...failedSetups(Object.values(source.workspaces)));
   for (const subject of source.reviews?.subjects ?? []) {
@@ -293,6 +293,10 @@ function failedSetups(workspaces: WorkspaceInfo[]): SetupItem[] {
     return [{ kind: "setup", key, at: setup.ended_at, setup, last: workspace, workspaces: new Set(all.map((one) => one.workspace.id)).size }];
   });
 }
+
+// The mobile host can name these from a single routine update, before reading the whole Inbox.
+export const loginItemKey = (key: string) => `login:${digestOf(key)}`;
+export const routineErrorKey = (id: string, error: string) => `routine:${id}:${digestOf(error)}`;
 
 /** A text in a few characters, to tell one from another. */
 function digestOf(text: string): string {

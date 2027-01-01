@@ -5,4 +5,8 @@ export type InboxToldParams = {
 /**
  * The request's (`InboxLater::id`).
  */
-id: string, on: InboxScreen, };
+id: string, on: InboxScreen, 
+/**
+ * For an individual phone, before the host marks a reminder told on the whole screen.
+ */
+device_id?: string, };

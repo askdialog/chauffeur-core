@@ -145,8 +145,12 @@ const page = Bun.serve({
     };
     const forbidden = () => new Response("Forbidden", { status: 403, headers });
     if (url.origin !== origin || request.headers.get("sec-fetch-site") === "cross-site") return forbidden();
-    if (url.pathname === "/health" || url.pathname === "/key") {
+    if (["/health", "/key", "/sleep", "/wake"].includes(url.pathname)) {
       if (!control || !matches(request.headers.get("x-chauffeur-host") ?? "", control)) return forbidden();
+      if (request.method === "POST" && (url.pathname === "/sleep" || url.pathname === "/wake")) {
+        await trusted?.powerChange(url.pathname === "/sleep");
+        return new Response(null, { status: 204, headers });
+      }
       if (url.pathname === "/key" && request.method === "POST") return Response.json({ key: door.newKey() }, { headers });
       if (url.pathname === "/health" && request.method === "GET") return Response.json(trusted?.health() ?? { daemonAvailable: false, connectedDevices: 0 }, { headers });
       return new Response("Not found", { status: 404, headers });
