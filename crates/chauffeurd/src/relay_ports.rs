@@ -335,6 +335,20 @@ mod tests {
         relay(&token).await;
         assert!(daemon.relay.ports("w").is_empty());
         drop(held);
+        // A fork in another test can hold a copy of the listener until exec.
+        // Wait for this same port to be bindable before checking the relay.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match TcpListener::bind(("127.0.0.1", block.base)).await {
+                    Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    result => break result.unwrap(),
+                }
+            }
+        })
+        .await
+        .expect("the held port was not released");
         relay(&token).await;
         assert_eq!(daemon.relay.ports("w"), [0]);
         token.cancel();
