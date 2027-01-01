@@ -21,6 +21,11 @@ At departure each phone hears once about outstanding questions, approvals
 that could not start and due reminders. Answered or postponed items and past
 ends of turns are skipped. The phone's category preferences still apply.
 
+Each phone rings once per conversation for the requests open at departure
+or arriving together while away. A new request rings again after ten seconds
+or once the earlier requests have been answered. A reminder covers a pending
+question only when sent. Opening the conversation alone leaves the question open.
+
 ## Consequences
 
 The host checks presence only for pending deliveries. The Inbox keeps who

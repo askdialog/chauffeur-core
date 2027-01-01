@@ -206,6 +206,17 @@ automations that could not start and due reminders. It skips answered and postpo
 items and past ends of turns. Opening the app briefly at the Mac leaves requests
 pending. The host checks the current grant and preferences before sending.
 
+Each phone gets one alert for all requests open in a conversation at departure.
+While away, requests in the same conversation within ten seconds share that alert
+if an earlier request is still open. A new question after an answer rings again.
+Older apps without the switch keep the ten-second limit per conversation and
+notification kind, including reminders.
+
+New activity can bring a postponed question back before its due time. The host
+checks again on activity and before sleep. A reminder covers a question once
+sent to that phone. Opening the conversation can clear the reminder while the
+question still waits.
+
 The daemon gives the host up to five seconds before sleep. On wake the host checks
 presence again. Outstanding deliveries survive a restart and retry with increasing
 delays up to ten minutes when the relay is unavailable. See [Quiet phones](adr/the-phone-is-quiet-while-the-mac-is-used.md).

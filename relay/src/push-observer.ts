@@ -29,7 +29,7 @@ export function pushKind(envelope: EventEnvelope): PushKind | null {
   if (event.type === "turn_ended" && event.routine_notification === undefined) return event.outcome === "success" ? "completed" : event.outcome === "error" ? "error" : null;
   return null;
 }
-type Target = {workspaces: string[], subject: string, chat?: string};
+type Target = {workspaces: string[], subject: string, chat?: string, request?: string};
 function pushTarget(event: EventEnvelope["event"]): Target {
   if (event.scope === "chat") return {workspaces: [event.workspace_id], subject: event.chat_id, chat: event.chat_id};
   if (event.scope === "registry") {
@@ -65,7 +65,7 @@ const LEFT_MS = 15_000;
 type Result = "done" | "quiet" | "later" | "retry";
 type Current = { item: InboxItem; session: boolean };
 type Check = () => Promise<Current | null | "later">;
-type Batch = { present?: Promise<boolean> };
+type Batch = { pending: InboxPhone[]; present?: Promise<boolean> };
 const kindOf = (current: Current) => current.session ? "session" : INBOX_KINDS[current.item.kind];
 
 // A new pairing can change the relay device id. Only the same authenticated peer on the
@@ -81,7 +81,7 @@ const acknowledgements = new WeakMap<DaemonConnection, Set<string>>();
 export class PushObserver {
   private stopped = false;
   private subscription?: string;
-  private sent = new Map<string, number>();
+  private sent = new Map<string, { at: number; requests: string[] }>();
   private turns = new Map<string, Promise<void>>();
   private liveCalls = new Set<Promise<void>>();
   private transient = 0;
@@ -95,6 +95,7 @@ export class PushObserver {
   private scheduledAt = Infinity;
   private looking?: Promise<void>;
   private again = false;
+  private postponed = new Set<string>();
   private quiet = new Map<string, Set<PushKind>>();
   private retries = new Map<string, { delay: number; at: number }>();
 
@@ -114,6 +115,11 @@ export class PushObserver {
       const envelope = (message as {params?: {envelope?: EventEnvelope}})?.params?.envelope;
       if (!envelope || this.stopped) return;
       const event = envelope.event;
+      // Chat activity can bring a question back without an inbox_later_changed event.
+      if (this.postponed.size) {
+        const chat = pushTarget(event).chat;
+        if (chat && this.postponed.delete("request:" + chat)) void this.look();
+      }
       if (event.scope === "registry") {
         const change = event.event;
         if (change.type === "remote_trust_changed") { trustChanged(); return; }
@@ -157,7 +163,7 @@ export class PushObserver {
     if (!this.devices().some(device => device.push?.preferences.enabled)) return;
     // A slow live push on another phone must not delay the start of the flush.
     const live = sleeping ? Promise.all(this.liveCalls) : undefined;
-    if (this.looking || this.quiet.size || this.retries.size) {
+    if (this.looking || this.quiet.size || this.postponed.size || this.retries.size) {
       this.retries.clear();
       await this.look();
     }
@@ -226,7 +232,7 @@ export class PushObserver {
     const aware = this.phone(id)?.push?.preferences.while_at_mac !== undefined;
     // Decide at arrival too: a turn that ended at the Mac must never ring behind a slow send.
     const result = this.silent(id) && await this.atMac() ? "quiet" :
-      await this.inTurn(id, () => this.deliver(id, kind, target)).catch(() => "retry");
+      await this.inTurn(id, () => this.deliver(id, kind, { ...target, request: wait?.request_id })).catch(() => "retry");
     if (!wait || !aware || result === "done") return;
     const put = { ...wait, id: crypto.randomUUID(), to_tell: [id], reminder: false };
     await this.ask("inbox.phone", { put });
@@ -286,6 +292,7 @@ export class PushObserver {
       if (unchanged && !retryDue && await this.atMac()) return;
     }
     this.quiet.clear();
+    this.postponed.clear();
     const outstanding = [...this.retries.keys()];
     const unconfirmed = [...this.delivered];
     const [{ later }, { pending }] = await Promise.all([this.ask("inbox.later", {}), this.ask("inbox.phone", {})]);
@@ -294,7 +301,7 @@ export class PushObserver {
     const ids = new Set([...pending, ...due].map(row => row.id));
     for (const id of outstanding) if (!ids.has(id.split(":")[0])) this.retries.delete(id);
     for (const receipt of unconfirmed) if (!ids.has(receipt.split(":")[0])) this.delivered.delete(receipt);
-    const batch: Batch = {};
+    const batch: Batch = { pending };
     // On restart and on Inbox changes the first read after the receipts is presence.
     // Reconcile edits even while quiet, so resolved and postponed items stop the timer.
     const pendingQuiet = pending.some(entry => entry.to_tell.some(id =>
@@ -352,7 +359,7 @@ export class PushObserver {
     const needsCheck = entry.to_tell.some(id => !this.delivered.has(entry.id + ":" + id));
     const current = back ?? (needsCheck ? await check() : null);
     if (current === "later") {
-      // Undo or Bring back will wake us through inbox_later_changed.
+      if (entry.request_id) this.postponed.add(entry.key);
       for (const id of entry.to_tell) this.retries.delete(entry.id + ":" + id);
       return false;
     }
@@ -375,7 +382,10 @@ export class PushObserver {
     const kind = current && kindOf(current);
     if (!this.delivered.has(receipt) && current && kind && this.eligible(recipient, kind)) {
       const quiet = this.silent(recipient) && await (batch.present ??= this.atMac());
-      const result = quiet ? "quiet" : await this.inTurn(recipient, () => this.deliver(recipient, kind, inboxTarget(current.item), check));
+      const result = quiet ? "quiet" : await this.inTurn(recipient, async () => {
+        if (this.delivered.has(receipt)) return "done";
+        return this.deliver(recipient, kind, { ...inboxTarget(current.item), request: entry.request_id }, check, batch);
+      });
       if (result === "retry") throw new Error("A phone is still to be told");
       if (result === "quiet") this.defer(recipient, kind);
       if (result !== "done") return false;
@@ -388,14 +398,27 @@ export class PushObserver {
     return true;
   }
 
-  private async deliver(recipient: string, kind: PushKind, target: Target, check?: Check, retry = false): Promise<Result> {
+  private async deliver(recipient: string, kind: PushKind, target: Target, check?: Check, batch?: Batch, retry = false): Promise<Result> {
     if (this.stopped) throw new Error("Host stopped");
     const initial = this.eligible(recipient, kind);
     if (!initial) return "done";
     const id = initial.info.id;
-    const key = id + ":" + target.subject + ":" + kind;
+    const key = id + ":" + target.subject + ":" + (target.request ? "request" : kind);
+    const previous = this.sent.get(key);
     // A clock correction must never extend the ten-second duplicate window.
-    if (performance.now() - (this.sent.get(key) ?? -Infinity) < 10_000) return "retry";
+    if (previous && performance.now() - previous.at < 10_000) {
+      if (initial.push?.preferences.while_at_mac === undefined) return "done";
+      if (target.request && target.chat) {
+        // A burst shares a notification while an earlier question is still open.
+        const { chats } = await this.ask("workspace.wait", { workspace: target.chat, timeout_secs: 0 });
+        const open = chats.find(chat => chat.id === target.chat)?.open_requests ?? [];
+        if (previous.requests.some(id => open.includes(id))) {
+          previous.requests = open;
+          return "done";
+        }
+      }
+      return "retry";
+    }
     // The device list may predate a revocation. Check the grant for every attempt, including
     // after a 429, without waiting behind a slow worker in the Inbox read lanes.
     await this.daemon.call("remote.check", { device_id: id });
@@ -408,10 +431,12 @@ export class PushObserver {
       }
       workspace = names.filter(Boolean).join(", ").slice(0, 80);
     }
+    let item: InboxItem | undefined;
     if (check) {
       const now = await check();
       if (now === "later") return "later";
       if (!now || kindOf(now) !== kind) return "done";
+      item = now.item;
     }
     if (this.silent(recipient) && await this.atMac()) return "quiet";
     if (this.stopped) throw new Error("Host stopped");
@@ -436,13 +461,22 @@ export class PushObserver {
     });
     if (response.status === 429 && !retry) {
       await new Promise(resolve => setTimeout(resolve, RELAY_PAUSE_MS));
-      return this.deliver(id, kind, target, check, true);
+      return this.deliver(recipient, kind, target, check, batch, true);
     }
     if (response.status === 410) {
       await this.daemon.call("remote.push_set", {device_id: id, config: {token: null, preferences: {...pref, enabled: false}}});
     }
     if (response.ok) {
-      this.sent.set(key, performance.now());
+      // Only a successful push covers the other receipts for this Inbox row.
+      if (item && batch) {
+        for (const other of batch.pending) {
+          if (other.key !== item.key || !other.to_tell.includes(recipient)) continue;
+          if (other.request_id && (item.kind !== "request" || !item.requests.includes(other.request_id))) continue;
+          this.delivered.add(other.id + ":" + recipient);
+          if (item.reminder) this.again = true;
+        }
+      }
+      this.sent.set(key, { at: performance.now(), requests: item?.kind === "request" ? item.requests : target.request ? [target.request] : [] });
       while (this.sent.size > 256) this.sent.delete(this.sent.keys().next().value!);
     }
     // A restarted relay may answer 401 until the host registers its devices again.

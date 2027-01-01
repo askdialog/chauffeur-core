@@ -65,9 +65,10 @@ export async function waitingNow(ask: Ask, entry: InboxPhone, due: ReadonlySet<s
   const now = new Date();
   const item = inboxItems(source, now).find(row => keys.includes(row.key));
   if (!item) return laterItems(source, now).some(row => keys.includes(row.item.key)) ? "later" : null;
-  // A reminder due in this pass owns the delivery even if it already reached the phone.
+  // Keep the question until its reminder reaches the phone. Opening the chat can cancel the reminder.
   // An old reminder still marking the conversation must not swallow a new question.
   const reminder = item.reminder;
-  if (reminder && (reminder.key === item.key || isToTell(reminder, "phone") || (reminder.id && due.has(reminder.id)))) return null;
+  if (reminder && (isToTell(reminder, "phone") || (reminder.id && due.has(reminder.id)))) return "later";
+  if (reminder?.key === item.key) return null;
   return { item, session };
 }

@@ -946,8 +946,15 @@ about what still waits, including due reminders and automations that could not
 start. It never replays past ends of turns. The daemon allows up to five seconds
 for sends before sleep. At wake the host checks presence again and retries when
 the relay is available (see docs/adr/the-phone-is-quiet-while-the-mac-is-used.md).
-Sends use the
-relay's host-role credential and its renewable device registration; the relay
+
+One notification per phone covers all requests open in the same conversation
+at departure. Requests arriving together while away also ring once. A new
+question rings again after ten seconds or once the earlier requests have been
+answered. Opening a conversation clears its reminder and leaves unanswered
+questions pending. Older apps keep the ten-second limit for notifications of
+the same kind in a conversation, including reminders.
+
+Sends use the relay's host-role credential and its renewable device registration. The relay
 bounds/rate-limits inputs and emits only allowlisted fields to FCM. Its VM identity
 has only cloudmessaging.messages.create; no service-account key is exported.
 FCM tokens are delivery metadata, not E2E conversation keys. The relay remains
