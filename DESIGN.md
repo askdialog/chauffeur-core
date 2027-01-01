@@ -28,8 +28,8 @@ existing dark surfaces, system typography, Lucide icons and restrained accent co
   Nested dialogs and portalled pickers belong to the active interaction.
 - A toast never covers a message field, its Send button, a dialog's text areas and buttons, or a
   request that waits for an answer. A new field outside a dialog carries `data-keep-clear`, a request
-  `data-request-state="open"`. It does not follow what one writes either: it leaves four lines above
-  the chat's field, and moves again only when a longer message reaches it.
+  `data-request-state="open"`. It comes right above them, and does not follow what one writes: once a
+  longer message reaches it, it goes four lines up rather than one at a time.
 - Standard icon buttons are at least 24 × 24 px. Smaller inline controls need adequate spacing
   or an equivalent full-sized control; 44 px is a touch enhancement, not the desktop baseline.
 - The native desktop minimum is 900 × 560. Test this size and 1280 × 800, including short split

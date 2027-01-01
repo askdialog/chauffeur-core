@@ -11,27 +11,27 @@ type Room = { top: number; bottom: number };
 
 /** Between a toast and what it leaves in sight. */
 const GAP = 8;
-/** What a message field may still take without moving the toasts: four lines. */
+/** What a message field that reached the toasts may still take without moving them again: four lines. */
 const GROWTH = 76;
 /** A toast of one line: with less than that, nothing could be read. */
 const LEAST = 38;
 
 /**
- * The part of `column` where a stack of toasts `height` high covers none of `kept`: up to `held`, where
- * its bottom is, while that still does; else the lowest that holds it whole, with lines to come if it
- * can; else the tallest, in which it is cut.
+ * The part of `column` where a stack of toasts `height` high covers none of `kept`: the lowest that
+ * holds it whole, else the tallest, in which it is cut. `held` is where its bottom already is: it stays
+ * there while that still does, then goes up with lines to come, if it can, rather than one at a time.
  */
 export function toastRoom(column: Box, height: number, kept: Kept[], held?: number): Room {
   const rooms = roomsAround(kept, column);
   const holds = (room: Room) => room.bottom - room.top >= height;
-  if (held !== undefined) {
-    const still = rooms.find((room) => held <= room.bottom && holds({ ...room, bottom: held }));
-    if (still) return { ...still, bottom: held };
-  }
-  const grown = kept.map((box) => (box.grows ? { ...box, top: box.top - GROWTH } : box));
   const lowest = (all: Room[]) => all.filter(holds).sort((a, b) => b.bottom - a.bottom)[0];
   const tallest = () => [...rooms].sort((a, b) => b.bottom - b.top - (a.bottom - a.top))[0];
-  return lowest(roomsAround(grown, column)) ?? lowest(rooms) ?? tallest() ?? { top: column.top, bottom: column.bottom };
+  const best = () => lowest(rooms) ?? tallest() ?? { top: column.top, bottom: column.bottom };
+  if (held === undefined) return best();
+  const still = rooms.find((room) => held <= room.bottom && holds({ ...room, bottom: held }));
+  if (still) return { ...still, bottom: held };
+  const grown = kept.map((box) => (box.grows ? { ...box, top: box.top - GROWTH } : box));
+  return lowest(roomsAround(grown, column)) ?? best();
 }
 
 /** What `kept` leaves free in the column, a line of text at least. */
