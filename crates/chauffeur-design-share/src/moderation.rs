@@ -113,11 +113,18 @@ impl Service {
     // all sockets. Sign-out, written on this connection, wakes readers directly.
     pub(crate) fn watch_access(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
+        let mut next_cleanup = 0;
         let mut version = self.store.data_version().ok();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 let Some(service) = weak.upgrade() else { break };
+                if now_ms() >= next_cleanup {
+                    if let Err(error) = service.store.prune_reports(now_ms()) {
+                        tracing::warn!(%error,"report cleanup failed")
+                    }
+                    next_cleanup = now_ms() + 3600000;
+                }
                 let next = service.store.data_version().ok();
                 if next != version || next.is_none() {
                     version = next;
@@ -181,6 +188,13 @@ pub(crate) async fn report(
                 "You can send five reports in 24 hours. Try again later.".into(),
             )
         })?;
+    if !service
+        .store
+        .notify_report(&id, now_ms())
+        .map_err(internal)?
+    {
+        return Ok(StatusCode::NO_CONTENT);
+    }
     // The operator reads personal details on the machine, outside the mail system.
     let text = format!(
         "Report {number} about share {id} ({}). Run chauffeur-design-share reports on the server to read it.",

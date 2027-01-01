@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS share_accounts (
     blocked INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS removals (share_id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS report_mail(share_id TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS reports (
     id INTEGER PRIMARY KEY,
     share_id TEXT NOT NULL,
@@ -113,6 +114,23 @@ impl Store {
             .query_row("PRAGMA data_version", [], |row| row.get(0))?)
     }
 
+    pub(crate) fn prune_reports(&self, now: u64) -> anyhow::Result<()> {
+        self.conn.lock().unwrap().execute(
+            "DELETE FROM reports WHERE at<=?1",
+            [now.saturating_sub(365 * crate::DAY_MS) as i64],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn notify_report(&self, id: &str, now: u64) -> anyhow::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM report_mail WHERE at<=?1",
+            [now.saturating_sub(crate::DAY_MS) as i64],
+        )?;
+        Ok(conn.execute("INSERT OR IGNORE INTO report_mail SELECT ?1,?2 WHERE (SELECT count(*) FROM report_mail)<50",params![id,now as i64])?==1)
+    }
+
     pub(crate) fn report(
         &self,
         id: &str,
@@ -139,6 +157,7 @@ impl Store {
     }
 
     pub fn moderate(&self, files: &Files, command: Command) -> anyhow::Result<()> {
+        self.prune_reports(now_ms())?;
         let mut conn = self.conn.lock().unwrap();
         let behavior = if matches!(command, Command::Reports) {
             TransactionBehavior::Deferred
@@ -158,12 +177,12 @@ impl Store {
                 while let Some(row) = rows.next()? {
                     println!(
                         "{}",
-                        serde_json::json!({
+                        terminal_line(serde_json::json!({
                             "id":row.get::<_,i64>(0)?, "at_ms":row.get::<_,i64>(1)?,
                             "share":row.get::<_,String>(2)?, "owner":row.get::<_,Option<String>>(3)?,
                             "reporter":row.get::<_,String>(4)?, "reason":row.get::<_,String>(5)?,
                             "note":row.get::<_,String>(6)?
-                        })
+                        }))
                     );
                 }
                 return Ok(());
@@ -225,4 +244,42 @@ impl Store {
         }
         Ok(())
     }
+}
+
+fn terminal_line(value: serde_json::Value) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for c in value.to_string().chars() {
+        if c.is_control()
+            || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{200e}'|'\u{200f}'|'\u{061c}')
+        {
+            write!(out, "\\u{:04x}", c as u32).unwrap();
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+
+#[test]
+fn report_mail_and_retention_have_separate_windows() {
+    let store = Store::open_in_memory().unwrap();
+    let now = now_ms();
+    for i in 0..50 {
+        assert!(store.notify_report(&i.to_string(), now).unwrap());
+    }
+    assert!(!store.notify_report("next", now).unwrap());
+    assert!(store.notify_report("next", now + crate::DAY_MS).unwrap());
+    store.report("x", "reader", "spam", "", now).unwrap();
+    store.prune_reports(now + 365 * crate::DAY_MS).unwrap();
+    assert!(
+        !store
+            .conn
+            .lock()
+            .unwrap()
+            .prepare("SELECT 1 FROM reports")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
 }

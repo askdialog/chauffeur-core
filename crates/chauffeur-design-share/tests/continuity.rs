@@ -302,3 +302,32 @@ async fn old_cookies_and_pending_sign_in_links_after_a_sign_out() {
         .unwrap();
     assert!(!r.status().is_success());
 }
+#[tokio::test(flavor = "multi_thread")]
+async fn the_listing_carries_no_terminal_control_of_the_reader() {
+    let s = server(None, None).await;
+    let share = s
+        .share(
+            "owner@gmail.com",
+            json!({"reviewers":["guest@example.org"]}),
+        )
+        .await;
+    let cookie = s.cookie("guest@example.org").await;
+    let note = "a\u{1b}[31mrouge\nligne\r\u{7}\u{7f}\u{9b}31mC1\u{202e}txt.exe\u{2028}sep";
+    let r = s
+        .http
+        .post(format!("{}/v1/shares/{}/report", s.base, share.id))
+        .header("cookie", cookie)
+        .json(&json!({"reason":"other","note": note}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let out = String::from_utf8(s.admin(&["reports"]).stdout).unwrap();
+    let raw: Vec<String> = out
+        .trim_end()
+        .chars()
+        .filter(|c| c.is_control() || matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2028}' | '\u{2029}' | '\u{2066}'..='\u{2069}'))
+        .map(|c| format!("U+{:04X}", c as u32))
+        .collect();
+    assert!(raw.is_empty());
+}

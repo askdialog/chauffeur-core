@@ -767,7 +767,7 @@ async fn only_a_reader_can_report_and_only_the_contact_hears_about_it() {
     }
     assert_eq!(report(guest).await.unwrap().status(), 429);
     let emails = s.sent();
-    assert_eq!(emails.len(), 5);
+    assert_eq!(emails.len(), 1);
     assert!(emails.iter().all(|e| e.to == "contact@example.org"
         && e.reply_to.is_none()
         && !e.html.contains("<private>")));
@@ -778,6 +778,7 @@ async fn only_a_reader_can_report_and_only_the_contact_hears_about_it() {
         .output()
         .unwrap();
     let rows = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(rows.lines().count(),5);
     assert!(
         rows.contains("<private>")
             && rows.contains("guest@example.org")
