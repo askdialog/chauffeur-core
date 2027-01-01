@@ -38,6 +38,9 @@ export class ClaudeProcess {
     this.sealed = true;
     const child = this.child;
     if (!child || !this.exited) return;
+    // In the middle of a turn, the end of its input does not end Claude Code: told to, it writes what
+    // it has to and goes within a second or so. The SDK waits two before it says so.
+    child.kill("SIGTERM");
     if (await settlesWithin(this.exited, graceMs)) return;
     if (!this.gone) child.kill("SIGKILL");
     if (!(await settlesWithin(this.exited, 2_000))) {

@@ -44,7 +44,8 @@ struct Process {
     pid: Option<u32>,
     pin: Option<NativeProcessPin>,
     generation: String,
-    stdin: Mutex<ChildStdin>,
+    /// None once closed, which ends every session.
+    stdin: Mutex<Option<ChildStdin>>,
     pending: Pending,
     next_id: AtomicU64,
     alive: AtomicBool,
@@ -174,7 +175,7 @@ impl Sidecar {
             pid: child.id(),
             pin,
             generation: uuid::Uuid::now_v7().to_string(),
-            stdin: Mutex::new(stdin),
+            stdin: Mutex::new(Some(stdin)),
             pending: Default::default(),
             next_id: AtomicU64::new(1),
             alive: AtomicBool::new(true),
@@ -365,7 +366,9 @@ impl Sidecar {
     pub async fn shutdown(&self) {
         let process = self.process.lock().await.take();
         if let Some(process) = process {
-            let _ = process.stdin.lock().await.shutdown().await;
+            // Dropped: tokio's `shutdown` closes it from 1.55 on only, and a distribution builds this
+            // with its own versions.
+            process.stdin.lock().await.take();
             let mut child = process.child.lock().await;
             if tokio::time::timeout(Duration::from_secs(5), child.wait())
                 .await
@@ -402,6 +405,7 @@ impl Process {
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
         let mut stdin = self.stdin.lock().await;
+        let stdin = stdin.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
         stdin.write_all(&line).await?;
         stdin.flush().await
     }
