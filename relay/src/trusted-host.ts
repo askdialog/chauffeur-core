@@ -39,6 +39,8 @@ function pause(ms: number, signal: AbortSignal) {
 export class TrustedHost {
   private control?: DaemonConnection;
   private push?: PushObserver;
+  // A daemon disconnect can cost us an acknowledgement after a successful push.
+  private delivered = new Set<string>();
   private pushStarted = false;
   private identity?: Parameters<typeof peerIdFromPrivateKey>[0];
   private seed?: string;
@@ -140,13 +142,17 @@ export class TrustedHost {
     if (!this.refreshing) return read();
     return this.queued = this.refreshing.catch(() => {}).then(() => { this.queued = undefined; return read(); });
   }
+  async powerChange(sleeping: boolean) {
+    await this.push?.powerChange(sleeping);
+  }
+
   private async readState() {
     if (this.stopped) throw new Error("Host stopped");
     if (!this.control) {
       const connection = await (this.options.connect ?? connectDaemon)();
       if (this.stopped) { connection.close(); return; }
       this.control = connection;
-      this.push = new PushObserver(connection, () => this.devices, id => this.slots.get(id)?.connected ?? false);
+      this.push = new PushObserver(connection, () => this.devices, id => this.slots.get(id)?.connected ?? false, fetch, undefined, this.delivered);
       connection.onClose = () => {
         if (this.control !== connection) return;
         this.control = undefined; this.push?.stop(); this.pushStarted = false;

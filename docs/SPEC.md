@@ -43,7 +43,12 @@ J/K move, ↵ opens, A allows once or marks as seen, D denies, R replies, L puts
 it. On the Mac, the foldable Later group below the list shows postponed items and upcoming reminders in
 order of return without adding to the Inbox count. A and D answer a proposal shown beside the list or a permission its conversation shows alone. At its moment it is back, marked
 `Reminder`, and I am notified as I was of it the first time, on the Mac and on my phone, unless I dealt with it
-meanwhile. "Remind me…", in the menu of a workspace or of a chat's tab, offers the same moments for a
+meanwhile. By default my phone stays quiet while I use my Mac. When I leave, it tells me once
+about pending questions, permissions (including MCP confirmations), logins, blocked agents,
+automations that could not start and reminders that came due.
+It skips what I answered or put off and turns that ended while I was there. I can choose to always
+receive notifications on each phone (accepted 2027-01-01, see [quiet phone](adr/the-phone-is-quiet-while-the-mac-is-used.md)).
+"Remind me…", in the menu of a workspace or of a chat's tab, offers the same moments for a
 conversation where nothing waits: it then comes to look at; a reminder to come shows there, and is cancelled there.
 One that came leaves once I open its conversation, mark it as seen or answer the change it proposes.
 Esc goes back a step: from the conversation to the list, then to what showed before the Inbox.
@@ -930,8 +935,18 @@ No prompt at startup. Revocation removes registration with the grant; OS-denied
 notifications disable the saved preference on foreground reconnect. New builds
 are required for native notification support; older clients display an update hint.
 
-The Mac host watches only live persisted events while the phone is disconnected.
-No replay of old events or push while connected in the foreground. Sends use the
+The Mac host watches live persisted events. It skips pushes to a phone in the
+foreground. Opening the phone briefly while at the Mac leaves unanswered requests
+pending. MCP confirmations count as approvals on every phone. A phone with the
+`while_at_mac` switch sends false by default. It stays quiet while its owner
+has touched the awake, unlocked Mac less than two minutes ago. Linux, an unreadable
+presence and a missing switch keep notifications on. When the Mac locks, goes idle
+or starts sleeping, the host checks the Inbox and tells each eligible phone once
+about what still waits, including due reminders and automations that could not
+start. It never replays past ends of turns. The daemon allows up to five seconds
+for sends before sleep. At wake the host checks presence again and retries when
+the relay is available (see docs/adr/the-phone-is-quiet-while-the-mac-is-used.md).
+Sends use the
 relay's host-role credential and its renewable device registration; the relay
 bounds/rate-limits inputs and emits only allowlisted fields to FCM. Its VM identity
 has only cloudmessaging.messages.create; no service-account key is exported.

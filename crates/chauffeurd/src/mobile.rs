@@ -84,6 +84,21 @@ impl MobileHost {
     fn host_url(&self, route: &str) -> String {
         format!("http://127.0.0.1:{}/{route}", self.page_port)
     }
+    /// Only the supervised host may receive power changes. No running host means no wait.
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn power_change(&self, sleeping: bool) {
+        let Some(control) = self.control() else {
+            return;
+        };
+        let route = if sleeping { "sleep" } else { "wake" };
+        let _ = host_client()
+            .post(self.host_url(route))
+            .header(CONTROL_HEADER, control)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await;
+    }
+
     /// A key the host makes, that opens its pairing page once.
     pub async fn pairing_key(&self) -> Result<MobilePairingKey> {
         let not_ready = || {
@@ -624,6 +639,47 @@ mod tests {
         child.kill().unwrap();
         let _ = child.wait();
     }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn sleep_and_wake_reach_only_the_supervised_host() {
+        use axum::{
+            Router,
+            http::{HeaderMap, Uri},
+            routing::post,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths::new(
+            root.path().join("home"),
+            root.path().join("workspaces"),
+            root.path().join("repos"),
+        );
+        paths.ensure().unwrap();
+        let settings = Arc::new(LiveSettings::load(&paths).unwrap());
+        let mut host = MobileHost::new(Secrets::for_paths(&paths), settings);
+        let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let page = Router::new().fallback(post(move |uri: Uri, headers: HeaderMap| {
+            let sent = sent.clone();
+            async move {
+                sent.send((uri, headers)).unwrap();
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        host.page_port = listener.local_addr().unwrap().port();
+        let served = tokio::spawn(async move { axum::serve(listener, page).await });
+        host.power_change(true).await;
+        assert!(seen.try_recv().is_err());
+        *host.control.lock().unwrap() = Some("control".into());
+        for (sleeping, path) in [(true, "/sleep"), (false, "/wake")] {
+            host.power_change(sleeping).await;
+            let (uri, headers) = seen.try_recv().unwrap();
+            assert_eq!(uri.path(), path);
+            assert_eq!(headers[CONTROL_HEADER], "control");
+        }
+        served.abort();
+    }
+
     #[tokio::test]
     async fn a_key_to_the_pairing_page_comes_from_the_host_the_daemon_runs() {
         use axum::{

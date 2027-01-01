@@ -255,6 +255,11 @@ methods! {
         #[access(Owner)]
         #[relay(Local)]
         RemoteCheck(RemoteDeviceParams) -> RemoteDeviceInfo,
+        /// Whether the user is at this Mac now, for the phones' host: what happens shows there.
+        #[serde(rename = "remote.presence")]
+        #[access(Owner)]
+        #[relay(Local)]
+        RemotePresence(EmptyParams) -> RemotePresence,
         #[serde(rename = "cloud.transfer.cancel")]
         #[access(Any, phone)]
         #[relay(Local)]
@@ -1031,6 +1036,11 @@ methods! {
         #[access(User, phone)]
         #[relay(Local)]
         InboxSetLater(crate::inbox::InboxSetLaterParams) -> crate::inbox::InboxLaterResult,
+        /// The mobile host alone keeps which phones still need to hear of an Inbox item.
+        #[serde(rename = "inbox.phone")]
+        #[access(Owner)]
+        #[relay(Local)]
+        InboxPhone(crate::inbox::InboxPhoneParams) -> crate::inbox::InboxPhoneResult,
         /// Takes one that came as told to the user on one of their screens: each is told once there.
         #[serde(rename = "inbox.told")]
         #[access(User)]
@@ -1789,6 +1799,13 @@ pub struct RemoteApproveParams {
 #[ts(export)]
 pub struct RemoteDeviceParams {
     pub device_id: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug)]
+#[ts(export)]
+pub struct RemotePresence {
+    /// The Mac was touched a moment ago, and is not locked.
+    pub at_mac: bool,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
@@ -5660,6 +5677,11 @@ pub struct PushPreferences {
     /// as `idle_reminders`: a phone build that predates it has no way to turn it off.
     #[serde(default)]
     pub weekly_review: bool,
+    /// A phone with this switch sends false by default. Omit it for older phones, which always
+    /// ring and copy the preferences they read back into their next registration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub while_at_mac: Option<bool>,
     pub show_workspace: bool,
     pub language: String,
 }
@@ -5673,6 +5695,7 @@ impl Default for PushPreferences {
             idle_reminders: true,
             sessions: false,
             weekly_review: true,
+            while_at_mac: None,
             show_workspace: true,
             language: "en".into(),
         }

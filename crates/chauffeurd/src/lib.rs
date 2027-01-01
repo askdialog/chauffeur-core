@@ -96,6 +96,7 @@ pub mod ports;
 pub mod power;
 pub mod pr_conflicts;
 pub mod preferences;
+pub mod presence;
 pub mod procs;
 pub mod prompts;
 pub mod proposals;

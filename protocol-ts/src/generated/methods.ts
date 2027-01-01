@@ -205,6 +205,8 @@ import type { HistoryParams } from "./HistoryParams";
 import type { HistoryResult } from "./HistoryResult";
 import type { IdentityState } from "./IdentityState";
 import type { InboxLaterResult } from "./InboxLaterResult";
+import type { InboxPhoneParams } from "./InboxPhoneParams";
+import type { InboxPhoneResult } from "./InboxPhoneResult";
 import type { InboxSetLaterParams } from "./InboxSetLaterParams";
 import type { InboxToldParams } from "./InboxToldParams";
 import type { InboxToldResult } from "./InboxToldResult";
@@ -320,6 +322,7 @@ import type { RemoteDevice } from "./RemoteDevice";
 import type { RemoteDeviceInfo } from "./RemoteDeviceInfo";
 import type { RemoteDeviceParams } from "./RemoteDeviceParams";
 import type { RemoteDevicesResult } from "./RemoteDevicesResult";
+import type { RemotePresence } from "./RemotePresence";
 import type { RemotePushParams } from "./RemotePushParams";
 import type { RemoteStateResult } from "./RemoteStateResult";
 import type { RemoveWorktreeParams } from "./RemoveWorktreeParams";
@@ -477,7 +480,7 @@ import type { WorktreeRemoveParams } from "./WorktreeRemoveParams";
 import type { WorktreeSetupsParams } from "./WorktreeSetupsParams";
 import type { WorktreeSetupsResult } from "./WorktreeSetupsResult";
 
-export const PROTOCOL_VERSION = 36;
+export const PROTOCOL_VERSION = 37;
 export const MIN_PROTOCOL_VERSION = 1;
 export const PEER_PROTOCOL_VERSION = 4;
 /** What the app refuses an agent's questions with when the user writes in the chat instead. */
@@ -535,6 +538,7 @@ export type ClientMethods = {
   "remote.push_set": [RemotePushParams, PushPreferences];
   "remote.push_get": [RemoteDeviceParams, PushPreferences];
   "remote.check": [RemoteDeviceParams, RemoteDeviceInfo];
+  "remote.presence": [EmptyParams, RemotePresence];
   "cloud.transfer.cancel": [CloudTransferStartParams, TransferInfo];
   "cloud.transfer.start": [CloudTransferStartParams, TransferInfo];
   "cloud.transfer.status": [WorkspaceParams, CloudTransferStatus];
@@ -681,6 +685,7 @@ export type ClientMethods = {
   "mentions.seen": [MentionSeenParams, MentionsResult];
   "inbox.later": [EmptyParams, InboxLaterResult];
   "inbox.set_later": [InboxSetLaterParams, InboxLaterResult];
+  "inbox.phone": [InboxPhoneParams, InboxPhoneResult];
   "inbox.told": [InboxToldParams, InboxToldResult];
   "workspace.share_state": [WorkspaceParams, WorkspaceShareState];
   "workspace.share_start": [WorkspaceShareStartParams, WorkspaceShareState];
@@ -1016,6 +1021,7 @@ export const METHOD_NAMES = [
   "remote.push_set",
   "remote.push_get",
   "remote.check",
+  "remote.presence",
   "cloud.transfer.cancel",
   "cloud.transfer.start",
   "cloud.transfer.status",
@@ -1162,6 +1168,7 @@ export const METHOD_NAMES = [
   "mentions.seen",
   "inbox.later",
   "inbox.set_later",
+  "inbox.phone",
   "inbox.told",
   "workspace.share_state",
   "workspace.share_start",

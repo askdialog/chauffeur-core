@@ -68,7 +68,7 @@ export function tellEach(ask: Ask, on: InboxScreen, tell: (back: CameBack, take:
 }
 
 /** What the daemon holds of the Inbox, but the conversations. */
-async function heldBy(ask: Ask, inboxLater: InboxLater[]): Promise<InboxSource> {
+export async function heldBy(ask: Ask, inboxLater: InboxLater[]): Promise<InboxSource> {
   const [{ workspaces }, { routines }, reviews, { mentions }] = await Promise.all([
     ask("workspace.list", { include_archived: false }),
     ask("routine.list", {}),
@@ -79,7 +79,7 @@ async function heldBy(ask: Ask, inboxLater: InboxLater[]): Promise<InboxSource> 
 }
 
 /** What a request that came is about, while it waits. Throws when that cannot be told for now. */
-async function waiting(ask: Ask, id: string, key: string, held: InboxSource): Promise<CameBack | null> {
+export async function waiting(ask: Ask, id: string, key: string, held: InboxSource): Promise<CameBack | null> {
   const workspace = await workspaceOf(ask, key);
   const ready = workspace !== null && held.workspaces[workspace]?.state === "ready";
   const listed = ready ? await ask("chat.list", { workspace, all: true }).catch(() => null) : { chats: [] };

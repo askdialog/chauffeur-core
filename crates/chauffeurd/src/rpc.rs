@@ -16,7 +16,8 @@ use chauffeur_protocol::client::{
     CommandsListResult, DiffResult, FileContent, FileKind, FilesListResult, LinearIssuesResult,
     LinearProjectsResult, LinearSearchResult, LinearStatesResult, LoadoutParams, MergePrsResult,
     ModelsListResult, OpenAppsResult, PrOverviewResult, PrStatusResult, QueueResult,
-    RemoteDeviceInfo, ShippedResult, TerminalCwdResult, TerminalSnapshotResult, TerminalsResult,
+    RemoteDeviceInfo, RemotePresence, ShippedResult, TerminalCwdResult, TerminalSnapshotResult,
+    TerminalsResult,
 };
 use chauffeur_protocol::events::RegistryEvent;
 
@@ -369,6 +370,9 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         | ClientCall::RemoteApprove(_)
         | ClientCall::RemoteRevoke(_)
         | ClientCall::RemoteCheck(_)) => handle_remote(daemon, call),
+        ClientCall::RemotePresence(_) => to_value(RemotePresence {
+            at_mac: crate::presence::at_mac(),
+        }),
         ClientCall::Hello(params) => {
             if !(MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&params.protocol_version) {
                 return Err(Error::BadRequest(format!(
@@ -702,6 +706,9 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::InboxLater(_) => to_value(inbox::later(daemon, chrono::Utc::now())?),
         ClientCall::InboxSetLater(params) => {
             to_value(inbox::set_later(daemon, params, chrono::Utc::now())?)
+        }
+        ClientCall::InboxPhone(params) => {
+            to_value(inbox::phone(daemon, params, chrono::Utc::now())?)
         }
         ClientCall::InboxTold(params) => to_value(inbox::told(daemon, params, chrono::Utc::now())?),
         ClientCall::ChatRegenerateBrief(params) => {

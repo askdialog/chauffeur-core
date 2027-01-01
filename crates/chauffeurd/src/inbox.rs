@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use chauffeur_protocol::events::RegistryEvent;
 use chauffeur_protocol::inbox::{
-    InboxLater, InboxLaterResult, InboxScreen, InboxSetLaterParams, InboxToldParams,
-    InboxToldResult,
+    InboxLater, InboxLaterResult, InboxPhone, InboxPhoneParams, InboxPhoneResult, InboxScreen,
+    InboxSetLaterParams, InboxToldParams, InboxToldResult,
 };
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 
@@ -120,10 +120,85 @@ fn screens(d: &Daemon) -> Result<Vec<InboxScreen>> {
     Ok(screens)
 }
 
+// Separate from Later so delivery never changes a row, evicts a reminder or broadcasts device ids.
+const PHONES: &str = "inbox.phone";
+
+fn deliveries(d: &Daemon) -> Result<Vec<InboxPhone>> {
+    Ok(d.store
+        .kv_get(PHONES)?
+        .map(|s| serde_json::from_str(&s))
+        .transpose()
+        .map_err(anyhow::Error::from)?
+        .unwrap_or_default())
+}
+
+fn save_deliveries(d: &Daemon, pending: &[InboxPhone]) -> Result<()> {
+    d.store.kv_set(
+        PHONES,
+        &serde_json::to_string(pending).map_err(anyhow::Error::from)?,
+    )?;
+    Ok(())
+}
+
+/// A reminder keeps its own id and its original phones through retries. The last phone can be
+/// done just before a restart, so keep even an empty list until the host takes the reminder.
+pub fn phone(d: &Daemon, params: InboxPhoneParams, now: DateTime<Utc>) -> Result<InboxPhoneResult> {
+    let _changing = CHANGING.lock().unwrap();
+    let mut pending = deliveries(d)?;
+    let count = pending.len();
+    let due = later(d, now)?.later;
+    let waits = |id: &str| {
+        due.iter()
+            .any(|entry| entry.id == id && entry.to_tell.contains(&InboxScreen::Phone))
+    };
+    pending.retain(|entry| !entry.reminder || waits(&entry.id));
+    if let Some(put) = params.put {
+        if put.key.is_empty() || put.key.chars().count() > KEY_MAX || put.id.is_empty() {
+            return Err(Error::BadRequest("not an item of the Inbox".into()));
+        }
+        if put.reminder && !waits(&put.id) {
+            return Ok(InboxPhoneResult { pending: vec![] });
+        }
+        if let Some(kept) = pending.iter().find(|entry| entry.id == put.id) {
+            return Ok(InboxPhoneResult {
+                pending: vec![kept.clone()],
+            });
+        }
+        pending.push(put.clone());
+        save_deliveries(d, &pending)?;
+        return Ok(InboxPhoneResult { pending: vec![put] });
+    }
+    if count != pending.len() {
+        save_deliveries(d, &pending)?;
+    }
+    pending.retain(|entry| !entry.reminder);
+    Ok(InboxPhoneResult { pending })
+}
+
+fn told_phone(d: &Daemon, id: &str, device_id: &str) -> Result<InboxToldResult> {
+    let mut pending = deliveries(d)?;
+    let Some(entry) = pending
+        .iter_mut()
+        .find(|entry| entry.id == id && entry.to_tell.iter().any(|device| device == device_id))
+    else {
+        return Ok(InboxToldResult { first: false });
+    };
+    entry.to_tell.retain(|device| device != device_id);
+    pending.retain(|entry| entry.reminder || !entry.to_tell.is_empty());
+    save_deliveries(d, &pending)?;
+    Ok(InboxToldResult { first: true })
+}
+
 /// Takes one as told on a screen. Kept, so that a restart, of the daemon or of who tells, repeats
 /// none and loses none.
 pub fn told(d: &Daemon, params: InboxToldParams, now: DateTime<Utc>) -> Result<InboxToldResult> {
     let _changing = CHANGING.lock().unwrap();
+    if let Some(device) = params.device_id {
+        if params.on != InboxScreen::Phone {
+            return Err(Error::BadRequest("expected the phone screen".into()));
+        }
+        return told_phone(d, &params.id, &device);
+    }
     let mut later = later(d, now)?.later;
     let entry = later
         .iter_mut()
@@ -217,7 +292,17 @@ mod tests {
         entries.retain(|entry| entry.to_tell.contains(&on));
         entries.retain(|entry| {
             let id = entry.id.clone();
-            told(d, InboxToldParams { id, on }, now).unwrap().first
+            told(
+                d,
+                InboxToldParams {
+                    id,
+                    on,
+                    device_id: None,
+                },
+                now,
+            )
+            .unwrap()
+            .first
         });
         entries.into_iter().map(|entry| entry.key).collect()
     }
@@ -434,5 +519,99 @@ mod tests {
         }
         assert!(later(&d, now).unwrap().later.is_empty());
         set_later(&d, put_off("request:a", Some("2027-01-27T15:00:00Z")), now).unwrap();
+    }
+
+    #[tokio::test]
+    async fn leaving_the_mac_survives_restart_without_changing_later_or_losing_the_first_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = at("2026-12-27T15:00:00Z");
+        let d = daemon(dir.path());
+        for i in 0..65 {
+            let put = InboxPhone {
+                id: format!("push-{i}"),
+                key: format!("request:{i}"),
+                request_id: Some(format!("q{i}")),
+                reminder: false,
+                to_tell: vec!["a".into(), "b".into()],
+            };
+            phone(&d, InboxPhoneParams { put: Some(put) }, now).unwrap();
+        }
+        assert!(keys(&d, now).is_empty());
+        let take = |d: &Daemon, device: &str| {
+            told(
+                d,
+                InboxToldParams {
+                    id: "push-0".into(),
+                    on: Phone,
+                    device_id: Some(device.into()),
+                },
+                now,
+            )
+            .unwrap()
+            .first
+        };
+        assert!(take(&d, "a"));
+        drop(d);
+        let d = daemon(dir.path());
+        assert!(!take(&d, "a"));
+        let pending = phone(&d, InboxPhoneParams::default(), now).unwrap().pending;
+        assert_eq!(pending.len(), 65);
+        assert_eq!(pending[0].to_tell, ["b"]);
+        assert!(take(&d, "b"));
+        assert_eq!(
+            phone(&d, InboxPhoneParams::default(), now)
+                .unwrap()
+                .pending
+                .len(),
+            64
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reminder_keeps_its_original_phones_until_taken_or_postponed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = daemon(dir.path());
+        pair_phone(&d);
+        let now = at("2026-12-27T15:00:00Z");
+        let key = "request:c";
+        set_later(&d, put_off(key, Some("2026-12-27T14:30:00Z")), now).unwrap();
+        bring_back(&d, now).unwrap();
+        let id = later(&d, now).unwrap().later[0].id.clone();
+        let keep = |device: &str| {
+            phone(
+                &d,
+                InboxPhoneParams {
+                    put: Some(InboxPhone {
+                        id: id.clone(),
+                        key: key.into(),
+                        request_id: None,
+                        reminder: true,
+                        to_tell: vec![device.into()],
+                    }),
+                },
+                now,
+            )
+            .unwrap()
+            .pending
+        };
+        assert_eq!(keep("a")[0].to_tell, ["a"]);
+        assert_eq!(keep("b")[0].to_tell, ["a"]);
+        assert!(
+            told(
+                &d,
+                InboxToldParams {
+                    id: id.clone(),
+                    on: Phone,
+                    device_id: Some("a".into())
+                },
+                now
+            )
+            .unwrap()
+            .first
+        );
+        assert!(keep("b")[0].to_tell.is_empty());
+        assert_eq!(tells(&d, Desktop, now), [key]);
+        set_later(&d, put_off(key, Some("2026-12-28T14:30:00Z")), now).unwrap();
+        assert!(keep("b").is_empty());
     }
 }

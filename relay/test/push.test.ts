@@ -3,7 +3,7 @@ import { notificationPayload, fcmSender, type PushMessage } from "../src/fcm";
 import { pushKind, PushObserver } from "../src/push-observer";
 import { startRelay } from "../src/server";
 import { type InboxSource, inboxItems } from "../../app/src/lib/inbox";
-import type { ChatInfo, EventEnvelope, InboxLater, RemoteDevice, PushPreferences, WorkspaceInfo } from "@chauffeur/protocol";
+import type { ChatInfo, EventEnvelope, InboxPhone, InboxLater, RemoteDevice, PushPreferences, WorkspaceInfo } from "@chauffeur/protocol";
 import type { DaemonConnection } from "../src/daemon";
 const preferences:PushPreferences={enabled:true,approvals:true,completed:true,errors:true,idle_reminders:true,sessions:false,weekly_review:false,show_workspace:false,language:"fr"};
 function event(type:string,extra:object={}):EventEnvelope{return {seq:1,ts:new Date().toISOString(),event:{scope:"chat",workspace_id:"w",chat_id:"c",event:{type,...extra} as never}};}
@@ -208,6 +208,8 @@ test("the weekly review pushes a fixed sentence once a week, only to a phone tha
 function inbox({ workspaces = [] as Partial<WorkspaceInfo>[], chats = [] as Partial<ChatInfo>[], routines = [] as object[], reviews = null as object | null, asks = "permission_request" } = {}) {
   const calls: string[] = [];
   let later: InboxLater[] = [];
+  const deliveries = new Map<string, InboxPhone>();
+  const presence = { at_mac: false };
   let named = 0;
   const chatsOf = (id: string) => chats.filter((one) => one.workspace_id === id).map((one) => ({ status: "idle", closed: false, last_activity_at: "2026-12-27T14:00:00Z", ...one }));
   const daemon: DaemonConnection = {
@@ -221,7 +223,21 @@ function inbox({ workspaces = [] as Partial<WorkspaceInfo>[], chats = [] as Part
         case "reviews.info": return reviews;
         case "mentions.list": return { mentions: [{ id: "m", seen: false, at: 0 }] };
         case "inbox.later": return { later };
+        case "remote.presence": return { ...presence };
+        case "inbox.phone": {
+          const put: InboxPhone | undefined = params.put;
+          if (!put) return { pending: [...deliveries.values()].filter(entry => !entry.reminder) };
+          if (!deliveries.has(put.id)) deliveries.set(put.id, put);
+          return { pending: [deliveries.get(put.id)] };
+        }
         case "inbox.told": {
+          if (params.device_id) {
+            const entry = deliveries.get(params.id)!;
+            const to_tell = entry.to_tell.filter(device => device !== params.device_id);
+            if (to_tell.length || entry.reminder) deliveries.set(entry.id, { ...entry, to_tell });
+            else deliveries.delete(entry.id);
+            return { first: to_tell.length < entry.to_tell.length };
+          }
           const entry = later.find(({ id }) => id === params.id);
           const first = !!entry?.to_tell?.includes(params.on);
           later = later.map((one) => (one === entry ? { ...one, to_tell: one.to_tell!.filter((screen) => screen !== params.on) } : one));
@@ -230,7 +246,13 @@ function inbox({ workspaces = [] as Partial<WorkspaceInfo>[], chats = [] as Part
         case "chat.list": return { chats: chatsOf(params.workspace) };
         case "workspace.wait": {
           const chat = chats.find((one) => one.id === params.workspace);
-          return { workspace: { id: chat!.workspace_id }, chats: [chat], open_requests: [{ chat_id: chat!.id, request: { type: asks } }] };
+          if (!chat) throw Object.assign(new Error("gone"), { code: 404 });
+          const workspace = workspaces.find(one => one.id === chat.workspace_id);
+          return {
+            workspace: { state: "ready", ...workspace },
+            chats: chatsOf(chat.workspace_id!).filter(one => one.id === chat.id),
+            open_requests: (chat.open_requests ?? []).map(request_id => ({ chat_id: chat.id, request: { type: asks, request_id } })),
+          };
         }
         case "workspace.get": return { title: `The ${params.workspace}` };
         default: return {};
@@ -238,7 +260,13 @@ function inbox({ workspaces = [] as Partial<WorkspaceInfo>[], chats = [] as Part
     },
   };
   return {
-    daemon, calls,
+    daemon, calls, deliveries, presence,
+    emit(envelope: EventEnvelope) { daemon.onEvent({ params: { envelope } }); },
+    postpone(key: string) { later.push({ key, until: new Date(Date.now() + 60_000).toISOString(), at: null }); },
+    undo(key: string) {
+      later = later.filter(entry => entry.key !== key);
+      this.comes([]);
+    },
     /** The keys of those the phone is still to be told of. */
     left: () => later.filter((entry) => entry.to_tell?.includes("phone")).map(({ key }) => key),
     /** The daemon says that these came. */
@@ -271,8 +299,8 @@ test("what comes back to the Inbox pushes by the kind it had, once, and not when
   const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends));
   await observer.start();
   await Bun.sleep(20);
-  // While nothing came, only the list of what is put off is read.
-  expect(mac.calls).toEqual(["events.subscribe", "inbox.later"]);
+  // While nothing came, only the two lists of outstanding deliveries are read.
+  expect(mac.calls).toEqual(["events.subscribe", "inbox.later", "inbox.phone"]);
   mac.comes(["request:a", "finished:done", "finished:seen", "finished:away", "reminder:away", "reminder:quiet:q", "reminder:gone", "failed:x", bare!.key, "subject:s", "mention:m"]);
   await Bun.sleep(50);
   const about = sends.map(({ kind, workspace_id, chat_id }) => [kind, workspace_id, chat_id]);
@@ -466,4 +494,828 @@ test("the relay hands on a tag and a short name, and refuses anything else in th
  expect(await send({mac,mac_name:"🎄".repeat(40)})).toBe(200);
  expect(sent).toHaveLength(3);expect(sent[0]).toMatchObject({mac,mac_name:"Perso"});expect(sent[1].mac).toBeUndefined();
  }finally{relay.stop();}
+});
+
+function silent(id = "quiet") {
+  const phone = device();
+  phone.info.id = id;
+  phone.push!.preferences.while_at_mac = false;
+  return phone;
+}
+
+const asking = (id = "c"): Partial<ChatInfo> => ({ id, workspace_id: "w", status: "needs_input", open_requests: ["r"] });
+function questions(chats = [asking()], asks = "question") {
+  const mac = inbox({ workspaces: [{ id: "w", activity: "needs_input" }], chats, asks });
+  mac.presence.at_mac = true;
+  return mac;
+}
+function question(chat_id = "c", type = "question") {
+  const envelope = event(type, { request_id: "r" });
+  if (envelope.event.scope === "chat") envelope.event.chat_id = chat_id;
+  return envelope;
+}
+async function until(done: () => boolean) {
+  for (let i = 0; i < 200 && !done(); i++) await Bun.sleep(5);
+  expect(done()).toBe(true);
+}
+
+test("only an eligible phone with the new switch reads presence, and a failed read rings", async () => {
+  const mac = questions();
+  const phone = silent();
+  const sends: PushMessage[] = [];
+  let foreground = true;
+  const observer = new PushObserver(mac.daemon, () => [phone], () => foreground, sending(sends));
+  try {
+    await observer.start();
+    mac.emit(event("turn_ended", { outcome: "success" }));
+    foreground = false;
+    phone.push!.preferences.approvals = false;
+    mac.emit(question());
+    await Bun.sleep(10);
+    expect(mac.calls).not.toContain("remote.presence");
+    expect(mac.deliveries.size).toBe(0);
+    phone.push!.preferences.approvals = true;
+    const call = mac.daemon.call;
+    mac.daemon.call = async (method, params) => {
+      if (method === "remote.presence") throw new Error("unreadable");
+      return call(method, params);
+    };
+    mac.emit(question("c", "mcp_elicitation"));
+    await until(() => sends.length === 1);
+    expect(sends[0]).toMatchObject({ kind: "approval", chat_id: "c" });
+  } finally { observer.stop(); }
+});
+
+test("ends of turns, idle and weekly updates stay silent and are never caught up", async () => {
+  const mac = questions();
+  const phone = silent();
+  phone.push!.preferences.weekly_review = true;
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends), 8);
+  try {
+    await observer.start();
+    for (const outcome of ["success", "error"]) mac.emit(event("turn_ended", { outcome }));
+    mac.emit({ seq: 2, ts: "now", event: { scope: "registry", event: { type: "idle_reminder", workspace_ids: ["w"] } } });
+    mac.emit({ seq: 3, ts: "now", event: { scope: "registry", event: { type: "weekly_review_ready", week: "2026-12-27" } } });
+    await Bun.sleep(30);
+    expect(mac.deliveries.size).toBe(0);
+    expect(sends).toEqual([]);
+    mac.presence.at_mac = false;
+    mac.emit(event("turn_ended", { outcome: "success" }));
+    await until(() => sends.length === 1);
+    expect(sends[0]?.kind).toBe("completed");
+    expect(mac.calls.filter(call => call === "inbox.phone")).toHaveLength(1);
+  } finally { observer.stop(); }
+});
+
+test("only original quiet recipients catch up across restart, even after switching preferences", async () => {
+  const mac = questions();
+  const always = silent("always");
+  always.push!.preferences.while_at_mac = true;
+  const off = silent("off");
+  off.push!.preferences.approvals = false;
+  const quiet = silent();
+  const phones = [device(), always, quiet, off, silent("foreground")];
+  const reached: string[] = [];
+  let foreground = true;
+  const start = () => new PushObserver(mac.daemon, () => phones, id => foreground && id === "foreground",
+    sending([], url => { reached.push(new URL(url).pathname.split("/")[3]!); return 200; }), 10);
+  let observer = start();
+  try {
+    await observer.start();
+    mac.emit(question());
+    await until(() => reached.length === 2 && mac.deliveries.size === 2);
+    expect(reached).toEqual([phones[0]!.info.id, "always"]);
+    observer.stop();
+    foreground = false;
+    always.push!.preferences.while_at_mac = false;
+    quiet.push!.preferences.while_at_mac = true;
+    off.push!.preferences.approvals = true;
+    phones.push(silent("new"));
+    observer = start();
+    await observer.start();
+    await until(() => mac.deliveries.size === 1);
+    expect(reached).toEqual([phones[0]!.info.id, "always", "quiet"]);
+    observer.stop();
+    mac.presence.at_mac = false;
+    observer = start();
+    await observer.start();
+    await Bun.sleep(25);
+    expect(reached).toEqual([phones[0]!.info.id, "always", "quiet", "foreground"]);
+  } finally { observer.stop(); }
+});
+
+test("a deferred session remains a session and a due reminder stays outstanding across host restarts", async () => {
+  const mac = questions([asking("live"), asking("due")], "session_request");
+  const phone = silent();
+  phone.push!.preferences.sessions = true;
+  phone.push!.preferences.approvals = false;
+  const second = silent("always");
+  second.push!.preferences.sessions = true;
+  second.push!.preferences.while_at_mac = true;
+  const sends: PushMessage[] = [];
+  const start = () => new PushObserver(mac.daemon, () => [phone, second, silent("no sessions")], () => false, sending(sends), 10);
+  let observer = start();
+  try {
+    await observer.start();
+    mac.emit(question("live", "session_request"));
+    mac.comes(["request:due"]);
+    await until(() => mac.deliveries.size === 2 && sends.length === 2);
+    expect(mac.left()).toEqual(["request:due"]);
+    observer.stop();
+    mac.presence.at_mac = false;
+    observer = start();
+    await observer.start();
+    await until(() => mac.left().length === 0);
+    expect(sends.map(push => push.kind)).toEqual(Array(4).fill("session"));
+    expect(sends.map(push => push.chat_id).sort()).toEqual(["due", "due", "live", "live"]);
+  } finally { observer.stop(); }
+});
+
+test("answered, replaced and postponed requests stop presence checks, even with other requests open", async () => {
+  const chats = [asking("answered"), asking("replaced"), asking("later")];
+  const mac = questions(chats);
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending(sends), 15);
+  try {
+    await observer.start();
+    for (const chat of chats) mac.emit(question(chat.id));
+    await until(() => mac.deliveries.size === 3);
+    chats[0]!.open_requests = [];
+    chats[1]!.open_requests = ["other"];
+    mac.postpone("request:later");
+    mac.emit(event("request_resolved", { request_id: "r", outcome: "answered" }));
+    await until(() => mac.deliveries.size === 1);
+    expect([...mac.deliveries.values()][0].key).toBe("request:later");
+    const count = mac.calls.length;
+    mac.presence.at_mac = false;
+    await Bun.sleep(55);
+    expect(mac.calls).toHaveLength(count);
+    expect(sends).toEqual([]);
+  } finally { observer.stop(); }
+});
+
+test("a failed check, a network outage and temporary relay refusals keep the same delivery pending", async () => {
+  const mac = questions();
+  const phone = silent();
+  const sends: PushMessage[] = [];
+  const failures = [0, 401, 503, 429, 429];
+  const call = mac.daemon.call;
+  let check = false;
+  mac.daemon.call = async (method, params) => {
+    if (method === "remote.check" && check) { check = false; throw new Error("offline"); }
+    return call(method, params);
+  };
+  const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends, () => {
+    const status = failures.shift();
+    if (status === 0) throw new Error("offline");
+    return status ?? 200;
+  }), 10);
+  try {
+    await observer.start();
+    mac.emit(question());
+    await until(() => mac.deliveries.size === 1);
+    check = true;
+    mac.presence.at_mac = false;
+    for (let i = 0; i < 80 && mac.deliveries.size; i++) await Bun.sleep(50);
+    expect(failures).toEqual([]);
+    expect(check).toBe(false);
+    expect(sends).toMatchObject([{ kind: "approval", chat_id: "c" }]);
+    expect(mac.deliveries.size).toBe(0);
+  } finally { observer.stop(); }
+}, 8_000);
+
+test("65 chats survive a slow presence read and one unreadable machine holds back no other", async () => {
+  const chats = Array.from({ length: 65 }, (_, i) => asking(String(i)));
+  const mac = questions(chats);
+  const call = mac.daemon.call;
+  const gate = Promise.withResolvers<void>();
+  let away = false;
+  let checking = false;
+  mac.daemon.call = async (method, params) => {
+    if (method === "remote.presence" && !checking) {
+      checking = true;
+      await gate.promise;
+    }
+    if (method === "workspace.wait" && (params as { workspace: string }).workspace === "1" && !away) throw new Error("unreachable");
+    return call(method, params);
+  };
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending(sends), 35);
+  try {
+    await observer.start();
+    mac.emit(question("0"));
+    await until(() => checking);
+    for (const chat of chats.slice(1)) mac.emit(question(chat.id));
+    gate.resolve();
+    await until(() => mac.deliveries.size === 65);
+    mac.presence.at_mac = false;
+    await until(() => sends.length === 64);
+    expect(sends.some(push => push.chat_id === "0")).toBe(true);
+    away = true;
+    await until(() => mac.deliveries.size === 0);
+    expect(new Set(sends.map(push => push.chat_id)).size).toBe(65);
+  } finally { observer.stop(); }
+});
+
+test("returning to the Mac, answering or postponing during a batch stops later pushes", async () => {
+  const chats = ["a", "b", "c", "d"].map(asking);
+  const mac = questions(chats);
+  const sends: PushMessage[] = [];
+  const phone = silent();
+  const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends, () => {
+    if (!sends.length) {
+      mac.presence.at_mac = true;
+      chats[1]!.open_requests = [];
+      mac.postpone("request:c");
+    }
+    return 200;
+  }), 100);
+  try {
+    await observer.start();
+    for (const [i, chat] of chats.entries()) {
+      mac.emit(question(chat.id));
+      await until(() => mac.deliveries.size === i + 1);
+    }
+    mac.presence.at_mac = false;
+    await until(() => mac.deliveries.size === 2);
+    expect(sends.map(push => push.chat_id)).toEqual(["a"]);
+    mac.presence.at_mac = false;
+    await until(() => mac.deliveries.size === 1);
+    expect(sends.map(push => push.chat_id)).toEqual(["a", "d"]);
+  } finally { observer.stop(); }
+});
+
+test("a blocked run names its own chat, and a login follows its shared Inbox key when another routine joins", async () => {
+  const login = { name: "private-name", label: "private-label" };
+  const run = (chat_id: string) => ({ chat_id, state: "blocked", started_at: "2026-12-27T15:00:00Z", trigger: "manual", logins: [login] });
+  const first = { id: "one", workspace_id: "w", last_run: run("x"), spec: { name: "One" }, error: "an older failure" };
+  const routines = [first, { id: "two", workspace_id: "b", last_run: { ...run("blocked"), logins: [] }, spec: { name: "Two" }, error: "" }];
+  const mac = inbox({ workspaces: [{ id: "w" }, { id: "other" }, { id: "b" }], routines });
+  mac.presence.at_mac = true;
+  const phone = silent();
+  phone.push!.preferences.sessions = true;
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends), 25);
+  try {
+    await observer.start();
+    mac.emit({ seq: 1, ts: "now", event: { scope: "registry", event: { type: "routine_upserted", routine: first as never, routine_notification: "login" } } });
+    for (const id of ["gone", "blocked"]) {
+      mac.emit({ seq: 2, ts: "now", event: { scope: "registry", event: { type: "chat_upserted", chat: { id, workspace_id: id === "gone" ? "w" : "b", routine_notification: "blocked" } as ChatInfo } } });
+    }
+    await until(() => mac.deliveries.size === 3);
+    routines.unshift({ ...first, id: "earlier", workspace_id: "other", last_run: run("older"), error: "" });
+    mac.presence.at_mac = false;
+    await until(() => mac.deliveries.size === 0);
+    expect(sends).toHaveLength(2);
+    expect(sends).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "session", workspace_id: "other" }),
+      expect.objectContaining({ kind: "approval", chat_id: "blocked" }),
+    ]));
+    expect(JSON.stringify(sends)).not.toContain("private");
+  } finally { observer.stop(); }
+});
+
+test("the relay's one-second pause is long enough to answer a deferred permission", async () => {
+  const chat = asking();
+  const mac = questions([chat], "permission_request");
+  const sends: PushMessage[] = [];
+  let attempts = 0;
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending(sends, () => {
+    attempts++;
+    chat.open_requests = [];
+    return attempts === 1 ? 429 : 200;
+  }), 15);
+  try {
+    await observer.start();
+    mac.emit(question("c", "permission_request"));
+    await until(() => mac.deliveries.size === 1);
+    mac.presence.at_mac = false;
+    await until(() => attempts > 0);
+    for (let i = 0; i < 60 && mac.deliveries.size; i++) await Bun.sleep(50);
+    expect([attempts, sends, mac.deliveries.size]).toEqual([1, [], 0]);
+  } finally { observer.stop(); }
+});
+
+test("a deferred MCP confirmation only rings if that exact request is still open", async () => {
+  const chats = [asking("pending"), asking("gone")];
+  const mac = questions(chats, "mcp_elicitation");
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending(sends), 20);
+  try {
+    await observer.start();
+    for (const chat of chats) mac.emit(question(chat.id, "mcp_elicitation"));
+    await until(() => mac.deliveries.size === 2);
+    chats.pop();
+    mac.presence.at_mac = false;
+    await until(() => mac.deliveries.size === 0);
+    expect(sends).toMatchObject([{ kind: "approval", chat_id: "pending" }]);
+  } finally { observer.stop(); }
+});
+
+test("returning to the Mac during a slow grant check suppresses even the first live push", async () => {
+  const mac = questions();
+  mac.presence.at_mac = false;
+  const call = mac.daemon.call;
+  mac.daemon.call = async (method, params) => {
+    if (method === "remote.check") mac.presence.at_mac = true;
+    return call(method, params);
+  };
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending(sends));
+  try {
+    await observer.start();
+    mac.emit(question());
+    await until(() => mac.deliveries.size === 1);
+    expect(sends).toEqual([]);
+  } finally { observer.stop(); }
+});
+
+// Advance the monotonic clock past duplicate suppression. Keep real timers short and let
+// each assertion wait for observable work instead of depending on the machine's speed.
+function movingClock() {
+  const now = performance.now.bind(performance);
+  let offset = 0;
+  const mock = spyOn(performance, "now").mockImplementation(() => now() + offset);
+  return { advance: (ms = 60_000) => { offset += ms; }, restore: () => mock.mockRestore() };
+}
+
+test("closing the lid flushes pending requests before sleep even with recent input, once", async () => {
+  const mac = questions();
+  const clock = movingClock();
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending(sends));
+  try {
+    await observer.start();
+    mac.emit(question());
+    await observer.powerChange(true);
+    expect(sends.map(push => push.chat_id)).toEqual(["c"]);
+    expect(mac.deliveries.size).toBe(0);
+    clock.advance();
+    await observer.powerChange(false);
+    const calls = mac.calls.length;
+    await observer.powerChange(true);
+    expect(mac.calls).toHaveLength(calls);
+    expect(sends).toHaveLength(1);
+  } finally { observer.stop(); clock.restore(); }
+});
+
+test("wake retries a sleeping relay, and a return to the Mac keeps the retry quiet", async () => {
+  const mac = questions();
+  const sends: PushMessage[] = [];
+  let online = false;
+  let attempts = 0;
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending(sends, () => {
+    attempts++;
+    return online ? 200 : 503;
+  }), 12);
+  try {
+    await observer.start();
+    mac.emit(question());
+    await until(() => mac.deliveries.size === 1);
+    await observer.powerChange(true);
+    expect(attempts).toBe(1);
+    mac.presence.at_mac = false;
+    await observer.powerChange(false);
+    expect(attempts).toBe(2);
+    online = mac.presence.at_mac = true;
+    await Bun.sleep(70);
+    expect(attempts).toBe(2);
+    mac.presence.at_mac = false;
+    await until(() => mac.deliveries.size === 0);
+    expect(sends).toHaveLength(1);
+  } finally { observer.stop(); }
+});
+
+for (const openAtArrival of [false, true]) test("foreground at the Mac keeps a question through re-pairing, open at arrival " + openAtArrival, async () => {
+  const mac = questions();
+  let open = openAtArrival;
+  let phone = silent();
+  const reached: string[] = [];
+  const observer = new PushObserver(mac.daemon, () => [phone], () => open, sending([], url => {
+    reached.push(new URL(url).pathname.split("/")[3]);
+    return 200;
+  }), 10);
+  try {
+    await observer.start();
+    mac.emit(question());
+    await until(() => mac.deliveries.size === 1);
+    open = true;
+    await Bun.sleep(40);
+    expect(mac.deliveries.size).toBe(1);
+    phone = silent("paired-again");
+    open = mac.presence.at_mac = false;
+    await until(() => reached.length === 1);
+    expect(reached).toEqual(["paired-again"]);
+  } finally { observer.stop(); }
+});
+
+test("Later pauses a delivery and Undo restores it even after leaving the Mac", async () => {
+  const mac = questions();
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending(sends), 8);
+  try {
+    await observer.start();
+    mac.emit(question());
+    await until(() => mac.deliveries.size === 1);
+    mac.postpone("request:c");
+    mac.comes([]);
+    mac.presence.at_mac = false;
+    await Bun.sleep(35);
+    expect(sends).toEqual([]);
+    expect(mac.deliveries.size).toBe(1);
+    mac.undo("request:c");
+    await until(() => sends.length === 1);
+  } finally { observer.stop(); }
+});
+
+test("a requested reminder of an idle chat and a due failure both wait for departure", async () => {
+  const mac = inbox({ workspaces: [{ id: "w" }, { id: "x", unread: true }],
+    chats: [{ id: "a", workspace_id: "w" }, { id: "b", workspace_id: "x", last_turn_error: "failed" }] });
+  mac.presence.at_mac = true;
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending(sends), 10);
+  try {
+    await observer.start();
+    mac.comes(["reminder:w:a", "failed:b"]);
+    await until(() => mac.deliveries.size === 2);
+    await Bun.sleep(25);
+    expect(mac.left()).toHaveLength(2);
+    mac.presence.at_mac = false;
+    await until(() => sends.length === 2);
+    expect(sends.map(push => push.kind).sort()).toEqual(["completed", "error"]);
+  } finally { observer.stop(); }
+});
+
+test("a cloud reminder still reaches a legacy phone when the worker cannot list chats", async () => {
+  const mac = inbox({ workspaces: [{ id: "w", activity: "needs_input", unread: true }] });
+  const call = mac.daemon.call;
+  mac.daemon.call = async (method, params) => {
+    if (method === "chat.list" || method === "workspace.wait") throw new Error("worker offline");
+    return call(method, params);
+  };
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [device()], () => false, sending(sends));
+  try {
+    await observer.start();
+    mac.comes(["reminder:w"]);
+    await until(() => mac.left().length === 0);
+    expect(sends).toMatchObject([{ kind: "approval", workspace_id: "w" }]);
+  } finally { observer.stop(); }
+});
+
+for (const reason of ["401", "duplicate"]) test("a direct " + reason + " leaves a question for the next host", async () => {
+  const mac = questions();
+  mac.presence.at_mac = false;
+  const phone = silent();
+  const clock = movingClock();
+  const sends: PushMessage[] = [];
+  let status = reason === "401" ? 401 : 200;
+  const start = () => new PushObserver(mac.daemon, () => [phone], () => false, sending(sends, () => status));
+  let observer = start();
+  try {
+    await observer.start();
+    if (reason === "duplicate") {
+      mac.emit(event("question", { request_id: "previous" }));
+      await until(() => sends.length === 1);
+    }
+    mac.emit(question());
+    await until(() => mac.deliveries.size === 1);
+    observer.stop();
+    status = 200;
+    clock.advance();
+    observer = start();
+    await observer.start();
+    await until(() => mac.deliveries.size === 0);
+    expect(sends).toHaveLength(reason === "401" ? 1 : 2);
+  } finally { observer.stop(); clock.restore(); }
+});
+
+for (const mode of ["live", "reminder", "read-only"]) test(mode + " retries the acknowledgement alone after a minute", async () => {
+  const mac = questions();
+  const phone = mode === "live" ? silent() : device();
+  const clock = movingClock();
+  const sends: PushMessage[] = [];
+  let writes = 0;
+  let full = true;
+  const call = mac.daemon.call;
+  mac.daemon.call = async (method, params) => {
+    if (full && method === "inbox.told") { writes++; throw new Error("full"); }
+    if (full && mode === "read-only" && method === "inbox.phone" && (params as {put?: unknown}).put) throw new Error("full");
+    return call(method, params);
+  };
+  const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends), 8);
+  try {
+    await observer.start();
+    if (mode === "live") {
+      mac.emit(question());
+      await until(() => mac.deliveries.size === 1);
+      mac.presence.at_mac = false;
+    } else mac.comes(["request:c"]);
+    await until(() => writes > 0);
+    clock.advance();
+    await until(() => writes >= 2);
+    full = false;
+    clock.advance();
+    await until(() => !mac.left().length && (mode !== "live" || !mac.deliveries.size));
+    expect(sends).toHaveLength(1);
+  } finally { observer.stop(); clock.restore(); }
+});
+
+test("one conversation reminder and its live question ring once beyond the duplicate window", async () => {
+  const mac = questions();
+  const clock = movingClock();
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending(sends, () => {
+    clock.advance();
+    return 200;
+  }), 10);
+  try {
+    await observer.start();
+    mac.emit(question());
+    await until(() => mac.deliveries.size === 1);
+    mac.comes(["reminder:w:c"]);
+    await until(() => ![...mac.deliveries.values()].some(entry => !entry.reminder));
+    mac.presence.at_mac = false;
+    await until(() => mac.left().length === 0);
+    clock.advance();
+    mac.comes([]);
+    await Bun.sleep(45);
+    expect(sends).toHaveLength(1);
+  } finally { observer.stop(); clock.restore(); }
+});
+
+test("a run missing three logins leaves one notification", async () => {
+  const logins = ["a", "b", "c"].map(name => ({ name, label: name }));
+  const routine = { id: "run", workspace_id: "w", spec: { name: "Run" }, last_run: {
+    state: "blocked", chat_id: "c", trigger: "manual", started_at: "2026-12-27T14:00:00Z", logins,
+  }};
+  const mac = inbox({ workspaces: [{ id: "w" }], routines: [routine] });
+  mac.presence.at_mac = true;
+  const phone = silent();
+  phone.push!.preferences.sessions = true;
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends), 10);
+  try {
+    await observer.start();
+    mac.emit({ seq: 1, ts: "now", event: { scope: "registry", event: { type: "routine_upserted", routine: routine as never, routine_notification: "login" } } });
+    await until(() => mac.deliveries.size > 0);
+    expect(mac.deliveries.size).toBe(1);
+    logins.shift();
+    mac.presence.at_mac = false;
+    await until(() => !mac.deliveries.size);
+    expect(sends.map(push => push.kind)).toEqual(["session"]);
+  } finally { observer.stop(); }
+});
+
+test("a long wait at the Mac reads presence first, once per tick across all due and live items", async () => {
+  const chats = Array.from({ length: 10 }, (_, i) => asking(String(i)));
+  const mac = questions(chats);
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending([]), 15);
+  try {
+    await observer.start();
+    for (const chat of chats.slice(0, 5)) mac.emit(question(chat.id));
+    mac.comes(chats.slice(5).map(chat => "request:" + chat.id));
+    await until(() => mac.deliveries.size === 10);
+    await Bun.sleep(30);
+    mac.calls.length = 0;
+    await until(() => mac.calls.filter(call => call === "remote.presence").length >= 3);
+    expect(new Set(mac.calls)).toEqual(new Set(["remote.presence"]));
+  } finally { observer.stop(); }
+});
+
+test("live pushes bypass all four busy reminder lanes", async () => {
+  const mac = questions();
+  const call = mac.daemon.call;
+  const gate = Promise.withResolvers<void>();
+  let blocked = 0;
+  mac.daemon.call = async (method, params) => {
+    if (method === "workspace.wait") { blocked++; await gate.promise; }
+    return call(method, params);
+  };
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [device()], () => false, sending(sends));
+  try {
+    await observer.start();
+    mac.comes(["request:a", "request:b", "request:c", "request:d"]);
+    await until(() => blocked === 4);
+    mac.emit(question("live"));
+    await until(() => sends.length === 1);
+    expect(sends[0]?.chat_id).toBe("live");
+  } finally { observer.stop(); gate.resolve(); }
+});
+
+test("a blocked send on another phone leaves live legacy pushes free", async () => {
+  const mac = questions([asking("a"), asking("slow")]);
+  const legacy = device();
+  const gate = Promise.withResolvers<void>();
+  let stuck = false;
+  const call = mac.daemon.call;
+  mac.daemon.call = async (method, params) => {
+    if (method === "workspace.wait" && (params as {workspace: string}).workspace === "slow") await gate.promise;
+    return call(method, params);
+  };
+  const reached: string[] = [];
+  const send = (async (url: URL) => {
+    if (url.pathname.includes("quiet")) { stuck = true; await gate.promise; }
+    reached.push(url.pathname);
+    return new Response(null);
+  }) as unknown as typeof fetch;
+  const observer = new PushObserver(mac.daemon, () => [silent(), legacy], () => false, send, 10);
+  try {
+    await observer.start();
+    legacy.push!.preferences.approvals = false;
+    mac.emit(question("a"));
+    await until(() => !!mac.deliveries.size);
+    mac.presence.at_mac = false;
+    await until(() => stuck);
+    mac.comes(["request:slow"]);
+    legacy.push!.preferences.approvals = true;
+    for (let i = 0; i < 10; i++) mac.emit(question("other" + i));
+    await until(() => reached.length === 10);
+  } finally { observer.stop(); gate.resolve(); }
+});
+
+test("a stalled relay cannot retain more than 64 live ends of turns", async () => {
+  const mac = questions();
+  const gate = Promise.withResolvers<void>();
+  let attempts = 0;
+  const send = (async () => { attempts++; await gate.promise; return new Response(null); }) as unknown as typeof fetch;
+  const observer = new PushObserver(mac.daemon, () => [device()], () => false, send);
+  try {
+    await observer.start();
+    for (let i = 0; i < 220; i++) {
+      const end = event("turn_ended", { outcome: "success" });
+      if (end.event.scope === "chat") end.event.chat_id = String(i);
+      mac.emit(end);
+    }
+    await until(() => attempts === 1);
+    gate.resolve();
+    await until(() => attempts >= 64);
+    await Bun.sleep(20);
+    expect(attempts).toBe(64);
+  } finally { gate.resolve(); observer.stop(); }
+});
+
+test("a failing relay backs off from thirty seconds to ten minutes", async () => {
+  const mac = questions();
+  const clock = movingClock();
+  const delays: number[] = [];
+  const original = globalThis.setTimeout;
+  const timer = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, delay: number) => {
+    delays.push(Math.round(delay / 1000));
+    return original(() => { clock.advance(delay + 100); fn(); }, 10);
+  }) as typeof setTimeout);
+  const observer = new PushObserver(mac.daemon, () => [device()], () => false, sending([], () => 503));
+  try {
+    await observer.start();
+    mac.comes(["request:c"]);
+    await until(() => delays.length >= 7);
+    expect(delays.slice(0, 7)).toEqual([30, 60, 120, 240, 480, 600, 600]);
+  } finally { observer.stop(); timer.mockRestore(); clock.restore(); }
+});
+
+test("a legacy phone receives MCP confirmations and a quiet phone catches up on a failed start", async () => {
+  const routine = { id: "run", workspace_id: "w", spec: { name: "Run" }, error: "Could not start" };
+  const mac = inbox({ workspaces: [{ id: "w" }], routines: [routine] });
+  mac.presence.at_mac = true;
+  const legacy = device();
+  legacy.push!.preferences.errors = false;
+  const phone = silent();
+  phone.push!.preferences.approvals = false;
+  const sends: PushMessage[] = [];
+  const clock = movingClock();
+  const call = mac.daemon.call;
+  let offline = true;
+  mac.daemon.call = async (method, params) => {
+    if (method === "inbox.told" && offline) throw new Error("offline");
+    return call(method, params);
+  };
+  const observer = new PushObserver(mac.daemon, () => [legacy, phone], () => false, sending(sends), 10);
+  try {
+    await observer.start();
+    mac.emit(question("a", "mcp_elicitation"));
+    mac.emit({ seq: 1, ts: "now", event: { scope: "registry", event: { type: "routine_upserted", routine: routine as never, routine_notification: "failed" } } });
+    await until(() => sends.length === 1 && mac.deliveries.size === 1);
+    mac.presence.at_mac = false;
+    await until(() => sends.length === 2);
+    clock.advance();
+    offline = false;
+    await until(() => !mac.deliveries.size);
+    expect(sends.map(push => push.kind)).toEqual(["approval", "error"]);
+  } finally { observer.stop(); clock.restore(); }
+});
+
+test("one phone's relay backoff does not postpone another phone's departure", async () => {
+  const mac = questions();
+  const legacy = device();
+  const reached: string[] = [];
+  const observer = new PushObserver(mac.daemon, () => [legacy, silent()], () => false, sending([], url => {
+    const id = new URL(url).pathname.split("/")[3];
+    reached.push(id);
+    return id === "quiet" ? 200 : 503;
+  }), 80);
+  try {
+    await observer.start();
+    mac.comes(["request:c"]);
+    await until(() => reached.length === 1);
+    mac.presence.at_mac = false;
+    await until(() => reached.includes("quiet"));
+    expect(reached).toEqual([legacy.info.id, "quiet"]);
+    expect(mac.left()).toEqual(["request:c"]);
+  } finally { observer.stop(); }
+});
+
+for (const reconnect of [false, true]) test("restarting the subscription retries only the receipt, new connection " + reconnect, async () => {
+  const mac = questions();
+  const clock = movingClock();
+  const delivered = new Set<string>();
+  const sends: PushMessage[] = [];
+  const start = (connection = mac.daemon) => new PushObserver(connection, () => [silent()], () => false, sending(sends), 20, reconnect ? delivered : undefined);
+  let observer = start();
+  const call = mac.daemon.call;
+  try {
+    await observer.start();
+    mac.emit(question());
+    await until(() => mac.deliveries.size === 1);
+    mac.daemon.call = async (method, params) => {
+      if (method === "inbox.told") throw new Error("disconnected");
+      return call(method, params);
+    };
+    mac.presence.at_mac = false;
+    await until(() => sends.length === 1);
+    observer.stop();
+    clock.advance();
+    mac.daemon.call = call;
+    observer = start(reconnect ? { ...mac.daemon } : mac.daemon);
+    await observer.start();
+    await until(() => mac.deliveries.size === 0);
+    expect(delivered.size).toBe(0);
+    expect(sends).toHaveLength(1);
+  } finally { observer.stop(); clock.restore(); }
+});
+
+test("a conversation reminder already delivered does not swallow a later question", async () => {
+  const mac = questions();
+  mac.presence.at_mac = false;
+  const sends: PushMessage[] = [];
+  const clock = movingClock();
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending(sends), 12);
+  try {
+    await observer.start();
+    mac.comes(["reminder:w:c"]);
+    await until(() => sends.length === 1 && !mac.left().length);
+    clock.advance();
+    mac.presence.at_mac = true;
+    mac.emit(question());
+    await until(() => mac.deliveries.size === 2);
+    await Bun.sleep(50);
+    mac.presence.at_mac = false;
+    await until(() => sends.length === 2);
+  } finally { observer.stop(); clock.restore(); }
+});
+
+test("turning off the last pending category stops polling and never revives old questions", async () => {
+  const mac = questions();
+  const phone = silent();
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends), 8);
+  try {
+    await observer.start();
+    mac.emit(question());
+    await until(() => mac.deliveries.size === 1);
+    phone.push!.preferences.approvals = false;
+    await until(() => !mac.deliveries.size);
+    phone.push!.preferences.approvals = true;
+    const calls = mac.calls.length;
+    mac.presence.at_mac = false;
+    await Bun.sleep(45);
+    expect(mac.calls).toHaveLength(calls);
+    expect(sends).toEqual([]);
+  } finally { observer.stop(); }
+});
+
+test("one hundred answered permissions stop all reads before departure", async () => {
+  const chats = Array.from({ length: 100 }, (_, i) => asking(String(i)));
+  const mac = questions(chats, "permission_request");
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending(sends), 15);
+  try {
+    await observer.start();
+    for (const chat of chats) mac.emit(question(chat.id, "permission_request"));
+    await until(() => mac.deliveries.size === chats.length);
+    for (const chat of chats) {
+      chat.open_requests = [];
+      const resolved = event("request_resolved", { request_id: "r", outcome: "allowed" });
+      if (resolved.event.scope === "chat") resolved.event.chat_id = chat.id!;
+      mac.emit(resolved);
+    }
+    await until(() => mac.deliveries.size === 0);
+    await Bun.sleep(25);
+    const count = mac.calls.length;
+    mac.presence.at_mac = false;
+    await Bun.sleep(55);
+    expect(mac.calls).toHaveLength(count);
+    expect(sends).toEqual([]);
+  } finally { observer.stop(); }
 });

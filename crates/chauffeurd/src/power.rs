@@ -19,6 +19,9 @@
 //! creation to end (a queue left after an interrupt waits for the user, so it does not count); a
 //! workspace being created or transferred counts too.
 
+#[cfg(any(test, target_os = "macos"))]
+mod sleep;
+
 use std::collections::HashSet;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -748,6 +751,8 @@ impl Power {
 
 /// Runs until the daemon stops; `Power::shutdown` then gives everything back.
 pub fn spawn(daemon: Arc<Daemon>) {
+    #[cfg(target_os = "macos")]
+    sleep::listen(Arc::downgrade(&daemon));
     tokio::spawn(async move {
         {
             let d = daemon.clone();

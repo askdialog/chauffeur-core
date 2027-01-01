@@ -72,6 +72,10 @@ pub struct InboxToldParams {
     /// The request's (`InboxLater::id`).
     pub id: String,
     pub on: InboxScreen,
+    /// For an individual phone, before the host marks a reminder told on the whole screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub device_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug)]
@@ -79,4 +83,35 @@ pub struct InboxToldParams {
 pub struct InboxToldResult {
     /// False when the user was told there already, or when it is no longer kept.
     pub first: bool,
+}
+
+/// A delivery for the mobile host only. It never marks or moves a row in the Inbox.
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct InboxPhone {
+    /// A fresh id for a live request, or the reminder's id when it came back.
+    pub id: String,
+    pub reminder: bool,
+    pub key: String,
+    /// A different request in the same conversation must not revive this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub request_id: Option<String>,
+    /// Phone identities scoped to their relay, or device ids for older receipts. The host checks their current grants again before sending.
+    pub to_tell: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug, Default)]
+#[ts(export)]
+pub struct InboxPhoneParams {
+    /// Absent to read all live requests. With one, keep its original recipients and return only it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub put: Option<InboxPhone>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct InboxPhoneResult {
+    pub pending: Vec<InboxPhone>,
 }
