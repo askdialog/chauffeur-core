@@ -18,6 +18,45 @@ use crate::shellenv::ShellEnv;
 
 const TAIL_LINES: usize = 300;
 
+/// A command whose program stays: it starts with nothing of what the daemon has open but its own input
+/// and outputs. On macOS std makes a pipe, then marks it close-on-exec: a program started in between
+/// has the end of another's pipe for as long as it runs, and what waits for that pipe to close waits as
+/// long. std waits so for a `git` to start, on a thread that holds the lock of its repo.
+pub trait Lasting {
+    fn lasting(&mut self) -> &mut Self;
+}
+
+impl Lasting for Command {
+    fn lasting(&mut self) -> &mut Self {
+        // SAFETY: what runs between fork and exec makes system calls only.
+        unsafe { self.pre_exec(close_the_rest_on_exec()) }
+    }
+}
+
+impl Lasting for std::process::Command {
+    fn lasting(&mut self) -> &mut Self {
+        // SAFETY: as above.
+        unsafe { std::os::unix::process::CommandExt::pre_exec(self, close_the_rest_on_exec()) }
+    }
+}
+
+/// What runs in the new process before its program: all that is open past the standard streams closes
+/// as the program starts, or tells the daemon why it did not.
+fn close_the_rest_on_exec() -> impl FnMut() -> std::io::Result<()> + Send + Sync + 'static {
+    // Files take the lowest free number: past the highest one, only those opened meanwhile.
+    const MEANWHILE: libc::c_int = 256;
+    let open = std::fs::read_dir("/dev/fd").into_iter().flatten().flatten();
+    let numbers = open.filter_map(|file| file.file_name().to_str()?.parse().ok());
+    let last = numbers.max().unwrap_or(1024) + MEANWHILE;
+    move || {
+        for file in 3..=last {
+            // SAFETY: it touches no memory, and refuses a number that is not open.
+            unsafe { libc::fcntl(file, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+        Ok(())
+    }
+}
+
 /// Spawns `command`, waiting out "Text file busy" (ETXTBSY) for up to two seconds. On Linux a
 /// binary cannot be run while any process holds a write descriptor to it, and a process forked
 /// while another thread writes the file keeps a copy of that descriptor until its own `exec`: a
@@ -161,7 +200,7 @@ impl ProcessManager {
                 Ok(())
             });
         }
-        let mut child = command.spawn()?;
+        let mut child = command.lasting().spawn()?;
         let pgid = child.id().map(|pid| pid as i32);
         let info = ProcessInfo {
             id: id.clone(),
@@ -1058,6 +1097,35 @@ async fn docker(args: &[&str], env: &ShellEnv, timeout: Duration) -> Docker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_program_that_lasts_keeps_nothing_else_of_what_the_daemon_has_open() {
+        use std::os::fd::AsRawFd;
+        use tokio::io::AsyncReadExt;
+        let (reader, writer) = std::io::pipe().unwrap();
+        let end = writer.as_raw_fd();
+        let mut command = Command::new("/bin/sleep");
+        command.arg("60").kill_on_drop(true);
+        // Its end of a pipe, as std has it for an instant on macOS: not marked yet.
+        // SAFETY: a system call on a file the new process has from this test.
+        unsafe {
+            command.pre_exec(move || match libc::fcntl(end, libc::F_SETFD, 0) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            });
+        }
+        let mut lasts = command.lasting().spawn().unwrap();
+        drop(writer);
+        let mut reader = tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into()).unwrap();
+        let mut nothing = [0];
+        let read = tokio::time::timeout(Duration::from_secs(5), reader.read(&mut nothing)).await;
+        assert_eq!(read.expect("the pipe closed").unwrap(), 0);
+        assert_eq!(lasts.try_wait().unwrap(), None, "the program runs on");
+        lasts.kill().await.unwrap();
+        // Why one did not start is still told.
+        let missing = Command::new("/nowhere/at-all").lasting().spawn();
+        assert_eq!(missing.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn ps_usage_lines_read_memory_cpu_and_age() {

@@ -1,5 +1,6 @@
 //! Supervises the bundled local bridge. Trust and configuration belong to the daemon;
 //! the opaque cloud relay and the bridge never receive the daemon's TCP token.
+use crate::procs::Lasting;
 use crate::{
     Daemon, Error, Result,
     secrets::{SecretName, Secrets},
@@ -457,6 +458,7 @@ impl MobileHost {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
+            .lasting()
             .spawn()?;
         let payload = if managed {
             serde_json::json!({

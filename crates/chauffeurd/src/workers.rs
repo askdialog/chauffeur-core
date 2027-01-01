@@ -27,6 +27,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use crate::procs::Lasting;
 use crate::{Daemon, Error, Result};
 
 const LABEL: &str = "chauffeur-worker";
@@ -893,7 +894,7 @@ async fn ssh_script(daemon: &Daemon, record: &Record, script: &str) -> anyhow::R
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(not_installed)?;
+    let mut child = command.lasting().spawn().map_err(not_installed)?;
     let mut stdin = child.stdin.take().context("no stdin for gcloud")?;
     stdin.write_all(script.as_bytes()).await?;
     drop(stdin);
@@ -985,7 +986,7 @@ async fn keep_forward(daemon: Arc<Daemon>, record: Record, remote: String, forwa
         if let Ok(log) = crate::paths::open_private_log(&log_file) {
             command.stderr(log);
         }
-        let reached = match command.spawn() {
+        let reached = match command.lasting().spawn() {
             Ok(mut child) => {
                 forward
                     .group

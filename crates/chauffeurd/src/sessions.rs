@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
 use crate::git::Git;
+use crate::procs::Lasting;
 use crate::settings::{RepoSettings, SessionDecl, SessionSpec, merge_sessions};
 use crate::store::{WorkspaceRow, WorktreeRow};
 use crate::{Daemon, chat_shell};
@@ -649,6 +650,7 @@ impl Login {
             .stderr(writer)
             .process_group(0)
             .kill_on_drop(true)
+            .lasting()
             .spawn()?;
         let (send, lines) = tokio::sync::mpsc::unbounded_channel();
         let pipe = tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into())?;

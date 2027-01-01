@@ -741,9 +741,9 @@ async fn output_within(
 }
 
 /// `Command::output`, over once the command exits rather than once its pipes close. On macOS std
-/// creates a pipe, then marks it close-on-exec: a process another thread spawns in between (the
-/// transfer controller, a setup script) inherits its write end and keeps it open as long as it
-/// lives, so reading to the end would wait for that process long after the command is gone.
+/// creates a pipe, then marks it close-on-exec: a process another thread spawns in between inherits
+/// its write end and keeps it open as long as it lives, so reading to the end would wait for that
+/// process long after the command is gone. Those that stay start without it (`procs::Lasting`).
 pub(crate) async fn output(command: &mut Command) -> std::io::Result<std::process::Output> {
     let mut child = command
         .stdout(Stdio::piped())

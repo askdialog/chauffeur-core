@@ -17,6 +17,7 @@ use tokio::io::AsyncBufReadExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use crate::procs::Lasting;
 use crate::{Daemon, Error, Result};
 
 /// The `gh` Chauffeur installs: an upgrade changes it and the checksums of `release_for` together.
@@ -361,6 +362,7 @@ impl Github {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
+            .lasting()
             .spawn()
             .context("running gh auth login")?;
         let stderr = child.stderr.take().expect("stderr is piped");

@@ -15,6 +15,7 @@ use chauffeur_protocol::client::{
 use chauffeur_protocol::model::ChatKind;
 
 use crate::canvas::FRAME_SANDBOX;
+use crate::procs::Lasting;
 use crate::{Daemon, Error, Result};
 
 pub const EXPORTS_DIR: &str = "exports";
@@ -421,6 +422,7 @@ pub(crate) async fn run_chrome(
         .stderr(std::process::Stdio::null())
         .process_group(0)
         .kill_on_drop(true)
+        .lasting()
         .spawn()
         .map_err(|error| {
             Error::Unavailable(format!("could not start {}: {error}", chrome.display()))
