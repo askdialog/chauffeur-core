@@ -35,18 +35,20 @@ describe("where the toasts go", () => {
 describe("while one writes", () => {
   const field = (top: number): Kept => ({ ...box(top, 560), grows: true });
 
-  test("the toasts leave four lines above the field, and stay as it takes them or gives them back", () => {
-    const { bottom } = toastRoom(column, 98, [field(440)]);
-    expect(bottom).toBe(432 - 76);
-    for (const top of [421, 402, 383, 364, 402, 440]) expect(toastRoom(column, 98, [field(top)], bottom).bottom).toBe(bottom);
+  test("the toasts come right above the field, whether it is empty or long", () => {
+    expect(toastRoom(column, 98, [field(440)]).bottom).toBe(432);
+    expect(toastRoom(column, 98, [field(300)]).bottom).toBe(292);
   });
 
-  test("a longer message moves them once every four lines", () => {
-    expect(toastRoom(column, 98, [field(345)], 356).bottom).toBe(337 - 76);
+  test("a line that reaches them sends them four lines up, where they stay as the field takes these or gives them back", () => {
+    const { bottom } = toastRoom(column, 98, [field(421)], 432);
+    expect(bottom).toBe(413 - 76);
+    for (const top of [402, 383, 364, 345, 402, 440]) expect(toastRoom(column, 98, [field(top)], bottom).bottom).toBe(bottom);
+    expect(toastRoom(column, 98, [field(326)], bottom).bottom).toBe(318 - 76);
   });
 
-  test("right above the field when there is no room for more lines", () => {
-    expect(toastRoom(column, 98, [field(150)]).bottom).toBe(142);
+  test("right above the field again when there is no room for more lines", () => {
+    expect(toastRoom(column, 98, [field(150)], 200).bottom).toBe(142);
   });
 
   test("they leave their place for what comes over it", () => {

@@ -6,7 +6,7 @@ const file = import.meta.path;
 
 type Lines = [top: number, bottom: number];
 
-/** What a toast leaves a message to grow by. */
+/** What a toast that a message reached leaves it to grow by. */
 const FOUR_LINES = 76;
 
 /**
@@ -56,7 +56,7 @@ domTest("a toast leaves the message field and Send in sight, and a request that 
   const stack = document.querySelector<HTMLElement>("[data-global-feedback]")!;
   const send = document.querySelector('button[title^="Send"]')!;
   expect(send.closest("[data-keep-clear]")).not.toBeNull();
-  const above = `${560 - 440 + 8 + FOUR_LINES}px`;
+  const above = `${560 - 440 + 8}px`;
   expect(stack.style.bottom).toBe(above);
   await page("open");
   await until(() => stack.style.bottom === `${560 - 250 + 8}px`);
@@ -64,7 +64,7 @@ domTest("a toast leaves the message field and Send in sight, and a request that 
   await until(() => stack.style.bottom === above);
 });
 
-domTest("a toast stays where it is while one writes, until the message reaches it", file, async ({ render, until }) => {
+domTest("a toast that a message reaches goes four lines up, and stays there while one writes them", file, async ({ render, until }) => {
   const { Toasts } = await import("@/App");
   const { toast, useToasts } = await import("@/state/toasts");
   const lines: Record<string, Lines> = { form: [440, 560] };
@@ -86,15 +86,16 @@ domTest("a toast stays where it is while one writes, until the message reaches i
     watching.get(document.querySelector("form")!)?.();
     await until(() => measured() > before);
   };
-  const above = `${560 - 440 + 8 + FOUR_LINES}px`;
+  expect(stack.style.bottom).toBe(`${560 - 440 + 8}px`);
   await write(421);
+  const above = `${560 - 421 + 8 + FOUR_LINES}px`;
   expect(stack.style.bottom).toBe(above);
-  await write(364);
+  await write(345);
   expect(stack.style.bottom).toBe(above);
   await write(440);
   expect(stack.style.bottom).toBe(above);
-  await write(345);
-  expect(stack.style.bottom).toBe(`${560 - 345 + 8 + FOUR_LINES}px`);
+  await write(326);
+  expect(stack.style.bottom).toBe(`${560 - 326 + 8 + FOUR_LINES}px`);
 });
 
 domTest("behind a dialog nothing is in reach: only its buttons are left in sight", file, async ({ render, until }) => {
