@@ -406,6 +406,28 @@ methods! {
         #[access(User)]
         #[relay(Local)]
         SearchTurnOff(SearchTurnOffParams) -> SearchStatus,
+        /// Whether this computer can transcribe what the user dictates, and what is missing for it.
+        #[serde(rename = "dictation.status")]
+        #[access(User)]
+        #[relay(Local)]
+        DictationStatus(EmptyParams) -> DictationStatus,
+        /// Downloads what transcribes on this computer, in the background and over a restart of the
+        /// daemon; returns at once, `dictation.status` follows it. After a failure, goes on from
+        /// where it stopped.
+        #[serde(rename = "dictation.download")]
+        #[access(User)]
+        #[relay(Local)]
+        DictationDownload(EmptyParams) -> DictationStatus,
+        /// Deletes what it downloaded, a download under way included.
+        #[serde(rename = "dictation.remove")]
+        #[access(User)]
+        #[relay(Local)]
+        DictationRemove(EmptyParams) -> DictationStatus,
+        /// The text of what was said. The sound goes to this computer's model alone, and is not kept.
+        #[serde(rename = "dictation.transcribe")]
+        #[access(User)]
+        #[relay(Local)]
+        DictationTranscribe(DictationTranscribeParams) -> DictationTranscribeResult,
         #[serde(rename = "workspace.get")]
         #[access(Any, phone)]
         #[relay(Local)]
@@ -2330,6 +2352,48 @@ pub struct SearchStatus {
     pub kept: u64,
     /// `search.turn_on` at work, until the history is read once, or what stopped it.
     pub setup: Option<SearchSetup>,
+}
+
+/// The transcription of what the user dictates, by a model that runs on this computer.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct DictationStatus {
+    pub state: DictationState,
+    /// Bytes downloaded, and to download in all.
+    #[ts(type = "number")]
+    pub completed: u64,
+    #[ts(type = "number")]
+    pub total: u64,
+    /// What stopped the last download, and what to do about it, in a sentence for the user.
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum DictationState {
+    /// This computer cannot run it.
+    Unsupported,
+    /// To download, or to go on with when `error` says what stopped it.
+    Missing,
+    Downloading,
+    /// What was downloaded is checked and unpacked.
+    Preparing,
+    Ready,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct DictationTranscribeParams {
+    /// 16-bit little-endian samples of one channel at 16 kHz, in base64.
+    pub audio: String,
+}
+
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[ts(export)]
+pub struct DictationTranscribeResult {
+    /// Empty when nothing was said.
+    pub text: String,
 }
 
 /// Search by meaning being turned on (`search.turn_on`).

@@ -92,6 +92,7 @@ async fn run(paths: Paths, extensions: Vec<crate::extensions::Registration>) -> 
     crate::worker_lifecycle::spawn(daemon.clone());
     crate::cloud_workspace_backup::spawn(daemon.clone());
     daemon.extensions.resume();
+    daemon.dictation.resume();
     crate::identity::learn_team_domain(daemon.clone());
     {
         let daemon = daemon.clone();

@@ -14,7 +14,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::Search;
 use super::embedding::Embedding;
-use crate::ollama::{Cut, Downloads, size_label};
+use crate::fetch::{self, MARGIN};
+use crate::ollama::Downloads;
 use crate::{Daemon, Error, Result};
 
 /// In the store: what the user said yes to, and what was downloaded.
@@ -22,8 +23,6 @@ const ACCEPTED: &str = "search.turning_on";
 const DOWNLOADED: &str = "search.downloaded";
 /// How often a download started elsewhere (Settings › Agents & models) is looked at.
 const FOLLOW: Duration = Duration::from_millis(500);
-/// What stays free on the disk; what is read of the history takes some of it.
-const MARGIN: u64 = 500_000_000;
 /// `missing` once all is there.
 const NOTHING: (u64, Option<u64>) = (0, Some(0));
 
@@ -346,15 +345,9 @@ impl Search {
         // The archive is unpacked beside itself, to about twice its size.
         let program = program * 3;
         let (home, models) = (d.paths.home.clone(), d.ollama.models_folder());
+        // What is read of the history takes some of the margin.
         let short = |folder: &Path, needed: u64, named: &str| {
-            let (needed, free) = (needed + MARGIN, self.free_space(folder));
-            (free < needed).then(|| {
-                format!(
-                    "Not enough space{named}: it needs {}, and {} is free. Make some room, then try again.",
-                    size_label(needed),
-                    size_label(free)
-                )
-            })
+            fetch::no_room(needed, self.free_space(folder), named)
         };
         let model_size = model.unwrap_or(0);
         if model == Some(0) || self.same_disk(&home, &models) {
@@ -414,12 +407,10 @@ impl Search {
             connection: true,
         };
         if !d.ollama.online().await {
-            return connection(
-                "No internet connection. It goes on by itself once you are back online.",
-            );
+            return connection(fetch::OFFLINE);
         }
-        if cut(&error) {
-            return connection("The connection was cut. It goes on by itself in a moment.");
+        if matches!(&error, Error::Internal(error) if fetch::cut(error)) {
+            return connection(fetch::WAS_CUT);
         }
         let error = format!("{error:#}");
         if error.contains("newer version of Ollama") {
@@ -452,18 +443,6 @@ impl Search {
             error: setup.failure.as_ref().map(|failure| failure.why.clone()),
         })
     }
-}
-
-/// Whether a download ended on its connection, silent or closed (the machine slept, say), rather
-/// than on an answer.
-fn cut(error: &Error) -> bool {
-    let Error::Internal(error) = error else {
-        return false;
-    };
-    error.chain().any(|cause| {
-        let transport = |error: &reqwest::Error| error.status().is_none();
-        cause.is::<Cut>() || cause.downcast_ref().is_some_and(transport)
-    })
 }
 
 /// Keeps a small fact in the store.

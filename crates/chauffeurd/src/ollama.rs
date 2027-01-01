@@ -19,6 +19,7 @@ use chauffeur_protocol::model::AgentModel;
 use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 
+use crate::fetch::{self, Cut, Published, STALLED};
 use crate::procs::Lasting;
 use crate::{Daemon, Error, Result};
 
@@ -31,9 +32,6 @@ pub const CONTEXT_LENGTH: u32 = 65_536;
 const ADDRESS: &str = "127.0.0.1:11434";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 const PING_TIMEOUT: Duration = Duration::from_secs(2);
-const ONLINE_TIMEOUT: Duration = Duration::from_secs(5);
-/// A download that gives nothing new for this long has lost its connection.
-const STALLED: Duration = Duration::from_secs(30);
 /// Checking a model of many gigabytes, Ollama says nothing until it is done.
 const CHECKING: Duration = Duration::from_secs(600);
 const DEFAULT_REGISTRY: &str = "registry.ollama.ai";
@@ -98,11 +96,6 @@ impl Downloads {
         models && self.folder.as_deref() != Some(folder)
     }
 }
-
-/// A download whose connection was lost: silent for too long, or closed before the end.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct Cut(String);
 
 /// One of Ollama's release archives for `VERSION`, as GitHub publishes it.
 #[derive(Clone, Debug)]
@@ -346,8 +339,7 @@ impl Ollama {
     /// Whether the internet is there: whatever the releases' site answers will do.
     pub async fn online(&self) -> bool {
         let site = self.releases.lock().unwrap().0.clone();
-        let asked = self.http.head(site).timeout(ONLINE_TIMEOUT);
-        asked.send().await.is_ok()
+        fetch::online(&self.http, &site).await
     }
 
     /// The vectors of `inputs` from an embedding model, through an Ollama that answers already
@@ -751,61 +743,23 @@ impl Ollama {
     }
 
     async fn run_install(&self, release: &Release) -> anyhow::Result<()> {
-        use tokio::io::AsyncWriteExt;
         let root = self.own_dir();
         std::fs::create_dir_all(&root)?;
         let download = root.join(format!(".download-{VERSION}-{}", release.name));
-        let url = format!(
-            "{}/v{VERSION}/{}",
-            self.releases.lock().unwrap().0,
-            release.name
-        );
-        let total = release.size;
-        // A download cut short goes on from where it stopped.
-        let mut completed = std::fs::metadata(&download).map_or(0, |kept| kept.len());
-        if completed < total {
-            let lost = |_| Cut(format!("nothing more came from {url}"));
-            let rest = format!("bytes={completed}-");
-            let asked = self.http.get(&url).header("range", rest).send();
-            let mut response = tokio::time::timeout(STALLED, asked)
-                .await
-                .map_err(lost)?
-                .with_context(|| format!("downloading {url}"))?
-                .error_for_status()?;
-            if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-                // The server gives it whole again.
-                completed = 0;
-            }
-            let mut file = if completed > 0 {
-                let mut kept = tokio::fs::OpenOptions::new();
-                kept.append(true).open(&download).await?
-            } else {
-                tokio::fs::File::create(&download).await?
-            };
-            self.installing("downloading", completed, total);
-            while let Some(chunk) = tokio::time::timeout(STALLED, response.chunk())
-                .await
-                .map_err(lost)??
-            {
-                file.write_all(&chunk).await?;
-                completed += chunk.len() as u64;
-                self.installing("downloading", completed, total);
-            }
-            file.flush().await?;
-        }
-        self.installing("checking", completed, total);
-        let checksum = {
-            let download = download.clone();
-            tokio::task::spawn_blocking(move || crate::update::sha256_of(&download)).await??
+        let releases = self.releases.lock().unwrap().0.clone();
+        let published = Published {
+            url: format!("{releases}/v{VERSION}/{}", release.name),
+            size: release.size,
+            sha256: release.sha256.clone(),
         };
-        if checksum != release.sha256 {
-            let _ = std::fs::remove_file(&download);
-            anyhow::bail!(
-                "the download of {} does not match its published checksum: try again",
-                release.name
-            );
-        }
-        self.installing("unpacking", completed, total);
+        let total = release.size;
+        fetch::download(&self.http, &published, &download, STALLED, |completed| {
+            self.installing("downloading", completed, total);
+        })
+        .await?;
+        self.installing("checking", total, total);
+        fetch::check(&published, &download).await?;
+        self.installing("unpacking", total, total);
         let unpacked = {
             let (download, root, zstd) = (download.clone(), root.clone(), release.zstd);
             tokio::task::spawn_blocking(move || unpack(&download, zstd, &root)).await??
@@ -1043,7 +997,7 @@ fn models_dir(env: &BTreeMap<String, String>) -> PathBuf {
     home.join(".ollama").join("models")
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)

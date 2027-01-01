@@ -886,6 +886,7 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, caller: impl Int
     });
     let canvas_connection = uuid::Uuid::now_v7();
     let mut subscriptions: HashMap<String, JoinHandle<()>> = HashMap::new();
+    let mut dictations: Vec<JoinHandle<()>> = Vec::new();
     let shutdown = daemon.shutdown.clone();
     loop {
         // Open connections must not hold the daemon up when it shuts down.
@@ -1057,8 +1058,9 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, caller: impl Int
                 // Names the failure the app may report, with the lines logged meanwhile.
                 let request = uuid::Uuid::now_v7().to_string();
                 let span = tracing::error_span!("request", id = %request, %method);
+                let dictation = matches!(call, ClientCall::DictationTranscribe(_));
                 // Long calls (workspace.wait) must not block the connection.
-                tokio::spawn(
+                let answering = tokio::spawn(
                     async move {
                         let started = std::time::Instant::now();
                         let result = crate::rpc::handle_from(&daemon, caller, call).await;
@@ -1081,11 +1083,16 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, caller: impl Int
                     }
                     .instrument(span),
                 );
+                if dictation {
+                    dictations.retain(|dictation| !dictation.is_finished());
+                    dictations.push(answering);
+                }
             }
         }
     }
     daemon.shares.leave_canvases(canvas_connection);
-    for (_, handle) in subscriptions {
+    // Of the calls under way, a dictation alone is of no use once whoever said it left: it stops.
+    for handle in subscriptions.into_values().chain(dictations) {
         handle.abort();
     }
     drop(tx);
