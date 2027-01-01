@@ -778,7 +778,7 @@ async fn only_a_reader_can_report_and_only_the_contact_hears_about_it() {
         .output()
         .unwrap();
     let rows = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(rows.lines().count(),5);
+    assert_eq!(rows.lines().count(), 5);
     assert!(
         rows.contains("<private>")
             && rows.contains("guest@example.org")
@@ -1028,4 +1028,67 @@ fn enabling_the_allowance_recounts_existing_files_including_previews() {
         },
     );
     assert_eq!(service.store.bytes("ab").unwrap(), size);
+}
+
+#[tokio::test]
+async fn mail_links_follow_account_changes() {
+    let s = server().await;
+    let email = "guest@example.org";
+    let share: ShareStatus = s
+        .share_as("owner@example.com", json!({"reviewers":[email]}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let admin = |action| {
+        assert!(
+            std::process::Command::new(env!("CARGO_BIN_EXE_chauffeur-design-share"))
+                .arg("--data")
+                .arg(s._dir.path())
+                .args([action, email])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        )
+    };
+    s.sent();
+    s.ask_link(&share.id, email).await;
+    let token = token_in(&s.sent()[0]);
+    admin("block");
+    s.ask_link(&share.id, email).await;
+    assert!(s.sent().is_empty());
+    admin("unblock");
+    assert_eq!(s.use_link(&token).await.status(), 401);
+    s.ask_link(&share.id, email).await;
+    let fresh = s.use_link(&token_in(&s.sent()[0])).await;
+    assert_eq!(s.snapshot(&share.id, &cookie_of(&fresh)).await, 200);
+    admin("block");
+    admin("unblock");
+    assert_eq!(s.snapshot(&share.id, &cookie_of(&fresh)).await, 401);
+}
+
+#[tokio::test]
+async fn previews_use_the_shared_allowance() {
+    let s = limited().await;
+    let share: ShareStatus = s
+        .share_as("owner@gmail.com", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let url = format!("{}/v1/shares/{}/preview", s.base, share.id);
+    for _ in 0..2 {
+        let response = s
+            .http
+            .put(&url)
+            .bearer_auth("dev:owner@gmail.com")
+            .body(png.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 204);
+        assert_eq!(s.service.store.bytes(&share.id).unwrap(), 8);
+    }
 }

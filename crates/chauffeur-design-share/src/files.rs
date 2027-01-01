@@ -44,10 +44,9 @@ impl Files {
                         .file_name()
                         .to_str()
                         .is_some_and(|s| s.starts_with('.') && s.ends_with(".tmp"))
+                    && let Err(error) = std::fs::remove_file(entry.path())
                 {
-                    if let Err(error) = std::fs::remove_file(entry.path()) {
-                        tracing::warn!(%error,"temporary file cleanup failed");
-                    }
+                    tracing::warn!(%error,"temporary file cleanup failed");
                 }
             }
         }
@@ -350,7 +349,13 @@ fn temporary_files_last_only_for_the_write() {
     for name in ["page", PREVIEW_FILE] {
         std::fs::create_dir_all(root.join(name)).unwrap();
     }
-    assert!(files.write("ab", "page", b"page").is_err());
+    files.write("ab", "page/kept", &[0; 20]).unwrap();
+    let body = vec![0; 900_000];
+    for _ in 0..20 {
+        assert!(files.write("ab", "page", &body).is_err());
+    }
+    assert_eq!(files.bytes("ab"), 20);
+    files.remove("ab", "page/kept").unwrap();
     assert!(files.write_preview("ab", PNG_SIGNATURE).is_err());
     assert_eq!(files.bytes("ab"), 0);
     std::fs::write(root.join("page/.left.tmp"), b"temp").unwrap();
