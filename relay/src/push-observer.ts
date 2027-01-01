@@ -29,7 +29,7 @@ export function pushKind(envelope: EventEnvelope): PushKind | null {
   if (event.type === "turn_ended" && event.routine_notification === undefined) return event.outcome === "success" ? "completed" : event.outcome === "error" ? "error" : null;
   return null;
 }
-type Target = {workspaces: string[], subject: string, chat?: string, request?: string};
+type Target = {workspaces: string[], subject: string, chat?: string, request?: string, asks?: boolean};
 function pushTarget(event: EventEnvelope["event"]): Target {
   if (event.scope === "chat") return {workspaces: [event.workspace_id], subject: event.chat_id, chat: event.chat_id};
   if (event.scope === "registry") {
@@ -47,7 +47,7 @@ function pushTarget(event: EventEnvelope["event"]): Target {
 const INBOX_KINDS: Record<InboxItem["kind"], PushKind | null> = { request: "approval", failed: "error", setup: "error", blocked: "approval", login: "session", routine: "error", review_start: "error", finished: "completed", proposal: "completed", reminder: "completed", subject: "review", mention: null };
 function inboxTarget(item: InboxItem): Target {
   const about = conversationOf(item);
-  if (about) return { workspaces: [about.workspace], subject: about.chat ?? about.workspace, chat: about.chat ?? undefined };
+  if (about) return { workspaces: [about.workspace], subject: about.chat ?? about.workspace, chat: about.chat ?? undefined, asks: item.kind === "request" };
   const routine = item.kind === "routine" ? item.routine : item.kind === "login" ? item.routines[0] : undefined;
   const workspace = item.kind === "setup" ? item.last.id : routine?.workspace_id;
   return { workspaces: workspace ? [workspace] : [], subject: item.key };
@@ -62,7 +62,7 @@ const CATEGORY = {
 } satisfies Record<PushKind, keyof PushPreferences>;
 
 const LEFT_MS = 15_000;
-type Result = "done" | "quiet" | "later" | "retry";
+type Result = "done" | "quiet" | "later" | "retry" | "covered";
 type Current = { item: InboxItem; session: boolean };
 type Check = () => Promise<Current | null | "later">;
 type Batch = { pending: InboxPhone[]; present?: Promise<boolean> };
@@ -96,6 +96,10 @@ export class PushObserver {
   private looking?: Promise<void>;
   private again = false;
   private postponed = new Set<string>();
+  /** Something happened in a conversation of `postponed` since the last look. */
+  private stirred = false;
+  /** By receipt, the requests its conversation last rang for: it waits for them. */
+  private covered = new Map<string, string[]>();
   private quiet = new Map<string, Set<PushKind>>();
   private retries = new Map<string, { delay: number; at: number }>();
 
@@ -115,10 +119,11 @@ export class PushObserver {
       const envelope = (message as {params?: {envelope?: EventEnvelope}})?.params?.envelope;
       if (!envelope || this.stopped) return;
       const event = envelope.event;
-      // Chat activity can bring a question back without an inbox_later_changed event.
-      if (this.postponed.size) {
-        const chat = pushTarget(event).chat;
-        if (chat && this.postponed.delete("request:" + chat)) void this.look();
+      // Chat activity can bring a question back, or answer the one it waits for, without an
+      // inbox_later_changed event. Looked at on the next tick: an agent at work says much.
+      if (this.postponed.size && !this.stirred) {
+        this.stirred = this.postponed.has("request:" + pushTarget(event).chat);
+        this.schedule();
       }
       if (event.scope === "registry") {
         const change = event.event;
@@ -232,13 +237,20 @@ export class PushObserver {
     const aware = this.phone(id)?.push?.preferences.while_at_mac !== undefined;
     // Decide at arrival too: a turn that ended at the Mac must never ring behind a slow send.
     const result = this.silent(id) && await this.atMac() ? "quiet" :
-      await this.inTurn(id, () => this.deliver(id, kind, { ...target, request: wait?.request_id })).catch(() => "retry");
+      await this.inTurn(id, () => this.deliver(id, kind, { ...target, request: wait?.request_id, asks: !!wait?.request_id })).catch(() => "retry");
     if (!wait || !aware || result === "done") return;
     const put = { ...wait, id: crypto.randomUUID(), to_tell: [id], reminder: false };
     await this.ask("inbox.phone", { put });
     if (result === "quiet") this.defer(id, kind);
+    else if (result === "covered") this.cover(put, id, target.subject);
     else this.backoff(put.id + ":" + id);
     this.schedule();
+  }
+
+  private cover(entry: Pick<InboxPhone, "id" | "key">, recipient: string, subject: string) {
+    const rang = this.sent.get(this.phone(recipient)?.info.id + ":" + subject + ":request");
+    this.covered.set(entry.id + ":" + recipient, rang?.requests ?? []);
+    this.postponed.add(entry.key);
   }
 
   private backoff(id: string) {
@@ -249,7 +261,7 @@ export class PushObserver {
   private schedule() {
     if (this.stopped || this.looking) return;
     const now = performance.now();
-    let next = this.quiet.size ? now + this.retryMs : Infinity;
+    let next = this.quiet.size || this.stirred ? now + this.retryMs : Infinity;
     for (const [id, { at }] of this.retries) {
       // A receipt cannot make progress until its Inbox row can be read again.
       const [row] = id.split(":");
@@ -271,6 +283,7 @@ export class PushObserver {
     }
     clearTimeout(this.timer);
     this.scheduledAt = Infinity;
+    this.stirred = false;
     this.looking = this.scan(tick).catch(() => this.backoff("scan")).finally(() => {
       this.looking = undefined;
       if (this.again) {
@@ -381,6 +394,11 @@ export class PushObserver {
   private async tell(entry: InboxPhone, recipient: string, receipt: string, current: Current | null, batch: Batch, check: Check) {
     const kind = current && kindOf(current);
     if (!this.delivered.has(receipt) && current && kind && this.eligible(recipient, kind)) {
+      const { item } = current;
+      if (item.kind === "request" && this.covered.get(receipt)?.some(id => item.requests.includes(id))) {
+        this.postponed.add(entry.key);
+        return false;
+      }
       const quiet = this.silent(recipient) && await (batch.present ??= this.atMac());
       const result = quiet ? "quiet" : await this.inTurn(recipient, async () => {
         if (this.delivered.has(receipt)) return "done";
@@ -388,8 +406,10 @@ export class PushObserver {
       });
       if (result === "retry") throw new Error("A phone is still to be told");
       if (result === "quiet") this.defer(recipient, kind);
+      if (result === "covered") this.cover(entry, recipient, inboxTarget(current.item).subject);
       if (result !== "done") return false;
     }
+    this.covered.delete(receipt);
     // An acknowledgement can fail for longer than the relay's duplicate window. Retry only
     // the write until the daemon confirms it, independently for each original recipient.
     this.delivered.add(receipt);
@@ -403,20 +423,17 @@ export class PushObserver {
     const initial = this.eligible(recipient, kind);
     if (!initial) return "done";
     const id = initial.info.id;
-    const key = id + ":" + target.subject + ":" + (target.request ? "request" : kind);
+    const aware = initial.push?.preferences.while_at_mac !== undefined;
+    const key = id + ":" + target.subject + ":" + (aware && target.asks ? "request" : kind);
     const previous = this.sent.get(key);
     // A clock correction must never extend the ten-second duplicate window.
     if (previous && performance.now() - previous.at < 10_000) {
-      if (initial.push?.preferences.while_at_mac === undefined) return "done";
-      if (target.request && target.chat) {
-        // A burst shares a notification while an earlier question is still open.
-        const { chats } = await this.ask("workspace.wait", { workspace: target.chat, timeout_secs: 0 });
-        const open = chats.find(chat => chat.id === target.chat)?.open_requests ?? [];
-        if (previous.requests.some(id => open.includes(id))) {
-          previous.requests = open;
-          return "done";
-        }
-      }
+      if (!aware || !target.asks || !target.chat) return "done";
+      // A burst shares a notification while an earlier question is still open. One asked after
+      // that notification waits for the earlier ones, then rings if it is still open.
+      const { chats } = await this.ask("workspace.wait", { workspace: target.chat, timeout_secs: 0 });
+      const open = chats.find(chat => chat.id === target.chat)?.open_requests ?? [];
+      if (previous.requests.some(id => open.includes(id))) return !target.request || previous.requests.includes(target.request) ? "done" : "covered";
       return "retry";
     }
     // The device list may predate a revocation. Check the grant for every attempt, including

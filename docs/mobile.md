@@ -208,12 +208,13 @@ pending. The host checks the current grant and preferences before sending.
 
 Each phone gets one alert for all requests open in a conversation at departure.
 While away, requests in the same conversation within ten seconds share that alert
-if an earlier request is still open. A new question after an answer rings again.
+if an earlier request is still open; one that still waits once the earlier ones are
+answered then rings in its turn. A new question after an answer rings again.
 Older apps without the switch keep the ten-second limit per conversation and
 notification kind, including reminders.
 
 New activity can bring a postponed question back before its due time. The host
-checks again on activity and before sleep. A reminder covers a question once
+checks again within 15 seconds of that activity, and before sleep. A reminder covers a question once
 sent to that phone. Opening the conversation can clear the reminder while the
 question still waits.
 

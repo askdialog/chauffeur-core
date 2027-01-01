@@ -1366,8 +1366,102 @@ for (const atMac of [true, false]) test("four permissions in one conversation ri
       await observer.powerChange(false);
     }
     expect(reached.sort()).toEqual(["one", "two"]);
-    expect(mac.deliveries.size).toBe(0);
+    // Asked after the ring, the three others wait for the first answer.
+    expect(mac.deliveries.size).toBe(atMac ? 0 : 6);
   } finally { observer.stop(); clock.restore(); }
+});
+
+for (const where of ["away", "at the Mac"]) test("a question asked right after a ring rings once the earlier one is answered " + where, async () => {
+  const chat = asking();
+  const mac = questions([chat]);
+  mac.presence.at_mac = false;
+  const clock = movingClock();
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending(sends), 15);
+  try {
+    await observer.start();
+    mac.emit(question());
+    await until(() => sends.length === 1);
+    clock.advance(5_000);
+    chat.open_requests = ["r", "next"];
+    mac.emit(event("question", { request_id: "next" }));
+    await until(() => mac.deliveries.size === 1);
+    clock.advance();
+    mac.emit(event("assistant_text", { text: "still asking" }));
+    await Bun.sleep(40);
+    expect(sends).toHaveLength(1);
+
+    mac.presence.at_mac = where !== "away";
+    chat.open_requests = ["next"];
+    mac.emit(event("request_resolved", { request_id: "r", outcome: "answered" }));
+    if (where !== "away") {
+      await Bun.sleep(40);
+      expect(sends).toHaveLength(1);
+      mac.presence.at_mac = false;
+    }
+    await until(() => sends.length === 2 && !mac.deliveries.size);
+    clock.advance();
+    await observer.powerChange(true);
+    expect(sends).toHaveLength(2);
+  } finally { observer.stop(); clock.restore(); }
+});
+
+for (const legacy of [true, false]) for (const first of ["question", "reminder"]) test(`a question and a reminder of its conversation ring once, ${first} first, legacy ${legacy}`, async () => {
+  const mac = questions();
+  mac.presence.at_mac = false;
+  const clock = movingClock();
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [legacy ? device() : silent()], () => false, sending(sends), 15);
+  const happen = (what: string) => what === "question" ? mac.emit(question()) : mac.comes(["reminder:w:c"]);
+  try {
+    await observer.start();
+    happen(first);
+    await until(() => sends.length === 1);
+    clock.advance(5_000);
+    happen(first === "question" ? "reminder" : "question");
+    await Bun.sleep(60);
+    clock.advance();
+    await observer.powerChange(true);
+    await Bun.sleep(40);
+    expect(sends).toHaveLength(1);
+  } finally { observer.stop(); clock.restore(); }
+});
+
+test("a legacy phone hears of a permission right after a login it answered", async () => {
+  const chat = asking();
+  const mac = questions([chat]);
+  const phone = device();
+  phone.push!.preferences.sessions = true;
+  const clock = movingClock();
+  const sends: PushMessage[] = [];
+  const observer = new PushObserver(mac.daemon, () => [phone], () => false, sending(sends));
+  try {
+    await observer.start();
+    mac.emit(event("session_request", { request_id: "login" }));
+    await until(() => sends.length === 1);
+    clock.advance(5_000);
+    mac.emit(event("permission_request", { request_id: "r" }));
+    await until(() => sends.length === 2);
+    expect(sends.map(push => push.kind)).toEqual(["session", "approval"]);
+  } finally { observer.stop(); clock.restore(); }
+});
+
+test("an agent at work beside a question put off is not read again at each of its words", async () => {
+  const mac = questions();
+  const observer = new PushObserver(mac.daemon, () => [silent()], () => false, sending([]), 30);
+  try {
+    await observer.start();
+    mac.emit(question());
+    await until(() => mac.deliveries.size === 1);
+    mac.postpone("request:c");
+    mac.comes([]);
+    await Bun.sleep(50);
+    const looks = () => mac.calls.filter(call => call === "inbox.phone").length;
+    const before = looks();
+    for (let i = 0; i < 100; i++) { mac.emit(event("assistant_text", { text: "word" })); await Bun.sleep(1); }
+    await Bun.sleep(40);
+    expect(looks() - before).toBeWithin(1, 8);
+  } finally { observer.stop(); }
 });
 
 test("four conversations ring separately and the unanswered question survives the first answer", async () => {
