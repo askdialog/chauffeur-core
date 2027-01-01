@@ -5,7 +5,7 @@ const deploy = readFileSync(new URL("../../crates/chauffeur-design-share/deploy/
 const startup = readFileSync(new URL("../deploy/startup.sh", import.meta.url), "utf8");
 
 test("optional share settings reach the existing container and leave the relay's limits independent", () => {
-  for (const setting of ["CONTACT", "TERMS_URL", "PRIVACY_URL"]) {
+  for (const setting of ["CONTACT", "TERMS_URL", "PRIVACY_URL", "GOOGLE_PUBLIC_CLIENT_ID", "OUTSIDE_STORAGE_MB", "OUTSIDE_INVITATIONS_PER_DAY"]) {
     const key = "chauffeur-share-" + setting.toLowerCase().replaceAll("_", "-");
     expect(deploy.includes("SHARE_" + setting)).toBe(true);
     expect(deploy.includes(key + "=")).toBe(true);

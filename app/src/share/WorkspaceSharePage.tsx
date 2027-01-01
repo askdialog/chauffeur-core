@@ -227,7 +227,7 @@ function OpenWorkspace({
             <span className={status.live ? "text-success" : "text-muted"}>{connected ? status.text : "Reconnecting…"}</span>
           </span>
           {snapshot.role === "viewer" && (
-            <Badge tone="neutral" title="You follow the chats; only colleagues who can suggest write to the owner">
+            <Badge tone="neutral" title="You can read chats. Only guests with permission can suggest messages.">
               viewer
             </Badge>
           )}

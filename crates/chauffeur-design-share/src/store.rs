@@ -15,7 +15,9 @@ mod digest;
 mod mail;
 mod mentions;
 mod moderation;
+mod quota;
 pub use moderation::Command;
+pub(crate) use quota::{Allowance, FULL, StorageFull};
 pub(crate) mod questions;
 mod workspace;
 
@@ -26,6 +28,7 @@ pub use mentions::{MentionRow, WantedMention};
 pub use workspace::WorkspaceShareRow;
 
 pub struct Store {
+    pub(crate) allowance: Option<Allowance>,
     conn: Mutex<Connection>,
 }
 
@@ -150,6 +153,7 @@ impl Store {
         }
         conn.execute_batch(workspace::KEEP_BYTES)?;
         Ok(Store {
+            allowance: None,
             conn: Mutex::new(conn),
         })
     }
@@ -318,19 +322,20 @@ impl Store {
     /// What a share's files take on the disk now.
     pub fn set_bytes(&self, id: &str, bytes: u64) -> anyhow::Result<()> {
         self.conn.lock().unwrap().execute(
-            "UPDATE shares SET bytes = ?2 WHERE id = ?1",
+            "UPDATE shares SET bytes = ?2 WHERE id = ?1 AND bytes != ?2",
             params![id, bytes as i64],
         )?;
         Ok(())
     }
 
-    /// The open shares whose files were never counted.
-    pub fn uncounted_shares(&self) -> anyhow::Result<Vec<String>> {
+    /// Reconcile previews and any interrupted file replacements before applying the
+    /// shared allowance. Without one only count previously uncounted shares.
+    pub(crate) fn shares_to_count(&self) -> anyhow::Result<Vec<String>> {
         let conn = self.conn.lock().unwrap();
         let mut statement =
-            conn.prepare("SELECT id FROM shares WHERE bytes = 0 AND stopped_at IS NULL")?;
+            conn.prepare("SELECT id FROM shares WHERE stopped_at IS NULL AND (bytes = 0 OR ?1)")?;
         let ids = statement
-            .query_map([], |row| row.get(0))?
+            .query_map([self.allowance.is_some()], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         Ok(ids)
     }

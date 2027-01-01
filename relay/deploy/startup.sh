@@ -42,6 +42,12 @@ if [[ -n "$share_image" ]]; then
   # The members' domain (empty: none), the site the e-mails link to, and the e-mails' sender.
   share_member_domain=$(metadata instance/attributes/chauffeur-share-member-domain 2>/dev/null || true)
   [[ -z "$share_member_domain" || "$share_member_domain" =~ ^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}$ ]] || exit 1
+  share_public_client=$(metadata instance/attributes/chauffeur-share-google-public-client-id 2>/dev/null || true)
+  [[ -z "$share_public_client" || "$share_public_client" =~ ^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$ ]] || exit 1
+  share_outside_storage=$(metadata instance/attributes/chauffeur-share-outside-storage-mb 2>/dev/null || true)
+  [[ -z "$share_outside_storage" || "$share_outside_storage" =~ ^[1-9][0-9]{0,11}$ ]] || exit 1
+  share_outside_daily=$(metadata instance/attributes/chauffeur-share-outside-invitations-per-day 2>/dev/null || true)
+  [[ -z "$share_outside_daily" || "$share_outside_daily" =~ ^([0-9]|[1-4][0-9]|50)$ ]] || exit 1
   share_contact=$(metadata instance/attributes/chauffeur-share-contact 2>/dev/null || true)
   [[ -z "$share_contact" || "$share_contact" =~ ^[A-Za-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$ ]] || exit 1
   share_terms=$(metadata instance/attributes/chauffeur-share-terms-url 2>/dev/null || true)
@@ -363,6 +369,9 @@ if [[ -n "$share_image" ]]; then
   printf 'SHARE_GOOGLE_DAEMON_CLIENT_ID=%s\nSHARE_GOOGLE_WEB_CLIENT_ID=%s\nSHARE_PUBLIC_URL=https://%s\nSHARE_WORKSPACE_PUBLIC_URL=https://%s\nSHARE_COOKIE_DOMAIN=%s\nSHARE_DOMAIN=%s\nSHARE_SITE_URL=%s\nSHARE_SESSION_KEY=%s\nSHARE_MAIL_ROLE_ARN=%s\nSHARE_MAIL_FROM=%s\nSHARE_MAIL_FROM_NAME=%s\nRUST_LOG=info\n' \
     "$share_daemon_client" "$share_web_client" "$share_domain" "$share_workspace_domain" "$share_cookie_domain" "$share_member_domain" "$share_site_url" "$share_session_key" "$share_mail_role" "$share_mail_from" "$share_mail_from_name" > /etc/chauffeur-design-share.env
   printf 'SHARE_CONTACT=%s\nSHARE_TERMS_URL=%s\nSHARE_PRIVACY_URL=%s\n' "$share_contact" "$share_terms" "$share_privacy" >> /etc/chauffeur-design-share.env
+  if [[ -n "$share_public_client" ]]; then printf 'SHARE_GOOGLE_PUBLIC_CLIENT_ID=%s\n' "$share_public_client" >> /etc/chauffeur-design-share.env; fi
+  if [[ -n "$share_outside_storage" ]]; then printf 'SHARE_OUTSIDE_STORAGE_MB=%s\n' "$share_outside_storage" >> /etc/chauffeur-design-share.env; fi
+  if [[ -n "$share_outside_daily" ]]; then printf 'SHARE_OUTSIDE_INVITATIONS_PER_DAY=%s\n' "$share_outside_daily" >> /etc/chauffeur-design-share.env; fi
   chmod 0600 /etc/chauffeur-design-share.env
   cat > /etc/systemd/system/chauffeur-design-share.service <<SERVICE
 [Unit]

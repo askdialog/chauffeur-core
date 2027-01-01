@@ -30,7 +30,7 @@ export function isShared(state: AnyShareState | undefined): boolean {
 
 /** What the Share button's title says. */
 export function shareTitle(state: DesignShareState | undefined): string {
-  if (!isShared(state)) return "Share this design live with named colleagues (Google sign-in)";
+  if (!isShared(state)) return "Share this design by email";
   const viewers = state?.share?.viewers.length ?? 0;
   const who = viewers === 0 ? "nobody looking now" : viewers === 1 ? `${state?.share?.viewers[0]} is looking` : `${viewers} looking`;
   const named = state?.share?.reviewers.length ?? 0;

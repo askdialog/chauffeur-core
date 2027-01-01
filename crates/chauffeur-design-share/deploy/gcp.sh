@@ -25,7 +25,6 @@ project_id=${GCP_PROJECT:?Set GCP_PROJECT to the GCP project of the relay VM}
 region=${GCP_REGION:?Set GCP_REGION, the region of the relay VM}
 zone=${GCP_ZONE:-$region-a}
 vm=chauffeur-relay
-name=chauffeur-design-share
 host='^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}$'
 domain=${1:-${SHARE_DESIGN_HOST:-}}
 workspace_domain=${2:-${SHARE_WORKSPACE_HOST:-$domain}}
@@ -53,6 +52,21 @@ fi
 # account signs in with them.
 daemon_client=${SHARE_GOOGLE_DAEMON_CLIENT_ID:-}
 web_client=${SHARE_GOOGLE_WEB_CLIENT_ID:-}
+public_client=${SHARE_GOOGLE_PUBLIC_CLIENT_ID:-}
+outside_storage=${SHARE_OUTSIDE_STORAGE_MB:-}
+outside_daily=${SHARE_OUTSIDE_INVITATIONS_PER_DAY:-}
+if [[ -n "$public_client" && ! "$public_client" =~ ^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$ ]]; then
+  echo 'SHARE_GOOGLE_PUBLIC_CLIENT_ID must be a desktop OAuth client ID.' >&2
+  exit 1
+fi
+if [[ -n "$outside_storage" && ! "$outside_storage" =~ ^[1-9][0-9]{0,11}$ ]]; then
+  echo 'SHARE_OUTSIDE_STORAGE_MB must be a positive number of MiB.' >&2
+  exit 1
+fi
+if [[ -n "$outside_daily" && ! "$outside_daily" =~ ^([0-9]|[1-4][0-9]|50)$ ]]; then
+  echo 'SHARE_OUTSIDE_INVITATIONS_PER_DAY must be between 0 and 50.' >&2
+  exit 1
+fi
 for client in "$daemon_client" "$web_client"; do
   if [[ ! "$client" =~ ^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$ ]]; then
     echo 'Set SHARE_GOOGLE_DAEMON_CLIENT_ID and SHARE_GOOGLE_WEB_CLIENT_ID to OAuth client IDs (….apps.googleusercontent.com).' >&2
@@ -159,7 +173,7 @@ digest=$(gcloud artifacts docker images describe "$image" --format='value(image_
 
 # The relay VM's startup script reads these, at boot and when run again below.
 gcloud compute instances add-metadata "$vm" --zone="$zone" --project="$project_id" \
-  --metadata="chauffeur-share-domain=$domain,chauffeur-share-contact=$contact,chauffeur-share-terms-url=$terms_url,chauffeur-share-privacy-url=$privacy_url,chauffeur-share-workspace-domain=$workspace_domain,chauffeur-share-redirect-domain=$redirect_domain,chauffeur-share-cookie-domain=$cookie_domain,chauffeur-share-daemon-client-id=$daemon_client,chauffeur-share-web-client-id=$web_client,chauffeur-share-member-domain=$member_domain,chauffeur-share-site-url=$site_url,chauffeur-share-session-secret=$session_secret,chauffeur-share-image=$registry/design-share@$digest,chauffeur-share-mail-role-arn=$mail_role,chauffeur-share-mail-from=$mail_from,chauffeur-share-mail-from-name=$mail_from_name" \
+  --metadata="chauffeur-share-domain=$domain,chauffeur-share-google-public-client-id=$public_client,chauffeur-share-outside-storage-mb=$outside_storage,chauffeur-share-outside-invitations-per-day=$outside_daily,chauffeur-share-contact=$contact,chauffeur-share-terms-url=$terms_url,chauffeur-share-privacy-url=$privacy_url,chauffeur-share-workspace-domain=$workspace_domain,chauffeur-share-redirect-domain=$redirect_domain,chauffeur-share-cookie-domain=$cookie_domain,chauffeur-share-daemon-client-id=$daemon_client,chauffeur-share-web-client-id=$web_client,chauffeur-share-member-domain=$member_domain,chauffeur-share-site-url=$site_url,chauffeur-share-session-secret=$session_secret,chauffeur-share-image=$registry/design-share@$digest,chauffeur-share-mail-role-arn=$mail_role,chauffeur-share-mail-from=$mail_from,chauffeur-share-mail-from-name=$mail_from_name" \
   --metadata-from-file="startup-script=$root/relay/deploy/startup.sh"
 gcloud compute ssh "$vm" --zone="$zone" --project="$project_id" --tunnel-through-iap \
   --command='sudo google_metadata_script_runner startup'

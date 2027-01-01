@@ -372,6 +372,7 @@ impl Store {
             params![id, chat],
         )?;
         insert_events(&tx, id, chat, events)?;
+        self.check_workspace(&tx, id)?;
         tx.commit()?;
         Ok(())
     }
@@ -387,6 +388,7 @@ impl Store {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let kept = insert_events(&tx, id, chat, events)?;
+        self.check_workspace(&tx, id)?;
         tx.commit()?;
         Ok(kept)
     }
@@ -430,6 +432,7 @@ impl Store {
                 params![id, path],
             )?;
         }
+        self.check_workspace(&tx, id)?;
         tx.commit()?;
         Ok(())
     }

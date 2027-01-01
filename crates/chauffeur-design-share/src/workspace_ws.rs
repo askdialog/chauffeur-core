@@ -188,6 +188,10 @@ pub async fn daemon_socket(
                     break;
                 }
                 if let Err(error) = take(&service, &share_id, message) {
+                    if error.is::<crate::store::StorageFull>() {
+                        let _ = socket.send(text(&refused(crate::store::FULL.into()))).await;
+                        break;
+                    }
                     tracing::warn!(%error, share = share_id, "a daemon's push could not be kept");
                 }
                 if let Some(reason) = full() {

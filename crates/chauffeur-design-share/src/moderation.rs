@@ -14,6 +14,12 @@ use std::sync::Arc;
 
 #[derive(Default, clap::Args)]
 pub struct Policies {
+    /// Combined storage of non-member accounts in MiB. Unset means no shared limit.
+    #[arg(long, env = "SHARE_OUTSIDE_STORAGE_MB", value_parser = clap::value_parser!(u64).range(1..=999_999_999_999))]
+    pub outside_storage_mb: Option<u64>,
+    /// Lower the rolling 24-hour invitation limit for each non-member.
+    #[arg(long, env = "SHARE_OUTSIDE_INVITATIONS_PER_DAY", value_parser = clap::value_parser!(u32).range(0..=50))]
+    pub outside_invitations_per_day: Option<u32>,
     /// Where private reports go. Enables Report on open shares.
     #[arg(long, env = "SHARE_CONTACT")]
     pub contact: Option<String>,
@@ -194,6 +200,7 @@ mod tests {
             contact: Some("  ".into()),
             terms_url: Some("https://example.org/terms".into()),
             privacy_url: None,
+            ..Default::default()
         };
         settings.validate().unwrap();
         assert!(settings.contact.is_none());

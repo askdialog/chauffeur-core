@@ -41,7 +41,7 @@ impl Files {
             .then(|| self.root.join(share_id))
     }
 
-    fn file_path(&self, share_id: &str, file: &str) -> Option<PathBuf> {
+    pub(crate) fn file_path(&self, share_id: &str, file: &str) -> Option<PathBuf> {
         Some(self.share_dir(share_id)?.join(safe_relative(file)?))
     }
 
@@ -80,7 +80,7 @@ impl Files {
 
     /// The link preview's image (see docs/adr/design-link-previews.md): a dotfile of the share's
     /// folder, so that it goes with the share and is never listed nor served as a design file.
-    fn preview_path(&self, share_id: &str) -> Option<PathBuf> {
+    pub(crate) fn preview_path(&self, share_id: &str) -> Option<PathBuf> {
         Some(self.share_dir(share_id)?.join(PREVIEW_FILE))
     }
 

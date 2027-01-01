@@ -253,13 +253,20 @@ impl Service {
     }
 
     pub fn with_policies(
-        store: Store,
+        mut store: Store,
         files: Files,
         auth: Auth,
         config: Config,
         policies: Policies,
     ) -> Arc<Service> {
-        for share in store.uncounted_shares().unwrap_or_default() {
+        store.allowance = policies.outside_storage_mb.map(|mb| store::Allowance {
+            bytes: mb * MB,
+            member_suffix: config
+                .member_domain
+                .as_ref()
+                .map(|domain| format!("@{domain}")),
+        });
+        for share in store.shares_to_count().unwrap_or_default() {
             if let Err(error) = store.set_bytes(&share, files.bytes(&share)) {
                 tracing::warn!(%error, share, "what a share holds could not be counted");
             }
@@ -713,6 +720,9 @@ impl Service {
 
     /// Refuses one more share to an owner who is not a member and has many open.
     pub(crate) fn may_open(&self, owner: &str) -> Result<(), Reject> {
+        if self.store.outside_full(owner).map_err(internal)? {
+            return Err(Reject(StatusCode::INSUFFICIENT_STORAGE, store::FULL.into()));
+        }
         let (open, _) = self.store.open_shares(owner).map_err(internal)?;
         if self.member(owner) || open < MAX_OPEN_SHARES {
             return Ok(());
@@ -780,6 +790,10 @@ impl Service {
         let now = now_ms();
         let day = now.saturating_sub(DAY_MS);
         let member = self.member(&owner.email);
+        let daily = self
+            .policies
+            .outside_invitations_per_day
+            .unwrap_or(mail::INVITATIONS_A_DAY);
         let by_outsiders = |to: Option<&str>| {
             let domain = self.config.member_domain.as_deref();
             let sent = self.store.outside_invitations_since(domain, to, day);
@@ -790,7 +804,7 @@ impl Service {
         } else {
             let sent = self.store.invitations_since(&owner.email, day);
             Some(
-                mail::INVITATIONS_A_DAY
+                daily
                     .saturating_sub(sent.map_err(internal)?)
                     .min(mail::OUTSIDE_A_DAY.saturating_sub(by_outsiders(None)?)),
             )
@@ -826,7 +840,7 @@ impl Service {
                 "invitations held back"
             );
         }
-        Ok(sorted.notice())
+        Ok(sorted.notice(daily))
     }
 
     /// Writes to the share's reviewers not in `already` (mail.rs).
@@ -1164,12 +1178,13 @@ async fn put_file(
     if service.share(&id)?.stopped() {
         return Err(Reject(StatusCode::GONE, service.stopped_reason(&id)));
     }
-    service
-        .files
-        .write(&id, &path, &body)
-        .map_err(|reason| Reject(StatusCode::BAD_REQUEST, reason))?;
-    let held = service.files.bytes(&id);
-    service.store.set_bytes(&id, held).map_err(internal)?;
+    service.store.change_file(
+        &id,
+        &share.owner.email,
+        service.files.file_path(&id, &path),
+        body.len() as u64,
+        || service.files.write(&id, &path, &body),
+    )?;
     service.store.touch_push(&id, now_ms()).map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1179,13 +1194,14 @@ async fn delete_file(
     headers: HeaderMap,
     UrlPath((id, path)): UrlPath<(String, String)>,
 ) -> Result<StatusCode, Reject> {
-    let (_, _) = service.owned(&headers, &id).await?;
-    service
-        .files
-        .remove(&id, &path)
-        .map_err(|reason| Reject(StatusCode::BAD_REQUEST, reason))?;
-    let held = service.files.bytes(&id);
-    service.store.set_bytes(&id, held).map_err(internal)?;
+    let (_, share) = service.owned(&headers, &id).await?;
+    service.store.change_file(
+        &id,
+        &share.owner.email,
+        service.files.file_path(&id, &path),
+        0,
+        || service.files.remove(&id, &path),
+    )?;
     service.store.touch_push(&id, now_ms()).map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1463,10 +1479,13 @@ async fn put_preview(
         ));
     }
     let body = read(body, files::MAX_PREVIEW_BYTES).await?;
-    service
-        .files
-        .write_preview(&id, &body)
-        .map_err(|reason| Reject(StatusCode::BAD_REQUEST, reason))?;
+    service.store.change_file(
+        &id,
+        &share.owner.email,
+        service.files.preview_path(&id),
+        body.len() as u64,
+        || service.files.write_preview(&id, &body),
+    )?;
     Ok(StatusCode::NO_CONTENT)
 }
 

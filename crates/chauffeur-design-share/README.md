@@ -145,3 +145,14 @@ chauffeur-design-share unblock person@example.org
 ```
 
 The list is JSON Lines, newest first. Removal permanently stops one link. Blocking stops all of the account's links and ends all its reader sessions across hosts and devices. Unblocking restores neither. Sign out ends the reader's web sessions everywhere, including old cookies. Keep the same session key and database during upgrades. Open pages receive a refusal over their socket after a local change (the server checks for another SQLite writer every 100 ms). Disconnected devices must reconnect to learn of a change.
+
+## Serving two desktop editions
+
+Use the same service URL in both editions' shipped defaults (`[design_share] url`, with `link_urls` for the other hosts). Configure each edition's desktop Google sign-in in its existing Office settings, even if the Office extension is disabled. Leave the existing daemon and web client IDs in place. If the second edition uses a different desktop client, set `--google-public-client-id` (`SHARE_GOOGLE_PUBLIC_CLIENT_ID`) to that client ID on the service. Only the web client needs the page origins. Membership follows the configured member domain, independently of the desktop edition. A Google Workspace user can share with their own domain. A personal account invites addresses individually.
+
+Two optional settings also pass through the existing deployment script.
+
+- `--outside-storage-mb` (`SHARE_OUTSIDE_STORAGE_MB`, positive MiB) limits the combined content of all open shares outside the member domain. This uses the existing content measure of files including previews, stored chat events and note text. Replacements count at their new size. An upload or workspace update that would exceed the allowance is refused. At capacity a new outside share is refused. Stopping a share frees its allowance. Existing links remain readable even when the setting is lowered below current usage.
+- `--outside-invitations-per-day` (`SHARE_OUTSIDE_INVITATIONS_PER_DAY`, 0–50) lowers the rolling 24-hour invitation budget per outside owner across all kinds of share. The default stays 50. A held invitation leaves the link usable.
+
+Leave headroom for database overhead, comments, reports, temporary writes, the operating system and the relay. The allowance measures content, not filesystem allocation. SQLite can reuse pages after a stop without shrinking the database file. The service keeps its separate 2 GiB free-space check. The startup script runs the share container with 384 MiB of memory, 0.5 CPU and 128 processes. These limits contain resource use but heavy traffic can still delay shares or restart the container. Monitor free space, memory pressure and relay latency before increasing the allowance.

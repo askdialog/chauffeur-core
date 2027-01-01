@@ -13,6 +13,7 @@ use reqwest::StatusCode;
 use serde_json::json;
 
 struct Server {
+    service: Arc<Service>,
     _dir: tempfile::TempDir,
     base: String,
     sent: Arc<Mutex<Vec<Email>>>,
@@ -20,6 +21,14 @@ struct Server {
 }
 
 async fn server() -> Server {
+    with_limits(None, None).await
+}
+
+async fn limited() -> Server {
+    with_limits(Some(1), Some(1)).await
+}
+
+async fn with_limits(mb: Option<u64>, daily: Option<u32>) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let (db, files) = data_paths(dir.path());
     let sent = Arc::new(Mutex::new(Vec::new()));
@@ -41,6 +50,8 @@ async fn server() -> Server {
         },
         chauffeur_design_share::Policies {
             contact: Some("contact@example.org".into()),
+            outside_storage_mb: mb,
+            outside_invitations_per_day: daily,
             ..Default::default()
         },
     );
@@ -49,6 +60,7 @@ async fn server() -> Server {
     let router = service.router();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     Server {
+        service,
         _dir: dir,
         base,
         sent,
@@ -854,4 +866,158 @@ async fn a_viewer_can_report_a_workspace_without_comment_access() {
         report(json!({"reason":"other"})).await.unwrap().status(),
         204
     );
+}
+
+#[tokio::test]
+async fn outside_storage_is_shared_across_kinds_and_accounts_and_released_by_a_stop() {
+    let s = limited().await;
+    let first = "one@gmail.com";
+    let second = "two@gmail.com";
+    let member = "member@example.com";
+    let create =
+        |email: &'static str| s.share_as(email, json!({"reviewers":["guest@example.org"]}));
+    let share: ShareStatus = create(first).await.json().await.unwrap();
+    let put = |id: String, email: &str, n: usize| {
+        s.http
+            .put(format!("{}/v1/shares/{id}/files/page.html", s.base))
+            .header("authorization", format!("Bearer dev:{email}"))
+            .body(vec![42; n])
+            .send()
+    };
+    let mb = 1024 * 1024;
+    assert_eq!(
+        put(share.id.clone(), first, mb + 1).await.unwrap().status(),
+        507
+    );
+    assert_eq!(
+        put(share.id.clone(), first, mb - 5).await.unwrap().status(),
+        204
+    );
+    assert_eq!(
+        put(share.id.clone(), first, mb - 5).await.unwrap().status(),
+        204
+    );
+    let work: WorkspaceShareStatus = s
+        .http
+        .post(format!("{}/v1/workspace-shares", s.base))
+        .header("authorization", format!("Bearer dev:{second}"))
+        .json(&json!({"title":"Sample","guests":[]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let note = |text: &str| {
+        s.service.store.change_workspace_notes(
+            &work.id,
+            &[chauffeur_protocol::workspace_share::SharedNote {
+                path: "test.md".into(),
+                text: text.into(),
+                modified_ms: 1,
+            }],
+            &[],
+        )
+    };
+    assert!(note("123456").is_err());
+    assert!(
+        s.service
+            .store
+            .workspace_notes(&work.id)
+            .unwrap()
+            .is_empty()
+    );
+    note("12345").unwrap();
+    let denied = create(second).await;
+    assert_eq!(denied.status(), 507);
+    assert!(denied.text().await.unwrap().contains("shared storage"));
+    let team: ShareStatus = create(member).await.json().await.unwrap();
+    assert_eq!(put(team.id, member, mb + 1).await.unwrap().status(), 204);
+    s.http
+        .delete(format!("{}/v1/shares/{}", s.base, share.id))
+        .header("authorization", format!("Bearer dev:{first}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(create(second).await.status().is_success());
+}
+
+#[tokio::test]
+async fn a_lower_daily_invitation_limit_applies_to_one_outside_owner_only() {
+    let s = limited().await;
+    let named = json!({"reviewers":["first@example.org","second@example.org"]});
+    let share: ShareStatus = s
+        .share_as("one@gmail.com", named.clone())
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(s.sent().len(), 1);
+    assert!(share.notice.unwrap().contains("1 invitation"));
+    s.share_as("two@gmail.com", named.clone()).await;
+    assert_eq!(s.sent().len(), 1);
+    s.share_as("member@example.com", named).await;
+    assert_eq!(s.sent().len(), 2);
+}
+
+#[tokio::test]
+async fn simultaneous_uploads_cannot_both_take_the_last_space() {
+    let s = limited().await;
+    let upload = |email: &'static str| {
+        let s = &s;
+        async move {
+            let share: ShareStatus = s.share_as(email, json!({})).await.json().await.unwrap();
+            s.http
+                .put(format!("{}/v1/shares/{}/files/page.html", s.base, share.id))
+                .header("authorization", format!("Bearer dev:{email}"))
+                .body(vec![42; 700_000])
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    let (a, b) = tokio::join!(upload("first@gmail.com"), upload("second@gmail.com"));
+    assert!(matches!((a, b), (204, 507) | (507, 204)));
+}
+
+#[test]
+fn enabling_the_allowance_recounts_existing_files_including_previews() {
+    use chauffeur_design_share::{Identity, Policies};
+    let dir = tempfile::tempdir().unwrap();
+    let (db, files) = data_paths(dir.path());
+    let store = Store::open(&db).unwrap();
+    let owner = Identity::new("one@gmail.com", None).author();
+    store
+        .create_share("ab", &owner, "Sample", &[], None, 1)
+        .unwrap();
+    files.write("ab", "page.html", b"old").unwrap();
+    store.set_bytes("ab", 3).unwrap();
+    files.write_preview("ab", b"\x89PNG\r\n\x1a\n").unwrap();
+    let size = files.bytes("ab");
+    let service = Service::with_policies(
+        store,
+        files,
+        Auth::InsecureDev,
+        Config {
+            public_url: "https://share.example".into(),
+            workspace_url: None,
+            cookie_domain: None,
+            member_domain: Some("example.com".into()),
+            site_url: None,
+            session_key: None,
+            web_client_id: None,
+            web_dir: None,
+            secure_cookies: false,
+            mailer: Mailer::Off,
+        },
+        Policies {
+            outside_storage_mb: Some(1),
+            ..Default::default()
+        },
+    );
+    assert_eq!(service.store.bytes("ab").unwrap(), size);
 }

@@ -33,6 +33,9 @@ struct Args {
     public_url: Option<String>,
     #[command(flatten)]
     policies: chauffeur_design_share::Policies,
+    /// Another desktop edition's OAuth client on this service.
+    #[arg(long, env = "SHARE_GOOGLE_PUBLIC_CLIENT_ID")]
+    google_public_client_id: Option<String>,
     #[command(subcommand)]
     command: Option<chauffeur_design_share::store::Command>,
     /// Where guests open workspace shares, as the links are written (`https://share.example.com`);
@@ -111,7 +114,9 @@ async fn main() -> anyhow::Result<()> {
         }
         (_, _, true) => Auth::InsecureDev,
         (Some(daemon), Some(web), false) => {
-            Auth::Google(google::Verifier::new(vec![daemon.clone(), web.clone()]))
+            let clients =
+                desktop_and_web_clients(daemon, web, args.google_public_client_id.as_deref());
+            Auth::Google(google::Verifier::new(clients))
         }
         _ => bail!(
             "Pass --google-daemon-client-id and --google-web-client-id (or SHARE_GOOGLE_DAEMON_CLIENT_ID and SHARE_GOOGLE_WEB_CLIENT_ID), or --insecure-dev on loopback"
@@ -185,4 +190,34 @@ async fn main() -> anyhow::Result<()> {
     service.watch_digests();
     axum::serve(listener, service.router()).await?;
     Ok(())
+}
+
+fn desktop_and_web_clients(desktop: &str, web: &str, public: Option<&str>) -> Vec<String> {
+    let mut clients = vec![desktop.to_string(), web.to_string()];
+    if let Some(client) = public.map(str::trim).filter(|s| !s.is_empty()) {
+        clients.push(client.to_string());
+    }
+    clients
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn both_desktop_clients_are_accepted_alongside_the_page() {
+        assert_eq!(
+            desktop_and_web_clients("desktop", "web", None),
+            ["desktop", "web"]
+        );
+        assert_eq!(
+            desktop_and_web_clients("desktop", "web", Some("public")),
+            ["desktop", "web", "public"]
+        );
+        for (flag, value) in [
+            ("--outside-storage-mb", "0"),
+            ("--outside-invitations-per-day", "51"),
+        ] {
+            assert!(Args::try_parse_from(["service", flag, value]).is_err());
+        }
+    }
 }
