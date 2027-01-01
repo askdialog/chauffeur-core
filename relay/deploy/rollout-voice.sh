@@ -48,6 +48,10 @@ assert m['chauffeur-relay-domain'] == domain, 'Unexpected relay address'
 assert m['chauffeur-relay-secret'] == admin_secret, 'Unexpected operator secret'
 assert m.get('chauffeur-voice-secret', '') in ('', voice_secret), 'Unexpected voice secret'
 assert m.get('startup-script'), 'Missing original startup script'
+startup = (root / 'startup.sh').read_text()
+for key, value in m.items():
+    if key.startswith('chauffeur-share-') and value and key not in startup:
+        raise SystemExit(f'Startup script does not read {key}')
 (root / 'old-startup.sh').write_text(m['startup-script'])
 (root / 'old-voice-secret').write_text(m.get('chauffeur-voice-secret', ''))
 PY
