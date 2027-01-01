@@ -14,6 +14,7 @@ import type {
   ContextUsage,
   ConflictingPr,
   MergedPr,
+  ReleasedPrs,
   EventEnvelope,
   JsonValue,
   NoticeLevel,
@@ -54,6 +55,8 @@ export type UserItem = Base & {
   mergedPr?: MergedPr;
   /** The pull requests Chauffeur saw start conflicting, told to the chat that opened them. */
   conflictingPrs?: ConflictingPr[];
+  /** The release that holds pull requests of the chat's workspace, or of a child of it, told once it ended. */
+  releasedPrs?: ReleasedPrs;
   /** The question it answers, whose agent a restart had stopped: the answers read on the question (`shownItems`). */
   answersTo?: string;
 };
@@ -346,6 +349,7 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
         ...(event.delegated_answer ? { delegatedAnswer: event.delegated_answer } : {}),
         ...(event.merged_pr ? { mergedPr: event.merged_pr } : {}),
         ...(event.conflicting_prs ? { conflictingPrs: event.conflicting_prs } : {}),
+        ...(event.released_prs ? { releasedPrs: event.released_prs } : {}),
         ...(event.answers_to ? { answersTo: event.answers_to } : {}),
       });
 
@@ -1180,7 +1184,14 @@ export function delegatedAgent(item: Pick<ToolItem, "input">, chat: ChatInfo | n
 
 /** A message of the user's own: not a guest's suggestion, nor one Chauffeur sent the agent. */
 export const isWrittenByUser = (item: ChatItem): item is UserItem =>
-  item.kind === "user" && item.depth === 0 && !item.suggestedBy && !item.delegatedAnswer && !item.mergedPr && !item.conflictingPrs && !item.answersTo;
+  item.kind === "user" &&
+  item.depth === 0 &&
+  !item.suggestedBy &&
+  !item.delegatedAnswer &&
+  !item.mergedPr &&
+  !item.conflictingPrs &&
+  !item.releasedPrs &&
+  !item.answersTo;
 
 /** The questions and their answers, in a message that says to the agent first why it gets them now. */
 function answersOf(text: string): string {

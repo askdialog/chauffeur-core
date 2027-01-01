@@ -2,7 +2,7 @@
 //! requests was merged, so that neither waits for the user to announce it. A merge is told once,
 //! when a whole read finds merged a pull request the previous one found in another state: a
 //! workspace first read with its pull request already merged tells nothing, nor is an agent told of
-//! the merge it made (`made`). Reads happen while the app shows the workspaces, so a merge made
+//! the merge it made (`did`). Reads happen while the app shows the workspaces, so a merge made
 //! while it was closed is told once it opens again.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -140,6 +140,25 @@ pub fn on_read(
                 return;
             }
         };
+        let of_another = |pr: &PrInfo| {
+            let mut others = prs.iter().filter(|other| other.repo != pr.repo);
+            others.any(|other| other.number == pr.number)
+        };
+        let merged: Vec<Merge> = prs
+            .iter()
+            .zip(merged_at)
+            .filter(|(pr, _)| newly_merged(before.as_ref(), pr))
+            .map(|(pr, at)| Merge {
+                pr: pr.clone(),
+                at: at.as_deref().and_then(moment),
+                twin: of_another(pr),
+            })
+            .collect();
+        // Before they are recorded as merged, and no longer new to a daemon that started again.
+        let its = merged.iter().map(|merge| &merge.pr);
+        if let Err(error) = crate::released_prs::follow(daemon, workspace, its) {
+            tracing::warn!(%error, workspace, "could not follow merged pull requests until their release");
+        }
         let now = states(prs);
         if before.as_ref() != Some(&now) {
             let value = serde_json::to_string(&now).expect("states serialize");
@@ -148,19 +167,7 @@ pub fn on_read(
                 return;
             }
         }
-        let of_another = |pr: &PrInfo| {
-            let mut others = prs.iter().filter(|other| other.repo != pr.repo);
-            others.any(|other| other.number == pr.number)
-        };
-        prs.iter()
-            .zip(merged_at)
-            .filter(|(pr, _)| newly_merged(before.as_ref(), pr))
-            .map(|(pr, at)| Merge {
-                pr: pr.clone(),
-                at: at.as_deref().and_then(moment),
-                twin: of_another(pr),
-            })
-            .collect::<Vec<_>>()
+        merged
     };
     if merged.is_empty() {
         return;
@@ -227,52 +234,98 @@ async fn send(
     notice: &MergedPr,
     (at, its): (Option<DateTime<Utc>>, &Named<'_>),
 ) {
+    let made = |chat: &str| match at {
+        Some(at) => did(d, chat, "merge", at, |tool, input| {
+            its.merged_by(tool, input)
+        }),
+        None => Ok(false),
+    };
+    tell_chat(d, workspace, &text, Sender::MergedPr(notice.clone()), made).await;
+}
+
+/// Tells the coding chat last active of a workspace what happened to its pull requests, unless that
+/// is its own agent's doing. Whether it has nothing left to be told: false when the message could
+/// not even be left in the chat.
+pub(crate) async fn tell_chat(
+    d: &Arc<Daemon>,
+    workspace: &WorkspaceRow,
+    text: &str,
+    from: Sender,
+    is_its_own: impl FnOnce(&str) -> Result<bool>,
+) -> bool {
     if workspace.state != WorkspaceState::Ready {
-        return;
+        return true;
     }
     let chats = match d.chats.list(&workspace.id, false) {
         Ok(chats) => chats,
         Err(error) => {
-            tracing::warn!(%error, workspace = workspace.id, "could not list the chats to tell of a merge");
-            return;
+            tracing::warn!(%error, workspace = workspace.id, "could not list the chats to tell of a pull request");
+            return false;
         }
     };
     let Some(chat) = listeners(chats).into_iter().next() else {
-        return;
+        return true;
     };
-    match at.map(|at| made(d, &chat.id, its, at)) {
-        Some(Ok(true)) => return,
-        Some(Err(error)) => {
-            tracing::warn!(%error, chat = chat.id, "could not tell whether a chat made a merge")
+    match is_its_own(&chat.id) {
+        Ok(true) => return true,
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(%error, chat = chat.id, "could not tell whether a chat's agent did it itself")
         }
-        _ => {}
     }
-    let from = Sender::MergedPr(notice.clone());
-    if let Err(error) = d
+    let before = last_message(d, &chat.id);
+    let sent = d
         .chats
-        .send_from(&chat.id, &text, &[], SendMode::Steer, from)
-        .await
-    {
-        tracing::warn!(%error, chat = chat.id, "could not tell a chat that a pull request was merged");
-    }
+        .send_from(&chat.id, text, &[], SendMode::Steer, from);
+    let Err(error) = sent.await else {
+        return true;
+    };
+    tracing::warn!(%error, chat = chat.id, "could not tell a chat what happened to its pull requests");
+    is_kept(d, &chat.id, before, text)
+}
+
+/// The last message of a chat, by its place in the log.
+pub(crate) fn last_message(d: &Daemon, chat: &str) -> Option<i64> {
+    let last = d.store.last_events_of_type(chat, "user_message", 1).ok()?;
+    last.first()?.seq
+}
+
+/// Whether a message that failed to be sent was left in its chat all the same, after the one that
+/// was the last `before`: an agent that could not start leaves it there, with the reason.
+pub(crate) fn is_kept(d: &Daemon, chat: &str, before: Option<i64>, text: &str) -> bool {
+    let last = d.store.last_events_of_type(chat, "user_message", 5);
+    last.unwrap_or_default().into_iter().any(|message| {
+        let said = matches!(
+            &message.event,
+            Event::Chat { event: ChatEvent::UserMessage { text: said, .. }, .. } if said == text
+        );
+        said && message.seq > before
+    })
 }
 
 /// By how much the forge's clock and this machine's may differ.
 const CLOCKS: TimeDelta = TimeDelta::seconds(2);
 
-/// How long after its start a command may merge a pull request: with nothing to wait for first, then
-/// with something, the checks. Later than the former, its merge failed and it went on.
-const AT_ONCE: TimeDelta = TimeDelta::minutes(1);
-const LONGEST: TimeDelta = TimeDelta::hours(3);
+/// How long after its start a command may do what it is for (a merge, a release): with nothing to
+/// wait for first, then with something, the checks. Later than the former, it failed at it and went on.
+pub(crate) const AT_ONCE: TimeDelta = TimeDelta::minutes(1);
+pub(crate) const LONGEST: TimeDelta = TimeDelta::hours(3);
 
-/// Whether a command of a chat's agent surely made a merge: it merges that pull request, and was
-/// running at `at`, when the merge was made. In doubt it did not, and the agent is told: one that
-/// waits for a merge nobody announces waits forever.
-fn made(d: &Daemon, chat: &str, its: &Named, at: DateTime<Utc>) -> Result<bool> {
+/// Whether a command of a chat's agent surely did what happened at `at`: it was running then, and
+/// does it `within` that long of its start, none when it is for something else. Its call holds
+/// `word`. In doubt it did not, and the agent is told: one that waits for what nobody announces
+/// waits forever.
+pub(crate) fn did(
+    d: &Daemon,
+    chat: &str,
+    word: &str,
+    at: DateTime<Utc>,
+    within: impl Fn(&str, &Value) -> Option<TimeDelta>,
+) -> Result<bool> {
     let since = (at - LONGEST).to_rfc3339_opts(SecondsFormat::Millis, true);
     let calls = d
         .store
-        .events_since_holding(chat, "tool_call", "merge", &since)?;
+        .events_since_holding(chat, "tool_call", word, &since)?;
     for call in calls {
         let (began, after) = (moment(&call.ts), call.seq.unwrap_or(0));
         if let Some(began) = began
@@ -283,7 +336,7 @@ fn made(d: &Daemon, chat: &str, its: &Named, at: DateTime<Utc>) -> Result<bool> 
                 // A subagent's: the agent hears of it from its report.
                 parent_tool_use_id: None,
             }) = of_chat(call)
-            && let Some(within) = its.merged_by(&name, &input)
+            && let Some(within) = within(&name, &input)
             && (began - CLOCKS..=began + within).contains(&at)
             && ran_at(d, chat, &tool_use_id, after, at)?
         {
@@ -339,6 +392,14 @@ fn moment(at: &str) -> Option<DateTime<Utc>> {
     Some(DateTime::parse_from_rfc3339(at).ok()?.to_utc())
 }
 
+/// Whether a command waits for something, given what it does first.
+pub(crate) fn waits(first: &str) -> bool {
+    static WAITS: OnceLock<Regex> = OnceLock::new();
+    let waits = || Regex::new(r"--watch\b|\b(?:sleep|wait|until|while|for)\b");
+    let waits = WAITS.get_or_init(|| waits().expect("a valid pattern"));
+    waits.is_match(first)
+}
+
 /// A pull request as a command names it.
 struct Named<'a> {
     number: u64,
@@ -353,14 +414,12 @@ impl Named<'_> {
     fn merged_by(&self, tool: &str, input: &Value) -> Option<TimeDelta> {
         let pattern = |text: &str| Regex::new(text).expect("a valid pattern");
         static MERGE: OnceLock<Regex> = OnceLock::new();
-        static WAITS: OnceLock<Regex> = OnceLock::new();
         static VARIABLE: OnceLock<Regex> = OnceLock::new();
         let merge = MERGE.get_or_init(|| {
             pattern(
                 r"(?i)(?:\b[pm]r merge\b|(\bmerge[\w-]*\.(?:sh|py|rb|m?[jt]s)\b))([^\n;|&]*)|/(?:pulls|merge_requests)/([^/\s]+)/merge\b",
             )
         });
-        let waits = WAITS.get_or_init(|| pattern(r"--watch\b|\b(?:sleep|wait|until|while|for)\b"));
         let variable = VARIABLE.get_or_init(|| pattern(r"\$\{?(\w+)"));
         let Some(command) = input["command"].as_str() else {
             let made =
@@ -380,7 +439,7 @@ impl Named<'_> {
                 return None;
             }
             let before = &command[..merge.get(0)?.start()];
-            let within = match merge.get(1).is_some() || waits.is_match(before) {
+            let within = match merge.get(1).is_some() || waits(before) {
                 true => LONGEST,
                 false => AT_ONCE,
             };

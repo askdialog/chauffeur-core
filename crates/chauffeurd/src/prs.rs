@@ -3,6 +3,7 @@
 //! the other.
 
 mod open;
+pub(crate) mod releases;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};

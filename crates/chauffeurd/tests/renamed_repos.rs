@@ -600,6 +600,7 @@ async fn what_the_daemon_keeps_by_a_repo_s_name_follows_it() {
         INSERT INTO routine_suggestions VALUES ('s', '', NULL, '{0}', '');
         INSERT INTO kv (key, value) VALUES ('memory_pass.last.shop-api', '1'), ('extension.x', '["shop-api"]'),
           ('merged_prs.states.w', '{{"shop-api#7":"OPEN"}}'), ('pr_conflicts.clear.w', '["shop-api#7","shop-api-v2#7"]'),
+          ('released_prs.waiting.w', '{{"shop-api#7":{{"since":"2026-12-31"}}}}'),
           ('claudecode_branch:shop-api' || char(10) || 'x', '2'), ('claudecode_branch:shop-api-v2' || char(10) || 'x', '3'),
           ('local-settings-notice:w:shop-api', 'shop-api: /c/shop-api/x applies, off with [repos.shop-api]');
         INSERT INTO routines (id, workspace_id, state, version, created_at) SELECT 'r', id, 'draft', 1, '' FROM workspaces;
@@ -652,6 +653,7 @@ async fn what_the_daemon_keeps_by_a_repo_s_name_follows_it() {
         r#"pr_conflicts.clear.w=["shop-data#7","shop-api-v2#7"]"#,
         "local-settings-notice:w:shop-data=shop-data: /c/shop-api/x applies, off with [repos.shop-data]",
         r#"merged_prs.states.w={"shop-data#7":"OPEN"}"#,
+        r#"released_prs.waiting.w={"shop-data#7":{"since":"2026-12-31"}}"#,
     ];
     assert_eq!(kept(records), renamed);
     // What comes under the old name later follows at the next listing.

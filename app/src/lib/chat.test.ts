@@ -1226,3 +1226,23 @@ test("a conflict Chauffeur told the agent is none of the user's messages", () =>
   expect(view.items.filter(isWrittenByUser).map((item) => item.text)).toEqual(["mine"]);
   expect(interruptedMessage(view.items)).toBeNull();
 });
+
+test("a release Chauffeur told the agent is none of the user's messages", () => {
+  const released = {
+    repo: "api",
+    tag: "1.2.0",
+    url: "https://example.com/releases/1.2.0",
+    outcome: "passed" as const,
+    prs: [{ workspace: "w1", repo: "api", number: 42, url: "https://example.com/pull/42" }],
+  };
+  const view = buildChatView([
+    p({ type: "user_message", text: "mine", queued: false }),
+    p({ type: "turn_ended", outcome: "success", duration_ms: 1, cost_usd: null, context_tokens: null, error: null }),
+    p({ type: "user_message", text: "Chauffeur: release 1.2.0 of api was published…", queued: false, released_prs: released }),
+    p({ type: "turn_started" }),
+  ]);
+  const users = view.items.filter((item): item is UserItem => item.kind === "user");
+  expect(users.map((u) => u.releasedPrs ?? null)).toEqual([null, released]);
+  expect(view.items.filter(isWrittenByUser).map((item) => item.text)).toEqual(["mine"]);
+  expect(interruptedMessage(view.items)).toBeNull();
+});

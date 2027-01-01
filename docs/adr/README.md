@@ -272,3 +272,4 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [A design chat looks at its screens in Chauffeur's browser, whatever the setting](design-chats-look-at-their-screens-in-chauffeurs-browser.md) | 2026-12-31 | accepted |
 | [The memory of a repo is read by another agent when its own refuses to](memory-read-by-another-agent.md) | 2026-12-31 | accepted |
 | [What a share holds, and what its guests read](what-a-share-holds-and-shows.md) | 2026-12-31 | accepted |
+| [An agent is told once its work is released](agents-told-of-releases.md) | 2027-01-01 | accepted |

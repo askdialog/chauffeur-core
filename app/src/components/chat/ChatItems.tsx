@@ -437,6 +437,15 @@ function UserBubble({ item }: { item: UserItem }) {
             Sent by Chauffeur: {item.conflictingPrs.map((pr) => `${pr.repo} #${pr.number}`).join(", ")} in conflict
           </div>
         )}
+        {item.releasedPrs && (
+          <div
+            className="mt-1 text-right text-[11px] text-muted"
+            title="This release holds pull requests of this workspace: Chauffeur told the agent once what it started had ended"
+            data-testid="released-prs"
+          >
+            Sent by Chauffeur: {item.releasedPrs.repo} {item.releasedPrs.tag} {item.releasedPrs.outcome === "failed" ? "released, with a failure" : "released"}
+          </div>
+        )}
         {item.answersTo && (
           <div className="mt-1 text-right text-[11px] text-muted" title="A restart had stopped the agent since it asked" data-testid="answers-to">
             Your answer to the question above

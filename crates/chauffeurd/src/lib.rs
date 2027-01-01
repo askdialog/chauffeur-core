@@ -103,6 +103,7 @@ pub mod prs;
 pub mod relay;
 pub mod relay_events;
 pub mod relay_ports;
+pub mod released_prs;
 pub mod remote;
 pub mod repos;
 pub mod resource_snapshot;
@@ -217,6 +218,8 @@ pub struct Daemon {
     pub gitlab: gitlab::Gitlab,
     /// What was last read of the workspaces' pull requests.
     pub pr_reads: prs::Reads,
+    /// What was last read of the releases that may hold them.
+    pub releases: released_prs::Looks,
     /// Search of every workspace, by keywords and by meaning.
     pub search: search::Search,
     pub usage: usage::Usage,
@@ -310,6 +313,7 @@ impl Daemon {
             github: github::Github::new(weak.clone()),
             gitlab: gitlab::Gitlab::new(weak.clone()),
             pr_reads: prs::Reads::default(),
+            releases: released_prs::Looks::default(),
             usage: usage::Usage::default(),
             updates: update::Updates::new(),
             shares: Arc::new(share::Shares::new(

@@ -1372,12 +1372,14 @@ methods! {
         PrChecks(PrChecksParams) -> PrChecksResult,
         /// Every ready workspace's pull requests, for the sidebar: GitHub is asked once for all the
         /// open ones, and a workspace is read again only when one of its PRs changed, opened,
-        /// merged or closed, or after a few minutes.
+        /// merged or closed, or after a few minutes. What was found merged is then looked for in the
+        /// latest releases, every other minute.
         #[serde(rename = "pr.overview")]
         #[access(User)]
         #[relay(Read)]
         PrOverview(EmptyParams) -> PrOverviewResult,
-        /// Check known open pull requests for merges while the sidebar hides PR status.
+        /// Check known open pull requests for merges, and the latest releases for those merged, while
+        /// the sidebar hides PR status.
         #[serde(rename = "pr.check_merges")]
         #[access(User)]
         #[relay(Read)]
