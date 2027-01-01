@@ -50,6 +50,7 @@ pub mod deck;
 pub mod deck_export;
 pub mod design;
 pub mod design_export;
+pub mod dictation;
 pub mod diff;
 pub mod downloads;
 pub mod envreload;
@@ -58,6 +59,7 @@ pub mod error_reports;
 pub mod events;
 pub mod explore_tmp;
 pub mod extensions;
+pub mod fetch;
 pub mod file_comments;
 pub mod files;
 pub mod find_routines;
@@ -214,6 +216,8 @@ pub struct Daemon {
     pub codex_cli: codex_cli::CodexCli,
     /// Ollama, which serves the local models (story 52).
     pub ollama: ollama::Ollama,
+    /// What writes down what the user says.
+    pub dictation: dictation::Dictation,
     /// GitHub through `gh`, Chauffeur's own when the user has none.
     pub github: github::Github,
     pub gitlab: gitlab::Gitlab,
@@ -311,6 +315,7 @@ impl Daemon {
             models: models::ModelCatalog::default(),
             codex_cli: codex_cli::CodexCli::default(),
             ollama: ollama::Ollama::new(weak.clone()),
+            dictation: dictation::Dictation::new(weak.clone()),
             github: github::Github::new(weak.clone()),
             gitlab: gitlab::Gitlab::new(weak.clone()),
             pr_reads: prs::Reads::default(),

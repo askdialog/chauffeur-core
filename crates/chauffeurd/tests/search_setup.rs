@@ -2,11 +2,11 @@
 //! machine without Ollama: a fake one (fixtures/ollama.py), its release served from here.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use chauffeur_protocol::client::{
@@ -17,6 +17,11 @@ use chauffeurd::ollama::{Release, VERSION};
 use chauffeurd::{Daemon, paths::Paths, rpc};
 use serde_json::{Value, json};
 use sha2::Digest;
+
+use site::Served;
+
+#[path = "fixtures/site.rs"]
+mod site;
 
 /// What embeddinggemma takes to download, as the daemon says it, and its weights alone, as the fake
 /// Ollama gives them.
@@ -56,7 +61,9 @@ fn fixture(port: u16) -> Fixture {
         size: archive.len() as u64,
         zstd: false,
     };
-    let (releases, served) = serve(archive);
+    let site = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let releases = format!("http://{}", site.local_addr().unwrap());
+    let served = site::serve(site, move |_| archive.clone());
     let address = format!("127.0.0.1:{port}");
     let daemon = open(&root, &address, &releases, &release);
     let store = rusqlite::Connection::open(&daemon.paths.db).unwrap();
@@ -123,58 +130,6 @@ fn archive(root: &Path) -> Vec<u8> {
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     gz.write_all(&tar.into_inner().unwrap()).unwrap();
     gz.finish().unwrap()
-}
-
-/// What GitHub's stand-in gave of the archive.
-#[derive(Default)]
-struct Served {
-    downloads: AtomicUsize,
-    bytes: AtomicUsize,
-    /// Closes the next download halfway.
-    cuts: AtomicBool,
-}
-
-/// Serves `archive` at every address, from where it is asked, as GitHub does.
-fn serve(archive: Vec<u8>) -> (String, Arc<Served>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    let served = Arc::new(Served::default());
-    let counts = served.clone();
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let lines = BufReader::new(stream.try_clone().unwrap()).lines();
-            let asked: Vec<String> = lines
-                .map_while(Result::ok)
-                .take_while(|line| !line.is_empty())
-                .collect();
-            let from = asked.iter().find_map(|line| {
-                line.strip_prefix("range: bytes=")?
-                    .strip_suffix('-')?
-                    .parse()
-                    .ok()
-            });
-            let body = match asked.first() {
-                Some(request) if request.starts_with("GET") => &archive[from.unwrap_or(0)..],
-                _ => &[],
-            };
-            let length = body.len();
-            let _ = write!(
-                stream,
-                "HTTP/1.1 206 Partial Content\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
-            );
-            let given = if counts.cuts.swap(false, Ordering::SeqCst) {
-                length / 2
-            } else {
-                length
-            };
-            let _ = stream.write_all(&body[..given]);
-            counts
-                .downloads
-                .fetch_add((length > 0) as usize, Ordering::SeqCst);
-            counts.bytes.fetch_add(given, Ordering::SeqCst);
-        }
-    });
-    (address, served)
 }
 
 /// Stopped with the test.

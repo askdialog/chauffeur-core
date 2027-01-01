@@ -20,6 +20,22 @@ retains its original license and attribution.
   [licenses of the packages its bundles inline](sidecar/licenses/playwright-core-bundled-LICENSES.txt),
   are retained alongside the license. Upgrading it must update these files.
 
+## Downloaded when the user asks for it
+
+Chauffeur does not ship these: its daemon downloads them from where they are published, for
+dictation, once the user asks for it (`crates/chauffeurd/src/dictation.rs`).
+
+- **Parakeet TDT 0.6B v3** — the speech model, by NVIDIA
+  ([nvidia/parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)), licensed
+  under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It is used in the
+  [conversion](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8) the
+  sherpa-onnx project publishes under the same license: exported to ONNX, its weights reduced to
+  8 bits. The app names the model, NVIDIA and the license where dictation is turned on.
+- **sherpa-onnx** `2.0.4` — the program that runs it
+  ([k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)), licensed under Apache-2.0, with
+  **ONNX Runtime** ([microsoft/onnxruntime](https://github.com/microsoft/onnxruntime)), Copyright
+  Microsoft Corporation, licensed under MIT.
+
 ## Dependencies and external tools
 
 Rust and JavaScript dependencies retain their own licenses. The lockfiles record the versions

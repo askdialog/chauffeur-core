@@ -405,6 +405,24 @@ mod tests {
     }
 
     #[test]
+    fn a_dictation_is_the_user_s_and_stays_on_this_computer() {
+        for (method, params) in [
+            ("dictation.status", json!({})),
+            ("dictation.download", json!({})),
+            ("dictation.remove", json!({})),
+            ("dictation.transcribe", json!({ "audio": "" })),
+        ] {
+            let call = call(method, params);
+            assert!(check(Access::Token, &call).is_ok(), "{method}");
+            assert!(check(Access::Private, &call).is_ok(), "{method}");
+            assert!(check(Access::Agent, &call).is_err(), "{method}");
+            assert!(check(Access::Office, &call).is_err(), "{method}");
+            assert_eq!(call.method().relay(), Relay::Local, "{method}");
+            assert!(!call.method().phone(), "{method}");
+        }
+    }
+
+    #[test]
     fn saved_prompts_are_never_relayed_nor_offered_to_the_phone() {
         for method in [
             ClientMethod::PromptsList,
