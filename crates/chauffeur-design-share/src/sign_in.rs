@@ -57,9 +57,31 @@ impl Service {
         owner: &CommentAuthor,
         title: &str,
         page: &str,
+        invited: bool,
     ) -> Result<(), Reject> {
         let _counting = self.mail_count.lock().unwrap();
         let now = now_ms();
+        let day = now.saturating_sub(crate::DAY_MS);
+        if !self.member(&owner.email)
+            && (self
+                .store
+                .owner_links_since(&owner.email, day)
+                .map_err(internal)?
+                >= 30
+                || self
+                    .store
+                    .outside_invitations_since(self.config.member_domain.as_deref(), None, day)
+                    .map_err(internal)?
+                    >= mail::OUTSIDE_A_DAY)
+        {
+            return Err(Reject(
+                StatusCode::TOO_MANY_REQUESTS,
+                "The daily limit for sign-in links has been reached. Try again tomorrow.".into(),
+            ));
+        }
+        if !invited {
+            return Ok(());
+        }
         if self.store.blocked(email).map_err(internal)?
             || self.store.account(email).map_err(internal)?.1
         {
@@ -72,24 +94,6 @@ impl Service {
             .map_err(internal)?;
         if sent >= SIGN_IN_LINKS_AN_HOUR {
             tracing::info!(to = email, "no sign-in link: the hour's are sent");
-            return Ok(());
-        }
-        let day = now.saturating_sub(crate::DAY_MS);
-        if !self.member(&owner.email)
-            && (self
-                .store
-                .invitations_since(&owner.email, day)
-                .map_err(internal)?
-                >= self
-                    .policies
-                    .outside_invitations_per_day
-                    .unwrap_or(mail::INVITATIONS_A_DAY)
-                || self
-                    .store
-                    .outside_invitations_since(self.config.member_domain.as_deref(), None, day)
-                    .map_err(internal)?
-                    >= mail::OUTSIDE_A_DAY)
-        {
             return Ok(());
         }
         let token = random_hex(32);
@@ -167,14 +171,19 @@ pub(crate) async fn design_link(
     )?;
     if let Ok(share) = service.share(&id)
         && !share.stopped()
-        && share.named(&email)
     {
         let page = match params.mobile_auth {
             Some(_) => service.review_url(&share),
             None => service.share_url(&share),
         };
         let page = format!("{page}{target_query}");
-        service.send_sign_in_link(&email, &share.owner, &share.title, &page)?;
+        service.send_sign_in_link(
+            &email,
+            &share.owner,
+            &share.title,
+            &page,
+            share.named(&email),
+        )?;
     }
     Ok(on_its_way())
 }
@@ -187,10 +196,15 @@ pub(crate) async fn workspace_link(
     let email = address(&params.email)?;
     if let Ok(share) = service.workspace_share(&id)
         && !share.stopped()
-        && share.guests.iter().any(|g| g.email == email)
     {
         let page = format!("{}/w/{}", service.workspace_url(), share.id);
-        service.send_sign_in_link(&email, &share.owner, &share.title, &page)?;
+        service.send_sign_in_link(
+            &email,
+            &share.owner,
+            &share.title,
+            &page,
+            share.guests.iter().any(|g| g.email == email),
+        )?;
     }
     Ok(on_its_way())
 }

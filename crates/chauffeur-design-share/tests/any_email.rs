@@ -964,7 +964,23 @@ async fn a_lower_daily_invitation_limit_applies_to_one_outside_owner_only() {
             .status()
             .is_success()
     );
-    assert!(s.sent().is_empty());
+    assert_eq!(s.sent().len(), 1);
+    for _ in 1..30 {
+        s.service
+            .store
+            .log_email(
+                chauffeur_design_share::store::EmailKind::SignInLink,
+                Some("one@gmail.com"),
+                "other@example.org",
+                chauffeur_design_share::now_ms(),
+            )
+            .unwrap();
+    }
+    for email in ["first@example.org", "unknown@example.org"] {
+        let response = s.ask_link(&share.id, email).await;
+        assert_eq!(response.status(), 429);
+        assert!(response.text().await.unwrap().contains("daily limit"));
+    }
     s.share_as("two@gmail.com", named.clone()).await;
     assert_eq!(s.sent().len(), 1);
     s.share_as("member@example.com", named).await;

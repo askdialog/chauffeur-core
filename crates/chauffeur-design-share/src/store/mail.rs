@@ -64,7 +64,7 @@ impl Store {
     /// The invitations an owner's shares sent since `since`.
     pub fn invitations_since(&self, owner: &str, since: u64) -> anyhow::Result<u32> {
         Ok(self.conn.lock().unwrap().query_row(
-            "SELECT COUNT(*) FROM emails_sent WHERE (kind = ?1 OR kind = 'sign_in_link') AND owner_email = ?2 AND at > ?3",
+            "SELECT COUNT(*) FROM emails_sent WHERE kind = ?1 AND owner_email = ?2 AND at > ?3",
             params![EmailKind::Invitation.name(), owner, since as i64],
             |row| row.get(0),
         )?)
@@ -85,6 +85,10 @@ impl Store {
             params![EmailKind::Invitation.name(), since as i64, member, address],
             |row| row.get(0),
         )?)
+    }
+
+    pub fn owner_links_since(&self, owner: &str, since: u64) -> anyhow::Result<u32> {
+        Ok(self.conn.lock().unwrap().query_row("SELECT COUNT(*) FROM emails_sent WHERE kind='sign_in_link' AND owner_email=?1 AND at>?2",params![owner,since as i64],|row|row.get(0))?)
     }
 
     /// The sign-in links sent to an address since `since`.
@@ -200,6 +204,15 @@ mod tests {
         assert_eq!(outside(None, Some("b@y.com")), 0);
         assert_eq!(store.sign_in_links_since("a@y.com", 0).unwrap(), 1);
         assert_eq!(store.sign_in_links_since("a@y.com", 25).unwrap(), 0);
+        store
+            .log_email(
+                EmailKind::SignInLink,
+                Some("carol@x.com"),
+                "other@y.org",
+                41,
+            )
+            .unwrap();
+        assert_eq!(store.invitations_since("carol@x.com", 15).unwrap(), 2);
     }
 
     #[test]
