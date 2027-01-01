@@ -11,6 +11,7 @@ on:
       - .github/workflows/build-core.yml
       - scripts/core_release.py
       - scripts/release-channel.sh
+      - crates/chauffeur-dictation/**
       - scripts/package*.sh
       - scripts/smoke-linux-desktop.sh
       - app/src-tauri/Cargo.toml

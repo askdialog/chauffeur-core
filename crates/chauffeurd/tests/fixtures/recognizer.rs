@@ -10,6 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.len() == 8 {
+        return preview(&arguments);
+    }
     let option = |name: &str| {
         let mut found = arguments
             .iter()
@@ -143,4 +146,35 @@ fn now() -> u128 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_micros()
+}
+
+fn preview(args: &[String]) {
+    use std::io::Read;
+    let folder = Path::new(&args[4]).parent().unwrap();
+    let words = std::fs::read_to_string(&args[7]).unwrap();
+    assert!(words.contains("r e b a s e"));
+    assert_eq!(std::env::vars_os().count(), 0);
+    let mut input = std::io::stdin().lock();
+    let mut out = std::io::stdout().lock();
+    out.write_all(b"ready\n").unwrap();
+    out.flush().unwrap();
+    let mut bytes = [0; 4];
+    while input.read_exact(&mut bytes).is_ok() {
+        let count = u32::from_le_bytes(bytes);
+        if folder.join("bad").exists() {
+            out.write_all(&0u32.to_le_bytes()).unwrap();
+            out.flush().unwrap();
+            return;
+        }
+        out.write_all(&bytes).unwrap();
+        for _ in 0..count {
+            input.read_exact(&mut bytes).unwrap();
+            let n = u32::from_le_bytes(bytes);
+            input.read_exact(&mut vec![0; n as usize * 2]).unwrap();
+            let text = format!("la scie {} {n}", std::process::id());
+            out.write_all(&(text.len() as u32).to_le_bytes()).unwrap();
+            out.write_all(text.as_bytes()).unwrap();
+        }
+        out.flush().unwrap();
+    }
 }

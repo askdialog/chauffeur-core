@@ -455,10 +455,7 @@ async fn handle_other(daemon: &Arc<Daemon>, call: ClientCall) -> Result<Value> {
         ClientCall::DictationTranscribe(params) => {
             answer(|| daemon.dictation.transcribe(params)).await
         }
-        // Written with the engine: until then, this Chauffeur shows nothing before the last word.
-        ClientCall::DictationPreview(_) => {
-            Err(Error::NotFound("no preview of a dictation yet".into()))
-        }
+        ClientCall::DictationPreview(params) => answer(|| daemon.dictation.preview(params)).await,
         ClientCall::WorkspaceGet(params) => to_value(daemon.workspaces.get(&params.workspace)?),
         ClientCall::ServicesGet(p) => {
             to_value(crate::workspace_dev_services::get(daemon, &p.workspace)?)

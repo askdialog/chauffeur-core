@@ -17,7 +17,7 @@ DAEMON_BINARY=chauffeurd
 if [[ -f distribution/build-env.sh ]]; then source distribution/build-env.sh; fi
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 export CHAUFFEUR_BUILD="$version+$(git rev-parse --short HEAD)$(git diff --quiet HEAD || echo .dirty)"
-cargo build --locked --release -p "$DAEMON_PACKAGE" -p chauffeur-cli
+cargo build --locked --release -p "$DAEMON_PACKAGE" -p chauffeur-cli -p chauffeur-dictation
 (cd sidecar && bun install --frozen-lockfile && bun run build)
 (cd relay && bun install --frozen-lockfile && bun run build:host)
 (cd app && bun install --frozen-lockfile && bunx tauri build --no-bundle)
@@ -28,6 +28,7 @@ bin="$stage/usr/lib/chauffeur"
 mkdir -p "$bin" "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications"
 install -m755 target/release/chauffeur target/release/chauffeur-app sidecar/dist/chauffeur-sidecar relay/dist/chauffeur-mobile-host "$bin/"
 install -m755 "target/release/$DAEMON_BINARY" "$bin/chauffeurd"
+scripts/package-dictation.sh "$bin" release
 cp -R app/dist "$bin/chauffeur-web"
 ln -s ../lib/chauffeur/chauffeur "$stage/usr/bin/chauffeur"
 for size in 32 128 256 512; do

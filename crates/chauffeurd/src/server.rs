@@ -886,6 +886,8 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, caller: impl Int
     });
     let canvas_connection = uuid::Uuid::now_v7();
     let mut subscriptions: HashMap<String, JoinHandle<()>> = HashMap::new();
+    let closed = tokio_util::sync::CancellationToken::new();
+    let _close = closed.clone().drop_guard();
     let mut dictations: Vec<JoinHandle<()>> = Vec::new();
     let shutdown = daemon.shutdown.clone();
     loop {
@@ -1058,12 +1060,23 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, caller: impl Int
                 // Names the failure the app may report, with the lines logged meanwhile.
                 let request = uuid::Uuid::now_v7().to_string();
                 let span = tracing::error_span!("request", id = %request, %method);
-                let dictation = matches!(call, ClientCall::DictationTranscribe(_));
+                let dictation = matches!(
+                    call,
+                    ClientCall::DictationTranscribe(_) | ClientCall::DictationPreview(_)
+                );
+                let disconnect = closed.clone();
                 // Long calls (workspace.wait) must not block the connection.
                 let answering = tokio::spawn(
                     async move {
                         let started = std::time::Instant::now();
-                        let result = crate::rpc::handle_from(&daemon, caller, call).await;
+                        let handling = crate::rpc::handle_from(&daemon, caller, call);
+                        let result = if dictation {
+                            crate::dictation::CONNECTION
+                                .scope((canvas_connection, disconnect), handling)
+                                .await
+                        } else {
+                            handling.await
+                        };
                         // What debug mode records of a call: never its params nor its result.
                         tracing::debug!(
                             elapsed_ms = started.elapsed().as_millis() as u64,
@@ -1090,6 +1103,7 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, caller: impl Int
             }
         }
     }
+    closed.cancel();
     daemon.shares.leave_canvases(canvas_connection);
     // Of the calls under way, a dictation alone is of no use once whoever said it left: it stops.
     for handle in subscriptions.into_values().chain(dictations) {

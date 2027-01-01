@@ -33,7 +33,7 @@ install_bin() {
   cp "$1" "$BIN/.$name.new" && mv -f "$BIN/.$name.new" "$BIN/$name"
 }
 
-cargo build --release -p "$DAEMON_PACKAGE" -p chauffeur-cli
+cargo build --release -p "$DAEMON_PACKAGE" -p chauffeur-cli -p chauffeur-dictation
 (cd sidecar && bun install --frozen-lockfile && bun run build)
 (cd relay && bun install --frozen-lockfile && bun run build:host)
 (cd packages/remote && bun install --frozen-lockfile)
@@ -42,6 +42,7 @@ for f in target/release/chauffeur sidecar/dist/chauffeur-sidecar relay/dist/chau
   install_bin "$f"
 done
 install_bin "target/release/$DAEMON_BINARY" chauffeurd
+scripts/package-dictation.sh "$BIN" release
 ln -sf "$BIN/chauffeur" "$HOME/.local/bin/chauffeur"
 echo "installed in $BIN"
 case ":$PATH:" in

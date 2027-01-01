@@ -274,5 +274,6 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [What a share holds, and what its guests read](what-a-share-holds-and-shows.md) | 2026-12-31 | accepted |
 | [An agent is told once its work is released](agents-told-of-releases.md) | 2027-01-01 | accepted |
 | [Dictation runs on this computer, with Parakeet](dictation-on-this-computer.md) | 2027-01-01 | accepted |
+| [Show the words while the user is dictating](dictation-preview.md) | 2027-01-01 | accepted |
 | [Dictation is offered where one writes, and from the first launch](dictation-where-one-writes.md) | 2027-01-01 | accepted |
 | [The phone is quiet while the Mac is used](the-phone-is-quiet-while-the-mac-is-used.md) | 2027-01-01 | accepted |

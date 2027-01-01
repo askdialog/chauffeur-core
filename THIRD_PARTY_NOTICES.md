@@ -20,9 +20,16 @@ retains its original license and attribution.
   [licenses of the packages its bundles inline](sidecar/licenses/playwright-core-bundled-LICENSES.txt),
   are retained alongside the license. Upgrading it must update these files.
 
+- **sherpa-onnx 2.0.4** — the original [C header](crates/chauffeur-dictation/vendor/c-api.h)
+  and the desktop preview library are Copyright (c) 2023 Xiaomi Corporation,
+  [Apache-2.0](crates/chauffeur-dictation/vendor/LICENSE). Desktop packages also include
+  **ONNX Runtime**, Copyright (c) Microsoft Corporation,
+  [MIT](crates/chauffeur-dictation/vendor/ONNX-LICENSE). Both libraries come from the
+  [upstream shared builds](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4).
+
 ## Downloaded when the user asks for it
 
-Chauffeur does not ship these: its daemon downloads them from where they are published, for
+The daemon downloads the model and standalone recognizer from where they are published, for
 dictation, once the user asks for it (`crates/chauffeurd/src/dictation.rs`).
 
 - **Parakeet TDT 0.6B v3** — the speech model, by NVIDIA

@@ -5,6 +5,7 @@ on:
       - .github/workflows/build-core.yml
       - scripts/core_release.py
       - scripts/release-channel.sh
+      - crates/chauffeur-dictation/**
       - scripts/package*.sh
   workflow_dispatch:
   workflow_call:

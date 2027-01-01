@@ -774,6 +774,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "chauffeur-dictation"
+version = "1.0.3"
+dependencies = [
+ "cc",
+ "tempfile",
+]
+
+[[package]]
 name = "chauffeur-extension-api"
 version = "1.1.0"
 dependencies = [
