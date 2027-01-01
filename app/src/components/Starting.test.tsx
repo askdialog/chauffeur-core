@@ -45,7 +45,7 @@ domTest("while Chauffeur starts, its window says so instead of an app with nothi
   // The app is there before the screen over it goes, and can be used at once.
   await show({ workspacesLoaded: true });
   expect(sidebar()).not.toBeNull();
-  expect(starting()!.className).toContain("pointer-events-none");
+  expect(starting()!.hasAttribute("inert")).toBe(true);
   await dom.until(() => !starting());
   // A daemon lost later is another matter: what one was writing stays there.
   await show({ connection: { status: "connecting", attempt: 1 } });
@@ -60,6 +60,24 @@ domTest("after an update, it says which version was installed, once", import.met
   expect(localStorage.getItem(OPENED_KEY)).toBe("0.1.0");
   await show({ workspacesLoaded: true });
   expect(localStorage.getItem(OPENED_KEY)).toBe(version);
+});
+
+domTest("an app whose storage is full opens all the same", import.meta.path, async (dom) => {
+  const { show } = await app(dom);
+  const full = spyOn(window.Storage.prototype, "setItem").mockImplementation(() => { throw new Error("QuotaExceededError"); });
+  await show({ workspacesLoaded: true });
+  expect(full).toHaveBeenCalledWith(OPENED_KEY, version);
+  await dom.until(() => !starting());
+  expect(sidebar()).not.toBeNull();
+});
+
+domTest("no shortcut is taken while it starts: what Slack sends meanwhile waits for the app", import.meta.path, async (dom) => {
+  await app(dom);
+  const { prefillCreate, useApp } = await import("@/state/app");
+  const { isMac } = await import("@/lib/keys");
+  await act(async () => prefillCreate("The thread"));
+  await act(async () => void window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "n", code: "KeyN", metaKey: isMac, ctrlKey: !isMac, cancelable: true })));
+  expect(useApp.getState().createPrefill).toBe("The thread");
 });
 
 domTest("the version that opened here last starts without a word of it", import.meta.path, async (dom) => {

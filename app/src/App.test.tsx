@@ -76,6 +76,7 @@ domTest("Connect Phone… in the menu opens the pairing page with a key, or the 
     return { phase, shares: [], agents: [], workspaces: [], later: [] };
   }) as never);
   const { App } = await import("@/App");
+  useApp.setState({ workspacesLoaded: true });
   await render(<App />);
   choose("mobile-connection");
   await until(() => opened.mock.calls.length === 1);

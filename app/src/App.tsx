@@ -70,8 +70,6 @@ export function App() {
     followReminders();
     void refreshGitlab();
   }, []);
-  useShortcuts();
-  useReadInFront();
   // A restart planned onto an update happens from the Office and the Linear Map too, which have no sidebar.
   useFollowUpdate();
   useFollowFirstRun();
@@ -87,6 +85,8 @@ export function App() {
 
 /** The app, once it knows the workspaces. */
 function Shell() {
+  useShortcuts();
+  useReadInFront();
   const workspace = useApp((s) => (s.selectedId ? s.workspaces[s.selectedId] : undefined));
   const sidebarOver = useApp((s) => s.sidebarOver !== null);
   const rowsShown = useApp((s) => !s.officeShown && (!s.sidebarFolded || s.sidebarOver !== null));

@@ -21,7 +21,10 @@ export function Starting() {
   const [long, setLong] = useState(false);
   const [gone, setGone] = useState(loaded);
   useEffect(() => {
-    if (loaded) localStorage.setItem(OPENED_KEY, version);
+    if (loaded) {
+      // Its storage full, the app opens all the same: only the word on the next version is lost.
+      try { localStorage.setItem(OPENED_KEY, version); } catch { /* said above */ }
+    }
     const timer = loaded ? setTimeout(() => setGone(true), LEAVING_MS) : setTimeout(() => setLong(true), LONG_MS);
     return () => clearTimeout(timer);
   }, [loaded]);
@@ -31,15 +34,16 @@ export function Starting() {
   return (
     // The mark keeps the middle, whatever is said under it.
     <div
-      className={cx("fixed inset-0 z-[55] grid grid-rows-[1fr_auto_1fr] justify-items-center bg-bg transition-opacity duration-200", loaded && "pointer-events-none opacity-0")}
+      className={cx("fixed inset-0 z-[55] grid grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)] justify-items-center bg-bg transition-opacity duration-200", loaded && "opacity-0")}
+      inert={loaded}
       data-tauri-drag-region
       data-testid="starting"
     >
       <div className="row-start-2 animate-arrive"><Mark /></div>
-      <div className="row-start-3 flex animate-arrive flex-col items-center px-6 pt-6 text-center">
+      <div className="row-start-3 flex w-full animate-arrive flex-col items-center overflow-y-auto px-6 pt-6 pb-4 text-center">
         <h1 className="text-[17px] font-semibold tracking-[-0.01em] text-fg">Chauffeur</h1>
         <p role="status" className="mt-1 text-[13px] text-muted">
-          {long ? "This takes longer than usual. Chauffeur keeps trying, and nothing is lost." : installed ? `Version ${version} is installed. Starting…` : "Starting…"}
+          {long ? "This takes longer than usual. Nothing is lost." : installed ? `Version ${version} is installed. Starting…` : "Starting…"}
         </p>
         {long && (
           <div className="mt-4 flex flex-col items-center gap-1">
