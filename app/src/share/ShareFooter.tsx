@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { api, type ServiceConfig, type ShareKind } from "./api";
 import { Button } from "@/components/ui";
 
+const inPhoneApp = () => new URLSearchParams(location.search).get("native") === "1";
+
 export function Policies({ config }: { config: ServiceConfig | null }) {
+  if (inPhoneApp()) return null;
   return <>
     {config?.terms_url && <a href={config.terms_url} target="_blank" rel="noreferrer">Terms</a>}
     {config?.privacy_url && <a href={config.privacy_url} target="_blank" rel="noreferrer">Privacy</a>}
@@ -16,11 +19,11 @@ export function ShareFooter({ kind, id }: { kind: ShareKind; id: string }) {
   const [error, setError] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { void api.config().then(setConfig, () => setConfig(null)); }, []);
-  if (!config?.reporting && !config?.terms_url && !config?.privacy_url) return null;
+  if (!config?.reporting && (inPhoneApp() || (!config?.terms_url && !config?.privacy_url))) return null;
   return <footer className="flex shrink-0 items-center justify-center gap-4 bg-bg py-1 text-[12px] text-muted">
     <Policies config={config} />
     {config.reporting && <>
-      <button onClick={() => dialog.current?.showModal()}>Report</button>
+      <button className={inPhoneApp() ? "min-h-[44px]" : undefined} onClick={() => dialog.current?.showModal()}>Report</button>
       <dialog ref={dialog} aria-label="Report this share" className="m-auto w-80 max-w-full rounded-lg border border-line bg-raised p-5 text-sm text-fg backdrop:bg-black/50">
         {sent ? <p role="status">Thanks. Your report was sent to the share service.</p> :
           <form className="flex flex-col gap-3" onSubmit={async event => {

@@ -103,6 +103,10 @@ test("the open share offers private reports and the operator's two policies only
       expect(send).toHaveBeenCalledWith("design", "abcdef01", "privacy", "details");
       expect(document.querySelector("dialog")?.textContent).toContain("Thanks");
     });
+    await opened("https://example.test/s/abcdef01?native=1", () => {
+      expect(document.querySelector("footer a")).toBeNull();
+      expect(document.querySelector("footer button")?.className).toContain("min-h-[44px]");
+    });
     config.mockResolvedValue({ web_client_id: null, site_url: null, design_url: "https://example.test", version: 1 });
     await opened("https://example.test/s/abcdef01", () => expect(document.querySelector("footer")).toBeNull());
   } finally { config.mockRestore(); send.mockRestore(); }
