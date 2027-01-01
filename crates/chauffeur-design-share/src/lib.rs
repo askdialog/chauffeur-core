@@ -771,7 +771,7 @@ impl Service {
     /// Why a share takes nothing more: it is full, its owner's shares are, or the disk nearly is.
     /// Looked at before a push, which may take the share over by itself alone.
     pub(crate) fn full(&self, share_id: &str, owner: &str) -> anyhow::Result<Option<String>> {
-        if self.store.lacks_room(owner, 32 * MB)? {
+        if self.store.lacks_room(owner, 32 * MB)? && self.store.bytes(share_id)? == 0 {
             return Ok(Some(store::FULL.into()));
         }
         self.file_full(share_id, owner)
@@ -1910,7 +1910,12 @@ mod tests {
             .create_share("ab", &owner, "title", &[], None, 1)
             .unwrap();
         assert_eq!(service.full("ab", &owner.email).unwrap(), None);
-        service.store.set_bytes("ab", 1).unwrap();
+        service
+            .store
+            .create_share("cd", &owner, "title", &[], None, 1)
+            .unwrap();
+        service.store.set_bytes("cd", 1).unwrap();
+        assert_eq!(service.full("cd", &owner.email).unwrap(), None);
         assert_eq!(
             service.full("ab", &owner.email).unwrap().as_deref(),
             Some(store::FULL)

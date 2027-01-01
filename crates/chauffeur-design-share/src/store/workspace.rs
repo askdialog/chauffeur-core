@@ -370,7 +370,10 @@ impl Store {
         let before = Self::workspace_size(&tx, id)?;
         // A reconnect sends the history in parts. Keep the matching suffix until its
         // later batches arrive, even when there is no space left for more events.
-        if self.allowance.is_some() && !events.is_empty() && self.workspace_over_limit(&tx, id)? {
+        if self.allowance.is_some()
+            && !events.is_empty()
+            && self.workspace_over_limit(&tx, id, 32 * crate::MB)?
+        {
             let mut matching=tx.prepare_cached(
                 "SELECT 1 FROM workspace_events WHERE share_id=?1 AND chat_id=?2 AND seq=?3 AND json=?4"
             )?;

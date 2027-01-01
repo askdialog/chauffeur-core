@@ -426,6 +426,13 @@ async fn a_reconnection_at_the_limit_never_truncates_what_guests_read() {
                 .unwrap();
         }
     }
+    {
+        let near = service_on(dir.path(), sent.clone(), Some(2), None);
+        near.store
+            .replace_chat_events("ab", "c", &part(0, 4))
+            .unwrap();
+        assert_eq!(near.store.chat_events("ab", "c").unwrap().len(), 12);
+    }
     let service = service_on(dir.path(), sent, Some(1), None);
 
     let before = service.store.chat_events("ab", "c").unwrap().len();
@@ -456,4 +463,116 @@ async fn a_reconnection_at_the_limit_never_truncates_what_guests_read() {
     );
     let after = service.store.chat_events("ab", "c").unwrap().len();
     assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn a_full_workspace_can_reconnect_and_shorten_a_note() {
+    use chauffeur_protocol::workspace_share::{
+        FromWorkspaceDaemon as D, Guest, GuestRole, ToWorkspaceDaemon as S,
+        WORKSPACE_SHARE_PROTOCOL_VERSION, WorkspaceShareSnapshot,
+    };
+    async fn receive(socket: &mut Socket) -> S {
+        loop {
+            if let Message::Text(body) = tokio::time::timeout(Duration::from_secs(3), socket.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+            {
+                return serde_json::from_str(&body).unwrap();
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let owner = CommentAuthor {
+        name: "Reader".into(),
+        email: "reader@example.org".into(),
+    };
+    let note = |path: &str, size| SharedNote {
+        path: path.into(),
+        text: "a".repeat(size),
+        modified_ms: 1,
+    };
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    {
+        let s = service_on(dir.path(), sent.clone(), None, None);
+        let guests = [Guest {
+            email: "guest@example.org".into(),
+            role: GuestRole::Suggest,
+        }];
+        for id in ["ab", "cd"] {
+            s.store
+                .create_workspace_share(id, &owner, "t", &guests, None, 1)
+                .unwrap();
+        }
+        s.store
+            .change_workspace_notes("ab", &[note("a.md", 600_000), note("b.md", 600_000)], &[])
+            .unwrap();
+    }
+    let s = service_on(dir.path(), sent.clone(), Some(1), None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("ws://{}", listener.local_addr().unwrap());
+    let router = s.router();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let open = |id: &'static str| {
+        let url = format!("{base}/v1/workspace-shares/{id}/daemon");
+        async move {
+            let mut socket = connect(&url, &[]).await;
+            socket
+                .send(say(&D::Hello {
+                    id_token: "dev:reader@example.org".into(),
+                    version: WORKSPACE_SHARE_PROTOCOL_VERSION,
+                    revision: 0,
+                }))
+                .await
+                .unwrap();
+            socket
+        }
+    };
+    let mut new = open("cd").await;
+    assert!(
+        matches!(receive(&mut new).await,S::Refused{reason} if reason.contains("shared storage is full"))
+    );
+    let mut existing = open("ab").await;
+    assert!(matches!(receive(&mut existing).await, S::Welcome { .. }));
+    for size in [500_000, 650_000] {
+        existing
+            .send(say(&D::Notes {
+                changed: vec![note("a.md", size)],
+                removed: vec![],
+            }))
+            .await
+            .unwrap();
+    }
+    assert!(
+        matches!(receive(&mut existing).await,S::Refused{reason} if reason.contains("shared storage is full"))
+    );
+    let reader = Server {
+        service: s,
+        dir,
+        sent,
+        http: reqwest::Client::new(),
+        base: base.replace("ws://", "http://"),
+    };
+    let cookie = reader.cookie("guest@example.org").await;
+    let snapshot: WorkspaceShareSnapshot = reader
+        .http
+        .get(format!("{}/v1/workspace-shares/ab/snapshot", reader.base))
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let notes = snapshot.notes;
+    assert_eq!(notes.len(), 2);
+    for n in notes {
+        assert_eq!(
+            n.text.len(),
+            if n.path == "a.md" { 500_000 } else { 600_000 }
+        );
+    }
 }

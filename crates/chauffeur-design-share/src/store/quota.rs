@@ -112,14 +112,19 @@ impl Store {
     ) -> anyhow::Result<()> {
         if self.allowance.is_some()
             && Self::workspace_size(conn, id)? > before
-            && self.workspace_over_limit(conn, id)?
+            && self.workspace_over_limit(conn, id, 0)?
         {
             anyhow::bail!(StorageFull)
         }
         Ok(())
     }
 
-    pub(super) fn workspace_over_limit(&self, conn: &Connection, id: &str) -> anyhow::Result<bool> {
+    pub(super) fn workspace_over_limit(
+        &self,
+        conn: &Connection,
+        id: &str,
+        extra: u64,
+    ) -> anyhow::Result<bool> {
         let Some(limit) = &self.allowance else {
             return Ok(false);
         };
@@ -128,7 +133,7 @@ impl Store {
             [id],
             |row| row.get(0),
         )?;
-        Ok(limit.used(conn, &owner)? > limit.bytes)
+        Ok(limit.used(conn, &owner)?.saturating_add(extra) > limit.bytes)
     }
 
     /// Hold the writer lock from measuring the old file to accounting for the new one.
