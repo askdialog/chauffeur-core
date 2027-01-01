@@ -1,7 +1,7 @@
 # Without a share service, sharing leaves no trace
 
 - **Date:** 2026-12-30
-- **Status:** accepted
+- **Status:** superseded in part by [shared-service-allowance](shared-service-allowance.md)
 
 ## Context
 

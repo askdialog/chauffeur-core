@@ -9,8 +9,8 @@ The public edition can be configured with a share service. The operator wants to
 
 ## Decision
 
-Justin chose one service and one set of links. The operator can add a second desktop OAuth client and set a combined storage allowance for owners outside the configured member domain. The operator can also lower the number of invitation emails each outside owner can send per day. All three settings are optional. The user's own verified Google Workspace domain determines whom they may invite as a group.
+On 2027-01-01 Justin chose one service, machine and address for both editions. This changes the separate host and expiry prerequisites in [sharing-hidden-without-a-service](sharing-hidden-without-a-service.md). Expiration remains undecided. It qualifies the isolation promise in [phone-for-everyone](phone-for-everyone.md) for sharing on the team relay host. The public phone relay itself stays separate. The operator can add a second desktop OAuth client and set a combined storage allowance for owners outside the configured member domain. The operator can also lower the number of invitation emails each outside owner can send per day. All three settings are optional. The user's own verified Google Workspace domain determines whom they may invite as a group.
 
 ## Consequences
 
-The service uses the same content counters as the existing account limit. Members keep the remaining space subject to the existing disk reserve and per-share limit. Both editions use the same service configuration format and share protocol. No host is built into Core. The container keeps its existing CPU and memory limits.
+The service uses the same content counters as the existing account limit. Members keep the remaining space subject to the existing disk reserve and per-share limit. Both editions use the same service configuration format and share protocol. No host is built into Core. The container keeps its existing CPU and memory limits. Both groups share a disk, network and web server. Heavy use can delay team shares and phone traffic. Monitor their response times and available storage before raising the allowance.

@@ -11,7 +11,7 @@ Justin asked for a way to handle reports before offering the share service to ev
 
 An operator may provide a contact address, terms and privacy links. Signed-in readers can report a share privately to that contact, within a per-account limit. Only local commands list reports, remove links, block accounts and unblock accounts. The author sees a service stop and a contact, never a report or its author.
 
-Sign-out ends all web sessions of the account. Blocking also stops its shares and denies access. Unblocking allows new sign-ins and new links only.
+Sign-out and account switching end the current browser session and cancel pending sign-in links. Blocking also stops its shares and denies access. Unblocking allows new sign-ins and new links only.
 
 ## Consequences
 
