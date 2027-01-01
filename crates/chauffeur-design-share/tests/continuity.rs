@@ -1,3 +1,4 @@
+use chauffeur_protocol::{client::CommentAuthor, workspace_share::SharedNote};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -343,4 +344,116 @@ async fn the_listing_carries_no_terminal_control_of_the_reader() {
         .map(|c| format!("U+{:04X}", c as u32))
         .collect();
     assert!(raw.is_empty());
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn over_the_allowance_a_workspace_can_still_shrink() {
+    let dir = tempfile::tempdir().unwrap();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let note = |path: &str, n: usize| SharedNote {
+        path: path.into(),
+        text: "x".repeat(n),
+        modified_ms: 1,
+    };
+    let owner = CommentAuthor {
+        name: "S".into(),
+        email: "stranger@gmail.com".into(),
+    };
+    {
+        let service = service_on(dir.path(), sent.clone(), None, None);
+        service
+            .store
+            .create_workspace_share("ab", &owner, "t", &[], None, 1)
+            .unwrap();
+        service
+            .store
+            .change_workspace_notes(
+                "ab",
+                &[
+                    note("a.md", 900_000),
+                    note("b.md", 900_000),
+                    note("c.md", 900_000),
+                ],
+                &[],
+            )
+            .unwrap();
+    }
+    let service = service_on(dir.path(), sent, Some(1), None);
+    let gone = service
+        .store
+        .change_workspace_notes("ab", &[], &["b.md".into()]);
+    let shorter = service
+        .store
+        .change_workspace_notes("ab", &[note("a.md", 899_000)], &[]);
+    assert!(gone.is_ok() && shorter.is_ok());
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnection_at_the_limit_never_truncates_what_guests_read() {
+    use chauffeur_protocol::events::{ChatEvent, Event, EventEnvelope};
+    let dir = tempfile::tempdir().unwrap();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let owner = CommentAuthor {
+        name: "S".into(),
+        email: "stranger@gmail.com".into(),
+    };
+    let event = |seq: i64| EventEnvelope {
+        seq: Some(seq),
+        ts: "2027-01-01T10:00:00Z".into(),
+        event: Event::Chat {
+            workspace_id: "w".into(),
+            chat_id: "c".into(),
+            event: ChatEvent::AssistantText {
+                message_id: seq.to_string(),
+                text: "x".repeat(100_000),
+                parent_tool_use_id: None,
+            },
+        },
+    };
+    let part = |from: i64, to: i64| (from..to).map(event).collect::<Vec<_>>();
+    {
+        let service = service_on(dir.path(), sent.clone(), None, None);
+        service
+            .store
+            .create_workspace_share("ab", &owner, "t", &[], None, 1)
+            .unwrap();
+        service
+            .store
+            .replace_chat_events("ab", "c", &part(0, 4))
+            .unwrap();
+        for i in 1..3 {
+            service
+                .store
+                .add_chat_events("ab", "c", &part(4 * i, 4 * i + 4))
+                .unwrap();
+        }
+    }
+    let service = service_on(dir.path(), sent, Some(1), None);
+
+    let before = service.store.chat_events("ab", "c").unwrap().len();
+    let _a = service
+        .store
+        .replace_chat_events("ab", "c", &part(0, 4))
+        .is_ok();
+    let _b = service
+        .store
+        .add_chat_events("ab", "c", &part(4, 8))
+        .is_ok();
+    let _c = service
+        .store
+        .add_chat_events("ab", "c", &part(8, 12))
+        .is_ok();
+    assert!(_a && _b && _c);
+    assert!(
+        service
+            .store
+            .replace_chat_events("ab", "other", &part(0, 1))
+            .is_err()
+    );
+    assert!(
+        service
+            .store
+            .add_chat_events("ab", "c", &part(12, 13))
+            .is_err()
+    );
+    let after = service.store.chat_events("ab", "c").unwrap().len();
+    assert_eq!(before, after);
 }

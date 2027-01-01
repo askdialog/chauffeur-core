@@ -427,6 +427,11 @@ impl Store {
     ) -> anyhow::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let previous: i64 = tx.query_row(
+            "SELECT comment_bytes FROM shares WHERE id=?1",
+            [share_id],
+            |row| row.get(0),
+        )?;
         tx.execute(
             "DELETE FROM comments WHERE share_id = ?1",
             params![share_id],
@@ -438,7 +443,7 @@ impl Store {
             )?;
         }
 
-        self.check_comments(&tx, share_id, "shares")?;
+        self.check_comments(&tx, share_id, "shares", previous)?;
         tx.commit()?;
         Ok(())
     }
@@ -446,12 +451,17 @@ impl Store {
     pub fn upsert_comment(&self, share_id: &str, comment: &DesignComment) -> anyhow::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let previous: i64 = tx.query_row(
+            "SELECT comment_bytes FROM shares WHERE id=?1",
+            [share_id],
+            |row| row.get(0),
+        )?;
         tx.execute(
             "INSERT INTO comments (share_id, id, json) VALUES (?1, ?2, ?3) \
              ON CONFLICT (share_id, id) DO UPDATE SET json = excluded.json",
             params![share_id, comment.id, serde_json::to_string(comment)?],
         )?;
-        self.check_comments(&tx, share_id, "shares")?;
+        self.check_comments(&tx, share_id, "shares", previous)?;
         tx.commit()?;
         Ok(())
     }
@@ -595,6 +605,101 @@ mod tests {
                 .past_reviewers("alice@example.com")
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn comments_can_shrink_above_a_lowered_allowance() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .create_share("ab", &carol(), "a", &[], None, 1)
+            .unwrap();
+        store.upsert_comment("ab", &comment("c", "longer")).unwrap();
+        store.allowance = Some(Allowance {
+            bytes: 1,
+            member_domain: None,
+        });
+        store.upsert_comment("ab", &comment("c", "less")).unwrap();
+        assert!(
+            store
+                .upsert_comment("ab", &comment("c", "long again"))
+                .is_err()
+        );
+        assert_eq!(store.comments("ab").unwrap()[0].text, "less");
+    }
+
+    #[test]
+    fn storage_rechecks_growth_at_commit_and_accepts_reductions() {
+        let mut store = Store::open_in_memory().unwrap();
+        let owner = carol();
+        store
+            .create_share("ab", &owner, "title", &[], None, 1)
+            .unwrap();
+        store.allowance = Some(Allowance {
+            bytes: 1,
+            member_domain: None,
+        });
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"1234").unwrap();
+        store.set_bytes("ab", 4).unwrap();
+        let set = |size| {
+            store.change_file(
+                "ab",
+                &owner.email,
+                Some(file.path().into()),
+                size,
+                || Ok(()),
+            )
+        };
+        assert!(set(5).is_err());
+        assert_eq!(store.bytes("ab").unwrap(), 4);
+        set(3).unwrap();
+        assert_eq!(store.bytes("ab").unwrap(), 3);
+    }
+
+    #[test]
+    fn removal_clears_the_hosted_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::files::Files::new(dir.path());
+        let store = Store::open_in_memory().unwrap();
+        store
+            .create_share("ab", &carol(), "a", &[], None, 1)
+            .unwrap();
+        store.upsert_comment("ab", &comment("c", "first")).unwrap();
+        files.write("ab", "page", b"x").unwrap();
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO mentions VALUES ('m','ab','c','c','test@example.org',1,NULL)",
+                [],
+            )
+            .unwrap();
+        store
+            .moderate(&files, Command::Remove { id: "ab".into() })
+            .unwrap();
+        assert_eq!(files.bytes("ab"), 0);
+        assert!(
+            store
+                .replace_comments("ab", &[comment("c", "late")])
+                .is_err()
+        );
+        assert!(store.comments("ab").unwrap().is_empty());
+        assert!(
+            !store
+                .conn
+                .lock()
+                .unwrap()
+                .prepare("SELECT 1 FROM mentions")
+                .unwrap()
+                .exists([])
+                .unwrap()
+        );
+        assert!(
+            store
+                .change_file("ab", &carol().email, None, 5, || Ok(()))
+                .is_err()
         );
     }
 

@@ -36,11 +36,10 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::error_reports::mask;
 use crate::paths::{DESIGNS_DIR, NOTES_DIR};
-use crate::share::{Listing, accepted, held_back, modified_ms, refusal};
+use crate::share::{Ended, Listing, accepted, held_back, modified_ms, refusal};
 use crate::store::WorkspaceShareRow;
 use crate::{Daemon, Error, Result};
 
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often the notes folder is looked at for changes.
 const NOTES_EVERY: Duration = Duration::from_secs(3);
@@ -132,14 +131,6 @@ struct Link {
 struct Shareable {
     id: String,
     title: String,
-}
-
-/// How a session ended.
-enum Ended {
-    /// The connection dropped: connect again.
-    Closed,
-    /// The service says the share is gone.
-    Stopped(String),
 }
 
 impl WorkspaceShares {
@@ -971,14 +962,14 @@ impl WorkspaceShares {
         let workspace_id = row.workspace_id.clone();
         let mut backoff = Duration::from_secs(1);
         loop {
-            self.update_link(&workspace_id, |l| {
-                l.connection = ShareConnection::Connecting
-            });
-            self.publish(&workspace_id);
             let outcome = tokio::select! {
                 outcome = self.session(&row, &suggestions_changed, &chats_changed) => outcome,
                 _ = stop.notified() => return,
             };
+            let refused = matches!(&outcome, Ok(Ended::Refused(_)));
+            if refused {
+                backoff = backoff.max(Duration::from_secs(15));
+            }
             match outcome {
                 Ok(Ended::Stopped(reason)) => {
                     crate::share::remember_stop(&self.d().store, &row.share_id, &reason);
@@ -988,8 +979,14 @@ impl WorkspaceShares {
                     self.publish(&workspace_id);
                     return;
                 }
-                Ok(Ended::Closed) => backoff = Duration::from_secs(1),
-                Err(message) => {
+                Ok(Ended::Closed) => {
+                    self.update_link(&workspace_id, |l| {
+                        l.connection = ShareConnection::Connecting
+                    });
+                    self.publish(&workspace_id);
+                    backoff = Duration::from_secs(1);
+                }
+                Err(message) | Ok(Ended::Refused(message)) => {
                     tracing::warn!(%message, workspace = workspace_id, "the workspace share link failed");
                     self.update_link(&workspace_id, |l| {
                         l.connection = ShareConnection::Failed { message };
@@ -1001,7 +998,7 @@ impl WorkspaceShares {
                 _ = tokio::time::sleep(backoff) => {}
                 _ = stop.notified() => return,
             }
-            backoff = (backoff * 2).min(MAX_BACKOFF);
+            backoff = crate::share::share_retry(backoff, refused);
         }
     }
 
@@ -1046,7 +1043,9 @@ impl WorkspaceShares {
                         {
                             return Ok(Ended::Stopped(reason));
                         }
-                        Ok(ToWorkspaceDaemon::Refused { reason }) => return Err(reason),
+                        Ok(ToWorkspaceDaemon::Refused { reason }) => {
+                            return Ok(Ended::Refused(reason));
+                        }
                         _ => {}
                     }
                 }
@@ -1057,7 +1056,6 @@ impl WorkspaceShares {
         self.receive(workspace_id, &theirs);
         self.receive_comments(workspace_id, comments);
         self.update_link(workspace_id, |l| {
-            l.connection = ShareConnection::Online;
             l.status = Some(welcome);
         });
         self.publish(workspace_id);
@@ -1091,6 +1089,8 @@ impl WorkspaceShares {
         .await
         .map_err(closed)?;
 
+        self.update_link(workspace_id, |l| l.connection = ShareConnection::Online);
+        self.publish(workspace_id);
         let mut notes_tick = tokio::time::interval(NOTES_EVERY);
         notes_tick.tick().await;
         let mut writing = Writing::default();
@@ -1217,7 +1217,7 @@ impl WorkspaceShares {
                             if reason.contains("stopped") {
                                 return Ok(Ended::Stopped(reason));
                             }
-                            return Err(reason);
+                            return Ok(Ended::Refused(reason));
                         }
                     }
                 }

@@ -771,6 +771,13 @@ impl Service {
     /// Why a share takes nothing more: it is full, its owner's shares are, or the disk nearly is.
     /// Looked at before a push, which may take the share over by itself alone.
     pub(crate) fn full(&self, share_id: &str, owner: &str) -> anyhow::Result<Option<String>> {
+        if self.store.lacks_room(owner, 32 * MB)? {
+            return Ok(Some(store::FULL.into()));
+        }
+        self.file_full(share_id, owner)
+    }
+
+    fn file_full(&self, share_id: &str, owner: &str) -> anyhow::Result<Option<String>> {
         let most = MAX_HELD / MB;
         if self.store.bytes(share_id)? >= MAX_HELD {
             return Ok(Some(format!(
@@ -1196,6 +1203,66 @@ async fn read(body: Body, max: usize) -> Result<Bytes, Reject> {
     })
 }
 
+/// Decide from the headers, then let the transport finish a bounded upload already
+/// in flight. Keeping the body open lets the sender read the refusal on HTTP/1.
+fn refuse_upload(body: Body, reason: String) -> Reject {
+    tokio::spawn(async move {
+        use futures_util::StreamExt;
+        let mut incoming = body.into_data_stream();
+        let _ = tokio::time::timeout(ROOM_TIMEOUT, async {
+            let mut left = files::MAX_FILE_BYTES;
+            while let Some(Ok(chunk)) = incoming.next().await {
+                let Some(rest) = left.checked_sub(chunk.len()) else {
+                    break;
+                };
+                left = rest;
+            }
+        })
+        .await;
+    });
+    Reject(StatusCode::INSUFFICIENT_STORAGE, reason)
+}
+
+/// Keep the reservation until the caller has finished with the bytes.
+async fn read_upload(
+    service: &Service,
+    sender: &Identity,
+    share: &ShareRow,
+    headers: &HeaderMap,
+    destination: Option<&std::path::Path>,
+    body: Body,
+    max: usize,
+) -> Result<(Bytes, Option<OwnedSemaphorePermit>), Reject> {
+    let old = destination
+        .and_then(|path| path.metadata().ok())
+        .map_or(0, |m| m.len());
+    let size = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+        .unwrap_or(32 * MB);
+    if size > old {
+        if service
+            .store
+            .lacks_room(&share.owner.email, size - old)
+            .map_err(internal)?
+        {
+            return Err(refuse_upload(body, store::FULL.into()));
+        }
+        if let Some(reason) = service
+            .file_full(&share.id, &share.owner.email)
+            .map_err(internal)?
+        {
+            return Err(refuse_upload(body, reason));
+        }
+    }
+    let reservation = service.account_room(sender, megabytes(max)).await?;
+    let bytes = read(body, max).await?;
+    if service.share(&share.id)?.stopped() {
+        return Err(Reject(StatusCode::GONE, service.stopped_reason(&share.id)));
+    }
+    Ok((bytes, reservation))
+}
+
 async fn put_file(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
@@ -1206,20 +1273,21 @@ async fn put_file(
     if share.stopped() {
         return Err(Reject(StatusCode::GONE, service.stopped_reason(&id)));
     }
-    if let Some(reason) = service.full(&id, &share.owner.email).map_err(internal)? {
-        return Err(Reject(StatusCode::INSUFFICIENT_STORAGE, reason));
-    }
-    let _reservation = service
-        .account_room(&sender, megabytes(files::MAX_FILE_BYTES))
-        .await?;
-    let body = read(body, files::MAX_FILE_BYTES).await?;
-    if service.share(&id)?.stopped() {
-        return Err(Reject(StatusCode::GONE, service.stopped_reason(&id)));
-    }
+    let destination = service.files.file_path(&id, &path);
+    let (body, _reservation) = read_upload(
+        &service,
+        &sender,
+        &share,
+        &headers,
+        destination.as_deref(),
+        body,
+        files::MAX_FILE_BYTES,
+    )
+    .await?;
     service.store.change_file(
         &id,
         &share.owner.email,
-        service.files.file_path(&id, &path),
+        destination,
         body.len() as u64,
         || service.files.write(&id, &path, &body),
     )?;
@@ -1535,14 +1603,21 @@ async fn put_preview(
             "Only a design's link has a preview".into(),
         ));
     }
-    let _reservation = service
-        .account_room(&sender, megabytes(files::MAX_PREVIEW_BYTES))
-        .await?;
-    let body = read(body, files::MAX_PREVIEW_BYTES).await?;
+    let destination = service.files.preview_path(&id);
+    let (body, _reservation) = read_upload(
+        &service,
+        &sender,
+        &share,
+        &headers,
+        destination.as_deref(),
+        body,
+        files::MAX_PREVIEW_BYTES,
+    )
+    .await?;
     service.store.change_file(
         &id,
         &share.owner.email,
-        service.files.preview_path(&id),
+        destination,
         body.len() as u64,
         || service.files.write_preview(&id, &body),
     )?;
@@ -1721,6 +1796,125 @@ mod tests {
             )
         };
         pairs.iter().map(parsed).collect()
+    }
+
+    #[tokio::test]
+    async fn private_actions_require_the_share_origin() {
+        let (_dir, mut service) = service(Auth::Google(google::Verifier::new(Vec::new())));
+        Arc::get_mut(&mut service).unwrap().policies.contact = Some("contact@example.org".into());
+        let other = headers(&[
+            ("host", "share.example"),
+            ("origin", "https://other.example"),
+        ]);
+        assert_eq!(
+            end_session(State(service.clone()), other.clone())
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let report = serde_json::from_value(serde_json::json!({"reason":"spam"})).unwrap();
+        assert_eq!(
+            moderation::report(
+                State(service),
+                UrlPath(("shares".into(), "ab".into())),
+                other,
+                Json(report)
+            )
+            .await
+            .unwrap_err()
+            .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn previous_reader_identity_cannot_open_another_page() {
+        let (_dir, service) = service(Auth::InsecureDev);
+        let mut reader = Identity::new("reader@example.org", None);
+        reader.session = Some("old".into());
+        service.store.sign_out(&reader).unwrap();
+        assert_eq!(
+            service.viewable("ab", &reader).err().unwrap().0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            service.workspace_viewable("cd", &reader).err().unwrap().0,
+            StatusCode::UNAUTHORIZED
+        );
+        service
+            .store
+            .moderate(
+                &service.files,
+                store::Command::Block {
+                    email: reader.email.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            service
+                .daemon_identity(&headers(&[(
+                    "authorization",
+                    "Bearer dev:reader@example.org"
+                )]))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn link_redemption_checks_the_current_account() {
+        use sha2::{Digest, Sha256};
+        let (_dir, service) = service(Auth::InsecureDev);
+        let email = "reader@example.org";
+        service
+            .store
+            .moderate(
+                &service.files,
+                store::Command::Block {
+                    email: email.into(),
+                },
+            )
+            .unwrap();
+        let token = random_hex(32);
+        service
+            .store
+            .add_sign_in_link(
+                &hex::encode(Sha256::digest(token.as_bytes())),
+                email,
+                now_ms(),
+            )
+            .unwrap();
+        let body = serde_json::from_value(serde_json::json!({"token":token})).unwrap();
+        assert_eq!(
+            sign_in::session_from_link(State(service), HeaderMap::new(), Json(body))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[test]
+    fn workspace_uploads_need_one_message_of_room() {
+        let (_dir, mut service) = service(Auth::InsecureDev);
+        Arc::get_mut(&mut service).unwrap().store.allowance = Some(store::Allowance {
+            bytes: 32 * MB,
+            member_domain: None,
+        });
+        let owner = Identity::new("other@example.org", None).author();
+        service
+            .store
+            .create_share("ab", &owner, "title", &[], None, 1)
+            .unwrap();
+        assert_eq!(service.full("ab", &owner.email).unwrap(), None);
+        service.store.set_bytes("ab", 1).unwrap();
+        assert_eq!(
+            service.full("ab", &owner.email).unwrap().as_deref(),
+            Some(store::FULL)
+        );
     }
 
     #[test]

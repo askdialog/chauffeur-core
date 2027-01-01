@@ -886,10 +886,11 @@ async fn outside_storage_is_shared_across_kinds_and_accounts_and_released_by_a_s
             .send()
     };
     let mb = 1024 * 1024;
-    assert_eq!(
-        put(share.id.clone(), first, mb + 1).await.unwrap().status(),
-        507
-    );
+    for _ in 0..5 {
+        let refused = put(share.id.clone(), first, mb + 1).await.unwrap();
+        assert_eq!(refused.status(), 507);
+        assert!(refused.text().await.unwrap().contains("shared storage"));
+    }
     assert_eq!(
         put(share.id.clone(), first, mb - 5).await.unwrap().status(),
         204

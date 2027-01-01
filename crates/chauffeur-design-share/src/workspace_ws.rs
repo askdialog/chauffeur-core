@@ -193,8 +193,8 @@ pub async fn daemon_socket(
                     break;
                 }
                 if let Err(error) = take(&service, &share_id, message) {
-                    if error.is::<crate::store::StorageFull>() {
-                        let _ = socket.send(text(&refused(crate::store::FULL.into()))).await;
+                    if let Some(reason) = storage_refusal(&error) {
+                        let _ = socket.send(text(&refused(reason))).await;
                         break;
                     }
                     tracing::warn!(%error, share = share_id, "a daemon's push could not be kept");
@@ -521,4 +521,19 @@ fn guest_says(
 
 fn leave_guest(service: &Service, share_id: &str, id: u64) {
     service.with_workspace_live(share_id, |live| live.guests.retain(|g| g.id != id));
+}
+
+fn storage_refusal(error: &anyhow::Error) -> Option<String> {
+    error
+        .is::<crate::store::StorageFull>()
+        .then(|| crate::store::FULL.to_owned())
+}
+
+#[test]
+fn shared_storage_refusals_reach_the_daemon() {
+    assert_eq!(
+        storage_refusal(&crate::store::StorageFull.into()).as_deref(),
+        Some(crate::store::FULL)
+    );
+    assert_eq!(storage_refusal(&anyhow::anyhow!("other")), None);
 }

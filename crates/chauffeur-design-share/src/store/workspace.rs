@@ -367,12 +367,32 @@ impl Store {
     ) -> anyhow::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let before = Self::workspace_size(&tx, id)?;
+        // A reconnect sends the history in parts. Keep the matching suffix until its
+        // later batches arrive, even when there is no space left for more events.
+        if self.allowance.is_some() && !events.is_empty() && self.workspace_over_limit(&tx, id)? {
+            let mut matching=tx.prepare_cached(
+                "SELECT 1 FROM workspace_events WHERE share_id=?1 AND chat_id=?2 AND seq=?3 AND json=?4"
+            )?;
+            let mut same = true;
+            for event in events {
+                if let Some(seq) = event.seq
+                    && !matching.exists(params![id, chat, seq, serde_json::to_string(event)?])?
+                {
+                    same = false;
+                    break;
+                }
+            }
+            if same {
+                return Ok(());
+            }
+        }
         tx.execute(
             "DELETE FROM workspace_events WHERE share_id = ?1 AND chat_id = ?2",
             params![id, chat],
         )?;
         insert_events(&tx, id, chat, events)?;
-        self.check_workspace(&tx, id)?;
+        self.check_workspace(&tx, id, before)?;
         tx.commit()?;
         Ok(())
     }
@@ -387,8 +407,9 @@ impl Store {
     ) -> anyhow::Result<usize> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let before = Self::workspace_size(&tx, id)?;
         let kept = insert_events(&tx, id, chat, events)?;
-        self.check_workspace(&tx, id)?;
+        self.check_workspace(&tx, id, before)?;
         tx.commit()?;
         Ok(kept)
     }
@@ -419,6 +440,7 @@ impl Store {
     ) -> anyhow::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let before = Self::workspace_size(&tx, id)?;
         for note in changed {
             tx.execute(
                 "INSERT INTO workspace_notes (share_id, path, text, modified_ms) VALUES (?1, ?2, ?3, ?4) \
@@ -432,7 +454,7 @@ impl Store {
                 params![id, path],
             )?;
         }
-        self.check_workspace(&tx, id)?;
+        self.check_workspace(&tx, id, before)?;
         tx.commit()?;
         Ok(())
     }
@@ -498,7 +520,7 @@ impl Store {
             "INSERT INTO workspace_comments (share_id, id, json) VALUES (?1, ?2, ?3)",
             params![id, comment.id, serde_json::to_string(comment)?],
         )?;
-        self.check_comments(&tx, id, "workspace_shares")?;
+        self.check_comments(&tx, id, "workspace_shares", 0)?;
         tx.commit()?;
         Ok(())
     }
