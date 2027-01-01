@@ -103,7 +103,7 @@ impl Service {
 
     pub(crate) fn stopped_reason(&self, id: &str) -> String {
         if self.store.removed(id).unwrap_or(false) {
-            self.with_contact("The service stopped this share")
+            self.with_contact("share_stopped: The service stopped this share")
         } else {
             "This share was stopped".into()
         }

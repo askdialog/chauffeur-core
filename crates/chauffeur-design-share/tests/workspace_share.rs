@@ -892,6 +892,6 @@ async fn removal_closes_a_live_workspace_for_its_guest_and_informs_the_owner_onl
     })
     .await;
     assert!(
-        matches!(result,ToWorkspaceDaemon::Refused{reason} if reason=="The service stopped this share — contact the share service operator.")
+        matches!(result,ToWorkspaceDaemon::Refused{reason} if reason=="share_stopped: The service stopped this share — contact the share service operator.")
     );
 }

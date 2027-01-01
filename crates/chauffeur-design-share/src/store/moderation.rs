@@ -6,6 +6,8 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS revoked_sessions(id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS google_accounts(email TEXT PRIMARY KEY, subject TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS google_subject ON google_accounts(subject);
 CREATE TABLE IF NOT EXISTS verified_domains(email TEXT PRIMARY KEY, domain TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS share_accounts (
     email TEXT PRIMARY KEY,
@@ -29,6 +31,8 @@ CREATE INDEX IF NOT EXISTS reports_by_reader ON reports(reporter, at);
 pub enum Command {
     /// List reports, newest first, as JSON lines.
     Reports,
+    /// List blocked addresses and their known Google account IDs.
+    Blocked,
     /// Permanently stop a design, document or workspace by ID.
     Remove { id: String },
     /// End the account's sessions and shares and deny access.
@@ -38,6 +42,24 @@ pub enum Command {
 }
 
 impl Store {
+    pub(crate) fn identify(&self, email: &str, subject: &str, files: &Files) -> anyhow::Result<()> {
+        ensure!(!subject.is_empty(), "Missing Google account ID");
+        let blocked = {
+            let conn = self.conn.lock().unwrap();
+            conn.execute("INSERT INTO google_accounts VALUES (?1,?2) ON CONFLICT(email) DO UPDATE SET subject=excluded.subject WHERE subject!=excluded.subject AND NOT EXISTS(SELECT 1 FROM share_accounts WHERE email=?1 AND blocked=1)",params![email,subject])?;
+            conn.prepare("SELECT 1 FROM google_accounts JOIN share_accounts USING(email) WHERE subject=?1 AND blocked=1 AND email!=?2")?.exists(params![subject,email])?
+        };
+        if blocked && !self.account(email)?.1 {
+            self.moderate(
+                files,
+                Command::Block {
+                    email: email.into(),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn verified_domain(&self, email: &str, domain: Option<&str>) -> anyhow::Result<()> {
         let conn = self.conn.lock().unwrap();
         if let Some(domain) = domain {
@@ -168,6 +190,19 @@ impl Store {
         let mut target = None;
         let mut owner = None;
         match command {
+            Command::Blocked => {
+                let mut stmt=tx.prepare("SELECT email,subject FROM share_accounts LEFT JOIN google_accounts USING(email) WHERE blocked=1 ORDER BY email")?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    println!(
+                        "{}",
+                        terminal_line(
+                            serde_json::json!({"email":row.get::<_,String>(0)?,"google_id":row.get::<_,Option<String>>(1)?})
+                        )
+                    );
+                }
+                return Ok(());
+            }
             Command::Reports => {
                 let mut stmt = tx.prepare(
                     "SELECT r.id, r.at, r.share_id, COALESCE(s.owner_email,w.owner_email), r.reporter, r.reason, r.note
@@ -192,9 +227,9 @@ impl Store {
                 let email = email.trim().to_lowercase();
                 ensure!(
                     tx.execute(
-                        "UPDATE share_accounts SET blocked=0 WHERE email=?1 AND blocked=1",
+                        "UPDATE share_accounts SET blocked=0 WHERE blocked=1 AND (email=?1 OR email IN (SELECT email FROM google_accounts WHERE subject=(SELECT subject FROM google_accounts WHERE email=?1)))",
                         [email]
-                    )? == 1,
+                    )? > 0,
                     "No blocked account for this address"
                 );
                 return Ok(tx.commit()?);
@@ -203,17 +238,17 @@ impl Store {
                 let email = email.trim().to_lowercase();
                 ensure!(mail::is_address(&email), "Enter one email address");
                 tx.execute(
-                    "INSERT INTO share_accounts VALUES (?1,1,1)
+                    "INSERT INTO share_accounts SELECT email,1,1 FROM (SELECT ?1 AS email UNION SELECT email FROM google_accounts WHERE subject=(SELECT subject FROM google_accounts WHERE email=?1)) WHERE true
                     ON CONFLICT(email) DO UPDATE SET generation=generation+1, blocked=1",
                     [&email],
                 )?;
-                tx.execute("DELETE FROM sign_in_links WHERE email=?1", [&email])?;
+                tx.execute("DELETE FROM sign_in_links WHERE email IN (SELECT email FROM share_accounts WHERE blocked=1)", [])?;
                 owner = Some(email);
             }
         }
         let ids = tx.prepare(
-            "SELECT id,0 FROM shares WHERE stopped_at IS NULL AND (id=?1 OR owner_email=?2)
-             UNION ALL SELECT id,1 FROM workspace_shares WHERE stopped_at IS NULL AND (id=?1 OR owner_email=?2)")?
+            "SELECT id,0 FROM shares WHERE stopped_at IS NULL AND (id=?1 OR (?2 IS NOT NULL AND owner_email IN (SELECT email FROM share_accounts WHERE blocked=1)))
+             UNION ALL SELECT id,1 FROM workspace_shares WHERE stopped_at IS NULL AND (id=?1 OR (?2 IS NOT NULL AND owner_email IN (SELECT email FROM share_accounts WHERE blocked=1)))")?
              .query_map(params![target, owner], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
              .collect::<Result<Vec<_>,_>>()?;
         ensure!(
@@ -282,4 +317,45 @@ fn report_mail_and_retention_have_separate_windows() {
             .exists([])
             .unwrap()
     );
+}
+
+#[test]
+fn blocking_follows_the_google_account_and_covers_new_creations() {
+    let store = Store::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let files = Files::new(dir.path());
+    let email = "one@example.org";
+    let next = "two@example.org";
+    store.identify(email, "account", &files).unwrap();
+    store
+        .moderate(
+            &files,
+            Command::Block {
+                email: email.into(),
+            },
+        )
+        .unwrap();
+    store.identify(next, "account", &files).unwrap();
+    let owner = crate::Identity::new(next, None).author();
+    assert!(store.account(next).unwrap().1);
+    assert!(
+        store
+            .create_share("ab", &owner, "title", &[], None, 1)
+            .is_err()
+    );
+    assert!(
+        store
+            .create_workspace_share("cd", &owner, "title", &[], None, 1)
+            .is_err()
+    );
+    store
+        .moderate(
+            &files,
+            Command::Unblock {
+                email: email.into(),
+            },
+        )
+        .unwrap();
+    assert!(!store.account(next).unwrap().1);
+    assert_eq!(store.account(next).unwrap().0, 1);
 }

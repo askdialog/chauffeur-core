@@ -237,25 +237,38 @@ async fn blocking_closes_every_open_socket_of_the_account() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     assert!(s.admin(&["block", owner]).status.success());
+    assert!(
+        String::from_utf8(s.admin(&["blocked"]).stdout)
+            .unwrap()
+            .contains(owner)
+    );
 
-    let ended = |mut socket: Socket, _name: &'static str| async move {
-        let over = tokio::time::timeout(Duration::from_secs(5), async {
+    let ended = |mut socket: Socket| async move {
+        tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(Ok(m)) = socket.next().await {
-                match m {
-                    Message::Close(_) => break,
-                    _ => {}
+                if matches!(m, Message::Close(_)) {
+                    break;
                 }
             }
         })
         .await
-        .is_ok();
-        over
+        .is_ok()
     };
-    let (a, b, c) = tokio::join!(
-        ended(daemon, "daemon"),
-        ended(page, "guest"),
-        ended(mentions, "mentions")
-    );
+    let (a, b, c) = tokio::join!(ended(daemon), ended(page), ended(mentions));
+    let mut other = connect(&format!("{ws}/v1/shares/{}/daemon", share.id), &[]).await;
+    other
+        .send(say(&FromDaemon::Hello {
+            id_token: "dev:guest@example.org".into(),
+            version: SHARE_PROTOCOL_VERSION,
+        }))
+        .await
+        .unwrap();
+    let reply = other.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(!reply.contains("share_stopped"));
+    let mut again = connect(&format!("{ws}/v1/mentions/daemon"), &bearer).await;
+    again.send(hello()).await.unwrap();
+    let reply = again.next().await.unwrap().unwrap().into_text().unwrap();
+    assert!(reply.contains("blocked"));
     assert!(a && b && c);
     assert_eq!(s.service.store.open_shares(owner).unwrap().0, 0);
     let mut daemon = connect(&format!("{ws}/v1/shares/{}/daemon", share.id), &bearer).await;

@@ -165,7 +165,7 @@ pub struct Config {
     /// The parent domain of the service's hosts (`example.com`): a session made on one of them
     /// serves all of them. None: each host signs in on its own.
     pub cookie_domain: Option<String>,
-    /// The members' domain (`example.com`): an owner of an address of it has no limit on
+    /// The verified Workspace domain for members. Members have no limit on
     /// invitations. None: every owner has.
     pub member_domain: Option<String>,
     /// The site "Shared with Chauffeur" links to, in e-mails and on the page; none: no link.
@@ -403,7 +403,10 @@ impl Service {
     pub(crate) async fn identity_from_token(&self, token: &str) -> Result<Identity, String> {
         let mut identity = match &self.auth {
             Auth::Google(verifier) => {
-                let identity = verifier.verify(token).await?;
+                let (identity, subject) = verifier.verify(token).await?;
+                self.store
+                    .identify(&identity.email, &subject, &self.files)
+                    .map_err(|e| internal(e).1)?;
                 self.learn_name(&identity);
                 identity
             }
@@ -733,7 +736,7 @@ impl Service {
         }
     }
 
-    /// Whether an address is of the members' domain.
+    /// Whether Google verified the configured Workspace for this account.
     pub(crate) fn member(&self, email: &str) -> bool {
         self.config
             .member_domain

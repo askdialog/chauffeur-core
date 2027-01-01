@@ -1746,7 +1746,7 @@ fn share_id_of(url: &str) -> Option<String> {
 // Existing services give the same refusal for a normal stop. Only an operator's removal
 // leaves a message, tied to this link so that a later share starts with a clean slate.
 pub(crate) fn remember_stop(store: &crate::store::Store, id: &str, reason: &str) {
-    if reason.starts_with("The service stopped this share") {
+    if let Some(reason) = reason.strip_prefix("share_stopped: ") {
         let _ = store.kv_set(&format!("share_stop:{id}"), reason);
     }
 }
@@ -1973,7 +1973,7 @@ mod tests {
     fn only_a_service_removal_leaves_a_message_on_the_stopped_link() {
         let store = crate::store::Store::open_in_memory().unwrap();
         let notice = "The service stopped this share — contact help@example.org.";
-        remember_stop(&store, "one", notice);
+        remember_stop(&store, "one", &format!("share_stopped: {notice}"));
         remember_stop(&store, "two", "This share was stopped");
         assert!(
             matches!(stop_status(&store,Some("one")),ShareConnection::Failed{message} if message==notice)
