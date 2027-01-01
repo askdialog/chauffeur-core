@@ -30626,6 +30626,9 @@ async fn waits_on(
 fn killed(f: &mut Fixture, doing: tokio::runtime::Runtime) -> Arc<Daemon> {
     doing.shutdown_background();
     let next = Daemon::open(f.daemon.paths.clone()).unwrap();
+    // Recovery can choose a model immediately. Keep the fixture's offline
+    // service answers across restarts, before those probes can run.
+    next.chats.use_api_reachable(true);
     next.chats.sidecar.use_binary(plans_sidecar(&f.root));
     next.chats.recover_after_restart();
     std::mem::replace(&mut f.daemon, next)
@@ -30778,7 +30781,6 @@ async fn a_restart_as_the_next_model_of_a_run_is_chosen_does_not_put_it_back_on_
     decided(&f.daemon, &routine, &run).await;
     let clicked = |d: &Arc<Daemon>| drop(again(d, &run));
     let doing = waits_on(&f, "session.stop", clicked).await;
-    f.daemon.chats.use_api_reachable(true);
     assert_eq!(f.daemon.chats.resume_failed_turns().unwrap(), 0);
     before.push(killed(&mut f, doing));
     let starts = || asked_of(&root, &run, "session.start");
