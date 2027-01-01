@@ -93,3 +93,8 @@ test("the owner sees the service's contact even after the link closes", () => {
   const message = "The service stopped this share — contact help@example.org.";
   expect(connectionLabel(state({ share: undefined, connection: { state: "failed", message } }))).toEqual({ text: message, tone: "failed" });
 });
+
+test("a refusal ends in one full stop", () => {
+  expect(connectionLabel(state({ connection: { state: "failed", message: "No space." } })).text)
+    .toBe("Offline: No space. The share shows its last state.");
+});

@@ -44,7 +44,7 @@ export function connectionLabel(state: AnyShareState | undefined): { text: strin
   const c = state?.connection;
   if (!c || c.state === "off") return { text: "Not connected", tone: "off" };
   if (c.state === "connecting") return { text: "Connecting…", tone: "busy" };
-  if (c.state === "failed") return { text: `Offline: ${c.message}. The share shows its last state.`, tone: "failed" };
+  if (c.state === "failed") return { text: `Offline: ${c.message.replace(/\.$/, "")}. The share shows its last state.`, tone: "failed" };
   return { text: "Live", tone: "online" };
 }
 

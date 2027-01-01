@@ -178,7 +178,7 @@ export function ShareGate<T>({
     return (
       <Shell brand={words.brand}>
         <Backdrop>
-          <Card icon={<Lock size={18} />} title={phase.text === "This share was stopped." ? "This design is no longer shared" : phase.text} testId="share-refused">{phase.text === "This share was stopped." && <p className="text-[13px] text-muted">The owner stopped sharing it. Existing comments remain with the design owner.</p>}<Button onClick={() => void open()}>Try again</Button></Card>
+          <Card icon={<Lock size={18} />} title={phase.text === "This share was stopped." ? "This link is no longer shared" : phase.text} testId="share-refused"><Button onClick={() => void open()}>Try again</Button></Card>
         </Backdrop>
       </Shell>
     );
