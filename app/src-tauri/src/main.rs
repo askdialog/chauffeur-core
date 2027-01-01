@@ -326,6 +326,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             clock::twenty_four_hour_clock,
             recording::start_recording,
+            recording::read_recording,
             recording::stop_recording,
             recording::cancel_recording,
             #[cfg(target_os = "macos")]

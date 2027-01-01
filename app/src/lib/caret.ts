@@ -15,6 +15,8 @@ export type Left = { text: string; start: number; end: number };
 export type Place = {
   /** Its message outlives its field: the words are written there all the same. */
   keeps: boolean;
+  /** What is understood of them so far is seen there, and is no part of the message. Not in a plain field, which holds nothing but text. */
+  show?: (soFar: string) => void;
   /** The user is done speaking: they go where the caret is now, over what is selected. */
   hold: () => void;
   write: (words: string) => void;
@@ -99,6 +101,8 @@ export function placeIn(field: HTMLTextAreaElement, { keep, example }: { keep?: 
       // Deprecated, but the one way to write in a field that its own ⌘Z knows of.
       if (!document.execCommand("insertText", false, typed)) put(field, whole);
       select(field, ...caret);
+      // WebKit does not bring it in sight in a field that is full.
+      if (caret[1] === whole.length) field.scrollTop = field.scrollHeight;
     },
     drop,
   };

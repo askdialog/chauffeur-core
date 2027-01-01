@@ -19,6 +19,7 @@ import { PermissionPicker } from "../PermissionPicker";
 import { cx, Kbd, proseFieldProps, ReadOnlyMode } from "../ui";
 import { DictateButton } from "./DictateButton";
 import { AttachButton, DropOverlay, ImageStrip, useImageAttachments } from "./ImageAttachments";
+import { SpokenField } from "./SpokenField";
 import { useSlashMenu } from "./useSlashMenu";
 
 export type DraftMessage = {
@@ -100,8 +101,9 @@ export function DraftComposer({
       {attachments.dropping && <DropOverlay />}
       {slash.menu}
       <ImageStrip images={attachments.images} reading={attachments.reading} onRemove={attachments.remove} className="px-3 pt-2.5" />
-      <textarea
+      <SpokenField
         {...proseFieldProps}
+        field={field}
         ref={ref}
         autoFocus={autoFocus}
         value={text}
@@ -116,10 +118,9 @@ export function DraftComposer({
           }
         }}
         onPaste={attachments.onPaste}
-        rows={3}
         placeholder={placeholder}
         disabled={sending}
-        className="block min-h-[76px] w-full resize-none bg-transparent px-3 pt-[11px] pb-1.5 text-[13.5px] leading-normal text-fg placeholder:text-faint focus:outline-none"
+        className="h-[78px] text-[13.5px] *:px-3 [&>textarea]:pt-[11px]"
       />
       {/* In a narrow side panel, the keyboard hint goes first, then the end of the model's name, and nothing wraps: what one says takes the pickers' room. */}
       <div className="flex min-w-0 items-center gap-1 px-1.5 pb-1.5">

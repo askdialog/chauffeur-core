@@ -138,6 +138,22 @@ domTest("a field that does not take typed words gets them all the same, and keep
   expect([area.value, area.selectionStart, area.selectionEnd]).toEqual(["Do the other one now please", 20, 20]);
 });
 
+domTest("written at the end of a full field, the words are in sight; elsewhere it stays where it was", file, async () => {
+  Object.assign(document, { execCommand: () => false });
+  const scrolled = (text: string) => {
+    const area = field(text);
+    Object.defineProperty(area, "scrollHeight", { value: 200 });
+    area.scrollTop = 30;
+    area.focus();
+    const place = placeIn(area);
+    place.hold();
+    place.write("Fix it.");
+    return area.scrollTop;
+  };
+  expect(scrolled("Hello.|")).toBe(200);
+  expect(scrolled("Hello.| Thanks.")).toBe(30);
+});
+
 domTest("a place let go follows nothing more, and one without a field left writes where it is kept", file, async () => {
   const area = field("Hello.|");
   const removed: string[] = [];

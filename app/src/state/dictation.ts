@@ -1,14 +1,16 @@
 // Dictation (docs/adr/dictation-where-one-writes.md): what the daemon says of the model that writes on
 // this computer, for the microphones, the first launch and the settings, and what is being said. One
-// microphone hears at a time, for one message field and while it shows that it does; the field gets the
-// words once the daemon wrote them down: where its caret was, never sent.
+// microphone hears at a time, for one message field and while it shows that it does. What is understood
+// so far shows meanwhile; the field gets the words once the daemon wrote them down: where its caret was,
+// never sent.
 
 import type { DictationStatus } from "@chauffeur/protocol";
 import { useEffect } from "react";
 import { create } from "zustand";
 import type { Place } from "@/lib/caret";
 import type { Notice } from "@/lib/dictation";
-import { cancelRecording, type Ending, type Heard, startRecording, stopRecording } from "@/lib/native";
+import { livePreview } from "@/lib/livePreview";
+import { cancelRecording, type Ending, readRecording, startRecording, stopRecording } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
 import { withinReach } from "@/lib/withinReach";
 import { client, toast, useApp } from "./app";
@@ -31,12 +33,14 @@ export type Recording = {
   since: number | null;
   /** How loud it was lately, the latest last. */
   levels: number[];
+  /** What is understood so far of what is said. */
+  soFar: string;
 };
 
 /** What is to be told of what was said, and how to have it written again when it was not. */
 export type Told = { notice: Notice; again?: () => void };
 /** What became of what was said: the daemon is writing it down, for this press and no later one, or why it is not. */
-type Said = ({ writing: number } | Told) & { place: Place };
+type Said = ({ writing: number } | Told) & { place: Place; soFar: string };
 
 type Dictation = {
   /** Null until the daemon said. */
@@ -154,6 +158,9 @@ export const useTold = (field: string): Told | null => useDictation((s) => { con
 /** Whether words are on their way to this field: what is written there waits for them before it is sent. */
 export const useDictating = (field: string): boolean => useDictation((s) => s.recording?.field.id === field || isWriting(s.said[field]));
 
+/** What is understood so far of what is said in this field, and of what was until it is written. */
+export const useSoFar = (field: string): string => useDictation((s) => (s.recording?.field.id === field ? s.recording : s.said[field])?.soFar ?? "");
+
 function tell(field: string, what: Said | null) {
   const { [field]: _, ...others } = get().said;
   set({ said: what ? { ...others, [field]: what } : others });
@@ -176,23 +183,34 @@ export async function dictate(field: Field): Promise<void> {
   const mine = () => { const { recording } = get(); return recording?.press === press ? recording : null; };
   forget(field.id);
   field.focus();
-  set({ recording: { field, place: field.place(), press, since: null, levels: Array<number>(LEVELS).fill(0) } });
+  set({ recording: { field, place: field.place(), press, since: null, levels: Array<number>(LEVELS).fill(0), soFar: "" } });
   keepInSight(mine);
+  const preview = livePreview({
+    read: readRecording,
+    ask: (params) => client.call("dictation.preview", params),
+    show: (soFar) => {
+      const recording = mine();
+      if (!recording) return;
+      recording.place.show?.(soFar);
+      set({ recording: { ...recording, soFar } });
+    },
+  });
   await closed;
   if (!mine()) return;
-  const refusal = await startRecording((heard) => { const recording = mine(); if (recording) follow(recording, heard); });
+  const refusal = await startRecording((heard) => {
+    const recording = mine();
+    if (!recording) return;
+    if ("over" in heard) return void writeDown(recording, heard.over);
+    set({ recording: { ...recording, levels: [...recording.levels.slice(1), heard.level] } });
+    if (recording.since !== null) preview(recording.since);
+  });
   const recording = mine();
   if (!recording) return;
   if (!refusal) return set({ recording: { ...recording, since: Date.now() } });
   const { place } = recording;
   place.drop();
   set({ recording: null });
-  if (refusal.why !== "given_up") tell(field.id, { notice: refusal, place });
-}
-
-function follow(recording: Recording, heard: Heard) {
-  if ("over" in heard) void writeDown(recording, heard.over);
-  else set({ recording: { ...recording, levels: [...recording.levels.slice(1), heard.level] } });
+  if (refusal.why !== "given_up") tell(field.id, { notice: refusal, place, soFar: "" });
 }
 
 /**
@@ -256,21 +274,21 @@ export function leaveField(field: string): void {
   if (said[field]?.place.keeps === false) forget(field);
 }
 
-async function writeDown({ field, place }: Recording, ending?: Ending): Promise<void> {
+async function writeDown({ field, place, soFar }: Recording, ending?: Ending): Promise<void> {
   place.hold();
   const sound = stopRecording();
   closes(sound);
   set({ recording: null });
-  await transcribe(field.id, sound, place, ending);
+  await transcribe(field.id, sound, place, soFar, ending);
 }
 
-/** The sound is kept until its words are written: said again, they would not be the same. */
-async function transcribe(field: string, sound: Promise<string>, place: Place, ending?: Ending): Promise<void> {
+/** The sound is kept until its words are written: said again, they would not be the same. Until then, what was understood of them stays in sight. */
+async function transcribe(field: string, sound: Promise<string>, place: Place, soFar: string, ending?: Ending): Promise<void> {
   const writing = ++presses;
-  tell(field, { writing, place });
+  tell(field, { writing, place, soFar });
   /** Not once the user gave it up. */
   const wanted = () => { const said = get().said[field]; return isWriting(said) && said.writing === writing; };
-  const say = (told: Told) => { if (wanted()) tell(field, { ...told, place }); };
+  const say = (told: Told) => { if (wanted()) tell(field, { ...told, place, soFar: told.again ? soFar : "" }); };
   let audio: string;
   try {
     audio = await sound;
@@ -282,7 +300,7 @@ async function transcribe(field: string, sound: Promise<string>, place: Place, e
   try {
     words = (await client.call("dictation.transcribe", { audio })).text.trim();
   } catch (error) {
-    say({ notice: { why: "unwritten", detail: errorMessage(error) }, again: () => void transcribe(field, sound, place, ending) });
+    say({ notice: { why: "unwritten", detail: errorMessage(error) }, again: () => void transcribe(field, sound, place, soFar, ending) });
     // It may have been removed from another window.
     return void readDictation();
   }

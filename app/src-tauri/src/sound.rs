@@ -35,6 +35,11 @@ pub fn for_the_model(sound: &[f32], rate: u32) -> Vec<u8> {
         .collect()
 }
 
+/// Which sample of a sound at `rate` is where the model's sample `at` is.
+pub fn heard_at(at: u32, rate: u32) -> usize {
+    (u64::from(at) * u64::from(rate) / u64::from(MODEL_RATE)) as usize
+}
+
 /// How loud it is, from 0 in a quiet room to 1 for a voice close by, evenly to the ear.
 pub fn loudness(sound: &[f32]) -> f32 {
     let power = sound.iter().map(|sample| sample * sample).sum::<f32>() / sound.len().max(1) as f32;
@@ -133,6 +138,15 @@ mod tests {
                 assert!(off.abs() < 0.005, "{rate} Hz, sample {n}: off by {off}");
             }
         }
+    }
+
+    #[test]
+    fn a_point_of_what_the_model_takes_is_where_it_was_heard() {
+        assert_eq!(heard_at(5, 16_000), 5);
+        assert_eq!(heard_at(16_000, 48_000), 48_000);
+        assert_eq!(heard_at(160, 44_100), 441);
+        // Five minutes, at the highest rate there is.
+        assert_eq!(heard_at(5 * 60 * 16_000, 384_000), 5 * 60 * 384_000);
     }
 
     #[test]

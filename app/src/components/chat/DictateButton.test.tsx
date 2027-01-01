@@ -23,13 +23,14 @@ const speak = async ({ click, until }: DomTest, selector = MIC) => {
 /** A message field with its microphone. */
 async function field({ render }: Pick<DomTest, "render">, id = "f", beside?: ReactNode) {
   const { DictateButton } = await import("./DictateButton");
+  const { SpokenField } = await import("./SpokenField");
   const { placeIn } = await import("@/lib/caret");
   function Message() {
     const ref = useRef<HTMLTextAreaElement>(null);
     const [value, setValue] = useState("");
     return (
       <div id={id}>
-        <textarea ref={ref} value={value} onChange={(event) => setValue(event.target.value)} />
+        <SpokenField field={id} ref={ref} value={value} onChange={(event) => setValue(event.target.value)} />
         <output>{value}</output>
         <DictateButton field={{ id, focus: () => ref.current?.focus(), place: () => placeIn(ref.current!) }} />
       </div>
@@ -450,6 +451,65 @@ domTest("the second press of a double click on Done does not open the microphone
   expect(opened()).toBe(2);
 });
 
+const soFar = () => byId("dictate-so-far")?.textContent ?? null;
+
+domTest("in a plain field, what one says shows by the microphone as it is understood, until it is written", file, async (dom) => {
+  const daemon = await dictationDaemon(READY);
+  daemon.understood = { settled: null, text: "" };
+  const written = Promise.withResolvers<string>();
+  daemon.written = written.promise;
+  await field(dom);
+  await dom.until(() => !!mic());
+  await dom.fill("textarea", "Hello.");
+  await speak(dom);
+  expect(soFar()).toBeNull();
+  await daemon.understands("fix the log in");
+  await dom.until(() => soFar() === "fix the log in");
+  await daemon.understands("fix the login page");
+  await dom.until(() => soFar() === "fix the login page");
+  expect(text()).toBe("Hello.");
+  expect(byId("dictate-so-far")!.closest("[aria-hidden=true]")).not.toBeNull();
+  expect(byId("dictate-so-far")!.classList.contains("text-muted")).toBe(true);
+  // An example would read as the start of them.
+  expect(document.querySelector("textarea")!.classList.contains("placeholder:text-transparent")).toBe(true);
+  await dom.click('[data-testid="dictate-done"]');
+  expect(byId("dictate-writing")).not.toBeNull();
+  expect(soFar()).toBe("fix the login page");
+  await act(async () => written.resolve("Fix the login page."));
+  expect([text(), soFar()]).toEqual(["Hello. Fix the login page.", null]);
+  expect(document.querySelector("textarea")!.classList.contains("placeholder:text-transparent")).toBe(false);
+
+  // Given up as one speaks, then while it is written.
+  daemon.written = Promise.withResolvers<string>().promise;
+  for (const ending of [[], ["dictate-done"]]) {
+    await speak(dom);
+    await daemon.understands("then run the tests");
+    await dom.until(() => soFar() === "then run the tests");
+    for (const one of ending) await dom.click(`[data-testid="${one}"]`);
+    expect(soFar()).toBe("then run the tests");
+    await press("Escape");
+    expect([text(), soFar()]).toEqual(["Hello. Fix the login page.", null]);
+  }
+});
+
+domTest("what shows by the microphone takes its room from the field, whose end stays in sight", file, async (dom) => {
+  const daemon = await dictationDaemon(READY);
+  daemon.understood = { settled: null, text: "" };
+  // A message of 200 px in a field of 80, and lines of 20.
+  const sizes = { scrollHeight: () => 200, clientHeight: () => 80 - 20 * Math.min(2, soFar()?.split(",").length ?? 0) };
+  for (const [name, get] of Object.entries(sizes)) Object.defineProperty(window.HTMLTextAreaElement.prototype, name, { configurable: true, get });
+  await field(dom);
+  await dom.until(() => !!mic());
+  const area = document.querySelector("textarea")!;
+  const understands = async (words: string) => { await daemon.understands(words); await dom.until(() => soFar() === words); return area.scrollTop; };
+  area.scrollTop = 120;
+  await speak(dom);
+  expect(await understands("open it,")).toBeGreaterThanOrEqual(140);
+  // One reads higher in it: it is left there.
+  area.scrollTop = 30;
+  expect(await understands("open it, then run, then merge")).toBe(30);
+});
+
 domTest("what is typed while it is written stays, after it", file, async (dom) => {
   const daemon = await dictationDaemon(READY);
   const written = Promise.withResolvers<string>();
@@ -534,13 +594,16 @@ domTest("nothing heard is said, and writes nothing", file, async (dom) => {
 
 domTest("what could not be written is kept, whatever is clicked, until it is or the user gives it up", file, async (dom) => {
   const daemon = await dictationDaemon(READY);
+  daemon.understood = { settled: null, text: "" };
   daemon.written = new Error("This computer is out of memory.");
   await field(dom);
   await dom.until(() => !!mic());
   await speak(dom);
-  speakFor();
+  await daemon.understands("fix it");
+  await dom.until(() => soFar() === "fix it");
   await dom.click('[data-testid="dictate-done"]');
   await dom.until(() => bubble().includes("This computer is out of memory."));
+  expect(soFar()).toBe("fix it");
   await act(async () => void document.body.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true })));
   expect(byId("dictate-bubble")).toBeNull();
   await dom.click(MIC);
@@ -549,6 +612,7 @@ domTest("what could not be written is kept, whatever is clicked, until it is or 
   await choose("Try again");
   expect(document.activeElement?.tagName).toBe("TEXTAREA");
   await dom.until(() => text() === "Fix it.");
+  expect(soFar()).toBeNull();
   expect(daemon.asked.filter((one) => one.startsWith("dictation."))).toEqual(["dictation.transcribe c291bmQ=", "dictation.transcribe c291bmQ="]);
   expect(daemon.asked.filter((one) => one === "start_recording")).toHaveLength(1);
 });

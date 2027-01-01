@@ -14,6 +14,7 @@ import { firstChoice, lookAround, setFirstRun, startFirst, useDraft, useFirstRun
 import { useRepoCatalog } from "@/state/repos";
 import { AgentIcon } from "../AgentIcon";
 import { DictateButton } from "../chat/DictateButton";
+import { SpokenField } from "../chat/SpokenField";
 import { Button, cx, proseFieldProps, Select } from "../ui";
 import { DictationOffer, useDictationOffer } from "./DictationOffer";
 import { PickUpDialog } from "./PickUpDialog";
@@ -151,13 +152,13 @@ export function StartStep() {
           onMouseDown={fieldPress(() => message.current?.focus())}
           data-keep-clear
         >
-          <textarea
+          <SpokenField
             key={start}
             {...proseFieldProps}
+            field={field}
             ref={showMessage}
             onFocus={() => { entered.current = true; }}
             aria-label={start === "ask" ? "Your question" : "The change you want"}
-            rows={3}
             value={text}
             onChange={(event) => change({ written: { ...written, [start]: event.target.value } })}
             onKeyDown={(event) => {
@@ -166,10 +167,11 @@ export function StartStep() {
               // Held, it starts once: its repeats would start with what one just said, before it is read.
               if (!event.repeat) void send();
             }}
-            className="block w-full resize-none bg-transparent text-[14px] leading-normal text-fg focus:outline-none"
+            // As any example does, it goes once words show: they will take its place.
+            className={cx("h-[69px] text-[14px]", own() === undefined && "has-[p]:[&>textarea]:text-transparent")}
             data-testid="first-message"
           />
-          <div className="mt-2 flex items-center gap-2">
+          <div className="mt-0.5 flex items-center gap-2">
             <Select
               value={repo.key}
               options={repos.map(({ key, name }) => ({ value: key, label: name, icon: <Folder size={13} /> }))}

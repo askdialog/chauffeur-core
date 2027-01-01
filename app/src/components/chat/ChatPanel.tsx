@@ -2017,7 +2017,7 @@ export const ComposerBox = memo(function ComposerBox({
           }}
           placeholder={ghost ? ghost.text : placeholder}
         />
-        <div className="flex flex-wrap items-center gap-1.5 px-2 pb-2">
+        <div className="@container flex flex-wrap items-center gap-1.5 px-2 pb-2">
           <ComposerAddMenu
             workspaceId={commandsFor.workspaceId}
             agent={commandsFor.agent}
@@ -2035,7 +2035,13 @@ export const ComposerBox = memo(function ComposerBox({
                 <Kbd>tab</Kbd> to use the suggestion · <Kbd>esc</Kbd> to dismiss
               </span>
             )}
-            <DictateButton field={speech} disabled={disabled} />
+            {/* Until what one says is written, the microphone's bar spreads over the pickers beside it, as wide throughout: these
+                buttons would wrap, and the words above them move. A narrow composer whose agent works has no room for that. */}
+            <div className={cx("flex justify-end", dictating && (working ? "@min-[420px]:w-6" : "w-6"))}>
+              <div className={cx("flex justify-end", dictating && "relative min-w-[175px] bg-panel before:absolute before:inset-y-0 before:right-full before:w-5 before:bg-linear-to-l before:from-panel")}>
+                <DictateButton field={speech} disabled={disabled} />
+              </div>
+            </div>
             {working && (
               <Button size="sm" variant="ghost" onClick={onInterrupt} title="Interrupt (Esc)">
                 <Square size={10} fill="currentColor" /> Stop
