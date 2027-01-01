@@ -27,6 +27,19 @@ test("Claude root exit is confirmed independently of an SDK iterator, with escal
   }
 });
 
+test("Claude in the middle of a turn, which the end of its input does not end, goes as soon as it is told to", async () => {
+  const owned = new ClaudeProcess(() => {});
+  const child = owned.spawn(options('process.on("SIGTERM", () => process.exit(143)); console.log("ready"); setInterval(() => {}, 1000);'));
+  try {
+    await new Promise<void>((resolve, reject) => { child.stdout.once("data", () => resolve()); child.once("error", reject); });
+    child.stdin.end();
+    await owned.stop(2_000);
+    expect(child.exitCode).toBe(143);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+});
+
 test("an SDK abort signal with a native PID is followed by actual root exit", async () => {
   const abort = new AbortController();
   const owned = new ClaudeProcess(() => {});

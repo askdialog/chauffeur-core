@@ -7580,6 +7580,21 @@ async fn a_daemon_stopped_while_it_resumes_a_turn_leaves_it_to_the_next_one() {
     next.chats.sidecar.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopping_daemon_ends_its_sessions_by_closing_the_sidecars_input() {
+    let Fixture { _dir, root, daemon } = fixture(64170);
+    let d = &daemon;
+    let log = root.join("sidecar.log");
+    d.chats.sidecar.use_binary(fake_sidecar(&root, &log));
+    let ws = new_workspace(d, "stop").await;
+    let chat = new_chat(d, &ws).await.id;
+    d.chats.send(&chat, "go").await.unwrap();
+    d.shutdown.cancel();
+    // It goes once its input ends. One that does not see it is killed after five seconds.
+    let stopped = tokio::time::timeout(Duration::from_secs(3), d.chats.sidecar.shutdown());
+    stopped.await.expect("its input to end");
+}
+
 /// The agent of a chat asks which database to use, in the middle of its turn.
 fn asks_which_database(d: &Daemon, chat: &str) {
     let question = chauffeur_protocol::model::Question {
