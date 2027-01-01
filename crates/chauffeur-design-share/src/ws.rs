@@ -27,7 +27,38 @@ const MAX_REVIEWER_VIEWS: usize = 128;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// A design's comments, whole, fit in this; a file goes over HTTP.
-pub(crate) const MAX_MESSAGE: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_MESSAGE: usize = 17 * 1024 * 1024;
+
+fn design_message(body: &str) -> serde_json::Result<Option<FromDaemon>> {
+    use crate::workspace_ws::Bounded;
+    #[derive(serde::Deserialize)]
+    struct Kind {
+        r#type: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Comments {
+        comments: Bounded<DesignComment, 5000>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Changed {
+        changed: Bounded<String, 50000>,
+        removed: Bounded<String, 50000>,
+    }
+    match serde_json::from_str::<Kind>(body)?.r#type.as_str() {
+        "comments" => Ok(Some(FromDaemon::Comments {
+            comments: serde_json::from_str::<Comments>(body)?.comments.0,
+        })),
+        "changed" => {
+            let change: Changed = serde_json::from_str(body)?;
+            Ok(Some(FromDaemon::Changed {
+                changed: change.changed.0,
+                removed: change.removed.0,
+            }))
+        }
+        "follow" | "viewports" if body.len() <= 1024 * 1024 => serde_json::from_str(body).map(Some),
+        _ => Ok(None),
+    }
+}
 const TEXT_MAX: usize = 20_000;
 /// Characters of a markdown file's passage a comment is on, at most (the daemon's limit too).
 const QUOTE_MAX: usize = 2_000;
@@ -286,6 +317,14 @@ pub fn apply(
     }
 }
 
+pub(crate) fn comment_error(error: &anyhow::Error) -> String {
+    if error.is::<crate::store::StorageFull>() {
+        "This share is full. Your comment was not saved.".into()
+    } else {
+        "Could not save your comment. The share may have reached its comment limit.".into()
+    }
+}
+
 fn text<T: serde::Serialize>(message: &T) -> Message {
     Message::Text(
         serde_json::to_string(message)
@@ -302,7 +341,11 @@ pub async fn daemon_socket(
     share_id: String,
     mut socket: WebSocket,
     room: Option<crate::Room>,
+    meter: Option<crate::meter::MeterHandle>,
 ) {
+    if let Some(meter) = &meter {
+        meter.hello_only();
+    }
     let hello = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
 
     let Ok(Some(Ok(Message::Text(first)))) = hello else {
@@ -339,8 +382,24 @@ pub async fn daemon_socket(
     };
     drop(first);
     drop(room);
-    let Ok(_reservation) = service.account_room(&identity, 4).await else {
-        return;
+    // Without a meter (a listener of its own), the place is held for the whole connection.
+    let member = identity.hd.is_some() && identity.hd == service.config.member_domain;
+    let _reservation = match &meter {
+        Some(meter) => {
+            if member {
+                meter.free();
+            } else {
+                meter.bound(&service, &identity, crate::megabytes(MAX_MESSAGE));
+            }
+            None
+        }
+        None => match service
+            .account_room(&identity, crate::megabytes(MAX_MESSAGE))
+            .await
+        {
+            Ok(room) => room,
+            Err(_) => return,
+        },
     };
     let mut access = service.access.subscribe();
     let share = match service.store.share(&share_id) {
@@ -425,10 +484,20 @@ pub async fn daemon_socket(
                 let Some(Ok(message)) = incoming else { break };
                 if matches!(message, Message::Close(_)) { break }
                 let Message::Text(body) = message else { continue };
+                let _taken = meter.as_ref().map(|m| m.received());
                 if body.len() > MAX_MESSAGE {
                     break;
                 }
-                let Ok(message) = serde_json::from_str::<FromDaemon>(&body) else { continue };
+                let message = match design_message(&body) {
+                    Ok(Some(message)) => message,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        let reason = "The service could not accept this update. Check the comment limit.";
+                        let _ = socket.send(text(&refused(reason.into()))).await;
+                        break;
+                    }
+                };
+                drop(body);
                 match message {
                     FromDaemon::Hello { .. } => {}
                     FromDaemon::Follow => following_enabled = share.document.is_none(),
@@ -446,25 +515,18 @@ pub async fn daemon_socket(
                         if share.stopped() { continue; }
                         let stored = service.store.comments(&share_id).unwrap_or_default();
                         let comments = mentions::from_daemon(comments, &stored, &service.audience(&share));
-                        if service.store.replace_comments(&share_id, &comments).is_err() {
-                            continue;
+                        if let Err(error)=service.store.replace_comments(&share_id,&comments) {
+                            let _=socket.send(text(&refused(comment_error(&error)))).await;
+                            break;
                         }
                         service.sync_mentions(&share_id);
                         let now = now_ms();
                         let _ = service.store.touch_push(&share_id, now);
-                        if let Ok(Some(share)) = service.store.share(&share_id) {
-                            // Each page's snapshot is its reader's: their render lease, the
-                            // reviewers for the owner only. Built outside the lock it takes.
-                            let pages: Vec<(Identity, mpsc::UnboundedSender<ToReviewer>)> = service
-                                .with_live(&share_id, |live| {
-                                    live.reviewers.iter().map(|r| (r.identity.clone(), r.tx.clone())).collect()
-                                });
-                            for (reader, tx) in pages {
-                                if let Ok(snapshot) = service.snapshot(&share, &reader) {
-                                    let _ = tx.send(ToReviewer::Snapshot { snapshot });
-                                }
+                        service.with_live(&share_id, |live| {
+                            for page in &live.reviewers {
+                                let _ = page.tx.send(crate::PageUpdate::Refresh);
                             }
-                        }
+                        });
                     }
                     FromDaemon::Changed { changed, removed } => {
                         let now = now_ms();
@@ -537,6 +599,18 @@ pub async fn reviewer_socket(
     identity: Identity,
     mut socket: WebSocket,
 ) {
+    let _page = match service.page(&identity) {
+        Ok(page) => page,
+        Err(error) => {
+            let _ = socket
+                .send(text(&ToReviewer::Refused { reason: error.1 }))
+                .await;
+            return;
+        }
+    };
+    let Ok(room) = service.snapshot_room(&share_id, &identity, false).await else {
+        return;
+    };
     let mut access = service.access.subscribe();
     let Ok(share) = service.viewable(&share_id, &identity) else {
         return;
@@ -545,7 +619,7 @@ pub async fn reviewer_socket(
         return;
     };
     let id = service.next_connection();
-    let (tx, mut rx) = mpsc::unbounded_channel::<ToReviewer>();
+    let (tx, mut rx) = tokio::sync::broadcast::channel(8);
     let mut follow = service.with_live(&share_id, |live| {
         live.reviewers.push(crate::ReviewerConnection {
             id,
@@ -562,6 +636,7 @@ pub async fn reviewer_socket(
         leave_reviewer(&service, &share_id, id);
         return;
     }
+    drop(room);
     service.announce_viewers(&share_id);
     let me = identity.author();
     let session = format!("reviewer:{id}");
@@ -598,11 +673,18 @@ pub async fn reviewer_socket(
                 after = tokio::time::Instant::now() + VIEW_INTERVAL;
             }
             outgoing = rx.recv() => {
-                let Some(message) = outgoing else { break };
-                let last = matches!(message, ToReviewer::Refused { .. });
-                if socket.send(text(&message)).await.is_err() || last {
-                    break;
-                }
+                let Ok(update) = outgoing else { break };
+                let (message, last, _room) = match update {
+                    crate::PageUpdate::Message(message, last) => (message, last, None),
+                    crate::PageUpdate::Refresh => {
+                        let Ok(room) = service.snapshot_room(&share_id, &identity, false).await else { break };
+                        let Ok(share) = service.viewable(&share_id, &identity) else { break };
+                        let Ok(snapshot) = service.snapshot(&share, &identity) else { break };
+                        let message = text(&ToReviewer::Snapshot { snapshot });
+                        (message, false, room)
+                    }
+                };
+                if socket.send(message).await.is_err() || last { break; }
             }
             _ = ping.tick() => {
                 if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
@@ -633,7 +715,8 @@ pub async fn reviewer_socket(
                 match apply(&comments, message, &me, &service.audience(&share), now_ms()) {
                     Ok(Change::Upsert(comment)) => {
                         let comment = *comment;
-                        if service.store.upsert_comment(&share_id, &comment).is_err() {
+                        if let Err(error)=service.store.upsert_comment(&share_id,&comment) {
+                            let _=socket.send(text(&ToReviewer::Error{reason:comment_error(&error)})).await;
                             continue;
                         }
                         service.tell_reviewers(&share_id, &ToReviewer::Comment { comment: comment.clone() });

@@ -28,6 +28,7 @@ pub use mentions::{MentionRow, WantedMention};
 pub use workspace::WorkspaceShareRow;
 
 pub struct Store {
+    pub(crate) member_domain: Option<String>,
     pub(crate) allowance: Option<Allowance>,
     conn: Mutex<Connection>,
 }
@@ -172,6 +173,7 @@ impl Store {
             "))?;
         }
         Ok(Store {
+            member_domain: None,
             allowance: None,
             conn: Mutex::new(conn),
         })
@@ -427,6 +429,25 @@ impl Store {
         Ok(comments)
     }
 
+    fn only_resolution(
+        tx: &rusqlite::Connection,
+        share_id: &str,
+        comment: &DesignComment,
+    ) -> anyhow::Result<bool> {
+        Ok(tx
+            .query_row(
+                "SELECT json FROM comments WHERE share_id=?1 AND id=?2",
+                params![share_id, comment.id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|json| serde_json::from_str::<DesignComment>(&json).ok())
+            .is_some_and(|mut old| {
+                old.resolved = comment.resolved.clone();
+                old == *comment
+            }))
+    }
+
     /// The daemon's whole list takes the place of the service's, in its order.
     pub fn replace_comments(
         &self,
@@ -440,6 +461,19 @@ impl Store {
             [share_id],
             |row| row.get(0),
         )?;
+        let count = tx.query_row(
+            "SELECT count(*) FROM comments WHERE share_id=?1",
+            [share_id],
+            |row| row.get::<_, i64>(0),
+        )? as usize;
+        let previous = if comments.len() > count { 0 } else { previous };
+        let mut resolutions = true;
+        for comment in comments {
+            if !Self::only_resolution(&tx, share_id, comment)? {
+                resolutions = false;
+                break;
+            }
+        }
         tx.execute(
             "DELETE FROM comments WHERE share_id = ?1",
             params![share_id],
@@ -451,7 +485,9 @@ impl Store {
             )?;
         }
 
-        self.check_comments(&tx, share_id, "shares", previous)?;
+        if !resolutions {
+            self.check_comments(&tx, share_id, "shares", previous)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -464,12 +500,15 @@ impl Store {
             [share_id],
             |row| row.get(0),
         )?;
+        let resolution = Self::only_resolution(&tx, share_id, comment)?;
         tx.execute(
             "INSERT INTO comments (share_id, id, json) VALUES (?1, ?2, ?3) \
              ON CONFLICT (share_id, id) DO UPDATE SET json = excluded.json",
             params![share_id, comment.id, serde_json::to_string(comment)?],
         )?;
-        self.check_comments(&tx, share_id, "shares", previous)?;
+        if !resolution {
+            self.check_comments(&tx, share_id, "shares", previous)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -709,6 +748,42 @@ mod tests {
                 .change_file("ab", &carol().email, None, 5, || Ok(()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn larger_team_discussions_can_still_be_resolved_and_shortened() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.member_domain = Some("example.com".into());
+        let mut owner = carol();
+        owner.email = "carol@example.com".into();
+        store
+            .verified_domain(&owner.email, Some("example.com"))
+            .unwrap();
+        store.create_share("ab", &owner, "a", &[], None, 1).unwrap();
+        let rows = (0..501)
+            .map(|i| comment(&i.to_string(), "long text"))
+            .collect::<Vec<_>>();
+        store.replace_comments("ab", &rows).unwrap();
+        store.member_domain = None;
+        assert!(store.upsert_comment("ab", &comment("new", "test")).is_err());
+        let mut resolved = rows[0].clone();
+        resolved.resolved = Some(chauffeur_protocol::client::CommentResolved {
+            by: "agent".into(),
+            at: 42,
+        });
+        store.upsert_comment("ab", &resolved).unwrap();
+        let mut synced = rows;
+        synced[1].resolved = resolved.resolved.clone();
+        synced[0] = resolved;
+        store.replace_comments("ab", &synced).unwrap();
+        for row in &mut synced {
+            row.text = "a".into();
+        }
+        synced.push(comment("extra", "b"));
+        assert!(store.replace_comments("ab", &synced).is_err());
+        store.upsert_comment("ab", &comment("1", "less")).unwrap();
+        store.delete_comments("ab", &["2".into()]).unwrap();
+        assert_eq!(store.comments("ab").unwrap().len(), 500);
     }
 
     #[test]

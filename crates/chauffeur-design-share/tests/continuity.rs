@@ -61,7 +61,16 @@ async fn server(mb: Option<u64>, daily: Option<u32>) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let router = service.router();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    tokio::spawn(async move {
+        axum::serve(
+            chauffeur_design_share::meter::MeteredListener(listener),
+            router
+                .into_make_service_with_connect_info::<chauffeur_design_share::meter::MeterHandle>(
+                ),
+        )
+        .await
+        .unwrap()
+    });
     Server {
         service,
         dir,
@@ -575,4 +584,139 @@ async fn a_full_workspace_can_reconnect_and_shorten_a_note() {
             if n.path == "a.md" { 500_000 } else { 600_000 }
         );
     }
+}
+
+#[tokio::test]
+async fn idle_workspaces_leave_room_for_the_next_author() {
+    use chauffeur_protocol::workspace_share::{
+        FromWorkspaceDaemon as D, ToWorkspaceDaemon as S, WORKSPACE_SHARE_PROTOCOL_VERSION,
+    };
+    let s = server(None, None).await;
+    let mut held = Vec::new();
+    for i in 0..5 {
+        let id = format!("ab{i}");
+        let email = format!("reader{i}@example.org");
+        let owner = CommentAuthor {
+            name: "Owner".into(),
+            email: email.clone(),
+        };
+        s.service
+            .store
+            .create_workspace_share(&id, &owner, "t", &[], None, 1)
+            .unwrap();
+        let url = format!(
+            "{}/v1/workspace-shares/{id}/daemon",
+            s.base.replace("http", "ws")
+        );
+        let mut socket = connect(&url, &[("authorization", format!("Bearer dev:{email}"))]).await;
+        socket
+            .send(say(&D::Hello {
+                id_token: format!("dev:{email}"),
+                version: WORKSPACE_SHARE_PROTOCOL_VERSION,
+                revision: 0,
+            }))
+            .await
+            .unwrap();
+        let welcome = socket.next().await.unwrap().unwrap();
+        assert!(matches!(
+            serde_json::from_str::<S>(welcome.to_text().unwrap()).unwrap(),
+            S::Welcome { .. }
+        ));
+        held.push(socket);
+    }
+    let email = "next@example.org";
+    let share = s.share(email, json!({})).await;
+    assert_eq!(
+        s.put(email, &share.id, "small.html", b"<p>small</p>".to_vec())
+            .await,
+        204
+    );
+}
+
+#[tokio::test]
+async fn a_hosted_manifest_has_its_own_limit() {
+    let s = server(None, None).await;
+    let email = "owner@example.org";
+    let share = s.share(email, json!({})).await;
+    let response = s
+        .http
+        .put(format!(
+            "{}/v1/shares/{}/files/canvas.json",
+            s.base, share.id
+        ))
+        .bearer_auth(format!("dev:{email}"))
+        .body(vec![32; 1024 * 1024 + 1])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 413);
+    assert!(response.text().await.unwrap().contains("canvas.json"));
+    assert_eq!(
+        s.put(email, &share.id, "page.html", vec![32; 1024 * 1024 + 1])
+            .await,
+        204
+    );
+}
+
+#[tokio::test]
+async fn a_comment_refusal_reaches_both_writers() {
+    async fn until(socket: &mut Socket, kind: &str) -> serde_json::Value {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(Ok(message)) = socket.next().await {
+                if let Message::Text(body) = message {
+                    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    if v["type"] == kind {
+                        return v;
+                    }
+                }
+            }
+            panic!("missing {kind}")
+        })
+        .await
+        .unwrap()
+    }
+    let s = server(Some(1), None).await;
+    let owner = "owner@example.org";
+    let share = s
+        .share(owner, json!({"reviewers":["guest@example.org"]}))
+        .await;
+    let id = share.id;
+    assert_eq!(
+        s.put(owner, &id, "page.html", vec![32; 1024 * 1024]).await,
+        204
+    );
+    let base = format!("{}/v1/shares/{id}", s.base.replace("http", "ws"));
+    let mut page = connect(
+        &format!("{base}/reviewer"),
+        &[("cookie", s.cookie("guest@example.org").await)],
+    )
+    .await;
+    until(&mut page, "snapshot").await;
+    page.send(say(
+        &json!({"type":"add","screen":"page.html","text":"Hello"}),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        until(&mut page, "error").await["reason"]
+            .as_str()
+            .unwrap()
+            .contains("full")
+    );
+    let mut daemon = connect(&format!("{base}/daemon"), &[]).await;
+    daemon
+        .send(say(&FromDaemon::Hello {
+            id_token: format!("dev:{owner}"),
+            version: SHARE_PROTOCOL_VERSION,
+        }))
+        .await
+        .unwrap();
+    until(&mut daemon, "welcome").await;
+    daemon.send(say(&json!({"type":"comments","comments":[{"id":"c","screen":"page.html","text":"Hello","at":1,"author":{"name":"Owner","email":owner}}]}))).await.unwrap();
+    assert!(
+        until(&mut daemon, "refused").await["reason"]
+            .as_str()
+            .unwrap()
+            .contains("full")
+    );
 }

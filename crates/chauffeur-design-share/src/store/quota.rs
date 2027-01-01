@@ -60,8 +60,15 @@ impl Store {
         let (owner, bytes, count): (String, i64, i64) = conn.query_row(&sql, [id], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?;
+        if bytes <= previous {
+            return Ok(());
+        }
+        let member = conn
+            .prepare("SELECT 1 FROM verified_domains WHERE email=?1 AND domain=?2")?
+            .exists(params![owner, self.member_domain])?;
+        let (items, mb) = if member { (5000, 16) } else { (500, 4) };
         anyhow::ensure!(
-            count <= 500 && bytes <= 4 * crate::MB as i64,
+            count <= items && bytes <= mb * crate::MB as i64,
             "This share has reached its comment limit"
         );
         if bytes > previous

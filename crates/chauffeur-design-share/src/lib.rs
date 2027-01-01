@@ -45,6 +45,7 @@ pub mod google;
 mod link_preview;
 pub mod mail;
 mod mentions;
+pub mod meter;
 mod mobile;
 mod moderation;
 pub use moderation::Policies;
@@ -67,6 +68,24 @@ const MAX_REVIEWERS: usize = 50;
 /// People the share of an owner who is not a member names, at most.
 const MAX_INVITEES: usize = 20;
 const DAY_MS: u64 = 24 * 3600 * 1000;
+// Pages share one encoded update. A lagging page reconnects for a fresh snapshot.
+#[derive(Clone)]
+enum PageUpdate {
+    Refresh,
+    Message(axum::extract::ws::Message, bool),
+}
+type PageSender = tokio::sync::broadcast::Sender<PageUpdate>;
+fn page_update(value: &impl Serialize, last: bool) -> PageUpdate {
+    PageUpdate::Message(
+        axum::extract::ws::Message::Text(
+            serde_json::to_string(value)
+                .expect("page messages serialize")
+                .into(),
+        ),
+        last,
+    )
+}
+
 const MB: u64 = 1024 * 1024;
 /// What a share holds, at most; so do the open shares of an owner who is not a member, together.
 const MAX_HELD: u64 = 500 * MB;
@@ -203,7 +222,8 @@ pub struct Service {
     /// Held from counting an address's or owner's e-mails to recording those sent, so that two
     /// requests at once never pass a limit together.
     mail_count: Mutex<()>,
-    legacy_page: Arc<Semaphore>,
+    pages: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
+    discussions: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
     outside_mb: Arc<Semaphore>,
     accounts: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
     unknown_mb: Arc<Semaphore>,
@@ -220,7 +240,7 @@ struct Live {
 struct ReviewerConnection {
     id: u64,
     identity: Identity,
-    tx: mpsc::UnboundedSender<ToReviewer>,
+    tx: crate::PageSender,
 }
 
 /// A refusal the client reads: the status, and one sentence.
@@ -267,6 +287,7 @@ impl Service {
         policies: Policies,
     ) -> Arc<Service> {
         files.clear_pending();
+        store.member_domain = config.member_domain.clone();
         store.allowance = policies.outside_storage_mb.map(|mb| store::Allowance {
             bytes: mb * MB,
             member_domain: config.member_domain.clone(),
@@ -293,7 +314,8 @@ impl Service {
             users: Mutex::new(HashMap::new()),
             mail_count: Mutex::new(()),
             accounts: Mutex::default(),
-            legacy_page: Arc::new(Semaphore::new(1)),
+            pages: Mutex::default(),
+            discussions: Mutex::default(),
             outside_mb: Arc::new(Semaphore::new(OUTSIDE_MB)),
             unknown_mb: Arc::new(Semaphore::new(UNKNOWN_MB)),
         })
@@ -466,6 +488,11 @@ impl Service {
         if headers.contains_key(header::AUTHORIZATION) {
             let identity = self.bearer(headers).await?;
             if self.current(&identity).is_ok() {
+                // Mentions listeners and small hellos do not occupy transfer space.
+                if mb == 1 && !(identity.hd.is_some() && identity.hd == self.config.member_domain) {
+                    let pool = Self::pool(&self.accounts, &identity.email, 64);
+                    return Ok(Some((Self::reserve(pool, mb).await?, None)));
+                }
                 return self.account_room(&identity, mb).await;
             }
         }
@@ -475,27 +502,62 @@ impl Service {
         )))
     }
 
-    async fn account_room(&self, identity: &Identity, mb: u32) -> Result<Option<Room>, Reject> {
+    fn pool(
+        pools: &Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
+        email: &str,
+        size: usize,
+    ) -> Arc<Semaphore> {
+        let mut pools = pools.lock().unwrap();
+        pools.retain(|_, s| s.strong_count() > 0);
+        let entry = pools.entry(email.to_owned()).or_default();
+        entry.upgrade().unwrap_or_else(|| {
+            let pool = Arc::new(Semaphore::new(size));
+            *entry = Arc::downgrade(&pool);
+            pool
+        })
+    }
+
+    async fn snapshot_room(
+        &self,
+        id: &str,
+        identity: &Identity,
+        workspace: bool,
+    ) -> Result<Option<Room>, Reject> {
+        let size = if workspace {
+            self.store.snapshot_bytes(id)
+        } else {
+            self.store.comment_bytes(id)
+        }
+        .map_err(internal)?;
+        self.account_room(identity, megabytes(size.min(64 * MB) as usize).max(4))
+            .await
+    }
+    fn page(&self, reader: &Identity) -> Result<Option<OwnedSemaphorePermit>, Reject> {
+        if reader.hd.is_some() && reader.hd == self.config.member_domain {
+            return Ok(None);
+        }
+        Self::pool(&self.pages, &reader.email, 100)
+            .try_acquire_owned()
+            .map(Some)
+            .map_err(|_| {
+                Reject(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Close another shared page and try again".into(),
+                )
+            })
+    }
+
+    pub(crate) async fn account_room(
+        &self,
+        identity: &Identity,
+        mb: u32,
+    ) -> Result<Option<Room>, Reject> {
         if identity.hd.is_some() && identity.hd == self.config.member_domain {
             return Ok(None);
         }
-        let pool = {
-            let mut accounts = self.accounts.lock().unwrap();
-            accounts.retain(|_, pool| pool.strong_count() > 0);
-            let slot = accounts.entry(identity.email.clone()).or_default();
-            slot.upgrade().unwrap_or_else(|| {
-                let pool = Arc::new(Semaphore::new(64));
-                *slot = Arc::downgrade(&pool);
-                pool
-            })
-        };
+        let pool = Self::pool(&self.accounts, &identity.email, 64);
         let account = Self::reserve(pool, mb).await?;
-        // A mentions listener only exchanges small notifications and stays open all day.
-        let shared = if mb > 1 {
-            Some(Self::reserve(self.outside_mb.clone(), mb).await?)
-        } else {
-            None
-        };
+        let shared = Some(Self::reserve(self.outside_mb.clone(), mb).await?);
         Ok(Some((account, shared)))
     }
 
@@ -716,6 +778,7 @@ impl Service {
 
     /// To the owner's own pages of the share only.
     pub(crate) fn tell_owner_pages(&self, share_id: &str, owner: &str, message: &ToReviewer) {
+        let message = crate::page_update(message, matches!(message, ToReviewer::Refused { .. }));
         let live = self.live.lock().unwrap();
         if let Some(l) = live.get(share_id) {
             for reviewer in l.reviewers.iter().filter(|r| r.identity.email == owner) {
@@ -725,6 +788,7 @@ impl Service {
     }
 
     pub(crate) fn tell_reviewers(&self, share_id: &str, message: &ToReviewer) {
+        let message = crate::page_update(message, matches!(message, ToReviewer::Refused { .. }));
         let live = self.live.lock().unwrap();
         if let Some(l) = live.get(share_id) {
             for reviewer in &l.reviewers {
@@ -1138,12 +1202,15 @@ async fn patch_share(
             .iter()
             .filter(|r| !share.can_view(&r.identity))
         {
-            let _ = reviewer.tx.send(ToReviewer::Refused {
-                reason: format!(
-                    "This design is no longer shared with you. Ask {}.",
-                    share.owner.name
-                ),
-            });
+            let _ = reviewer.tx.send(crate::page_update(
+                &ToReviewer::Refused {
+                    reason: format!(
+                        "This design is no longer shared with you. Ask {}.",
+                        share.owner.name
+                    ),
+                },
+                true,
+            ));
         }
     });
     // The owner's daemon and pages learn the list, wherever it was changed from.
@@ -1259,8 +1326,19 @@ async fn read_upload(
             return Err(refuse_upload(body, reason));
         }
     }
-    let reservation = service.account_room(sender, megabytes(max)).await?;
-    let bytes = read(body, max).await?;
+    let reservation = service
+        .account_room(sender, megabytes(max.min(size as usize)).max(1))
+        .await?;
+    let bytes = read(body, max.min(size as usize)).await.map_err(|e| {
+        if max == MB as usize {
+            Reject(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "canvas.json must be 1 MB or smaller".into(),
+            )
+        } else {
+            e
+        }
+    })?;
     if service.share(&share.id)?.stopped() {
         return Err(Reject(StatusCode::GONE, service.stopped_reason(&share.id)));
     }
@@ -1285,7 +1363,11 @@ async fn put_file(
         &headers,
         destination.as_deref(),
         body,
-        files::MAX_FILE_BYTES,
+        if path == "canvas.json" {
+            MB as usize
+        } else {
+            files::MAX_FILE_BYTES
+        },
     )
     .await?;
     service.store.change_file(
@@ -1334,14 +1416,21 @@ async fn daemon_upgrade(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
+    meter: Option<axum::Extension<axum::extract::ConnectInfo<meter::MeterHandle>>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Reject> {
-    let room = service.admit(&headers, megabytes(ws::MAX_MESSAGE)).await?;
+    let meter = meter.map(|m| m.0.0);
+    let first = if meter.is_some() {
+        1
+    } else {
+        megabytes(ws::MAX_MESSAGE)
+    };
+    let room = service.admit(&headers, first).await?;
     Ok(upgrade
         .read_buffer_size(4 * 1024)
         .max_message_size(ws::MAX_MESSAGE)
         .max_frame_size(ws::MAX_MESSAGE)
-        .on_upgrade(move |socket| ws::daemon_socket(service, id, socket, room)))
+        .on_upgrade(move |socket| ws::daemon_socket(service, id, socket, room, meter)))
 }
 
 pub(crate) fn megabytes(bytes: usize) -> u32 {
@@ -1408,7 +1497,35 @@ async fn me(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
 ) -> Result<Json<Identity>, Reject> {
-    Ok(Json(service.viewer_identity(&headers).await?))
+    let identity = service.viewer_identity(&headers).await?;
+    if let Some(domain) = &identity.hd
+        && identity.session.is_some()
+        && !service.member(&identity.email)
+    {
+        service
+            .store
+            .remember_session_domain(&identity.email, domain)
+            .map_err(internal)?;
+    }
+    Ok(Json(identity))
+}
+
+fn held_json(value: impl Serialize, room: Option<Room>) -> Result<Response, Reject> {
+    struct Held {
+        json: Vec<u8>,
+        _room: Option<Room>,
+    }
+    impl AsRef<[u8]> for Held {
+        fn as_ref(&self) -> &[u8] {
+            &self.json
+        }
+    }
+    let json = serde_json::to_vec(&value).map_err(internal)?;
+    Ok((
+        [(header::CONTENT_TYPE, "application/json")],
+        Bytes::from_owner(Held { json, _room: room }),
+    )
+        .into_response())
 }
 
 async fn snapshot(
@@ -1417,14 +1534,19 @@ async fn snapshot(
     UrlPath(id): UrlPath<String>,
 ) -> Result<Response, Reject> {
     let identity = service.viewer_identity(&headers).await?;
-    let share = service.viewable(&id, &identity)?;
+    service.viewable(&id, &identity)?;
     let size = service.store.comment_bytes(&id).map_err(internal)?;
+    let room = service
+        .account_room(&identity, megabytes(size.min(64 * MB) as usize).max(4))
+        .await?;
     if size <= 4 * MB {
-        return Ok(Json(service.snapshot(&share, &identity)?).into_response());
+        let share = service.viewable(&id, &identity)?;
+        return held_json(service.snapshot(&share, &identity)?, room);
     }
     // Older discussions can be larger. Keep one in flight until the transport
     // releases the last byte, and check access again after waiting.
     struct LegacyPage {
+        _room: Option<Room>,
         json: Vec<u8>,
         _permit: OwnedSemaphorePermit,
     }
@@ -1433,7 +1555,8 @@ async fn snapshot(
             &self.json
         }
     }
-    let permit = Service::reserve(service.legacy_page.clone(), 1).await?;
+    let permit =
+        Service::reserve(Service::pool(&service.discussions, &identity.email, 1), 1).await?;
     let identity = service.viewer_identity(&headers).await?;
     let share = service.viewable(&id, &identity)?;
     let page = tokio::task::spawn_blocking(move || {
@@ -1444,6 +1567,7 @@ async fn snapshot(
         Ok::<_, Reject>(LegacyPage {
             json,
             _permit: permit,
+            _room: room,
         })
     })
     .await
@@ -1511,6 +1635,25 @@ async fn render_file(
     Ok(response)
 }
 
+fn stream_file(bytes: std::fs::File, suffix: Vec<u8>) -> Body {
+    let file = tokio::fs::File::from_std(bytes);
+    let stream =
+        futures_util::stream::try_unfold((file, suffix), |(mut file, mut suffix)| async move {
+            use tokio::io::AsyncReadExt;
+            let mut part = vec![0; 32 * 1024];
+            let n = file.read(&mut part).await?;
+            part.truncate(n);
+            if n == 0 {
+                if suffix.is_empty() {
+                    return Ok::<_, std::io::Error>(None);
+                }
+                part = std::mem::take(&mut suffix);
+            }
+            Ok(Some((part, (file, suffix))))
+        });
+    Body::from_stream(stream)
+}
+
 fn file_response(
     service: &Service,
     id: &str,
@@ -1520,7 +1663,7 @@ fn file_response(
     let document = service.share(id)?.document;
     let (bytes, media_type) = service
         .files
-        .read(id, path, document.as_deref() == Some(path))
+        .open(id, path, document.as_deref() == Some(path))
         .ok_or_else(|| {
             Reject(
                 StatusCode::NOT_FOUND,
@@ -1532,9 +1675,13 @@ fn file_response(
     } else {
         files::SCREEN_CSP
     };
-    let bytes = files::with_capture(bytes, media_type, query);
+    let suffix = files::with_capture(Vec::new(), media_type, query);
+    let len = bytes.metadata().map_err(internal)?.len() + suffix.len() as u64;
+    let bytes = stream_file(bytes, suffix);
+    let length = len.to_string();
     Ok((
         [
+            (header::CONTENT_LENGTH, length.as_str()),
             (header::CONTENT_TYPE, media_type),
             (header::CONTENT_SECURITY_POLICY, policy),
             (header::CACHE_CONTROL, "no-store"),
@@ -1559,7 +1706,9 @@ async fn reviewer_upgrade(
         .read_buffer_size(4 * 1024)
         .max_message_size(MAX_READER_MESSAGE)
         .max_frame_size(MAX_READER_MESSAGE)
-        .on_upgrade(move |socket| ws::reviewer_socket(service, id, identity, socket)))
+        .on_upgrade(move |socket| async move {
+            ws::reviewer_socket(service, id, identity, socket).await
+        }))
 }
 
 async fn page(State(service): State<Arc<Service>>, UrlPath(_id): UrlPath<String>) -> Response {
@@ -1616,7 +1765,7 @@ async fn preview_image(
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::REFERRER_POLICY, "no-referrer"),
         ],
-        bytes,
+        stream_file(bytes, Vec::new()),
     )
         .into_response()
 }
@@ -1722,6 +1871,32 @@ mod tests {
             )
         };
         let held = read().await.unwrap();
+        service
+            .store
+            .create_share(
+                "cd",
+                &Identity::new("other@example.org", None).author(),
+                "t",
+                &[],
+                None,
+                1,
+            )
+            .unwrap();
+        rusqlite::Connection::open(data_paths(dir.path()).0)
+            .unwrap()
+            .execute("UPDATE shares SET comment_bytes=5000000 WHERE id='cd'", [])
+            .unwrap();
+        let other = snapshot(
+            State(service.clone()),
+            headers(&[("authorization", "Bearer dev:other@example.org")]),
+            UrlPath("cd".into()),
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), other)
+                .await
+                .unwrap()
+                .is_ok()
+        );
         assert!(
             tokio::time::timeout(Duration::from_millis(50), read())
                 .await
@@ -1984,6 +2159,115 @@ mod tests {
             service.full("ab", &owner.email).unwrap().as_deref(),
             Some(store::FULL)
         );
+    }
+
+    #[test]
+    fn history_batches_preserve_order_and_validate_before_replacement() {
+        let (_dir, service) = service(Auth::InsecureDev);
+        let owner = Identity::new("reader@example.org", None).author();
+        service
+            .store
+            .create_workspace_share("ab", &owner, "w", &[], None, 1)
+            .unwrap();
+        let event = |seq| {
+            serde_json::json!({
+                "seq":seq,"ts":"2027-01-01T10:00:00Z",
+                "event":{"scope":"chat","workspace_id":"w","chat_id":"c",
+                    "event":{"type":"assistant_text","message_id":"m","text":"a"}}
+            })
+        };
+        let send = |events| {
+            workspace_ws::take(
+                &service,
+                "ab",
+                &serde_json::json!({"type":"history","chat":"c","events":events}).to_string(),
+            )
+        };
+        let mut events = (1..=513).map(event).collect::<Vec<_>>();
+        send(events.clone()).unwrap();
+        events[512] = serde_json::Value::Null;
+        assert!(send(events).is_err());
+        let saved = service.store.chat_events("ab", "c").unwrap();
+        assert_eq!(saved.len(), 513);
+        assert_eq!(saved[512].seq, Some(513));
+        assert_eq!(service.store.snapshot_bytes("ab").unwrap(), 0);
+        send(Vec::new()).unwrap();
+        assert!(service.store.chat_events("ab", "c").unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reading_pages_is_counted_by_reader_and_released_on_close() {
+        let (_dir, s) = service(Auth::InsecureDev);
+        let reader = Identity::new("reader@example.org", None);
+        let mut pages = (0..100)
+            .map(|_| s.page(&reader).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            s.page(&reader).unwrap_err().0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert!(s.page(&Identity::new("other@example.org", None)).is_ok());
+        pages.pop();
+        assert!(s.page(&reader).is_ok());
+    }
+
+    #[tokio::test]
+    async fn small_uploads_reserve_only_the_declared_size() {
+        let (_dir, s) = service(Auth::InsecureDev);
+        let sender = Identity::new("reader@example.org", None);
+        let share = s
+            .store
+            .create_share("ab", &sender.author(), "a", &[], None, 1)
+            .unwrap();
+        let held = s.account_room(&sender, 63).await.unwrap();
+        let upload = read_upload(
+            &s,
+            &sender,
+            &share,
+            &headers(&[("content-length", "1")]),
+            None,
+            Body::from("a"),
+            files::MAX_FILE_BYTES,
+        )
+        .await;
+        assert!(upload.is_ok());
+        assert_eq!(s.outside_mb.available_permits(), OUTSIDE_MB - 64);
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn a_file_response_reads_only_a_chunk_and_appends_capture_last() {
+        use futures_util::StreamExt;
+        let f = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(f.path(), vec![1; 100_000]).unwrap();
+        let mut chunks = stream_file(f.reopen().unwrap(), vec![2]).into_data_stream();
+        let mut total = 0;
+        while let Some(chunk) = chunks.next().await {
+            let bytes = chunk.unwrap();
+            assert!(bytes.len() <= 32768);
+            if total == 100_000 {
+                assert_eq!(bytes.as_ref(), &[2]);
+            }
+            total += bytes.len();
+        }
+        assert_eq!(total, 100_001);
+    }
+
+    #[tokio::test]
+    async fn a_signed_session_recovers_membership_after_an_upgrade() {
+        let (_dir, s) = service(Auth::InsecureDev);
+        let owner = Identity::new("reader@example.com", None).in_workspace(Some("example.com"));
+        let cookie = s.sessions.issue(&owner, None);
+        let _ = me(State(s.clone()), headers(&[("cookie", &cookie)]))
+            .await
+            .unwrap();
+        assert!(s.member(&owner.email));
+        s.store.identify(&owner.email, "subject", &s.files).unwrap();
+        s.store.verified_domain(&owner.email, None).unwrap();
+        let _ = me(State(s.clone()), headers(&[("cookie", &cookie)]))
+            .await
+            .unwrap();
+        assert!(!s.member(&owner.email));
     }
 
     #[test]

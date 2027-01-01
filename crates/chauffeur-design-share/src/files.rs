@@ -132,7 +132,7 @@ impl Files {
 
     /// The link preview's image and when it was written, in milliseconds; none before the
     /// daemon sent one.
-    pub fn preview(&self, share_id: &str) -> Option<(Vec<u8>, u64)> {
+    pub fn preview(&self, share_id: &str) -> Option<(std::fs::File, u64)> {
         let path = self.preview_path(share_id)?;
         let meta = std::fs::symlink_metadata(&path).ok()?;
         if !meta.is_file() || meta.len() as usize > MAX_PREVIEW_BYTES {
@@ -143,7 +143,7 @@ impl Files {
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_millis() as u64);
-        Some((std::fs::read(&path).ok()?, modified_ms))
+        Some((std::fs::File::open(&path).ok()?, modified_ms))
     }
 
     /// What a share's files take on the disk, those it does not list included.
@@ -174,12 +174,21 @@ impl Files {
     }
 
     /// A file's bytes and content type; none when missing, too large, or not a kind served.
-    pub fn read(
+    #[cfg(test)]
+    pub fn read(&self, id: &str, name: &str, document: bool) -> Option<(Vec<u8>, &'static str)> {
+        use std::io::Read;
+        let (mut file, kind) = self.open(id, name, document)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).ok()?;
+        Some((bytes, kind))
+    }
+
+    pub(crate) fn open(
         &self,
         share_id: &str,
         file: &str,
         document: bool,
-    ) -> Option<(Vec<u8>, &'static str)> {
+    ) -> Option<(std::fs::File, &'static str)> {
         let path = self.file_path(share_id, file)?;
         let media_type = if document
             && path
@@ -194,11 +203,20 @@ impl Files {
         if !meta.is_file() || meta.len() as usize > MAX_FILE_BYTES {
             return None;
         }
-        let bytes = std::fs::read(&path).ok()?;
-        if media_type == "application/pdf" && !bytes.starts_with(b"%PDF-") {
+        use std::io::{Read, Seek};
+        if file == "canvas.json" && meta.len() > crate::MB {
             return None;
         }
-        Some((bytes, media_type))
+        let mut input = std::fs::File::open(path).ok()?;
+        if media_type == "application/pdf" {
+            let mut prefix = [0; 5];
+            input.read_exact(&mut prefix).ok()?;
+            if &prefix != b"%PDF-" {
+                return None;
+            }
+            input.rewind().ok()?;
+        }
+        Some((input, media_type))
     }
 
     /// The share's canvas as its page lays it out: each screen's URL under `files_url`
@@ -206,7 +224,9 @@ impl Files {
     /// folders are nobody's business.
     pub fn canvas(&self, share_id: &str, files_url: &str) -> CanvasResult {
         let mut canvas = match self.share_dir(share_id) {
-            Some(dir) => chauffeur_design::read_canvas(share_id, &dir, Some(files_url)),
+            Some(dir) => {
+                chauffeur_design::read_canvas_limited(share_id, &dir, Some(files_url), crate::MB)
+            }
             None => chauffeur_design::read_canvas(share_id, Path::new(""), None),
         };
         canvas.dir = String::new();

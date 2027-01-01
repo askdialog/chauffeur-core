@@ -188,7 +188,13 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("listening on {}", args.listen))?;
     tracing::info!(address = %listener.local_addr()?, data = %args.data.display(), "design share service listening");
     service.watch_digests();
-    axum::serve(listener, service.router()).await?;
+    axum::serve(
+        chauffeur_design_share::meter::MeteredListener(listener),
+        service
+            .router()
+            .into_make_service_with_connect_info::<chauffeur_design_share::meter::MeterHandle>(),
+    )
+    .await?;
     Ok(())
 }
 

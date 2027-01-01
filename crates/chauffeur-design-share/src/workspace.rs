@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chauffeur_protocol::client::CommentAuthor;
 use chauffeur_protocol::design_share::MentionPlace;
-use chauffeur_protocol::events::EventEnvelope;
+
 use chauffeur_protocol::workspace_share::{
     Guest, GuestRole, NewShareComment, ShareComment, SharedChat, SharedNote, Suggestion,
     SuggestionState, ToGuest, ToWorkspaceDaemon, WorkspaceShareParams, WorkspaceShareSnapshot,
@@ -47,7 +47,7 @@ pub struct Live {
 pub(crate) struct GuestConnection {
     pub(crate) id: u64,
     pub(crate) identity: Identity,
-    pub(crate) tx: mpsc::UnboundedSender<ToGuest>,
+    pub(crate) tx: crate::PageSender,
 }
 
 /// The guests a share is opened to: e-mails lowercase, once (the first role given wins), at
@@ -441,6 +441,16 @@ impl Service {
     }
 
     pub(crate) fn tell_guests(&self, id: &str, message: &ToGuest) {
+        if self
+            .workspace_live
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_none_or(|l| l.guests.is_empty())
+        {
+            return;
+        }
+        let message = crate::page_update(message, matches!(message, ToGuest::Refused { .. }));
         let live = self.workspace_live.lock().unwrap();
         if let Some(l) = live.get(id) {
             for guest in &l.guests {
@@ -577,29 +587,27 @@ pub(crate) async fn patch(
     )?;
     // Someone looking who lost the share is refused at once; one whose role changed reads again.
     // The snapshots are built outside the lock they take.
-    let pages: Vec<(Identity, mpsc::UnboundedSender<ToGuest>)> =
-        service.with_workspace_live(&id, |live| {
-            live.guests
-                .iter()
-                .map(|g| (g.identity.clone(), g.tx.clone()))
-                .collect()
-        });
+    let pages: Vec<(Identity, crate::PageSender)> = service.with_workspace_live(&id, |live| {
+        live.guests
+            .iter()
+            .map(|g| (g.identity.clone(), g.tx.clone()))
+            .collect()
+    });
     for (reader, tx) in pages {
         match (before.role_of(&reader), share.role_of(&reader)) {
             (_, None) => {
-                let _ = tx.send(ToGuest::Refused {
-                    reason: format!(
-                        "This workspace is no longer shared with you. Ask {}.",
-                        share.owner.name
-                    ),
-                });
+                let _ = tx.send(crate::page_update(
+                    &ToGuest::Refused {
+                        reason: format!(
+                            "This workspace is no longer shared with you. Ask {}.",
+                            share.owner.name
+                        ),
+                    },
+                    true,
+                ));
             }
             (old, Some(role)) if old != Some(role) => {
-                if let Ok(snapshot) = service.workspace_snapshot(&share, &reader, role) {
-                    let _ = tx.send(ToGuest::Snapshot {
-                        snapshot: Box::new(snapshot),
-                    });
-                }
+                let _ = tx.send(crate::PageUpdate::Refresh);
             }
             _ => {}
         }
@@ -659,7 +667,10 @@ pub(crate) async fn add_comment(
         now_ms(),
     )
     .map_err(|reason| Reject(StatusCode::BAD_REQUEST, reason))?;
-    service.store.add_comment(&id, &comment).map_err(internal)?;
+    service
+        .store
+        .add_comment(&id, &comment)
+        .map_err(|error| Reject(StatusCode::CONFLICT, crate::ws::comment_error(&error)))?;
     service.workspace_comments_changed(&id);
     Ok(Json(comment))
 }
@@ -686,17 +697,22 @@ pub(crate) async fn daemon_upgrade(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
+    meter: Option<axum::Extension<axum::extract::ConnectInfo<crate::meter::MeterHandle>>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Reject> {
     use crate::workspace_ws::{MAX_DAEMON_MESSAGE, daemon_socket};
-    let room = service
-        .admit(&headers, crate::megabytes(MAX_DAEMON_MESSAGE))
-        .await?;
+    let meter = meter.map(|m| m.0.0);
+    let first = if meter.is_some() {
+        1
+    } else {
+        crate::megabytes(MAX_DAEMON_MESSAGE)
+    };
+    let room = service.admit(&headers, first).await?;
     Ok(upgrade
         .read_buffer_size(4 * 1024)
         .max_message_size(MAX_DAEMON_MESSAGE)
         .max_frame_size(MAX_DAEMON_MESSAGE)
-        .on_upgrade(move |socket| daemon_socket(service, id, socket, room)))
+        .on_upgrade(move |socket| daemon_socket(service, id, socket, room, meter)))
 }
 
 // --- the guests' page ---
@@ -705,10 +721,12 @@ pub(crate) async fn snapshot(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
-) -> Result<Json<WorkspaceShareSnapshot>, Reject> {
+) -> Result<Response, Reject> {
     let identity = service.viewer_identity(&headers).await?;
+    service.workspace_viewable(&id, &identity)?;
+    let room = service.snapshot_room(&id, &identity, true).await?;
     let (share, role) = service.workspace_viewable(&id, &identity)?;
-    Ok(Json(service.workspace_snapshot(&share, &identity, role)?))
+    crate::held_json(service.workspace_snapshot(&share, &identity, role)?, room)
 }
 
 /// A chat's stored events, for the page to lay the conversation out as the app does.
@@ -716,7 +734,7 @@ pub(crate) async fn chat_events(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
     UrlPath((id, chat)): UrlPath<(String, String)>,
-) -> Result<Json<Vec<EventEnvelope>>, Reject> {
+) -> Result<Response, Reject> {
     let identity = service.viewer_identity(&headers).await?;
     let (share, _) = service.workspace_viewable(&id, &identity)?;
     let chats = service.store.workspace_chats(&share.id).map_err(internal)?;
@@ -726,9 +744,21 @@ pub(crate) async fn chat_events(
             "This chat is not in the shared workspace".into(),
         ));
     }
-    Ok(Json(
-        service.store.chat_events(&id, &chat).map_err(internal)?,
-    ))
+    let stream = futures_util::stream::try_unfold(
+        (service, id, chat, None, false),
+        |(service, id, chat, after, done)| async move {
+            if done {
+                return Ok::<_, anyhow::Error>(None);
+            }
+            let (bytes, next) = service.store.event_page(&id, &chat, after)?;
+            Ok(Some((bytes, (service, id, chat, next, next.is_none()))))
+        },
+    );
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response())
 }
 
 pub(crate) async fn guest_upgrade(
@@ -744,7 +774,9 @@ pub(crate) async fn guest_upgrade(
         .read_buffer_size(4 * 1024)
         .max_message_size(crate::MAX_READER_MESSAGE)
         .max_frame_size(crate::MAX_READER_MESSAGE)
-        .on_upgrade(move |socket| crate::workspace_ws::guest_socket(service, id, identity, socket))
+        .on_upgrade(move |socket| async move {
+            crate::workspace_ws::guest_socket(service, id, identity, socket).await
+        })
         .into_response())
 }
 

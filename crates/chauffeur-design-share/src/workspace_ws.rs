@@ -42,8 +42,12 @@ pub async fn daemon_socket(
     share_id: String,
     mut socket: WebSocket,
     room: Option<crate::Room>,
+    meter: Option<crate::meter::MeterHandle>,
 ) {
     let refused = |reason: String| ToWorkspaceDaemon::Refused { reason };
+    if let Some(meter) = &meter {
+        meter.hello_only();
+    }
     let hello = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
 
     let Ok(Some(Ok(Message::Text(first)))) = hello else {
@@ -79,8 +83,21 @@ pub async fn daemon_socket(
     };
     drop(first);
     drop(room);
-    let Ok(_reservation) = service.account_room(&identity, 32).await else {
-        return;
+    // Without a meter (a listener of its own), the place is held for the whole connection.
+    let member = identity.hd.is_some() && identity.hd == service.config.member_domain;
+    let _reservation = match &meter {
+        Some(meter) => {
+            if member {
+                meter.free();
+            } else {
+                meter.bound(&service, &identity, 32);
+            }
+            None
+        }
+        None => match service.account_room(&identity, 32).await {
+            Ok(room) => room,
+            Err(_) => return,
+        },
     };
     let mut access = service.access.subscribe();
     let share = match service.store.workspace_share(&share_id) {
@@ -142,6 +159,7 @@ pub async fn daemon_socket(
         leave_daemon(&service, &share_id, id);
         return;
     }
+    drop(welcome);
     service.tell_guests(
         &share_id,
         &ToGuest::Live {
@@ -181,18 +199,18 @@ pub async fn daemon_socket(
             incoming = socket.recv() => {
                 let Some(Ok(message)) = incoming else { break };
                 let Message::Text(body) = message else { continue };
-                let message = match serde_json::from_str::<FromWorkspaceDaemon>(&body) {
-                    Ok(message) => message,
-                    Err(error) => {
-                        tracing::warn!(%error, share = share_id, "a daemon's message could not be read");
-                        continue;
-                    }
-                };
+                let _taken = meter.as_ref().map(|m| m.received());
                 if service.store.removed(&share_id).unwrap_or(true) {
                     let _ = socket.send(text(&refused(service.stopped_reason(&share_id)))).await;
                     break;
                 }
-                if let Err(error) = take(&service, &share_id, message) {
+                let worker = service.clone();
+                let id = share_id.clone();
+                let Ok(result) = tokio::task::spawn_blocking(move || {
+                    let _received = _taken;
+                    take(&worker, &id, &body)
+                }).await else { break };
+                if let Err(error) = result {
                     if let Some(reason) = storage_refusal(&error) {
                         let _ = socket.send(text(&refused(reason))).await;
                         break;
@@ -272,53 +290,85 @@ fn for_revision(message: ToWorkspaceDaemon, revision: u32) -> Option<ToWorkspace
 }
 
 /// Keeps what the daemon pushed and passes it on to the guests looking.
-fn take(service: &Service, share_id: &str, message: FromWorkspaceDaemon) -> anyhow::Result<()> {
+pub(super) fn take(service: &Service, share_id: &str, body: &str) -> anyhow::Result<()> {
     let store = &service.store;
-    match message {
-        FromWorkspaceDaemon::Hello { .. } => return Ok(()),
-        FromWorkspaceDaemon::Chats { chats } => {
-            let dropped = store.set_workspace_chats(share_id, &chats)?;
-            service.tell_guests(share_id, &ToGuest::Chats { chats });
-            if dropped {
-                let suggestions = store.workspace_suggestions(share_id)?;
+    match read_daemon(body)? {
+        Push::Events {
+            history,
+            chat,
+            events,
+        } => {
+            let mut replace = history;
+            let mut kept = 0;
+            // Decode a page at a time. Never hold the database lock across pages.
+            for page in events.chunks(512) {
+                let batch = page
+                    .iter()
+                    .map(|event| serde_json::from_str(event.get()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if replace {
+                    store.replace_chat_events(share_id, &chat, &batch)?;
+                    replace = false;
+                } else {
+                    kept += store.add_chat_events(share_id, &chat, &batch)?;
+                }
+                if !history {
+                    service.tell_guests(
+                        share_id,
+                        &ToGuest::Events {
+                            chat: chat.clone(),
+                            events: batch,
+                        },
+                    );
+                }
+            }
+            if history {
+                if replace {
+                    store.replace_chat_events(share_id, &chat, &[])?;
+                }
+                service.tell_guests(share_id, &ToGuest::History { chat });
+            } else if kept == 0 {
+                return Ok(());
+            }
+        }
+        Push::Unknown => return Ok(()),
+        Push::Other(message) => match message {
+            FromWorkspaceDaemon::History { .. } | FromWorkspaceDaemon::Events { .. } => {
+                unreachable!()
+            }
+            FromWorkspaceDaemon::Hello { .. } => return Ok(()),
+            FromWorkspaceDaemon::Chats { chats } => {
+                let dropped = store.set_workspace_chats(share_id, &chats)?;
+                service.tell_guests(share_id, &ToGuest::Chats { chats });
+                if dropped {
+                    let suggestions = store.workspace_suggestions(share_id)?;
+                    service.tell_guests(
+                        share_id,
+                        &ToGuest::Suggestions {
+                            suggestions: shown_suggestions(suggestions),
+                        },
+                    );
+                    // The mentions of a chat taken out go with its comments.
+                    service.workspace_comments_changed(share_id);
+                }
+            }
+            FromWorkspaceDaemon::Notes { changed, removed } => {
+                let changed = valid_notes(changed);
+                store.change_workspace_notes(share_id, &changed, &removed)?;
+                service.tell_guests(share_id, &ToGuest::Notes { changed, removed });
+            }
+            FromWorkspaceDaemon::Suggestions { suggestions } => {
+                let held = store.workspace_suggestions(share_id)?;
+                let suggestions = merge_suggestions(&held, suggestions);
+                store.replace_suggestions(share_id, &suggestions)?;
                 service.tell_guests(
                     share_id,
                     &ToGuest::Suggestions {
                         suggestions: shown_suggestions(suggestions),
                     },
                 );
-                // The mentions of a chat taken out go with its comments.
-                service.workspace_comments_changed(share_id);
             }
-        }
-        FromWorkspaceDaemon::History { chat, events } => {
-            store.replace_chat_events(share_id, &chat, &events)?;
-            service.tell_guests(share_id, &ToGuest::History { chat });
-        }
-        FromWorkspaceDaemon::Events { chat, events } => {
-            let kept = store.add_chat_events(share_id, &chat, &events)?;
-            service.tell_guests(share_id, &ToGuest::Events { chat, events });
-            // Text being written passes by many times a second: only what is kept is a push.
-            if kept == 0 {
-                return Ok(());
-            }
-        }
-        FromWorkspaceDaemon::Notes { changed, removed } => {
-            let changed = valid_notes(changed);
-            store.change_workspace_notes(share_id, &changed, &removed)?;
-            service.tell_guests(share_id, &ToGuest::Notes { changed, removed });
-        }
-        FromWorkspaceDaemon::Suggestions { suggestions } => {
-            let held = store.workspace_suggestions(share_id)?;
-            let suggestions = merge_suggestions(&held, suggestions);
-            store.replace_suggestions(share_id, &suggestions)?;
-            service.tell_guests(
-                share_id,
-                &ToGuest::Suggestions {
-                    suggestions: shown_suggestions(suggestions),
-                },
-            );
-        }
+        },
     }
     let now = now_ms();
     store.touch_workspace_push(share_id, now)?;
@@ -352,6 +402,18 @@ pub async fn guest_socket(
     identity: Identity,
     mut socket: WebSocket,
 ) {
+    let _page = match service.page(&identity) {
+        Ok(page) => page,
+        Err(error) => {
+            let _ = socket
+                .send(text(&ToGuest::Refused { reason: error.1 }))
+                .await;
+            return;
+        }
+    };
+    let Ok(room) = service.snapshot_room(&share_id, &identity, true).await else {
+        return;
+    };
     let mut access = service.access.subscribe();
     let Ok((share, role)) = service.workspace_viewable(&share_id, &identity) else {
         return;
@@ -360,7 +422,7 @@ pub async fn guest_socket(
         return;
     };
     let id = service.next_connection();
-    let (tx, mut rx) = mpsc::unbounded_channel::<ToGuest>();
+    let (tx, mut rx) = tokio::sync::broadcast::channel(8);
     service.with_workspace_live(&share_id, |live| {
         live.guests.push(GuestConnection {
             id,
@@ -378,6 +440,7 @@ pub async fn guest_socket(
         leave_guest(&service, &share_id, id);
         return;
     }
+    drop(room);
     service.announce_workspace_viewers(&share_id);
 
     let mut ping = tokio::time::interval(PING_EVERY);
@@ -391,11 +454,18 @@ pub async fn guest_socket(
                 }
             }
             outgoing = rx.recv() => {
-                let Some(message) = outgoing else { break };
-                let last = matches!(message, ToGuest::Refused { .. });
-                if socket.send(text(&message)).await.is_err() || last {
-                    break;
-                }
+                let Ok(update) = outgoing else { break };
+                let (message, last, _room) = match update {
+                    crate::PageUpdate::Message(message, last) => (message, last, None),
+                    crate::PageUpdate::Refresh => {
+                        let Ok(room) = service.snapshot_room(&share_id, &identity, true).await else { break };
+                        let Ok((share, role)) = service.workspace_viewable(&share_id, &identity) else { break };
+                        let Ok(snapshot) = service.workspace_snapshot(&share, &identity, role) else { break };
+                        let message = text(&ToGuest::Snapshot { snapshot: Box::new(snapshot) });
+                        (message, false, room)
+                    }
+                };
+                if socket.send(message).await.is_err() || last { break; }
             }
             _ = ping.tick() => {
                 if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
@@ -484,7 +554,7 @@ fn guest_says(
             let comment = new_comment(&chats, &comments, asked, me, &audience, now_ms())?;
             store
                 .add_comment(share_id, &comment)
-                .map_err(|_| not_kept("comment"))?;
+                .map_err(|error| crate::ws::comment_error(&error))?;
             service.workspace_comments_changed(share_id);
             return Ok(());
         }
@@ -536,4 +606,106 @@ fn shared_storage_refusals_reach_the_daemon() {
         Some(crate::store::FULL)
     );
     assert_eq!(storage_refusal(&anyhow::anyhow!("other")), None);
+}
+
+/// A list read one item at a time, refused past `N`: a short message cannot become a large one.
+pub(crate) struct Bounded<T, const N: usize>(pub(crate) Vec<T>);
+
+#[test]
+fn message_lists_are_bounded_and_unknown_kinds_do_not_decode() {
+    let notes =
+        |n| serde_json::json!({"type":"notes","changed":[],"removed":vec!["a";n]}).to_string();
+    assert!(read_daemon(&notes(5000)).is_ok());
+    assert!(read_daemon(&notes(5001)).is_err());
+    assert!(matches!(
+        read_daemon(r#"{"type":"future"}"#),
+        Ok(Push::Unknown)
+    ));
+}
+
+impl<'de, T: serde::Deserialize<'de>, const N: usize> serde::Deserialize<'de> for Bounded<T, N> {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Items<T, const N: usize>(std::marker::PhantomData<T>);
+        impl<'de, T: serde::Deserialize<'de>, const N: usize> serde::de::Visitor<'de> for Items<T, N> {
+            type Value = Bounded<T, N>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                write!(f, "at most {N} items")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element()? {
+                    if items.len() == N {
+                        return Err(serde::de::Error::custom(format!("more than {N} items")));
+                    }
+                    items.push(item);
+                }
+                Ok(Bounded(items))
+            }
+        }
+        from.deserialize_seq(Items(std::marker::PhantomData))
+    }
+}
+
+/// A daemon's message. Its kind is read first, without building anything: a tagged enum would
+/// otherwise hold the whole message twice, whatever it turns out to be.
+enum Push<'a> {
+    Events {
+        history: bool,
+        chat: String,
+        events: Vec<&'a serde_json::value::RawValue>,
+    },
+    Unknown,
+    Other(FromWorkspaceDaemon),
+}
+
+fn read_daemon(body: &str) -> serde_json::Result<Push<'_>> {
+    #[derive(serde::Deserialize)]
+    struct Kind {
+        r#type: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct ChatEvents<'a> {
+        chat: String,
+        #[serde(borrow)]
+        events: Bounded<&'a serde_json::value::RawValue, 250_000>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Notes {
+        changed: Bounded<chauffeur_protocol::workspace_share::SharedNote, 5_000>,
+        removed: Bounded<String, 5_000>,
+    }
+    let kind = serde_json::from_str::<Kind>(body)?.r#type;
+    if matches!(kind.as_str(), "history" | "events") {
+        let m: ChatEvents = serde_json::from_str(body)?;
+        // Validate the entire update before replacing any stored history.
+        for event in &m.events.0 {
+            serde_json::from_str::<chauffeur_protocol::events::EventEnvelope>(event.get())?;
+        }
+        return Ok(Push::Events {
+            history: kind == "history",
+            chat: m.chat,
+            events: m.events.0,
+        });
+    }
+    Ok(Push::Other(match kind.as_str() {
+        "notes" => {
+            let m: Notes = serde_json::from_str(body)?;
+            FromWorkspaceDaemon::Notes {
+                changed: m.changed.0,
+                removed: m.removed.0,
+            }
+        }
+        _ if !matches!(kind.as_str(), "hello" | "chats" | "suggestions") => {
+            return Ok(Push::Unknown);
+        }
+        _ if body.len() > 4 * 1024 * 1024 => {
+            return Err(serde::de::Error::custom(
+                "this kind of message is never that large",
+            ));
+        }
+        _ => serde_json::from_str(body)?,
+    }))
 }

@@ -60,6 +60,16 @@ impl Store {
         Ok(())
     }
 
+    /// A signed session may predate the first Google sign-in recorded here.
+    pub(crate) fn remember_session_domain(&self, email: &str, domain: &str) -> anyhow::Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT OR IGNORE INTO verified_domains(email,domain)
+             SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM google_accounts WHERE email=?1)",
+            params![email, domain],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn verified_domain(&self, email: &str, domain: Option<&str>) -> anyhow::Result<()> {
         let conn = self.conn.lock().unwrap();
         if let Some(domain) = domain {

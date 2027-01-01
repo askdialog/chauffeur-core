@@ -345,6 +345,41 @@ impl Store {
     }
 
     /// A chat's stored events, in their order.
+    pub(crate) fn event_page(
+        &self,
+        id: &str,
+        chat: &str,
+        after: Option<i64>,
+    ) -> anyhow::Result<(Vec<u8>, Option<i64>)> {
+        let conn = self.conn.lock().unwrap();
+        let mut query=conn.prepare_cached("SELECT seq,json FROM workspace_events WHERE share_id=?1 AND chat_id=?2 AND seq>=?3 ORDER BY seq LIMIT 256")?;
+        let mut rows = query.query(params![
+            id,
+            chat,
+            after.map_or(i64::MIN, |s| s.saturating_add(1))
+        ])?;
+        let mut bytes = Vec::new();
+        let mut last = after;
+        if after.is_none() {
+            bytes.push(b'[');
+        }
+        while let Some(row) = rows.next()? {
+            if last.is_some() {
+                bytes.push(b',');
+            }
+            last = Some(row.get(0)?);
+            bytes.extend_from_slice(row.get_ref(1)?.as_str()?.as_bytes());
+            if bytes.len() >= 64 * 1024 && last != Some(i64::MAX) {
+                return Ok((bytes, last));
+            }
+        }
+        if last != after && last != Some(i64::MAX) {
+            return Ok((bytes, last));
+        }
+        bytes.push(b']');
+        Ok((bytes, None))
+    }
+
     pub fn chat_events(&self, id: &str, chat: &str) -> anyhow::Result<Vec<EventEnvelope>> {
         let conn = self.conn.lock().unwrap();
         let mut statement = conn.prepare(
@@ -417,7 +452,16 @@ impl Store {
         Ok(kept)
     }
 
-    /// The notes, by path.
+    /// Notes and comments travel in the snapshot. Chat history travels separately.
+    pub(crate) fn snapshot_bytes(&self, id: &str) -> anyhow::Result<u64> {
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT comment_bytes + (SELECT coalesce(sum(length(cast(text AS BLOB))), 0)
+             FROM workspace_notes WHERE share_id=?1) FROM workspace_shares WHERE id=?1",
+            [id],
+            |r| r.get::<_, i64>(0),
+        )? as u64)
+    }
+
     pub fn workspace_notes(&self, id: &str) -> anyhow::Result<Vec<SharedNote>> {
         let conn = self.conn.lock().unwrap();
         let mut statement = conn.prepare(
@@ -585,12 +629,10 @@ fn insert_events(
     events: &[EventEnvelope],
 ) -> anyhow::Result<usize> {
     let mut kept = 0;
+    let mut insert=tx.prepare_cached("INSERT OR IGNORE INTO workspace_events (share_id, chat_id, seq, json) VALUES (?1, ?2, ?3, ?4)")?;
     for event in events {
         let Some(seq) = event.seq else { continue };
-        kept += tx.execute(
-            "INSERT OR IGNORE INTO workspace_events (share_id, chat_id, seq, json) VALUES (?1, ?2, ?3, ?4)",
-            params![id, chat, seq, serde_json::to_string(event)?],
-        )?;
+        kept += insert.execute(params![id, chat, seq, serde_json::to_string(event)?])?;
     }
     Ok(kept)
 }
@@ -816,6 +858,35 @@ mod tests {
         assert!(
             !store.set_workspace_chats("w1", &[chat("c1")]).unwrap(),
             "nothing more to drop"
+        );
+    }
+
+    #[test]
+    fn history_reads_resume_in_order_across_pages() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .create_workspace_share("ab", &carol(), "a", &[], None, 1)
+            .unwrap();
+        let events = (0..603)
+            .map(|i| event("c", Some(i), "line"))
+            .collect::<Vec<_>>();
+        store.add_chat_events("ab", "c", &events).unwrap();
+        let mut all = Vec::new();
+        let mut after = None;
+        let mut pages = 0;
+        loop {
+            let (bytes, next) = store.event_page("ab", "c", after).unwrap();
+            all.extend(bytes);
+            pages += 1;
+            after = next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert!(pages >= 3);
+        assert_eq!(
+            serde_json::from_slice::<Vec<EventEnvelope>>(&all).unwrap(),
+            events
         );
     }
 
