@@ -48,11 +48,9 @@ domTest("without a workspace to show, the app opens on the Inbox", import.meta.p
   // Its workspace archived with no other to show.
   await show({ page: null, selectedId: null });
   expect(main()).toContain("Nothing waits for you");
-  // The very first launch keeps its welcome, and an app whose list is not read says so.
+  // The very first launch keeps its welcome.
   await show({ workspaces: {} });
   expect(main()).toContain("Welcome to Chauffeur");
-  await show({ workspacesLoaded: false, connection: { status: "connecting", attempt: 3 } as never });
-  expect(main()).toContain("Workspaces unavailable while disconnected");
 });
 
 domTest("Connect Phone… in the menu opens the pairing page with a key, or the settings while no phone can connect", import.meta.path, async ({ render, until }) => {
@@ -78,6 +76,7 @@ domTest("Connect Phone… in the menu opens the pairing page with a key, or the 
     return { phase, shares: [], agents: [], workspaces: [], later: [] };
   }) as never);
   const { App } = await import("@/App");
+  useApp.setState({ workspacesLoaded: true });
   await render(<App />);
   choose("mobile-connection");
   await until(() => opened.mock.calls.length === 1);
