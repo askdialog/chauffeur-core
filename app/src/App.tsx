@@ -19,6 +19,7 @@ import { AddToChatDialog } from "./components/results/AddToChatDialog";
 import { ReviewsPage } from "./components/ReviewsPage";
 import { SharingPage } from "./components/SharingPage";
 import { Sidebar } from "./components/Sidebar";
+import { Starting } from "./components/Starting";
 import { Button, cx, EmptyState, Kbd } from "./components/ui";
 import { useToastPlace } from "./components/useToastPlace";
 import { WorkspaceView } from "./components/WorkspaceView";
@@ -74,10 +75,19 @@ export function App() {
   // A restart planned onto an update happens from the Office and the Linear Map too, which have no sidebar.
   useFollowUpdate();
   useFollowFirstRun();
-
-  const workspace = useApp((s) => (s.selectedId ? s.workspaces[s.selectedId] : undefined));
-  const connected = useApp((s) => s.connection.status === "open");
   const loaded = useApp((s) => s.workspacesLoaded);
+  return (
+    <>
+      {loaded && <Shell />}
+      <Starting />
+      <Toasts />
+    </>
+  );
+}
+
+/** The app, once it knows the workspaces. */
+function Shell() {
+  const workspace = useApp((s) => (s.selectedId ? s.workspaces[s.selectedId] : undefined));
   const sidebarOver = useApp((s) => s.sidebarOver !== null);
   const rowsShown = useApp((s) => !s.officeShown && (!s.sidebarFolded || s.sidebarOver !== null));
   const page = useApp(shownPage);
@@ -117,23 +127,21 @@ export function App() {
             <WorkspaceView workspace={workspace} />
           </ErrorBoundary>
         ) : (
-          <EmptyState title={loaded ? "Welcome to Chauffeur" : connected ? "Loading workspaces…" : "Workspaces unavailable while disconnected"}>
-            {loaded && (
-              <div className="flex flex-col items-center gap-3">
-                {firstRun !== "later" && <ForgeSetup />}
-                <SpotlightOnboarding />
-                <span>A workspace is a copy of your code for one piece of work: an agent changes it there, never in your folders.</span>
-                <div className="flex items-center gap-2">
-                  {firstRun === "later" && <Button variant="primary" onClick={() => void setFirstRun({ later: false })}>Finish setting up</Button>}
-                  <Button variant={firstRun === "later" ? "secondary" : "primary"} onClick={() => openCreate()}>
-                    <Plus size={13} /> New workspace <Kbd>{kbd("⌘N")}</Kbd>
-                  </Button>
-                  <Button onClick={() => openCreate(true, true)} title="Ask about the code at each repo's base branch, read-only">
-                    <Telescope size={13} /> Explore <Kbd>{kbd("⇧⌘N")}</Kbd>
-                  </Button>
-                </div>
+          <EmptyState title="Welcome to Chauffeur">
+            <div className="flex flex-col items-center gap-3">
+              {firstRun !== "later" && <ForgeSetup />}
+              <SpotlightOnboarding />
+              <span>A workspace is a copy of your code for one piece of work: an agent changes it there, never in your folders.</span>
+              <div className="flex items-center gap-2">
+                {firstRun === "later" && <Button variant="primary" onClick={() => void setFirstRun({ later: false })}>Finish setting up</Button>}
+                <Button variant={firstRun === "later" ? "secondary" : "primary"} onClick={() => openCreate()}>
+                  <Plus size={13} /> New workspace <Kbd>{kbd("⌘N")}</Kbd>
+                </Button>
+                <Button onClick={() => openCreate(true, true)} title="Ask about the code at each repo's base branch, read-only">
+                  <Telescope size={13} /> Explore <Kbd>{kbd("⇧⌘N")}</Kbd>
+                </Button>
               </div>
-            )}
+            </div>
           </EmptyState>
         )}
       </main>
@@ -146,7 +154,6 @@ export function App() {
       <PickTime />
       <AddToChatDialog />
       <TransferBatch />
-      <Toasts />
     </div>
   );
 }
@@ -290,7 +297,6 @@ export function ConnectionBanner() {
 
 function ConnectionStatus() {
   const connection = useApp((s) => s.connection);
-  const loaded = useApp((s) => s.workspacesLoaded);
   const placeholder = useRef<HTMLDivElement>(null);
   const banner = useRef<HTMLDivElement>(null);
   const [bounds, setBounds] = useState({ top: 0, left: 0, width: 0, height: 0 });
@@ -326,7 +332,7 @@ function ConnectionStatus() {
   }, []);
   const message = unavailable || connection.status === "closed"
     ? "Chauffeur is unavailable. Live updates and actions are paused."
-    : loaded ? "Reconnecting to Chauffeur… Your drafts stay here." : "Connecting to Chauffeur…";
+    : "Reconnecting to Chauffeur… Your drafts stay here.";
   return <>
     <div ref={placeholder} className="shrink-0" style={{ height: bounds.height }} data-testid="connection-placeholder" />
     {createPortal(<div ref={banner} data-global-feedback className="fixed z-[60] border-b border-attention/30 bg-panel px-4 py-2 text-[12px] text-fg" style={{ top: bounds.top, left: bounds.left, width: bounds.width, visibility: bounds.width ? "visible" : "hidden" }} data-testid="connection-banner">

@@ -402,6 +402,33 @@
   animation: pulse-dot 1.4s ease-in-out infinite;
 }
 
+/* Chauffeur's mark while it starts: its wheel takes a turn, then rests a moment. */
+@keyframes wheel {
+  85%,
+  100% {
+    transform: rotate(360deg);
+  }
+}
+.animate-wheel {
+  animation: wheel 1.7s cubic-bezier(0.6, 0, 0.3, 1) infinite;
+}
+/* A moment late: an app that opens at once shows nothing on the way. */
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+.animate-arrive {
+  animation: arrive 0.3s ease-out 0.15s both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-wheel,
+  .animate-arrive {
+    animation: none;
+  }
+}
+
 .xterm {
   padding: 6px 0 0 8px;
   height: 100%;
