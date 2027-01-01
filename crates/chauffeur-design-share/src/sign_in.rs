@@ -74,12 +74,30 @@ impl Service {
             tracing::info!(to = email, "no sign-in link: the hour's are sent");
             return Ok(());
         }
+        let day = now.saturating_sub(crate::DAY_MS);
+        if !self.member(&owner.email)
+            && (self
+                .store
+                .invitations_since(&owner.email, day)
+                .map_err(internal)?
+                >= self
+                    .policies
+                    .outside_invitations_per_day
+                    .unwrap_or(mail::INVITATIONS_A_DAY)
+                || self
+                    .store
+                    .outside_invitations_since(self.config.member_domain.as_deref(), None, day)
+                    .map_err(internal)?
+                    >= mail::OUTSIDE_A_DAY)
+        {
+            return Ok(());
+        }
         let token = random_hex(32);
         self.store
             .add_sign_in_link(&token_hash(&token), email, now)
             .map_err(internal)?;
         self.store
-            .log_email(EmailKind::SignInLink, None, email, now)
+            .log_email(EmailKind::SignInLink, Some(&owner.email), email, now)
             .map_err(internal)?;
         self.config.mailer.send(vec![mail::sign_in_link(
             owner,

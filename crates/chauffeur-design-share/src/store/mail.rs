@@ -64,7 +64,7 @@ impl Store {
     /// The invitations an owner's shares sent since `since`.
     pub fn invitations_since(&self, owner: &str, since: u64) -> anyhow::Result<u32> {
         Ok(self.conn.lock().unwrap().query_row(
-            "SELECT COUNT(*) FROM emails_sent WHERE kind = ?1 AND owner_email = ?2 AND at > ?3",
+            "SELECT COUNT(*) FROM emails_sent WHERE (kind = ?1 OR kind = 'sign_in_link') AND owner_email = ?2 AND at > ?3",
             params![EmailKind::Invitation.name(), owner, since as i64],
             |row| row.get(0),
         )?)
@@ -80,7 +80,7 @@ impl Store {
     ) -> anyhow::Result<u32> {
         let member = domain.map(|domain| format!("@{domain}"));
         Ok(self.conn.lock().unwrap().query_row(
-            "SELECT COUNT(*) FROM emails_sent WHERE kind = ?1 AND at > ?2 \
+            "SELECT COUNT(*) FROM emails_sent WHERE (kind = ?1 OR kind = 'sign_in_link') AND owner_email IS NOT NULL AND at > ?2 \
              AND (?3 IS NULL OR SUBSTR(owner_email, -LENGTH(?3)) != ?3) AND (?4 IS NULL OR address = ?4)",
             params![EmailKind::Invitation.name(), since as i64, member, address],
             |row| row.get(0),

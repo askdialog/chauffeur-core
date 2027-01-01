@@ -956,6 +956,13 @@ async fn a_lower_daily_invitation_limit_applies_to_one_outside_owner_only() {
         .unwrap();
     assert_eq!(s.sent().len(), 1);
     assert!(share.notice.unwrap().contains("1 invitation"));
+    assert!(
+        s.ask_link(&share.id, "first@example.org")
+            .await
+            .status()
+            .is_success()
+    );
+    assert!(s.sent().is_empty());
     s.share_as("two@gmail.com", named.clone()).await;
     assert_eq!(s.sent().len(), 1);
     s.share_as("member@example.com", named).await;
