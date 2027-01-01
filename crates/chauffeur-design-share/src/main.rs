@@ -30,7 +30,11 @@ struct Args {
     web: Option<PathBuf>,
     /// Where reviewers open design shares, as the links are written (`https://design.example.com`).
     #[arg(long, env = "SHARE_PUBLIC_URL")]
-    public_url: String,
+    public_url: Option<String>,
+    #[command(flatten)]
+    policies: chauffeur_design_share::Policies,
+    #[command(subcommand)]
+    command: Option<chauffeur_design_share::store::Command>,
     /// Where guests open workspace shares, as the links are written (`https://share.example.com`);
     /// none: the public URL.
     #[arg(long, env = "SHARE_WORKSPACE_PUBLIC_URL")]
@@ -81,7 +85,22 @@ async fn main() -> anyhow::Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-    let args = Args::parse();
+    let mut args = Args::parse();
+    if let Some(command) = args.command {
+        let (db, files) = data_paths(&args.data);
+        anyhow::ensure!(db.is_file(), "No share database in {}", args.data.display());
+        return Store::open(&db)?.moderate(&files, command);
+    }
+    let public_url = args
+        .public_url
+        .context("Pass --public-url or SHARE_PUBLIC_URL")?;
+    args.policies.validate()?;
+    if args.policies.contact.is_some()
+        && (args.mail_from.as_deref().unwrap_or("").is_empty()
+            || args.mail_role_arn.as_deref().unwrap_or("").is_empty())
+    {
+        bail!("Set --mail-from and --mail-role-arn to receive reports");
+    }
     let auth = match (
         &args.google_daemon_client_id,
         &args.google_web_client_id,
@@ -127,12 +146,12 @@ async fn main() -> anyhow::Result<()> {
                 .context("--session-key is 64 hex digits (openssl rand -hex 32)")?,
         ),
     };
-    let service = Service::new(
+    let service = Service::with_policies(
         store,
         files,
         auth,
         Config {
-            public_url: args.public_url.trim_end_matches('/').to_string(),
+            public_url: public_url.trim_end_matches('/').to_string(),
             workspace_url: args
                 .workspace_public_url
                 .map(|url| url.trim().trim_end_matches('/').to_string())
@@ -157,6 +176,7 @@ async fn main() -> anyhow::Result<()> {
                 _ => Mailer::Off,
             },
         },
+        args.policies,
     );
     let listener = tokio::net::TcpListener::bind(args.listen)
         .await

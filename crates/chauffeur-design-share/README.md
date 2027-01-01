@@ -130,3 +130,18 @@ across sign-in callbacks, error overlays and retries. Main-frame navigation with
 that instance preserves its sessionStorage drafts; no private review draft is copied
 to native disk or localStorage. Process termination still loses this session-only
 state. Physical validation must confirm actual route/cookie/storage behavior.
+
+## Reports and access
+
+Set either or both HTTPS links with `--terms-url` and `--privacy-url` (`SHARE_TERMS_URL`, `SHARE_PRIVACY_URL`). Set `--contact` (`SHARE_CONTACT`) with a working mail sender to offer **Report** on an open share. Without a contact the control stays hidden. A reader can send five reports per rolling 24 hours, each with a reason and up to 1,000 characters. The service saves them before dispatching mail. The contact gets a reference and reason. Only the local listing includes the reporter and note, even if delivery fails. Reports stay in SQLite independently of the link. Restrict access to the data directory and backups.
+
+Run these commands on the service machine as its data owner (inside the running container for the standard deployment). For a different directory put `--data PATH` before the command.
+
+```
+chauffeur-design-share reports
+chauffeur-design-share remove SHARE_ID
+chauffeur-design-share block person@example.org
+chauffeur-design-share unblock person@example.org
+```
+
+The list is JSON Lines, newest first. Removal permanently stops one link. Blocking stops all of the account's links and ends all its reader sessions across hosts and devices. Unblocking restores neither. Sign out ends the reader's web sessions everywhere, including old cookies. Keep the same session key and database during upgrades. Open pages receive a refusal over their socket after a local change (the server checks for another SQLite writer every 100 ms). Disconnected devices must reconnect to learn of a change.

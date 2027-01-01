@@ -77,11 +77,12 @@ pub async fn daemon_socket(
             return;
         }
     };
+    let mut access = service.access.subscribe();
     let share = match service.store.workspace_share(&share_id) {
         Ok(Some(share)) if share.owner.email == identity.email && !share.stopped() => share,
-        Ok(Some(share)) if share.stopped() => {
+        Ok(Some(share)) if share.stopped() && share.owner.email == identity.email => {
             let _ = socket
-                .send(text(&refused("This share was stopped".into())))
+                .send(text(&refused(service.stopped_reason(&share_id))))
                 .await;
             return;
         }
@@ -153,6 +154,12 @@ pub async fn daemon_socket(
     ping.tick().await;
     loop {
         tokio::select! {
+            _ = crate::moderation::changed(&mut access, None) => {
+                if service.store.removed(&share_id).unwrap_or(true) {
+                    let _ = socket.send(text(&refused(service.stopped_reason(&share_id)))).await;
+                    break;
+                }
+            }
             outgoing = rx.recv() => {
                 let Some(message) = outgoing else { break };
                 let Some(message) = for_revision(message, revision) else { continue };
@@ -176,6 +183,10 @@ pub async fn daemon_socket(
                         continue;
                     }
                 };
+                if service.store.removed(&share_id).unwrap_or(true) {
+                    let _ = socket.send(text(&refused(service.stopped_reason(&share_id)))).await;
+                    break;
+                }
                 if let Err(error) = take(&service, &share_id, message) {
                     tracing::warn!(%error, share = share_id, "a daemon's push could not be kept");
                 }
@@ -332,6 +343,7 @@ pub async fn guest_socket(
     identity: Identity,
     mut socket: WebSocket,
 ) {
+    let mut access = service.access.subscribe();
     let Ok((share, role)) = service.workspace_viewable(&share_id, &identity) else {
         return;
     };
@@ -363,6 +375,12 @@ pub async fn guest_socket(
     ping.tick().await;
     loop {
         tokio::select! {
+            _ = crate::moderation::changed(&mut access, Some(&identity.email)) => {
+                if service.workspace_viewable(&share_id, &identity).is_err() {
+                    let _ = socket.send(text(&ToGuest::Refused { reason: "Access ended. Open the link again to check your access.".into() })).await;
+                    break;
+                }
+            }
             outgoing = rx.recv() => {
                 let Some(message) = outgoing else { break };
                 let last = matches!(message, ToGuest::Refused { .. });

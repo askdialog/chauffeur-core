@@ -33,7 +33,7 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
  * `site_url`: where "Shared with Chauffeur" links; none on a service that names no site.
  * `design_url`: the designs' address, the one the phone's app takes.
  */
-export type ServiceConfig = { web_client_id: string | null; site_url: string | null; design_url: string; version: number };
+export type ServiceConfig = { reporting?: boolean; privacy_url?: string | null; terms_url?: string | null; web_client_id: string | null; site_url: string | null; design_url: string; version: number };
 
 /** A design share is under `/v1/shares`, a workspace share under `/v1/workspace-shares`. */
 export type ShareKind = "design" | "workspace";
@@ -42,6 +42,7 @@ const base = (kind: ShareKind, id: string) => `/v1/${kind === "design" ? "shares
 const json = (body: unknown): RequestInit => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
 export const api = {
+  report: (kind: ShareKind, id: string, reason: string, note: string) => call<void>(`${base(kind, id)}/report`, json({ reason, note })),
   config: () => call<ServiceConfig>("/v1/config"),
   /** Who the session cookie says; 401 without one. */
   me: () => call<CommentAuthor>("/v1/me"),

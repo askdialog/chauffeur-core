@@ -46,6 +46,8 @@ mod link_preview;
 pub mod mail;
 mod mentions;
 mod mobile;
+mod moderation;
+pub use moderation::Policies;
 mod questions;
 mod render;
 pub mod ses;
@@ -84,6 +86,8 @@ const DEFAULT_TITLE: &str = "Design";
 /// Who a request is: a Google account's verified e-mail, or the address a sign-in link went to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Identity {
+    #[serde(skip)]
+    generation: u64,
     /// Lowercase.
     pub email: String,
     pub name: String,
@@ -106,6 +110,7 @@ impl Identity {
             email,
             name,
             hd: None,
+            generation: 0,
         }
     }
 
@@ -176,6 +181,8 @@ pub struct Config {
 }
 
 pub struct Service {
+    policies: Policies,
+    access: tokio::sync::broadcast::Sender<Option<String>>,
     auth: Auth,
     pub store: Store,
     pub files: Files,
@@ -242,12 +249,24 @@ pub fn random_hex(bytes: usize) -> String {
 
 impl Service {
     pub fn new(store: Store, files: Files, auth: Auth, config: Config) -> Arc<Service> {
+        Self::with_policies(store, files, auth, config, Policies::default())
+    }
+
+    pub fn with_policies(
+        store: Store,
+        files: Files,
+        auth: Auth,
+        config: Config,
+        policies: Policies,
+    ) -> Arc<Service> {
         for share in store.uncounted_shares().unwrap_or_default() {
             if let Err(error) = store.set_bytes(&share, files.bytes(&share)) {
                 tracing::warn!(%error, share, "what a share holds could not be counted");
             }
         }
         Arc::new(Service {
+            policies,
+            access: tokio::sync::broadcast::channel(32).0,
             auth,
             store,
             files,
@@ -266,7 +285,12 @@ impl Service {
     }
 
     pub fn router(self: &Arc<Service>) -> Router {
+        self.watch_access();
         Router::new()
+            .route(
+                "/v1/{kind}/{id}/report",
+                post(moderation::report).layer(axum::extract::DefaultBodyLimit::max(8192)),
+            )
             .route("/health", get(|| async { "ok" }))
             .route("/", get(|| async { "Chauffeur shares" }))
             .route("/v1/config", get(config))
@@ -367,11 +391,11 @@ impl Service {
 
     /// Who a token is: Google's word, or `dev:<email>` on a development server.
     pub(crate) async fn identity_from_token(&self, token: &str) -> Result<Identity, String> {
-        match &self.auth {
+        let mut identity = match &self.auth {
             Auth::Google(verifier) => {
                 let identity = verifier.verify(token).await?;
                 self.learn_name(&identity);
-                Ok(identity)
+                identity
             }
             Auth::InsecureDev => {
                 let email = token
@@ -382,13 +406,25 @@ impl Service {
                     .map(|(_, domain)| domain)
                     .ok_or_else(|| format!("{email} is not an e-mail address"))?;
                 let hd = (!domain.eq_ignore_ascii_case("gmail.com")).then_some(domain);
-                Ok(Identity::new(email, None).in_workspace(hd))
+                Identity::new(email, None).in_workspace(hd)
             }
-        }
+        };
+        identity.generation = self
+            .store
+            .account(&identity.email)
+            .map_err(|e| internal(e).1)?
+            .0;
+        Ok(identity)
     }
 
     /// The daemon's identity: its Google ID token as a bearer.
     async fn daemon_identity(&self, headers: &HeaderMap) -> Result<Identity, Reject> {
+        let identity = self.bearer(headers).await?;
+        self.current(&identity)?;
+        Ok(identity)
+    }
+
+    async fn bearer(&self, headers: &HeaderMap) -> Result<Identity, Reject> {
         let token = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
@@ -414,7 +450,8 @@ impl Service {
         mb: u32,
     ) -> Result<Option<OwnedSemaphorePermit>, Reject> {
         if headers.contains_key(header::AUTHORIZATION) {
-            self.daemon_identity(headers).await?;
+            // The socket answers a verified owner with the stop reason in the Hello exchange.
+            self.bearer(headers).await?;
             return Ok(None);
         }
         let room = self.unknown_mb.clone().acquire_many_owned(mb);
@@ -443,7 +480,8 @@ impl Service {
     /// A reviewer's identity: the session cookie.
     fn reviewer_identity(&self, headers: &HeaderMap) -> Result<Identity, Reject> {
         self.sessions
-            .identity(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()))
+            .identities(headers.get(header::COOKIE).and_then(|v| v.to_str().ok()))
+            .find(|identity| self.current(identity).is_ok())
             .ok_or_else(|| {
                 Reject(
                     StatusCode::UNAUTHORIZED,
@@ -488,6 +526,7 @@ impl Service {
 
     /// The share, for someone named on it (or its owner) while it lives.
     pub(crate) fn viewable(&self, id: &str, identity: &Identity) -> Result<ShareRow, Reject> {
+        self.current(identity)?;
         let share = self.share(id)?;
         if share.stopped() {
             return Err(Reject(StatusCode::GONE, "This share was stopped".into()));
@@ -1116,12 +1155,15 @@ async fn put_file(
 ) -> Result<StatusCode, Reject> {
     let (_, share) = service.owned(&headers, &id).await?;
     if share.stopped() {
-        return Err(Reject(StatusCode::GONE, "This share was stopped".into()));
+        return Err(Reject(StatusCode::GONE, service.stopped_reason(&id)));
     }
     if let Some(reason) = service.full(&id, &share.owner.email).map_err(internal)? {
         return Err(Reject(StatusCode::INSUFFICIENT_STORAGE, reason));
     }
     let body = read(body, files::MAX_FILE_BYTES).await?;
+    if service.share(&id)?.stopped() {
+        return Err(Reject(StatusCode::GONE, service.stopped_reason(&id)));
+    }
     service
         .files
         .write(&id, &path, &body)
@@ -1182,6 +1224,9 @@ pub(crate) fn megabytes(bytes: usize) -> u32 {
 
 async fn config(State(service): State<Arc<Service>>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
+        "reporting": service.policies.contact.is_some(),
+        "terms_url":service.policies.terms_url,
+        "privacy_url":service.policies.privacy_url,
         "web_client_id": service.config.web_client_id,
         "site_url": service.config.site_url,
         "design_url": service.config.public_url,
@@ -1203,6 +1248,7 @@ async fn session(
         .identity_from_token(&params.id_token)
         .await
         .map_err(|reason| Reject(StatusCode::UNAUTHORIZED, reason))?;
+    service.current(&identity)?;
     Ok((
         [(
             header::SET_COOKIE,
@@ -1213,13 +1259,21 @@ async fn session(
         .into_response())
 }
 
-async fn end_session(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {
+async fn end_session(
+    State(service): State<Arc<Service>>,
+    headers: HeaderMap,
+) -> Result<Response, Reject> {
+    service.same_site(&headers)?;
+    if let Ok(identity) = service.reviewer_identity(&headers) {
+        service.store.sign_out(&identity.email).map_err(internal)?;
+        let _ = service.access.send(Some(identity.email));
+    }
     let cleared = service.sessions.clear(host(&headers));
-    (
+    Ok((
         AppendHeaders(cleared.into_iter().map(|value| (header::SET_COOKIE, value))),
         StatusCode::NO_CONTENT,
     )
-        .into_response()
+        .into_response())
 }
 
 async fn me(

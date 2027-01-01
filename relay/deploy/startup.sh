@@ -42,6 +42,13 @@ if [[ -n "$share_image" ]]; then
   # The members' domain (empty: none), the site the e-mails link to, and the e-mails' sender.
   share_member_domain=$(metadata instance/attributes/chauffeur-share-member-domain 2>/dev/null || true)
   [[ -z "$share_member_domain" || "$share_member_domain" =~ ^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}$ ]] || exit 1
+  share_contact=$(metadata instance/attributes/chauffeur-share-contact 2>/dev/null || true)
+  [[ -z "$share_contact" || "$share_contact" =~ ^[A-Za-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$ ]] || exit 1
+  share_terms=$(metadata instance/attributes/chauffeur-share-terms-url 2>/dev/null || true)
+  share_privacy=$(metadata instance/attributes/chauffeur-share-privacy-url 2>/dev/null || true)
+  for link in "$share_terms" "$share_privacy"; do
+    [[ -z "$link" || "$link" =~ ^https://[a-z0-9][a-z0-9.-]+\.[a-z]{2,}(/[A-Za-z0-9._~/-]*)?$ ]] || exit 1
+  done
   share_site_url=$(metadata instance/attributes/chauffeur-share-site-url 2>/dev/null || true)
   [[ -z "$share_site_url" || "$share_site_url" =~ ^https://[a-z0-9][a-z0-9.-]+\.[a-z]{2,}(/[A-Za-z0-9._~/-]*)?$ ]] || exit 1
   # The sessions' key, from Secret Manager: a restart signs no one out.
@@ -355,6 +362,7 @@ if [[ -n "$share_image" ]]; then
   [[ "$share_session_key" =~ ^[a-f0-9]{64}$ ]] || exit 1
   printf 'SHARE_GOOGLE_DAEMON_CLIENT_ID=%s\nSHARE_GOOGLE_WEB_CLIENT_ID=%s\nSHARE_PUBLIC_URL=https://%s\nSHARE_WORKSPACE_PUBLIC_URL=https://%s\nSHARE_COOKIE_DOMAIN=%s\nSHARE_DOMAIN=%s\nSHARE_SITE_URL=%s\nSHARE_SESSION_KEY=%s\nSHARE_MAIL_ROLE_ARN=%s\nSHARE_MAIL_FROM=%s\nSHARE_MAIL_FROM_NAME=%s\nRUST_LOG=info\n' \
     "$share_daemon_client" "$share_web_client" "$share_domain" "$share_workspace_domain" "$share_cookie_domain" "$share_member_domain" "$share_site_url" "$share_session_key" "$share_mail_role" "$share_mail_from" "$share_mail_from_name" > /etc/chauffeur-design-share.env
+  printf 'SHARE_CONTACT=%s\nSHARE_TERMS_URL=%s\nSHARE_PRIVACY_URL=%s\n' "$share_contact" "$share_terms" "$share_privacy" >> /etc/chauffeur-design-share.env
   chmod 0600 /etc/chauffeur-design-share.env
   cat > /etc/systemd/system/chauffeur-design-share.service <<SERVICE
 [Unit]

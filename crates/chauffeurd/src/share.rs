@@ -495,6 +495,10 @@ impl Shares {
         let linked = row
             .as_ref()
             .is_some_and(|r| r.stopped_at.is_none() && r.linked);
+        let stopped = row
+            .as_ref()
+            .filter(|r| r.stopped_at.is_some())
+            .map(|r| r.share_id.clone());
         let share = link.and_then(|l| l.status.clone()).or_else(|| {
             // Before the service answered (or while it is away): what the daemon knows.
             row.filter(|r| r.stopped_at.is_none()).map(|r| ShareStatus {
@@ -522,7 +526,7 @@ impl Shares {
             share,
             connection: link
                 .map(|l| l.connection.clone())
-                .unwrap_or(ShareConnection::Off),
+                .unwrap_or_else(|| crate::share::stop_status(&self.d().store, stopped.as_deref())),
             past_reviewers: self.past_reviewers(),
             comments_rev: link.map(|l| l.comments_rev).unwrap_or(0),
             last_reviewer_comment: link.and_then(|l| l.last_comment.clone()),
@@ -1302,7 +1306,8 @@ impl Shares {
                 );
             }
             match outcome {
-                Ok(Ended::Stopped) => {
+                Ok(Ended::Stopped(reason)) => {
+                    crate::share::remember_stop(&self.d().store, &row.share_id, &reason);
                     // The service says the share is gone: nothing to reconnect to.
                     self.links.lock().unwrap().remove(&row.chat_id);
                     let _ = self.d().store.share_stopped(&row.share_id);
@@ -1399,7 +1404,7 @@ impl Shares {
                     Ok(ToDaemon::Refused { reason })
                         if reason.contains("stopped") || reason.contains("no such share") =>
                     {
-                        return Ok(Ended::Stopped);
+                        return Ok(Ended::Stopped(reason));
                     }
                     Ok(ToDaemon::Refused { reason }) => return Err(reason),
                     _ => {}
@@ -1508,7 +1513,9 @@ impl Shares {
                         }
                         let status = response.status();
                         if status == reqwest::StatusCode::GONE {
-                            return Ok(Ended::Stopped);
+                            let reason=response.json::<serde_json::Value>().await.ok()
+                                .and_then(|v|v.get("error")?.as_str().map(str::to_owned)).unwrap_or_default();
+                            return Ok(Ended::Stopped(reason));
                         }
                         if status == reqwest::StatusCode::UNAUTHORIZED {
                             return Err(refusal(response.error_for_status().expect_err("a 401 is an error")));
@@ -1657,7 +1664,7 @@ impl Shares {
                         }
                         ToDaemon::Refused { reason } => {
                             if reason.contains("stopped") {
-                                return Ok(Ended::Stopped);
+                                return Ok(Ended::Stopped(reason));
                             }
                             return Err(reason);
                         }
@@ -1736,12 +1743,27 @@ fn share_id_of(url: &str) -> Option<String> {
     (id.len() >= 8 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_lowercase())
 }
 
+// Existing services give the same refusal for a normal stop. Only an operator's removal
+// leaves a message, tied to this link so that a later share starts with a clean slate.
+pub(crate) fn remember_stop(store: &crate::store::Store, id: &str, reason: &str) {
+    if reason.starts_with("The service stopped this share") {
+        let _ = store.kv_set(&format!("share_stop:{id}"), reason);
+    }
+}
+
+pub(crate) fn stop_status(store: &crate::store::Store, id: Option<&str>) -> ShareConnection {
+    match id.and_then(|id| store.kv_get(&format!("share_stop:{id}")).ok().flatten()) {
+        Some(message) => ShareConnection::Failed { message },
+        None => ShareConnection::Off,
+    }
+}
+
 /// How a session ended.
 enum Ended {
     /// The connection dropped: connect again.
     Closed,
     /// The service says the share is gone.
-    Stopped,
+    Stopped(String),
 }
 
 /// The service's answer when it took the request; else its refusal in a sentence, in the
@@ -1946,6 +1968,22 @@ fn unsent(now: &mut Listing, before: Option<&Listing>, path: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_service_removal_leaves_a_message_on_the_stopped_link() {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let notice = "The service stopped this share — contact help@example.org.";
+        remember_stop(&store, "one", notice);
+        remember_stop(&store, "two", "This share was stopped");
+        assert!(
+            matches!(stop_status(&store,Some("one")),ShareConnection::Failed{message} if message==notice)
+        );
+        assert!(matches!(
+            stop_status(&store, Some("two")),
+            ShareConnection::Off
+        ));
+        assert!(matches!(stop_status(&store, None), ShareConnection::Off));
+    }
 
     #[test]
     fn a_share_link_names_its_share() {

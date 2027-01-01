@@ -273,6 +273,7 @@ export function WorkspaceShareDialog({ workspace, onClose }: { workspace: Worksp
           </span>
         </label>
       )}
+      {!shared && connection.tone === "failed" && <p role="status" className="text-[13px] text-danger">{connection.text}</p>}
       {shared && state.share && (
         <div className="flex flex-col gap-2 rounded-md border border-line bg-bg p-2.5" data-testid="workspace-share-live">
           <div className="flex items-center gap-2 text-[12px]">

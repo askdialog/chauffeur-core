@@ -60,7 +60,9 @@ impl Service {
     ) -> Result<(), Reject> {
         let _counting = self.mail_count.lock().unwrap();
         let now = now_ms();
-        if self.store.blocked(email).map_err(internal)? {
+        if self.store.blocked(email).map_err(internal)?
+            || self.store.account(email).map_err(internal)?.1
+        {
             tracing::info!(to = email, "no sign-in link to a blocked address");
             return Ok(());
         }
@@ -197,7 +199,8 @@ pub(crate) async fn session_from_link(
                 "This sign-in link expired or was used already: ask for a new one".into(),
             )
         })?;
-    let identity = Identity::new(&email, None);
+    let mut identity = Identity::new(&email, None);
+    identity.generation = service.account_generation(&email)?;
     tracing::info!(email, "signed in with a sign-in link");
     Ok((
         [(

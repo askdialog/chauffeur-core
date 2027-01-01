@@ -88,3 +88,8 @@ describe("the Office's colleagues' designs", () => {
     expect(sharedChangedAt(design("a", true, false, { last_push_at: Date.parse("2026-10-27T11:30:00Z") }))).toBe("2026-10-27T11:30:00.000Z");
   });
 });
+
+test("the owner sees the service's contact even after the link closes", () => {
+  const message = "The service stopped this share — contact help@example.org.";
+  expect(connectionLabel(state({ share: undefined, connection: { state: "failed", message } }))).toEqual({ text: message, tone: "failed" });
+});

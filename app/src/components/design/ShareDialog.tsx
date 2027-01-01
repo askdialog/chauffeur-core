@@ -196,6 +196,7 @@ export function ShareDialog({ target, state, onClose }: { target: ShareTarget; s
           {linkedFiles.truncated && <div className="ml-6 mt-1 text-[11.5px] text-faint">Only the first {linkedFiles.files.length} travel.</div>}
         </div>
       )}
+      {!shared && connection.tone === "failed" && <p role="status" className="text-[13px] text-danger">{connection.text}</p>}
       {shared && state.share && (
         <div className="flex flex-col gap-2 rounded-md border border-line bg-bg p-2.5" data-testid="share-live">
           <div className="flex items-center gap-2 text-[12px]">

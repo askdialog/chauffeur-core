@@ -166,6 +166,11 @@ impl Store {
     ) -> anyhow::Result<WorkspaceShareRow> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        anyhow::ensure!(
+            !tx.prepare("SELECT 1 FROM share_accounts WHERE email=?1 AND blocked=1")?
+                .exists([owner.email.to_lowercase()])?,
+            "This account is blocked"
+        );
         tx.execute(
             "INSERT INTO workspace_shares (id, owner_email, owner_name, title, created_at, team, team_domain) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![id, owner.email.to_lowercase(), owner.name, title, now as i64, team_domain.is_some(), team_domain],
@@ -239,6 +244,16 @@ impl Store {
     pub fn stop_workspace_share(&self, id: &str, now: u64) -> anyhow::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        Self::stop_workspace_in(&tx, id, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn stop_workspace_in(
+        tx: &rusqlite::Transaction,
+        id: &str,
+        now: u64,
+    ) -> anyhow::Result<()> {
         tx.execute(
             "UPDATE workspace_shares SET stopped_at = ?2 WHERE id = ?1 AND stopped_at IS NULL",
             params![id, now as i64],
@@ -255,7 +270,7 @@ impl Store {
                 params![id],
             )?;
         }
-        tx.commit()?;
+
         Ok(())
     }
 

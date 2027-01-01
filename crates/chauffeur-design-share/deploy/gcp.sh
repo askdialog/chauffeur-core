@@ -85,6 +85,19 @@ if [[ -n "$mail_role" && ! "$mail_role" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0
   echo 'SHARE_MAIL_ROLE_ARN is not an IAM role ARN.' >&2
   exit 1
 fi
+contact=${SHARE_CONTACT:-}
+terms_url=${SHARE_TERMS_URL:-}
+privacy_url=${SHARE_PRIVACY_URL:-}
+if [[ -n "$contact" && ( ! "$contact" =~ ^[A-Za-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$ || -z "$mail_role" || -z "$mail_from" ) ]]; then
+  echo 'SHARE_CONTACT needs one email address and a configured mail sender.' >&2
+  exit 1
+fi
+for link in "$terms_url" "$privacy_url"; do
+  if [[ -n "$link" && ! "$link" =~ ^https://[a-z0-9][a-z0-9.-]+\.[a-z]{2,}(/[A-Za-z0-9._~/-]*)?$ ]]; then
+    echo 'SHARE_TERMS_URL and SHARE_PRIVACY_URL need HTTPS addresses.' >&2
+    exit 1
+  fi
+done
 for program in gcloud git openssl; do
   command -v "$program" >/dev/null || { echo "Missing $program" >&2; exit 1; }
 done
@@ -146,7 +159,7 @@ digest=$(gcloud artifacts docker images describe "$image" --format='value(image_
 
 # The relay VM's startup script reads these, at boot and when run again below.
 gcloud compute instances add-metadata "$vm" --zone="$zone" --project="$project_id" \
-  --metadata="chauffeur-share-domain=$domain,chauffeur-share-workspace-domain=$workspace_domain,chauffeur-share-redirect-domain=$redirect_domain,chauffeur-share-cookie-domain=$cookie_domain,chauffeur-share-daemon-client-id=$daemon_client,chauffeur-share-web-client-id=$web_client,chauffeur-share-member-domain=$member_domain,chauffeur-share-site-url=$site_url,chauffeur-share-session-secret=$session_secret,chauffeur-share-image=$registry/design-share@$digest,chauffeur-share-mail-role-arn=$mail_role,chauffeur-share-mail-from=$mail_from,chauffeur-share-mail-from-name=$mail_from_name" \
+  --metadata="chauffeur-share-domain=$domain,chauffeur-share-contact=$contact,chauffeur-share-terms-url=$terms_url,chauffeur-share-privacy-url=$privacy_url,chauffeur-share-workspace-domain=$workspace_domain,chauffeur-share-redirect-domain=$redirect_domain,chauffeur-share-cookie-domain=$cookie_domain,chauffeur-share-daemon-client-id=$daemon_client,chauffeur-share-web-client-id=$web_client,chauffeur-share-member-domain=$member_domain,chauffeur-share-site-url=$site_url,chauffeur-share-session-secret=$session_secret,chauffeur-share-image=$registry/design-share@$digest,chauffeur-share-mail-role-arn=$mail_role,chauffeur-share-mail-from=$mail_from,chauffeur-share-mail-from-name=$mail_from_name" \
   --metadata-from-file="startup-script=$root/relay/deploy/startup.sh"
 gcloud compute ssh "$vm" --zone="$zone" --project="$project_id" --tunnel-through-iap \
   --command='sudo google_metadata_script_runner startup'

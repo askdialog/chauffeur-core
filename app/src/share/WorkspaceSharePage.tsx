@@ -215,7 +215,7 @@ function OpenWorkspace({
 
   return (
     <ChatHostContext.Provider value={host}>
-      <div className="flex h-dvh w-screen flex-col bg-bg text-fg" data-testid="workspace-share-page">
+      <div className="flex min-h-0 flex-1 w-screen flex-col bg-bg text-fg" data-testid="workspace-share-page">
         <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line px-3">
           <img src={icon} alt="Chauffeur" width={18} height={18} className="shrink-0 rounded-[4px]" />
           <span className="min-w-0 truncate text-[13px] font-semibold" title={snapshot.title} data-testid="share-title">

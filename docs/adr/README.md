@@ -276,5 +276,6 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [Dictation runs on this computer, with Parakeet](dictation-on-this-computer.md) | 2027-01-01 | accepted |
 | [Show the words while the user is dictating](dictation-preview.md) | 2027-01-01 | accepted |
 | [Dictation is offered where one writes, and from the first launch](dictation-where-one-writes.md) | 2027-01-01 | accepted |
+| [Private reports and local control of shared links](share-moderation.md) | 2027-01-01 | accepted |
 | [The phone is quiet while the Mac is used](the-phone-is-quiet-while-the-mac-is-used.md) | 2027-01-01 | accepted |
 | [A publication appears in chat without waking the agent](release-publication-in-chat.md) | 2027-01-02 | accepted, complements [Agents told of releases](agents-told-of-releases.md) |

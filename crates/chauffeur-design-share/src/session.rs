@@ -103,8 +103,14 @@ impl Sessions {
 
     fn token(&self, identity: &Identity, expires: u64) -> String {
         let payload = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&(expires, &identity.email, &identity.name, &identity.hd))
-                .expect("a session serializes"),
+            serde_json::to_vec(&(
+                expires,
+                &identity.email,
+                &identity.name,
+                &identity.hd,
+                identity.generation,
+            ))
+            .expect("a session serializes"),
         );
         format!(
             "{payload}.{}",
@@ -115,11 +121,19 @@ impl Sessions {
     /// Who a `Cookie` header is, when it carries a session of this server that has not expired.
     /// A host's own session and its domain's can both be there: the first valid one counts.
     pub fn identity(&self, cookie_header: Option<&str>) -> Option<Identity> {
-        cookie_header?
+        self.identities(cookie_header).next()
+    }
+
+    pub(crate) fn identities<'a>(
+        &'a self,
+        cookie_header: Option<&'a str>,
+    ) -> impl Iterator<Item = Identity> + 'a {
+        cookie_header
+            .unwrap_or_default()
             .split(';')
             .map(str::trim)
             .filter_map(|pair| pair.strip_prefix(&format!("{COOKIE}=")))
-            .find_map(|token| self.token_identity(token))
+            .filter_map(|token| self.token_identity(token))
     }
 
     fn token_identity(&self, token: &str) -> Option<Identity> {
@@ -128,9 +142,21 @@ impl Sessions {
         if given != hmac(&self.key, payload.as_bytes()) {
             return None;
         }
-        let (expires, email, name, hd): (u64, String, String, Option<String>) =
-            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
-        (expires > now()).then_some(Identity { email, name, hd })
+        let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+        // Cookies issued before server-side sign-out belong to generation zero.
+        let (expires, email, name, hd, generation): (u64, String, String, Option<String>, u64) =
+            serde_json::from_slice(&bytes)
+                .or_else(|_| {
+                    serde_json::from_slice(&bytes)
+                        .map(|(expires, email, name, hd)| (expires, email, name, hd, 0))
+                })
+                .ok()?;
+        (expires > now()).then_some(Identity {
+            email,
+            name,
+            hd,
+            generation,
+        })
     }
 }
 
@@ -166,6 +192,19 @@ mod tests {
 
     fn alice() -> Identity {
         Identity::new("alice@example.com", Some("Alice")).in_workspace(Some("example.com"))
+    }
+
+    #[test]
+    fn cookies_from_before_server_sign_out_start_at_generation_zero() {
+        let sessions = Sessions::new(Some([7; 32]), true);
+        let payload = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&(now() + 60, "alice@example.com", "Alice", "example.com")).unwrap(),
+        );
+        let signed = URL_SAFE_NO_PAD.encode(hmac(&sessions.key, payload.as_bytes()));
+        assert_eq!(
+            sessions.identity(Some(&format!("{COOKIE}={payload}.{signed}"))),
+            Some(alice())
+        );
     }
 
     #[test]

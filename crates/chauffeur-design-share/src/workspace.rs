@@ -313,6 +313,7 @@ impl Service {
         id: &str,
         identity: &Identity,
     ) -> Result<(WorkspaceShareRow, GuestRole), Reject> {
+        self.current(identity)?;
         let share = self.workspace_share(id)?;
         if share.stopped() {
             return Err(Reject(StatusCode::GONE, "This share was stopped".into()));

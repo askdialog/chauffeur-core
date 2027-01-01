@@ -23,7 +23,7 @@ async fn server() -> Server {
     let dir = tempfile::tempdir().unwrap();
     let (db, files) = data_paths(dir.path());
     let sent = Arc::new(Mutex::new(Vec::new()));
-    let service = Service::new(
+    let service = Service::with_policies(
         Store::open(&db).unwrap(),
         files,
         Auth::InsecureDev,
@@ -38,6 +38,10 @@ async fn server() -> Server {
             web_dir: None,
             secure_cookies: false,
             mailer: Mailer::Memory(sent.clone()),
+        },
+        chauffeur_design_share::Policies {
+            contact: Some("contact@example.org".into()),
+            ..Default::default()
         },
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -652,5 +656,202 @@ async fn an_email_sign_in_preserves_the_mobile_pkce_continuation_and_exact_revie
         authorized.status(),
         200,
         "the e-mailed session authorizes the native handoff"
+    );
+}
+
+#[tokio::test]
+async fn signing_out_ends_every_existing_session_but_allows_a_new_one() {
+    let s = server().await;
+    let email = "guest@example.org";
+    let cookie = s.cookie(email).await;
+    let other = s.cookie(email).await;
+    let end = s
+        .http
+        .delete(format!("{}/v1/session", s.base))
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(end.status(), 204);
+    for (cookie, status) in [(other, 401), (s.cookie(email).await, 200)] {
+        assert_eq!(
+            s.http
+                .get(format!("{}/v1/me", s.base))
+                .header("cookie", cookie)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            status
+        );
+    }
+}
+
+#[tokio::test]
+async fn blocking_an_owner_stops_links_and_unblocking_never_reopens_them() {
+    let s = server().await;
+    let owner = "owner@gmail.com";
+    let share: ShareStatus = s
+        .share_as(owner, json!({"reviewers":["guest@example.org"]}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let cookie = s.cookie("guest@example.org").await;
+    let admin = |action| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_chauffeur-design-share"))
+            .arg("--data")
+            .arg(s._dir.path())
+            .args([action, owner])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(admin("block"));
+    assert_eq!(s.snapshot(&share.id, &cookie).await, 410);
+    assert!(!s.share_as(owner, json!({})).await.status().is_success());
+    assert!(admin("unblock"));
+    assert_eq!(s.snapshot(&share.id, &cookie).await, 410);
+    assert!(
+        s.share_as(owner, json!({"reviewers":["guest@example.org"]}))
+            .await
+            .status()
+            .is_success()
+    );
+}
+
+#[tokio::test]
+async fn only_a_reader_can_report_and_only_the_contact_hears_about_it() {
+    let s = server().await;
+    let share: ShareStatus = s
+        .share_as(
+            "owner@gmail.com",
+            json!({"reviewers":["guest@example.org"]}),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    s.sent();
+    let report = |cookie: String| {
+        s.http
+            .post(format!("{}/v1/shares/{}/report", s.base, share.id))
+            .header("cookie", cookie)
+            .json(&json!({"reason":"privacy","note":"<private>"}))
+            .send()
+    };
+    assert_eq!(report(String::new()).await.unwrap().status(), 401);
+    assert_eq!(
+        report(s.cookie("outsider@gmail.com").await)
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let guest = s.cookie("guest@example.org").await;
+    for _ in 0..5 {
+        assert_eq!(report(guest.clone()).await.unwrap().status(), 204);
+    }
+    assert_eq!(report(guest).await.unwrap().status(), 429);
+    let emails = s.sent();
+    assert_eq!(emails.len(), 5);
+    assert!(emails.iter().all(|e| e.to == "contact@example.org"
+        && e.reply_to.is_none()
+        && !e.html.contains("<private>")));
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_chauffeur-design-share"))
+        .arg("--data")
+        .arg(s._dir.path())
+        .arg("reports")
+        .output()
+        .unwrap();
+    let rows = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        rows.contains("<private>")
+            && rows.contains("guest@example.org")
+            && rows.contains(&share.id)
+    );
+}
+
+#[tokio::test]
+async fn a_blocked_reader_loses_guest_access_and_old_sessions_stay_closed_after_unblocking() {
+    let s = server().await;
+    let reader = "reader@example.org";
+    let cookie = s.cookie(reader).await;
+    let share: ShareStatus = s
+        .share_as("owner@gmail.com", json!({"reviewers":[reader]}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let admin = |action| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_chauffeur-design-share"))
+            .arg("--data")
+            .arg(s._dir.path())
+            .args([action, "Reader@Example.org"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(admin("block"));
+    assert_eq!(s.snapshot(&share.id, &cookie).await, 401);
+    let response = s
+        .http
+        .post(format!("{}/v1/session", s.base))
+        .json(&json!({"id_token":format!("dev:{reader}")}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains("contact@example.org")
+    );
+    assert!(admin("unblock"));
+    assert_eq!(s.snapshot(&share.id, &cookie).await, 401);
+    assert_eq!(s.snapshot(&share.id, &s.cookie(reader).await).await, 200);
+}
+
+#[tokio::test]
+async fn a_viewer_can_report_a_workspace_without_comment_access() {
+    let s = server().await;
+    let reader = "reader@example.org";
+    let work: WorkspaceShareStatus = s
+        .http
+        .post(format!("{}/v1/workspace-shares", s.base))
+        .header("authorization", "Bearer dev:owner@gmail.com")
+        .json(&json!({"title":"Sample","guests":[{"email":reader,"role":"viewer"}]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cookie = s.cookie(reader).await;
+    let report = |body| {
+        s.http
+            .post(format!("{}/v1/workspace-shares/{}/report", s.base, work.id))
+            .header("cookie", &cookie)
+            .json(&body)
+            .send()
+    };
+    assert_eq!(
+        report(json!({"reason":"unknown"})).await.unwrap().status(),
+        400
+    );
+    assert_eq!(
+        report(json!({"reason":"abuse","note":"x".repeat(1001)}))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        report(json!({"reason":"other"})).await.unwrap().status(),
+        204
     );
 }

@@ -14,6 +14,8 @@ use crate::Identity;
 mod digest;
 mod mail;
 mod mentions;
+mod moderation;
+pub use moderation::Command;
 pub(crate) mod questions;
 mod workspace;
 
@@ -112,6 +114,7 @@ impl Store {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(workspace::SCHEMA)?;
         conn.execute_batch(mail::SCHEMA)?;
+        conn.execute_batch(moderation::SCHEMA)?;
         conn.execute_batch(mentions::SCHEMA)?;
         conn.execute_batch(digest::SCHEMA)?;
         conn.execute_batch(questions::SCHEMA)?;
@@ -178,6 +181,11 @@ impl Store {
     ) -> anyhow::Result<ShareRow> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        anyhow::ensure!(
+            !tx.prepare("SELECT 1 FROM share_accounts WHERE email=?1 AND blocked=1")?
+                .exists([owner.email.to_lowercase()])?,
+            "This account is blocked"
+        );
         tx.execute(
             "INSERT INTO shares (id, owner_email, owner_name, title, created_at, team, team_domain) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![id, owner.email.to_lowercase(), owner.name, title, now as i64, team_domain.is_some(), team_domain],
@@ -288,12 +296,22 @@ impl Store {
     pub fn stop_share(&self, id: &str, now: u64) -> anyhow::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        Self::stop_design_in(&tx, id, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn stop_design_in(
+        tx: &rusqlite::Transaction,
+        id: &str,
+        now: u64,
+    ) -> anyhow::Result<()> {
         tx.execute(
             "UPDATE shares SET stopped_at = ?2 WHERE id = ?1 AND stopped_at IS NULL",
             params![id, now as i64],
         )?;
         tx.execute("DELETE FROM design_questions WHERE share_id = ?1", [id])?;
-        tx.commit()?;
+
         Ok(())
     }
 

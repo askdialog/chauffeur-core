@@ -37,6 +37,7 @@ import { ReturnToReview } from "./mobileAuth";
 import { appReviewUrl } from "./mobileAuthContext";
 import { SharedDocument } from "./SharedDocument";
 import { commentsOn, displayName, type LinkManifest, linkedTarget, MANIFEST } from "./linkedFiles";
+import { Policies, ShareFooter } from "./ShareFooter";
 import { MobileReview } from "./MobileReview";
 import "./mobileReview.css";
 
@@ -156,6 +157,7 @@ export function ShareGate<T>({
         <Backdrop>
           <SignIn id={id!} kind={words.kind} config={phase.config} owner={phase.owner} error={phase.error} onToken={onToken} />
         </Backdrop>
+        <footer className="flex justify-center gap-4 bg-bg text-xs text-muted"><Policies config={phase.config} /></footer>
       </Shell>
     );
   }
@@ -181,7 +183,10 @@ export function ShareGate<T>({
       </Shell>
     );
   }
-  return <>{children({ id: id!, me: phase.me, first: phase.snapshot, onRefused, onSignedOut })}</>;
+  return <div className="flex h-dvh flex-col">
+    {children({ id: id!, me: phase.me, first: phase.snapshot, onRefused, onSignedOut })}
+    <ShareFooter kind={words.kind} id={id!} />
+  </div>;
 }
 
 export function SharePage() {
@@ -1098,7 +1103,7 @@ function OpenShare({
 
 
   return (
-    <div className="flex h-dvh w-screen flex-col bg-bg text-fg" data-testid="share-page">
+    <div className="flex min-h-0 flex-1 w-screen flex-col bg-bg text-fg" data-testid="share-page">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line px-3">
         <img src={icon} alt="Chauffeur" width={18} height={18} className="shrink-0 rounded-[4px]" />
         <span className="min-w-0 truncate text-[13px] font-semibold" title={first.title} data-testid="share-title">

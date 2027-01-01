@@ -337,11 +337,12 @@ pub async fn daemon_socket(
             return;
         }
     };
+    let mut access = service.access.subscribe();
     let share = match service.store.share(&share_id) {
         Ok(Some(share)) if share.owner.email == identity.email && !share.stopped() => share,
-        Ok(Some(share)) if share.stopped() => {
+        Ok(Some(share)) if share.stopped() && share.owner.email == identity.email => {
             let _ = socket
-                .send(text(&refused("This share was stopped".into())))
+                .send(text(&refused(service.stopped_reason(&share_id))))
                 .await;
             return;
         }
@@ -392,6 +393,12 @@ pub async fn daemon_socket(
     ping.tick().await;
     loop {
         tokio::select! {
+            _ = crate::moderation::changed(&mut access, None) => {
+                if service.store.removed(&share_id).unwrap_or(true) {
+                    let _ = socket.send(text(&refused(service.stopped_reason(&share_id)))).await;
+                    break;
+                }
+            }
             _ = follow_changed(&mut follow, after), if following_enabled => {
                 let participants = service.with_live(&share_id, |l| l.follow.list());
                 if socket.send(text(&ToDaemon::Participants { participants })).await.is_err() { break }
@@ -431,6 +438,7 @@ pub async fn daemon_socket(
                     }
                     FromDaemon::Comments { comments } => {
                         let Ok(Some(share)) = service.store.share(&share_id) else { continue };
+                        if share.stopped() { continue; }
                         let stored = service.store.comments(&share_id).unwrap_or_default();
                         let comments = mentions::from_daemon(comments, &stored, &service.audience(&share));
                         if service.store.replace_comments(&share_id, &comments).is_err() {
@@ -524,7 +532,8 @@ pub async fn reviewer_socket(
     identity: Identity,
     mut socket: WebSocket,
 ) {
-    let Ok(Some(share)) = service.store.share(&share_id) else {
+    let mut access = service.access.subscribe();
+    let Ok(share) = service.viewable(&share_id, &identity) else {
         return;
     };
     let Ok(snapshot) = service.snapshot(&share, &identity) else {
@@ -558,6 +567,12 @@ pub async fn reviewer_socket(
     ping.tick().await;
     loop {
         tokio::select! {
+            _ = crate::moderation::changed(&mut access, Some(&identity.email)) => {
+                if service.viewable(&share_id, &identity).is_err() {
+                    let _ = socket.send(text(&ToReviewer::Refused { reason: "Access ended. Open the link again to check your access.".into() })).await;
+                    break;
+                }
+            }
             _ = tokio::time::sleep_until(publish_after), if pending_view.is_some() => {
                 if service.viewable(&share_id, &identity).is_err() {
                     let _ = socket.send(text(&ToReviewer::Refused { reason: "This share is no longer open to you".into() })).await;

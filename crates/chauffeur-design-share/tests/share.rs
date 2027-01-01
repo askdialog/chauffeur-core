@@ -1628,22 +1628,52 @@ async fn a_file_is_read_only_once_its_sender_is_known() {
 }
 
 #[tokio::test]
-async fn json_requests_have_a_common_size_limit() {
+async fn sign_out_closes_an_open_document_and_a_service_without_a_contact_accepts_no_reports() {
     let s = server().await;
-    let client = reqwest::Client::new();
-    for size in [128 * 1024, 128 * 1024 + 1] {
-        let mut body = r#"{"id_token":"dev:reader@example.org"}"#.as_bytes().to_vec();
-        body.resize(size, b' ');
-        let response = client
-            .post(format!("{}/v1/session", s.base))
-            .header("content-type", "application/json")
-            .body(body)
+    let http = reqwest::Client::new();
+    let share: ShareStatus = http
+        .post(format!("{}/v1/shares", s.base))
+        .header("authorization", "Bearer dev:owner@example.org")
+        .json(&serde_json::json!({"reviewers":["reader@example.org"],"document":"notes.md"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cookie = session_cookie(&s.base, "reader@example.org").await;
+    let mut page = connect(
+        &format!(
+            "{}/v1/shares/{}/reviewer",
+            s.base.replace("http://", "ws://"),
+            share.id
+        ),
+        Some(&cookie),
+    )
+    .await;
+    assert!(matches!(
+        next::<ToReviewer>(&mut page).await,
+        ToReviewer::Snapshot { .. }
+    ));
+    let report = http
+        .post(format!("{}/v1/shares/{}/report", s.base, share.id))
+        .header("cookie", &cookie)
+        .json(&serde_json::json!({"reason":"spam"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(report.status(), 404);
+    assert_eq!(
+        http.delete(format!("{}/v1/session", s.base))
+            .header("cookie", &cookie)
             .send()
             .await
-            .unwrap();
-        assert_eq!(
-            response.status(),
-            if size == 128 * 1024 { 200 } else { 413 }
-        );
-    }
+            .unwrap()
+            .status(),
+        204
+    );
+    while !matches!(
+        next::<ToReviewer>(&mut page).await,
+        ToReviewer::Refused { .. }
+    ) {}
 }

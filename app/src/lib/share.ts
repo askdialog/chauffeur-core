@@ -39,6 +39,7 @@ export function shareTitle(state: DesignShareState | undefined): string {
 
 /** The connection, in a word for the dialog. */
 export function connectionLabel(state: AnyShareState | undefined): { text: string; tone: "online" | "off" | "failed" | "busy" } {
+  if (!isShared(state) && state?.connection.state === "failed") return { text: state.connection.message, tone: "failed" };
   if (!isShared(state)) return { text: "Not shared", tone: "off" };
   const c = state?.connection;
   if (!c || c.state === "off") return { text: "Not connected", tone: "off" };

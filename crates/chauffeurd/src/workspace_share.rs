@@ -139,7 +139,7 @@ enum Ended {
     /// The connection dropped: connect again.
     Closed,
     /// The service says the share is gone.
-    Stopped,
+    Stopped(String),
 }
 
 impl WorkspaceShares {
@@ -362,6 +362,10 @@ impl WorkspaceShares {
         let link = links.get(workspace_id).filter(|_| configured);
         let row = (d.store.workspace_share(workspace_id).ok().flatten()).filter(|_| configured);
         let chat_ids = row.as_ref().and_then(|r| r.chat_ids.clone());
+        let stopped = row
+            .as_ref()
+            .filter(|r| r.stopped_at.is_some())
+            .map(|r| r.share_id.clone());
         let share = link.and_then(|l| l.status.clone()).or_else(|| {
             // Before the service answered (or while it is away): what the daemon knows.
             row.filter(|r| r.stopped_at.is_none())
@@ -391,7 +395,7 @@ impl WorkspaceShares {
             share,
             connection: link
                 .map(|l| l.connection.clone())
-                .unwrap_or(ShareConnection::Off),
+                .unwrap_or_else(|| crate::share::stop_status(&self.d().store, stopped.as_deref())),
             past_reviewers: d.shares.past_reviewers(),
         }
     }
@@ -976,7 +980,8 @@ impl WorkspaceShares {
                 _ = stop.notified() => return,
             };
             match outcome {
-                Ok(Ended::Stopped) => {
+                Ok(Ended::Stopped(reason)) => {
+                    crate::share::remember_stop(&self.d().store, &row.share_id, &reason);
                     // The service says the share is gone: nothing to reconnect to.
                     self.links.lock().unwrap().remove(&workspace_id);
                     let _ = self.d().store.share_stopped(&row.share_id);
@@ -1039,7 +1044,7 @@ impl WorkspaceShares {
                         Ok(ToWorkspaceDaemon::Refused { reason })
                             if reason.contains("stopped") || reason.contains("no such share") =>
                         {
-                            return Ok(Ended::Stopped);
+                            return Ok(Ended::Stopped(reason));
                         }
                         Ok(ToWorkspaceDaemon::Refused { reason }) => return Err(reason),
                         _ => {}
@@ -1210,7 +1215,7 @@ impl WorkspaceShares {
                         }
                         ToWorkspaceDaemon::Refused { reason } => {
                             if reason.contains("stopped") {
-                                return Ok(Ended::Stopped);
+                                return Ok(Ended::Stopped(reason));
                             }
                             return Err(reason);
                         }

@@ -657,6 +657,11 @@ pub async fn user_socket(
         }
     };
 
+    let mut access = service.access.subscribe();
+    if let Err(error) = service.account_generation(&identity.email) {
+        let _ = socket.send(refused(error.1)).await;
+        return;
+    }
     let id = service.next_connection();
     let (tx, mut rx) = mpsc::unbounded_channel::<ToMentionsDaemon>();
     service
@@ -680,6 +685,10 @@ pub async fn user_socket(
         ping.tick().await;
         loop {
             tokio::select! {
+                _ = crate::moderation::changed(&mut access, None) => {
+                    if service.account_generation(&identity.email).is_err() { break; }
+                    if socket.send(text(&ToMentionsDaemon::Mentions { mentions: service.mentions_for(&identity) })).await.is_err() { break; }
+                }
                 outgoing = rx.recv() => {
                     let Some(message) = outgoing else { break };
                     if socket.send(text(&message)).await.is_err() {
