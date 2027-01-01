@@ -1515,12 +1515,12 @@ impl Shares {
                         if status == reqwest::StatusCode::UNAUTHORIZED {
                             return Err(refusal(response.error_for_status().expect_err("a 401 is an error")));
                         }
-                        if status == reqwest::StatusCode::INSUFFICIENT_STORAGE {
+                        if upload_refused(status) {
                             let sent = listing.get_or_insert_with(Listing::new);
                             for name in uploaded {
                                 if let Some(value) = now.get(&name) { sent.insert(name, *value); }
                             }
-                            return Ok(Ended::Refused(accepted(response).await.expect_err("a 507 is a refusal")));
+                            return Ok(Ended::Refused(accepted(response).await.expect_err("a rejected upload")));
                         }
                         if !status.is_success() {
                             tracing::warn!(path, %status, "the share service refused a file");
@@ -1757,6 +1757,16 @@ pub(crate) fn stop_status(store: &crate::store::Store, id: Option<&str>) -> Shar
     }
 }
 
+fn upload_refused(status: reqwest::StatusCode) -> bool {
+    use reqwest::StatusCode;
+    matches!(
+        status,
+        StatusCode::INSUFFICIENT_STORAGE
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::PAYLOAD_TOO_LARGE
+    )
+}
+
 pub(crate) fn share_retry(wait: Duration, refused: bool) -> Duration {
     if refused {
         (wait * 2).clamp(Duration::from_secs(30), Duration::from_secs(15 * 60))
@@ -1977,6 +1987,19 @@ fn unsent(now: &mut Listing, before: Option<&Listing>, path: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_limits_use_the_refusal_delay() {
+        use reqwest::StatusCode;
+        for code in [
+            StatusCode::INSUFFICIENT_STORAGE,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ] {
+            assert!(upload_refused(code));
+        }
+        assert!(!upload_refused(StatusCode::NO_CONTENT));
+    }
 
     #[test]
     fn repeated_share_refusals_back_off_past_a_minute() {
