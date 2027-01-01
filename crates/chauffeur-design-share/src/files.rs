@@ -30,6 +30,37 @@ pub struct Files {
 }
 
 impl Files {
+    pub(crate) fn clear_pending(&self) {
+        let mut dirs = vec![self.root.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    dirs.push(entry.path());
+                } else if kind.is_file()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|s| s.starts_with('.') && s.ends_with(".tmp"))
+                {
+                    if let Err(error) = std::fs::remove_file(entry.path()) {
+                        tracing::warn!(%error,"temporary file cleanup failed");
+                    }
+                }
+            }
+        }
+    }
+
+    fn replace(tmp: PathBuf, path: PathBuf, bytes: &[u8]) -> Result<(), String> {
+        std::fs::write(&tmp, bytes)
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .map_err(|error| {
+                let _ = std::fs::remove_file(tmp);
+                error.to_string()
+            })
+    }
     pub fn new(data_dir: &Path) -> Files {
         Files {
             root: data_dir.join("shares"),
@@ -62,9 +93,7 @@ impl Files {
             ".{}.tmp",
             path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
         ));
-        std::fs::write(&tmp, bytes)
-            .and_then(|()| std::fs::rename(&tmp, &path))
-            .map_err(|error| error.to_string())
+        Self::replace(tmp, path, bytes)
     }
 
     pub fn remove(&self, share_id: &str, file: &str) -> Result<(), String> {
@@ -99,9 +128,7 @@ impl Files {
         let parent = path.parent().ok_or("a file needs a folder")?;
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         let tmp = parent.join(".preview.png.tmp");
-        std::fs::write(&tmp, bytes)
-            .and_then(|()| std::fs::rename(&tmp, &path))
-            .map_err(|error| error.to_string())
+        Self::replace(tmp, path, bytes)
     }
 
     /// The link preview's image and when it was written, in milliseconds; none before the
@@ -313,4 +340,21 @@ mod tests {
                 .contains("chauffeur:element")
         );
     }
+}
+
+#[test]
+fn temporary_files_last_only_for_the_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Files::new(dir.path());
+    let root = dir.path().join("shares/ab");
+    for name in ["page", PREVIEW_FILE] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    assert!(files.write("ab", "page", b"page").is_err());
+    assert!(files.write_preview("ab", PNG_SIGNATURE).is_err());
+    assert_eq!(files.bytes("ab"), 0);
+    std::fs::write(root.join("page/.left.tmp"), b"temp").unwrap();
+    std::fs::write(root.join("keep.tmp"), b"x").unwrap();
+    files.clear_pending();
+    assert_eq!(files.bytes("ab"), 1);
 }

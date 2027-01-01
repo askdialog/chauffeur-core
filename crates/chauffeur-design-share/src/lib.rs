@@ -259,6 +259,7 @@ impl Service {
         config: Config,
         policies: Policies,
     ) -> Arc<Service> {
+        files.clear_pending();
         store.allowance = policies.outside_storage_mb.map(|mb| store::Allowance {
             bytes: mb * MB,
             member_suffix: config
