@@ -28,16 +28,23 @@ async function setup(change: Record<string, unknown> = {}, clock = Date.now) {
   };
   let auth = createSlackAuth(options);
   closers.push(() => { auth.close(); rmSync(folder, {recursive:true}); });
-  const post = (path: string, body: object) => auth.handle(new Request(`${origin}/slack/auth/${path}`, {method:"POST", headers:{"content-type":"application/json"},body:JSON.stringify(body)}));
+  const post = (path: string, body: object, from = "203.0.113.1") => auth.handle(new Request(`${origin}/slack/auth/${path}`, {method:"POST", headers:{"content-type":"application/json","x-forwarded-for":from},body:JSON.stringify(body)}));
   const verifier = randomBytes(32).toString("base64url");
-  const response = await post("start", {challenge:createHash("sha256").update(verifier).digest("base64url")});
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const response = await post("start", {challenge,port:50123});
   const start = await response.json();
   const url = new URL(start.url);
   nonce = url.searchParams.get("nonce")!;
-  const callback = (state = start.id) => auth.handle(new Request(`${origin}/slack/auth/callback`, {method:"POST",body:new URLSearchParams({state,code:"test-code"}),headers:{"content-type":"application/x-www-form-urlencoded"}}));
-  const complete = (proof = verifier) => post("complete", {id:start.id,verifier:proof});
+  // What the browser brings back to the desktop, once the page it is left on sent it there.
+  let brought: string | undefined;
+  const callback = async (state = start.id) => {
+    const page = await auth.handle(new Request(`${origin}/slack/auth/callback`, {method:"POST",body:new URLSearchParams({state,code:"test-code"}),headers:{"content-type":"application/x-www-form-urlencoded"}}));
+    brought ??= /content="0;url=http:\/\/127\.0\.0\.1:50123\/\?code=([\w-]{43})"/.exec(await page.clone().text())?.[1];
+    return page;
+  };
+  const complete = (proof = verifier, code = brought) => post("complete", {id:start.id,verifier:proof,code});
   const me = (credential: string) => auth.handle(new Request(`${origin}/slack/auth/me`,{headers:{authorization:`Bearer ${credential}`}}));
-  return { identity: (request: Request) => auth.identity(request), post, url, start, verifier, callback, complete, me, exchanges: () => exchanges,
+  return { identity: (request: Request) => auth.identity(request), post, url, start, verifier, challenge, callback, complete, me, exchanges: () => exchanges,
     restart: () => { auth.close(); auth = createSlackAuth(options); },
     logout: (credential: string) => auth.handle(new Request(`${origin}/slack/auth/logout`, {method:"POST",headers:{authorization:`Bearer ${credential}`}})),
   };
@@ -59,6 +66,45 @@ test("SSO verifies a signed identity and only the initiating desktop can redeem 
   expect((await app.me(result.credential)).status).toBe(200);
   await app.logout(result.credential);
   expect((await app.me(result.credential)).status).toBe(401);
+});
+
+test("a sign-in accepted elsewhere than on the desktop that asked connects nobody", async () => {
+  const app = await setup();
+  await app.callback();
+  // Its link was followed on another machine: the browser took the code to that one.
+  for (const code of [null, undefined, "", "a".repeat(43)]) {
+    expect(await (await app.post("complete", {id:app.start.id,verifier:app.verifier,code})).json()).toEqual({pending:true});
+  }
+  expect((await (await app.complete()).json()).identity.user_id).toBe("U1");
+});
+
+test("an older Chauffeur, which waits for no code, is told to update in its browser", async () => {
+  const app = await setup();
+  for (const port of [80, 70_000, "50123", 50123.5, null]) expect((await app.post("start", {challenge:app.challenge,port})).status).toBe(400);
+  const older = await (await app.post("start", {challenge:app.challenge})).json();
+  expect(older.url).toStartWith("https://slack.com/openid/connect/authorize?");
+  const page = await app.callback(older.id);
+  expect(page.status).toBe(400);
+  expect(await page.text()).toContain("Mets Chauffeur à jour");
+  expect(app.exchanges()).toBe(0);
+  expect((await app.post("complete", {id:older.id,verifier:app.verifier})).status).toBe(403);
+});
+
+test("the sign-ins of one address never keep the others from theirs", async () => {
+  const app = await setup();
+  const start = async (from: string) => (await app.post("start", {challenge:app.challenge,port:50123}, from)).status;
+  for (let i = 1; i < 16; i++) expect(await start("203.0.113.1")).toBe(200);
+  expect(await start("203.0.113.1")).toBe(429);
+  // One that ended leaves its place.
+  await app.callback();
+  expect(await start("203.0.113.1")).toBe(200);
+  expect(await start("203.0.113.1")).toBe(429);
+  // What a client writes there itself is not what the proxy adds.
+  expect(await start("198.51.100.9, 203.0.113.1")).toBe(429);
+  expect(await start("198.51.100.9")).toBe(200);
+  for (let i = 0; i < 16; i++) expect(await start(`2001:db8:1:2::${i}`)).toBe(200);
+  expect(await start("2001:db8:1:2:9::1")).toBe(429);
+  expect(await start("2001:db8:1:3::1")).toBe(200);
 });
 
 test("wrong workspace, nonce, issuer, audience, signature or expiry never creates a session", async () => {

@@ -200,12 +200,7 @@ impl Mentions {
             .base_url()
             .ok_or("Sharing is off: set design_share.url in settings.toml")?;
         let token = d.shares.token().await?;
-        let ws_base = base
-            .replacen("https://", "wss://", 1)
-            .replacen("http://", "ws://", 1);
-        let (socket, _) = tokio_tungstenite::connect_async(format!("{ws_base}/v1/mentions/daemon"))
-            .await
-            .map_err(|e| format!("Could not reach the share service at {base}: {e}"))?;
+        let socket = crate::share::connect(&base, "/v1/mentions/daemon", &token).await?;
         let (mut sink, mut stream) = socket.split();
         let say = |message: &FromMentionsDaemon| {
             Message::Text(

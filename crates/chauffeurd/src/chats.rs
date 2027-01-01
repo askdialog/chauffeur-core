@@ -1578,9 +1578,8 @@ impl ChatManager {
             browser: crate::agent_browser::for_chat(
                 &d,
                 &settings,
-                // A design chat's own headless browser runs there too; an exploration's chat
-                // browses nothing: its network stays GitHub's.
-                workspace.explore && design_dir.is_none(),
+                chat.kind,
+                workspace.explore,
                 &workspace.id,
                 &chat.id,
             ),

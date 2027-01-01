@@ -119,6 +119,21 @@ test("the global mint budget limits many individually authorized devices", async
   } finally { f.relay.stop(); }
 });
 
+test("requests that the provider refuses leave everyone else's minute whole", async () => {
+  let away = true;
+  const f = fixture(async () => away ? new Response(null, { status: 500 }) : good());
+  try {
+    for (let i = 0; i < 10; i++) {
+      const device = f.config(); await f.register(device); await f.connect(device);
+      for (let j = 0; j < 6; j++) expect((await f.mint(device)).status).toBe(502);
+      expect((await f.mint(device)).status).toBe(429);
+    }
+    away = false;
+    const device = f.config(); await f.register(device); await f.connect(device);
+    expect((await f.mint(device)).status).toBe(200);
+  } finally { f.relay.stop(); }
+});
+
 test("one device and four devices globally bound concurrent provider calls", async () => {
   const pending: Array<() => void> = [];
   const f = fixture(() => new Promise(resolve => pending.push(() => resolve(good()))));

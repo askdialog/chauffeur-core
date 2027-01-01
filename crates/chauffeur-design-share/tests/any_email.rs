@@ -402,6 +402,39 @@ async fn an_owner_who_is_not_a_member_names_twenty_people_and_sends_fifty_invita
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_address_gets_ten_invitations_a_day_from_outsiders_and_all_of_a_member_s() {
+    let s = server().await;
+    let named = json!({"reviewers": ["bob@gmail.com"]});
+    let mut notices = Vec::new();
+    for i in 0..11 {
+        let owner = format!("owner{i}@acme.com");
+        let share: ShareStatus = s
+            .share_as(&owner, named.clone())
+            .await
+            .json()
+            .await
+            .unwrap();
+        notices.push(share.notice);
+    }
+    let last = notices.pop().unwrap().unwrap();
+    assert!(
+        last.contains("no invitation went to bob@gmail.com"),
+        "{last}"
+    );
+    assert_eq!(notices, vec![None; 10]);
+    assert_eq!(s.sent().len(), 10);
+
+    let member: ShareStatus = s
+        .share_as("alice@example.com", named)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(member.notice, None);
+    assert_eq!(s.sent().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn stop_these_emails_blocks_invitations_and_sign_in_links_to_the_address() {
     let s = server().await;
     let first: ShareStatus = s

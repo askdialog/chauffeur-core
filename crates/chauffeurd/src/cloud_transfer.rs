@@ -436,7 +436,7 @@ fn check_restore_space(daemon: &Daemon, bytes: u64) -> anyhow::Result<()> {
         &daemon.paths.workspaces_dir,
         &daemon.paths.repos_dir,
     ] {
-        let free = free_bytes(path).ok_or_else(|| {
+        let free = chauffeur_design::free_bytes(path).ok_or_else(|| {
             anyhow::anyhow!(
                 "Could not read free space at {}; check the destination disk before retrying",
                 path.display()
@@ -593,17 +593,4 @@ pub(crate) fn host_name() -> String {
     ok.then(|| String::from_utf8_lossy(&buffer[..end]).into_owned())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "the destination".into())
-}
-
-/// Free bytes for this user on the file system of `path`, or of its nearest existing parent.
-pub(crate) fn free_bytes(path: &std::path::Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let existing = path.ancestors().find(|p| p.exists())?;
-    let name = std::ffi::CString::new(existing.as_os_str().as_bytes()).ok()?;
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `name` is a valid C string and `stat` a properly sized buffer.
-    if unsafe { libc::statvfs(name.as_ptr(), &mut stat) } != 0 {
-        return None;
-    }
-    Some(stat.f_bavail as u64 * stat.f_frsize as u64)
 }

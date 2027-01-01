@@ -22,6 +22,8 @@ const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN: &str = "https://oauth2.googleapis.com/token";
 /// How long the user has to finish signing in, in the browser.
 const SIGN_IN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+/// How long a connection to the listener has to say what it wants.
+const SAYS_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub struct Session {
     pub email: String,
@@ -118,30 +120,73 @@ pub fn redirect_params(request: &str) -> (Option<String>, Option<String>, Option
     (code, state, error)
 }
 
-/// The page the browser is left on once Google sent the user back. It loads nothing: the server that
-/// gives it is gone right after.
-fn left_in_the_browser(signed_in: bool) -> String {
-    let (title, text, tone, sign) = if signed_in {
-        (
-            "You are signed in",
-            "You can close this tab and go back to Chauffeur.",
-            "#4cc38a",
-            "M5 12.5l4.5 4.5L19 7.5",
-        )
-    } else {
-        (
-            "The sign-in did not go through",
-            "Go back to Chauffeur and try again.",
-            "#f0b545",
-            "M12 6.5v7M12 17.5v.01",
-        )
+/// What the browser is left on once a sign-in sent it back to this machine.
+pub(crate) struct LeftOn {
+    pub done: bool,
+    pub lang: &'static str,
+    pub title: &'static str,
+    pub text: &'static str,
+}
+
+const SIGNED_IN: LeftOn = LeftOn {
+    done: true,
+    lang: "en",
+    title: "You are signed in",
+    text: "You can close this tab and go back to Chauffeur.",
+};
+const NOT_SIGNED_IN: LeftOn = LeftOn {
+    done: false,
+    lang: "en",
+    title: "The sign-in did not go through",
+    text: "Go back to Chauffeur and try again.",
+};
+
+/// Waits for the browser to bring back to `listener` what `taken` reads in its request, and leaves
+/// it on the page that says how it went. Another request (its icon's) is not found, and waited past.
+pub(crate) async fn brought_back<T>(
+    listener: &tokio::net::TcpListener,
+    taken: impl Fn(&str) -> Option<(T, LeftOn)>,
+) -> std::io::Result<T> {
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        let mut buffer = vec![0u8; 8192];
+        // A browser may open a connection ahead and say nothing on it: the next one is the answer.
+        let read = tokio::time::timeout(SAYS_WITHIN, stream.read(&mut buffer)).await;
+        let Ok(Ok(n)) = read else { continue };
+        let Some((value, page)) = taken(&String::from_utf8_lossy(&buffer[..n])) else {
+            let _ = stream
+                .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n")
+                .await;
+            continue;
+        };
+        let page = left_in_the_browser(&page);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+            page.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+        return Ok(value);
+    }
+}
+
+/// It loads nothing: the server that gives it is gone right after.
+fn left_in_the_browser(page: &LeftOn) -> String {
+    let LeftOn {
+        done,
+        lang,
+        title,
+        text,
+    } = page;
+    let (tone, sign) = match done {
+        true => ("#4cc38a", "M5 12.5l4.5 4.5L19 7.5"),
+        false => ("#f0b545", "M12 6.5v7M12 17.5v.01"),
     };
     let mark = include_str!("../../../app/src-tauri/icons/source.svg");
     // Given here: the browser would ask for it once the server is gone.
     let icon = base64::engine::general_purpose::STANDARD.encode(mark);
     format!(
         r##"<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Chauffeur</title><link rel="icon" href="data:image/svg+xml;base64,{icon}">
+<html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Chauffeur</title><link rel="icon" href="data:image/svg+xml;base64,{icon}">
 <style>
 :root{{color-scheme:dark}}
 body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f0f11;color:#e4e4e7;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}}
@@ -242,36 +287,26 @@ impl Client {
         let url = format!("{AUTHORIZE}?{}", form(&params));
         open(url).map_err(|e| Error::Unavailable(format!("Could not open the browser: {e}")))?;
 
-        let code = tokio::time::timeout(SIGN_IN_TIMEOUT, async {
-            loop {
-                let (mut stream, _) = listener.accept().await?;
-                let mut buffer = vec![0u8; 8192];
-                let n = stream.read(&mut buffer).await?;
-                let request = String::from_utf8_lossy(&buffer[..n]).to_string();
-                let (code, got_state, error) = redirect_params(&request);
-                // A favicon request, or anything that is not Google's redirect: ignored.
-                if code.is_none() && error.is_none() {
-                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n").await;
-                    continue;
-                }
-                let ok = error.is_none() && got_state.as_deref() == Some(state.as_str());
-                let page = left_in_the_browser(ok);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
-                    page.len()
-                );
-                let _ = stream.write_all(response.as_bytes()).await;
-                return Ok::<_, std::io::Error>(if ok { code } else { None }.ok_or(error));
+        let came = brought_back(&listener, |request| {
+            let (code, got_state, error) = redirect_params(request);
+            if code.is_none() && error.is_none() {
+                return None;
             }
-        })
-        .await
-        .map_err(|_| Error::Conflict("The sign-in took longer than 5 minutes: try again".into()))??
-        .map_err(|error| {
-            Error::Conflict(format!(
-                "Google did not sign you in ({}): try again",
-                error.unwrap_or_else(|| "the answer did not match".into())
-            ))
-        })?;
+            let ok = error.is_none() && got_state.as_deref() == Some(state.as_str());
+            let page = if ok { SIGNED_IN } else { NOT_SIGNED_IN };
+            Some((code.filter(|_| ok).ok_or(error), page))
+        });
+        let code = tokio::time::timeout(SIGN_IN_TIMEOUT, came)
+            .await
+            .map_err(|_| {
+                Error::Conflict("The sign-in took longer than 5 minutes: try again".into())
+            })??
+            .map_err(|error| {
+                Error::Conflict(format!(
+                    "Google did not sign you in ({}): try again",
+                    error.unwrap_or_else(|| "the answer did not match".into())
+                ))
+            })?;
 
         let tokens = self
             .token(form(&[
@@ -337,9 +372,27 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_connection_that_says_nothing_does_not_hide_the_one_that_brings_the_code() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let silent = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut browser = tokio::net::TcpStream::connect(address).await.unwrap();
+        browser
+            .write_all(b"GET /?code=c HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let taken = |request: &str| Some((redirect_params(request).0?, SIGNED_IN));
+        assert_eq!(brought_back(&listener, taken).await.unwrap(), "c");
+        drop(silent);
+    }
+
     #[test]
     fn the_page_left_in_the_browser_says_how_it_went_and_loads_nothing() {
-        let (signed_in, failed) = (left_in_the_browser(true), left_in_the_browser(false));
+        let (signed_in, failed) = (
+            left_in_the_browser(&SIGNED_IN),
+            left_in_the_browser(&NOT_SIGNED_IN),
+        );
         assert!(signed_in.contains("<h1>You are signed in</h1>"));
         assert!(failed.contains("<h1>The sign-in did not go through</h1>"));
         for page in [signed_in, failed] {

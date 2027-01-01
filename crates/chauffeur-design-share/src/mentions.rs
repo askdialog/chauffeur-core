@@ -14,7 +14,7 @@ use chauffeur_protocol::design_share::{
     ToMentionsDaemon, ToReviewer,
 };
 use chauffeur_protocol::workspace_share::{ShareComment, ToGuest};
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
 use crate::store::{ShareRow, WantedDigest, WantedMention, WorkspaceShareRow};
 use crate::{Identity, Service, first_name, now_ms};
@@ -34,7 +34,7 @@ const DIGEST_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 const DIGEST_EVERY: Duration = Duration::from_secs(60);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(20);
-const MAX_MESSAGE: usize = 64 * 1024;
+pub(crate) const MAX_MESSAGE: usize = 64 * 1024;
 
 /// The people a share is open to, by name: who its comments may mention.
 pub struct Audience {
@@ -619,9 +619,14 @@ fn text<T: serde::Serialize>(message: &T) -> Message {
 
 /// A signed-in daemon: a Hello with its user's Google ID token first; then their mentions, whole,
 /// at once and after each change; mentions read from the app come up.
-pub async fn user_socket(service: Arc<Service>, mut socket: WebSocket) {
+pub async fn user_socket(
+    service: Arc<Service>,
+    mut socket: WebSocket,
+    room: Option<OwnedSemaphorePermit>,
+) {
     let refused = |reason: String| text(&ToMentionsDaemon::Refused { reason });
     let hello = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
+    drop(room);
     let Ok(Some(Ok(Message::Text(first)))) = hello else {
         let _ = socket.send(refused("Say hello first".into())).await;
         return;

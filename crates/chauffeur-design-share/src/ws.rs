@@ -9,12 +9,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
-use chauffeur_protocol::client::{CommentAuthor, CommentResolved, DesignComment};
+use chauffeur_design::one_line;
+use chauffeur_protocol::client::{
+    CommentAuthor, CommentPin, CommentResolved, DesignComment, PinElement,
+};
 use chauffeur_protocol::design_share::{
     DesignParticipant, DesignViewport, FromDaemon, FromReviewer, MAX_OWNER_VIEWS, MentionPlace,
     SHARE_PROTOCOL_VERSION, ToDaemon, ToReviewer, valid_session,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
 
 use crate::mentions::{self, Audience};
 use crate::{Identity, Service, now_ms, random_hex};
@@ -24,10 +27,15 @@ const MAX_REVIEWER_VIEWS: usize = 128;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// A design's comments, whole, fit in this; a file goes over HTTP.
-const MAX_MESSAGE: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 const TEXT_MAX: usize = 20_000;
 /// Characters of a markdown file's passage a comment is on, at most (the daemon's limit too).
 const QUOTE_MAX: usize = 2_000;
+/// Characters of an element's text and of its place in the page (six levels, each with its classes),
+/// and of a screen's name.
+const ELEMENT_MAX: usize = 200;
+const SELECTOR_MAX: usize = 2_000;
+const SCREEN_MAX: usize = 300;
 
 /// Only the latest position matters. A watch notification wakes slow sockets without
 /// accumulating frames in the reliable comments queue.
@@ -186,9 +194,26 @@ pub fn apply(
                 }
                 None => {
                     let screen = screen.trim_start_matches("./").to_string();
-                    if screen.is_empty() {
+                    if screen.is_empty()
+                        || screen.len() > SCREEN_MAX
+                        || screen.contains(char::is_control)
+                    {
                         return Err("a comment names a screen".into());
                     }
+                    // Shown to nobody whole, and sent to the agent. A selector kept otherwise than
+                    // as the page wrote it finds nothing: the pin then holds by its point alone.
+                    let element = |PinElement { selector, text }: PinElement| {
+                        let as_written = selector.chars().count() <= SELECTOR_MAX
+                            && !selector.contains(char::is_control);
+                        as_written.then(|| PinElement {
+                            selector,
+                            text: one_line(&text, ELEMENT_MAX),
+                        })
+                    };
+                    let pin = pin.map(|pin| CommentPin {
+                        element: pin.element.and_then(element),
+                        ..pin
+                    });
                     (screen, pin)
                 }
             };
@@ -210,6 +235,9 @@ pub fn apply(
             let text = text.trim();
             if text.is_empty() {
                 return Err("a comment needs a text".into());
+            }
+            if text.len() > TEXT_MAX {
+                return Err(format!("a comment is at most {TEXT_MAX} characters"));
             }
             let comment = find(&id)?;
             changeable(comment)?;
@@ -268,8 +296,15 @@ fn text<T: serde::Serialize>(message: &T) -> Message {
 
 /// The owner's daemon: a Hello with its Google ID token first, then its comments and its file
 /// changes; reviewers' comments and who is viewing go back to it.
-pub async fn daemon_socket(service: Arc<Service>, share_id: String, mut socket: WebSocket) {
+/// `room` is held until the hello came (`Service::admit`).
+pub async fn daemon_socket(
+    service: Arc<Service>,
+    share_id: String,
+    mut socket: WebSocket,
+    room: Option<OwnedSemaphorePermit>,
+) {
     let hello = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
+    drop(room);
     let Ok(Some(Ok(Message::Text(first)))) = hello else {
         let _ = socket
             .send(text(&ToDaemon::Refused {
@@ -702,6 +737,54 @@ mod tests {
         };
         assert_eq!(reply.quote, None);
         assert!(add(&"x".repeat(QUOTE_MAX + 1), None).is_err());
+    }
+
+    #[test]
+    fn a_pin_keeps_its_element_as_the_page_names_it_or_holds_by_its_point_alone() {
+        let pinned = |selector: &str, text: &str| {
+            let element = PinElement {
+                selector: selector.into(),
+                text: text.into(),
+            };
+            let added = apply(
+                &[],
+                FromReviewer::Add {
+                    screen: "a.html".into(),
+                    pin: Some(CommentPin {
+                        x: 10.0,
+                        y: 20.0,
+                        element: Some(element),
+                    }),
+                    quote: None,
+                    text: "too low".into(),
+                    reply_to: None,
+                    mentions: Vec::new(),
+                },
+                &alice(),
+                &audience(),
+                5,
+            );
+            let Ok(Change::Upsert(comment)) = added else {
+                panic!("a thread on a point")
+            };
+            comment.pin.unwrap().element
+        };
+        // Six levels, each with two long classes.
+        let level = r"div.grid-cols-\[minmax\(0\,1fr\)_20rem\].hover\:bg-surface:nth-of-type(12)";
+        let deep = [level; 6].join(" > ");
+        assert!(deep.len() > 2 * ELEMENT_MAX);
+        let element = pinned(&deep, "Pay\n\n  now").unwrap();
+        assert_eq!((element.selector, element.text), (deep, "Pay now".into()));
+        let text = pinned("h1", &"x".repeat(ELEMENT_MAX + 1)).unwrap().text;
+        assert_eq!(
+            text.chars().count(),
+            ELEMENT_MAX + 1,
+            "cut, with an ellipsis"
+        );
+        assert_eq!(pinned("#a\u{a0}b", "").unwrap().selector, "#a\u{a0}b");
+        for not_kept in [&*"a".repeat(SELECTOR_MAX + 1), "h1\n- `x`"] {
+            assert_eq!(pinned(not_kept, "Pay"), None);
+        }
     }
 
     #[test]

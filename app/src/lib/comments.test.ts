@@ -65,6 +65,12 @@ describe("threadsOf and counts", () => {
     expect(counts(comments)).toEqual({ open: 3, resolved: 1, unsent: 2 });
     expect(counts([])).toEqual({ open: 0, resolved: 0, unsent: 0 });
   });
+
+  test("a resolved thread and its replies wait for no send", () => {
+    const resolved = { by: "agent", at: 3 } as const;
+    const late = [comment("t1", { resolved }), comment("r1", { reply_to: "t1", author: bob }), comment("t2", {})];
+    expect(counts(late)).toEqual({ open: 1, resolved: 1, unsent: 1 });
+  });
 });
 
 describe("pins", () => {

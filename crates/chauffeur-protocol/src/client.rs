@@ -218,7 +218,7 @@ methods! {
         #[relay(Local)]
         MobileStatus(EmptyParams) -> MobileHostStatus,
         #[serde(rename = "mobile.configure")]
-        #[access(Any)]
+        #[access(User)]
         #[relay(Local)]
         MobileConfigure(MobileConfigureParams) -> MobileHostStatus,
         /// A key that opens the phones' pairing page once, in the window the app opens with it.
@@ -1122,7 +1122,7 @@ methods! {
         FilesDownload(FileReadParams) -> String,
         /// Replaces an existing file of a repo or of the notes folder; refused in an exploration.
         #[serde(rename = "files.write")]
-        #[access(Any)]
+        #[access(User)]
         #[relay(Act)]
         FilesWrite(FileWriteParams) -> FileContent,
         /// A markdown file's comments (story 57), kept in the workspace's `.chauffeur/comments.json`,

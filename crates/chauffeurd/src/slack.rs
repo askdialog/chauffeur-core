@@ -1,4 +1,6 @@
-//! Individual Slack sign-in; the daemon alone holds the desktop session credential.
+//! Individual Slack sign-in; the daemon alone holds the desktop session credential. The browser
+//! brings the sign-in's code back to this machine, which the service asks for: a sign-in accepted on
+//! another one, from a link someone sent, connects nobody.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chauffeur_protocol::client::{
     SlackContext, SlackDelivery, SlackIdentity, SlackLogin, SlackReceiveParams, SlackStatus,
@@ -9,7 +11,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     sync::{
-        Mutex as StdMutex, OnceLock,
+        Arc, Mutex as StdMutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -18,6 +20,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     Error, Result,
+    google::{LeftOn, brought_back, redirect_params},
     secrets::{SecretName, Secrets},
     settings::LiveSettings,
 };
@@ -30,7 +33,22 @@ struct Pending {
     id: String,
     verifier: String,
     expires: Instant,
+    /// What the browser brought back, once it did.
+    code: Arc<StdMutex<Option<String>>>,
+    /// Waits for the browser, for as long as the sign-in does.
+    waits: tokio::task::JoinHandle<()>,
 }
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.waits.abort();
+    }
+}
+const CONNECTED: LeftOn = LeftOn {
+    done: true,
+    lang: "fr",
+    title: "Slack est connecté",
+    text: "Tu peux fermer cet onglet et retourner dans Chauffeur.",
+};
 pub struct Slack {
     secrets: Secrets,
     /// `[slack] url`: the service the integration goes through; empty, it is off.
@@ -155,10 +173,12 @@ impl Slack {
             id: String,
             url: String,
         }
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
         let started: Started = read(
             client()?
                 .post(format!("{}/slack/auth/start", self.service()?))
-                .json(&json!({"challenge":challenge}))
+                .json(&json!({"challenge":challenge,"port":port}))
                 .send()
                 .await
                 .map_err(unreachable)?,
@@ -175,10 +195,24 @@ impl Slack {
         {
             return Err(unavailable());
         }
+        let code = Arc::new(StdMutex::new(None));
+        let brought = code.clone();
+        let waits = tokio::spawn(async move {
+            // Any page may call this port: the last code stands, and the service knows its own.
+            let taken = |request: &str| {
+                let (code, ..) = redirect_params(request);
+                Some((code.filter(|code| valid_token(code))?, CONNECTED))
+            };
+            while let Ok(code) = brought_back(&listener, taken).await {
+                *brought.lock().unwrap() = Some(code);
+            }
+        });
         *pending = Some(Pending {
             id: started.id,
             verifier,
             expires: Instant::now() + Duration::from_secs(600),
+            code,
+            waits,
         });
         Ok(SlackLogin { url: started.url })
     }
@@ -197,7 +231,7 @@ impl Slack {
         }
         let response = client()?
             .post(format!("{}/slack/auth/complete", self.service()?))
-            .json(&json!({"id":flow.id,"verifier":flow.verifier}))
+            .json(&json!({"id":flow.id,"verifier":flow.verifier,"code":*flow.code.lock().unwrap()}))
             .send()
             .await
             .map_err(unreachable)?;
@@ -494,6 +528,58 @@ mod tests {
         .unwrap();
         let settings = LiveSettings::load(&paths).unwrap();
         (paths, std::sync::Arc::new(settings))
+    }
+    #[tokio::test]
+    async fn a_sign_in_completes_with_the_code_the_browser_brings_back_here() {
+        use axum::{Json, Router, routing::post};
+        let port = Arc::new(StdMutex::new(0));
+        let asked = port.clone();
+        let app = Router::new()
+            .route(
+                "/slack/auth/start",
+                post(move |Json(body): Json<serde_json::Value>| async move {
+                    *asked.lock().unwrap() = body["port"].as_u64().unwrap();
+                    Json(json!({
+                        "id": "i".repeat(43),
+                        "url": "https://slack.com/openid/connect/authorize?state=x",
+                    }))
+                }),
+            )
+            .route(
+                "/slack/auth/complete",
+                post(|Json(body): Json<serde_json::Value>| async move {
+                    let user = json!({"user_id": "U1", "team_id": "T1", "name": "Alice"});
+                    Json(match body["code"].as_str() {
+                        Some(code) if code == "c".repeat(43) => {
+                            json!({"pending": false, "credential": "s".repeat(43), "identity": user})
+                        }
+                        _ => json!({"pending": true}),
+                    })
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let service = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, settings) = served_at(service, dir.path());
+        let slack = Slack::new(Secrets::for_paths(&paths), settings);
+
+        slack.login().await.unwrap();
+        assert!(slack.poll().await.unwrap().pending);
+        let back = format!("http://127.0.0.1:{}", port.lock().unwrap());
+        let visit = async |query: &str| {
+            let page = client().unwrap().get(format!("{back}{query}")).send().await;
+            page.unwrap().status().as_u16()
+        };
+        assert_eq!(visit("/favicon.ico").await, 404);
+        // Another page of the browser guessed the port: its code is not the sign-in's.
+        assert_eq!(visit(&format!("/?code={}", "x".repeat(43))).await, 200);
+        assert!(slack.poll().await.unwrap().pending);
+        assert_eq!(visit(&format!("/?code={}", "c".repeat(43))).await, 200);
+        assert_eq!(slack.poll().await.unwrap().identity.unwrap().name, "Alice");
+        // Nothing waits there any more.
+        tokio::task::yield_now().await;
+        assert!(client().unwrap().get(back).send().await.is_err());
     }
     fn poll() -> SlackReceiveParams {
         SlackReceiveParams {

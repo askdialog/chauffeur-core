@@ -13,7 +13,7 @@ use chauffeur_protocol::workspace_share::{
     FromGuest, FromWorkspaceDaemon, GuestRole, NewShareComment, ShareComment, SuggestionState,
     ToGuest, ToWorkspaceDaemon, WORKSPACE_SHARE_PROTOCOL_VERSION,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
 
 use crate::workspace::{
     GuestConnection, delete_comment, delete_suggestion, merge_suggestions, new_comment,
@@ -37,9 +37,15 @@ fn text<T: serde::Serialize>(message: &T) -> Message {
 }
 
 /// The owner's daemon: a Hello with its Google ID token first, then what it pushes.
-pub async fn daemon_socket(service: Arc<Service>, share_id: String, mut socket: WebSocket) {
+pub async fn daemon_socket(
+    service: Arc<Service>,
+    share_id: String,
+    mut socket: WebSocket,
+    room: Option<OwnedSemaphorePermit>,
+) {
     let refused = |reason: String| ToWorkspaceDaemon::Refused { reason };
     let hello = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
+    drop(room);
     let Ok(Some(Ok(Message::Text(first)))) = hello else {
         let _ = socket.send(text(&refused("Say hello first".into()))).await;
         return;
@@ -92,6 +98,18 @@ pub async fn daemon_socket(service: Arc<Service>, share_id: String, mut socket: 
             return;
         }
     };
+
+    let full = || match service.full(&share_id, &share.owner.email) {
+        Ok(reason) => reason,
+        Err(error) => {
+            tracing::warn!(%error, share = share_id, "what a share holds could not be read");
+            None
+        }
+    };
+    if let Some(reason) = full() {
+        let _ = socket.send(text(&refused(reason))).await;
+        return;
+    }
 
     let id = service.next_connection();
     let (tx, mut rx) = mpsc::unbounded_channel::<ToWorkspaceDaemon>();
@@ -160,6 +178,10 @@ pub async fn daemon_socket(service: Arc<Service>, share_id: String, mut socket: 
                 };
                 if let Err(error) = take(&service, &share_id, message) {
                     tracing::warn!(%error, share = share_id, "a daemon's push could not be kept");
+                }
+                if let Some(reason) = full() {
+                    let _ = socket.send(text(&refused(reason))).await;
+                    break;
                 }
             }
         }

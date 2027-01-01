@@ -1575,3 +1575,54 @@ async fn a_design_link_shows_its_title_screens_and_image_to_anyone_who_has_it() 
     assert!(!page().await.contains("og:title"));
     assert_eq!(http.get(&image_url).send().await.unwrap().status(), 404);
 }
+
+/// A daemon's upload whose bytes never come, answered on the word of its headers alone.
+async fn upload_answer(server: &Server, share: &str, authorization: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let address = server.base.strip_prefix("http://").unwrap();
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let request = format!(
+        "PUT /v1/shares/{share}/files/a.html HTTP/1.1\r\nhost: x\r\n{authorization}content-length: 20000000\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut start = [0u8; 12];
+    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut start))
+        .await
+        .expect("an answer before the bytes")
+        .unwrap();
+    String::from_utf8_lossy(&start).into_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_read_only_once_its_sender_is_known() {
+    let server = server().await;
+    let http = reqwest::Client::new();
+    let share: ShareStatus = http
+        .post(format!("{}/v1/shares", server.base))
+        .header("authorization", "Bearer dev:carol@example.com")
+        .json(&serde_json::json!({"title": "CTA", "reviewers": ["bob@example.com"], "team": false}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(upload_answer(&server, &share.id, "").await, "HTTP/1.1 401");
+    let bob = "authorization: Bearer dev:bob@example.com\r\n";
+    assert_eq!(upload_answer(&server, &share.id, bob).await, "HTTP/1.1 403");
+
+    let too_large = http
+        .put(format!(
+            "{}/v1/shares/{}/files/a.html",
+            server.base, share.id
+        ))
+        .header("authorization", "Bearer dev:carol@example.com")
+        .body(vec![
+            b' ';
+            chauffeur_design_share::files::MAX_FILE_BYTES + 1
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_large.status(), 413);
+}

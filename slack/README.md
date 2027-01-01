@@ -40,7 +40,10 @@ webhooks and other settings. `manifest.json` describes the additions:
 4. **OAuth & Permissions → Redirect URLs**: add exactly
    `https://<service-host>/slack/auth/callback` and save. This is the SSO
    callback, separate from the interactivity URL. Sign-in requests only
-   `openid profile`; do not mix these with bot scopes in one OAuth grant.
+   `openid profile`; do not mix these with bot scopes in one OAuth grant. The
+   service then sends the browser to `http://127.0.0.1:<port>` on the computer
+   that asked, whose Chauffeur gets its session only with the code brought there.
+   Chauffeur 1.0.3 or later is needed to sign in; earlier sign-ins stay.
 5. Add `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET` from Basic Information to the
    server's root-only environment file. This one-time administrator step is not
    shown to colleagues. Never paste the client secret into a conversation.

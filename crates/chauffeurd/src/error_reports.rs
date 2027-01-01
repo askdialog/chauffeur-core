@@ -362,39 +362,95 @@ pub(crate) fn os_version() -> Option<String> {
     VERSION.clone()
 }
 
-/// `text` without the home folder (`~` in its place) nor anything that looks like a credential.
-pub fn scrub(text: &str, home: &str) -> String {
-    static SECRETS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-        [
-            // Credentials in a URL: `https://user:token@host`, `https://token@host`.
-            (r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@", "${1}[redacted]@"),
-            (r"\bgh[pousr]_[A-Za-z0-9]{16,}", "[redacted]"),
+/// `text` with the credentials whose shape tells them, and nothing else, masked: what may be shown
+/// to people it was not written for, code included.
+pub fn mask(text: &str) -> String {
+    static SHAPES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+        patterns(&[
+            // In a URL: `https://user:token@host`, `postgres://user:password@host`.
+            (
+                r"(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]*):[^/\s@]+@",
+                "${1}:[redacted]@",
+            ),
+            (
+                r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)",
+                "[redacted]",
+            ),
+            (
+                r"\b(?:gh[pousr]_|glpat-|npg_|whsec_|[sr]k_(?:live|test)_|lin_(?:api|oauth)_)[A-Za-z0-9_-]{16,}",
+                "[redacted]",
+            ),
             (r"\bgithub_pat_[A-Za-z0-9_]{16,}", "[redacted]"),
-            (r"\blin_(?:api|oauth)_[A-Za-z0-9]{16,}", "[redacted]"),
             (r"\bxox[abeoprs]-[A-Za-z0-9-]{8,}", "[redacted]"),
             (r"\bsk-[A-Za-z0-9_-]{16,}", "[redacted]"),
             (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[redacted]"),
+            (r"\bAIza[0-9A-Za-z_-]{35}\b", "[redacted]"),
             (
                 r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+",
                 "[redacted]",
             ),
             (
+                r#"(?i)\b(authorization["']?\s*[:=]\s*["']?(?:bearer|basic|token)\s+)[^\s"']{8,}"#,
+                "${1}[redacted]",
+            ),
+            (
+                r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{20,}",
+                "${1}[redacted]",
+            ),
+            // `API_KEY=value`, in an env file or a command.
+            (
+                r#"(?m)(^|[\s;&|(→"'`])((?:[A-Z][A-Z0-9_]*)?(?:(?:API|ACCESS|SECRET|PRIVATE|SIGNING)_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS|DSN)=)["']?[^\s"'$][^\s"']{7,}["']?"#,
+                "${1}${2}[redacted]",
+            ),
+            // Any other `…_KEY`, when its value is as long as a key: `CACHE_KEY=home-v2` is none.
+            (
+                r#"(?m)(^|[\s;&|(→"'`])([A-Z][A-Z0-9_]*KEY=)["']?[^\s"'$][^\s"']{15,}["']?"#,
+                "${1}${2}[redacted]",
+            ),
+            // A value in quotes under such a name, in code or a settings file.
+            (
+                r#"(?i)((?:password|passwd|secret|(?:api|access|secret|private|signing)[_-]?key|(?:access|auth|api|refresh|admin|bot)[_-]?token)["']?\s*[:=]\s*["'])[^\s"'$]{8,}(["'])"#,
+                "${1}[redacted]${2}",
+            ),
+        ])
+    });
+    replaced(text, &SHAPES)
+}
+
+fn patterns(list: &[(&str, &'static str)]) -> Vec<(Regex, &'static str)> {
+    list.iter()
+        .map(|(pattern, with)| (Regex::new(pattern).expect("a valid pattern"), *with))
+        .collect()
+}
+
+fn replaced(text: &str, patterns: &[(Regex, &'static str)]) -> String {
+    let mut text = text.to_string();
+    for (pattern, with) in patterns {
+        if let std::borrow::Cow::Owned(masked) = pattern.replace_all(&text, *with) {
+            text = masked;
+        }
+    }
+    text
+}
+
+/// `text` without the home folder (`~` in its place) nor anything that looks like a credential, a
+/// word too many rather than one too few: for an error's report, which nobody reads as code.
+pub fn scrub(text: &str, home: &str) -> String {
+    static LIKELY: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+        patterns(&[
+            (r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@", "${1}[redacted]@"),
+            (
                 r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}",
                 "${1} [redacted]",
             ),
-        ]
-        .into_iter()
-        .map(|(pattern, with)| (Regex::new(pattern).expect("a valid pattern"), with))
-        .collect()
+        ])
     });
-    let mut text = if home.len() > 1 {
+    let text = if home.len() > 1 {
         text.replace(home, "~")
     } else {
         text.to_string()
     };
-    for (pattern, with) in SECRETS.iter() {
-        text = pattern.replace_all(&text, *with).into_owned();
-    }
+    let text = mask(&replaced(&text, &LIKELY));
     // `key = value` where the key names a credential (`token=`, `GITHUB_TOKEN=`, `api_key:`).
     static KEYED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
@@ -581,6 +637,61 @@ mod tests {
         ];
         for (text, scrubbed) in cases {
             assert_eq!(scrub(text, home), scrubbed, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_credential_is_masked_by_its_shape_and_the_words_and_code_around_it_stay() {
+        let masked = [
+            (
+                "DATABASE_URL=postgres://app:hunter22@db.example.com/shop",
+                "DATABASE_URL=postgres://app:[redacted]@db.example.com/shop",
+            ),
+            (
+                "     3\tSTRIPE_KEY=\"rk_abcdefghijklmnop\"\n     4\tPORT=3000",
+                "     3\tSTRIPE_KEY=[redacted]\n     4\tPORT=3000",
+            ),
+            (
+                "export NPM_TOKEN=abcdefgh1234",
+                "export NPM_TOKEN=[redacted]",
+            ),
+            (
+                "cd api && API_KEY=abcdefgh1234 bun start",
+                "cd api && API_KEY=[redacted] bun start",
+            ),
+            (
+                r#"{"user": "app", "password": "hunter2222"}"#,
+                r#"{"user": "app", "password": "[redacted]"}"#,
+            ),
+            (
+                "curl -H 'Authorization: Basic YXBwOmh1bnRlcg==' localhost",
+                "curl -H 'Authorization: Basic [redacted]' localhost",
+            ),
+            (
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\nend",
+                "[redacted]\nend",
+            ),
+            (
+                "it printed ghp_ABCDEFGHIJKLMNOPQRSTUVWX twice",
+                "it printed [redacted] twice",
+            ),
+        ];
+        for (text, shown) in masked {
+            assert_eq!(mask(text), shown, "{text}");
+        }
+        for code in [
+            "a basic implementation of the token exchange",
+            "const token = await getToken(password);",
+            "API_KEY = os.environ[\"API_KEY\"]",
+            "MAX_TOKENS=200000000",
+            "CACHE_KEY=homepage-v2",
+            r#"const later = { key: "inbox:later", tokens: "unlimited" };"#,
+            "the bearer of the token waits",
+            "API_KEY=$(op read vault/key)",
+            "git clone https://github.com/acme/api.git",
+            "the password: field stays empty",
+        ] {
+            assert_eq!(mask(code), code);
         }
     }
 

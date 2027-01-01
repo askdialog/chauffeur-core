@@ -120,6 +120,26 @@ impl Files {
         Some((std::fs::read(&path).ok()?, modified_ms))
     }
 
+    /// What a share's files take on the disk, those it does not list included.
+    pub fn bytes(&self, share_id: &str) -> u64 {
+        fn of(dir: &Path) -> u64 {
+            let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            entries
+                .filter_map(|entry| Some((entry.file_type().ok()?, entry)))
+                .map(|(kind, entry)| match kind.is_dir() {
+                    true => of(&entry.path()),
+                    false => entry.metadata().map_or(0, |meta| meta.len()),
+                })
+                .sum()
+        }
+        self.share_dir(share_id).map_or(0, |dir| of(&dir))
+    }
+
+    /// The bytes left on the disk the shares are on; none when it does not say.
+    pub fn disk_left(&self) -> Option<u64> {
+        chauffeur_design::free_bytes(&self.root)
+    }
+
     /// Removes everything of a stopped share.
     pub fn remove_all(&self, share_id: &str) {
         if let Some(dir) = self.share_dir(share_id) {

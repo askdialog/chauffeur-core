@@ -20,13 +20,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{DefaultBodyLimit, Path as UrlPath, RawQuery, State};
+use axum::extract::{Path as UrlPath, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{AppendHeaders, Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -38,7 +38,7 @@ use chauffeur_protocol::design_share::{
 };
 use mail::{Email, Footer};
 use serde::Serialize;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 pub mod files;
 pub mod google;
@@ -65,6 +65,19 @@ const MAX_REVIEWERS: usize = 50;
 /// People the share of an owner who is not a member names, at most.
 const MAX_INVITEES: usize = 20;
 const DAY_MS: u64 = 24 * 3600 * 1000;
+const MB: u64 = 1024 * 1024;
+/// What a share holds, at most; so do the open shares of an owner who is not a member, together.
+const MAX_HELD: u64 = 500 * MB;
+/// The shares an owner who is not a member has open, at most.
+const MAX_OPEN_SHARES: u64 = 100;
+/// What is left free on the disk, which the service shares with others: nothing more is taken below.
+const DISK_KEPT: u64 = 2 * 1024 * MB;
+/// What the daemons that have not said who they are yet may make the service hold, together.
+const UNKNOWN_MB: usize = 96;
+/// How long such a daemon waits for its turn.
+const ROOM_TIMEOUT: Duration = Duration::from_secs(5);
+/// A reader's largest message: a comment with its passage.
+pub(crate) const MAX_READER_MESSAGE: usize = 256 * 1024;
 const MAX_TITLE: usize = 200;
 const DEFAULT_TITLE: &str = "Design";
 
@@ -178,6 +191,8 @@ pub struct Service {
     /// Held from counting an address's or owner's e-mails to recording those sent, so that two
     /// requests at once never pass a limit together.
     mail_count: Mutex<()>,
+    /// The megabytes left to daemons that have not said who they are yet (`admit`).
+    unknown_mb: Arc<Semaphore>,
 }
 
 /// Who is connected to a share now.
@@ -227,6 +242,11 @@ pub fn random_hex(bytes: usize) -> String {
 
 impl Service {
     pub fn new(store: Store, files: Files, auth: Auth, config: Config) -> Arc<Service> {
+        for share in store.uncounted_shares().unwrap_or_default() {
+            if let Err(error) = store.set_bytes(&share, files.bytes(&share)) {
+                tracing::warn!(%error, share, "what a share holds could not be counted");
+            }
+        }
         Arc::new(Service {
             auth,
             store,
@@ -241,6 +261,7 @@ impl Service {
             workspace_live: Mutex::new(HashMap::new()),
             users: Mutex::new(HashMap::new()),
             mail_count: Mutex::new(()),
+            unknown_mb: Arc::new(Semaphore::new(UNKNOWN_MB)),
         })
     }
 
@@ -256,10 +277,7 @@ impl Service {
             )
             .route(
                 "/v1/shares/{id}/files/{*path}",
-                get(get_file)
-                    .put(put_file)
-                    .delete(delete_file)
-                    .layer(DefaultBodyLimit::max(files::MAX_FILE_BYTES + 1024)),
+                get(get_file).put(put_file).delete(delete_file),
             )
             .route("/v1/shares/{id}/daemon", get(daemon_upgrade))
             .route("/v1/shares/{id}/snapshot", get(snapshot))
@@ -327,11 +345,7 @@ impl Service {
             .route("/v1/mentions/daemon", get(mentions_upgrade))
             .route("/s/{id}", get(design_page))
             .route("/s/{id}/preview.png", get(preview_image))
-            .route(
-                "/v1/shares/{id}/preview",
-                axum::routing::put(put_preview)
-                    .layer(DefaultBodyLimit::max(files::MAX_PREVIEW_BYTES + 1024)),
-            )
+            .route("/v1/shares/{id}/preview", axum::routing::put(put_preview))
             .route("/w/{id}", get(page))
             .route("/assets/{*path}", get(asset))
             .with_state(self.clone())
@@ -386,6 +400,42 @@ impl Service {
         self.identity_from_token(token)
             .await
             .map_err(|reason| Reject(StatusCode::UNAUTHORIZED, reason))
+    }
+
+    /// Lets a daemon's socket in, whose messages hold `mb` megabytes at most. One that says who it is
+    /// in its request takes no room. Another says it in its first message (before 1.0.3): until
+    /// then it takes `mb` of what all of those have together, so that nobody unknown can use the
+    /// service's memory up.
+    pub(crate) async fn admit(
+        &self,
+        headers: &HeaderMap,
+        mb: u32,
+    ) -> Result<Option<OwnedSemaphorePermit>, Reject> {
+        if headers.contains_key(header::AUTHORIZATION) {
+            self.daemon_identity(headers).await?;
+            return Ok(None);
+        }
+        let room = self.unknown_mb.clone().acquire_many_owned(mb);
+        match tokio::time::timeout(ROOM_TIMEOUT, room).await {
+            Ok(Ok(room)) => Ok(Some(room)),
+            _ => Err(Reject(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Too many connections at once; try again".into(),
+            )),
+        }
+    }
+
+    /// Refuses a socket that another site's page opens with the reader's cookie.
+    pub(crate) fn same_site(&self, headers: &HeaderMap) -> Result<(), Reject> {
+        let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+        let from = origin.map(|origin| origin.split_once("://").map_or(origin, |(_, host)| host));
+        if from.is_none() || from == host(headers) || matches!(self.auth, Auth::InsecureDev) {
+            return Ok(());
+        }
+        Err(Reject(
+            StatusCode::FORBIDDEN,
+            "Open this share from its own page".into(),
+        ))
     }
 
     /// A reviewer's identity: the session cookie.
@@ -620,6 +670,41 @@ impl Service {
         }
     }
 
+    /// Refuses one more share to an owner who is not a member and has many open.
+    pub(crate) fn may_open(&self, owner: &str) -> Result<(), Reject> {
+        let (open, _) = self.store.open_shares(owner).map_err(internal)?;
+        if self.member(owner) || open < MAX_OPEN_SHARES {
+            return Ok(());
+        }
+        Err(Reject(
+            StatusCode::CONFLICT,
+            format!("You have {MAX_OPEN_SHARES} shares open, the most one can: stop one first"),
+        ))
+    }
+
+    /// Why a share takes nothing more: it is full, its owner's shares are, or the disk nearly is.
+    /// Looked at before a push, which may take the share over by itself alone.
+    pub(crate) fn full(&self, share_id: &str, owner: &str) -> anyhow::Result<Option<String>> {
+        let most = MAX_HELD / MB;
+        if self.store.bytes(share_id)? >= MAX_HELD {
+            return Ok(Some(format!(
+                "This share holds {most} MB, the most one can: stop it and share less"
+            )));
+        }
+        if !self.member(owner) && self.store.open_shares(owner)?.1 >= MAX_HELD {
+            return Ok(Some(format!(
+                "Your shares hold {most} MB together, the most they can: stop one you no longer need"
+            )));
+        }
+        if self.files.disk_left().is_some_and(|left| left < DISK_KEPT) {
+            tracing::error!("the disk is nearly full: shares take nothing more");
+            return Ok(Some(
+                "The share service has no room left; try again later".into(),
+            ));
+        }
+        Ok(None)
+    }
+
     /// The links an e-mail to `to` ends with: the one that stops e-mails to it, signed by the
     /// service, and the site's.
     pub(crate) fn footer(&self, to: &str) -> Footer {
@@ -652,22 +737,38 @@ impl Service {
         }
         let _counting = self.mail_count.lock().unwrap();
         let now = now_ms();
-        let left = if self.member(&owner.email) {
+        let day = now.saturating_sub(DAY_MS);
+        let member = self.member(&owner.email);
+        let by_outsiders = |to: Option<&str>| {
+            let domain = self.config.member_domain.as_deref();
+            let sent = self.store.outside_invitations_since(domain, to, day);
+            sent.map_err(internal)
+        };
+        let left = if member {
             None
         } else {
-            let sent = self
-                .store
-                .invitations_since(&owner.email, now.saturating_sub(DAY_MS))
-                .map_err(internal)?;
-            Some(mail::INVITATIONS_A_DAY.saturating_sub(sent))
+            let sent = self.store.invitations_since(&owner.email, day);
+            Some(
+                mail::INVITATIONS_A_DAY
+                    .saturating_sub(sent.map_err(internal)?)
+                    .min(mail::OUTSIDE_A_DAY.saturating_sub(by_outsiders(None)?)),
+            )
         };
         let mut blocked = Vec::new();
+        let mut enough = Vec::new();
         for to in &invitees {
             if self.store.blocked(to).map_err(internal)? {
                 blocked.push(*to);
+            } else if !member && by_outsiders(Some(to))? >= mail::TO_ONE_A_DAY {
+                enough.push(*to);
             }
         }
-        let sorted = mail::sort(invitees, |to| blocked.contains(&to), left);
+        let sorted = mail::sort(
+            invitees,
+            |to| blocked.contains(&to),
+            |to| enough.contains(&to),
+            left,
+        );
         for to in &sorted.send {
             self.store
                 .log_email(EmailKind::Invitation, Some(&owner.email), to, now)
@@ -763,7 +864,7 @@ fn valid_reviewers(reviewers: &[String], max: usize) -> Result<Vec<String>, Reje
         if email.is_empty() {
             continue;
         }
-        if !email.contains('@') || email.contains(char::is_whitespace) {
+        if !mail::is_address(&email) {
             return Err(Reject(
                 StatusCode::BAD_REQUEST,
                 format!("{email} is not an e-mail address"),
@@ -824,6 +925,7 @@ async fn create_share(
     )?;
     let team_domain = team_domain(&identity, params.team.unwrap_or(false))?;
     let document = params.document.as_deref().map(valid_document).transpose()?;
+    service.may_open(&identity.email)?;
     let share = service
         .store
         .create_share(
@@ -994,20 +1096,36 @@ async fn delete_share(
     Ok(Json(service.status(&share)))
 }
 
+/// A request's body, `max` bytes at most: read once its sender is known, never before.
+async fn read(body: Body, max: usize) -> Result<Bytes, Reject> {
+    axum::body::to_bytes(body, max).await.map_err(|_| {
+        Reject(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("A file is at most {} MB", max / 1024 / 1024),
+        )
+    })
+}
+
 async fn put_file(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
     UrlPath((id, path)): UrlPath<(String, String)>,
-    body: Bytes,
+    body: Body,
 ) -> Result<StatusCode, Reject> {
     let (_, share) = service.owned(&headers, &id).await?;
     if share.stopped() {
         return Err(Reject(StatusCode::GONE, "This share was stopped".into()));
     }
+    if let Some(reason) = service.full(&id, &share.owner.email).map_err(internal)? {
+        return Err(Reject(StatusCode::INSUFFICIENT_STORAGE, reason));
+    }
+    let body = read(body, files::MAX_FILE_BYTES).await?;
     service
         .files
         .write(&id, &path, &body)
         .map_err(|reason| Reject(StatusCode::BAD_REQUEST, reason))?;
+    let held = service.files.bytes(&id);
+    service.store.set_bytes(&id, held).map_err(internal)?;
     service.store.touch_push(&id, now_ms()).map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1022,6 +1140,8 @@ async fn delete_file(
         .files
         .remove(&id, &path)
         .map_err(|reason| Reject(StatusCode::BAD_REQUEST, reason))?;
+    let held = service.files.bytes(&id);
+    service.store.set_bytes(&id, held).map_err(internal)?;
     service.store.touch_push(&id, now_ms()).map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1029,17 +1149,31 @@ async fn delete_file(
 /// A signed-in daemon listening for its user's mentions.
 async fn mentions_upgrade(
     State(service): State<Arc<Service>>,
+    headers: HeaderMap,
     upgrade: WebSocketUpgrade,
-) -> Response {
-    upgrade.on_upgrade(move |socket| mentions::user_socket(service, socket))
+) -> Result<Response, Reject> {
+    let room = service.admit(&headers, 1).await?;
+    Ok(upgrade
+        .max_message_size(mentions::MAX_MESSAGE)
+        .max_frame_size(mentions::MAX_MESSAGE)
+        .on_upgrade(move |socket| mentions::user_socket(service, socket, room)))
 }
 
 async fn daemon_upgrade(
     State(service): State<Arc<Service>>,
+    headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
     upgrade: WebSocketUpgrade,
-) -> Response {
-    upgrade.on_upgrade(move |socket| ws::daemon_socket(service, id, socket))
+) -> Result<Response, Reject> {
+    let room = service.admit(&headers, megabytes(ws::MAX_MESSAGE)).await?;
+    Ok(upgrade
+        .max_message_size(ws::MAX_MESSAGE)
+        .max_frame_size(ws::MAX_MESSAGE)
+        .on_upgrade(move |socket| ws::daemon_socket(service, id, socket, room)))
+}
+
+pub(crate) fn megabytes(bytes: usize) -> u32 {
+    bytes.div_ceil(1024 * 1024) as u32
 }
 
 // --- the reviewers' page ---
@@ -1187,9 +1321,13 @@ async fn reviewer_upgrade(
     UrlPath(id): UrlPath<String>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Reject> {
+    service.same_site(&headers)?;
     let identity = service.reviewer_identity(&headers)?;
     service.viewable(&id, &identity)?;
-    Ok(upgrade.on_upgrade(move |socket| ws::reviewer_socket(service, id, identity, socket)))
+    Ok(upgrade
+        .max_message_size(MAX_READER_MESSAGE)
+        .max_frame_size(MAX_READER_MESSAGE)
+        .on_upgrade(move |socket| ws::reviewer_socket(service, id, identity, socket)))
 }
 
 async fn page(State(service): State<Arc<Service>>, UrlPath(_id): UrlPath<String>) -> Response {
@@ -1256,7 +1394,7 @@ async fn put_preview(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
-    body: Bytes,
+    body: Body,
 ) -> Result<StatusCode, Reject> {
     let (_, share) = service.owned(&headers, &id).await?;
     if share.stopped() {
@@ -1268,6 +1406,7 @@ async fn put_preview(
             "Only a design's link has a preview".into(),
         ));
     }
+    let body = read(body, files::MAX_PREVIEW_BYTES).await?;
     service
         .files
         .write_preview(&id, &body)
@@ -1345,6 +1484,106 @@ mod tests {
         assert!(valid_reviewers(&many, MAX_REVIEWERS).is_ok());
         assert_eq!(valid_title(None), "Design");
         assert_eq!(valid_title(Some("  CTA  ")), "CTA");
+    }
+
+    fn service(auth: Auth) -> (tempfile::TempDir, Arc<Service>) {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, files) = data_paths(dir.path());
+        let config = Config {
+            public_url: "https://design.example".into(),
+            workspace_url: None,
+            cookie_domain: None,
+            member_domain: Some("example.com".into()),
+            site_url: None,
+            session_key: None,
+            web_client_id: None,
+            web_dir: None,
+            secure_cookies: true,
+            mailer: mail::Mailer::Off,
+        };
+        let service = Service::new(store::Store::open(&db).unwrap(), files, auth, config);
+        (dir, service)
+    }
+
+    #[test]
+    fn a_share_and_an_outsider_s_shares_hold_so_much_and_a_member_s_as_many_as_they_open() {
+        let (_dir, service) = service(Auth::InsecureDev);
+        let open = |id: &str, email: &str, bytes: u64| {
+            let owner = Identity::new(email, None).author();
+            let store = &service.store;
+            store.create_share(id, &owner, "a", &[], None, 1).unwrap();
+            store.set_bytes(id, bytes).unwrap();
+        };
+        let full = |id: &str, owner: &str| service.full(id, owner).unwrap();
+        let (outsider, member) = ("dan@acme.com", "carol@example.com");
+        open("d1", outsider, MAX_HELD / 2);
+        open("c1", member, MAX_HELD / 2);
+        assert_eq!((full("d1", outsider), full("c1", member)), (None, None));
+        open("d2", outsider, MAX_HELD / 2);
+        open("c2", member, MAX_HELD);
+        assert!(full("d1", outsider).unwrap().contains("together"));
+        assert_eq!(full("c1", member), None);
+        assert!(full("c2", member).unwrap().contains("share less"));
+        service.store.stop_share("d2", 2).unwrap();
+        assert_eq!(full("d1", outsider), None);
+
+        for i in 0..MAX_OPEN_SHARES {
+            open(&format!("dx{i}"), outsider, 0);
+            open(&format!("cx{i}"), member, 0);
+        }
+        let refused = service.may_open(outsider).unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert!(service.may_open(member).is_ok());
+    }
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let parsed = |(name, value): &(&'static str, &str)| {
+            (
+                header::HeaderName::from_static(name),
+                value.parse().unwrap(),
+            )
+        };
+        pairs.iter().map(parsed).collect()
+    }
+
+    #[tokio::test]
+    async fn daemons_that_do_not_say_who_they_are_share_a_bounded_room() {
+        let (_dir, service) = service(Auth::InsecureDev);
+        let unknown = HeaderMap::new();
+        let room = service.admit(&unknown, UNKNOWN_MB as u32).await.unwrap();
+        assert!(room.is_some());
+        let next = tokio::time::timeout(Duration::from_millis(50), service.admit(&unknown, 1));
+        assert!(next.await.is_err(), "it waits for its turn");
+        // One that says it takes none of it, and is refused at once when it lies.
+        let known = headers(&[("authorization", "Bearer dev:carol@example.com")]);
+        assert!(service.admit(&known, 32).await.unwrap().is_none());
+        let liar = headers(&[("authorization", "Bearer nothing")]);
+        let refused = service.admit(&liar, 32).await.unwrap_err();
+        assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
+        drop(room);
+        assert!(service.admit(&unknown, 1).await.unwrap().is_some());
+    }
+
+    #[test]
+    fn a_page_of_another_site_opens_no_socket_with_a_reader_s_cookie() {
+        let (_dir, service) = service(Auth::Google(google::Verifier::new(Vec::new())));
+        let from = |origin: &str| {
+            service.same_site(&headers(&[("host", "design.example"), ("origin", origin)]))
+        };
+        assert!(from("https://design.example").is_ok());
+        for other in [
+            "https://evil.example",
+            "https://design.example.evil.com",
+            "null",
+        ] {
+            assert_eq!(from(other).unwrap_err().0, StatusCode::FORBIDDEN, "{other}");
+        }
+        // No browser: the phone's own socket, a test.
+        assert!(
+            service
+                .same_site(&headers(&[("host", "design.example")]))
+                .is_ok()
+        );
     }
 
     #[test]

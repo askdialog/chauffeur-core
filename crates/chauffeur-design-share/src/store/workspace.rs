@@ -111,6 +111,32 @@ CREATE TABLE IF NOT EXISTS workspace_comments (
 );
 ";
 
+/// What the workspace shares hold, counted whole.
+pub(super) const COUNT_BYTES: &str = "
+UPDATE workspace_shares SET bytes =
+    (SELECT COALESCE(SUM(LENGTH(CAST(json AS BLOB))), 0) FROM workspace_events WHERE share_id = id)
+    + (SELECT COALESCE(SUM(LENGTH(CAST(text AS BLOB))), 0) FROM workspace_notes WHERE share_id = id);
+";
+
+/// Keeps `bytes` in step with the events and the notes, whatever writes or removes them.
+pub(super) const KEEP_BYTES: &str = "
+CREATE TRIGGER IF NOT EXISTS workspace_event_in AFTER INSERT ON workspace_events BEGIN
+    UPDATE workspace_shares SET bytes = bytes + LENGTH(CAST(NEW.json AS BLOB)) WHERE id = NEW.share_id;
+END;
+CREATE TRIGGER IF NOT EXISTS workspace_event_out AFTER DELETE ON workspace_events BEGIN
+    UPDATE workspace_shares SET bytes = bytes - LENGTH(CAST(OLD.json AS BLOB)) WHERE id = OLD.share_id;
+END;
+CREATE TRIGGER IF NOT EXISTS workspace_note_in AFTER INSERT ON workspace_notes BEGIN
+    UPDATE workspace_shares SET bytes = bytes + LENGTH(CAST(NEW.text AS BLOB)) WHERE id = NEW.share_id;
+END;
+CREATE TRIGGER IF NOT EXISTS workspace_note_changed AFTER UPDATE OF text ON workspace_notes BEGIN
+    UPDATE workspace_shares SET bytes = bytes + LENGTH(CAST(NEW.text AS BLOB)) - LENGTH(CAST(OLD.text AS BLOB)) WHERE id = NEW.share_id;
+END;
+CREATE TRIGGER IF NOT EXISTS workspace_note_out AFTER DELETE ON workspace_notes BEGIN
+    UPDATE workspace_shares SET bytes = bytes - LENGTH(CAST(OLD.text AS BLOB)) WHERE id = OLD.share_id;
+END;
+";
+
 const SHARE_COLUMNS: &str =
     "id, owner_email, owner_name, title, created_at, stopped_at, last_push_at, team_domain";
 
@@ -744,6 +770,50 @@ mod tests {
             !store.set_workspace_chats("w1", &[chat("c1")]).unwrap(),
             "nothing more to drop"
         );
+    }
+
+    #[test]
+    fn what_a_share_holds_follows_its_events_and_notes() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .create_workspace_share("s", &carol(), "Plan", &[], None, 1)
+            .unwrap();
+        let note = |text: &str| SharedNote {
+            path: "plan.md".into(),
+            text: text.into(),
+            modified_ms: 1,
+        };
+        let held = || store.bytes("s").unwrap();
+        store
+            .replace_chat_events(
+                "s",
+                "a",
+                &[event("a", Some(1), "one"), event("a", Some(2), "two")],
+            )
+            .unwrap();
+        let two = held();
+        assert!(two > 0);
+        store
+            .replace_chat_events("s", "a", &[event("a", Some(1), "one")])
+            .unwrap();
+        assert_eq!(held(), two / 2, "a history takes the last one's place");
+        store
+            .change_workspace_notes("s", &[note("four")], &[])
+            .unwrap();
+        store
+            .change_workspace_notes("s", &[note("été 🚗")], &[])
+            .unwrap();
+        assert_eq!(held(), two / 2 + 10);
+        assert_eq!(
+            store.open_shares("Carol@Example.com").unwrap(),
+            (1, two / 2 + 10)
+        );
+        store
+            .change_workspace_notes("s", &[], &["plan.md".into()])
+            .unwrap();
+        store.stop_workspace_share("s", 2).unwrap();
+        assert_eq!(held(), 0);
+        assert_eq!(store.open_shares("carol@example.com").unwrap(), (0, 0));
     }
 
     #[test]

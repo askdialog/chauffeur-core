@@ -352,7 +352,7 @@ async fn recover_inner(
             .await?,
         )?;
         let (version, bytes) = download_version(&object, &head)?;
-        let free = crate::cloud_transfer::free_bytes(&daemon.paths.home).context(
+        let free = chauffeur_design::free_bytes(&daemon.paths.home).context(
             "could not read free space for recovery; inspect the Mac's disk before retrying",
         )?;
         ensure!(
