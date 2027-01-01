@@ -7,12 +7,12 @@ const SIGNS = {
 /** What the pages need of a content security policy: their style is inline, and they load nothing. */
 export const PAGE_POLICY = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'";
 
-type Page = { title: string; text: string; sign?: keyof typeof SIGNS; action?: { href: string; label: string }; note?: string };
+type Page = { title: string; text: string; sign?: keyof typeof SIGNS; action?: { href: string; label: string }; note?: string; /** Where the browser goes on to by itself. */ next?: string };
 
 /** A page the browser shows on the way to Chauffeur, with the look of the one its own sign-in ends on. */
-export function page({ title, text, sign, action, note }: Page): string {
+export function page({ title, text, sign, action, note, next }: Page): string {
   return `<!doctype html>
-<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Chauffeur</title>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${next ? `<meta http-equiv="refresh" content="0;url=${next}">` : ""}<title>${title} · Chauffeur</title>
 <style>
 :root{color-scheme:dark}
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f0f11;color:#e4e4e7;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}

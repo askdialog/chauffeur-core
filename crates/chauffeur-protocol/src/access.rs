@@ -165,14 +165,14 @@ mod tests {
             "chat.send",
             "process.run",
             "worktree.add",
-            "files.write",
+            "files.read",
             "settings.get",
         ] {
             let params = match method {
                 "chat.send" => json!({"chat":"c","text":"hi"}),
                 "process.run" => json!({"workspace":"w","repo":"r"}),
                 "worktree.add" => json!({"workspace":"w","repos":["r"]}),
-                "files.write" => json!({"workspace":"w","path":"a","text":""}),
+                "files.read" => json!({"workspace":"w","path":"a"}),
                 _ => json!({}),
             };
             let call = call(method, params);
@@ -193,6 +193,8 @@ mod tests {
             "repos.create",
             "process.save_command",
             "setup.seen",
+            "files.write",
+            "mobile.configure",
         ] {
             let params = match method {
                 "terminal.list" => json!({"workspace":"w"}),
@@ -203,6 +205,8 @@ mod tests {
                     json!({"workspace":"w","repo":"r","command":"c","keep":"me"})
                 }
                 "setup.seen" => json!({"repo":"r","command":"c","exit_code":1}),
+                "files.write" => json!({"workspace":"w","path":"a","text":""}),
+                "mobile.configure" => json!({"enabled":true,"relay":"","operator_token":null}),
                 _ => json!({}),
             };
             let call = call(method, params);

@@ -1,7 +1,7 @@
 # An agent gives no chat more rights than its own has
 
 - **Date:** 2026-12-30
-- **Status:** accepted
+- **Status:** accepted; messages, the words of a routine and what goes out with the user's accounts held to the same rights by [agents-write-within-their-own-rights](agents-write-within-their-own-rights.md)
 
 ## Context
 

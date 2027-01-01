@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use chauffeur_design::one_line;
 use chauffeur_protocol::client::{
     CommentsSendResult, DesignComment, FileCommentAddParams, FileCommentEditParams,
     FileCommentParams, FileCommentResolveParams, FileCommentsResult,
@@ -351,13 +352,13 @@ fn send_comments(
         all.iter().filter(|c| c.screen == path).cloned().collect();
     let place = |thread: &DesignComment| match (&thread.pin, thread.quote.as_deref()) {
         (Some(pin), _) => match &pin.element {
-            Some(element) if !element.text.trim().is_empty() => {
-                format!("on \"{}\" ({})", shortened(&element.text), element.selector)
-            }
-            Some(element) => format!("on {}", element.selector),
+            Some(element) => comments::on(element),
             None => format!("at {}%, {}% of the slide", pin.x.round(), pin.y.round()),
         },
-        (None, Some(quote)) => format!("on {}", comments::quoted(&shortened(quote))),
+        (None, Some(quote)) => format!(
+            "on {}",
+            comments::quoted(&one_line(quote, QUOTE_IN_MESSAGE))
+        ),
         (None, None) if slide.is_some() => "on the whole slide".to_string(),
         (None, None) => "on the whole file".to_string(),
     };
@@ -378,15 +379,6 @@ fn send_comments(
         }
     }
     result
-}
-
-fn shortened(quote: &str) -> String {
-    let quote = quote.split_whitespace().collect::<Vec<_>>().join(" ");
-    if quote.chars().count() <= QUOTE_IN_MESSAGE {
-        return quote;
-    }
-    let cut: String = quote.chars().take(QUOTE_IN_MESSAGE).collect();
-    format!("{}…", cut.trim_end())
 }
 
 /// The open chat whose agent last wrote or edited `real` (Claude's Write, Edit and MultiEdit,
@@ -712,14 +704,6 @@ mod tests {
         let again = send_comments(&mut all, ".chauffeur/plans/a.md", file, None, 11);
         assert_eq!(again.sent, 0);
         assert!(again.message.is_empty());
-    }
-
-    #[test]
-    fn a_long_passage_is_shortened_in_the_message() {
-        let long = "word ".repeat(200);
-        let short = shortened(&long);
-        assert!(short.ends_with('…'));
-        assert!(short.chars().count() <= QUOTE_IN_MESSAGE + 1);
     }
 
     fn call(chat: &str, tool: &str, input: Value) -> EventEnvelope {

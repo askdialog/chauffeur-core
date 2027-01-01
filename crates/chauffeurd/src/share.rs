@@ -23,8 +23,12 @@ use chauffeur_protocol::design_share::{
 use chauffeur_protocol::events::{ChatEvent, WorkspaceEvent};
 use chauffeur_protocol::model::{ChatInfo, ChatKind, WorkspaceState};
 use futures_util::{SinkExt, StreamExt};
+use tokio::net::TcpStream;
 use tokio::sync::Notify;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
+use tokio_tungstenite::tungstenite::{self, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::google::{self, REFRESH_TOKEN};
 use crate::linked_files::{self, Linked};
@@ -36,6 +40,9 @@ const PAST_REVIEWERS_KEY: &str = "design_share_reviewers";
 const PAST_REVIEWERS_MAX: usize = 30;
 /// How often a shared design's folder is looked at for changes.
 const SCAN_EVERY: Duration = Duration::from_secs(2);
+/// Scans for which what left the design stays on the share while the rest cannot be sent: a screen under
+/// a new name is not missing meanwhile, and a file that never goes through holds nothing back for good.
+const HELD_AT_MOST: u8 = 5;
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// How long before the service is asked again for a stop it did not take, doubled each time up to
 /// the longest wait.
@@ -1323,6 +1330,37 @@ impl Shares {
         }
     }
 
+    /// Sends a file of a share to the service, which holds them under `files`.
+    async fn put_file(
+        &self,
+        files: &str,
+        path: &str,
+        bytes: &[u8],
+        token: &mut String,
+    ) -> std::result::Result<reqwest::Response, String> {
+        let url = format!("{files}/{}", crate::canvas::encode_path(path));
+        let put = |token: &str| self.http.put(&url).bearer_auth(token).body(bytes.to_vec());
+        let sent = authorized(token, || self.token(), put).await;
+        sent.map_err(|e| format!("Could not upload {path}: {e}"))
+    }
+
+    /// Has the service let go of files of a share; those it still holds.
+    async fn take_out(&self, files: &str, paths: &[String], token: &mut String) -> Vec<String> {
+        let mut stay = Vec::new();
+        for path in paths {
+            let url = format!("{files}/{}", crate::canvas::encode_path(path));
+            let delete = |token: &str| self.http.delete(&url).bearer_auth(token);
+            let gone = match authorized(token, || self.token(), delete).await {
+                Ok(response) => !may_pass(response.status()),
+                Err(_) => false,
+            };
+            if !gone {
+                stay.push(path.clone());
+            }
+        }
+        stay
+    }
+
     /// One connection: hello, the design pushed, then changes both ways until it closes.
     async fn session(
         &self,
@@ -1334,15 +1372,12 @@ impl Shares {
             .base_url()
             .ok_or("Sharing is off: set design_share.url in settings.toml")?;
         let mut token = self.token().await?;
-        let ws_base = base
-            .replacen("https://", "wss://", 1)
-            .replacen("http://", "ws://", 1);
-        let (socket, _) = tokio_tungstenite::connect_async(format!(
-            "{ws_base}/v1/shares/{}/daemon",
-            row.share_id
-        ))
-        .await
-        .map_err(|e| format!("Could not reach the share service at {base}: {e}"))?;
+        let socket = connect(
+            &base,
+            &format!("/v1/shares/{}/daemon", row.share_id),
+            &token,
+        )
+        .await?;
         let (mut sink, mut stream) = socket.split();
         let say = |message: &FromDaemon| {
             Message::Text(
@@ -1396,6 +1431,8 @@ impl Shares {
         let mut expires = tokio::time::Instant::now();
         // The whole design on the first connection, what changed since on the next ones.
         let mut comments_seen: Option<u64> = None;
+        // For how many scans what left the design was held, the rest not being there yet.
+        let mut held = 0;
         // The linked files the last look found: a reviewer's comment on one is kept on its path.
         let mut carried: Option<Arc<Carried>> = None;
         let mut interval = tokio::time::interval(SCAN_EVERY);
@@ -1446,7 +1483,12 @@ impl Shares {
                     }
                     source.carry(carried.clone());
                     let mut now = source.scan();
-                    let (changed, removed) = diff(listing.as_ref(), &now);
+                    let (changed, mut removed) = diff(listing.as_ref(), &now);
+                    let files = format!("{base}/v1/shares/{}/files", row.share_id);
+                    // What goes leaves last, once the rest is there: a screen under a new name is never
+                    // missing. Unless there is no room for the rest before.
+                    let (mut left, mut all_sent) = (false, true);
+                    let mut stay = Vec::new();
                     let mut uploaded = Vec::new();
                     for path in &changed {
                         let bytes = match source.bytes(path).await {
@@ -1454,15 +1496,16 @@ impl Shares {
                             Err(error) => {
                                 tracing::warn!(%error, path, "could not read a file to share");
                                 unsent(&mut now, listing.as_ref(), path);
+                                all_sent = false;
                                 continue;
                             }
                         };
-                        let url = format!("{base}/v1/shares/{}/files/{}", row.share_id, crate::canvas::encode_path(path));
-                        let response = authorized(&mut token, || self.token(), |token| {
-                            self.http.put(&url).bearer_auth(token).body(bytes.clone())
-                        })
-                        .await
-                        .map_err(|e| format!("Could not upload {path}: {e}"))?;
+                        let mut response = self.put_file(&files, path, &bytes, &mut token).await?;
+                        if response.status() == reqwest::StatusCode::INSUFFICIENT_STORAGE && !left {
+                            left = true;
+                            stay = self.take_out(&files, &removed, &mut token).await;
+                            response = self.put_file(&files, path, &bytes, &mut token).await?;
+                        }
                         let status = response.status();
                         if status == reqwest::StatusCode::GONE {
                             return Ok(Ended::Stopped);
@@ -1470,22 +1513,32 @@ impl Shares {
                         if status == reqwest::StatusCode::UNAUTHORIZED {
                             return Err(refusal(response.error_for_status().expect_err("a 401 is an error")));
                         }
+                        if status == reqwest::StatusCode::INSUFFICIENT_STORAGE {
+                            return Err(accepted(response).await.expect_err("a 507 is a refusal"));
+                        }
                         if !status.is_success() {
                             tracing::warn!(path, %status, "the share service refused a file");
-                            if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                            if may_pass(status) {
                                 unsent(&mut now, listing.as_ref(), path);
+                                all_sent = false;
                             }
                             continue;
                         }
                         uploaded.push(path.clone());
                     }
-                    for path in &removed {
-                        let url = format!("{base}/v1/shares/{}/files/{}", row.share_id, crate::canvas::encode_path(path));
-                        let _ = authorized(&mut token, || self.token(), |token| {
-                            self.http.delete(&url).bearer_auth(token)
-                        })
-                        .await;
+                    if !left {
+                        let wait = !all_sent && held < HELD_AT_MOST;
+                        held = if wait { held + 1 } else { 0 };
+                        stay = match wait {
+                            true => removed.clone(),
+                            false => self.take_out(&files, &removed, &mut token).await,
+                        };
                     }
+                    // Looked at again with the next scan.
+                    for path in &stay {
+                        unsent(&mut now, listing.as_ref(), path);
+                    }
+                    removed.retain(|path| !stay.contains(path));
                     *listing = Some(now);
                     if file_of(&row.chat_id).is_none() && (!uploaded.is_empty() || !removed.is_empty()) {
                         preview_stale = true;
@@ -1757,6 +1810,38 @@ pub(crate) fn modified_ms(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// A socket to the share service, which is told whose it is in the request itself: it holds
+/// nothing of a sender it does not know.
+pub(crate) async fn connect(
+    base: &str,
+    path: &str,
+    token: &str,
+) -> std::result::Result<WebSocketStream<MaybeTlsStream<TcpStream>>, String> {
+    let ws_base = base
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+    let unreachable =
+        |e: &dyn std::fmt::Display| format!("Could not reach the share service at {base}: {e}");
+    let mut request = format!("{ws_base}{path}")
+        .into_client_request()
+        .map_err(|e| unreachable(&e))?;
+    let bearer = format!("Bearer {token}").parse();
+    let bearer = bearer.map_err(|_| "Sign in with Google again to share".to_string())?;
+    request.headers_mut().insert(AUTHORIZATION, bearer);
+    match tokio_tungstenite::connect_async(request).await {
+        Ok((socket, _)) => Ok(socket),
+        // Its refusal says why, in a sentence.
+        Err(tungstenite::Error::Http(answer)) => {
+            let said = answer.body().as_deref().and_then(|body| {
+                let body: serde_json::Value = serde_json::from_slice(body).ok()?;
+                Some(body["error"].as_str()?.to_string())
+            });
+            Err(said.unwrap_or_else(|| unreachable(&answer.status())))
+        }
+        Err(error) => Err(unreachable(&error)),
+    }
+}
+
 /// The files a share carries: the folder's, by relative path, with when they changed. Dotfiles,
 /// the exports, `comments.json`, kinds not served and files too large are left on the Mac.
 pub fn scan(dir: &Path) -> Listing {
@@ -1844,7 +1929,13 @@ where
     request(token).send().await.map_err(|e| e.to_string())
 }
 
-/// Leaves `path` in the listing as it was before the scan, so that the next scan sends it again.
+/// Whether the service may take later what it refuses now.
+fn may_pass(status: reqwest::StatusCode) -> bool {
+    status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+}
+
+/// Leaves `path` in the listing as it was before the scan, so that the next scan sends it again, or
+/// has it removed again.
 fn unsent(now: &mut Listing, before: Option<&Listing>, path: &str) {
     match before.and_then(|b| b.get(path)) {
         Some(mtime) => now.insert(path.to_string(), *mtime),

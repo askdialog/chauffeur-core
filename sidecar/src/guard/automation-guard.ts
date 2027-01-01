@@ -10,8 +10,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { z } from "zod";
 import type { AutomationGuard, GuardedTree } from "../protocol.ts";
-import { forgeWords, writes } from "./read-only-guard.ts";
-import { pushesToProtected } from "./unattended-guard.ts";
+import { forgeWords, hidesQuery, isForgeGroup, writes } from "./read-only-guard.ts";
+import { pushesToProtected, reroutesPushes } from "./unattended-guard.ts";
 import { gitSubcommand, type SimpleCommand, simpleCommands } from "./worktree-guard.ts";
 
 export const PROPOSE_DENIAL =
@@ -29,8 +29,8 @@ export const FILE_QUERY_DENIAL =
   "command (`-f query='…'`), or give it on standard input with a heredoc (`-F query=@-`).";
 
 export const MERGE_DENIAL =
-  "This is a run of a Chauffeur routine: merging a pull request and pushing to a base branch are the user's. Say in " +
-  "your last message what is ready to be merged.";
+  "This is a run of a Chauffeur routine: merging a pull request, pushing to a base branch, running a workflow, publishing " +
+  "a release and changing a repository's settings are the user's. Say in your last message what is ready for it.";
 
 const GUARD = z.object({
   protected_branches: z.array(z.string()),
@@ -48,7 +48,7 @@ export function automationRefusal(command: string, guard: AutomationGuard, chang
   const commands = simpleCommands(command);
   const sends = commands.map((simple) => sendsOut(simple, command, guard.protected_branches));
   const last = sends.findLastIndex(Boolean);
-  const unread = commands.some(queriesFromFile);
+  const unread = commands.some((simple) => hidesQuery(simple, command));
   if ((last < 0 && !unread) || lifted(guard)) return undefined;
   if (sends.includes("merge")) return MERGE_DENIAL;
   if (unread) return FILE_QUERY_DENIAL;
@@ -69,15 +69,26 @@ const movesHead = ({ program, args }: SimpleCommand): boolean => program === "gi
 const TOOL_SENDS = /((create|open|merge|enable).*(pull|merge)_?request(?!s)|(pull|merge)_?request.*merge|push_?files?|create_?or_?update_?file)/i;
 /** What only talks about one. */
 const TOOL_TALKS = /(review|comment)/i;
+/** A server whose tools all act on repositories, by its name: there, a tool sends out unless its own name says that it reads or talks. */
+const FORGE = /(^|[^a-z])(github|gitlab|gitea|forgejo|bitbucket)([^a-z]|$)|^(gh|git)([-_](mcp|server))?$/i;
+/** `list_commits`, `pull_request_read`: Codex and Vibe do not say which tools their servers mark read-only. */
+const FORGE_READS = /^(get|list|search|read|view|fetch|find|describe|show|query|check|count|compare|download)|_(get|list|read|search)$|^open_(pull|merge)_?requests$/i;
+const FORGE_TALKS = /(issue|discussion|label|milestone|notification|gist|note|reaction|re_?run|cancel)/i;
 
 /** The refusal of a tool by its name, unless its server marks it read-only. */
 export function automationToolRefusal(toolName: string, guard: AutomationGuard, readOnly = false): string | undefined {
   if (readOnly || !toolName.startsWith("mcp__") || toolName.startsWith("mcp__chauffeur__")) return undefined;
-  const name = toolName.slice(toolName.lastIndexOf("__") + 2);
-  if (!TOOL_SENDS.test(name) || TOOL_TALKS.test(name) || lifted(guard)) return undefined;
-  return /merge/i.test(name) && !/merge_?request/i.test(name) ? MERGE_DENIAL : PROPOSE_DENIAL;
+  const at = toolName.lastIndexOf("__");
+  const name = toolName.slice(at + 2);
+  const sends = TOOL_SENDS.test(name) || (FORGE.test(toolName.slice("mcp__".length, at)) && !FORGE_READS.test(name) && !FORGE_TALKS.test(name));
+  if (!sends || TOOL_TALKS.test(name) || lifted(guard)) return undefined;
+  return /merge(?!_?request)|workflow|actions_run|release/i.test(name) ? MERGE_DENIAL : PROPOSE_DENIAL;
 }
 
+/** The other groups of `gh` and `glab` that change a repository or run what is in it; an alias, an extension or an unknown word hides which. */
+const ON_REPO = new Set(["repo", "release", "workflow", "ci", "job", "schedule", "secret", "variable", "ruleset", "alias", "extension", "codespace", "agent-task", "stack", "ssh-key", "gpg-key", "deploy-key", "token", "securefile"]);
+/** Those of their commands that stay on this machine, or only run again what ran. */
+const HARMLESS = new Set(["repo clone", "repo set-default", "ci retry", "ci cancel", "job retry", "job cancel"]);
 const OPENS = new Set(["create", "new", "for", "ready", "reopen"]);
 const MERGES = new Set(["merge", "accept"]);
 /** The calls of GitHub's and GitLab's APIs that merge, by path or by GraphQL mutation. */
@@ -88,11 +99,16 @@ const API_SENDS = /\/(pulls|merge_requests)\/?($|\?)|\/(contents|git|repository)
 /** Whether a simple command sends the workspace's change out, or merges one. */
 function sendsOut(simple: SimpleCommand, command: string, protectedBranches: string[]): Sends {
   const { program, args } = simple;
+  // A program named by a variable is read as each of those its words fit.
+  if (program.includes("$")) {
+    const fits = ["git", "gh", "glab"].filter((known) => known === "git" || isForgeGroup(known, forgeWords(known, args)[0] ?? ""));
+    return fits.map((known) => sendsOut({ ...simple, program: known }, command, protectedBranches)).find(Boolean);
+  }
   if (program === "git") {
+    if (reroutesPushes(args)) return "merge";
     const { name, args: own } = gitSubcommand(args);
     if ((name !== "push" && name !== "send-pack") || own.includes("--dry-run") || own.includes("-n")) return undefined;
-    // `send-pack` names its remote and its branches as `push` does.
-    return pushesToProtected(["push", ...own], protectedBranches) ? "merge" : "change";
+    return pushesToProtected(args, protectedBranches) ? "merge" : "change";
   }
   if (program === "chauffeur") {
     const verb = args.find((a) => !a.startsWith("-"));
@@ -101,7 +117,9 @@ function sendsOut(simple: SimpleCommand, command: string, protectedBranches: str
   if (program === "gh" || program === "glab") {
     const [group, verb = ""] = forgeWords(program, args);
     if (group === (program === "gh" ? "pr" : "mr")) return MERGES.has(verb) ? "merge" : OPENS.has(verb) ? "change" : undefined;
-    if (group !== "api" || !writes(simple, command)) return undefined;
+    if (group === undefined || !writes(simple, command)) return undefined;
+    if (ON_REPO.has(group) || !isForgeGroup(program, group)) return HARMLESS.has(`${group} ${verb}`) ? undefined : "merge";
+    if (group !== "api") return undefined;
     // A GraphQL mutation may come from a heredoc: read in the whole line.
     const call = verb === "graphql" ? command : verb;
     return apiSends(call);
@@ -110,15 +128,12 @@ function sendsOut(simple: SimpleCommand, command: string, protectedBranches: str
   // An HTTP client: a read of the same address, with a token, is one too for the guard reused here.
   const url = args.find((a) => /^https?:\/\//.test(a));
   if (url && HTTP_SENDS.test(args.join(" "))) return apiSends(url);
+  // What a file of options makes `curl` do cannot be read.
+  if (program === "curl" && args.some((a) => /^(-[A-Za-z]*K|--config(=|$))/.test(a))) return "change";
   // `xargs`, `find -exec`, a script on standard input: what they run is read in the whole line.
   return SCRIPT_SENDS.test(command) ? "change" : undefined;
 }
 
-/** A GraphQL query given by file (`-F query=@file`, `--input file`); `-`, the standard input, is no file. */
-function queriesFromFile({ program, args }: SimpleCommand): boolean {
-  if ((program !== "gh" && program !== "glab") || forgeWords(program, args).slice(0, 2).join(" ") !== "api graphql") return false;
-  return args.some((arg, i) => /^((-F|--field=)?query=@|--input=)(?!-$)/.test(arg) || (arg === "--input" && args[i + 1] !== "-"));
-}
 const apiSends = (call: string): Sends => (API_MERGES.test(call) ? "merge" : API_SENDS.test(call) ? "change" : undefined);
 /** A method that writes, or a body, on the command line of an HTTP client. */
 const HTTP_SENDS = /(\b|-[a-z]*X)(POST|PUT|PATCH)\b|(^|\s)(-d|--data\S*|--json|--post-(data|file)\S*)(\s|$)/i;

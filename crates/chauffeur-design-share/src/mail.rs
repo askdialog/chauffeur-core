@@ -22,6 +22,10 @@ use crate::ses::Ses;
 
 /// Invitations a non-member owner's shares send in 24 hours, at most.
 pub const INVITATIONS_A_DAY: u32 = 50;
+/// Those of every such owner together: the sender's good name is everyone's.
+pub const OUTSIDE_A_DAY: u32 = 500;
+/// Those one address gets from them in 24 hours, whoever shares.
+pub const TO_ONE_A_DAY: u32 = 10;
 
 /// How e-mails leave.
 pub enum Mailer {
@@ -84,18 +88,20 @@ pub struct Sorted<'a> {
     pub blocked: Vec<&'a str>,
 }
 
-/// Sorts `invitees` by D7's rules: a blocked address gets nothing; then, `left` being how many
-/// more the owner may send today (none for a member), the first ones go and the rest wait.
+/// Sorts `invitees` by D7's rules: a blocked address gets nothing, nor one that got `enough` of
+/// them today; then, `left` being how many more may go today (none for a member), the first ones go
+/// and the rest wait.
 pub fn sort<'a>(
     invitees: Vec<&'a str>,
     blocked: impl Fn(&str) -> bool,
+    enough: impl Fn(&str) -> bool,
     left: Option<u32>,
 ) -> Sorted<'a> {
     let mut sorted = Sorted::default();
     for to in invitees {
         if blocked(to) {
             sorted.blocked.push(to);
-        } else if left.is_some_and(|left| sorted.send.len() as u32 >= left) {
+        } else if enough(to) || left.is_some_and(|left| sorted.send.len() as u32 >= left) {
             sorted.over_limit.push(to);
         } else {
             sorted.send.push(to);
@@ -104,13 +110,51 @@ pub fn sort<'a>(
     sorted
 }
 
+/// Whether a text is one e-mail address and nothing more: no display name, no list, which the mail
+/// service would read otherwise than the people the owner named.
+pub fn is_address(text: &str) -> bool {
+    let Some((local, domain)) = text.split_once('@') else {
+        return false;
+    };
+    let host = |label: &str| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    (1..=64).contains(&local.len())
+        && text.len() <= 254
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&b))
+        && domain.contains('.')
+        && domain.split('.').all(host)
+}
+
+/// A name or a title someone chose, as an e-mail shows it: a web address in it stays a text, which
+/// no mail reader makes a link of.
+fn shown(text: &str) -> String {
+    let line = chauffeur_design::one_line(text, 200);
+    let mut shown = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        shown.push(c);
+        if matches!(c, '.' | ':' | '/' | '@') && chars.peek().is_some_and(|next| *next != ' ') {
+            shown.push('\u{2060}');
+        }
+    }
+    shown
+}
+
 impl Sorted<'_> {
     /// What the owner reads of what was held back; none when every invitation goes.
     pub fn notice(&self) -> Option<String> {
         let mut sentences = Vec::new();
         if !self.over_limit.is_empty() {
             sentences.push(format!(
-                "The share is saved, but no invitation went to {}: Chauffeur sends at most {INVITATIONS_A_DAY} invitations a day for you. Send them the link yourself.",
+                "The share is saved, but no invitation went to {}: Chauffeur sends at most {INVITATIONS_A_DAY} invitations a day for you, and {TO_ONE_A_DAY} to one address. Send them the link yourself.",
                 self.over_limit.join(", ")
             ));
         }
@@ -141,7 +185,7 @@ pub fn invitation(
             "follow its chats, read its notes and suggest messages to its agents"
         }
     };
-    let name = &owner.name;
+    let (name, title) = (&shown(&owner.name), &shown(title));
     let how = "Sign in with the Google account of this address, or get a sign-in link by email.";
     let text = format!(
         "{name} ({}) shared “{title}” with you on Chauffeur: you can {can}.\n\n\
@@ -179,7 +223,7 @@ pub fn sign_in_link(
     link: &str,
     footer: &Footer,
 ) -> Email {
-    let name = &owner.name;
+    let (name, title) = (&shown(&owner.name), &shown(title));
     let when = "It signs you in as this address once, within 15 minutes. If you did not ask for it, ignore this e-mail.";
     let text = format!(
         "Open “{title}”, that {name} shared with you on Chauffeur:\n\n{link}\n\n{when}\n\n{}",
@@ -304,6 +348,40 @@ mod tests {
     }
 
     #[test]
+    fn an_invitee_is_one_address_and_nothing_more() {
+        for address in [
+            "alice@example.com",
+            "a.b+c@mail.example-shop.co",
+            "o'neil@example.com",
+        ] {
+            assert!(is_address(address), "{address}");
+        }
+        for other in [
+            "alice",
+            "@example.com",
+            "alice@example",
+            "alice@-example.com",
+            "alice@example.com,bob@example.com",
+            "Alice <alice@example.com>",
+            "alice@example.com\r\nBcc: bob@example.com",
+            "alice@bob@example.com",
+        ] {
+            assert!(!is_address(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_name_or_a_title_makes_no_link_and_no_line_of_its_own() {
+        let shown = shown("Reset at https://evil.example/a\nnow. Thanks");
+        assert!(!shown.contains("https://") && !shown.contains("evil.example"));
+        assert!(!shown.contains('\n'));
+        assert_eq!(
+            shown.replace('\u{2060}', ""),
+            "Reset at https://evil.example/a now. Thanks"
+        );
+    }
+
+    #[test]
     fn new_invitees_of_any_domain_are_invited_never_the_owner() {
         assert_eq!(
             invitees(
@@ -323,27 +401,33 @@ mod tests {
     #[test]
     fn a_blocked_address_and_those_over_the_day_s_limit_are_held_back_and_told() {
         let sorted = sort(
-            vec!["a@x.com", "b@x.com", "c@x.com", "d@x.com"],
+            vec!["a@x.com", "b@x.com", "e@x.com", "c@x.com", "d@x.com"],
             |to| to == "b@x.com",
+            |to| to == "e@x.com",
             Some(2),
         );
         assert_eq!(
             sorted,
             Sorted {
                 send: vec!["a@x.com", "c@x.com"],
-                over_limit: vec!["d@x.com"],
+                over_limit: vec!["e@x.com", "d@x.com"],
                 blocked: vec!["b@x.com"],
             }
         );
         let notice = sorted.notice().unwrap();
         assert!(notice.contains(
-            "no invitation went to d@x.com: Chauffeur sends at most 50 invitations a day"
+            "no invitation went to e@x.com, d@x.com: Chauffeur sends at most 50 invitations a day"
         ));
         assert!(notice.contains("b@x.com, who stopped e-mails from Chauffeur"));
-        let member = sort(vec!["a@x.com", "c@x.com"], |_| false, None);
+        let member = sort(vec!["a@x.com", "c@x.com"], |_| false, |_| false, None);
         assert_eq!(member.send.len(), 2);
         assert_eq!(member.notice(), None);
-        assert_eq!(sort(vec!["a@x.com"], |_| false, Some(0)).send.len(), 0);
+        assert_eq!(
+            sort(vec!["a@x.com"], |_| false, |_| false, Some(0))
+                .send
+                .len(),
+            0
+        );
     }
 
     #[test]

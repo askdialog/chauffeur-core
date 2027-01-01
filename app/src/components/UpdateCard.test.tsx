@@ -11,7 +11,8 @@ let relaunched = 0;
 let refused: string | null = null;
 let installs = 0;
 let phase: UpdateStatus["phase"] = "idle";
-const status = (): UpdateStatus => ({ current: "0.9.0", available: "0.10.0", phase, error: null, releases_url: null });
+let available: string | null = "0.10.0";
+const status = (): UpdateStatus => ({ current: "0.9.0", available, phase, error: null, releases_url: null });
 const power = (): PowerState => ({
   keep_awake: "while_working",
   holding: working > 0 ? "idle_sleep" : "none",
@@ -110,6 +111,42 @@ domTest("restart when idle installs, then waits for the agents before restarting
   expect(relaunched).toBe(0);
   working = 0;
   await wait(2_500);
+  await until(() => relaunched === 1);
+});
+
+domTest("a newer version takes the place of the one that waits for a restart", import.meta.path, async ({ render, click, until }) => {
+  working = 2;
+  const read = () => window.dispatchEvent(new window.Event("focus"));
+  await show(render);
+  await until(() => text("update-when-idle") === "When idle");
+  await click('[data-testid="update-when-idle"]');
+  await until(() => installs === 1);
+  phase = "installed";
+  await until(() => text("update-waiting") !== null);
+  [phase, available] = ["idle", "0.11.0"];
+  read();
+  await until(() => installs === 2);
+  expect(document.body.textContent).toContain("Chauffeur 0.11.0 is available");
+  expect(relaunched).toBe(0);
+  phase = "installed";
+  working = 0;
+  await until(() => relaunched === 1);
+});
+
+domTest("an installation the daemon lost as it started again is made again once it knows of a version", import.meta.path, async ({ render, click, until }) => {
+  const read = () => window.dispatchEvent(new window.Event("focus"));
+  await show(render);
+  await until(() => text("update-restart") === "Update now");
+  await click('[data-testid="update-restart"]');
+  await until(() => installs === 1 && text("update-step") !== null);
+  [phase, available] = ["idle", null];
+  await until(() => text("update-step") === null);
+  await wait(100);
+  expect(installs).toBe(1);
+  available = "0.10.0";
+  read();
+  await until(() => installs === 2);
+  phase = "installed";
   await until(() => relaunched === 1);
 });
 

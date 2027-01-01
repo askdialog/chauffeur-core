@@ -20,6 +20,31 @@ const UNSORTED_MAX: usize = 500;
 /// Larger files are not served.
 pub const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
 
+/// A text on one line, of `max` characters at most: what someone else wrote, where a message puts it
+/// between its own words.
+pub fn one_line(text: &str, max: usize) -> String {
+    let words = text.split(|c: char| c.is_whitespace() || c.is_control());
+    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    let line = words.join(" ");
+    match line.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line,
+    }
+}
+
+/// Free bytes for this user on the file system of `path`, or of its nearest existing parent.
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let existing = path.ancestors().find(|p| p.exists())?;
+    let name = std::ffi::CString::new(existing.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `name` is a valid C string and `stat` a properly sized buffer.
+    if unsafe { libc::statvfs(name.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+}
+
 /// Why the canvas.json of a design folder is invalid, or none (valid or absent).
 pub fn manifest_error(dir: &Path) -> Option<String> {
     match std::fs::read_to_string(dir.join(MANIFEST)) {
@@ -280,6 +305,17 @@ mod tests {
         std::fs::write(dir.path().join("stray.html"), "<p>stray</p>").unwrap();
         std::fs::write(dir.path().join("styles.css"), "p{}").unwrap();
         dir
+    }
+
+    #[test]
+    fn what_someone_wrote_stays_on_one_line_and_short() {
+        assert_eq!(one_line(" Save\r\n\u{2028}now\t ", 20), "Save now");
+        let cut = one_line(&"word ".repeat(200), 120);
+        assert!(
+            cut.ends_with("word…") && cut.chars().count() <= 121,
+            "{cut}"
+        );
+        assert_eq!(one_line("éééé", 2), "éé…");
     }
 
     #[test]

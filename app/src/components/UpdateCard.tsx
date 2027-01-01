@@ -4,17 +4,17 @@
 // new app replaces the daemon. The cross hides that version until a newer one comes. Restarting
 // interrupts the agents' turns: when some work at the click, Update now says so first and
 // offers to restart anyway or when idle. A version installed without a planned restart (from the
-// CLI, or a plan cancelled) keeps Restart and Restart when idle. In a browser the app cannot reopen
+// CLI, or a plan cancelled) keeps Restart and Restart when idle, until a newer one is published: it is
+// then the one offered, or installed at once when a restart waits. In a browser the app cannot reopen
 // itself: Update only installs, and the user reopens Chauffeur. The update and the plan are followed
 // in `state/update.ts`, whether the card shows or not.
 
 import { ArrowUpCircle } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { isTauri } from "@/lib/native";
-import { errorMessage } from "@/lib/rpc";
 import { DISMISSED_KEY, plannedRestart, type RestartPlan, restartWarning, updateCard, waitingForIdle } from "@/lib/update";
-import { client, toast } from "@/state/app";
-import { useUpdate } from "@/state/update";
+import { client } from "@/state/app";
+import { installUpdate, useUpdate } from "@/state/update";
 import { FootCard } from "./FootCard";
 import { Button, Spinner } from "./ui";
 
@@ -27,19 +27,11 @@ export function UpdateCard() {
   const card = updateCard(status, dismissed);
   if (!card) return null;
 
-  const install = async () => {
-    try {
-      set({ status: await client.call("update.install", {}) });
-    } catch (error) {
-      set({ plan: null });
-      toast(`Could not update Chauffeur: ${errorMessage(error)}`, "error");
-    }
-  };
   /** Plans the restart, and installs the update first when it is not yet. */
   const go = (next: RestartPlan) => {
     setWarning(null);
     set({ plan: next });
-    if (card.kind === "available" || card.kind === "failed") void install();
+    if (card.kind === "available" || card.kind === "failed") void installUpdate();
   };
   /** Updates and restarts at once unless agents work, which the card then says before asking again. */
   const askNow = async () => {
@@ -79,7 +71,7 @@ export function UpdateCard() {
         ) : (
           offered && (
             <div className="mt-2 flex justify-end">
-              <Button size="sm" variant="primary" onClick={install} data-testid="update-install">
+              <Button size="sm" variant="primary" onClick={() => void installUpdate()} data-testid="update-install">
                 {card.kind === "failed" ? "Try again" : "Update"}
               </Button>
             </div>

@@ -2,8 +2,9 @@
 //! named guests who read them and may suggest messages. The daemon creates the share over HTTPS
 //! with the user's Google ID token (the design shares' sign-in, `share.rs`), then keeps one
 //! WebSocket per shared workspace: the open chats, their events (trimmed: no images, no shell
-//! output, short tool results, no permission's input), the notes' markdown and the suggestions'
-//! fates go up; the guests' suggestions come down into the store, for the owner to send, edit or
+//! output, short tool results, no permission's input; the credentials whose shape tells them
+//! masked, in the notes too), the notes' markdown and the suggestions' fates go up; the guests'
+//! suggestions come down into the store, for the owner to send, edit or
 //! dismiss, and so do those their authors deleted and the comments on the agents' messages, for
 //! the owner to read. The owner's own comments and replies go to the service over HTTPS, which
 //! writes them as it writes the guests'. The link runs while the share lives, through restarts,
@@ -33,6 +34,7 @@ use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::error_reports::mask;
 use crate::paths::{DESIGNS_DIR, NOTES_DIR};
 use crate::share::{Listing, accepted, held_back, modified_ms, refusal};
 use crate::store::WorkspaceShareRow;
@@ -47,6 +49,8 @@ const MAX_NOTE_BYTES: u64 = 1024 * 1024;
 const NOTES_DEPTH: usize = 6;
 /// Never read for notes: the design chats' screens and the chats' saved images.
 const SKIPPED_NOTE_DIRS: [&str; 2] = [DESIGNS_DIR, crate::attachments::DIR];
+/// A long history goes in messages of about this size: the service takes none over 32 MB.
+const HISTORY_PART: usize = 8 * 1024 * 1024;
 /// A tool's result is cut to this many bytes for the guests: they see it folded anyway.
 const TOOL_OUTPUT_MAX: usize = 8 * 1024;
 
@@ -1011,15 +1015,8 @@ impl WorkspaceShares {
             .base_url()
             .ok_or("Sharing is off: set design_share.url in settings.toml")?;
         let token = d.shares.token().await?;
-        let ws_base = base
-            .replacen("https://", "wss://", 1)
-            .replacen("http://", "ws://", 1);
-        let (socket, _) = tokio_tungstenite::connect_async(format!(
-            "{ws_base}/v1/workspace-shares/{}/daemon",
-            row.share_id
-        ))
-        .await
-        .map_err(|e| format!("Could not reach the share service at {base}: {e}"))?;
+        let path = format!("/v1/workspace-shares/{}/daemon", row.share_id);
+        let socket = crate::share::connect(&base, &path, &token).await?;
         let (mut sink, mut stream) = socket.split();
         sink.send(say(&FromWorkspaceDaemon::Hello {
             id_token: token,
@@ -1070,9 +1067,9 @@ impl WorkspaceShares {
         .await
         .map_err(closed)?;
         for chat in &chats {
-            sink.send(say(&self.history(&chat.id)))
-                .await
-                .map_err(closed)?;
+            for part in self.history(&chat.id).await? {
+                sink.send(part).await.map_err(closed)?;
+            }
         }
         let notes_dir = d
             .workspaces
@@ -1091,6 +1088,7 @@ impl WorkspaceShares {
 
         let mut notes_tick = tokio::time::interval(NOTES_EVERY);
         notes_tick.tick().await;
+        let mut writing = Writing::default();
         loop {
             tokio::select! {
                 received = events.recv() => {
@@ -1126,14 +1124,18 @@ impl WorkspaceShares {
                                 if lagged {
                                     continue;
                                 }
-                                let Some(trimmed) = trimmed(envelope) else { continue };
+                                let shown = writing.whole_lines(envelope);
                                 match by_chat.last_mut() {
-                                    Some((last, events)) if last == chat_id => events.push(trimmed),
-                                    _ => by_chat.push((chat_id.clone(), vec![trimmed])),
+                                    Some((last, events)) if last == chat_id => events.extend(shown),
+                                    _ => by_chat.push((chat_id.clone(), shown)),
                                 }
                             }
                             _ => {}
                         }
+                    }
+                    if lagged {
+                        // The histories sent again hold what was missed of what was being written.
+                        writing = Writing::default();
                     }
                     if chats_touched {
                         // A new chat's history (or every one, after events were missed) holds
@@ -1143,7 +1145,7 @@ impl WorkspaceShares {
                     }
                     let shared: HashSet<&str> = chats.iter().map(|c| c.id.as_str()).collect();
                     for (chat, events) in by_chat {
-                        if !shared.contains(chat.as_str()) {
+                        if events.is_empty() || !shared.contains(chat.as_str()) {
                             continue;
                         }
                         sink.send(say(&FromWorkspaceDaemon::Events { chat, events }))
@@ -1243,7 +1245,9 @@ impl WorkspaceShares {
                 .map_err(closed)?;
         }
         for chat in &new {
-            sink.send(say(&self.history(chat))).await.map_err(closed)?;
+            for part in self.history(chat).await? {
+                sink.send(part).await.map_err(closed)?;
+            }
         }
         *chats = now;
         Ok(new)
@@ -1278,7 +1282,7 @@ impl WorkspaceShares {
             })
             .map(|chat| SharedChat {
                 id: chat.id,
-                title: chat.title,
+                title: chat.title.as_deref().map(mask),
                 kind: chat.kind,
                 agent: chat.agent,
                 status: chat.status,
@@ -1287,20 +1291,50 @@ impl WorkspaceShares {
             .collect()
     }
 
-    fn history(&self, chat_id: &str) -> FromWorkspaceDaemon {
-        let events = self
-            .d()
-            .store
-            .events_of_chat(chat_id)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(trimmed)
-            .collect();
-        FromWorkspaceDaemon::History {
-            chat: chat_id.to_string(),
-            events,
-        }
+    /// A chat's events so far, in messages the service takes, away from the async threads: a long
+    /// chat takes a moment to read.
+    async fn history(&self, chat_id: &str) -> std::result::Result<Vec<Message>, String> {
+        let d = self.d();
+        let chat = chat_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            let events = d.store.events_of_chat(&chat).unwrap_or_default();
+            in_parts(&chat, events.iter().filter_map(trimmed), HISTORY_PART)
+        })
+        .await
+        .map_err(|e| e.to_string())
     }
+}
+
+/// A history in messages of about `size` bytes: the first takes the place of what the service
+/// holds of the chat, the others add to it.
+fn in_parts(chat: &str, events: impl Iterator<Item = EventEnvelope>, size: usize) -> Vec<Message> {
+    let mut parts = vec![Vec::new()];
+    let mut held = 0;
+    for event in events {
+        let bytes = serde_json::to_string(&event).map_or(0, |json| json.len());
+        if held > 0 && held + bytes > size {
+            parts.push(Vec::new());
+            held = 0;
+        }
+        held += bytes;
+        parts.last_mut().expect("a part").push(event);
+    }
+    let chat = chat.to_string();
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(at, events)| match at {
+            0 => FromWorkspaceDaemon::History {
+                chat: chat.clone(),
+                events,
+            },
+            _ => FromWorkspaceDaemon::Events {
+                chat: chat.clone(),
+                events,
+            },
+        })
+        .map(|message| say(&message))
+        .collect()
 }
 
 fn now_ms() -> u64 {
@@ -1314,10 +1348,111 @@ fn guest_emails(status: &WorkspaceShareStatus) -> Vec<String> {
     status.guests.iter().map(|g| g.email.clone()).collect()
 }
 
+/// The texts the agents are writing, which guests read line by line: the shape of a credential
+/// shows once its line is whole.
+#[derive(Default)]
+struct Writing(HashMap<Written, SoFar>);
+
+/// A message of a chat, or the thinking before it.
+#[derive(PartialEq, Eq, Hash)]
+struct Written {
+    chat: String,
+    message: String,
+    thinking: bool,
+}
+
+struct SoFar {
+    /// The first piece of it, which the ones shown are made like.
+    piece: EventEnvelope,
+    text: String,
+    shown: String,
+}
+
+impl Writing {
+    /// `envelope` as guests get it: a text being written cut to the lines it completed, and before
+    /// the end of a turn what was left of those it cut short.
+    fn whole_lines(&mut self, envelope: &EventEnvelope) -> Vec<EventEnvelope> {
+        let Event::Chat { chat_id, event, .. } = &envelope.event else {
+            return Vec::new();
+        };
+        let of = |message: &str, thinking| Written {
+            chat: chat_id.clone(),
+            message: message.to_string(),
+            thinking,
+        };
+        let (written, text) = match event {
+            ChatEvent::TextDelta {
+                message_id, text, ..
+            } => (of(message_id, false), text),
+            ChatEvent::ThinkingDelta {
+                message_id, text, ..
+            } => (of(message_id, true), text),
+            other => {
+                let mut shown = Vec::new();
+                match other {
+                    ChatEvent::AssistantText { message_id, .. } => {
+                        self.0.remove(&of(message_id, false));
+                    }
+                    ChatEvent::Thinking { message_id, .. } => {
+                        self.0.remove(&of(message_id, true));
+                    }
+                    ChatEvent::TurnEnded { .. } => {
+                        let cut_short = self.0.extract_if(|written, _| written.chat == *chat_id);
+                        shown.extend(cut_short.filter_map(|(_, mut so_far)| so_far.rest()));
+                    }
+                    _ => {}
+                }
+                shown.extend(trimmed(envelope));
+                return shown;
+            }
+        };
+        let so_far = self.0.entry(written).or_insert_with(|| SoFar {
+            piece: envelope.clone(),
+            text: String::new(),
+            shown: String::new(),
+        });
+        so_far.and(text).into_iter().collect()
+    }
+}
+
+impl SoFar {
+    /// What guests may read more of the text, now that `more` came; none until a line ends.
+    fn and(&mut self, more: &str) -> Option<EventEnvelope> {
+        self.text.push_str(more);
+        if !more.contains('\n') {
+            return None;
+        }
+        self.up_to(self.text.rfind('\n')? + 1)
+    }
+
+    /// What they did not read yet of a text that goes no further.
+    fn rest(&mut self) -> Option<EventEnvelope> {
+        self.up_to(self.text.len())
+    }
+
+    fn up_to(&mut self, end: usize) -> Option<EventEnvelope> {
+        let shown = mask(&self.text[..end]);
+        let more = shown.strip_prefix(&self.shown)?.to_string();
+        self.shown = shown;
+        if more.is_empty() {
+            return None;
+        }
+        let mut piece = self.piece.clone();
+        if let Event::Chat {
+            event: ChatEvent::TextDelta { text, .. } | ChatEvent::ThinkingDelta { text, .. },
+            ..
+        } = &mut piece.event
+        {
+            *text = more;
+        }
+        Some(piece)
+    }
+}
+
 /// A chat event as guests get it, or none for what stays on the Mac: the user's shell commands
 /// and their output, images and files, a permission's input, the user's answers as they gave them, a
 /// tool's long result, and what the app keeps beside the conversation (tasks' progress, context, MCP
-/// servers, shares).
+/// servers, shares). Every text of it is masked.
 pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
     let Event::Chat {
         workspace_id,
@@ -1373,7 +1508,7 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
             ..
         } => ChatEvent::ToolResult {
             tool_use_id,
-            output: cut(output, TOOL_OUTPUT_MAX),
+            output: cut(mask(&output), TOOL_OUTPUT_MAX),
             is_error,
             images: None,
             attachments: None,
@@ -1423,6 +1558,9 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
         },
         other => other,
     };
+    let mut event = serde_json::to_value(event).ok()?;
+    mask_texts(&mut event);
+    let event = serde_json::from_value(event).ok()?;
     Some(EventEnvelope {
         seq: envelope.seq,
         ts: envelope.ts.clone(),
@@ -1432,6 +1570,15 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
             event,
         },
     })
+}
+
+fn mask_texts(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => *text = mask(text),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(mask_texts),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(mask_texts),
+        _ => {}
+    }
 }
 
 /// At most `max` bytes of a text, cut on a character, saying how much was left out.
@@ -1465,7 +1612,7 @@ fn notes_changed(dir: &Path, listing: &mut Listing) -> Option<FromWorkspaceDaemo
             Some(SharedNote {
                 modified_ms: listing.get(&path).copied().unwrap_or(0),
                 path,
-                text,
+                text: mask(&text),
             })
         })
         .collect();
@@ -1728,6 +1875,143 @@ mod tests {
         let shared = trimmed(&envelope(text.clone())).unwrap();
         assert_eq!(shared.seq, Some(7));
         assert_eq!(event_of(Some(shared)), text);
+    }
+
+    #[test]
+    fn guests_read_no_credential_in_a_call_its_result_or_a_message() {
+        let key = "ghp_ABCDEFGHIJKLMNOPQRSTUVWX";
+        let ChatEvent::ToolCall { input, name, .. } = event_of(trimmed(&envelope(
+            ChatEvent::ToolCall {
+                tool_use_id: "t".into(),
+                name: "Bash".into(),
+                input: serde_json::json!({"command": format!("git push https://me:{key}@github.com/a/b"), "timeout": 5}),
+                parent_tool_use_id: None,
+            },
+        ))) else {
+            panic!()
+        };
+        assert_eq!(
+            (name.as_str(), input),
+            (
+                "Bash",
+                serde_json::json!({"command": "git push https://me:[redacted]@github.com/a/b", "timeout": 5})
+            )
+        );
+        // One that the cut would halve is masked before it.
+        let ChatEvent::ToolResult { output, .. } =
+            event_of(trimmed(&envelope(ChatEvent::ToolResult {
+                tool_use_id: "t".into(),
+                output: format!("{}{key} and more", " ".repeat(TOOL_OUTPUT_MAX - 10)),
+                is_error: false,
+                images: None,
+                attachments: None,
+            })))
+        else {
+            panic!()
+        };
+        assert!(output.trim_start().starts_with("[redacted]"), "{output}");
+        let ChatEvent::AssistantText { text, .. } =
+            event_of(trimmed(&envelope(ChatEvent::AssistantText {
+                message_id: "m".into(),
+                text: format!("The key is {key}."),
+                parent_tool_use_id: None,
+            })))
+        else {
+            panic!()
+        };
+        assert_eq!(text, "The key is [redacted].");
+    }
+
+    #[test]
+    fn a_long_history_goes_in_parts_the_first_replacing_what_was_held() {
+        let events = |count: usize| {
+            (0..count).map(|i| {
+                envelope(ChatEvent::AssistantText {
+                    message_id: format!("m{i}"),
+                    text: "x".repeat(100),
+                    parent_tool_use_id: None,
+                })
+            })
+        };
+        let parts: Vec<(&str, usize)> = in_parts("c", events(5), 600)
+            .iter()
+            .map(|part| {
+                let Message::Text(text) = part else { panic!() };
+                match serde_json::from_str(text).unwrap() {
+                    FromWorkspaceDaemon::History { events, .. } => ("history", events.len()),
+                    FromWorkspaceDaemon::Events { events, .. } => ("events", events.len()),
+                    other => panic!("{other:?}"),
+                }
+            })
+            .collect();
+        assert_eq!(parts, [("history", 2), ("events", 2), ("events", 1)]);
+        assert_eq!(
+            in_parts("c", events(0), 600).len(),
+            1,
+            "an empty chat clears"
+        );
+    }
+
+    #[test]
+    fn a_text_being_written_reaches_guests_by_whole_lines_masked() {
+        let texts = |events: Vec<EventEnvelope>| -> Option<String> {
+            let texts = events.into_iter().filter_map(|e| match event_of(Some(e)) {
+                ChatEvent::TextDelta { text, .. } => Some(text),
+                _ => None,
+            });
+            texts.reduce(|all, text| all + &text)
+        };
+        let mut writing = Writing::default();
+        let mut piece = |chat: &str, text: &str| {
+            let mut envelope = envelope(ChatEvent::TextDelta {
+                message_id: "m".into(),
+                text: text.into(),
+                parent_tool_use_id: None,
+            });
+            if let Event::Chat { chat_id, .. } = &mut envelope.event {
+                *chat_id = chat.into();
+            }
+            texts(writing.whole_lines(&envelope))
+        };
+        assert_eq!(piece("c", "Use ghp_ABCDEFGHIJ"), None);
+        assert_eq!(piece("d", "elsewhere\n").as_deref(), Some("elsewhere\n"));
+        assert_eq!(
+            piece("c", "KLMNOPQRSTUVWX\nthen").as_deref(),
+            Some("Use [redacted]\n")
+        );
+        assert_eq!(
+            piece("c", " this:\n-----BEGIN PRIVATE KEY-----\nMIIE").as_deref(),
+            Some("then this:\n[redacted]")
+        );
+        assert_eq!(piece("c", "vQ\n"), None);
+        assert_eq!(
+            piece("c", "-----END PRIVATE KEY-----\nDone.\n").as_deref(),
+            Some("\nDone.\n")
+        );
+        // Interrupted, a text is never given whole: its last words come before the turn's end.
+        assert_eq!(piece("c", "One more"), None);
+        let ended = |chat: &str| {
+            let mut envelope = envelope(
+                serde_json::from_value(serde_json::json!({
+                    "type": "turn_ended", "outcome": "interrupted", "duration_ms": null,
+                    "cost_usd": null, "context_tokens": null, "error": null,
+                }))
+                .unwrap(),
+            );
+            if let Event::Chat { chat_id, .. } = &mut envelope.event {
+                *chat_id = chat.into();
+            }
+            envelope
+        };
+        assert_eq!(writing.whole_lines(&ended("d")).len(), 1);
+        let end = writing.whole_lines(&ended("c"));
+        assert_eq!(end.len(), 2);
+        assert!(matches!(
+            event_of(end.last().cloned()),
+            ChatEvent::TurnEnded { .. }
+        ));
+        assert_eq!(texts(end).as_deref(), Some("One more"));
+        assert!(writing.0.is_empty());
     }
 
     #[test]

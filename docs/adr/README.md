@@ -259,12 +259,16 @@ A decision that replaces an earlier one is a new ADR. The earlier one keeps its 
 | [What is typed stays as typed](what-is-typed-stays-as-typed.md) | 2026-12-29 | accepted |
 | [A page Chauffeur serves keeps its sandbox wherever it is opened, and opens its own folder only](a-page-keeps-its-sandbox-and-its-folder.md) | 2026-12-30 | accepted |
 | [The agents' browser opens the web only, and giving a page local files always asks](agents-browser-opens-the-web-only.md) | 2026-12-30 | accepted |
-| [An agent gives no chat more rights than its own has](agents-never-raise-their-rights.md) | 2026-12-30 | accepted |
+| [An agent gives no chat more rights than its own has](agents-never-raise-their-rights.md) | 2026-12-30 | accepted; messages, the words of a routine and what goes out with the user's accounts held to the same rights by [agents-write-within-their-own-rights](agents-write-within-their-own-rights.md) |
 | [An exploration prepares no command that runs outside its sandbox](an-exploration-prepares-no-command.md) | 2026-12-30 | accepted |
 | [What is imported from someone else brings no instructions for the agent](an-imported-design-brings-no-instructions.md) | 2026-12-30 | accepted |
 | [An update of the Mac app is installed only when the same team signed it](an-update-is-signed-by-the-same-team.md) | 2026-12-30 | accepted |
 | [The phones' pairing page opens from the Chauffeur app only](pairing-page-opens-from-the-app.md) | 2026-12-30 | accepted |
 | [Without a share service, sharing leaves no trace](sharing-hidden-without-a-service.md) | 2026-12-30 | accepted |
 | [A question stays open through a restart, and its answer starts the agent again](a-question-outlives-its-agent.md) | 2026-12-31 | accepted; its form is Justin's to confirm |
+| [A Slack sign-in comes back to the computer that asked for it](a-slack-sign-in-comes-back-to-its-computer.md) | 2026-12-31 | accepted |
+| [What an agent asks of Chauffeur stays within its own rights, its messages included](agents-write-within-their-own-rights.md) | 2026-12-31 | accepted |
 | [An agent's own folder is its own to set up](an-agents-folder-is-its-own-to-set-up.md) | 2026-12-31 | accepted |
+| [A design chat looks at its screens in Chauffeur's browser, whatever the setting](design-chats-look-at-their-screens-in-chauffeurs-browser.md) | 2026-12-31 | accepted |
 | [The memory of a repo is read by another agent when its own refuses to](memory-read-by-another-agent.md) | 2026-12-31 | accepted |
+| [What a share holds, and what its guests read](what-a-share-holds-and-shows.md) | 2026-12-31 | accepted |

@@ -34,7 +34,8 @@ export function SharedDocument({ id, name, title, revision, onSignedOut, onRefus
       const digest = await crypto.subtle.digest("SHA-256", bytes);
       const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
       if (!active || (current.current?.key === key && current.current.hash === hash)) return;
-      const download = URL.createObjectURL(file);
+      // Opened in a tab, an HTML file would run with the reader's session: kept as mere bytes, it is saved.
+      const download = URL.createObjectURL(pdf ? file : new Blob([bytes], { type: "application/octet-stream" }));
       const channel = pdf ? "" : crypto.randomUUID();
       let preview = download;
       if (!pdf) {

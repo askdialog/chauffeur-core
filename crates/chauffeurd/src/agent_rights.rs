@@ -1,9 +1,10 @@
 //! What an agent may do to chats, its own included, with the `chauffeur` command: it gives none
-//! more rights than its own chat has, it answers for the user in none but those it leads, and while
-//! its sandbox is one it leaves with the user's approval only, it has nothing done outside
-//! (docs/adr/agents-never-raise-their-rights.md). The user's own clients are not concerned.
+//! more rights than its own chat has and writes to none that has more, it answers for the user in
+//! none but those it leads, and while its sandbox is one it leaves with the user's approval only, it
+//! has nothing done outside (docs/adr/agents-never-raise-their-rights.md). The user's own clients
+//! are not concerned.
 
-use chauffeur_protocol::client::ClientCall;
+use chauffeur_protocol::client::{ClientCall, QueueSendParams, QueueSetParams, SendParams};
 use chauffeur_protocol::model::{
     AgentKind, ChatInfo, ChatKind, ElicitationAction, PermissionMode, RequestResponse,
 };
@@ -19,10 +20,10 @@ pub(crate) async fn bounded(
 ) -> Result<ClientCall> {
     let agent = Agent::of(d, chat);
     if agent.leaves_its_sandbox_with_approval()
-        && let Some(instead) = runs_workspace_commands(&call)
+        && let Some((does, instead)) = done_outside(&call)
     {
         return Err(Error::BadRequest(format!(
-            "This runs commands of the workspace outside the sandbox, which this chat leaves with the user's approval only: ask the user to {instead}"
+            "This {does} outside the sandbox, which this chat leaves with the user's approval only: ask the user to {instead}"
         )));
     }
     if (given(d, &mut call).await?).is_some_and(|mode| mode > agent.mode()) {
@@ -38,6 +39,27 @@ pub(crate) async fn bounded(
             if p.permission_mode > Some(agent.most_for(target.as_deref())) {
                 return Err(Error::BadRequest(
                     "An agent gives no chat more rights than its own has: ask the user to change the permission mode in the app".into(),
+                ));
+            }
+        }
+        // A chat takes a message for its user's.
+        ClientCall::ChatSend(SendParams { chat, .. })
+        | ClientCall::ChatQueueSet(QueueSetParams { chat, .. })
+        | ClientCall::ChatQueueSend(QueueSendParams { chat, .. }) => {
+            let above = match pinned(d, chat) {
+                // A design chat keeps its own rules, whoever writes to it.
+                Some(target) => {
+                    target.kind == ChatKind::Chat && running_mode(&target) > agent.mode()
+                }
+                None => {
+                    agent.mode() < PermissionMode::BypassPermissions
+                        && runs_elsewhere(d, chat).await?
+                        && !agent.leads(d, chat).await?
+                }
+            };
+            if above {
+                return Err(Error::BadRequest(
+                    "That chat has more rights than this one, and would take this message for the user's: ask the user to send it".into(),
                 ));
             }
         }
@@ -128,21 +150,33 @@ impl Agent {
     }
 }
 
-/// What to ask the user for instead of a call that has the workspace's own commands run (its
-/// scripts, the checks of its sessions, the tasks an editor starts with a folder), as its files,
-/// which its agents write, now have them.
-fn runs_workspace_commands(call: &ClientCall) -> Option<&'static str> {
+/// What a call has done outside the sandbox of its agent, and what to ask the user for instead: the
+/// workspace's own commands (its scripts, the checks of its sessions, the tasks an editor starts
+/// with a folder), as its files, which its agents write, now have them; and what goes out with the
+/// user's accounts (a merge, a share, a machine in their cloud).
+fn done_outside(call: &ClientCall) -> Option<(&'static str, &'static str)> {
+    const RUNS: &str = "runs commands of the workspace";
+    const SHARES: &str = "sends the workspace's content out";
     Some(match call {
-        ClientCall::ProcessRun(_) => "press Run",
-        ClientCall::ProcessSetup(_) => "run its setup again",
+        ClientCall::ProcessRun(_) => (RUNS, "press Run"),
+        ClientCall::ProcessSetup(_) => (RUNS, "run its setup again"),
         ClientCall::SessionList(_) | ClientCall::SessionCheck(_) | ClientCall::SessionEnsure(_) => {
-            "check that they are logged in"
+            (RUNS, "check that they are logged in")
         }
-        ClientCall::WorkspaceArchive(_) => "archive it",
-        ClientCall::WorkspaceRestore(_) => "restore it",
-        ClientCall::CloudTransferStart(_) => "move it",
-        ClientCall::CloudBackupRecover(_) => "recover it",
-        ClientCall::WorkspaceOpen(_) => "open it",
+        ClientCall::WorkspaceArchive(_) => (RUNS, "archive it"),
+        ClientCall::WorkspaceRestore(_) => (RUNS, "restore it"),
+        ClientCall::CloudTransferStart(_) => (RUNS, "move it"),
+        ClientCall::CloudBackupRecover(_) => (RUNS, "recover it"),
+        ClientCall::WorkspaceOpen(_) => (RUNS, "open it"),
+        ClientCall::PrMerge(_) => ("merges pull requests", "merge them"),
+        ClientCall::DesignShareStart(_)
+        | ClientCall::DesignShareUpdate(_)
+        | ClientCall::FilesShareStart(_)
+        | ClientCall::FilesShareUpdate(_)
+        | ClientCall::WorkspaceShareStart(_)
+        | ClientCall::WorkspaceShareUpdate(_) => (SHARES, "share it"),
+        ClientCall::WorkerCreate(_) => ("makes a machine in the user's cloud", "add it"),
+        ClientCall::WorkerDelete(_) => ("deletes a machine of the user's cloud", "delete it"),
         _ => return None,
     })
 }
@@ -156,7 +190,8 @@ async fn given(d: &Daemon, call: &mut ClientCall) -> Result<Option<PermissionMod
         ClientCall::WorkspacePromote(_)
         | ClientCall::RoutineCreate(_)
         | ClientCall::RoutineCreateByHand(_) => Some(usual),
-        ClientCall::RoutineEdit(p) => crate::routines::raised_mode(d, p)?,
+        // Its runs do what the new file says, in the mode it says.
+        ClientCall::RoutineEdit(p) => Some(crate::routines::mode_of_runs(d, p)?),
         ClientCall::ChatFork(p) => match pinned(d, &mut p.chat) {
             Some(source) => Some(source.permission_mode),
             // Whatever its mode is there.
@@ -202,9 +237,11 @@ fn pinned(d: &Daemon, key: &mut String) -> Option<ChatInfo> {
     Some(chat)
 }
 
-/// Whether a chat that is not `pinned` runs on another machine, rather than does not exist.
+/// Whether a chat that is not `pinned` runs on another machine, rather than does not exist (a
+/// workspace's key names none while it has no chat).
 async fn runs_elsewhere(d: &Daemon, chat: &str) -> Result<bool> {
-    Ok(d.relay.workspace_of_chat(d, chat).await?.is_some())
+    let workspace = d.relay.workspace_of_chat(d, chat).await?;
+    Ok(workspace.is_some_and(|id| crate::relay::machine_of(d, &id).is_some()))
 }
 
 #[cfg(test)]
@@ -517,6 +554,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_agent_writes_to_no_chat_with_more_rights_than_its_own() {
+        let f = Fixture::new().await;
+        for own in MODES {
+            let me = f.chat(&f.workspace, "claude", own).await;
+            for theirs in MODES {
+                let other = f.chat(&f.workspace, "claude", theirs).await;
+                let above =
+                    MODES.iter().position(|m| *m == theirs) > MODES.iter().position(|m| *m == own);
+                let calls = [
+                    ("chat.send", json!({ "chat": other, "text": "Fix it" })),
+                    ("chat.queue_set", json!({ "chat": other, "items": [] })),
+                    ("chat.queue_send", json!({ "chat": other, "id": "none" })),
+                ];
+                for (method, params) in calls {
+                    let done = f.call(agent(&me), method, params).await;
+                    assert_eq!(
+                        went_through(&done),
+                        !above,
+                        "{method} from {own:?} to {theirs:?}: {done:?}"
+                    );
+                }
+            }
+            let to_itself = json!({ "chat": me, "text": "And the tests" });
+            assert!(went_through(
+                &f.call(agent(&me), "chat.send", to_itself).await
+            ));
+        }
+        // A design chat keeps to its folder, whoever writes to it.
+        let params = json!({ "workspace": f.workspace, "kind": "design" });
+        let design = f.call(Access::Private, "chat.create", params).await;
+        let asked = json!({ "chat": design.unwrap()["id"], "text": "A login screen" });
+        let me = f.chat(&f.workspace, "codex", Ask).await;
+        assert!(went_through(&f.call(agent(&me), "chat.send", asked).await));
+        // The user writes where they like.
+        let bypass = f.chat(&f.workspace, "claude", Bypass).await;
+        let hello = json!({ "chat": bypass, "text": "Go" });
+        f.call(Access::Private, "chat.send", hello).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn an_agent_kept_in_its_sandbox_leaves_approvals_to_the_user() {
         let f = Fixture::new().await;
         let child = json!({ "name": "child", "parent": f.workspace });
@@ -650,12 +727,14 @@ mod tests {
             let done = f.call(agent(&me), method, params).await;
             assert!(went_through(&done), "{method}: {done:?}");
         }
-        // Its own words for a routine are any agent's to propose, as long as its runs gain nothing.
-        let me = f.chat(&f.workspace, "claude", Plan).await;
+        // Its runs do what an agent writes for them, in the mode they have.
         let same = json!({ "routine": routine, "file": file.replace("Nightly", "Each night") });
-        assert!(went_through(
-            &f.call(agent(&me), "routine.edit", same).await
-        ));
+        for (own, may) in [(Plan, false), (AcceptEdits, false), (Auto, true)] {
+            let me = f.chat(&f.workspace, "claude", own).await;
+            let edited = f.call(agent(&me), "routine.edit", same.clone()).await;
+            assert_eq!(went_through(&edited), may, "{own:?}: {edited:?}");
+        }
+        let me = f.chat(&f.workspace, "claude", Plan).await;
         // A chat that does not exist is said not to.
         for method in ["chat.fork", "chat.close", "chat.delete"] {
             let answer = f
@@ -771,6 +850,9 @@ mod tests {
         let allow = json!({ "type": "allow", "always": false });
         refusal(f.answers(agent(&me), &there, &allow).await);
         was_sent(f.answers(agent(&me), &in_child, &allow).await);
+        let hello = |chat: &str| json!({ "chat": chat, "text": "Fix it" });
+        refusal(f.call(agent(&me), "chat.send", hello(&there)).await);
+        was_sent(f.call(agent(&me), "chat.send", hello(&in_child)).await);
         // The mode it has there now is not known here.
         let fork = json!({ "chat": there });
         refusal(f.call(agent(&me), "chat.fork", fork.clone()).await);
@@ -809,6 +891,11 @@ mod tests {
         let backup = json!({
             "workspace": "nowhere", "worker": "vm", "epoch": 1, "backup": "b", "affected_workspaces": [],
         });
+        let merge = json!({ "workspace": "nowhere", "method": "squash", "prs": [] });
+        let share = json!({ "workspace": "nowhere", "guests": [] });
+        let file = json!({ "workspace": "nowhere", "path": "a.md", "reviewers": [] });
+        let design = json!({ "chat": "nobody", "reviewers": [] });
+        let worker = json!({ "name": "nowhere" });
         let others = [
             ("process.setup", &nowhere),
             ("workspace.archive", &nowhere),
@@ -819,6 +906,14 @@ mod tests {
             ("cloud.transfer.start", &transfer),
             ("cloud.backup.recover", &backup),
             ("workspace.open", &nowhere),
+            ("pr.merge", &merge),
+            ("workspace.share_start", &share),
+            ("workspace.share_update", &share),
+            ("files.share_start", &file),
+            ("files.share_update", &file),
+            ("design.share_start", &design),
+            ("design.share_update", &design),
+            ("worker.delete", &worker),
         ];
         for mode in [Plan, Ask, AcceptEdits] {
             let me = f.chat(&f.workspace, "codex", mode).await;

@@ -70,6 +70,23 @@ impl Store {
         )?)
     }
 
+    /// The invitations sent since `since` by the shares of owners outside `domain` (all of them
+    /// without one), to `address` when one is given.
+    pub fn outside_invitations_since(
+        &self,
+        domain: Option<&str>,
+        address: Option<&str>,
+        since: u64,
+    ) -> anyhow::Result<u32> {
+        let member = domain.map(|domain| format!("@{domain}"));
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM emails_sent WHERE kind = ?1 AND at > ?2 \
+             AND (?3 IS NULL OR SUBSTR(owner_email, -LENGTH(?3)) != ?3) AND (?4 IS NULL OR address = ?4)",
+            params![EmailKind::Invitation.name(), since as i64, member, address],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The sign-in links sent to an address since `since`.
     pub fn sign_in_links_since(&self, address: &str, since: u64) -> anyhow::Result<u32> {
         Ok(self.conn.lock().unwrap().query_row(
@@ -168,6 +185,18 @@ mod tests {
             .unwrap();
         assert_eq!(store.invitations_since("carol@x.com", 15).unwrap(), 2);
         assert_eq!(store.invitations_since("dave@x.com", 0).unwrap(), 0);
+        store
+            .log_email(EmailKind::Invitation, Some("dave@z.org"), "a@y.com", 40)
+            .unwrap();
+        let outside = |domain, to| store.outside_invitations_since(domain, to, 15).unwrap();
+        assert_eq!(outside(None, None), 3);
+        assert_eq!(outside(Some("ex.com"), None), 3, "another domain");
+        assert_eq!(
+            outside(Some("x.com"), Some("a@y.com")),
+            1,
+            "none of a member's"
+        );
+        assert_eq!(outside(None, Some("b@y.com")), 0);
         assert_eq!(store.sign_in_links_since("a@y.com", 0).unwrap(), 1);
         assert_eq!(store.sign_in_links_since("a@y.com", 25).unwrap(), 0);
     }

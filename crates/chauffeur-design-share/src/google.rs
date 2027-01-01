@@ -51,7 +51,10 @@ impl Verifier {
     pub fn new(client_ids: Vec<String>) -> Verifier {
         Verifier {
             client_ids,
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .expect("a client with a timeout"),
             keys: Mutex::new(None),
         }
     }

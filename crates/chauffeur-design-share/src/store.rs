@@ -136,6 +136,16 @@ impl Store {
             // A base from before a share could hold a markdown file.
             conn.execute_batch("ALTER TABLE shares ADD COLUMN document TEXT")?;
         }
+        for (table, count) in [("shares", ""), ("workspace_shares", workspace::COUNT_BYTES)] {
+            if !has(table, "bytes")? {
+                // A base from before what a share holds was counted: whole or not at all. The
+                // designs' files are counted by the service as it starts.
+                conn.execute_batch(&format!(
+                    "BEGIN; ALTER TABLE {table} ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0; {count} COMMIT;"
+                ))?;
+            }
+        }
+        conn.execute_batch(workspace::KEEP_BYTES)?;
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -285,6 +295,48 @@ impl Store {
         tx.execute("DELETE FROM design_questions WHERE share_id = ?1", [id])?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// What a share's files take on the disk now.
+    pub fn set_bytes(&self, id: &str, bytes: u64) -> anyhow::Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE shares SET bytes = ?2 WHERE id = ?1",
+            params![id, bytes as i64],
+        )?;
+        Ok(())
+    }
+
+    /// The open shares whose files were never counted.
+    pub fn uncounted_shares(&self) -> anyhow::Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut statement =
+            conn.prepare("SELECT id FROM shares WHERE bytes = 0 AND stopped_at IS NULL")?;
+        let ids = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
+    /// What a share of either kind holds, in bytes.
+    pub fn bytes(&self, id: &str) -> anyhow::Result<u64> {
+        let bytes: i64 = self.conn.lock().unwrap().query_row(
+            "SELECT COALESCE(SUM(bytes), 0) FROM (SELECT id, bytes FROM shares UNION ALL SELECT id, bytes FROM workspace_shares) WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        Ok(bytes as u64)
+    }
+
+    /// An owner's open shares, of either kind: how many, and what they hold together.
+    pub fn open_shares(&self, owner_email: &str) -> anyhow::Result<(u64, u64)> {
+        let (shares, bytes): (i64, i64) = self.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM ( \
+             SELECT bytes FROM shares WHERE owner_email = ?1 AND stopped_at IS NULL UNION ALL \
+             SELECT bytes FROM workspace_shares WHERE owner_email = ?1 AND stopped_at IS NULL)",
+            params![owner_email.to_lowercase()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok((shares as u64, bytes as u64))
     }
 
     pub fn touch_push(&self, id: &str, now: u64) -> anyhow::Result<()> {

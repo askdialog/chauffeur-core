@@ -8,6 +8,7 @@ use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
+use chauffeur_protocol::model::ChatKind;
 use chauffeur_protocol::sidecar::AgentBrowser;
 
 use crate::Daemon;
@@ -46,18 +47,19 @@ fn gone(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// Chauffeur's browser for a chat's agent, whatever the agent, but an exploration's (`apart`), when
-/// the user turned it on and a Chrome is found. A design chat gets it as its `headless-browser`.
-/// Without one the chat keeps the user's own browser tools, and a design chat its own
-/// `headless-browser` server.
+/// Chauffeur's browser for a chat's agent, whatever the agent, when a Chrome is found: for a design
+/// chat, which looks at its screens with it and opens no file but them, and for another once the
+/// user turned it on, but an exploration's, whose network stays GitHub's. Without one the chat keeps
+/// the user's own browser tools, and a design chat its own `headless-browser` server.
 pub fn for_chat(
     d: &Daemon,
     settings: &UserSettings,
-    apart: bool,
+    kind: ChatKind,
+    explore: bool,
     workspace_id: &str,
     chat_id: &str,
 ) -> Option<AgentBrowser> {
-    if !settings.agent_browser || apart {
+    if kind != ChatKind::Design && (explore || !settings.agent_browser) {
         return None;
     }
     let path = d.shell_env.vars().get("PATH").cloned();

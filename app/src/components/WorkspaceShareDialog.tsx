@@ -303,8 +303,10 @@ export function WorkspaceShareDialog({ workspace, onClose }: { workspace: Worksp
         </div>
       )}
       <p className="text-[11.5px] text-faint">
-        Guests sign in as the address you named and follow the shared chats live, with the workspace’s notes; never its terminals, diff or files. A
-        recipient can import an independent copy of the conversations and notes into Chauffeur. A suggestion comes to you above the chat's composer: you send it, edit it or dismiss it. <Kbd>⏎</Kbd> adds an address.
+        Guests sign in as the address you named and follow the shared chats live, with the workspace’s notes: everything said, and what the agents run and read, with
+        the start of each result, code included. Passwords and keys that Chauffeur recognizes are hidden; it cannot recognize them all. Your terminals and the Diff and Files tabs are
+        not shared. A recipient can import an independent copy of the conversations and notes into Chauffeur. A suggestion comes to you above the chat's composer: you send it, edit it
+        or dismiss it. <Kbd>⏎</Kbd> adds an address.
       </p>
     </div>
   );

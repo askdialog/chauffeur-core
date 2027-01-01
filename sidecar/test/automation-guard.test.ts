@@ -26,6 +26,7 @@ describe("the guard of a routine's run", () => {
       "gh pr list --search 'is:open'",
       "gh issue create --title 'Flaky test'",
       "gh api repos/acme/web/pulls/12",
+      "gh api \"repos/$repo/pulls\"",
       "gh api -X POST repos/acme/web/issues -f title=x",
       "gh api -X POST repos/acme/web/pulls/12/comments -f body='see /merges and /git/refs'",
       "gh api repos/acme/web/pulls/12/reviews -f event=COMMENT",
@@ -34,6 +35,13 @@ describe("the guard of a routine's run", () => {
       "glab mr note 3 -m hi",
       "glab api -X POST projects/1/merge_requests/3/notes -f body=x",
       "chauffeur worktree add --repo web",
+      "gh run rerun 12 --failed",
+      "gh release view v1",
+      "gh workflow list",
+      "gh repo clone acme/api",
+      "gh auth token",
+      "$PYTHON manage.py release create",
+      "git -c push.autoSetupRemote=true status",
       "bun test && cargo test",
       "echo 'git push' > notes.txt",
       "node -e 'const rows = []; rows.push(\"https://github.com/acme/web\")'",
@@ -65,6 +73,7 @@ describe("the guard of a routine's run", () => {
       "echo HEAD | xargs git push origin",
       "python3 -c 'import subprocess; subprocess.run([\"git\", \"-C\", \"web\", \"push\"])'",
       "curl -X POST https://api.github.com/repos/acme/web/pulls -d @pr.json",
+      "curl -K request.conf https://api.github.com/repos/acme/web",
     ]) {
       expect([command, refusal(command)]).toEqual([command, PROPOSE_DENIAL]);
     }
@@ -78,11 +87,13 @@ describe("the guard of a routine's run", () => {
       "gh api graphql --field=query=@open.graphql",
       "cd web && gh api graphql --input open.json",
       "glab api graphql --input=open.json",
+      "cat open.json | gh api graphql --input -",
+      "gh api graphql -F query=@- < open.graphql",
     ]) {
       expect([command, refusal(command, () => [{ path: "README.md", removed: 0 }])]).toEqual([command, FILE_QUERY_DENIAL]);
     }
     expect(refusal("gh api graphql -F query=@q.graphql && gh pr merge 12")).toBe(MERGE_DENIAL);
-    for (const command of ["gh api graphql -f query='query { viewer { login } }' --input -", "gh api repos/acme/web/issues --input issue.json", "gh issue create --body 'query=@x'"]) {
+    for (const command of ["gh api graphql -f query='query { viewer { login } }' --input -", "gh api graphql -f query='{ search(query: \"created:<2026-01-01\") { issueCount } }'", "gh api repos/acme/web/issues --input issue.json", "gh issue create --body 'query=@x'"]) {
       expect([command, refusal(command)]).toEqual([command, undefined]);
     }
   });
@@ -90,8 +101,10 @@ describe("the guard of a routine's run", () => {
   test("leaves merges and base branches to the user, whatever the change", () => {
     const docs = () => [{ path: "README.md", removed: 0 }];
     const graphql = "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'";
+    const hidden = ["g=gh; $g pr merge 12", "g=git; $g push origin HEAD:main", "gh alias set m 'pr merge' && gh m 12", "gh m 12", "git -c alias.p=push p origin HEAD", "git push origin HEAD:heads/main"];
+    const others = ["gh workflow run deploy.yml", "gh release create v1", "gh extension exec ship", "gh secret set KEY", "gh repo delete acme/web", "glab ci run", "glab release create v1"];
     const api = ["gh api -X PUT repos/acme/web/pulls/12/merge", "gh api -X POST repos/acme/web/merges -f base=main", "glab api -X PUT projects/1/merge_requests/3/merge", "curl -X PUT https://api.github.com/repos/acme/web/pulls/12/merge", "curl -sXPUT https://api.github.com/repos/acme/web/pulls/12/merge", graphql];
-    for (const command of ["gh pr merge 12 --squash", "glab mr merge 3", "chauffeur merge w", "git push origin main", "git push origin HEAD:release", "git push --all", "git send-pack origin main", "git send-pack --force origin HEAD:refs/heads/main", ...api]) {
+    for (const command of ["gh pr merge 12 --squash", "glab mr merge 3", "chauffeur merge w", "git push origin main", "git push origin HEAD:release", "git push --all", "git send-pack origin main", "git send-pack --force origin HEAD:refs/heads/main", ...hidden, ...others, ...api]) {
       expect([command, refusal(command, docs)]).toEqual([command, MERGE_DENIAL]);
     }
   });
@@ -136,12 +149,17 @@ describe("the guard of a routine's run", () => {
     for (const tool of ["mcp__github__create_pull_request", "mcp__github__push_files", "mcp__github__create_or_update_file", "mcp__gitlab__create_merge_request"]) {
       expect([tool, automationToolRefusal(tool, guard)]).toEqual([tool, PROPOSE_DENIAL]);
     }
+    // On a forge's own server, what neither reads nor talks sends something out, whatever its name.
+    for (const tool of ["mcp__github__commit_files", "mcp__github__create_branch", "mcp__gitlab__accept_merge_request", "mcp__claude_ai_GitHub__delete_file"]) {
+      expect([tool, automationToolRefusal(tool, guard)]).toEqual([tool, PROPOSE_DENIAL]);
+    }
+    for (const tool of ["mcp__gh__pulls_merge", "mcp__github__run_workflow", "mcp__github__actions_run_trigger", "mcp__github-work__create_release"]) expect([tool, automationToolRefusal(tool, guard)]).toEqual([tool, MERGE_DENIAL]);
     for (const tool of ["mcp__github__merge_pull_request", "mcp__claude_ai_Linear__MergePullRequest", "mcp__claude_ai_Linear__EnablePullRequestAutoMerge"]) {
       expect([tool, automationToolRefusal(tool, guard) !== undefined]).toEqual([tool, true]);
     }
-    for (const tool of ["Bash", "mcp__chauffeur__propose_change", "mcp__slack__send_message", "mcp__linear__create_issue", "mcp__github__get_pull_request", "mcp__github__create_pull_request_review", "mcp__linear__PostPullRequestComment",
+    for (const tool of ["Bash", "mcp__chauffeur__propose_change", "mcp__slack__send_message", "mcp__linear__create_issue", "mcp__github__get_pull_request", "mcp__github__create_pull_request_review", "mcp__github__list_commits", "mcp__github__create_issue", "mcp__github__add_labels", "mcp__github__rerun_failed_jobs", "mcp__github__pull_request_read", "mcp__github__actions_list", "mcp__github__issue_write", "mcp__digits__create_branch", "mcp__acme_git_metrics__record_build", "mcp__linear__CreateRelease", "mcp__linear__PostPullRequestComment",
       // The plural reads: Codex and Vibe do not say which tools their servers mark read-only.
-      "mcp__forge__open_pull_requests", "mcp__gitlab__list_open_merge_requests", "mcp__gitlab__list_merge_requests", "mcp__linear__ListMergedPullRequests"]) {
+      "mcp__forge__open_pull_requests", "mcp__github__open_pull_requests", "mcp__gitlab__list_open_merge_requests", "mcp__gitlab__list_merge_requests", "mcp__linear__ListMergedPullRequests"]) {
       expect([tool, automationToolRefusal(tool, guard)]).toEqual([tool, undefined]);
     }
     expect(automationToolRefusal("mcp__github__create_pull_request", guard, true)).toBeUndefined();

@@ -21,8 +21,9 @@ export function threadsOf(comments: readonly DesignComment[]): Thread[] {
 
 export type Counts = { open: number; resolved: number; unsent: number };
 
-/** Open and resolved threads, and the comments (threads and replies) not sent to the agent yet. */
+/** Open and resolved threads, and the comments of the open ones (threads and replies) that "Send" sends: those the agent did not get yet. */
 export function counts(comments: readonly DesignComment[]): Counts {
+  const closed = new Set(comments.filter((c) => c.resolved).map((c) => c.id));
   let open = 0;
   let resolved = 0;
   let unsent = 0;
@@ -31,7 +32,7 @@ export function counts(comments: readonly DesignComment[]): Counts {
       if (c.resolved) resolved += 1;
       else open += 1;
     }
-    if (!c.sent) unsent += 1;
+    if (!c.sent && !closed.has(c.reply_to ?? c.id)) unsent += 1;
   }
   return { open, resolved, unsent };
 }

@@ -7,7 +7,8 @@
 //! app asks before that if agents work.
 //!
 //! The checksum tells a broken download; who made an update is told by its signature. An app signed
-//! by a team is replaced only by one Apple's chain ties to that same team.
+//! by a team is replaced only by one Apple's chain ties to that same team, and that is the version
+//! announced: an older one of theirs is not taken for new.
 //!
 //! A daemon run from anything but an app bundle (a build from source, scripts/install.sh) never
 //! looks, nor does a build without a release repository. No `gh` or no network leaves a line in the
@@ -49,6 +50,8 @@ const BUNDLE_OVERRIDE: &str = "CHAUFFEUR_APP_BUNDLE";
 pub struct Updates {
     /// The app bundle this daemon belongs to, replaced by an update; `None` never updates.
     bundle: Option<PathBuf>,
+    /// The version that took its place, until the app restarts on it.
+    installed: Mutex<Option<String>>,
     status: Mutex<UpdateStatus>,
 }
 
@@ -63,6 +66,7 @@ impl Updates {
         };
         Updates {
             bundle,
+            installed: Mutex::new(None),
             status: Mutex::new(UpdateStatus {
                 current: env!("CARGO_PKG_VERSION").to_string(),
                 releases_url: release_repo()
@@ -108,11 +112,29 @@ impl Updates {
         };
         self.set(|status| {
             status.check_error = None;
-            // The installed version stays the one shown until the app restarts on it.
-            if status.phase == UpdatePhase::Installed {
+            // The version on its way is the one shown until it is there, or could not be.
+            if matches!(
+                status.phase,
+                UpdatePhase::Downloading | UpdatePhase::Installing
+            ) {
                 return;
             }
-            let newer = latest.filter(|version| newer_than(version, &status.current));
+            // So is the one installed until the app restarts on it, or until a newer one is there
+            // to install over it.
+            let installed = self.installed.lock().unwrap().clone();
+            let here = installed.as_deref().unwrap_or(&status.current);
+            let newer = latest.filter(|version| newer_than(version, here));
+            match (&newer, installed) {
+                (None, Some(installed)) => {
+                    status.phase = UpdatePhase::Installed;
+                    status.available = Some(installed);
+                    return;
+                }
+                (Some(_), Some(_)) if status.phase == UpdatePhase::Installed => {
+                    status.phase = UpdatePhase::Idle;
+                }
+                _ => {}
+            }
             if newer != status.available {
                 tracing::info!(available = ?newer, "chauffeur update");
             }
@@ -163,13 +185,19 @@ impl Updates {
             let installed = team_of(&bundle).and_then(|team| {
                 let dmg = download(&env, &repo, &version, &dir)?;
                 updates.set(|status| status.phase = UpdatePhase::Installing);
-                install_image(&dmg, &dir.join("mnt"), &bundle, team.as_deref())
+                let by = team.as_deref().map(|team| (team, version.as_str()));
+                install_image(&dmg, &dir.join("mnt"), &bundle, by)
             });
             let _ = std::fs::remove_dir_all(&dir);
             match installed {
                 Ok(()) => {
                     tracing::info!(%version, bundle = %bundle.display(), "chauffeur updated");
-                    updates.set(|status| status.phase = UpdatePhase::Installed);
+                    *updates.installed.lock().unwrap() = Some(version.clone());
+                    updates.set(|status| {
+                        status.phase = UpdatePhase::Installed;
+                        // Another may have been published during the download.
+                        status.available = Some(version);
+                    });
                 }
                 Err(error) => {
                     let error = format!("{error:#}");
@@ -465,6 +493,24 @@ fn ensure_signed_by(team: &str, app: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Refuses an app that says another version than the one announced: signed by the same team, an old
+/// Chauffeur would bring back what was fixed since.
+fn ensure_version(version: &str, app: &Path) -> anyhow::Result<()> {
+    let said = run(
+        Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :CFBundleShortVersionString"])
+            .arg(app.join("Contents/Info.plist")),
+        "reading the new app's version",
+    )?;
+    let said = String::from_utf8_lossy(&said);
+    ensure!(
+        said.trim() == version,
+        "the new version's disk image holds Chauffeur {} instead of {version}, so it was not installed",
+        said.trim()
+    );
+    Ok(())
+}
+
 /// Apple's chain, whoever it ends with, and a certificate of that team at its end: how a team's
 /// programs are told from every other.
 fn requirement_of(team: &str) -> String {
@@ -523,14 +569,14 @@ fn remove_replaced(bundle: &Path) {
     }
 }
 
-/// Mounts the disk image at `mount` and puts its Chauffeur.app in place of `bundle`, signed by
-/// `team` when the one it replaces is. The new app is copied beside the old one first, so that a
-/// failure leaves the old one as it was.
+/// Mounts the disk image at `mount` and puts its Chauffeur.app in place of `bundle`: when a team
+/// signed the one it replaces, `by` names that team and the version it must be. The new app is
+/// copied beside the old one first, so that a failure leaves the old one as it was.
 fn install_image(
     dmg: &Path,
     mount: &Path,
     bundle: &Path,
-    team: Option<&str>,
+    by: Option<(&str, &str)>,
 ) -> anyhow::Result<()> {
     std::fs::create_dir_all(mount)?;
     run(
@@ -568,9 +614,11 @@ fn install_image(
         &format!("copying the new app into {}", parent.display()),
     )?;
     // The copy is what gets installed: it is what must be signed.
-    match team {
-        Some(team) => {
-            if let Err(error) = ensure_signed_by(team, &staged) {
+    match by {
+        Some((team, version)) => {
+            let checked =
+                ensure_signed_by(team, &staged).and_then(|()| ensure_version(version, &staged));
+            if let Err(error) = checked {
                 let _ = std::fs::remove_dir_all(&staged);
                 return Err(error);
             }
@@ -751,6 +799,7 @@ mod tests {
     async fn a_look_that_fails_says_why_until_github_answers_and_the_version_found_before_stands() {
         let updates = Updates {
             bundle: None,
+            installed: Mutex::new(None),
             status: Mutex::new(UpdateStatus {
                 current: "0.9.0".into(),
                 ..Default::default()
@@ -780,6 +829,52 @@ mod tests {
         updates.looked(Ok(Some("0.9.0".into())));
         let status = updates.status();
         assert_eq!((status.available, status.check_error), (None, None));
+    }
+
+    #[test]
+    fn a_version_installed_waits_for_the_restart_unless_a_newer_one_comes() {
+        let updates = Updates {
+            bundle: None,
+            installed: Mutex::new(Some("0.10.0".into())),
+            status: Mutex::new(UpdateStatus {
+                current: "0.9.0".into(),
+                available: Some("0.10.0".into()),
+                phase: UpdatePhase::Installed,
+                ..Default::default()
+            }),
+        };
+        let after = |latest: Option<&str>| {
+            updates.looked(Ok(latest.map(str::to_string)));
+            let status = updates.status();
+            (status.phase, status.available.unwrap())
+        };
+        // The same, one taken back, and none at all: the installed one still waits.
+        for latest in [Some("0.10.0"), Some("0.9.1"), None] {
+            assert_eq!(after(latest), (UpdatePhase::Installed, "0.10.0".into()));
+        }
+        assert_eq!(after(Some("0.11.0")), (UpdatePhase::Idle, "0.11.0".into()));
+        // Taken back while it comes, it still ends as it ends; then the one on the disk waits again.
+        for (phase, then) in [
+            (UpdatePhase::Downloading, UpdatePhase::Downloading),
+            (UpdatePhase::Installing, UpdatePhase::Installing),
+            (UpdatePhase::Failed, UpdatePhase::Installed),
+        ] {
+            updates.set(|status| {
+                status.phase = phase;
+                status.available = Some("0.11.0".into());
+            });
+            let shown = match then {
+                UpdatePhase::Installed => "0.10.0",
+                _ => "0.11.0",
+            };
+            assert_eq!(after(Some("0.10.0")), (then, shown.into()));
+        }
+        updates.set(|status| status.phase = UpdatePhase::Failed);
+        assert_eq!(
+            after(Some("0.11.0")),
+            (UpdatePhase::Failed, "0.11.0".into()),
+            "one that failed says so for as long as it is offered"
+        );
     }
 
     #[test]
@@ -846,6 +941,23 @@ mod tests {
         }
     }
 
+    /// Makes `dmg` of what `stage` holds. A busy macOS refuses one now and then.
+    #[cfg(target_os = "macos")]
+    fn image_of(stage: &Path, dmg: &Path) {
+        let create = || {
+            let mut hdiutil = Command::new("/usr/bin/hdiutil");
+            hdiutil.args(["create", "-ov", "-format", "UDZO", "-srcfolder"]);
+            run(hdiutil.arg(stage).arg(dmg), "hdiutil create")
+        };
+        let made = (0..4).any(|again| {
+            std::thread::sleep(Duration::from_secs(again));
+            create().is_ok()
+        });
+        if !made {
+            create().unwrap();
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn the_app_of_the_disk_image_replaces_the_installed_one() {
@@ -857,14 +969,7 @@ mod tests {
         std::fs::write(macos.join("chauffeurd"), "new daemon").unwrap();
         std::os::unix::fs::symlink("/Applications", stage.join("Applications")).unwrap();
         let dmg = root.join("Chauffeur-0.10.0.dmg");
-        run(
-            Command::new("/usr/bin/hdiutil")
-                .args(["create", "-quiet", "-format", "UDZO", "-srcfolder"])
-                .arg(&stage)
-                .arg(&dmg),
-            "hdiutil create",
-        )
-        .unwrap();
+        image_of(&stage, &dmg);
 
         let applications = root.join("Applications");
         let installed = applications.join("Chauffeur.app/Contents/MacOS");
@@ -944,7 +1049,7 @@ mod tests {
         std::fs::write(app.join("Contents/MacOS/chauffeurd"), daemon).unwrap();
         std::fs::write(
             app.join("Contents/Info.plist"),
-            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>chauffeurd</string><key>CFBundleIdentifier</key><string>test.chauffeur</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>"#,
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>chauffeurd</string><key>CFBundleIdentifier</key><string>test.chauffeur</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>0.10.0</string></dict></plist>"#,
         )
         .unwrap();
         app
@@ -974,16 +1079,10 @@ mod tests {
                 sign_ad_hoc(&new);
             }
             let dmg = root.join(format!("{ad_hoc}.dmg"));
-            run(
-                Command::new("/usr/bin/hdiutil")
-                    .args(["create", "-quiet", "-format", "UDZO", "-srcfolder"])
-                    .arg(&stage)
-                    .arg(&dmg),
-                "hdiutil create",
-            )
-            .unwrap();
+            image_of(&stage, &dmg);
             let mount = root.join("mnt");
-            let refused = install_image(&dmg, &mount, &installed, Some("ABCDE12345"));
+            let by = Some(("ABCDE12345", "0.10.0"));
+            let refused = install_image(&dmg, &mount, &installed, by);
             let refused = format!("{:#}", refused.expect_err("nobody vouches for it"));
             assert!(refused.contains("not signed by the maker"), "{refused}");
             assert_eq!(
@@ -1001,6 +1100,24 @@ mod tests {
             );
             assert!(!mount.join("Chauffeur.app").exists(), "detached");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_update_is_the_version_it_was_announced_as() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app_in(root.path(), "daemon");
+        ensure_version("0.10.0", &app).unwrap();
+        let older = format!("{:#}", ensure_version("0.11.0", &app).unwrap_err());
+        assert!(
+            older.contains("holds Chauffeur 0.10.0 instead of 0.11.0"),
+            "{older}"
+        );
+        std::fs::remove_file(app.join("Contents/Info.plist")).unwrap();
+        assert!(
+            ensure_version("0.10.0", &app).is_err(),
+            "one that does not say"
+        );
     }
 
     #[cfg(target_os = "macos")]

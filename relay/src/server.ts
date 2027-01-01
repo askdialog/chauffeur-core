@@ -318,11 +318,12 @@ export function startRelay(options: RelayOptions) {
         if (!options.voice) return new Response("Voice unavailable", { status: 503, headers });
         const { account } = room;
         const budget = room.voice ??= { minute: new Tally(MINUTE), inflight: false };
-        if (budget.inflight || budget.minute.used >= 6 || voiceMinute.used >= 60 || voicePending.size >= 4 ||
+        // Everyone's minute counts the tokens given: requests the provider refuses keep nobody else waiting.
+        if (budget.inflight || budget.minute.used >= 6 || voiceMinute.used + voicePending.size >= 60 || voicePending.size >= 4 ||
             (account && account.voice.minute.used >= limits.voicePerMinute)) return refuse(429, "voice_busy", 60);
         if (account && account.voice.day.used >= limits.voicePerDay) return refuse(429, "voice_day", account.voice.day.startsAgainIn);
         if (voiceDay.used >= voicePerDay) return refuse(503, "voice_budget", voiceDay.startsAgainIn);
-        budget.minute.add(); voiceMinute.add(); account?.voice.minute.add(); budget.inflight = true;
+        budget.minute.add(); account?.voice.minute.add(); budget.inflight = true;
         const controller = new AbortController();
         voicePending.add(controller);
         const timeout = setTimeout(() => controller.abort(), voiceTimeout);
@@ -332,7 +333,7 @@ export function startRelay(options: RelayOptions) {
           const token = await Promise.race([options.voice(controller.signal), cancelled]);
           if (!authorized()) return new Response("Unauthorized", { status: 401, headers });
           if (!connected()) return new Response("Reconnect the phone and Mac before dictating", { status: 409, headers });
-          voiceDay.add(); account?.voice.day.add(); done.voiceSessions++;
+          voiceMinute.add(); voiceDay.add(); account?.voice.day.add(); done.voiceSessions++;
           return new Response(token, { headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
         } catch (error) {
           if (error instanceof VoiceBudgetSpent) return refuse(503, "voice_budget");

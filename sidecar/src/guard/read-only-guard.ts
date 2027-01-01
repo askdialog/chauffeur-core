@@ -130,6 +130,8 @@ const GH_READS: Record<string, Set<string>> = {
   project: new Set(["list", "view", "field-list", "item-list"]),
   ruleset: new Set(["list", "view", "check"]),
 };
+/** `gh`'s other groups, which only read. Any other word is an alias or an extension: nobody can tell what it runs. */
+const GH_OTHERS = new Set(["api", "attestation", "browse", "completion", "copilot", "discussion", "help", "licenses", "org", "preview", "reference", "search", "skill", "status", "telemetry", "version"]);
 /** `gh <group> <verb> <sub>` that write. */
 const GH_NESTED_WRITES: Record<string, Set<string>> = {
   "repo deploy-key": new Set(["add", "delete"]),
@@ -239,7 +241,7 @@ function basename(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
-function gitWrites(all: string[]): boolean {
+export function gitWrites(all: string[]): boolean {
   if (gitConfigOverrides(all).some((key) => CONFIG_REROUTES.test(key))) return true;
   const { name, args } = gitSubcommand(all);
   if (name === undefined) return false;
@@ -305,7 +307,7 @@ function gitWrites(all: string[]): boolean {
 }
 
 /** The `-c key=value` and `--config-env=key=VAR` overrides before git's subcommand. */
-function gitConfigOverrides(args: string[]): string[] {
+export function gitConfigOverrides(args: string[]): string[] {
   const overrides: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] as string;
@@ -344,11 +346,21 @@ export function forgeWords(program: string, args: string[]): string[] {
   return positionalsOf(args, [...(program === "gh" ? GH_OPTIONS_WITH_VALUE : GLAB_OPTIONS_WITH_VALUE)]).filter((a) => a !== "-");
 }
 
+/** Whether a word is one of the forge's own groups; `glab`'s are not all told here. */
+export function isForgeGroup(program: string, group: string): boolean {
+  const groups = program === "gh" ? [GH_WRITES, GH_READS] : [GLAB_WRITES, GLAB_READS];
+  return groups.some((known) => Object.hasOwn(known, group)) || (program === "gh" ? GH_OTHERS.has(group) : group === "api");
+}
+
+/** Whether a variable hides which verb runs: in the path of an API call (`repos/$repo/pulls`), its method says it still. */
+const hidesWhich = (group: string, verb: string | undefined): boolean => (group === "api" ? verb?.startsWith("$") : verb?.includes("$")) ?? false;
+
 function ghWrites(args: string[], command: string): boolean {
   const [group, verb, sub] = forgeWords("gh", args);
   if (group === undefined) return false;
-  if (group.includes("$") || verb?.includes("$")) return true;
-  if (group === "api") return ghApiWrites(args, verb, command);
+  if (group.includes("$") || !isForgeGroup("gh", group)) return true;
+  if (hidesWhich(group, verb)) return true;
+  if (group === "api") return ghApiWrites("gh", args, verb, command);
   if (verb === undefined) return false;
   if (GH_WRITES[group]?.has(verb)) return true;
   const reads = GH_READS[group];
@@ -359,19 +371,31 @@ function ghWrites(args: string[], command: string): boolean {
 function glabWrites(args: string[], command: string): boolean {
   const [group, verb] = forgeWords("glab", args);
   if (group === undefined) return false;
-  if (group.includes("$") || verb?.includes("$")) return true;
+  if (group.includes("$") || hidesWhich(group, verb)) return true;
   // The same REST and GraphQL rules as `gh api`.
-  if (group === "api") return ghApiWrites(args, verb, command);
+  if (group === "api") return ghApiWrites("glab", args, verb, command);
   if (verb === undefined) return false;
   if (GLAB_WRITES[group]?.has(verb)) return true;
   const reads = GLAB_READS[group];
   return reads !== undefined && !reads.has(verb);
 }
 
-function ghApiWrites(args: string[], endpoint: string | undefined, command: string): boolean {
-  // GraphQL always posts: a mutation is the write. The query may come from a file or a heredoc, so
-  // the whole command line is searched, best effort.
-  if (endpoint === "graphql") return /\bmutation\b/i.test(command);
+/** A GraphQL query the command line does not show: in a file (`-F query=@file`, `--input file`), or a file as standard input. */
+export function hidesQuery({ program, args }: SimpleCommand, command: string): boolean {
+  if ((program !== "gh" && program !== "glab") || forgeWords(program, args).slice(0, 2).join(" ") !== "api graphql") return false;
+  const inFile = args.some((arg, i) => /^((-F|--field=)?query=@|--input=)(?!-$)/.test(arg) || (arg === "--input" && args[i + 1] !== "-"));
+  const onInput = args.some((arg, i) => /(query=@|--input=)-$/.test(arg) || (arg === "--input" && args[i + 1] === "-"));
+  return inFile || (onInput && FILE_AS_INPUT.test(command.replace(HEREDOC, "")));
+}
+/** What a heredoc gives is in the command line already. */
+const HEREDOC = /<<-?\s*(["']?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\b/g;
+/** `cat file | gh api graphql …`, `gh api graphql … < file`. */
+const FILE_AS_INPUT = /\b(cat|head|tail|sed)\s[^|;&]*\|\s*(gh|glab)\s+api\s+graphql\b|\bapi\s+graphql\b[^|;&]*[^<]<\s*[^<&(\s]/;
+
+function ghApiWrites(program: string, args: string[], endpoint: string | undefined, command: string): boolean {
+  // GraphQL always posts: a mutation is the write. The query may come from a heredoc, so the whole
+  // command line is searched, best effort; one it does not show may be a mutation.
+  if (endpoint === "graphql") return /\bmutation\b/i.test(command) || hidesQuery({ program, args } as SimpleCommand, command);
   // REST reads unless told to send: a method other than GET or HEAD, or fields (which imply POST).
   const method = optionValue(args, "-X", "--method");
   if (method !== undefined) return !["GET", "HEAD"].includes(method.toUpperCase());

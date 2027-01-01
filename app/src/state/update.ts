@@ -3,7 +3,7 @@
 // `lib/update.ts`.
 
 import type { PowerState, UpdateStatus } from "@chauffeur/protocol";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import { relaunchApp } from "@/lib/native";
 import { errorMessage } from "@/lib/rpc";
@@ -14,6 +14,8 @@ import { client, toast, useApp } from "./app";
 const POLL_MS = 60_000;
 const FOLLOW_MS = 1_000;
 const CHECK_AGAIN_MS = 60_000;
+/** How long a daemon that started again on the way may take to find the version it lost. */
+const FOUND_AGAIN_MS = 120_000;
 /** How often the agents are read while a restart waits until none works. */
 const IDLE_POLL_MS = 3_000;
 
@@ -33,6 +35,16 @@ let lastCheck = 0;
 /** Set once the app is being reopened, so that it is asked once. */
 let relaunching = false;
 
+/** Downloads and installs the version offered; without it, the planned restart has nothing to wait for. */
+export async function installUpdate() {
+  try {
+    set({ status: await client.call("update.install", {}) });
+  } catch (error) {
+    set({ plan: null });
+    toast(`Could not update Chauffeur: ${errorMessage(error)}`, "error");
+  }
+}
+
 function restart() {
   if (relaunching) return;
   relaunching = true;
@@ -48,6 +60,7 @@ export function useFollowUpdate() {
   const connected = useApp((s) => s.connection.status === "open");
   const phase = useUpdate((s) => s.status?.phase);
   const plan = useUpdate((s) => s.plan);
+  const available = useUpdate((s) => s.status?.available);
 
   useEffect(() => {
     if (!connected) return;
@@ -71,6 +84,23 @@ export function useFollowUpdate() {
       window.removeEventListener("focus", check);
     };
   }, [connected, phase]);
+
+  // What the restart waited for is no more: a newer version came out meanwhile, or the daemon started again
+  // on the way. The one offered now is the one to restart on.
+  const began = useRef(false);
+  useEffect(() => {
+    const idle = phase === undefined || phase === "idle";
+    if (!plan) began.current = false;
+    else if (!idle) began.current = true;
+    else if (began.current && available) {
+      began.current = false;
+      void installUpdate();
+    } else if (began.current) {
+      // None to install: the daemon started again on it, say. The plan is not for the next one.
+      const over = setTimeout(() => set({ plan: null }), FOUND_AGAIN_MS);
+      return () => clearTimeout(over);
+    }
+  }, [plan, phase, available]);
 
   // Once installed, the planned restart happens: at once, or when a read of the agents finds none
   // working. A failed installation drops the plan: the user chooses again under the error.

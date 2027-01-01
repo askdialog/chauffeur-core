@@ -396,7 +396,7 @@ impl Search {
         folder
             .ancestors()
             .find_map(|at| assumed.get(at).copied())
-            .or_else(|| crate::cloud_transfer::free_bytes(folder))
+            .or_else(|| chauffeur_design::free_bytes(folder))
             .unwrap_or(u64::MAX)
     }
 

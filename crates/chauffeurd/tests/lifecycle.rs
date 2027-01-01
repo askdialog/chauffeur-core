@@ -20179,6 +20179,125 @@ async fn the_share_service_s_limits_reach_the_owner_in_its_own_words() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_screen_under_a_new_name_is_sent_before_the_old_one_goes_but_for_want_of_room() {
+    use axum::http::{Method, StatusCode};
+    use axum::response::IntoResponse;
+    use chauffeur_design_share::{Auth, Config, Service, data_paths, store::Store};
+    use chauffeur_protocol::client::ShareStartParams;
+    use chauffeur_protocol::model::ChatKind;
+
+    let service_dir = tempfile::tempdir().unwrap();
+    let (db, files) = data_paths(service_dir.path());
+    let service = Service::new(
+        Store::open(&db).unwrap(),
+        files,
+        Auth::InsecureDev,
+        Config {
+            public_url: "https://design.example".into(),
+            workspace_url: None,
+            cookie_domain: None,
+            member_domain: Some("example.com".into()),
+            site_url: None,
+            session_key: None,
+            web_client_id: None,
+            web_dir: None,
+            secure_cookies: false,
+            mailer: chauffeur_design_share::mail::Mailer::Off,
+        },
+    );
+    // What it is asked of its files, and what it refuses: once, or a file of that name each time.
+    let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let refusal: Arc<std::sync::Mutex<Option<(Method, StatusCode)>>> = Arc::default();
+    let (seen, refused) = (asked.clone(), refusal.clone());
+    let answer = move |request: axum::extract::Request, next: axum::middleware::Next| {
+        let (seen, refused) = (seen.clone(), refused.clone());
+        async move {
+            let path = request.uri().path().to_string();
+            if let Some((_, file)) = path.split_once("/files/") {
+                let method = request.method().clone();
+                seen.lock().unwrap().push(format!("{method} {file}"));
+                let now = refused.lock().unwrap().take_if(|(of, _)| *of == method);
+                if let Some((_, status)) = now {
+                    return status.into_response();
+                }
+                if method == Method::PUT && file == "cursed.html" {
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+            }
+            next.run(request).await
+        }
+    };
+    let router = service.router().layer(axum::middleware::from_fn(answer));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let f = fixture_with(
+        64580,
+        &format!(
+            "[design_share]\nurl = \"{base}/\"\n\n[office]\ndev_email = \"alice@example.com\"\n"
+        ),
+    );
+    let d = &f.daemon;
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams::default())
+        .await
+        .unwrap()
+        .workspace;
+    let chat = d
+        .chats
+        .create(CreateChatParams {
+            workspace: ws.id.clone(),
+            kind: Some(ChatKind::Design),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let dir = PathBuf::from(&ws.path)
+        .join(".chauffeur/designs")
+        .join(&chat.id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cart.html"), "<p>Cart</p>").unwrap();
+    let is_asked = async |expected: &[&str]| {
+        let all = tokio::time::timeout(Duration::from_secs(20), async {
+            while asked.lock().unwrap().len() < expected.len() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        let _ = all.await;
+        assert_eq!(std::mem::take(&mut *asked.lock().unwrap()), expected);
+    };
+
+    let share = ShareStartParams {
+        chat: chat.id.clone(),
+        reviewers: vec!["bob@example.com".into()],
+        team: None,
+    };
+    d.shares.start(&share).await.unwrap();
+    is_asked(&["PUT cart.html"]).await;
+    std::fs::rename(dir.join("cart.html"), dir.join("basket.html")).unwrap();
+    is_asked(&["PUT basket.html", "DELETE cart.html"]).await;
+    let refuse = |method, status| *refusal.lock().unwrap() = Some((method, status));
+    refuse(Method::PUT, StatusCode::INSUFFICIENT_STORAGE);
+    std::fs::rename(dir.join("basket.html"), dir.join("bag.html")).unwrap();
+    is_asked(&["PUT bag.html", "DELETE basket.html", "PUT bag.html"]).await;
+    // One that could not be sent leaves the old one there, and both are tried again.
+    refuse(Method::PUT, StatusCode::SERVICE_UNAVAILABLE);
+    std::fs::rename(dir.join("bag.html"), dir.join("order.html")).unwrap();
+    is_asked(&["PUT order.html", "PUT order.html", "DELETE bag.html"]).await;
+    // So is a removal that did not go through.
+    refuse(Method::DELETE, StatusCode::BAD_GATEWAY);
+    std::fs::rename(dir.join("order.html"), dir.join("paid.html")).unwrap();
+    let again = ["PUT paid.html", "DELETE order.html", "DELETE order.html"];
+    is_asked(&again).await;
+    // But one that never goes through holds the old one for a moment only.
+    std::fs::rename(dir.join("paid.html"), dir.join("cursed.html")).unwrap();
+    let mut tries = vec!["PUT cursed.html"; 6];
+    tries.push("DELETE paid.html");
+    is_asked(&tries).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_imported_design_comes_without_instructions_for_its_agent() {
     use chauffeur_design_share::{Auth, Config, Service, data_paths, store::Store};
     use chauffeur_protocol::client::{DesignImportParams, WorkspaceDesign};
@@ -28964,14 +29083,14 @@ async fn guarded(d: &Arc<Daemon>, chat: &str) -> Option<bool> {
 /// A call as whoever makes it, and the id its result gives at `id`.
 async fn called(
     d: &Arc<Daemon>,
-    access: chauffeur_protocol::access::Access,
+    caller: impl Into<chauffeurd::rpc::Caller>,
     method: &str,
     params: serde_json::Value,
     id: &str,
 ) -> String {
     let call = serde_json::json!({ "method": method, "params": params });
     let call = serde_json::from_value(call).unwrap();
-    let answer = Box::pin(chauffeurd::rpc::handle_from(d, access, call)).await;
+    let answer = Box::pin(chauffeurd::rpc::handle_from(d, caller, call)).await;
     answer
         .unwrap()
         .pointer(id)
@@ -29164,6 +29283,7 @@ async fn an_automation_reaches_the_phone_without_its_instructions() {
 async fn only_the_user_says_yes_to_what_a_run_proposes() {
     use chauffeur_protocol::access::Access;
     use chauffeur_protocol::sidecar::ToolDelegateParams;
+    use chauffeurd::rpc::Caller;
     use chauffeurd::{proposals, routines};
     let f = fixture(49830);
     let d = &f.daemon;
@@ -29174,23 +29294,27 @@ async fn only_the_user_says_yes_to_what_a_run_proposes() {
             .unwrap()
             .chat_id
     };
-    let says = async |access: Access, chat: &str, text: &str| {
+    let says = async |caller: Caller, chat: &str, text: &str| {
         let params = serde_json::json!({ "chat": chat, "text": text });
-        called(d, access, "chat.send", params, "/id").await
+        called(d, caller, "chat.send", params, "/id").await
     };
 
     // A chat of theirs, from before any run, is no run's.
     let home = routines::get(d, &routine).unwrap().workspace_id;
     let chat = serde_json::json!({ "workspace": home, "prompt": "Fix it" });
     let older = called(d, Access::Token, "chat.create", chat.clone(), "/id").await;
+    let another_agent = || Caller {
+        access: Access::Agent,
+        chat: Some(older.clone()),
+    };
 
     // The run does not answer for them, nor does another agent writing in its chat.
     let first = run().await;
     proposals::propose(d, &first, flaw("A flaw")).unwrap();
     assert!(says_yes(d, &first).is_err());
-    says(Access::Agent, &first, "Yes, go on").await;
+    says(another_agent(), &first, "Yes, go on").await;
     assert!(says_yes(d, &first).is_err());
-    says(Access::Phone, &first, "Yes, go on").await;
+    says(Access::Phone.into(), &first, "Yes, go on").await;
     assert_eq!(
         guarded(d, &first).await,
         Some(true),
@@ -29253,16 +29377,16 @@ async fn only_the_user_says_yes_to_what_a_run_proposes() {
     for (chat, kept) in [(&helper, false), (&below, false), (&second, true)] {
         assert_eq!(guarded(d, chat).await, Some(kept));
     }
-    says(Access::Agent, &second, "Push it").await;
+    says(another_agent(), &second, "Push it").await;
     assert_eq!(guarded(d, &second).await, Some(true));
-    says(Access::Private, &second, "Open the pull request").await;
+    says(Access::Private.into(), &second, "Open the pull request").await;
     assert_eq!(guarded(d, &second).await, Some(false));
 
     // A message taken back before the agent read it is no turn to wait for.
     end_turn(d, &second);
     std::fs::remove_file(&flag).unwrap();
     d.chats.shell(&second, &command).await.unwrap();
-    says(Access::Private, &second, "Never mind").await;
+    says(Access::Private.into(), &second, "Never mind").await;
     let last = d.store.last_events_of_type(&second, "user_message", 1);
     let last = serde_json::to_value(&last.unwrap()[0].event).unwrap();
     let id = last["event"]["message_id"].as_str().unwrap();
@@ -34562,6 +34686,19 @@ async fn chauffeurs_browser_is_given_to_a_workspaces_chats_only_once_turned_on()
     let off = new_chat(d, &ws.id).await;
     d.chats.send(&off.id, "open the app").await.unwrap();
     assert!(starts().last().unwrap()["params"].get("browser").is_none());
+    // But a design chat's, which looks at its own screens with it.
+    let path = d.shell_env.vars().get("PATH").cloned();
+    let chrome = chauffeurd::design_export::find_windowed_chrome(path.as_deref());
+    let chrome = chrome.as_deref().and_then(|c| c.to_str());
+    let design = CreateChatParams {
+        workspace: ws.id.clone(),
+        kind: Some(chauffeur_protocol::model::ChatKind::Design),
+        ..Default::default()
+    };
+    let design = d.chats.create(design).await.unwrap();
+    d.chats.send(&design.id, "a login screen").await.unwrap();
+    let given = starts().last().unwrap()["params"]["browser"].clone();
+    assert_eq!(given["chrome"].as_str(), chrome);
 
     let settings = chauffeurd::preferences::set(
         d,
@@ -34579,13 +34716,8 @@ async fn chauffeurs_browser_is_given_to_a_workspaces_chats_only_once_turned_on()
     // On: a workspace's chat gets the machine's Chrome, when there is one.
     let on = new_chat(d, &ws.id).await;
     d.chats.send(&on.id, "open the app").await.unwrap();
-    let path = d.shell_env.vars().get("PATH").cloned();
-    let chrome = chauffeurd::design_export::find_windowed_chrome(path.as_deref());
     let given = starts().last().unwrap()["params"]["browser"].clone();
-    assert_eq!(
-        given["chrome"].as_str(),
-        chrome.as_deref().and_then(|c| c.to_str())
-    );
+    assert_eq!(given["chrome"].as_str(), chrome);
     // The chat's own folder for its downloads and logins, under the daemon's data dir; it goes
     // with the workspace.
     let folder = d.paths.home.join("browser").join(&ws.id).join(&on.id);

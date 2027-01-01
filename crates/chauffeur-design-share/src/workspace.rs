@@ -59,7 +59,7 @@ pub fn valid_guests(guests: &[Guest], max: usize) -> Result<Vec<Guest>, String> 
         if email.is_empty() {
             continue;
         }
-        if !email.contains('@') || email.contains(char::is_whitespace) {
+        if !crate::mail::is_address(&email) {
             return Err(format!("{email} is not an e-mail address"));
         }
         if !out.iter().any(|g| g.email == email) {
@@ -496,6 +496,7 @@ pub(crate) async fn create(
     )
     .map_err(|reason| Reject(StatusCode::BAD_REQUEST, reason))?;
     let team_domain = team_domain(&identity, params.team.unwrap_or(false))?;
+    service.may_open(&identity.email)?;
     let share = service
         .store
         .create_workspace_share(
@@ -682,13 +683,18 @@ pub(crate) async fn delete_comment_of_owner(
 
 pub(crate) async fn daemon_upgrade(
     State(service): State<Arc<Service>>,
+    headers: HeaderMap,
     UrlPath(id): UrlPath<String>,
     upgrade: WebSocketUpgrade,
-) -> Response {
-    upgrade
-        .max_message_size(crate::workspace_ws::MAX_DAEMON_MESSAGE)
-        .max_frame_size(crate::workspace_ws::MAX_DAEMON_MESSAGE)
-        .on_upgrade(move |socket| crate::workspace_ws::daemon_socket(service, id, socket))
+) -> Result<Response, Reject> {
+    use crate::workspace_ws::{MAX_DAEMON_MESSAGE, daemon_socket};
+    let room = service
+        .admit(&headers, crate::megabytes(MAX_DAEMON_MESSAGE))
+        .await?;
+    Ok(upgrade
+        .max_message_size(MAX_DAEMON_MESSAGE)
+        .max_frame_size(MAX_DAEMON_MESSAGE)
+        .on_upgrade(move |socket| daemon_socket(service, id, socket, room)))
 }
 
 // --- the guests' page ---
@@ -729,9 +735,12 @@ pub(crate) async fn guest_upgrade(
     UrlPath(id): UrlPath<String>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, Reject> {
+    service.same_site(&headers)?;
     let identity = service.reviewer_identity(&headers)?;
     service.workspace_viewable(&id, &identity)?;
     Ok(upgrade
+        .max_message_size(crate::MAX_READER_MESSAGE)
+        .max_frame_size(crate::MAX_READER_MESSAGE)
         .on_upgrade(move |socket| crate::workspace_ws::guest_socket(service, id, identity, socket))
         .into_response())
 }

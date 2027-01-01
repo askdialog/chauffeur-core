@@ -8,7 +8,7 @@
 // A guard rail on what the agent writes, not a sandbox: a program that reaches GitHub by itself (a
 // script of the repo, a `git push` with no destination from a base branch checked out) is not seen.
 
-import { writes } from "./read-only-guard.ts";
+import { forgeWords, gitConfigOverrides, gitWrites, writes } from "./read-only-guard.ts";
 import { gitSubcommand, simpleCommands } from "./worktree-guard.ts";
 
 export const UNATTENDED_DENIAL =
@@ -26,7 +26,7 @@ export function unattendedRefusal(command: string, protectedBranches: string[]):
   for (const simple of simpleCommands(command)) {
     const { program, args } = simple;
     if (program === "git") {
-      if (pushesToProtected(args, protectedBranches)) return UNATTENDED_DENIAL;
+      if (pushesToProtected(args, protectedBranches) || reroutesPushes(args)) return UNATTENDED_DENIAL;
       continue;
     }
     // The daemon refuses it too for this workspace; any other workspace is not the agent's to merge.
@@ -47,7 +47,7 @@ export function unattendedToolRefusal(toolName: string, readOnly = false): strin
 
 /** A draft opened, or its own title and description edited. */
 function allowedForgeWrite(program: string, args: string[]): boolean {
-  const [group, verb] = args.filter((a) => !a.startsWith("-"));
+  const [group, verb] = forgeWords(program, args);
   const options = args.filter((a) => a.startsWith("-")).map((a) => a.split("=")[0] as string);
   const request = program === "gh" ? "pr" : "mr";
   if (group !== request) return false;
@@ -57,14 +57,25 @@ function allowedForgeWrite(program: string, args: string[]): boolean {
   return false;
 }
 
+/** A setting that hides a push behind another word, or sends one elsewhere than it says. */
+const REROUTES = /^(alias\.|url\.|remote\.pushdefault=|remote\..*\.(push|mirror|url|pushurl)=|branch\..*\.(merge|remote|pushremote)=|push\.default=(upstream|tracking|matching))/i;
+
+/** Whether `git config`, or `git -c`, makes such a setting. */
+export function reroutesPushes(all: string[]): boolean {
+  const { name, args } = gitSubcommand(all);
+  const words = name === "config" && gitWrites(all) ? args.filter((a) => !a.startsWith("-")) : [];
+  return [...gitConfigOverrides(all), ...words.map((word, i) => `${word}=${words[i + 1] ?? ""}`)].some((setting) => REROUTES.test(setting));
+}
+
 /**
  * `git push` that names a protected branch as a destination, deletes a ref, pushes every branch,
- * or asks GitLab to make or merge a merge request (`-o merge_request.…`). A push without a refspec
- * pushes the checked-out branch, the workspace's own.
+ * or asks GitLab to make or merge a merge request (`-o merge_request.…`); `git send-pack`, which
+ * names its remote and its branches the same way, too. A push without a refspec pushes the
+ * checked-out branch, the workspace's own.
  */
 export function pushesToProtected(all: string[], protectedBranches: string[]): boolean {
   const { name, args } = gitSubcommand(all);
-  if (name !== "push") return false;
+  if (name !== "push" && name !== "send-pack") return false;
   const withValue = new Set(["--receive-pack", "--exec"]);
   const positional: string[] = [];
   // With `--repo`, the remote is named there: every word is a refspec.
@@ -92,7 +103,7 @@ export function pushesToProtected(all: string[], protectedBranches: string[]): b
   return positional.slice(remoteNamed ? 0 : 1).some((refspec) => {
     const spec = refspec.replace(/^\+/, "");
     if (spec.startsWith(":")) return true;
-    const destination = (spec.includes(":") ? spec.slice(spec.indexOf(":") + 1) : spec).replace(/^refs\/heads\//, "");
+    const destination = (spec.includes(":") ? spec.slice(spec.indexOf(":") + 1) : spec).replace(/^(refs\/)?heads\//, "");
     // A pattern (`refs/heads/*`) may reach a protected branch: refused, as a variable is.
     return /[$*?[]/.test(destination) || protectedBranches.includes(destination);
   });
