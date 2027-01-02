@@ -801,7 +801,7 @@ export type ClientMethods = {
   "connections.list": [EmptyParams, Connections];
   "connections.connect": [ConnectionLevelParams, ConnectionLogin];
   "connections.cancel": [ConnectionParams, Connections];
-  "connections.set_level": [ConnectionLevelParams, Connections];
+  "connections.set_level": [ConnectionLevelParams, ConnectionLogin];
   "connections.disconnect": [ConnectionParams, Connections];
   "slack.status": [EmptyParams, SlackStatus];
   "slack.login": [EmptyParams, SlackLogin];

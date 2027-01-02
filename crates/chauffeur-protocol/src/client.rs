@@ -1590,7 +1590,7 @@ methods! {
         #[serde(rename = "connections.set_level")]
         #[access(User)]
         #[relay(Local)]
-        ConnectionsSetLevel(ConnectionLevelParams) -> Connections,
+        ConnectionsSetLevel(ConnectionLevelParams) -> ConnectionLogin,
         #[serde(rename = "connections.disconnect")]
         #[access(User)]
         #[relay(Local)]
@@ -6201,12 +6201,12 @@ pub enum ConnectionStatus {
     Failed,
 }
 
-#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[ts(export)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionLevel {
     Read,
-    Ask,
+    #[default]
     Write,
 }
 
