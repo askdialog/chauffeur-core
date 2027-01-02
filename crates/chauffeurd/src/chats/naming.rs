@@ -1,10 +1,12 @@
-//! The opening gives context, but recent work gets the rest of one workspace-wide budget.
+//! The opening and a sample of requests give context to the latest messages.
 
 use super::{ChatEvent, ChatManager, Event, HashSet, Result};
 use crate::store::Store;
 
 const RETITLE_BUDGET: usize = 24_000;
-const MESSAGE_LIMIT: usize = 1_200;
+const REQUEST_LIMIT: usize = 1_200;
+const ANSWER_LIMIT: usize = 250;
+const DEVELOPER: &str = "[Developer]\n";
 
 impl ChatManager {
     pub(super) fn workspace_conversation(
@@ -52,7 +54,7 @@ fn collect_messages(
             let Event::Chat { event, .. } = envelope.event else {
                 continue;
             };
-            let (role, text) = match event {
+            let (prefix, limit, text) = match event {
                 // Chauffeur's notices and forwarded answers are not new requests from the developer.
                 ChatEvent::UserMessage {
                     text,
@@ -64,13 +66,13 @@ fn collect_messages(
                     answers_to: None,
                     ..
                 } if message_id.as_ref().is_none_or(|id| !withdrawn.contains(id)) => {
-                    ("Developer", text)
+                    (DEVELOPER, REQUEST_LIMIT, text)
                 }
                 ChatEvent::AssistantText {
                     text,
                     parent_tool_use_id: None,
                     ..
-                } => ("Agent", text),
+                } => ("[Agent]\n", ANSWER_LIMIT, text),
                 _ => continue,
             };
             let text = text.trim();
@@ -78,14 +80,38 @@ fn collect_messages(
                 continue;
             }
             let mut chars = text.chars();
-            let mut excerpt: String = chars.by_ref().take(MESSAGE_LIMIT).collect();
+            let mut excerpt: String = chars.by_ref().take(limit).collect();
             if chars.next().is_some() {
                 excerpt.push('…');
             }
-            messages.push((envelope.seq, format!("[{role}]\n{excerpt}")));
+            messages.push((envelope.seq, format!("{prefix}{excerpt}")));
         }
     }
     Ok(())
+}
+
+fn sample_requests(output: &mut String, rest: &[(Option<i64>, String)]) {
+    const SAMPLE: usize = 40;
+    let requests: Vec<_> = rest
+        .iter()
+        .filter_map(|(_, text)| text.strip_prefix(DEVELOPER))
+        .collect();
+    let n = requests.len();
+    if n <= 50 {
+        return;
+    }
+    let stride = ((n + SAMPLE / 2) / SAMPLE).max(2);
+    output.push_str(&format!("\n\n[Requests since, one in {stride}, in order]"));
+    for i in 0..SAMPLE {
+        // Round to the nearest request, including both endpoints.
+        let index = (i * (n - 1) + (SAMPLE - 1) / 2) / (SAMPLE - 1);
+        let line = requests[index]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        output.push_str("\n- ");
+        output.extend(line.chars().take(160));
+    }
 }
 
 fn fit(messages: &[(Option<i64>, String)], last: Option<usize>) -> String {
@@ -103,6 +129,7 @@ fn fit(messages: &[(Option<i64>, String)], last: Option<usize>) -> String {
     }
     let mut remaining = RETITLE_BUDGET;
     if last.is_none() {
+        sample_requests(&mut output, recent);
         remaining = remaining.saturating_sub(output.chars().count() + RECENT.len());
     }
     let mut tail = Vec::new();

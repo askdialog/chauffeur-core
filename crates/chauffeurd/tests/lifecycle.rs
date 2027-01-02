@@ -16460,6 +16460,76 @@ async fn workspace_naming_follows_the_user_across_chats_even_with_many_delegatio
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn workspace_naming_samples_requests_only_for_long_conversations() {
+    let f = fixture(49601);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats
+        .sidecar
+        .use_binary(naming_sidecar(&f.root, &log, "Initial", "Recent topic"));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams::default())
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_chat(d, &ws.id).await;
+    let request = |i: usize| {
+        d.events.publish(serde_json::from_value(serde_json::json!({
+            "scope":"chat", "workspace_id":ws.id, "chat_id":chat.id,
+            "event":{"type":"user_message","queued":false,"text":format!("Request  {i}\n\t{}", "界".repeat(3000))}
+        })).unwrap());
+    };
+    for i in 1..=51 {
+        request(i);
+    }
+    d.events.publish(
+        serde_json::from_value(serde_json::json!({
+            "scope":"chat", "workspace_id":ws.id, "chat_id":chat.id,
+            "event":{"type":"assistant_text","message_id":"answer","text":"é".repeat(500)}
+        }))
+        .unwrap(),
+    );
+    d.chats.regenerate_title(&ws.id, None).await.unwrap();
+    let short = last_naming_conversation(&log);
+    assert!(!short.contains("[Requests since"));
+    assert!(short.ends_with(&format!("[Agent]\n{}…", "é".repeat(250))));
+
+    request(52);
+    d.chats.regenerate_title(&ws.id, None).await.unwrap();
+    assert!(last_naming_conversation(&log).contains("[Requests since, one in 2, in order]"));
+
+    for i in 53..=200 {
+        request(i);
+    }
+    d.chats.regenerate_title(&ws.id, None).await.unwrap();
+    let text = last_naming_conversation(&log);
+    assert!(text.chars().count() <= 24_000);
+    let (_, sample) = text
+        .split_once("[Requests since, one in 5, in order]\n")
+        .unwrap();
+    let (sample, recent) = sample.split_once("\n\n").unwrap();
+    let lines: Vec<_> = sample.lines().collect();
+    assert_eq!(lines.len(), 40);
+    for (i, line) in lines.iter().enumerate() {
+        let number = 2 + (i as f64 * 198.0 / 39.0).round() as usize;
+        assert!(
+            line.starts_with(&format!("- Request {number} 界")),
+            "{line}"
+        );
+        assert_eq!(line.chars().count(), 162);
+    }
+    assert!(recent.contains("Request  200"));
+    assert!(text.chars().count() > 22_700);
+
+    d.chats.regenerate_title(&ws.id, Some(100)).await.unwrap();
+    let last = last_naming_conversation(&log);
+    assert!(!last.contains("[Requests since"));
+    assert!(!last.contains("[Opening message]"));
+    assert!(last.contains("Request  200"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn workspace_naming_bounds_even_a_huge_opening_and_keeps_the_latest_messages() {
     let f = fixture(49596);
     let d = &f.daemon;

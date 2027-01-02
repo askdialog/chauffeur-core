@@ -78,11 +78,13 @@ describe("naming a workspace again from its conversation", () => {
     expect(unnamed).not.toContain("KEEP");
   });
 
-  test("names the recent work without renaming it for a detour", () => {
+  test("names the main work across requests even when the last step is setup", () => {
     for (const current of [undefined, "Cart totals"]) {
       const text = retitleRequest("Messages", current);
-      expect(text).toContain("Focus on the work in the latest messages");
-      expect(text).toContain("only shows where the work started");
+      expect(text).toContain("the requests since show where it went");
+      expect(text).toContain("Name the work that most of the requests since are about, as it stands now");
+      expect(text).toContain("If no requests section is shown, use the messages provided");
+      expect(text).toContain("Testing, reviewing, releasing it or repairing the setup are steps of that work");
       expect(text).toContain("2 to 5 English words");
     }
     expect(retitleRequest("Messages", "Cart totals")).toContain(
