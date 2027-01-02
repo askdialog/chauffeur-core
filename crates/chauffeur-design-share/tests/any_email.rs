@@ -927,13 +927,7 @@ async fn outside_storage_is_shared_across_kinds_and_accounts_and_released_by_a_s
         )
     };
     assert!(note("123456").is_err());
-    assert!(
-        s.service
-            .store
-            .workspace_notes(&work.id)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(s.service.store.notes_page(&work.id, "").unwrap().is_empty());
     note("12345").unwrap();
     let denied = create(second).await;
     assert_eq!(denied.status(), 507);

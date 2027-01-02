@@ -545,10 +545,14 @@ async fn a_full_workspace_can_reconnect_and_shorten_a_note() {
     );
     let mut existing = open("ab").await;
     assert!(matches!(receive(&mut existing).await, S::Welcome { .. }));
-    for size in [500_000, 650_000] {
+    // All of them first, as a daemon does, then the one that changes.
+    for changed in [
+        vec![note("a.md", 500_000), note("b.md", 600_000)],
+        vec![note("a.md", 650_000)],
+    ] {
         existing
             .send(say(&D::Notes {
-                changed: vec![note("a.md", size)],
+                changed,
                 removed: vec![],
             }))
             .await

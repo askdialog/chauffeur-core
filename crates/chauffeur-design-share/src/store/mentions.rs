@@ -236,6 +236,28 @@ impl Store {
 
     /// Someone's mentions, designs' and workspaces', newest first: every unread one and the
     /// latest read ones, `limit` of each kind at most per place.
+    /// One comment of a share, the others left where they are.
+    pub(crate) fn comment<T: serde::de::DeserializeOwned>(
+        &self,
+        place: MentionPlace,
+        share_id: &str,
+        id: &str,
+    ) -> Option<T> {
+        let comments = match place {
+            MentionPlace::Design => "comments",
+            MentionPlace::Workspace => "workspace_comments",
+        };
+        let conn = self.conn.lock().unwrap();
+        let json: String = conn
+            .query_row(
+                &format!("SELECT json FROM {comments} WHERE share_id = ?1 AND id = ?2"),
+                [share_id, id],
+                |row| row.get(0),
+            )
+            .ok()?;
+        serde_json::from_str(&json).ok()
+    }
+
     pub fn mentions_of(&self, email: &str, limit: usize) -> anyhow::Result<Vec<MentionRow>> {
         let conn = self.conn.lock().unwrap();
         let mut rows = Vec::new();

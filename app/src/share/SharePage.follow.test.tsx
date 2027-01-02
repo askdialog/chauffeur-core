@@ -15,7 +15,7 @@ async function presentedPin(reply: boolean) {
   const screens = ["a.html", "b.html"].map(file => ({ file, width: 300, height: 300 }));
   const snapshot: ShareSnapshot = {
     id: "abcdef01", title: "Design", me, owner, reviewers: [], people: [me, owner], files: [],
-    comments: [{ id: "thread", screen: "b.html", author: me, at: 1, text: "Second variant" }],
+    comments: [],
     unread_mentions: [], viewers: [], online: true,
     canvas: { chat: "chat", dir: "", pages: [{ name: "Page", sections: [{ title: "Variants", screens }] }], unsorted: [] },
   };
@@ -58,6 +58,12 @@ async function presentedPin(reply: boolean) {
     expect(connection!.sent).toEqual([]);
     await act(() => connection.onopen());
     expect(connection!.sent).toHaveLength(1);
+    // The connection's snapshot, which a long discussion takes to parts.
+    const comments = [{ id: "thread", screen: "b.html", author: me, at: 1, text: "Second variant" }];
+    const whole = JSON.stringify({ type: "snapshot", snapshot: { ...snapshot, comments } } satisfies ToReviewer);
+    for (const [text, last] of [[whole.slice(0, 100), false], [whole.slice(100), true]] as const) {
+      await act(() => connection.onmessage({ data: JSON.stringify({ type: "part", text, last } satisfies ToReviewer) }));
+    }
     const position: DesignViewport = { page: 0, scale: 1, center_x: 0.5, center_y: 0.5, presentation: null, fullscreen: null };
     const update = (view: DesignViewport) => {
       const message: ToReviewer = { type: "participants", session: "self", participants: [{ session: "leader", author: owner, view }] };

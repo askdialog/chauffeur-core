@@ -1,8 +1,11 @@
 //! The shared allowance measures the same content as the per-account limit.
+use std::collections::HashMap;
+
 use super::Store;
 use crate::{Reject, internal};
 use axum::http::StatusCode;
-use rusqlite::{Connection, TransactionBehavior, params};
+use chauffeur_protocol::workspace_share::{NOTE_ROW, SharedNote, note_weight, notes_refusal};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 pub(crate) const FULL: &str =
     "The service's shared storage is full, so stop an unused share or try again later.";
@@ -15,6 +18,19 @@ impl std::fmt::Display for StorageFull {
     }
 }
 impl std::error::Error for StorageFull {}
+
+/// What the notes of a share weigh together, at most, when its owner is outside the team.
+pub(crate) const OUTSIDE_NOTES: u64 = 16 * crate::MB;
+
+/// The notes of such a share would weigh this much.
+#[derive(Debug)]
+pub(crate) struct NotesFull(u64);
+impl std::fmt::Display for NotesFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&notes_refusal(self.0, OUTSIDE_NOTES))
+    }
+}
+impl std::error::Error for NotesFull {}
 
 pub(crate) struct Allowance {
     pub bytes: u64,
@@ -77,6 +93,54 @@ impl Store {
         {
             anyhow::bail!(StorageFull)
         }
+        Ok(())
+    }
+
+    /// Refuses the notes that would take an outside owner's share over its limit, before any is
+    /// written. One already over it may still shrink.
+    pub(super) fn check_notes(
+        &self,
+        conn: &Connection,
+        id: &str,
+        changed: &[SharedNote],
+        removed: &[String],
+    ) -> anyhow::Result<()> {
+        let team = conn
+            .prepare(
+                "SELECT 1 FROM workspace_shares s JOIN verified_domains d ON d.email=s.owner_email
+                 WHERE s.id=?1 AND d.domain=?2",
+            )?
+            .exists(params![id, self.member_domain])?;
+        if team {
+            return Ok(());
+        }
+        let weight = format!("octet_length(path)+octet_length(text)+{NOTE_ROW}");
+        let before: i64 = conn.query_row(
+            &format!("SELECT COALESCE(SUM({weight}),0) FROM workspace_notes WHERE share_id=?1"),
+            [id],
+            |row| row.get(0),
+        )?;
+        // By path: a note named twice is kept once.
+        let mut now: HashMap<&str, i64> = changed
+            .iter()
+            .map(|note| {
+                let weight = note_weight(&note.path, note.text.len() as u64);
+                (note.path.as_str(), weight as i64)
+            })
+            .collect();
+        now.extend(removed.iter().map(|path| (path.as_str(), 0)));
+        let mut held = conn.prepare(&format!(
+            "SELECT {weight} FROM workspace_notes WHERE share_id=?1 AND path=?2"
+        ))?;
+        let mut after = before;
+        for (path, weight) in now {
+            let held: Option<i64> = held.query_row([id, path], |row| row.get(0)).optional()?;
+            after += weight - held.unwrap_or(0);
+        }
+        anyhow::ensure!(
+            after <= before || after as u64 <= OUTSIDE_NOTES,
+            NotesFull(after as u64)
+        );
         Ok(())
     }
 

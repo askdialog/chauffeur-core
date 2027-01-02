@@ -631,11 +631,8 @@ pub async fn reviewer_socket(
         });
         live.follow.subscribe()
     });
-    if socket
-        .send(text(&ToReviewer::Snapshot { snapshot }))
-        .await
-        .is_err()
-    {
+    let first = ToReviewer::Snapshot { snapshot };
+    if crate::send_whole(&mut socket, first).await.is_err() {
         leave_reviewer(&service, &share_id, id);
         return;
     }
@@ -677,17 +674,16 @@ pub async fn reviewer_socket(
             }
             outgoing = rx.recv() => {
                 let Ok(update) = outgoing else { break };
-                let (message, last, _room) = match update {
-                    crate::PageUpdate::Message(message, last) => (message, last, None),
+                let (sent, last) = match update {
+                    crate::PageUpdate::Message(message, last) => (socket.send(message).await, last),
                     crate::PageUpdate::Refresh => {
-                        let Ok(room) = service.snapshot_room(&share_id, &owner, &identity, false).await else { break };
+                        let Ok(_room) = service.snapshot_room(&share_id, &owner, &identity, false).await else { break };
                         let Ok(share) = service.viewable(&share_id, &identity) else { break };
                         let Ok(snapshot) = service.snapshot(&share, &identity) else { break };
-                        let message = text(&ToReviewer::Snapshot { snapshot });
-                        (message, false, room)
+                        (crate::send_whole(&mut socket, ToReviewer::Snapshot { snapshot }).await, false)
                     }
                 };
-                if socket.send(message).await.is_err() || last { break; }
+                if sent.is_err() || last { break; }
             }
             _ = ping.tick() => {
                 if socket.send(Message::Ping(Vec::new().into())).await.is_err() {

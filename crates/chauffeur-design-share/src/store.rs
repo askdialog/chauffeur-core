@@ -19,7 +19,7 @@ mod quota;
 pub(crate) const PENDING_LIMIT: &str =
     "This workspace has too many pending suggestions. Try again after the owner reviews some.";
 pub use moderation::Command;
-pub(crate) use quota::{Allowance, FULL, StorageFull};
+pub(crate) use quota::{Allowance, FULL, NotesFull, OUTSIDE_NOTES, StorageFull};
 pub(crate) mod questions;
 mod workspace;
 

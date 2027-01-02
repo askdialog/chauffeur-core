@@ -74,6 +74,10 @@ pub struct WorkspaceShareStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub notice: Option<String>,
+    /// What its notes may weigh together (`note_weight`), in bytes; none: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub notes_max: Option<u64>,
 }
 
 /// `POST /v1/workspace-shares`, and `PATCH /v1/workspace-shares/{id}` with the fields to change.
@@ -110,6 +114,28 @@ pub struct SharedNote {
     pub text: String,
     #[ts(type = "number")]
     pub modified_ms: u64,
+}
+
+/// What a note takes in a share beside its path and its text.
+pub const NOTE_ROW: u64 = 100;
+
+/// What a note weighs in a share, its text being of `text` bytes.
+pub fn note_weight(path: &str, text: u64) -> u64 {
+    path.len() as u64 + text + NOTE_ROW
+}
+
+/// Why guests get no new notes, for the share's owner: all of them weigh `size` bytes, more than
+/// the `most` a share holds.
+pub fn notes_refusal(size: u64, most: u64) -> String {
+    const MB: u64 = 1024 * 1024;
+    // Rounded up: just over the limit never reads as the limit.
+    let tenths = (size * 10).div_ceil(MB);
+    format!(
+        "Guests get no new notes: yours take {}.{} MB, more than the {} MB a share holds; delete some, or move them out of the notes folder",
+        tenths / 10,
+        tenths % 10,
+        most / MB,
+    )
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +233,10 @@ pub struct WorkspaceShareSnapshot {
     pub role: GuestRole,
     pub chats: Vec<SharedChat>,
     pub notes: Vec<SharedNote>,
+    /// On the guest's socket, the paths of the notes that did not fit: they follow, in `Notes`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub more_notes: Vec<String>,
     pub suggestions: Vec<Suggestion>,
     #[serde(default)]
     pub comments: Vec<ShareComment>,
@@ -332,6 +362,11 @@ pub enum ToGuest {
     Snapshot {
         // Boxed: the largest variant by far.
         snapshot: Box<WorkspaceShareSnapshot>,
+    },
+    /// A piece of a message too long to come at once: with the last one, it reads as any other.
+    Part {
+        text: String,
+        last: bool,
     },
     Chats {
         chats: Vec<SharedChat>,

@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::Json;
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as UrlPath, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{AppendHeaders, Html, IntoResponse, Response};
@@ -73,7 +73,7 @@ const DAY_MS: u64 = 24 * 3600 * 1000;
 #[derive(Clone)]
 enum PageUpdate {
     Refresh,
-    Message(axum::extract::ws::Message, bool),
+    Message(Message, bool),
 }
 type PageSender = tokio::sync::broadcast::Sender<PageUpdate>;
 /// A queue holds at most 64 small daemon messages or eight page updates.
@@ -101,7 +101,24 @@ fn page_update(value: &impl Serialize, last: bool) -> PageUpdate {
     let Some(json) = bounded_json(value, MAX_UPDATE) else {
         return PageUpdate::Refresh;
     };
-    PageUpdate::Message(axum::extract::ws::Message::Text(json.into()), last)
+    PageUpdate::Message(Message::Text(json.into()), last)
+}
+
+/// Sends a page a message that weighs what its share holds: in parts past `PART`.
+async fn send_whole(socket: &mut WebSocket, message: impl Serialize) -> Result<(), axum::Error> {
+    let json = serde_json::to_string(&message).expect("messages serialize");
+    drop(message);
+    if json.len() <= PART {
+        return socket.send(Message::Text(json.into())).await;
+    }
+    let mut rest = json.as_str();
+    while !rest.is_empty() {
+        let (text, after) = rest.split_at(rest.floor_char_boundary(PART));
+        let part = serde_json::json!({"type": "part", "text": text, "last": after.is_empty()});
+        socket.send(Message::Text(part.to_string().into())).await?;
+        rest = after;
+    }
+    Ok(())
 }
 
 const MB: u64 = 1024 * 1024;
@@ -118,10 +135,15 @@ const OUTSIDE_MB: usize = 96;
 const READING_MB: usize = 64;
 /// What one account takes of it: four discussions at their largest, and room left for others.
 const READER_MB: usize = 16;
+/// What is loaded of an outside share to be read, notes and files aside, at most; so is what the team
+/// and its guests read together of the long ones.
+const WHOLE: u64 = 64 * MB;
 /// A JSON body, at most: a file and a preview are read on their own.
 const MAX_JSON: usize = 128 * 1024;
 /// What a page hears at once, at most: past it, it reads the share again.
 const MAX_UPDATE: usize = 256 * 1024;
+/// A page's largest message: until it closes, a connection keeps room for the largest it was sent.
+const PART: usize = MB as usize;
 type Room = Vec<OwnedSemaphorePermit>;
 /// How long such a daemon waits for its turn.
 const ROOM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -252,13 +274,14 @@ pub struct Service {
     /// requests at once never pass a limit together.
     mail_count: Mutex<()>,
     pages: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
-    discussions: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
     outside_mb: Arc<Semaphore>,
     /// What is being read of the shares of owners who are not members, and by each account.
     reading_mb: Arc<Semaphore>,
     readers: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
     /// Held to read one of those shares larger than an account's part.
     large_read: Arc<Semaphore>,
+    /// What the team and its guests are reading of the long shares.
+    team_mb: Arc<Semaphore>,
     accounts: Mutex<HashMap<String, std::sync::Weak<Semaphore>>>,
     unknown_mb: Arc<Semaphore>,
 }
@@ -351,11 +374,11 @@ impl Service {
             mail_count: Mutex::new(()),
             accounts: Mutex::default(),
             pages: Mutex::default(),
-            discussions: Mutex::default(),
             outside_mb: Arc::new(Semaphore::new(OUTSIDE_MB)),
             reading_mb: Arc::new(Semaphore::new(READING_MB)),
             readers: Mutex::default(),
             large_read: Arc::new(Semaphore::new(1)),
+            team_mb: Arc::new(Semaphore::new((WHOLE / MB) as usize)),
             unknown_mb: Arc::new(Semaphore::new(UNKNOWN_MB)),
         })
     }
@@ -606,8 +629,22 @@ impl Service {
             self.store.comment_bytes(id)
         }
         .map_err(internal)?;
-        let mb = megabytes(size.min(64 * MB) as usize).max(4);
-        self.reading_room(identity, owner, mb).await
+        // Only one from before the limits holds more.
+        if size > WHOLE && !self.member(owner) {
+            return Err(Reject(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "This share holds too many comments to open: its owner can stop it and share again"
+                    .into(),
+            ));
+        }
+        let mb = megabytes(size.min(WHOLE) as usize);
+        let mut room = self.reading_room(identity, owner, mb.max(4)).await?;
+        // The team and its guests wait for their turn to read a long one: none is refused.
+        if mb > 1 && (room.is_none() || self.member(owner)) {
+            let turn = self.team_mb.clone().acquire_many_owned(mb).await;
+            room.get_or_insert_default().push(turn.map_err(internal)?);
+        }
+        Ok(room)
     }
     fn page(&self, reader: &Identity) -> Result<Option<OwnedSemaphorePermit>, Reject> {
         if reader.hd.is_some() && reader.hd == self.config.member_domain {
@@ -1621,20 +1658,25 @@ async fn me(
     Ok(Json(identity))
 }
 
-fn held_json(value: impl Serialize, room: Option<Room>) -> Result<Response, Reject> {
-    struct Held {
-        json: Vec<u8>,
+/// What a reader is sent, which keeps their place until the last byte has gone.
+fn held(bytes: impl AsRef<[u8]> + Send + 'static, room: Option<Room>) -> Bytes {
+    struct Held<T> {
+        bytes: T,
         _room: Option<Room>,
     }
-    impl AsRef<[u8]> for Held {
+    impl<T: AsRef<[u8]>> AsRef<[u8]> for Held<T> {
         fn as_ref(&self) -> &[u8] {
-            &self.json
+            self.bytes.as_ref()
         }
     }
+    Bytes::from_owner(Held { bytes, _room: room })
+}
+
+fn held_json(value: impl Serialize, room: Option<Room>) -> Result<Response, Reject> {
     let json = serde_json::to_vec(&value).map_err(internal)?;
     Ok((
         [(header::CONTENT_TYPE, "application/json")],
-        Bytes::from_owner(Held { json, _room: room }),
+        held(json, room),
     )
         .into_response())
 }
@@ -1646,43 +1688,9 @@ async fn snapshot(
 ) -> Result<Response, Reject> {
     let identity = service.viewer_identity(&headers).await?;
     let owner = service.viewable(&id, &identity)?.owner.email;
-    let size = service.store.comment_bytes(&id).map_err(internal)?;
     let room = service.snapshot_room(&id, &owner, &identity, false).await?;
-    if size <= 4 * MB {
-        let share = service.viewable(&id, &identity)?;
-        return held_json(service.snapshot(&share, &identity)?, room);
-    }
-    // Older discussions can be larger. Keep one in flight until the transport
-    // releases the last byte, and check access again after waiting.
-    struct LegacyPage {
-        _room: Option<Room>,
-        json: Vec<u8>,
-        _permit: OwnedSemaphorePermit,
-    }
-    impl AsRef<[u8]> for LegacyPage {
-        fn as_ref(&self) -> &[u8] {
-            &self.json
-        }
-    }
-    let permit =
-        Service::reserve(Service::pool(&service.discussions, &identity.email, 1), 1).await?;
-    let identity = service.viewer_identity(&headers).await?;
     let share = service.viewable(&id, &identity)?;
-    let page = tokio::task::spawn_blocking(move || {
-        let snapshot = service.snapshot(&share, &identity)?;
-        // Allow for the canvas and file list without repeatedly growing the buffer.
-        let mut json = Vec::with_capacity(size as usize + 64 * 1024);
-        serde_json::to_writer(&mut json, &snapshot).map_err(internal)?;
-        Ok::<_, Reject>(LegacyPage {
-            json,
-            _permit: permit,
-            _room: room,
-        })
-    })
-    .await
-    .map_err(internal)??;
-    let body = Bytes::from_owner(page);
-    Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+    held_json(service.snapshot(&share, &identity)?, room)
 }
 
 /// The canvas again, after the page heard `Files`.
@@ -1962,59 +1970,91 @@ pub fn data_paths(data_dir: &Path) -> (PathBuf, Files) {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn large_legacy_pages_wait_until_the_previous_response_is_released() {
-        let (dir, service) = service(Auth::InsecureDev);
-        let owner = Identity::new("reader@example.org", None).author();
-        service
-            .store
-            .create_share("ab", &owner, "title", &[], None, 1)
-            .unwrap();
+    #[tokio::test(start_paused = true)]
+    async fn the_team_and_its_guests_read_long_discussions_in_turn_and_are_never_refused() {
+        let (dir, s) = service(Auth::InsecureDev);
+        let named = ["colleague@example.com", "guest@gmail.com"].map(String::from);
+        for (id, owner) in [
+            ("ab", "user@example.com"),
+            ("cd", "user@example.com"),
+            ("ef", "user@gmail.com"),
+        ] {
+            let owner = s.identity_from_token(&format!("dev:{owner}")).await;
+            s.store
+                .create_share(id, &owner.unwrap().author(), "Design", &named, None, 1)
+                .unwrap();
+        }
         rusqlite::Connection::open(data_paths(dir.path()).0)
             .unwrap()
-            .execute("UPDATE shares SET comment_bytes=5000000", [])
-            .unwrap();
-        let read = || {
-            snapshot(
-                State(service.clone()),
-                headers(&[("authorization", "Bearer dev:reader@example.org")]),
-                UrlPath("ab".to_owned()),
+            .execute(
+                "UPDATE shares SET comment_bytes = 40000000 WHERE id != 'cd'",
+                [],
             )
+            .unwrap();
+        let read = |id: &str, who: &str| {
+            let auth = headers(&[("authorization", &format!("Bearer dev:{who}"))]);
+            snapshot(State(s.clone()), auth, UrlPath(id.to_owned()))
         };
-        let held = read().await.unwrap();
-        service
-            .store
-            .create_share(
-                "cd",
-                &Identity::new("other@example.org", None).author(),
-                "t",
-                &[],
-                None,
-                1,
-            )
+        let _strangers = read("ef", "user@gmail.com").await.unwrap();
+        for next in ["colleague@example.com", "guest@gmail.com"] {
+            let first = read("ab", "user@example.com").await.unwrap();
+            let mut next = Box::pin(read("ab", next));
+            let waited = tokio::time::timeout(ROOM_TIMEOUT * 10, &mut next).await;
+            assert!(waited.is_err());
+            assert!(read("cd", "user@example.com").await.is_ok());
+            drop(first);
+            assert!(next.await.is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_hears_a_long_discussion_in_parts() {
+        use chauffeur_protocol::workspace_share::{ShareComment, ToGuest};
+        let (_dir, s) = service(Auth::InsecureDev);
+        let owner = s.identity_from_token("dev:user@example.com").await.unwrap();
+        let author = owner.author();
+        s.store
+            .create_share("ab", &author, "Design", &[], None, 1)
             .unwrap();
-        rusqlite::Connection::open(data_paths(dir.path()).0)
-            .unwrap()
-            .execute("UPDATE shares SET comment_bytes=5000000 WHERE id='cd'", [])
+        s.store
+            .create_workspace_share("cd", &author, "Workspace", &[], None, 1)
             .unwrap();
-        let other = snapshot(
-            State(service.clone()),
-            headers(&[("authorization", "Bearer dev:other@example.org")]),
-            UrlPath("cd".into()),
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_secs(1), other)
-                .await
-                .unwrap()
-                .is_ok()
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), read())
-                .await
-                .is_err()
-        );
-        drop(held);
-        assert!(read().await.is_ok());
+        // Two bytes a character: a part may not end in the middle of one.
+        let text = "é".repeat(5_000);
+        for i in 0..250 {
+            let comment = serde_json::json!({"id": format!("c{i}"), "screen": "a.html", "chat": "c", "message": "m", "quote": "", "author": author, "text": text, "at": i});
+            let design = serde_json::from_value(comment.clone()).unwrap();
+            s.store.upsert_comment("ab", &design).unwrap();
+            let workspace: ShareComment = serde_json::from_value(comment).unwrap();
+            s.store.add_comment("cd", &workspace).unwrap();
+        }
+        let address = served(&s).await;
+        let session = s.sessions.issue(&owner, None);
+        for path in ["shares/ab/reviewer", "workspace-shares/cd/guest"] {
+            let mut page = connect(address, path, "cookie", &session).await.unwrap();
+            // At first, then each time the page is to read the share again.
+            for _ in 0..2 {
+                let whole = loop {
+                    let (message, parts) = heard(&mut page).await;
+                    if parts == 3 {
+                        break message;
+                    }
+                };
+                let heard: serde_json::Value = serde_json::from_str(&whole).unwrap();
+                assert_eq!(heard["type"], "snapshot");
+                let comments = heard["snapshot"]["comments"].as_array().unwrap();
+                assert_eq!(comments.len(), 250);
+                assert!(comments.iter().all(|comment| comment["text"] == text));
+                let viewers = vec!["v".repeat(MAX_UPDATE)];
+                s.tell_reviewers(
+                    "ab",
+                    &ToReviewer::Viewers {
+                        viewers: viewers.clone(),
+                    },
+                );
+                s.tell_guests("cd", &ToGuest::Viewers { viewers });
+            }
+        }
     }
 
     #[test]
@@ -2315,6 +2355,28 @@ mod tests {
         ws
     }
 
+    /// What a page hears next, put back together, and in how many parts it came.
+    async fn heard(page: &mut Socket) -> (String, usize) {
+        use chauffeur_protocol::workspace_share::ToGuest;
+        use futures_util::StreamExt;
+        let (mut whole, mut parts) = (String::new(), 0);
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(10), page.next()).await;
+            let next = next.expect("a message").unwrap().unwrap();
+            assert!(next.len() < 2 * PART, "{}", next.len());
+            parts += 1;
+            match serde_json::from_str(next.to_text().unwrap()) {
+                Ok(ToGuest::Part { text, last }) => {
+                    whole += &text;
+                    if last {
+                        return (whole, parts);
+                    }
+                }
+                _ => return (next.to_text().unwrap().into(), parts),
+            }
+        }
+    }
+
     /// Whether the service still answers on this connection.
     async fn answers(ws: &mut Socket) -> bool {
         use futures_util::{SinkExt, StreamExt};
@@ -2476,7 +2538,172 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn however_many_a_share_s_notes_are_read_a_page_at_a_time() {
+        use chauffeur_protocol::workspace_share::{SharedNote, ToGuest, WorkspaceShareSnapshot};
+        use futures_util::StreamExt;
+        const PAGE: usize = 2 * PART;
+        let (_dir, s) = service(Auth::InsecureDev);
+        let owner = s.identity_from_token("dev:user@example.com").await.unwrap();
+        s.store
+            .create_workspace_share("cd", &owner.author(), "Workspace", &[], None, 1)
+            .unwrap();
+        let note = |path: &str, text: String| SharedNote {
+            path: path.into(),
+            text,
+            modified_ms: 1,
+        };
+        let notes: Vec<_> = (10..34)
+            .map(|i| note(&format!("{i}.md"), format!("\"{i}\"").repeat(200_000)))
+            .collect();
+        s.store.change_workspace_notes("cd", &notes, &[]).unwrap();
+
+        let auth = headers(&[("authorization", "Bearer dev:user@example.com")]);
+        let answer = workspace::snapshot(State(s.clone()), auth, UrlPath("cd".into())).await;
+        let mut body = answer.unwrap().into_body().into_data_stream();
+        let (mut json, mut largest) = (Vec::new(), 0);
+        while let Some(part) = body.next().await {
+            let part = part.unwrap();
+            largest = largest.max(part.len());
+            json.extend_from_slice(&part);
+        }
+        assert!(largest < PAGE && json.len() > 8 * PAGE, "{largest}");
+        let read: WorkspaceShareSnapshot = serde_json::from_slice(&json).unwrap();
+        assert!(read.notes == notes && read.more_notes.is_empty());
+
+        let address = served(&s).await;
+        let session = s.sessions.issue(&owner, None);
+        let mut page = connect(address, "workspace-shares/cd/guest", "cookie", &session)
+            .await
+            .unwrap();
+        // A note changes, three times at once, whenever a page has come: that goes before any other
+        // page, and the page that holds this note brings no other text back.
+        let (mut held, mut changes, mut told) = (HashMap::new(), 0, 0);
+        while held.len() < notes.len() || told < changes {
+            let (message, _) = heard(&mut page).await;
+            let new = match serde_json::from_str(&message) {
+                Ok(ToGuest::Snapshot { snapshot }) => {
+                    assert_eq!(snapshot.more_notes.last().unwrap(), "33.md");
+                    snapshot.notes
+                }
+                Ok(ToGuest::Notes { changed, .. }) => changed,
+                _ => continue,
+            };
+            if new.len() == 1 && new[0].path == "20.md" {
+                told += 1;
+            } else {
+                assert_eq!(told % 3, 0, "a page before the last change");
+                if told == changes && held.len() < 20 {
+                    for _ in 0..3 {
+                        changes += 1;
+                        let changed = [note("20.md", changes.to_string())];
+                        let push =
+                            serde_json::json!({"type": "notes", "changed": changed, "removed": []});
+                        workspace_ws::take(&s, "cd", &push.to_string(), &mut false).unwrap();
+                    }
+                }
+            }
+            held.extend(new.into_iter().map(|n| (n.path, n.text)));
+            assert!(told == 0 || held["20.md"] == told.to_string());
+        }
+        assert!(changes > 9);
+        let same = |n: &SharedNote| n.path == "20.md" || held[&n.path] == n.text;
+        assert!(notes.iter().all(same));
+    }
+
+    #[tokio::test]
+    async fn a_daemon_s_first_notes_are_all_it_has_and_over_the_limit_it_is_told_why() {
+        use chauffeur_protocol::workspace_share::ToWorkspaceDaemon;
+        use futures_util::{SinkExt, StreamExt};
+        let (_dir, s) = service(Auth::InsecureDev);
+        for (id, email, most) in [
+            ("ab", "user@example.com", None),
+            ("cd", "user@gmail.com", Some(16 * MB)),
+        ] {
+            let owner = s
+                .identity_from_token(&format!("dev:{email}"))
+                .await
+                .unwrap();
+            let share = s
+                .store
+                .create_workspace_share(id, &owner.author(), "Workspace", &[], None, 1)
+                .unwrap();
+            assert_eq!(s.workspace_status(&share).notes_max, most);
+        }
+        let address = served(&s).await;
+        let open = || daemon(address, "workspace-shares/cd", "user@gmail.com");
+        let notes = |paths: &[&str]| {
+            let note = |path| serde_json::json!({"path": path, "text": "x".repeat(MB as usize - 105), "modified_ms": 1});
+            let changed: Vec<_> = paths.iter().map(note).collect();
+            serde_json::json!({"type": "notes", "changed": changed, "removed": []}).to_string()
+        };
+        for (pushes, kept) in [
+            (
+                &[&["a.md", "b.md"][..], &["c.md"]][..],
+                &["a.md", "b.md", "c.md"][..],
+            ),
+            // One was removed while it was away, then all of them.
+            (&[&["a.md", "c.md"]], &["a.md", "c.md"]),
+            (&[&[]], &[]),
+        ] {
+            let mut ws = open().await;
+            for paths in pushes {
+                ws.send(notes(paths).into()).await.unwrap();
+            }
+            assert!(answers(&mut ws).await);
+            assert_eq!(s.store.note_paths("cd", "").unwrap(), kept);
+        }
+
+        let mut ws = open().await;
+        for i in 10..27 {
+            ws.send(notes(&[&format!("{i}.md")]).into()).await.unwrap();
+        }
+        let told = async {
+            loop {
+                let told = ws.next().await.unwrap().unwrap();
+                if let Ok(message) = serde_json::from_str(told.to_text().unwrap_or_default()) {
+                    break message;
+                }
+            }
+        };
+        let told = tokio::time::timeout(Duration::from_secs(5), told).await;
+        assert!(matches!(
+            told.unwrap(),
+            ToWorkspaceDaemon::Refused { reason } if reason.starts_with("Guests get no new notes: yours take 17.0 MB")
+        ));
+        assert_eq!(s.store.note_paths("cd", "").unwrap().len(), 16);
+    }
+
+    #[tokio::test]
+    async fn a_discussion_from_before_the_limits_opens_unless_it_is_an_outside_one_too_long() {
+        let (dir, s) = service(Auth::InsecureDev);
+        for (owner, refused) in [
+            ("user@example.com", None),
+            ("user@gmail.com", Some(StatusCode::INSUFFICIENT_STORAGE)),
+        ] {
+            let token = format!("dev:{owner}");
+            let owner = s.identity_from_token(&token).await.unwrap().author();
+            s.store
+                .create_share(&token, &owner, "Design", &[], None, 1)
+                .unwrap();
+            s.store
+                .create_workspace_share(&token, &owner, "Workspace", &[], None, 1)
+                .unwrap();
+            let base = rusqlite::Connection::open(data_paths(dir.path()).0).unwrap();
+            for table in ["shares", "workspace_shares"] {
+                let larger = format!("UPDATE {table} SET comment_bytes = {}", 64 * MB + 1);
+                base.execute(&larger, []).unwrap();
+            }
+            let auth = || headers(&[("authorization", &format!("Bearer {token}"))]);
+            let design = snapshot(State(s.clone()), auth(), UrlPath(token.clone())).await;
+            assert_eq!(design.err().map(|refusal| refusal.0), refused);
+            let workspace = workspace::snapshot(State(s.clone()), auth(), UrlPath(token.clone()));
+            assert_eq!(workspace.await.err().map(|refusal| refusal.0), refused);
+        }
+    }
+
+    #[tokio::test]
     async fn canvas_and_discussions_keep_the_readers_place_until_sent() {
+        use futures_util::StreamExt;
         let (_dir, s) = service(Auth::InsecureDev);
         let owner = Identity::new("author@gmail.com", None).author();
         s.store
@@ -2499,7 +2726,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pool.available_permits(), 52);
-        drop((plan, design, workspace));
+        // Until the last byte has gone, not until the last piece is taken to be sent.
+        let pieces: Vec<_> = workspace.into_body().into_data_stream().collect().await;
+        assert_eq!(pool.available_permits(), 52);
+        drop((plan, design, pieces));
         assert_eq!(pool.available_permits(), 64);
     }
 
@@ -2713,6 +2943,7 @@ mod tests {
                 &service,
                 "ab",
                 &serde_json::json!({"type":"history","chat":"c","events":events}).to_string(),
+                &mut false,
             )
         };
         let mut events = (1..=513).map(event).collect::<Vec<_>>();

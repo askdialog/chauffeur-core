@@ -90,13 +90,17 @@ function mergeNotes(notes: SharedNote[], changed: SharedNote[], removed: string[
   return [...kept, ...changed].sort((a, b) => a.path.localeCompare(b.path));
 }
 
-/** The page's state after one message of the service's; `error` and `refused` are the page's to say. */
+/** The page's state after one message of the service's; `error` and `refused` are the page's to say, a `part` its connection's to put together. */
 export function reduceGuest(state: GuestState, message: ToGuest): GuestState {
   const snapshot = state.snapshot;
   switch (message.type) {
-    case "snapshot":
+    case "snapshot": {
+      // The notes that are to follow stay as the page has them until then.
+      const awaited = new Set(message.snapshot.more_notes);
+      const notes = awaited.size ? mergeNotes(snapshot.notes.filter((n) => awaited.has(n.path)), message.snapshot.notes, []) : message.snapshot.notes;
       // A reconnection: events may have been missed, every chat is read again when shown.
-      return { snapshot: message.snapshot, views: {}, loading: {}, generations: bump(state.generations, [...Object.keys(state.views), ...Object.keys(state.loading)]) };
+      return { snapshot: { ...message.snapshot, notes }, views: {}, loading: {}, generations: bump(state.generations, [...Object.keys(state.views), ...Object.keys(state.loading)]) };
+    }
     case "chats": {
       const ids = new Set(message.chats.map((c) => c.id));
       const gone = [...Object.keys(state.views), ...Object.keys(state.loading)].filter((id) => !ids.has(id));
@@ -128,6 +132,7 @@ export function reduceGuest(state: GuestState, message: ToGuest): GuestState {
       return { ...state, snapshot: { ...snapshot, online: message.online, last_push_at: message.last_push_at ?? snapshot.last_push_at } };
     case "error":
     case "refused":
+    case "part":
       return state;
   }
 }

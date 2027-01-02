@@ -14,7 +14,7 @@ import { groupActivity } from "@/lib/chat";
 import { commentParam, newMentions } from "@/lib/mentions";
 import { errorMessage } from "@/lib/rpc";
 import { placeComments } from "@/lib/shareComments";
-import { initials, liveLabel } from "@/lib/sharePage";
+import { initials, liveLabel, socketReader } from "@/lib/sharePage";
 import { canDeleteSuggestion, suggestionStateLabel } from "@/lib/workspaceShare";
 import {
   chatTitle,
@@ -105,18 +105,15 @@ function OpenWorkspace({
     let timer: ReturnType<typeof setTimeout> | null = null;
     const connect = () => {
       const ws = new WebSocket(guestSocketUrl(location, id));
+      const read = socketReader<ToGuest>();
       socket.current = ws;
       ws.onopen = () => {
         setConnected(true);
         delay = RECONNECT_MIN_MS;
       };
       ws.onmessage = (event) => {
-        let message: ToGuest;
-        try {
-          message = JSON.parse(String(event.data)) as ToGuest;
-        } catch {
-          return;
-        }
+        const message = read(event.data);
+        if (!message) return;
         pending.current?.(message);
         if (message.type === "comments") {
           const named = newMentions(stateRef.current.snapshot.comments, message.comments, me.email);

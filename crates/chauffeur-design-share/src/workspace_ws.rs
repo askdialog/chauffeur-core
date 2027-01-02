@@ -4,6 +4,7 @@
 //! goes up, when the guest may suggest, and their deletion by its author; a thread opened, which
 //! reads the guest's mentions in it).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use axum::extract::ws::{Message, WebSocket};
 use chauffeur_protocol::design_share::MentionPlace;
 use chauffeur_protocol::workspace_share::{
     FromGuest, FromWorkspaceDaemon, GuestRole, NewShareComment, ShareComment, SuggestionState,
-    ToGuest, ToWorkspaceDaemon, WORKSPACE_SHARE_PROTOCOL_VERSION,
+    ToGuest, ToWorkspaceDaemon, WORKSPACE_SHARE_PROTOCOL_VERSION, WorkspaceShareSnapshot,
 };
 use tokio::sync::mpsc;
 
@@ -177,6 +178,8 @@ pub async fn daemon_socket(
         "workspace daemon connected"
     );
 
+    // A daemon's first notes are all it has: those it no longer names went while it was away.
+    let mut all_notes = true;
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
     loop {
@@ -214,10 +217,11 @@ pub async fn daemon_socket(
                 }
                 let worker = service.clone();
                 let id = share_id.clone();
-                let Ok(result) = tokio::task::spawn_blocking(move || {
+                let Ok((result, all)) = tokio::task::spawn_blocking(move || {
                     let _received = _taken;
-                    take(&worker, &id, &body)
+                    (take(&worker, &id, &body, &mut all_notes), all_notes)
                 }).await else { break };
+                all_notes = all;
                 if let Err(error) = result {
                     if let Some(reason) = storage_refusal(&error) {
                         let _ = socket.send(text(&refused(reason))).await;
@@ -297,8 +301,14 @@ fn for_revision(message: ToWorkspaceDaemon, revision: u32) -> Option<ToWorkspace
     }
 }
 
-/// Keeps what the daemon pushed and passes it on to the guests looking.
-pub(super) fn take(service: &Service, share_id: &str, body: &str) -> anyhow::Result<()> {
+/// Keeps what the daemon pushed and passes it on to the guests looking. With `all_notes`, the next
+/// notes take the place of those kept.
+pub(super) fn take(
+    service: &Service,
+    share_id: &str,
+    body: &str,
+    all_notes: &mut bool,
+) -> anyhow::Result<()> {
     let store = &service.store;
     match read_daemon(body)? {
         Push::Events {
@@ -363,8 +373,17 @@ pub(super) fn take(service: &Service, share_id: &str, body: &str) -> anyhow::Res
                     service.workspace_comments_changed(share_id);
                 }
             }
-            FromWorkspaceDaemon::Notes { changed, removed } => {
+            FromWorkspaceDaemon::Notes {
+                changed,
+                mut removed,
+            } => {
                 let changed = valid_notes(changed);
+                if std::mem::take(all_notes) {
+                    let named: HashSet<&str> = changed.iter().map(|n| n.path.as_str()).collect();
+                    let mut kept = store.note_paths(share_id, "")?;
+                    kept.retain(|path| !named.contains(path.as_str()));
+                    removed.extend(kept);
+                }
                 store.change_workspace_notes(share_id, &changed, &removed)?;
                 service.tell_guests(share_id, &ToGuest::Notes { changed, removed });
             }
@@ -409,8 +428,8 @@ fn leave_daemon(service: &Service, share_id: &str, id: u64) {
     });
 }
 
-/// A guest's page, already signed in and let in: the snapshot first, then what changes; their
-/// suggestions go to everyone and to the owner's daemon.
+/// A guest's page, already signed in and let in: the snapshot first, then the notes it had no room
+/// for and what changes; their suggestions go to everyone and to the owner's daemon.
 pub async fn guest_socket(
     service: Arc<Service>,
     share_id: String,
@@ -443,6 +462,7 @@ pub async fn guest_socket(
     let Ok(snapshot) = service.workspace_snapshot(&share, &identity, role) else {
         return;
     };
+    let last = to_follow(&snapshot);
     let id = service.next_connection();
     let (tx, mut rx) = tokio::sync::broadcast::channel(8);
     service.with_workspace_live(&share_id, |live| {
@@ -452,17 +472,14 @@ pub async fn guest_socket(
             tx,
         });
     });
-    if socket
-        .send(text(&ToGuest::Snapshot {
-            snapshot: Box::new(snapshot),
-        }))
-        .await
-        .is_err()
-    {
+    let snapshot = Box::new(snapshot);
+    let first = ToGuest::Snapshot { snapshot };
+    if crate::send_whole(&mut socket, first).await.is_err() {
         leave_guest(&service, &share_id, id);
         return;
     }
-    drop(room);
+    // The last note sent while others are to follow, with the place the reader keeps until then.
+    let mut more_notes = last.map(|path| (path, room));
     service.announce_workspace_viewers(&share_id);
 
     let mut ping = tokio::time::interval(PING_EVERY);
@@ -477,17 +494,31 @@ pub async fn guest_socket(
             }
             outgoing = rx.recv() => {
                 let Ok(update) = outgoing else { break };
-                let (message, last, _room) = match update {
-                    crate::PageUpdate::Message(message, last) => (message, last, None),
+                let (sent, last) = match update {
+                    crate::PageUpdate::Message(message, last) => (socket.send(message).await, last),
                     crate::PageUpdate::Refresh => {
+                        drop(more_notes.take());
                         let Ok(room) = service.snapshot_room(&share_id, &owner, &identity, true).await else { break };
                         let Ok((share, role)) = service.workspace_viewable(&share_id, &identity) else { break };
                         let Ok(snapshot) = service.workspace_snapshot(&share, &identity, role) else { break };
-                        let message = text(&ToGuest::Snapshot { snapshot: Box::new(snapshot) });
-                        (message, false, room)
+                        let last = to_follow(&snapshot);
+                        let snapshot = Box::new(snapshot);
+                        let sent = crate::send_whole(&mut socket, ToGuest::Snapshot { snapshot }).await;
+                        more_notes = last.map(|path| (path, room));
+                        (sent, false)
                     }
                 };
-                if socket.send(message).await.is_err() || last { break; }
+                if sent.is_err() || last { break; }
+            }
+            // Once what changed has gone: a note read from here on is never older than it.
+            () = std::future::ready(()), if more_notes.is_some() && rx.is_empty() => {
+                let Some((path, room)) = more_notes.take() else { continue };
+                let Ok(changed) = service.store.notes_page(&share_id, &path) else { break };
+                if let Some(last) = changed.last() {
+                    more_notes = Some((last.path.clone(), room));
+                    let page = ToGuest::Notes { changed, removed: Vec::new() };
+                    if crate::send_whole(&mut socket, page).await.is_err() { break; }
+                }
             }
             _ = ping.tick() => {
                 if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
@@ -515,6 +546,12 @@ pub async fn guest_socket(
     }
     leave_guest(&service, &share_id, id);
     service.announce_workspace_viewers(&share_id);
+}
+
+/// The last note of a snapshot, when others are to follow it.
+fn to_follow(snapshot: &WorkspaceShareSnapshot) -> Option<String> {
+    let last = snapshot.notes.last()?;
+    (!snapshot.more_notes.is_empty()).then(|| last.path.clone())
 }
 
 /// A guest's suggestion, comment or deletion, kept and told to everyone looking and to the owner's
@@ -616,6 +653,9 @@ fn leave_guest(service: &Service, share_id: &str, id: u64) {
 }
 
 fn storage_refusal(error: &anyhow::Error) -> Option<String> {
+    if let Some(full) = error.downcast_ref::<crate::store::NotesFull>() {
+        return Some(full.to_string());
+    }
     if error.downcast_ref::<&str>() == Some(&crate::store::PENDING_LIMIT) {
         return Some(crate::store::PENDING_LIMIT.into());
     }

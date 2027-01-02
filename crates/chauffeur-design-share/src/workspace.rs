@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -19,10 +20,11 @@ use chauffeur_protocol::workspace_share::{
     SuggestionState, ToGuest, ToWorkspaceDaemon, WorkspaceShareParams, WorkspaceShareSnapshot,
     WorkspaceShareStatus,
 };
+use futures_util::{StreamExt, stream};
 use tokio::sync::mpsc;
 
 use crate::mentions::Audience;
-use crate::store::WorkspaceShareRow;
+use crate::store::{OUTSIDE_NOTES, WorkspaceShareRow};
 use crate::{
     Identity, MAX_TITLE, Reject, Service, internal, mail, now_ms, random_hex, team_domain,
 };
@@ -363,15 +365,20 @@ impl Service {
             last_push_at: share.last_push_at,
             stopped: share.stopped(),
             notice: None,
+            notes_max: (!self.member(&share.owner.email)).then_some(OUTSIDE_NOTES),
         }
     }
 
+    /// The share as a page shows it, with its first notes and the paths of the others.
     pub(crate) fn workspace_snapshot(
         &self,
         share: &WorkspaceShareRow,
         me: &Identity,
         role: GuestRole,
     ) -> Result<WorkspaceShareSnapshot, Reject> {
+        let notes = self.store.notes_page(&share.id, "").map_err(internal)?;
+        let last = notes.last().map_or("", |note| &note.path);
+        let more_notes = self.store.note_paths(&share.id, last).map_err(internal)?;
         Ok(WorkspaceShareSnapshot {
             id: share.id.clone(),
             title: share.title.clone(),
@@ -379,7 +386,8 @@ impl Service {
             me: me.author(),
             role,
             chats: self.store.workspace_chats(&share.id).map_err(internal)?,
-            notes: self.store.workspace_notes(&share.id).map_err(internal)?,
+            notes,
+            more_notes,
             suggestions: shown_suggestions(
                 self.store
                     .workspace_suggestions(&share.id)
@@ -731,7 +739,37 @@ pub(crate) async fn snapshot(
     let owner = service.workspace_viewable(&id, &identity)?.0.owner.email;
     let room = service.snapshot_room(&id, &owner, &identity, true).await?;
     let (share, role) = service.workspace_viewable(&id, &identity)?;
-    crate::held_json(service.workspace_snapshot(&share, &identity, role)?, room)
+    let mut snapshot = service.workspace_snapshot(&share, &identity, role)?;
+    snapshot.notes.clear();
+    snapshot.more_notes.clear();
+    let json = serde_json::to_string(&snapshot).map_err(internal)?;
+    drop(snapshot);
+    // The notes go a page at a time in the middle of the rest: a read takes the same memory however
+    // many they are.
+    const NOTES: &str = "\"notes\":[";
+    let at = json.find(NOTES);
+    let at = at.ok_or_else(|| internal("a snapshot without notes"))? + NOTES.len();
+    let mut head = Bytes::from(json);
+    let tail = crate::held(head.split_off(at), room);
+    let notes = stream::try_unfold((service, id, None), |(service, id, last)| async move {
+        let after = last.as_deref().unwrap_or_default();
+        let notes = service.store.notes_page(&id, after)?;
+        let Some(next) = notes.last().map(|note| note.path.clone()) else {
+            return Ok::<_, anyhow::Error>(None);
+        };
+        let list = serde_json::to_string(&notes)?;
+        let comma = last.map_or("", |_| ",");
+        let page = format!("{comma}{}", &list[1..list.len() - 1]);
+        Ok(Some((page.into(), (service, id, Some(next)))))
+    });
+    let body = stream::once(async { Ok(head) })
+        .chain(notes)
+        .chain(stream::once(async { Ok(tail) }));
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        axum::body::Body::from_stream(body),
+    )
+        .into_response())
 }
 
 /// A chat's stored events, for the page to lay the conversation out as the app does.
@@ -752,7 +790,7 @@ pub(crate) async fn chat_events(
     let room = service
         .reading_room(&identity, &share.owner.email, 5)
         .await?;
-    let stream = futures_util::stream::try_unfold(
+    let stream = stream::try_unfold(
         (service, id, chat, None, false, room),
         |(service, id, chat, after, done, room)| async move {
             if done {

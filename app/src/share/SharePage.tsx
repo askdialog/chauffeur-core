@@ -15,7 +15,7 @@ import { CopyCanvasLink } from "@/components/design/CopyCanvasLink";
 import { counts as commentCounts, type Draft, pinsToDraw, type Thread, threadsOf } from "@/lib/comments";
 import { mentions as mentionsMe, threadParam, unreadThreads } from "@/lib/mentions";
 import { errorMessage } from "@/lib/rpc";
-import { flashFor, initials, liveLabel, noAccessText, refusalText, sharedWithYou, shareIdOf, signInTokenOf, socketUrl } from "@/lib/sharePage";
+import { flashFor, initials, liveLabel, noAccessText, refusalText, sharedWithYou, shareIdOf, signInTokenOf, socketReader, socketUrl } from "@/lib/sharePage";
 import { parseEmails } from "@/lib/share";
 import { FullScreenSection, PresentScreens } from "@/components/design/CanvasOverlays";
 import { CanvasViewport } from "@/components/design/CanvasViewport";
@@ -733,6 +733,7 @@ function OpenShare({
     let active: WebSocket | null = null;
     const connect = () => {
       const ws = new WebSocket(socketUrl(location, id));
+      const read = socketReader<ToReviewer>();
       socket.current = ws;
       active = ws;
       ws.onopen = () => {
@@ -742,12 +743,8 @@ function OpenShare({
       };
       ws.onmessage = (event) => {
         if (closed || socket.current !== ws) return;
-        let message: ToReviewer;
-        try {
-          message = JSON.parse(String(event.data)) as ToReviewer;
-        } catch {
-          return;
-        }
+        const message = read(event.data);
+        if (!message) return;
         switch (message.type) {
           case "snapshot":
             setSnapshotEpoch(epoch => epoch + 1);

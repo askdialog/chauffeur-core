@@ -27,7 +27,8 @@ use chauffeur_protocol::model::{ChatInfo, ChatKind, SendMode};
 use chauffeur_protocol::workspace_share::{
     FromWorkspaceDaemon, NewShareComment, ShareComment, SharedChat, SharedNote, Suggestion,
     SuggestionState, ToWorkspaceDaemon, WORKSPACE_SHARE_PROTOCOL_REVISION,
-    WORKSPACE_SHARE_PROTOCOL_VERSION, WorkspaceShareParams, WorkspaceShareStatus,
+    WORKSPACE_SHARE_PROTOCOL_VERSION, WorkspaceShareParams, WorkspaceShareStatus, note_weight,
+    notes_refusal,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::Notify;
@@ -376,6 +377,7 @@ impl WorkspaceShares {
                     last_push_at: None,
                     stopped: false,
                     notice: None,
+                    notes_max: None,
                 })
         });
         WorkspaceShareState {
@@ -1055,6 +1057,7 @@ impl WorkspaceShares {
         };
         self.receive(workspace_id, &theirs);
         self.receive_comments(workspace_id, comments);
+        let notes_max = welcome.notes_max;
         self.update_link(workspace_id, |l| {
             l.status = Some(welcome);
         });
@@ -1079,8 +1082,8 @@ impl WorkspaceShares {
             .row(workspace_id)
             .map(|w| Path::new(&w.path).join(NOTES_DIR))
             .map_err(|e| e.to_string())?;
-        let mut listing = Listing::new();
-        if let Some(notes) = notes_changed(&notes_dir, &mut listing) {
+        let mut listing = None;
+        if let Some(notes) = self.notes_to_send(workspace_id, &notes_dir, notes_max, &mut listing) {
             sink.send(say(&notes)).await.map_err(closed)?;
         }
         sink.send(say(&FromWorkspaceDaemon::Suggestions {
@@ -1159,7 +1162,7 @@ impl WorkspaceShares {
                     }
                 }
                 _ = notes_tick.tick() => {
-                    if let Some(notes) = notes_changed(&notes_dir, &mut listing) {
+                    if let Some(notes) = self.notes_to_send(workspace_id, &notes_dir, notes_max, &mut listing) {
                         sink.send(say(&notes)).await.map_err(closed)?;
                     }
                 }
@@ -1223,6 +1226,40 @@ impl WorkspaceShares {
                 }
             }
         }
+    }
+
+    /// The notes written or removed since `listing`. None while all of them weigh more than `most`:
+    /// guests keep those they have, and the owner reads why in the share's state.
+    fn notes_to_send(
+        &self,
+        workspace_id: &str,
+        dir: &Path,
+        most: Option<u64>,
+        listing: &mut Option<Listing>,
+    ) -> Option<FromWorkspaceDaemon> {
+        let now = scan_notes(dir);
+        let refused = most.and_then(|most| {
+            let weight = now.keys().map(|path| {
+                let size = std::fs::metadata(dir.join(path)).map_or(0, |m| m.len());
+                note_weight(path, size)
+            });
+            let weight = weight.sum();
+            (weight > most).then(|| notes_refusal(weight, most))
+        });
+        let mut told = true;
+        self.update_link(workspace_id, |l| {
+            if let Some(status) = &mut l.status {
+                told = status.notice == refused;
+                status.notice = refused.clone();
+            }
+        });
+        if !told {
+            self.publish(workspace_id);
+        }
+        if refused.is_some() {
+            return None;
+        }
+        notes_changed(dir, now, listing)
     }
 
     /// Sends the chats guests see when they changed since `chats`, and the history of each one
@@ -1605,20 +1642,25 @@ fn cut(text: String, max: usize) -> String {
     )
 }
 
-/// The notes written or removed since `listing`, which it updates; none when nothing changed.
-fn notes_changed(dir: &Path, listing: &mut Listing) -> Option<FromWorkspaceDaemon> {
-    let now = scan_notes(dir);
-    let (changed, removed) = crate::share::diff(Some(listing), &now);
-    *listing = now;
-    if changed.is_empty() && removed.is_empty() {
+/// The notes written or removed between `listing`, none at first, and `now`, which takes its place;
+/// none when nothing changed. The first are said even without a note: the service then drops those
+/// it kept.
+fn notes_changed(
+    dir: &Path,
+    now: Listing,
+    listing: &mut Option<Listing>,
+) -> Option<FromWorkspaceDaemon> {
+    let (changed, removed) = crate::share::diff(listing.as_ref(), &now);
+    if listing.is_some() && changed.is_empty() && removed.is_empty() {
         return None;
     }
+    let now = listing.insert(now);
     let changed = changed
         .into_iter()
         .filter_map(|path| {
             let text = std::fs::read_to_string(dir.join(&path)).ok()?;
             Some(SharedNote {
-                modified_ms: listing.get(&path).copied().unwrap_or(0),
+                modified_ms: now.get(&path).copied().unwrap_or(0),
                 path,
                 text: mask(&text),
             })
@@ -2073,17 +2115,18 @@ mod tests {
             scan_notes(d).keys().collect::<Vec<_>>(),
             ["adr.md", "plans/split.MD"]
         );
-        let mut listing = Listing::new();
-        let Some(FromWorkspaceDaemon::Notes { changed, removed }) = notes_changed(d, &mut listing)
-        else {
+        let none = notes_changed(&d.join("plans/none"), Listing::new(), &mut None);
+        assert!(none.is_some(), "the service then drops those it kept");
+        let mut listing = None;
+        let mut sent = || notes_changed(d, scan_notes(d), &mut listing);
+        let Some(FromWorkspaceDaemon::Notes { changed, removed }) = sent() else {
             panic!("the first scan sends every note")
         };
         assert_eq!(changed.len(), 2);
         assert!(removed.is_empty());
-        assert!(notes_changed(d, &mut listing).is_none(), "nothing changed");
+        assert!(sent().is_none(), "nothing changed");
         std::fs::remove_file(d.join("adr.md")).unwrap();
-        let Some(FromWorkspaceDaemon::Notes { changed, removed }) = notes_changed(d, &mut listing)
-        else {
+        let Some(FromWorkspaceDaemon::Notes { changed, removed }) = sent() else {
             panic!()
         };
         assert!(changed.is_empty());

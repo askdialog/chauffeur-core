@@ -301,6 +301,7 @@ export function WorkspaceShareDialog({ workspace, onClose }: { workspace: Worksp
               </Badge>
             )}
           </div>
+          {state.share.notice && <p role="status" className="text-[11.5px] text-attention">{state.share.notice}.</p>}
         </div>
       )}
       <p className="text-[11.5px] text-faint">

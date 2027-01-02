@@ -103,6 +103,16 @@ describe("the page's state", () => {
     expect(reduceGuest(state, { type: "notes", changed: [], removed: ["plan.md"] }).snapshot.notes.map((n) => n.path)).toEqual(["adr/001.md"]);
   });
 
+  test("the notes still to come stay as they were, and those gone leave, when the share is read again", () => {
+    const note = (path: string, text: string) => ({ path, text, modified_ms: 1 });
+    const before = guestState(snapshot({ notes: [note("a.md", "old a"), note("gone.md", "x"), note("z.md", "old z")] }));
+    const again = reduceGuest(before, { type: "snapshot", snapshot: snapshot({ notes: [note("a.md", "new a")], more_notes: ["y.md", "z.md"] }) });
+    const shown = (state: ReturnType<typeof guestState>) => state.snapshot.notes.map((n) => [n.path, n.text]);
+    expect(shown(again)).toEqual([["a.md", "new a"], ["z.md", "old z"]]);
+    const all = reduceGuest(again, { type: "notes", changed: [note("y.md", "y"), note("z.md", "new z")], removed: [] });
+    expect(shown(all)).toEqual([["a.md", "new a"], ["y.md", "y"], ["z.md", "new z"]]);
+  });
+
   test("the comments come whole: one deleted leaves the page", () => {
     const comment = { id: "k1", chat: "c1", message: "m1", quote: "a", author: { name: "Bob", email: "bob@example.com" }, text: "Why?", at: 1 };
     const state = reduceGuest(guestState(snapshot()), { type: "comments", comments: [comment] });

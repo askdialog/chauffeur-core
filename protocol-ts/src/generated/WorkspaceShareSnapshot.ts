@@ -18,7 +18,11 @@ me: CommentAuthor,
 /**
  * What the reader may do: the owner reads as a viewer (they send from the app).
  */
-role: GuestRole, chats: Array<SharedChat>, notes: Array<SharedNote>, suggestions: Array<Suggestion>, comments: Array<ShareComment>, 
+role: GuestRole, chats: Array<SharedChat>, notes: Array<SharedNote>, 
+/**
+ * On the guest's socket, the paths of the notes that did not fit: they follow, in `Notes`.
+ */
+more_notes?: Array<string>, suggestions: Array<Suggestion>, comments: Array<ShareComment>, 
 /**
  * The owner and the guests, names and e-mails, for every reader: who a comment may mention,
  * and the page's "Shared with".

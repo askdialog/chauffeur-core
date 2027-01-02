@@ -6,12 +6,16 @@
 use chauffeur_protocol::client::CommentAuthor;
 use chauffeur_protocol::events::EventEnvelope;
 use chauffeur_protocol::workspace_share::{
-    Guest, GuestRole, ShareComment, SharedChat, SharedNote, Suggestion,
+    Guest, GuestRole, ShareComment, SharedChat, SharedNote, Suggestion, note_weight,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Store, in_team};
 use crate::Identity;
+
+/// What the notes a reader gets at once weigh, the last one aside. Short, as what happens in the
+/// chats waits behind them.
+const NOTES_PAGE: u64 = 256 * 1024;
 
 /// The chat a stored suggestion or comment is on.
 #[derive(serde::Deserialize)]
@@ -475,33 +479,51 @@ impl Store {
         Ok(kept)
     }
 
-    /// Notes and comments travel in the snapshot. Chat history travels separately.
+    /// What a snapshot holds whole: everything but the notes, which go by pages. A chat's history
+    /// travels separately.
     pub(crate) fn snapshot_bytes(&self, id: &str) -> anyhow::Result<u64> {
         Ok(self.conn.lock().unwrap().query_row(
-            "SELECT comment_bytes + (SELECT coalesce(sum(length(cast(text AS BLOB))), 0)
-             FROM workspace_notes WHERE share_id=?1) +
-             (SELECT coalesce(sum(length(cast(json AS BLOB))),0) FROM workspace_suggestions WHERE share_id=?1)
+            "SELECT comment_bytes +
+             (SELECT coalesce(sum(octet_length(json)),0) FROM workspace_chats WHERE share_id=?1) +
+             (SELECT coalesce(sum(octet_length(json)),0) FROM workspace_suggestions WHERE share_id=?1)
              FROM workspace_shares WHERE id=?1",
             [id],
             |r| r.get::<_, i64>(0),
         )? as u64)
     }
 
-    pub fn workspace_notes(&self, id: &str) -> anyhow::Result<Vec<SharedNote>> {
+    /// The notes whose path comes after `path`, in order: as many as go to a reader at once, one
+    /// at least. None: there are no more.
+    pub fn notes_page(&self, id: &str, path: &str) -> anyhow::Result<Vec<SharedNote>> {
         let conn = self.conn.lock().unwrap();
-        let mut statement = conn.prepare(
-            "SELECT path, text, modified_ms FROM workspace_notes WHERE share_id = ?1 ORDER BY path",
+        let mut query = conn.prepare_cached(
+            "SELECT path, text, modified_ms FROM workspace_notes
+             WHERE share_id = ?1 AND path > ?2 ORDER BY path",
         )?;
-        let notes = statement
-            .query_map(params![id], |row| {
-                Ok(SharedNote {
-                    path: row.get(0)?,
-                    text: row.get(1)?,
-                    modified_ms: row.get::<_, i64>(2)? as u64,
-                })
-            })?
-            .collect::<Result<_, _>>()?;
+        let mut rows = query.query([id, path])?;
+        let (mut notes, mut weight) = (Vec::new(), 0);
+        while weight < NOTES_PAGE
+            && let Some(row) = rows.next()?
+        {
+            let note = SharedNote {
+                path: row.get(0)?,
+                text: row.get(1)?,
+                modified_ms: row.get::<_, i64>(2)? as u64,
+            };
+            weight += note_weight(&note.path, note.text.len() as u64);
+            notes.push(note);
+        }
         Ok(notes)
+    }
+
+    /// The paths of the notes after `path`, in order.
+    pub(crate) fn note_paths(&self, id: &str, path: &str) -> anyhow::Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut query = conn.prepare_cached(
+            "SELECT path FROM workspace_notes WHERE share_id = ?1 AND path > ?2 ORDER BY path",
+        )?;
+        let paths = query.query_map([id, path], |row| row.get(0))?;
+        Ok(paths.collect::<Result<_, _>>()?)
     }
 
     pub fn change_workspace_notes(
@@ -512,6 +534,7 @@ impl Store {
     ) -> anyhow::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        self.check_notes(&tx, id, changed, removed)?;
         let before = Self::workspace_size(&tx, id)?;
         for note in changed {
             tx.execute(
@@ -1128,12 +1151,12 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(store.workspace_notes("w1").unwrap(), [note]);
+        assert_eq!(store.notes_page("w1", "").unwrap(), [note]);
 
         store.stop_workspace_share("w1", 2).unwrap();
         assert!(store.workspace_chats("w1").unwrap().is_empty());
         assert!(store.chat_events("w1", "c1").unwrap().is_empty());
-        assert!(store.workspace_notes("w1").unwrap().is_empty());
+        assert!(store.notes_page("w1", "").unwrap().is_empty());
         assert!(store.workspace_suggestions("w1").unwrap().is_empty());
         assert!(store.workspace_comments("w1").unwrap().is_empty());
     }
@@ -1155,6 +1178,77 @@ mod tests {
         store
             .change_workspace_notes("w1", &[note("b.md", "b2")], &["a.md".into()])
             .unwrap();
-        assert_eq!(store.workspace_notes("w1").unwrap(), [note("b.md", "b2")]);
+        assert_eq!(store.notes_page("w1", "").unwrap(), [note("b.md", "b2")]);
+        // They are read by pages: what is loaded whole is the rest.
+        assert_eq!(store.snapshot_bytes("w1").unwrap(), 0);
+        store.set_workspace_chats("w1", &[chat("c1")]).unwrap();
+        assert!(store.snapshot_bytes("w1").unwrap() > 0);
+    }
+
+    #[test]
+    fn an_outside_owner_s_notes_hold_16_mb_together_however_they_come() {
+        const MB: usize = 1024 * 1024;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("shares.sqlite")).unwrap();
+        store.member_domain = Some("example.com".into());
+        store
+            .verified_domain("carol@example.com", Some("example.com"))
+            .unwrap();
+        for (id, email) in [("out", "dan@gmail.com"), ("team", "carol@example.com")] {
+            let owner = CommentAuthor {
+                name: "Owner".into(),
+                email: email.into(),
+            };
+            store
+                .create_workspace_share(id, &owner, "a", &[], None, 1)
+                .unwrap();
+        }
+        // Weighs `mb`, its path included.
+        let note = |path: &str, mb: usize| SharedNote {
+            path: path.into(),
+            text: "x".repeat(mb * MB - path.len() - 100),
+            modified_ms: 1,
+        };
+        let push = |id: &str, changed: &[SharedNote], removed: &[&str]| {
+            let removed: Vec<String> = removed.iter().map(|path| path.to_string()).collect();
+            store
+                .change_workspace_notes(id, changed, &removed)
+                .map_err(|error| error.to_string())
+        };
+        for i in 0..16 {
+            push("out", &[note(&format!("{i:02}.md"), 1)], &[]).unwrap();
+        }
+        let kept = store.note_paths("out", "").unwrap();
+        let log = dir.path().join("shares.sqlite-wal");
+        let written = || std::fs::metadata(&log).unwrap().modified().unwrap();
+        let before = written();
+        let many: Vec<_> = (0..9).map(|i| note(&format!("new{i}.md"), 1)).collect();
+        assert!(push("out", &many, &[]).is_err());
+        assert_eq!(written(), before, "it is refused before the disk takes any");
+        let why = push("out", &[note("new.md", 1)], &[]).unwrap_err();
+        assert_eq!(
+            why,
+            "Guests get no new notes: yours take 17.0 MB, more than the 16 MB a share holds; \
+             delete some, or move them out of the notes folder"
+        );
+        // One that grows, a long name, a name given twice to make room: no way around it.
+        assert!(push("out", &[note("00.md", 2)], &[]).is_err());
+        let name = SharedNote {
+            text: String::new(),
+            ..note(&format!("{}.md", "n".repeat(MB / 2)), 1)
+        };
+        assert!(push("out", &[name], &[]).is_err());
+        let two = [note("a.md", 1), note("b.md", 1)];
+        assert!(push("out", &two, &["00.md", "00.md"]).is_err());
+        assert_eq!(store.note_paths("out", "").unwrap(), kept);
+        push("out", &two, &["00.md", "01.md"]).unwrap();
+
+        for i in 0..18 {
+            push("team", &[note(&format!("{i:02}.md"), 1)], &[]).unwrap();
+        }
+        // Over the limit already, from before it: they still shrink.
+        store.verified_domain("carol@example.com", None).unwrap();
+        assert!(push("team", &[note("new.md", 1)], &[]).is_err());
+        push("team", &[], &["00.md"]).unwrap();
     }
 }

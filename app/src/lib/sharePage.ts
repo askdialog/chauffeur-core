@@ -2,6 +2,7 @@
 // the page's address, its socket's address, what the banner says of the owner's daemon, and what
 // a refusal of the service means to the reviewer.
 
+import type { ToGuest, ToReviewer } from "@chauffeur/protocol";
 import { relativeTime } from "@/lib/format";
 
 /** The share id of `/s/<id>`; null for any other address. */
@@ -13,6 +14,27 @@ export function shareIdOf(pathname: string): string | null {
 /** The reviewer socket of a share, on the page's own host. */
 export function socketUrl(location: { protocol: string; host: string }, id: string): string {
   return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/v1/shares/${id}/reviewer`;
+}
+
+type Part = Extract<ToGuest, { type: "part" }>;
+
+/** Reads what a connection of a page hears: a message that came in parts is there with its last; null until then, and for what is no message. */
+export function socketReader<T extends ToGuest | ToReviewer>(): (data: unknown) => Exclude<T, Part> | null {
+  let parts = "";
+  return function read(data) {
+    let message: T;
+    try {
+      message = JSON.parse(String(data)) as T;
+    } catch {
+      return null;
+    }
+    if (message.type !== "part") return message as Exclude<T, Part>;
+    parts += message.text;
+    if (!message.last) return null;
+    const whole = parts;
+    parts = "";
+    return read(whole);
+  };
 }
 
 /** What the banner says of the design: live from the owner's Mac, or as it was last pushed. */

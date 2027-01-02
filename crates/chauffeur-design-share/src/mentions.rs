@@ -430,27 +430,20 @@ impl Service {
             .store
             .mentions_of(&who.email, MAX_LISTED)
             .unwrap_or_default();
-        let mut designs: HashMap<String, Option<(ShareRow, Vec<DesignComment>)>> = HashMap::new();
-        let mut workspaces: HashMap<String, Option<(WorkspaceShareRow, Vec<ShareComment>)>> =
-            HashMap::new();
+        let mut designs: HashMap<String, Option<ShareRow>> = HashMap::new();
+        let mut workspaces: HashMap<String, Option<WorkspaceShareRow>> = HashMap::new();
         let mut mentions: Vec<Mentioned> = Vec::new();
         for row in rows {
             let mentioned = match row.place {
                 MentionPlace::Design => {
-                    let entry = designs.entry(row.share_id.clone()).or_insert_with(|| {
+                    let share = designs.entry(row.share_id.clone()).or_insert_with(|| {
                         let share = self.store.share(&row.share_id).ok().flatten()?;
-                        if !share.can_view(who) {
-                            return None;
-                        }
-                        let comments = self.store.comments(&share.id).ok()?;
-                        Some((share, comments))
+                        share.can_view(who).then_some(share)
                     });
-                    let Some((share, comments)) = entry else {
-                        continue;
-                    };
-                    let Some(comment) = comments.iter().find(|c| c.id == row.comment_id) else {
-                        continue;
-                    };
+                    let Some(share) = share else { continue };
+                    let comment: Option<DesignComment> =
+                        self.store.comment(row.place, &share.id, &row.comment_id);
+                    let Some(comment) = comment else { continue };
                     Mentioned {
                         id: row.id,
                         place: MentionPlace::Design,
@@ -469,18 +462,14 @@ impl Service {
                     }
                 }
                 MentionPlace::Workspace => {
-                    let entry = workspaces.entry(row.share_id.clone()).or_insert_with(|| {
+                    let share = workspaces.entry(row.share_id.clone()).or_insert_with(|| {
                         let share = self.store.workspace_share(&row.share_id).ok().flatten()?;
-                        share.role_of(who)?;
-                        let comments = self.store.workspace_comments(&share.id).ok()?;
-                        Some((share, comments))
+                        share.role_of(who).is_some().then_some(share)
                     });
-                    let Some((share, comments)) = entry else {
-                        continue;
-                    };
-                    let Some(comment) = comments.iter().find(|c| c.id == row.comment_id) else {
-                        continue;
-                    };
+                    let Some(share) = share else { continue };
+                    let comment: Option<ShareComment> =
+                        self.store.comment(row.place, &share.id, &row.comment_id);
+                    let Some(comment) = comment else { continue };
                     Mentioned {
                         id: row.id,
                         place: MentionPlace::Workspace,
