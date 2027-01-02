@@ -17,7 +17,7 @@
 # A setting that is not given stays as it is on the VM. Given empty (SHARE_COOKIE_DOMAIN=), it goes.
 #
 # Run again to roll out the current sources. The reviewer page's build (app/dist-share, made by
-# `bun run build:share` in app/) goes along when it exists; without it the service serves a word.
+# `bun run build:share` in app/) goes along: without it nothing is deployed.
 # The key sessions are signed with lives in Secret Manager (chauffeur-share-session-key), made at
 # the first deploy and read by the VM at each start: a deploy signs no one out.
 set -euo pipefail
@@ -37,6 +37,12 @@ fi
 for program in gcloud git openssl; do
   command -v "$program" >/dev/null || { echo "Missing $program" >&2; exit 1; }
 done
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd -- "$script_dir/../../.." && pwd)
+if [[ ! -f "$root/app/dist-share/index.html" ]]; then
+  echo "The page is not built: in $root/app, run bun install then bun run build:share, and deploy again." >&2
+  exit 1
+fi
 # Each setting that may be left out, and its name on the VM. What is in place counts in the checks
 # below. Only what is given is written.
 settings='SHARE_WORKSPACE_HOST:workspace-domain SHARE_REDIRECT_HOST:redirect-domain SHARE_COOKIE_DOMAIN:cookie-domain
@@ -150,8 +156,6 @@ for link in "$terms_url" "$privacy_url"; do
     exit 1
   fi
 done
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-root=$(cd -- "$script_dir/../../.." && pwd)
 # The key the service signs sessions with, drawn once and kept in Secret Manager beside the
 # relay's; only the VM's service account reads it.
 session_secret=chauffeur-share-session-key
@@ -186,12 +190,7 @@ for crate in chauffeur-design-share chauffeur-design chauffeur-protocol; do
   cp -R "$root/crates/$crate/Cargo.toml" "$root/crates/$crate/src" "$src/crates/$crate/"
 done
 cp "$script_dir/Dockerfile" "$src/"
-if [[ -f "$root/app/dist-share/index.html" ]]; then
-  cp -R "$root/app/dist-share/." "$src/web/"
-else
-  echo 'No app/dist-share: the service will serve a placeholder page (bun run build:share in app/ to build it).'
-  touch "$src/web/.keep"
-fi
+cp -R "$root/app/dist-share/." "$src/web/"
 # Tagged by when and from which commit it was built; the VM pulls it by digest.
 image="$registry/design-share:$(date -u +%Y%m%d-%H%M%S)-$(git -C "$root" rev-parse --short=12 HEAD)"
 bash "$root/scripts/gcp-registry.sh" "chauffeur-relay@$project_id.iam.gserviceaccount.com"

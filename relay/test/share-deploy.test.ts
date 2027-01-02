@@ -2,7 +2,7 @@
 // machine runs what relay/deploy/startup.sh decides; nothing reaches Google.
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -74,6 +74,10 @@ async function project() {
   await program(at("bin/curl"), "#!/bin/bash\necho 203.0.113.7");
   for (const [name, text] of Object.entries(machine)) await program(at(`vm/${name}`), `#!/bin/bash\n${text}`);
   await program(at("vm/sqlite3"), `#!${process.execPath}\nconst { Database } = require("bun:sqlite"); const [, , file, sql] = process.argv; if (file !== "/var/lib/chauffeur-design-share/shares.sqlite") throw new Error(file); for (const row of new Database(process.env.DATABASE).query(sql).all()) console.log(Object.values(row).join("|"));`);
+  // The sources, with the page built.
+  await mkdir(at("source/app/dist-share"), { recursive: true });
+  await writeFile(at("source/app/dist-share/index.html"), "");
+  for (const name of [".git", "Cargo.lock", "Cargo.toml", "crates", "relay", "scripts"]) await symlink(join(root, name), at(`source/${name}`));
   await writeFile(at("startup.sh"), await startup());
   await writeFile(at("key"), "1".repeat(64));
   await writeFile(at("log"), "");
@@ -95,9 +99,9 @@ async function project() {
 }
 
 /** Deploys with what every deployment gives, and `given`. */
-function deploy({ run }: Awaited<ReturnType<typeof project>>, given: Record<string, string>, host = "design.example.com") {
+function deploy({ at, run }: Awaited<ReturnType<typeof project>>, given: Record<string, string>, host = "design.example.com") {
   const needed = { GCP_PROJECT: "acme", GCP_REGION: "europe-west1", SHARE_GOOGLE_DAEMON_CLIENT_ID: client(1), SHARE_GOOGLE_WEB_CLIENT_ID: client(2) };
-  return run(["bash", join(service, "deploy/gcp.sh"), host], { ...needed, ...given });
+  return run(["bash", at("source/crates/chauffeur-design-share/deploy/gcp.sh"), host], { ...needed, ...given });
 }
 
 test("a deployment leaves every setting it is not given, changes those it is given, and clears one only when told to", async () => {
@@ -131,6 +135,15 @@ test("a deployment that what is in place does not allow is refused before anythi
   expect(said).toContain("SHARE_COOKIE_DOMAIN is a parent domain of design.other.test and share.example.com");
   expect(await vm.metadata("chauffeur-share-domain")).toBe("design.example.com");
   expect((await vm.log()).filter((line) => !line.includes("instances describe"))).toEqual([]);
+}, 30_000);
+
+test("a deployment without the page's build stops before it reaches Google", async () => {
+  const vm = await project();
+  await rm(vm.at("source/app/dist-share/index.html"));
+  const { code, said } = await deploy(vm, {});
+  expect(code).toBe(1);
+  expect(said).toContain("The page is not built");
+  expect(await vm.log()).toEqual([""]);
 }, 30_000);
 
 test("rollback.md is followed as it is written, and nobody else gets in before the checks", async () => {

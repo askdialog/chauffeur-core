@@ -1,6 +1,6 @@
 # The design share service's image, built by Cloud Build from the folder deploy/gcp.sh gathers: a
 # workspace of chauffeur-design-share, chauffeur-design and chauffeur-protocol only, the repository's
-# Cargo.lock, and the reviewer page's build (web/) when there is one.
+# Cargo.lock, and the reviewer page's build (web/).
 FROM rust:1.99-slim-trixie AS build
 WORKDIR /src
 COPY . .
