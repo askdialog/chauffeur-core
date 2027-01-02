@@ -854,6 +854,9 @@ fn restart(f: &Fixture) -> Arc<Hub> {
 #[tokio::test]
 async fn startup_retries_an_unreadable_store_at_most_once_a_minute() {
     let (f, _) = Fixture::online().await;
+    let first = restart(&f);
+    assert_eq!(first.open("first", "work", false).await.unwrap().len(), 1);
+    assert_eq!(first.renewals.load(SeqCst), 0);
     for list in [true, false] {
         let folder = f.daemon.paths.home.join("secrets");
         let hidden = f.daemon.paths.home.join("hidden");
@@ -870,6 +873,7 @@ async fn startup_retries_an_unreadable_store_at_most_once_a_minute() {
         } else {
             assert_eq!(next.open("test", "work", false).await.unwrap().len(), 1);
         }
+        assert_eq!(next.renewals.load(SeqCst), 1);
     }
 }
 

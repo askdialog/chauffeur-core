@@ -35,6 +35,8 @@ const CATALOG: &[(&str, &str, &str, &str)] = &[
 ];
 
 pub(crate) struct Hub {
+    #[cfg(test)]
+    renewals: std::sync::atomic::AtomicUsize,
     daemon: Weak<Daemon>,
     client: Client,
     services: Vec<Service>,
@@ -162,6 +164,8 @@ impl Hub {
             Vec::new()
         };
         Arc::new(Self {
+            #[cfg(test)]
+            renewals: Default::default(),
             daemon,
             client,
             services,
@@ -181,7 +185,7 @@ impl Hub {
             if credentials.is_some() {
                 continue;
             }
-            {
+            let retry = {
                 let mut state = service.state.lock().unwrap();
                 if state.pending.is_some()
                     || state
@@ -190,8 +194,8 @@ impl Hub {
                 {
                     continue;
                 }
-                state.last_probe = Some(Instant::now());
-            }
+                state.last_probe.replace(Instant::now()).is_some()
+            };
             if let Some(d) = self.daemon.upgrade()
                 && d.store.kv_get(&service.key())?.is_some()
             {
@@ -215,7 +219,7 @@ impl Hub {
                     state.tool.level = level;
                     state.tool.status = Status::On;
                     drop(state);
-                    self.publish(true);
+                    self.publish(retry);
                 }
                 Ok(None) => {}
                 Err(_) => service.state.lock().unwrap().tool.status = Status::Expired,
@@ -266,6 +270,9 @@ impl Hub {
                 tools: self.tools(),
             });
             if renew {
+                #[cfg(test)]
+                self.renewals
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 tokio::spawn(async move {
                     for agent in [AgentKind::Claude, AgentKind::Codex, AgentKind::Vibe] {
                         d.chats.renew_sessions(agent).await;
