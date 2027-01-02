@@ -155,6 +155,7 @@ pub fn is_ephemeral(event: &Event) -> bool {
                 | RegistryEvent::InboxLaterChanged { .. }
                 | RegistryEvent::ReviewsChanged
                 | RegistryEvent::CommentsDigest { .. }
+                | RegistryEvent::Connections { .. }
                 | RegistryEvent::MemoryPressure { .. }
                 | RegistryEvent::RemoteTrustChanged { .. }
                 | RegistryEvent::WorkerStopChanged,
@@ -198,6 +199,7 @@ pub fn for_registry(event: &Event) -> bool {
                 | RegistryEvent::InboxLaterChanged { .. }
                 | RegistryEvent::ReviewsChanged
                 | RegistryEvent::CommentsDigest { .. }
+                | RegistryEvent::Connections { .. }
                 | RegistryEvent::MemoryPressure { .. }
                 | RegistryEvent::RemoteTrustChanged { .. }
                 | RegistryEvent::WorkerStopChanged
@@ -220,6 +222,14 @@ pub fn matches(filter: &EventFilter, envelope: &EventEnvelope) -> bool {
     } = &envelope.event
     {
         return filter.design_participants && filter.chats.contains(chat_id);
+    }
+    if matches!(
+        envelope.event,
+        Event::Registry {
+            event: RegistryEvent::Connections { .. }
+        }
+    ) {
+        return filter.connections && (filter.registry || filter.all);
     }
     // Office events go to Office views only, not even to `all`.
     if matches!(envelope.event, Event::Office { .. }) {

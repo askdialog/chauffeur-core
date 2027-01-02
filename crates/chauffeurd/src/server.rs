@@ -994,7 +994,8 @@ pub async fn connection(daemon: Arc<Daemon>, socket: WebSocket, caller: impl Int
                 let live = daemon.events.subscribe();
                 let last_seq = daemon.store.last_seq().unwrap_or(0);
                 match resolve_filter(&daemon, &params) {
-                    Ok(filter) => {
+                    Ok(mut filter) => {
+                        filter.connections = matches!(access, Access::Private | Access::Token);
                         let handle = spawn_subscription(
                             daemon.clone(),
                             live,

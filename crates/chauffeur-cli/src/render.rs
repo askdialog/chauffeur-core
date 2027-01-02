@@ -1039,6 +1039,7 @@ fn raw_event(envelope: &EventEnvelope, chat_hint: &str) -> Option<String> {
             | RegistryEvent::ReviewsChanged
             | RegistryEvent::RemoteTrustChanged { .. }
             | RegistryEvent::WorkerStopChanged
+            | RegistryEvent::Connections { .. }
             | RegistryEvent::MemoryPressure { .. }
             | RegistryEvent::TransferEnded { .. }
             | RegistryEvent::WorkspaceRemoved { .. }

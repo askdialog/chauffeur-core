@@ -1,0 +1,480 @@
+//! Connections belong to this daemon. Only a short-lived local bearer goes to the sidecar.
+mod gateway;
+mod oauth;
+mod vault;
+
+use crate::{Daemon, Error, Result, paths::Paths, secrets::Secrets};
+use chauffeur_protocol::{
+    client::{ClientCall, ConnectionLevel, ConnectionLogin, ConnectionStatus as Status, Tool},
+    events::RegistryEvent,
+    model::AgentKind,
+    sidecar::SessionConnection,
+};
+use reqwest::Client;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+    time::{Duration, Instant},
+};
+use tokio::sync::{Mutex as AsyncMutex, OnceCell};
+use tokio_util::sync::CancellationToken;
+
+const CATALOG: &[(&str, &str, &str, &str)] = &[
+    (
+        "linear",
+        "Linear",
+        "Issues and projects",
+        "https://mcp.linear.app/mcp",
+    ),
+    (
+        "sentry",
+        "Sentry",
+        "Errors and performance",
+        "https://mcp.sentry.dev/mcp",
+    ),
+];
+
+pub(crate) struct Hub {
+    daemon: Weak<Daemon>,
+    client: Client,
+    services: Vec<Service>,
+    secrets: Arc<Secrets>,
+    ready: OnceCell<()>,
+    host: OnceCell<String>,
+    sessions: Mutex<HashMap<String, Session>>,
+    shutdown: CancellationToken,
+}
+
+struct Service {
+    id: String,
+    url: String,
+    state: Mutex<State>,
+    // Serialize refresh, keyring writes and account changes for this service alone.
+    credentials: AsyncMutex<Option<Credentials>>,
+}
+
+struct Credentials {
+    grant: oauth::Grant,
+    access: Option<oauth::Access>,
+}
+
+struct State {
+    tool: Tool,
+    pending: Option<Pending>,
+}
+
+struct Pending {
+    cancel: CancellationToken,
+    previous: Tool,
+    id: uuid::Uuid,
+}
+
+struct Session {
+    bearer: String,
+    workspace: String,
+    read_only: bool,
+    grants: HashMap<String, Arc<gateway::Permission>>,
+}
+
+fn unavailable() -> Error {
+    Error::Unavailable("Could not save the connection. Unlock your keyring and try again.".into())
+}
+
+impl Service {
+    fn new((id, name, about, url): (&str, &str, &str, &str)) -> Self {
+        Self {
+            id: id.into(),
+            url: url.into(),
+            credentials: AsyncMutex::new(None),
+            state: Mutex::new(State {
+                pending: None,
+                tool: Tool {
+                    id: id.into(),
+                    name: name.into(),
+                    about: about.into(),
+                    status: Status::Off,
+                    level: ConnectionLevel::default(),
+                    account: None,
+                    error: None,
+                    last_used: None,
+                },
+            }),
+        }
+    }
+
+    fn key(&self) -> String {
+        format!("chauffeur.connection.{}", self.id)
+    }
+
+    fn tool(&self) -> Tool {
+        self.state.lock().unwrap().tool.clone()
+    }
+
+    // Keep an existing session usable at its old level until the browser returns.
+    fn active(&self) -> Tool {
+        let state = self.state.lock().unwrap();
+        state
+            .pending
+            .as_ref()
+            .map_or(&state.tool, |pending| &pending.previous)
+            .clone()
+    }
+
+    fn cancel(&self) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(pending) = state.pending.take() {
+            pending.cancel.cancel();
+            state.tool = pending.previous;
+        }
+    }
+
+    fn fail(&self, id: uuid::Uuid) {
+        let mut state = self.state.lock().unwrap();
+        if state.pending.as_ref().is_some_and(|p| p.id == id) {
+            let previous = state.pending.take().expect("matching login").previous;
+            state.tool = previous;
+            if state.tool.status != Status::On {
+                state.tool.status = Status::Failed
+            }
+            state.tool.error = Some(format!(
+                "Could not connect {}. Try signing in again.",
+                state.tool.name
+            ));
+        }
+    }
+}
+
+impl Hub {
+    pub fn new(
+        daemon: Weak<Daemon>,
+        paths: &Paths,
+        preview: bool,
+        shutdown: CancellationToken,
+        client: Client,
+    ) -> Arc<Self> {
+        let services = if preview && !paths.home.join("worker").exists() {
+            CATALOG.iter().copied().map(Service::new).collect()
+        } else {
+            Vec::new()
+        };
+        Arc::new(Self {
+            daemon,
+            client,
+            services,
+            secrets: Arc::new(Secrets::for_paths(paths)),
+            ready: OnceCell::new(),
+            host: OnceCell::new(),
+            sessions: Mutex::default(),
+            shutdown,
+        })
+    }
+
+    async fn restore(&self) -> Result<()> {
+        self.ready
+            .get_or_try_init(|| async {
+                for service in &self.services {
+                    let key = service.key();
+                    let secrets = self.secrets.clone();
+                    let loaded = tokio::task::spawn_blocking(move || vault::load(&secrets, &key))
+                        .await
+                        .map_err(|_| unavailable())?;
+                    match loaded {
+                        Ok(Some(grant)) => {
+                            let level = grant.level;
+                            *service.credentials.lock().await = Some(Credentials {
+                                grant,
+                                access: None,
+                            });
+                            let mut state = service.state.lock().unwrap();
+                            state.tool.level = level;
+                            state.tool.status = Status::On;
+                        }
+                        Ok(None) => {}
+                        Err(_) => service.state.lock().unwrap().tool.status = Status::Expired,
+                    }
+                }
+                Ok::<_, Error>(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn save(&self, service: &Service, grant: Option<oauth::Grant>) -> Result<()> {
+        let secrets = self.secrets.clone();
+        let key = service.key();
+        tokio::task::spawn_blocking(move || match grant {
+            Some(g) => vault::save(&secrets, &key, &g),
+            None => vault::clear(&secrets, &key),
+        })
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())
+    }
+
+    fn service(&self, id: &str) -> Result<&Service> {
+        self.services
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| Error::not_found("connection"))
+    }
+
+    fn tools(&self) -> Vec<Tool> {
+        self.services.iter().map(Service::tool).collect()
+    }
+
+    fn publish(&self, renew: bool) {
+        if let Some(d) = self.daemon.upgrade() {
+            d.events.registry(RegistryEvent::Connections {
+                tools: self.tools(),
+            });
+            if renew {
+                tokio::spawn(async move {
+                    for agent in [AgentKind::Claude, AgentKind::Codex, AgentKind::Vibe] {
+                        d.chats.renew_sessions(agent).await;
+                    }
+                });
+            }
+        }
+    }
+
+    pub async fn handle(self: &Arc<Self>, call: ClientCall) -> Result<ConnectionLogin> {
+        let mut url = None;
+        if !self.services.is_empty() {
+            self.restore().await?;
+            match call {
+                ClientCall::ConnectionsList(_) => {}
+                ClientCall::ConnectionsConnect(p) => {
+                    url = Some(self.connect(&p.id, p.level).await?)
+                }
+                ClientCall::ConnectionsCancel(p) => {
+                    let service = self.service(&p.id)?;
+                    let _lock = service.credentials.lock().await;
+                    service.cancel();
+                    self.publish(false);
+                }
+                ClientCall::ConnectionsDisconnect(p) => {
+                    self.disconnect(self.service(&p.id)?).await?
+                }
+                ClientCall::ConnectionsSetLevel(p) => {
+                    let service = self.service(&p.id)?;
+                    let mut credentials = service.credentials.lock().await;
+                    service.cancel();
+                    let current = credentials
+                        .as_mut()
+                        .ok_or_else(|| Error::Conflict("Connect this tool first.".into()))?;
+                    if current.grant.level != p.level {
+                        if p.level == ConnectionLevel::Write {
+                            drop(credentials);
+                            url = Some(self.connect(&p.id, p.level).await?);
+                        } else {
+                            let mut grant = current.grant.clone();
+                            grant.level = p.level;
+                            self.save(service, Some(grant.clone())).await?;
+                            current.grant = grant;
+                            service.state.lock().unwrap().tool.level = p.level;
+                            self.publish(true);
+                        }
+                    } else {
+                        self.publish(false)
+                    }
+                }
+                _ => unreachable!("connection calls only"),
+            }
+        }
+        Ok(ConnectionLogin {
+            tools: self.tools(),
+            url,
+        })
+    }
+
+    async fn connect(self: &Arc<Self>, key: &str, level: ConnectionLevel) -> Result<String> {
+        let service = self.service(key)?;
+        let cancel = self.shutdown.child_token();
+        let id = uuid::Uuid::new_v4();
+        {
+            let _lock = service.credentials.lock().await;
+            service.cancel();
+            let mut state = service.state.lock().unwrap();
+            state.pending = Some(Pending {
+                cancel: cancel.clone(),
+                previous: state.tool.clone(),
+                id,
+            });
+            state.tool.status = Status::Connecting;
+            state.tool.level = level;
+            state.tool.error = None;
+        }
+        self.publish(false);
+        let hub = self.clone();
+        let key = key.to_owned();
+        let (send, receive) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let service = hub.service(&key).expect("fixed catalogue");
+            let flow = async {
+                let login = oauth::start(&hub.client, service, level).await?;
+                send.send(login.url.clone()).ok()?;
+                login.finish(&hub.client).await
+            };
+            let result = tokio::select! {
+                _=cancel.cancelled()=>return,
+                result=tokio::time::timeout(Duration::from_secs(300),flow)=>result.ok().flatten(),
+            };
+            let mut credentials = service.credentials.lock().await;
+            if cancel.is_cancelled() {
+                return;
+            }
+            if let Some((grant, access)) = result
+                && hub.save(service, Some(grant.clone())).await.is_ok()
+            {
+                *credentials = Some(Credentials {
+                    grant,
+                    access: Some(access),
+                });
+                let mut state = service.state.lock().unwrap();
+                state.pending = None;
+                state.tool.status = Status::On;
+                state.tool.last_used = None;
+                drop(state);
+                hub.publish(true);
+            } else {
+                service.fail(id);
+                hub.publish(false);
+            }
+        });
+        receive.await.map_err(|_| {
+            Error::Unavailable("Could not start sign-in. Try connecting again.".into())
+        })
+    }
+
+    async fn disconnect(&self, service: &Service) -> Result<()> {
+        self.withdraw(service);
+        let mut credentials = service.credentials.lock().await;
+        service.cancel();
+        {
+            let mut state = service.state.lock().unwrap();
+            state.tool.status = Status::Off;
+            state.tool.error = None;
+            state.tool.last_used = None;
+            state.tool.level = ConnectionLevel::default();
+        }
+        self.withdraw(service);
+        self.publish(true);
+        if let Some(old) = credentials.take() {
+            let client = self.client.clone();
+            tokio::spawn(async move { old.grant.revoke(&client).await });
+        }
+        self.save(service, None).await
+    }
+
+    fn withdraw(&self, service: &Service) {
+        for session in self.sessions.lock().unwrap().values_mut() {
+            if let Some(permission) = session.grants.remove(&service.id) {
+                permission.cancel.cancel()
+            }
+        }
+    }
+
+    async fn access(&self, service: &Service) -> Result<String> {
+        let mut credentials = service.credentials.lock().await;
+        let expired = || {
+            Error::Unauthorized(format!(
+                "Reconnect {} in Chauffeur Settings.",
+                service.tool().name
+            ))
+        };
+        let current = credentials.as_mut().ok_or_else(expired)?;
+        if let Some(access) = &current.access
+            && access.until > Instant::now()
+        {
+            return Ok(access.value.clone());
+        }
+        match current.grant.refresh(&self.client).await {
+            Ok((grant, access)) => {
+                if self.save(service, Some(grant.clone())).await.is_ok() {
+                    let value = access.value.clone();
+                    *current = Credentials {
+                        grant,
+                        access: Some(access),
+                    };
+                    return Ok(value);
+                }
+            }
+            Err(oauth::Failure::Temporary) => {
+                return Err(Error::Unavailable(
+                    "Could not refresh the connection. Try again.".into(),
+                ));
+            }
+            Err(oauth::Failure::Expired) => {}
+        }
+        *credentials = None;
+        service.cancel();
+        service.state.lock().unwrap().tool.status = Status::Expired;
+        let _ = self.save(service, None).await;
+        self.publish(false);
+        Err(expired())
+    }
+
+    pub async fn open(
+        self: &Arc<Self>,
+        chat: &str,
+        workspace: &str,
+        read_only: bool,
+    ) -> Result<Vec<SessionConnection>> {
+        self.restore().await?;
+        if !self
+            .services
+            .iter()
+            .any(|s| s.active().status == Status::On)
+        {
+            return Ok(vec![]);
+        }
+        let host = self.host.get_or_try_init(|| gateway::listen(self)).await?;
+        let mut sessions = self.sessions.lock().unwrap();
+        let mut session = Session {
+            bearer: oauth::random(),
+            workspace: workspace.into(),
+            read_only,
+            grants: HashMap::new(),
+        };
+        let mut connections = Vec::new();
+        for service in &self.services {
+            if service.active().status != Status::On {
+                continue;
+            }
+            session.grants.insert(service.id.clone(), Arc::default());
+            connections.push(SessionConnection {
+                id: service.id.clone(),
+                name: format!("chauffeur-{}", service.id),
+                url: format!("http://{host}/{}", service.id),
+                token: session.bearer.clone(),
+                replaces: vec![service.url.clone()],
+            });
+        }
+        sessions.insert(chat.into(), session);
+        Ok(connections)
+    }
+
+    pub fn restrict(&self, chat: &str) {
+        if let Some(session) = self.sessions.lock().unwrap().get_mut(chat) {
+            session.read_only = true;
+        }
+    }
+
+    pub fn close(&self, chat: &str) {
+        self.sessions.lock().unwrap().remove(chat);
+    }
+    pub fn clear(&self) {
+        self.sessions.lock().unwrap().clear();
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        for p in self.grants.values() {
+            p.cancel.cancel()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
