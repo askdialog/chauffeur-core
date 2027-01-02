@@ -21,7 +21,7 @@ async function fixture(run: (ui: { container: HTMLElement; render: (props: Parti
 }
 test("posting waits for a new service comment by this author", async () => {
   await fixture(async ({ container, render, sent, click }) => {
-    expect(container.textContent).toContain("The owner’s Mac is offline");
+    expect(container.textContent).toContain("The owner’s computer is offline");
     await click("Post comment");
     expect(sent).toEqual([{ type: "add", screen: "home.html", pin: { x: 35, y: 45, element: undefined }, text: "Keep the parent visible" }]);
     expect(container.textContent).toContain("Posting comment…");

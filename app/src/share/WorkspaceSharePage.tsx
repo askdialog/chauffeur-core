@@ -207,7 +207,7 @@ function OpenWorkspace({
     setTarget(thread);
   };
 
-  const status = snapshot.online || snapshot.last_push_at != null ? liveLabel(snapshot.online, snapshot.last_push_at) : { text: "Waiting for the owner's Mac", live: false };
+  const status = snapshot.online || snapshot.last_push_at != null ? liveLabel(snapshot.online, snapshot.last_push_at) : { text: "Waiting for the owner's computer", live: false };
   const chat = shownChat ? snapshot.chats.find((c) => c.id === shownChat) : undefined;
   const note = shown?.kind === "note" ? snapshot.notes.find((n) => n.path === shown.path) : undefined;
   const host = useMemo(() => ({ ...NO_HOST, waitingFor: snapshot.owner.name }), [snapshot.owner.name]);

@@ -156,17 +156,17 @@ pub fn sign_out(daemon: &Daemon) -> Result<IdentityState> {
     state(daemon)
 }
 
-pub fn open_browser(url: &str) -> std::io::Result<()> {
+pub fn open_browser(url: &str) -> std::io::Result<tokio::process::Child> {
     #[cfg(target_os = "macos")]
     let program = "/usr/bin/open";
     #[cfg(not(target_os = "macos"))]
     let program = "xdg-open";
-    let mut command = std::process::Command::new(program);
+    let mut command = tokio::process::Command::new(program);
     // Started by systemd at login, the daemon may lack the display: xdg-open would then look for a
     // text browser instead of the user's.
     #[cfg(not(target_os = "macos"))]
     command.envs(crate::open::desktop_session(&std::env::vars().collect()));
-    command.arg(url).spawn().map(|_| ())
+    command.arg(url).spawn()
 }
 
 #[cfg(test)]

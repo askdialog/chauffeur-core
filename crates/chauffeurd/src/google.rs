@@ -261,7 +261,7 @@ impl Client {
     /// Opens Google's consent page with `open` and waits for the user to finish there.
     pub async fn sign_in(
         &self,
-        open: impl FnOnce(String) -> std::io::Result<()>,
+        open: impl FnOnce(String) -> std::io::Result<tokio::process::Child>,
     ) -> Result<Session> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
         let redirect = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
@@ -285,7 +285,15 @@ impl Client {
             params.push(("hd", &self.hosted_domain));
         }
         let url = format!("{AUTHORIZE}?{}", form(&params));
-        open(url).map_err(|e| Error::Unavailable(format!("Could not open the browser: {e}")))?;
+        // Returning an error closes the callback listener, so a link copied from that
+        // error would already be unusable.
+        let browser_failed = || {
+            Error::Unavailable(
+                "Could not open the browser for Google sign-in. Check your default browser and try again."
+                    .into(),
+            )
+        };
+        let mut launcher = open(url).map_err(|_| browser_failed())?;
 
         let came = brought_back(&listener, |request| {
             let (code, got_state, error) = redirect_params(request);
@@ -296,7 +304,21 @@ impl Client {
             let page = if ok { SIGNED_IN } else { NOT_SIGNED_IN };
             Some((code.filter(|_| ok).ok_or(error), page))
         });
-        let code = tokio::time::timeout(SIGN_IN_TIMEOUT, came)
+        // Some launchers stay alive until the browser closes. Accept the redirect
+        // while watching for a failed launch, under the same five-minute deadline.
+        let sign_in = async {
+            tokio::pin!(came);
+            tokio::select! {
+                reply = &mut came => Ok(reply?),
+                status = launcher.wait() => {
+                    if !status.is_ok_and(|status| status.success()) {
+                        return Err(browser_failed());
+                    }
+                    Ok(came.await?)
+                }
+            }
+        };
+        let code = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in)
             .await
             .map_err(|_| {
                 Error::Conflict("The sign-in took longer than 5 minutes: try again".into())
@@ -401,6 +423,25 @@ mod tests {
                 assert!(!page.contains(loads), "{loads}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_browser_launcher_that_exits_with_an_error_stops_sign_in_immediately() {
+        let client = Client::from_settings(&OfficeSettings {
+            google_client_id: "id".into(),
+            google_client_secret: "secret".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let sign_in = client.sign_in(|url| {
+            tokio::process::Command::new("/usr/bin/false")
+                .arg(url)
+                .spawn()
+        });
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), sign_in)
+            .await
+            .expect("failed launcher must end sign-in");
+        assert!(matches!(result, Err(Error::Unavailable(message)) if message.contains("browser")));
     }
 
     #[tokio::test]

@@ -99,7 +99,7 @@ export function LocalModelsSettings() {
   return (
     <div className="space-y-4" data-testid="local-models-settings">
       <p className="text-[12px] leading-relaxed text-muted">
-        They run on this Mac, through Ollama: they work without the network, and nothing you write leaves it. Two things use them: chats and the search.
+        They run on this computer, through Ollama: they work without the network, and nothing you write leaves it. Two things use them: chats and the search.
       </p>
       {status && (
         <div role="status" data-testid="ollama-state" className="text-[12px] text-muted">

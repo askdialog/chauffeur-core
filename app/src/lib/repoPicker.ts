@@ -123,7 +123,7 @@ export function repoSections(
     const all = repos.filter((r) => r.local || !r.owner);
     const matched = all.filter((r) => matchesQuery(r, query));
     const rows = matched.filter((r) => !shown.has(r.key));
-    if (rows.length > 0) sections.push({ id: "local", title: "On this Mac", owner: null, count: count(all, matched), repos: rows });
+    if (rows.length > 0) sections.push({ id: "local", title: "On this computer", owner: null, count: count(all, matched), repos: rows });
   }
   return sections;
 }

@@ -12,7 +12,7 @@ export function SlackSignedOutCard() {
   if (!signedOut || closed) return null;
   return (
     <FootCard id="slack-signed-out" icon={MessageSquare} tone="attention" title="Slack est déconnecté" onClose={close} closeTitle="Fermer">
-      <p className="mt-0.5 text-muted">« Ouvrir dans Chauffeur » n’arrive plus sur ce Mac.</p>
+      <p className="mt-0.5 text-muted">« Ouvrir dans Chauffeur » n’arrive plus sur cet ordinateur.</p>
       <Button size="sm" className="mt-2" onClick={() => openSettings(true, "slack")} data-testid="slack-signed-out-reconnect">
         Se reconnecter
       </Button>

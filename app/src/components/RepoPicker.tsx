@@ -215,7 +215,7 @@ export function RepoPopover({
                   {repo.is_default && <span title="In the repos a new workspace starts with (Settings)" className="shrink-0 text-[10.5px] text-faint">default</span>}
                   {repo.local && (
                     <span
-                      title={`Only on this Mac, no ${forgeLabel} remote`}
+                      title={`Only on this computer, no ${forgeLabel} remote`}
                       className="inline-flex h-4 shrink-0 items-center gap-[3px] rounded border border-line-strong px-[5px] text-[10.5px] text-muted"
                     >
                       <Folder size={10} />

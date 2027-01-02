@@ -6,5 +6,7 @@ import { isMac } from "./keys";
  */
 export function secretStore(french: boolean, mac = isMac): string {
   if (mac) return french ? "le trousseau" : "the Keychain";
-  return french ? "le trousseau du système" : "the system keyring";
+  return french
+    ? "le trousseau du système ou, à défaut, un fichier que vous seul pouvez lire"
+    : "the system keyring or, if unavailable, a file only you can read";
 }
