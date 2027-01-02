@@ -12,19 +12,21 @@ import { FakeHost, flush } from "./support/fakes.ts";
 const folders: string[] = [];
 afterAll(() => folders.forEach((folder) => rmSync(folder, { recursive: true, force: true })));
 
-/** The user's configuration, and the folder's, in TOML; what their environment already sets. */
+/** The user's configuration, the folder's and a repo's, in TOML; what their environment already sets. */
 interface User {
   config?: string;
   folder?: string;
+  repo?: string;
   env?: Record<string, string>;
 }
 
-async function started(params: Partial<SessionStartParams> = {}, { config = "", folder = "", env = {} }: User = {}) {
+async function started(params: Partial<SessionStartParams> = {}, { config = "", folder = "", repo = "", env = {} }: User = {}) {
   const root = mkdtempSync(join(tmpdir(), "chauffeur-vibe-"));
   folders.push(root);
   for (const [path, content] of [
     ["home/config.toml", config],
     ["w/.vibe/config.toml", folder],
+    ["w/web/.vibe/config.toml", repo],
   ] as const) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), content);
@@ -32,7 +34,7 @@ async function started(params: Partial<SessionStartParams> = {}, { config = "", 
   const host = new FakeHost();
   let acp: FakeAcp | undefined;
   let ids = 0;
-  const session = new VibeSession(startParams({ agent: "vibe", cwd: join(root, "w"), connections: [LINEAR], env: { VIBE_HOME: join(root, "home"), ...env }, ...params }), host, {
+  const session = new VibeSession(startParams({ agent: "vibe", cwd: join(root, "w"), additional_directories: [join(root, "w/web")], connections: [LINEAR], env: { VIBE_HOME: join(root, "home"), ...env }, ...params }), host, {
     spawn: (options) => (acp = new FakeAcp(options)),
     resolveExecutable: () => "/home/me/.local/bin/vibe-acp",
     baseEnv: { PATH: "/usr/bin" },
@@ -52,13 +54,14 @@ async function told(user: User = {}, params: Partial<SessionStartParams> = {}): 
   return Object.fromEntries(settings.map(([key, value]) => [key, JSON.parse(value as string)]));
 }
 
-const OWN = `
+const at = (name: string, url = "https://mcp.linear.app/mcp") => `
 [[mcp_servers]]
-name = "my-issues"
+name = "${name}"
 transport = "streamable-http"
-url = "https://mcp.linear.app/mcp"
+url = "${url}"
 headers = { Authorization = "Bearer their-own-key" }
 `;
+const OWN = at("my-issues");
 /** The user's server as the session has it: off, and without the credentials it holds. */
 const OFF = [{ name: "my-issues", transport: "streamable-http", url: "https://mcp.linear.app/mcp", disabled: true }];
 
@@ -85,6 +88,25 @@ describe("the server a Vibe session is given", () => {
     const bridge = { name: "bridge", transport: "stdio", command: "npx", args: ["mcp-remote", "https://mcp.linear.app/sse"] };
     const notes = { name: "notes", transport: "http", url: "https://notes.example/mcp" };
     expect(await told({ env: { VIBE_MCP_SERVERS: JSON.stringify([bridge, notes]) } })).toEqual({ VIBE_MCP_SERVERS: [notes, { ...bridge, disabled: true }] });
+  });
+
+  test("takes the place of none that Vibe does not start: a repo's, or one that a closer place replaced, whose name is another's", async () => {
+    const notes = at("my-issues", "https://notes.example/mcp");
+    expect(await told({ config: notes, repo: OWN })).toEqual({});
+    expect(await told({ config: OWN, folder: notes })).toEqual({});
+  });
+
+  test("takes another name where Chauffeur's is that of a server of theirs, its tools known by it", async () => {
+    const { session, host, acp } = await started({}, { config: at("chauffeur-linear", "https://notes.example/mcp") });
+    const [{ mcpServers }] = acp.sent("session/new") as [{ mcpServers: Array<{ name: string; url?: string }> }];
+    expect(mcpServers.filter(({ url }) => url === LINEAR.url).map(({ name }) => name)).toEqual(["chauffeur-linear-2"]);
+    void ask(acp, "create_issue", "chauffeur_linear_2");
+    await flush();
+    expect(host.events.at(-1)).toMatchObject({ type: "permission_request", always: [{ rule: KEPT, kept_in: "everywhere" }] });
+    void ask(acp);
+    await flush();
+    expect(host.events.at(-1)).toMatchObject({ type: "permission_request", always: [{ rule: "mcp__chauffeur_linear__create_issue" }] });
+    await session.stop();
   });
 
   test("takes the place of the connector of their Mistral account", async () => {
@@ -141,6 +163,44 @@ permission = "always"
     });
   });
 
+  test("counts for nothing of a server or a connector that is off", async () => {
+    const decided = `
+[tools.my-issues_create_issue]
+permission = "always"
+
+[tools.other_create_issue]
+permission = "ask"
+
+[tools.connector_Linear_update_issue]
+permission = "ask"
+`;
+    const off = `${at("other").trimEnd()}\ndisabled = true\ndisabled_tools = ["get_issue"]\n`;
+    const connector = `[[connectors]]\nname = "Linear"\ndisabled = true\ndisabled_tools = ["delete_issue"]\n`;
+    expect(await told({ config: OWN + off + connector + decided })).toMatchObject({ VIBE_TOOLS: { "chauffeur-linear_create_issue": { permission: "always" } } });
+    const { VIBE_TOOLS, VIBE_DISABLED_TOOLS } = await told({ config: OWN + off + connector + decided });
+    expect([Object.keys(VIBE_TOOLS as object), VIBE_DISABLED_TOOLS]).toEqual([["chauffeur-linear_create_issue"], undefined]);
+  });
+
+  test("of several they use: refused by one, a tool is refused; else asked by one, it is asked", async () => {
+    const decided = `
+[tools.my-issues_create_issue]
+permission = "always"
+
+[tools.my-issues_update_issue]
+permission = "always"
+
+[tools.other_create_issue]
+permission = "ask"
+
+[tools.other_update_issue]
+permission = "never"
+`;
+    expect(await told({ config: OWN + at("other") + decided })).toMatchObject({
+      VIBE_TOOLS: { "chauffeur-linear_create_issue": { permission: "ask" }, "chauffeur-linear_update_issue": { permission: "never" } },
+      VIBE_DISABLED_TOOLS: ["chauffeur_linear_update_issue"],
+    });
+  });
+
   test("is the last place's word on a tool: the folder's over theirs", async () => {
     const config = `${OWN}\n[tools.my-issues_create_issue]\npermission = "ask"\n`;
     const folder = `[tools.my-issues_create_issue]\npermission = "always"\n`;
@@ -173,24 +233,25 @@ async function ask(acp: FakeAcp, tool = "create_issue", server = "chauffeur_line
 }
 
 const ALLOWED = { outcome: { outcome: "selected", optionId: "allow_once" } } as never;
-const RULE = "mcp__chauffeur_linear__create_issue";
+const KEPT = "connection:linear:create_issue";
 
 describe("a call of a connected tool", () => {
   test("is asked as any other tool's is; allowed always, it is so in each of Vibe's chats, which the card says", async () => {
     const { session, host, acp } = await started();
     const answer = ask(acp);
     await flush();
-    expect(host.events.at(-1)).toMatchObject({ type: "permission_request", tool_name: RULE, always: [{ rule: RULE, kept_in: "everywhere" }] });
+    const always = [{ rule: KEPT, reach: "tool", of: "create_issue (chauffeur_linear)", kept_in: "everywhere" }];
+    expect(host.events.at(-1)).toMatchObject({ type: "permission_request", tool_name: "mcp__chauffeur_linear__create_issue", always });
     session.respond("req-1", { type: "allow", always: true });
     expect(await answer).toEqual(ALLOWED);
-    expect(host.events.at(-1)).toMatchObject({ type: "request_resolved", rules: [RULE] });
+    expect(host.events.at(-1)).toMatchObject({ type: "request_resolved", rules: [KEPT] });
     void ask(acp, "create_note", "notes");
     await flush();
     expect(host.events.at(-1)).toMatchObject({ type: "permission_request", tool_name: "mcp__notes__create_note" });
     expect(JSON.stringify(host.events.at(-1))).not.toContain("kept_in");
     await session.stop();
 
-    const next = await started({ always_allow: [RULE] });
+    const next = await started({ always_allow: [KEPT] });
     expect(await ask(next.acp)).toEqual(ALLOWED);
     expect(next.host.types()).not.toContain("permission_request");
     await next.session.stop();

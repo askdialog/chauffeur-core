@@ -1034,7 +1034,8 @@ export function rulesGiven(item: Pick<PermissionItem, "rules" | "always">): Arra
 
 /**
  * One of them, as the card shows it. A tool in the words it was offered in (`create_issue (linear)`):
- * a connected one is kept by Chauffeur's name for it, which the chat shows nowhere else.
+ * a connected one is kept as its connection's (`connection:linear:create_issue`), which the chat
+ * shows nowhere else.
  */
 export function givenLabel({ rule, reach, of }: ReturnType<typeof rulesGiven>[number], workspace: string | null): string {
   return reach === "tool" && of ? of : ruleLabel(rule, workspace);

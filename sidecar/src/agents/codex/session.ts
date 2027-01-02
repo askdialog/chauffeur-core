@@ -46,7 +46,7 @@ import { CODEX_TOOLS, CodexEventMapper, shellScript } from "./events.ts";
 import type { HookSetup } from "./hook.ts";
 import { readSessionMeta } from "./history.ts";
 import { mergeRepoLayers, overlay, readRepoLayers, type RepoLayer, type Table, threadOverrides, withRepoLayers } from "./repo-config.ts";
-import { codexConnections, isConnection, pluginServers, turnedOff } from "./connections.ts";
+import { type CodexConnections, codexConnections, pluginServers, turnedOff } from "./connections.ts";
 import { DELEGATE } from "../delegate-tool.ts";
 import { proposesRunCommands } from "../run-command-tool.ts";
 import { endLeaving, type TurnEnded } from "../turn-end.ts";
@@ -124,6 +124,8 @@ export class CodexSession implements AgentSession {
   private readonly requests: PendingRequests;
   /** The rules the user allowed always in this chat (see always.ts). */
   private readonly always: CodexAlwaysAllowed;
+  /** The tools Chauffeur connected, as the thread has them. */
+  private connected: CodexConnections | undefined;
   /** App-server request id → the request id the daemon answers. */
   private readonly serverRequests = new Map<RpcId, string>();
   /**
@@ -436,7 +438,7 @@ export class CodexSession implements AgentSession {
     let cursor: string | null = null;
     do {
       const page: { data: McpServerStatus[]; nextCursor: string | null } = await server.request("mcpServerStatus/list", { threadId: this.threadId, detail: "toolsAndAuthOnly", cursor });
-      statuses.push(...page.data.filter(({ name }) => !isConnection(this.params.connections ?? [], name)));
+      statuses.push(...page.data.filter(({ name }) => !this.connected?.named.has(name)));
       cursor = page.nextCursor;
     } while (cursor);
     const unknown = statuses.filter((status) => !status.pluginId && isBrokenStatus(codexStatus(status)) && !this.declarations.has(status.name));
@@ -552,7 +554,9 @@ export class CodexSession implements AgentSession {
     const browsing = browser && (!resumed || hasBrowserTools(resumedTools));
     const connections = this.params.connections ?? [];
     const config = browsing || connections.length > 0 ? await this.config(server, repoConfig) : {};
-    const connected = codexConnections(this.params, config, connections.length > 0 ? pluginServers(this.agentEnv) : []);
+    const plugins = connections.length > 0 ? pluginServers(this.agentEnv) : [];
+    const connected = codexConnections(this.params, config, plugins, plugins.some(({ app }) => app) && (await this.signedIn(server)));
+    this.connected = connected;
     this.always.add(connected.always);
     if (network || design) this.modeChanged = true;
     const common = {
@@ -608,6 +612,17 @@ export class CodexSession implements AgentSession {
     } catch (error) {
       this.host.log.debug(`the tools of thread ${threadId} are unknown: ${errorMessage(error)}`);
       return undefined;
+    }
+  }
+
+  /** Whether Codex is signed in to ChatGPT, whose apps it then uses. Unlike `account/read`, it waits on no network. */
+  private async signedIn(server: AppServer): Promise<boolean> {
+    try {
+      const { authMethod } = await server.request("getAuthStatus", { includeToken: false, refreshToken: false });
+      return authMethod === "chatgpt" || authMethod === "chatgptAuthTokens";
+    } catch (error) {
+      this.host.log.debug(`reading how Codex signed in: ${errorMessage(error)}`);
+      return false;
     }
   }
 
@@ -1163,7 +1178,7 @@ export class CodexSession implements AgentSession {
             if (requestId) this.serverRequests.set(message.id, requestId);
             else this.serverRequests.delete(message.id);
           },
-          isConnection(this.params.connections ?? [], message.params.serverName),
+          this.connected?.named.get(message.params.serverName),
         );
       default:
         this.host.log.warn(`unhandled Codex request ${message.method}`);

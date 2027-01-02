@@ -10,7 +10,7 @@
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { errorMessage } from "../../log.ts";
-import { type AlwaysRule, ErrorCode, type Attachment, type ChatEvent, type ModelUnavailable, type PermissionMode, type RequestResponse, type SessionConnection, type SessionStartParams, type SessionStartResult } from "../../protocol.ts";
+import { type AlwaysRule, ErrorCode, type Attachment, type ChatEvent, type ModelUnavailable, type PermissionMode, type RequestResponse, type SessionStartParams, type SessionStartResult } from "../../protocol.ts";
 import { isUnanswered, RpcError, type RpcId } from "../../rpc/peer.ts";
 import { settlesWithin } from "../../util/settles-within.ts";
 import { SIDECAR_VERSION, VIBE_VERSION } from "../../version.ts";
@@ -18,6 +18,7 @@ import { type CloneMemory, memoriesGiven, memoriesPrompt, readCloneMemories } fr
 import type { AgentSession, SessionChanges, SessionHost } from "../agent.ts";
 import { toolRule } from "../always-rule.ts";
 import { attachmentNote, isImage } from "../attachments.ts";
+import { keptRule } from "../connections.ts";
 import { notice } from "../claude/events.ts";
 import { PLAN_NOTE } from "../codex/options.ts";
 import { DESIGN_BROWSER, designBrowserCommand } from "../design-browser.ts";
@@ -33,7 +34,7 @@ import { type GuardedClone, withRealPaths } from "../../guard/clone-guard.ts";
 import { ACP_PROTOCOL_VERSION, type ContentBlock, type InitializeResponse, type McpServerSpec, type NewSessionResponse, type PermissionOption, type PromptResponse, type RequestPermissionOutcome, type RequestPermissionRequest, type SessionNotification, type ToolCallFields } from "../acp/protocol.ts";
 import { serveTools, type ToolsServer } from "../acp/tools-server.ts";
 import { isGitHubPullRequestRead } from "./github-reads.ts";
-import { identifier, vibeConnections, type VibeConnections } from "./connections.ts";
+import { connectedTool, vibeConnections, type VibeConnections } from "./connections.ts";
 import { vibeBrowserTools, vibeChauffeurTools } from "./tools.ts";
 import { observedWorktree } from "./worktree.ts";
 
@@ -132,11 +133,11 @@ export class VibeSession implements AgentSession {
   async start(): Promise<SessionStartResult> {
     if (this.state !== "new") throw new RpcError(ErrorCode.CONFLICT, "session already started");
     this.state = "starting";
-    const folders = { cwd: this.params.cwd, directories: this.params.additional_directories };
+    const { cwd } = this.params;
     let env: Record<string, string | undefined> = { ...this.deps.baseEnv, ...this.params.env };
     // Given Chauffeur's browser, the user's own Playwright servers are not started in this session.
-    if (this.params.browser && !this.params.design_dir) env = { ...env, ...vibePlaywrightEnv({ env, ...folders }) };
-    this.connected = vibeConnections(this.params, { env, ...folders });
+    if (this.params.browser && !this.params.design_dir) env = { ...env, ...vibePlaywrightEnv({ env, cwd }) };
+    this.connected = vibeConnections(this.params, { env, cwd });
     env = { ...env, ...this.connected.env };
     for (const rule of this.connected.always) this.always.add(rule);
     // A resumed session takes no instructions, so no memory either.
@@ -613,8 +614,9 @@ export class VibeSession implements AgentSession {
     const known = this.mapper.tool(request.toolCall.toolCallId);
     const tool = known && request.toolCall.rawInput == null ? known
       : describe({ kind: known?.kind, title: known?.title, ...request.toolCall });
-    const connection = this.connectionOf(tool.name);
-    if (connection?.reads_only) return select(request.options, "allow_once");
+    // Nothing is asked of a tool that only lets this session read, whatever the mode.
+    const connected = this.connected && connectedTool(this.connected, tool.name);
+    if (connected?.connection.reads_only) return select(request.options, "allow_once");
     const decision = decide(tool, {
       mode: this.mode,
       readOnly: this.params.read_only,
@@ -644,7 +646,7 @@ export class VibeSession implements AgentSession {
       if (once) return { outcome: "selected", optionId: once.optionId };
     }
     // The daemon keeps one of a tool Chauffeur connected for each of Vibe's chats.
-    const always: AlwaysRule = { ...alwaysRule(tool), ...(connection ? { kept_in: "everywhere" } : {}) };
+    const always: AlwaysRule = connected ? { ...alwaysRule(tool), rule: keptRule(connected.connection, connected.tool), kept_in: "everywhere" } : alwaysRule(tool);
     const { rule } = always;
     if (this.always.has(rule)) return select(request.options, "allow_once");
     const outcome: Outcome = await this.requests.ask(
@@ -668,11 +670,6 @@ export class VibeSession implements AgentSession {
         if (outcome.type === "deny" && outcome.message) this.refusals.push(`${tool.title ?? tool.name}: the user declined: ${outcome.message}`);
         return select(request.options, "reject_once");
     }
-  }
-
-  /** The connection a tool is of, if any: nothing is asked of one that only lets this session read, whatever the mode. */
-  private connectionOf(tool: string): SessionConnection | undefined {
-    return this.params.connections?.find(({ name }) => tool.startsWith(`mcp__${identifier(name)}__`));
   }
 
   private allowsRoutineGitHubReads(): boolean {

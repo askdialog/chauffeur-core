@@ -822,8 +822,10 @@ pub struct SourceClone {
 #[derive(Serialize, Deserialize, TS, Clone)]
 #[ts(export)]
 pub struct SessionConnection {
+    /// What is always allowed of it goes by its id for every agent, whatever its server's name in
+    /// the session: `connection:linear:create_issue`.
     pub id: String,
-    /// MCP server name, e.g. chauffeur-linear.
+    /// Its MCP server's name, `chauffeur-linear`, unless the user's own servers call for another.
     pub name: String,
     pub url: String,
     pub token: String,
@@ -968,7 +970,8 @@ pub struct SessionStartParams {
     #[ts(as = "Option<bool>", optional)]
     pub delegate: bool,
     /// The rules the user allowed always earlier in this chat (`request_resolved.rules`), kept
-    /// over a new agent session (an idle one closed, a restart).
+    /// over a new agent session (an idle one closed, a restart), and those of its connections, in
+    /// any chat of the agent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub always_allow: Vec<String>,

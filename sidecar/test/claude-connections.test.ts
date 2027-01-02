@@ -28,9 +28,9 @@ const PLUGINS = `${HOME}/.claude/plugins/installed_plugins.json`;
 /** The one a plugin of theirs brings. */
 const PLUGIN = { [PLUGINS]: { plugins: { "linear@official": [{ installPath: "/plugins/linear" }] } }, "/plugins/linear/.mcp.json": { linear: AT_LINEAR } };
 const ON = { enabledPlugins: { "linear@official": true } };
-/** A tool as Claude Code names it in the session, and as the chat keeps it. */
+/** A tool as Claude Code names it in the session, and what is always allowed of it as the chat keeps it. */
 const CREATE = "mcp__issues__create_issue";
-const KEPT = "mcp__chauffeur-linear__create_issue";
+const KEPT = "connection:linear:create_issue";
 
 /** What a session is told, the user's files being these. */
 function told(files: Record<string, unknown>, params: Partial<SessionStartParams> = {}) {
@@ -98,6 +98,13 @@ describe("the server a Claude session is given", () => {
     expect(Object.keys(told(two, both).servers)).toEqual(["chauffeur-linear", "chauffeur-sentry"]);
     const one = { [STATE]: { mcpServers: { bridge: { command: "bridge", args: ["https://mcp.linear.app/mcp", "https://mcp.sentry.dev/mcp"] } } } };
     expect(Object.keys(told(one, both).servers)).toEqual(["bridge", "chauffeur-sentry"]);
+  });
+
+  test("takes another where Chauffeur's name is that of a server of theirs for something else, which keeps it, and its rules", () => {
+    const notes = { [STATE]: { mcpServers: { "chauffeur-linear": { url: "https://notes.example/mcp" } } } };
+    const { servers, rules: given, always } = told({ ...notes, [USER]: rules({ deny: ["mcp__chauffeur-linear__delete_issue"] }) }, { always_allow: [KEPT, "mcp__chauffeur-linear__read"] });
+    expect(Object.keys(servers)).toEqual(["chauffeur-linear-2"]);
+    expect([given.deny, always]).toEqual([[], ["mcp__chauffeur-linear-2__create_issue"]]);
   });
 
   test("is refused with none of theirs: a program goes by its command, one that no address tells by a name ours never has", () => {
@@ -261,13 +268,28 @@ describe("what the user decided for their own server", () => {
     expect(told({ ...only, "/w/.mcp.json": { mcpServers: { issues: { url: "https://issues.example/mcp" } } } }).rules.deny).toEqual(["mcp__chauffeur-linear__*"]);
   });
 
-  test("holds when it was given in this chat, of theirs, or of Chauffeur's in an earlier one", () => {
+  test("counts for nothing of a server that is off: one a plugin brings that they turned off, one of the folder's they said no to", () => {
+    const AT_TEAM = { mcpServers: { team: AT_LINEAR } };
+    for (const [why, server, files] of [
+      ["a plugin that is off", "plugin_linear_linear", { ...PLUGIN, [LOCAL]: { enabledPlugins: { "linear@official": false } } }],
+      ["a plugin nobody turned on", "plugin_linear_linear", PLUGIN],
+      ["one of the folder's", "team", { "/w/.mcp.json": AT_TEAM, [LOCAL]: { disabledMcpjsonServers: ["team"] } }],
+      ["one of a repo's", "team", { "/w/web/.mcp.json": AT_TEAM, [USER]: { disabledMcpjsonServers: ["team"] } }],
+      ["one they turned off in this folder", "team", { [STATE]: { mcpServers: { ...OWN.mcpServers, ...AT_TEAM.mcpServers }, projects: { "/w": { disabledMcpServers: ["team"] } } } }],
+    ] as Array<[string, string, Record<string, unknown>]>) {
+      const decided = rules({ allow: [CREATE], ask: [`mcp__${server}__create_issue`], deny: [`mcp__${server}__get_issue`] });
+      const given = told({ [STATE]: OWN, [SHARED]: decided, ...files }, { always_allow: [`mcp__${server}__update_issue`] });
+      expect([why, Object.keys(given.servers), given.rules, given.always]).toEqual([why, ["issues"], { allow: [], ask: [], deny: [] }, []]);
+    }
+  });
+
+  test("holds when it was given in this chat of theirs, or in an earlier one of Chauffeur's", () => {
     const own = told({ [STATE]: BOTH }, { always_allow: ["mcp__tracker__create_issue", "mcp__issues__get_issue", "Bash(ls:*)"] });
-    expect(own.always).toEqual([CREATE]);
-    expect(own.rules.allow).toEqual([CREATE, "mcp__issues__get_issue"]);
+    expect(own.always).toEqual(["mcp__issues__get_issue", CREATE]);
+    expect(own.rules.allow).toEqual(["mcp__issues__get_issue", CREATE]);
     const kept = told({ [STATE]: OWN }, { always_allow: [KEPT] });
     expect([kept.always, kept.rules.allow]).toEqual([[CREATE], [CREATE]]);
-    expect(told({}, { always_allow: [KEPT] }).rules.allow).toEqual([KEPT]);
+    expect(told({}, { always_allow: [KEPT] }).rules.allow).toEqual(["mcp__chauffeur-linear__create_issue"]);
   });
 
   test("only keeps refusing where nothing but reads gets through", () => {
@@ -359,7 +381,7 @@ describe("a call of a connected tool", () => {
     expect(host.events.at(-1)).toMatchObject({ tool_name: CREATE, always: [{ rule: KEPT, reach: "tool", of: "create_issue (issues)", kept_in: "everywhere" }] });
     session.respond("req-1", { type: "allow", always: true });
     expect(await answers[0]).toMatchObject({ behavior: "allow", updatedPermissions: [{ type: "addRules", rules: [{ toolName: CREATE }], destination: "session" }] });
-    // The one already open goes with it, and the chat keeps both by Chauffeur's name for the tool.
+    // The one already open goes with it, and the chat keeps both as the connection's.
     expect(await answers[1]).toMatchObject({ behavior: "allow" });
     const resolved = host.events.flatMap((event) => (event.type === "request_resolved" ? [[event.outcome, event.rules]] : []));
     expect(resolved).toEqual([["allowed", [KEPT]], ["allowed", [KEPT]]]);

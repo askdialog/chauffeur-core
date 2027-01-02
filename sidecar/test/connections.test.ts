@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Agent, AgentSession, SessionHost } from "../src/agents/agent.ts";
-import { decidedFor, inPlaceOf, leftOf, withoutTokens } from "../src/agents/connections.ts";
+import { freeName, inPlaceOf, inUse, keptOf, keptRule, leftOf, together, withoutTokens } from "../src/agents/connections.ts";
 import { parseStartParams } from "../src/dispatch.ts";
 import { automationToolRefusal } from "../src/guard/automation-guard.ts";
 import { unattendedToolRefusal } from "../src/guard/unattended-guard.ts";
@@ -75,13 +75,20 @@ describe("the user's own server of a connected service", () => {
 });
 
 describe("what the user decided for it", () => {
-  test("adds up over their servers of the service, one refused whole counting only when it is alone", () => {
-    const own = { allow: ["get_issue"], ask: [], deny: ["delete_*"] };
-    const other = { allow: ["get_issue", "create_issue"], ask: ["create_*"], deny: [] };
-    const off = { allow: ["update_issue"], ask: [], deny: ["*"] };
-    expect(decidedFor([own, other, off])).toEqual({ allow: ["get_issue", "create_issue"], ask: ["create_*"], deny: ["delete_*"] });
-    expect(decidedFor([off])).toEqual(off);
-    expect(decidedFor([])).toEqual({ allow: [], ask: [], deny: [] });
+  const own = { on: true, allow: ["get_issue"], ask: [], deny: ["delete_*"] };
+  const other = { on: true, allow: ["get_issue", "create_issue"], ask: ["create_*"], deny: [] };
+  const refused = { on: true, allow: ["update_issue"], ask: [], deny: ["*"] };
+  const off = { on: false, allow: ["update_issue"], ask: ["get_issue"], deny: ["get_*"] };
+
+  test("counts for the servers they use: none that is off, nor one refused whole, unless it is all they have on", () => {
+    expect(inUse([own, off, other, refused])).toEqual([own, other]);
+    expect(inUse([off, refused])).toEqual([refused]);
+    expect(inUse([off])).toEqual([]);
+  });
+
+  test("adds up over several, each keeping what it asks or refuses", () => {
+    expect(together([own, other])).toEqual({ allow: ["get_issue", "create_issue"], ask: ["create_*"], deny: ["delete_*"] });
+    expect(together([])).toEqual({ allow: [], ask: [], deny: [] });
   });
 
   test("keeps, of a pattern over several servers, what it says of this one's tools", () => {
@@ -99,6 +106,18 @@ describe("what the user decided for it", () => {
       expect([pattern, leftOf(pattern, "mcp__linear__").sort()]).toEqual([pattern, [...left].sort()]);
     }
   });
+});
+
+test("a connection's server takes a name none of theirs has", () => {
+  expect(freeName("chauffeur-linear", ["linear", "chauffeur-sentry"])).toBe("chauffeur-linear");
+  expect(freeName("chauffeur-linear", ["chauffeur-linear-2", "chauffeur-linear"])).toBe("chauffeur-linear-3");
+});
+
+test("what is always allowed of a connection is kept by its id, whatever its server's name in a chat", () => {
+  expect(keptRule({ ...LINEAR, name: "chauffeur-linear-2" }, "create_issue")).toBe("connection:linear:create_issue");
+  const rules = ["connection:linear:create_issue", "connection:linear-plus:get_issue", "connection:sentry:get_issue", "mcp__linear__get_issue"];
+  expect(keptOf(LINEAR, rules)).toEqual(["create_issue"]);
+  expect(keptOf(LINEAR)).toEqual([]);
 });
 
 describe("the tokens of a session's connections", () => {

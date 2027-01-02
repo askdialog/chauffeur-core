@@ -137,7 +137,8 @@ browser?: AgentBrowser,
 delegate?: boolean, 
 /**
  * The rules the user allowed always earlier in this chat (`request_resolved.rules`), kept
- * over a new agent session (an idle one closed, a restart).
+ * over a new agent session (an idle one closed, a restart), and those of its connections, in
+ * any chat of the agent.
  */
 always_allow?: Array<string>, 
 /**

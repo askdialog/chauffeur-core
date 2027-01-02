@@ -125,6 +125,16 @@ domTest("a browser that does not open ends the wait and is said", file, async (d
   expect(calls().at(-1)).toEqual(["connections.cancel", { id: "linear" }]);
 });
 
+domTest("a tool that could not be disconnected is still there, and the user is told why", file, async (dom) => {
+  const { RpcCallError } = await import("@/lib/rpc");
+  const refused = new RpcCallError("connections.disconnect", { code: -32010, message: "Could not erase the connection. Unlock your keyring and try again." });
+  const { toasts } = await opened(dom, [{ ...LINEAR, status: "on" }], { answers: { "connections.disconnect": refused } });
+  await dom.click('[title="Linear: Disconnect"], [aria-label="Linear: Disconnect"]');
+  await dom.until(() => toasts().length > 0);
+  expect(toasts()).toEqual(["Could not disconnect Linear: Could not erase the connection. Unlock your keyring and try again."]);
+  expect(buttons().map(([text]) => text)).toEqual(["Read and write", "Disconnect"]);
+});
+
 domTest("a tool that stopped says why, and connects again at the level it had", file, async (dom) => {
   const { told, calls } = await opened(dom, [{ ...LINEAR, status: "expired", level: "read" }]);
   expect([says(), buttons()]).toEqual(["Linear signed you out: your agents can no longer use it.", [["Reconnect", "Linear: Reconnect"]]]);

@@ -5,7 +5,8 @@
 //
 // - The same service never comes twice. The user's own server of it, whatever its name, is left out
 //   of the session by its address, and what they had decided for that one (allowed, asked, refused)
-//   holds for the one in its place. Their files are only read.
+//   holds for the one in its place. Of several, those they use count: refused by one, a tool is
+//   refused; else asked by one, it is asked. Their files are only read.
 // - A session that only ever reads is asked nothing: the daemon lets no other call through.
 //
 // What each agent is told, and how its rules read, is in its own folder (`connections.ts`).
@@ -31,19 +32,39 @@ export function inPlaceOf(connections: SessionConnection[], declaration: unknown
 export type Decisions = Record<"allow" | "ask" | "deny", string[]>;
 
 /**
- * Those of the user's servers of one service they use. One refused whole was turned off: while
- * another was in use, its refusal says nothing of the one in their place.
+ * Those of the user's servers of one service they use: one that is off (`on`), or brought by a plugin
+ * that is, decides nothing. One refused whole is as good as off while they use another.
  */
-export function inUse<Server extends Pick<Decisions, "deny">>(servers: Server[]): Server[] {
-  const on = servers.filter(({ deny }) => !deny.includes("*"));
-  return on.length > 0 ? on : servers;
+export function inUse<Server extends Pick<Decisions, "deny"> & { on: boolean }>(servers: Server[]): Server[] {
+  const on = servers.filter((server) => server.on);
+  const open = on.filter(({ deny }) => !deny.includes("*"));
+  return open.length > 0 ? open : on;
 }
 
-/** What they decided for each of their servers of one service, as decisions for the one in their place. */
-export function decidedFor(servers: Decisions[]): Decisions {
-  const used = inUse(servers);
-  const all = (kind: keyof Decisions) => [...new Set(used.flatMap((server) => server[kind]))];
+/** What they decided for several servers, as decisions for the one in their place. */
+export function together(servers: Decisions[]): Decisions {
+  const all = (kind: keyof Decisions) => [...new Set(servers.flatMap((server) => server[kind]))];
   return { allow: all("allow"), ask: all("ask"), deny: all("deny") };
+}
+
+/** The name a connection's server goes by when none of the user's gives it its own: another of theirs may have it. */
+export function freeName(name: string, taken: string[]): string {
+  let free = name;
+  for (let n = 2; taken.includes(free); n++) free = `${name}-${n}`;
+  return free;
+}
+
+/**
+ * What is always allowed of a connection, a tool or a question, as the daemon keeps it for each of the
+ * agent's chats: by its id, whatever its server's name in the session, and in words no rule of the
+ * agent's has, so that it never allows a server of the user's.
+ */
+export const keptRule = ({ id }: SessionConnection, what: string): string => `connection:${id}:${what}`;
+
+/** What these rules keep of it. */
+export function keptOf(connection: SessionConnection, rules: string[] = []): string[] {
+  const start = keptRule(connection, "");
+  return rules.filter((rule) => rule.startsWith(start)).map((rule) => rule.slice(start.length));
 }
 
 /** What is left of a pattern once it has read `text`, in every way it can: none when it cannot. */

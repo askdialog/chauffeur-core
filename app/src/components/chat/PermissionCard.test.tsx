@@ -34,7 +34,7 @@ domTest("the card says how far Always allow goes, and offers none that would kee
   expect(await show("git push", { always: [push] }, ["Bash"])).toBe("Not asked again in this chat: Bash");
   expect(await show("git push", { always: [push, ssh] }, [push.rule, ssh.rule])).toBe("Not asked again in this workspace: Bash(git push:*); in this chat: Read(//etc/ssh/**)");
   // A connected tool, kept by another name than the one its calls go by.
-  const create = { rule: "mcp__chauffeur-linear__create_issue", reach: "tool", of: "create_issue (linear)", kept_in: "everywhere" };
+  const create = { rule: "connection:linear:create_issue", reach: "tool", of: "create_issue (linear)", kept_in: "everywhere" };
   const linear = { tool_name: "mcp__linear__create_issue", input: {}, always: [create] };
   expect(await show("", linear)).toBe("Always allow holds in every workspace for every use of create_issue (linear)");
   expect(await show("", linear, [create.rule])).toBe("Not asked again in every workspace: create_issue (linear)");

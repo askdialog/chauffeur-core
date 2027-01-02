@@ -192,12 +192,11 @@ describe("Vibe and the browser", () => {
           { name: "linear", transport: "http", url: "https://mcp.linear.app/mcp" },
         ],
       },
-      "/w/repo/.vibe/config.toml": { mcp_servers: [{ name: "qa", transport: "stdio", command: "mcp-server-playwright" }] },
+      "/w/.vibe/config.toml": { mcp_servers: [{ name: "qa", transport: "stdio", command: "mcp-server-playwright" }] },
     };
     const env = vibePlaywrightEnv({
       env: { HOME: "/home/me", VIBE_MCP_SERVERS: JSON.stringify([{ name: "mine", transport: "stdio", command: "x" }]) },
       cwd: "/w",
-      directories: ["/w/repo"],
       readToml: (path) => files[path],
     });
     expect(JSON.parse(env.VIBE_MCP_SERVERS!)).toEqual([
@@ -205,7 +204,7 @@ describe("Vibe and the browser", () => {
       { name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest"], disabled: true },
       { name: "qa", transport: "stdio", command: "mcp-server-playwright", disabled: true },
     ]);
-    expect(vibePlaywrightEnv({ env: { HOME: "/home/me" }, cwd: "/w", directories: [], readToml: () => undefined })).toEqual({});
+    expect(vibePlaywrightEnv({ env: { HOME: "/home/me" }, cwd: "/w", readToml: () => undefined })).toEqual({});
   });
 
   test("a Vibe session given the browser serves its tools, images included", async () => {

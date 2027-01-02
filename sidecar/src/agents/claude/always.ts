@@ -10,6 +10,7 @@ import type { PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
 import { isAbsolute, resolve, sep } from "node:path";
 import type { AlwaysRule, SessionConnection } from "../../protocol.ts";
 import { toolRule } from "../always-rule.ts";
+import { keptRule } from "../connections.ts";
 
 export interface Rule {
   toolName: string;
@@ -66,17 +67,16 @@ export function alwaysAllow(toolName: string, input: Record<string, unknown>, su
 
 /**
  * The same on a tool Chauffeur connected, whose server goes by the name of the user's own in this
- * session (connections.ts). The daemon keeps the rule for each of Claude's chats, by Chauffeur's
- * name for the tool, and forgets it once the tool is disconnected; Claude Code is given it for the
- * session only. Under their server's name, or in the workspace's settings, it would then allow theirs.
+ * session (connections.ts). The daemon keeps the rule for each of Claude's chats, and forgets it once
+ * the tool is disconnected; Claude Code is given it for the session only. Under their server's name,
+ * or in the workspace's settings, it would then allow theirs.
  */
 export function alwaysConnected(toolName: string, server: string, connection: SessionConnection): AlwaysAllow {
-  const tool = toolName.slice(`mcp__${server}__`.length);
   const rule = { toolName };
   return {
     rules: [rule],
     updatedPermissions: [{ type: "addRules", rules: [rule], behavior: "allow", destination: "session" }],
-    offered: [{ rule: `mcp__${connection.name}__${tool}`, reach: "tool", of: `${tool} (${server})`, kept_in: "everywhere" }],
+    offered: [{ ...toolRule(toolName), rule: keptRule(connection, toolName.slice(`mcp__${server}__`.length)), kept_in: "everywhere" }],
   };
 }
 

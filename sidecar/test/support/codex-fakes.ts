@@ -77,6 +77,8 @@ export class FakeAppServer implements AppServer {
   rateLimits: unknown = null;
   /** What `account/read` answers with. */
   account: unknown = { account: { type: "chatgpt", email: "dev@example.com", planType: "pro" }, requiresOpenaiAuth: true, workspaceRouting: null };
+  /** How `getAuthStatus` says they signed in. */
+  authMethod: string | null = "chatgpt";
   /** The thread's MCP servers, as `mcpServerStatus/list` gives them. */
   mcpServers: unknown[] = [];
   /** What `config/read` answers with. */
@@ -123,6 +125,8 @@ export class FakeAppServer implements AppServer {
         return this.rateLimits;
       case "account/read":
         return this.account;
+      case "getAuthStatus":
+        return { authMethod: this.authMethod, authToken: null, requiresOpenaiAuth: true };
       case "account/login/start":
         if (params.type === "chatgptDeviceCode") {
           return { type: "chatgptDeviceCode", loginId: "device-1", verificationUrl: "https://auth.openai.com/codex/device", userCode: "ABCD-1234" };

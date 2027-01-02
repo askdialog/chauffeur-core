@@ -25,6 +25,11 @@ export function claudeState(context: ClaudeConfigContext): unknown {
   return folder ? read(context, join(folder, ".claude.json")) : undefined;
 }
 
+/** What Claude Code remembers of the session's folder: its local servers, what the user answered of it. */
+function folderState(context: ClaudeConfigContext): unknown {
+  return field(field(claudeState(context), "projects"), context.cwd);
+}
+
 /** The user's own `settings.json`. */
 export function userSettings(context: ClaudeConfigContext): unknown {
   const folder = configFolder(context);
@@ -33,15 +38,14 @@ export function userSettings(context: ClaudeConfigContext): unknown {
 
 /**
  * The servers Claude Code would start in this session: the user's, the local ones of the session's
- * folder, those of the `.mcp.json` of the folder and of each repo.
+ * folder, those of the `.mcp.json` of the folder and of each repo, but the ones the user refused.
  */
 export function claudeServers(context: ClaudeConfigContext): NamedServer[] {
-  const state = claudeState(context);
-  return [
-    field(state, "mcpServers"),
-    field(field(field(state, "projects"), context.cwd), "mcpServers"),
-    ...[context.cwd, ...context.directories].map((dir) => field(read(context, join(dir, ".mcp.json")), "mcpServers")),
-  ].flatMap(entries);
+  const own = [claudeState(context), folderState(context)];
+  const shared = [context.cwd, ...context.directories].map((dir) => read(context, join(dir, ".mcp.json")));
+  const refused = [folderState(context), ...folderSettings(context)].flatMap((each) => strings(field(each, "disabledMcpjsonServers")));
+  const declared = (files: unknown[]) => files.flatMap((file) => entries(field(file, "mcpServers")));
+  return [...declared(own), ...declared(shared).filter(([name]) => !refused.includes(name))];
 }
 
 /** The servers of the plugins the user installed (`plugin:linear:linear`), on in this folder or not: those of the plugins `which` picks. */
@@ -67,11 +71,10 @@ export function claudePluginServers(context: ClaudeConfigContext, which: (id: st
  */
 export function claudeServersOff(context: ClaudeConfigContext): string[] {
   const settings = folderSettings(context);
-  const strings = (list: unknown) => (Array.isArray(list) ? list.filter((name) => typeof name === "string") : []);
   const refused = settings.flatMap((each) => [field(each, "deniedMcpServers")].flat().map((server) => field(server, "serverName")));
   const plugins: Record<string, unknown> = Object.assign({}, ...settings.map((each) => field(each, "enabledPlugins")));
   return [
-    ...strings(field(field(field(claudeState(context), "projects"), context.cwd), "disabledMcpServers")),
+    ...strings(field(folderState(context), "disabledMcpServers")),
     ...strings(refused),
     ...claudePluginServers(context, (id) => plugins[id] !== true).map(([name]) => name),
   ];
@@ -90,12 +93,8 @@ export function claudeServersAllowed(context: ClaudeConfigContext): unknown[] | 
  */
 export function claudeRules(context: ClaudeConfigContext): Decisions {
   const all = folderSettings(context);
-  const trusted = field(field(field(claudeState(context), "projects"), context.cwd), "hasTrustDialogAccepted") === true;
-  const rules = (kind: keyof Decisions, files: unknown[]) =>
-    files.flatMap((settings) => {
-      const listed = field(field(settings, "permissions"), kind);
-      return Array.isArray(listed) ? listed.filter((rule) => typeof rule === "string") : [];
-    });
+  const trusted = field(folderState(context), "hasTrustDialogAccepted") === true;
+  const rules = (kind: keyof Decisions, files: unknown[]) => files.flatMap((settings) => strings(field(field(settings, "permissions"), kind)));
   return { allow: rules("allow", trusted ? all : [all[0], all[2]]), ask: rules("ask", all), deny: rules("deny", all) };
 }
 
@@ -116,6 +115,8 @@ export function field(node: unknown, key: string): unknown {
 export function entries(table: unknown): Array<[string, unknown]> {
   return table && typeof table === "object" && !Array.isArray(table) ? Object.entries(table) : [];
 }
+
+const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter((item) => typeof item === "string") : []);
 
 function read(context: ClaudeConfigContext, path: string): unknown {
   if (context.readJson) return context.readJson(path);

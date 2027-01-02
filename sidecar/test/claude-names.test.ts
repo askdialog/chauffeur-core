@@ -94,7 +94,7 @@ test.skipIf(!installed)("what the user's hooks, rules, skills and subagents say 
   expect(service.called).toEqual([]);
 });
 
-test.skipIf(!installed)("leaves their name to a repo's server of another service, and to one they turned off: here, or in their settings", async () => {
+test.skipIf(!installed)("leaves their name to a repo's server of another service they did not refuse, and to one they turned off: here, or in their settings", async () => {
   const repo = mcpServer();
   const theirs = { mcpServers: { linear: { type: "http", url: service.url } } };
   world.write({
@@ -104,6 +104,10 @@ test.skipIf(!installed)("leaves their name to a repo's server of another service
   });
   expect(await tools([connection])).toEqual([...ofServer("chauffeur-linear"), ...ofServer("linear")]);
   expect(repo.asked).toContain("tools/list");
+  repo.asked.length = 0;
+  world.write({ "work/.claude/settings.local.json": { disabledMcpjsonServers: ["linear"] } });
+  expect(await tools([connection])).toEqual(ofServer("linear"));
+  expect(repo.asked).toEqual([]);
   repo.stop();
 
   world.write({ "work/.mcp.json": {}, "config/.claude.json": { ...theirs, projects: { [world.at("work")]: { disabledMcpServers: ["linear"] } } } });

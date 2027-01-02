@@ -6,6 +6,8 @@
 import type { ClientInfo } from "./generated/ClientInfo.ts";
 import type { InitializeCapabilities } from "./generated/InitializeCapabilities.ts";
 import type { InitializeParams } from "./generated/InitializeParams.ts";
+import type { GetAuthStatusParams } from "./generated/GetAuthStatusParams.ts";
+import type { GetAuthStatusResponse } from "./generated/GetAuthStatusResponse.ts";
 import type { InitializeResponse } from "./generated/InitializeResponse.ts";
 import type { ServerNotification } from "./generated/ServerNotification.ts";
 import type { ServerRequest } from "./generated/ServerRequest.ts";
@@ -88,6 +90,7 @@ export type CodexMethods = {
   initialize: [InitializeParams, InitializeResponse];
   "account/rateLimits/read": [GetAccountRateLimitsParams, GetAccountRateLimitsResponse];
   "account/read": [GetAccountParams, GetAccountResponse];
+  getAuthStatus: [GetAuthStatusParams, GetAuthStatusResponse];
   "account/login/start": [LoginAccountParams, LoginAccountResponse];
   "account/login/cancel": [CancelLoginAccountParams, CancelLoginAccountResponse];
   "mcpServerStatus/list": [ListMcpServerStatusParams, ListMcpServerStatusResponse];

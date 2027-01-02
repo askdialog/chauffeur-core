@@ -4,9 +4,14 @@
  * A tool connected once for every agent (docs/adr/one-connection-per-tool.md), as one session
  * reaches it: an MCP server of the daemon's on 127.0.0.1, with a token of the session's own.
  */
-export type SessionConnection = { id: string, 
+export type SessionConnection = { 
 /**
- * MCP server name, e.g. chauffeur-linear.
+ * What is always allowed of it goes by its id for every agent, whatever its server's name in
+ * the session: `connection:linear:create_issue`.
+ */
+id: string, 
+/**
+ * Its MCP server's name, `chauffeur-linear`, unless the user's own servers call for another.
  */
 name: string, url: string, token: string, 
 /**

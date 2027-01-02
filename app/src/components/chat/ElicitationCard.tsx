@@ -83,7 +83,7 @@ export function ElicitationCard({ item, readOnly, respond }: {
       </p>}
       {item.rules && (
         <p className="my-2 text-[11.5px] text-faint" data-testid="request-always">
-          Not asked again {RULE_HOLDS[item.keptIn ?? "chat"]}: <span className="font-mono text-muted selectable">{item.rules.join(", ")}</span>
+          Not asked again {RULE_HOLDS[item.keptIn ?? "chat"]}: <span className="font-mono text-muted selectable">{item.serverName}: {item.message}</span>
         </p>
       )}
       {(error || (open && !item.url && !item.error && parsed.error)) && <p role="alert" className="my-2 text-danger">{error || parsed.error}</p>}
