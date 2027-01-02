@@ -77,6 +77,12 @@ export function claudeServersOff(context: ClaudeConfigContext): string[] {
   ];
 }
 
+/** The only servers Claude Code may use, as the user's settings or the folder's list them; undefined when none does. */
+export function claudeServersAllowed(context: ClaudeConfigContext): unknown[] | undefined {
+  const lists = folderSettings(context).map((settings) => field(settings, "allowedMcpServers")).filter(Array.isArray);
+  return lists.length > 0 ? lists.flat() : undefined;
+}
+
 /**
  * The permission rules of the user's settings that hold in this session: their own, the folder's and
  * the folder's local ones, where Always allow adds its own. As in Claude Code, a folder's shared

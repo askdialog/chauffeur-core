@@ -115,6 +115,18 @@ test.skipIf(!installed)("leaves their name to a repo's server of another service
   expect(service.asked).toEqual([]);
 });
 
+test.skipIf(!installed)("is let in by a list of the only servers they allow, by name or by address, and shuts none of the others out", async () => {
+  const notes = mcpServer();
+  const servers = { linear: { type: "http", url: service.url }, notes: { type: "http", url: notes.url } };
+  const listed = { name: [{ serverName: "linear" }, { serverName: "notes" }], address: [{ serverUrl: service.url }, { serverUrl: notes.url }] };
+  for (const allowedMcpServers of [undefined, listed.name, listed.address]) {
+    world.write({ "config/.claude.json": { mcpServers: servers }, "config/settings.json": { allowedMcpServers } });
+    expect(await tools([connection])).toEqual([...ofServer("linear"), ...ofServer("notes")]);
+  }
+  expect(service.asked).toEqual([]);
+  notes.stop();
+});
+
 test.skipIf(!installed)("refusing the connector of their claude.ai account spares the one that takes its tools' name", async () => {
   world.write({ "config/.claude.json": { claudeAiMcpEverConnected: ["claude.ai Linear"] } });
   expect(await tools([connection])).toEqual(ofServer("claude_ai_Linear"));

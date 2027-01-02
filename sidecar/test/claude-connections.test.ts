@@ -118,6 +118,19 @@ describe("the server a Claude session is given", () => {
     ]);
   });
 
+  test("is let in where the user lists the only servers Claude Code may use, in the terms of their list, and gives none where they have none", () => {
+    const listed = (files: Record<string, unknown>) => {
+      const options = buildClaudeOptions(startParams({ connections: [LINEAR] }), { ...optionDeps, connections: told({ [STATE]: OWN, ...files }) });
+      return (options.settings as Settings).allowedMcpServers;
+    };
+    const byName = { allowedMcpServers: [{ serverName: "notes" }] };
+    expect(listed({})).toBeUndefined();
+    expect(listed({ [USER]: { allowedMcpServers: [] } })).toEqual([{ serverName: "issues" }]);
+    expect(listed({ [SHARED]: byName })).toEqual([{ serverName: "issues" }]);
+    // One address anywhere, and Claude Code reads no name for a server that has one.
+    expect(listed({ [USER]: byName, [LOCAL]: { allowedMcpServers: [{ serverUrl: "https://*.example/*" }] } })).toEqual([{ serverUrl: LINEAR.url }]);
+  });
+
   test("leaves the user's Playwright out as well when the session has Chauffeur's browser", () => {
     const options = buildClaudeOptions(startParams({ connections: [LINEAR], browser: { chrome: "/chrome", dir: "/browser" } }), {
       ...optionDeps,

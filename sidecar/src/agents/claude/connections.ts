@@ -11,7 +11,7 @@ import { type Decisions, decidedFor, inPlaceOf, inUse, leftOf } from "../connect
 import { DESIGN_BROWSER } from "../design-browser.ts";
 import { normalizeServerName } from "../mcp.ts";
 import { CHAUFFEUR_TOOLS } from "../repo-tools.ts";
-import { type ClaudeConfigContext, claudePluginServers, claudeRules, claudeServers, claudeServersOff, claudeState, field, type NamedServer } from "./user-config.ts";
+import { type ClaudeConfigContext, claudePluginServers, claudeRules, claudeServers, claudeServersAllowed, claudeServersOff, claudeState, field, type NamedServer } from "./user-config.ts";
 
 type Refusals = NonNullable<Settings["deniedMcpServers"]>;
 
@@ -19,6 +19,8 @@ export interface ClaudeConnections {
   servers: Record<string, McpHttpServerConfig>;
   /** What leaves the user's own servers of these services out. */
   denied: Refusals;
+  /** What lets these in where the user lists the only servers Claude Code may use. Given without such a list, it would be one, and shut their others out. */
+  allowed: NonNullable<Settings["allowedMcpServers"]>;
   /** What was decided for these tools under another name than the one they go by in this session. */
   rules: Decisions;
   /** The chat's earlier Always allow answers about them, likewise. */
@@ -30,10 +32,11 @@ export interface ClaudeConnections {
 export function claudeConnections(params: SessionStartParams, context: ClaudeConfigContext): ClaudeConnections | undefined {
   const connections = params.connections ?? [];
   if (connections.length === 0) return undefined;
-  const told: ClaudeConnections = { servers: {}, denied: [], rules: { allow: [], ask: [], deny: [] }, always: [], named: new Map() };
+  const told: ClaudeConnections = { servers: {}, denied: [], allowed: [], rules: { allow: [], ask: [], deny: [] }, always: [], named: new Map() };
   const own = claudeServers(context);
   const plugins = claudePluginServers(context);
   const off = claudeServersOff(context).map(normalizeServerName);
+  const only = claudeServersAllowed(context);
   const always = params.always_allow ?? [];
   const rules = claudeRules(context);
   rules.allow.push(...(params.local_allow ?? []), ...always);
@@ -49,6 +52,8 @@ export function claudeConnections(params: SessionStartParams, context: ClaudeCon
     const name = used.find((server) => !taken.includes(server)) ?? connection.name;
     told.named.set(name, connection);
     told.servers[name] = { type: "http", url, headers: { Authorization: `Bearer ${token}` } };
+    // Claude Code reads a list by address, for a server that has one, once it holds an address; else by name.
+    if (only) told.allowed.push(only.some((server) => field(server, "serverUrl") !== undefined) ? { serverUrl: url } : { serverName: name });
 
     // Claude Code applies what goes by that name itself: the rest is written for it.
     const others = [connection.name, ...used].filter((server) => server !== name);
