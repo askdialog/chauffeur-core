@@ -1,8 +1,9 @@
-//! "Always allow" on a connected tool, kept for every chat of the agent it was given to. The rule
-//! goes by Chauffeur's name for the tool (`chauffeur-linear`), whatever name a session gives it, and
-//! no settings of the agent's hold it: kept in its chat alone, each new chat would ask again what the
-//! user already allowed for good.
-use super::{Hub, server};
+//! "Always allow" on a connected tool, kept for every chat of the agent it was given to, until the
+//! tool is disconnected. The sidecar writes such a rule the same way for each agent, by the
+//! connection's id (`connection:linear:create_issue`): whatever name a session gives its server,
+//! and never one of the user's own. No settings of the agent's hold it: kept in its chat alone,
+//! each new chat would ask again what the user already allowed for good.
+use super::{CATALOG, Hub};
 use crate::{Result, store::Store};
 use chauffeur_protocol::{
     model::{AgentKind, ChatInfo},
@@ -13,15 +14,14 @@ fn key(agent: AgentKind, id: &str) -> String {
     format!("connections.always.{}.{id}", agent.as_str())
 }
 
-/// Whether a rule is of a server, as each agent writes its own:
-/// `mcp__chauffeur-linear__create_issue` (Claude Code), `mcp__chauffeur_linear__create_issue`
-/// (Mistral Vibe), `chauffeur-linear: Allow the chauffeur-linear MCP server to…` (Codex).
-fn is_of(rule: &str, server: &str) -> bool {
-    let after = |start: &str| rule.strip_prefix(start);
-    let tool = after(&format!("mcp__{server}"))
-        .or_else(|| after(&format!("mcp__{}", server.replace('-', "_"))));
-    tool.is_some_and(|tool| tool.is_empty() || tool.starts_with("__"))
-        || after(server).is_some_and(|said| said.starts_with(": "))
+/// Whether a rule is kept here: a chat that finds one in its own past leaves it there, as it may
+/// have been taken back since.
+pub(crate) fn is_kept(rule: &str) -> bool {
+    CATALOG.iter().any(|(id, ..)| is_of(rule, id))
+}
+
+fn is_of(rule: &str, id: &str) -> bool {
+    rule.starts_with(&format!("connection:{id}:"))
 }
 
 fn kept(store: &Store, agent: AgentKind, id: &str) -> Result<Vec<String>> {
@@ -32,8 +32,8 @@ fn kept(store: &Store, agent: AgentKind, id: &str) -> Result<Vec<String>> {
 }
 
 impl Hub {
-    /// Keeps, of the rules an answer gave in a chat, those of the tools its session was given:
-    /// another server that took such a name, a repo's, earns nothing.
+    /// Keeps, of the rules an answer gave in a chat, those of the tools its session has: one that
+    /// comes once a tool is disconnected keeps nothing of it.
     pub fn allow_always(&self, store: &Store, chat: &ChatInfo, rules: &[String]) -> Result<()> {
         let given: Vec<String> = match self.sessions.lock().unwrap().get(&chat.id) {
             Some(session) => session.grants.keys().cloned().collect(),
@@ -43,7 +43,7 @@ impl Hub {
             let mut all = kept(store, chat.agent, &id)?;
             let before = all.len();
             for rule in rules {
-                if is_of(rule, &server(&id)) && !all.contains(rule) {
+                if is_of(rule, &id) && !all.contains(rule) {
                     all.push(rule.clone());
                 }
             }
@@ -54,28 +54,24 @@ impl Hub {
         }
         Ok(())
     }
+}
 
-    /// Adds to a session's rules what the user always allowed its agent of its tools, in any chat.
-    pub fn recall(&self, store: &Store, params: &mut SessionStartParams) -> Result<()> {
-        for connection in &params.connections {
-            for rule in kept(store, params.agent, &connection.id)? {
-                if !params.always_allow.contains(&rule) {
-                    params.always_allow.push(rule);
-                }
-            }
-        }
-        Ok(())
+/// Adds to a session's rules what the user always allowed its agent of its tools, in any chat.
+pub(super) fn recall(store: &Store, params: &mut SessionStartParams) -> Result<()> {
+    for connection in &params.connections {
+        params
+            .always_allow
+            .extend(kept(store, params.agent, &connection.id)?);
     }
+    Ok(())
+}
 
-    /// Disconnecting a tool takes back what was always allowed of it.
-    pub(super) fn forget_always(&self, id: &str) -> Result<()> {
-        if let Some(d) = self.daemon.upgrade() {
-            for agent in AgentKind::ALL {
-                d.store.kv_delete(&key(agent, id))?;
-            }
-        }
-        Ok(())
+/// Disconnecting a tool takes back what was always allowed of it.
+pub(super) fn forget(store: &Store, id: &str) -> Result<()> {
+    for agent in AgentKind::ALL {
+        store.kv_delete(&key(agent, id))?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -85,6 +81,7 @@ mod tests {
     use chauffeur_protocol::{
         client::{ClientCall, ConnectionParams, CreateChatParams, CreateWorkspaceParams},
         events::ChatEvent,
+        sidecar::ToolDelegateParams,
     };
     use serde_json::{Value, json};
     use std::{os::unix::fs::PermissionsExt, path::Path, process::Command, time::Duration};
@@ -102,25 +99,30 @@ for line in sys.stdin:
 "#;
 
     #[test]
-    fn a_rule_is_of_the_server_it_names_and_of_no_other() {
+    fn a_rule_is_of_the_connection_it_names_and_of_no_server_of_the_user_s() {
+        assert!(is_of("connection:linear:create_issue", "linear"));
+        assert!(is_kept("connection:sentry:update_issue"));
         for rule in [
+            "connection:linear-two:create_issue",
+            "connection: Allow the connection MCP server to run tool \"create_issue\"?",
             "mcp__chauffeur-linear__create_issue",
-            "mcp__chauffeur_linear__create_issue",
-            "mcp__chauffeur-linear",
-            "chauffeur-linear: Allow the chauffeur-linear MCP server to run tool \"create_issue\"?",
+            "Bash(echo connection:linear:create_issue)",
         ] {
-            assert!(is_of(rule, "chauffeur-linear"), "{rule}");
-        }
-        for rule in [
-            "mcp__linear__create_issue",
-            "mcp__chauffeur-linear-two__create_issue",
-            "mcp__chauffeur__delegate",
-            "linear: Allow the chauffeur-linear MCP server to run tool \"create_issue\"?",
-            "Bash(echo mcp__chauffeur-linear__create_issue)",
-        ] {
-            assert!(!is_of(rule, "chauffeur-linear"), "{rule}");
+            assert!(!is_of(rule, "linear") && !is_kept(rule), "{rule}");
         }
     }
+
+    /// Linear's grant, as signing in leaves it in the keyring.
+    fn sign_in(paths: &Paths) {
+        let grant = json!({
+            "level": "write", "client_id": "c", "resource": "https://mcp.linear.app/mcp",
+            "token": "https://mcp.linear.app/token", "revoke": null, "refresh": "r",
+        });
+        let grant = serde_json::from_value(grant).unwrap();
+        let key = "chauffeur.connection.linear";
+        vault::save(&Secrets::for_paths(paths), key, &grant).unwrap();
+    }
+
     /// A daemon with Linear connected and a workspace of one repo; its id.
     async fn connected(root: &Path) -> (std::sync::Arc<Daemon>, String) {
         let repo = root.join("repo");
@@ -153,17 +155,7 @@ for line in sys.stdin:
              [repos.repo]\npath = {repo:?}\ndefault_branch = 'main'\n"
         );
         std::fs::write(&paths.settings, settings).unwrap();
-        let grant = json!({
-            "level": "write", "client_id": "c", "resource": "https://mcp.linear.app/mcp",
-            "token": "https://mcp.linear.app/token", "revoke": null, "refresh": "r",
-        });
-        let grant = serde_json::from_value(grant).unwrap();
-        vault::save(
-            &Secrets::for_paths(&paths),
-            "chauffeur.connection.linear",
-            &grant,
-        )
-        .unwrap();
+        sign_in(&paths);
         let d = Daemon::open(paths).unwrap();
         let sidecar = root.join("sidecar.py");
         std::fs::write(&sidecar, SIDECAR).unwrap();
@@ -175,6 +167,47 @@ for line in sys.stdin:
         };
         let workspace = d.workspaces.create(params).await.unwrap().workspace.id;
         (d, workspace)
+    }
+
+    /// What each session of a chat was started with so far, once it has had `count`.
+    async fn starts(root: &Path, chat: &str, count: usize) -> Vec<Value> {
+        let read = async {
+            loop {
+                let log = std::fs::read_to_string(root.join("starts")).unwrap_or_default();
+                let starts = log
+                    .lines()
+                    .filter_map(|line| serde_json::from_str(line).ok());
+                let starts: Vec<Value> = starts
+                    .filter(|start: &Value| start["chat_id"] == chat)
+                    .collect();
+                if starts.len() >= count {
+                    return starts;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), read)
+            .await
+            .unwrap()
+    }
+
+    /// The chat's session is over; the next message starts another.
+    async fn again(d: &Daemon, root: &Path, chat: &str, count: usize) -> Value {
+        d.chats.on_sidecar_exit();
+        d.chats.send(chat, "And now?").await.unwrap();
+        starts(root, chat, count).await.remove(count - 1)
+    }
+
+    /// The user allows a call in a chat, and always from then on.
+    fn allow(d: &Daemon, chat: &str, rule: &str) {
+        let answer = ChatEvent::RequestResolved {
+            request_id: rule.into(),
+            outcome: "allowed".into(),
+            rules: Some(vec![rule.into()]),
+            run_command: None,
+            answers: None,
+        };
+        d.chats.on_event(chat, answer);
     }
 
     /// A new chat, and the rules its session starts with.
@@ -191,19 +224,7 @@ for line in sys.stdin:
             ..Default::default()
         };
         let chat = d.chats.create(params).await.unwrap().id;
-        let start = tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let starts = std::fs::read_to_string(root.join("starts")).unwrap_or_default();
-                let mut starts = starts
-                    .lines()
-                    .filter_map(|line| serde_json::from_str::<Value>(line).ok());
-                if let Some(start) = starts.find(|start| start["chat_id"] == chat.as_str()) {
-                    return start;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        });
-        let rules = start.await.unwrap()["always_allow"].clone();
+        let rules = starts(root, &chat, 1).await[0]["always_allow"].clone();
         (chat, rules)
     }
 
@@ -214,35 +235,74 @@ for line in sys.stdin:
         let (d, workspace) = connected(root).await;
         let (chat, rules) = started(&d, root, &workspace, AgentKind::Claude).await;
         assert_eq!(rules, Value::Null);
-        let create = "mcp__chauffeur-linear__create_issue";
-        // Of these, only the first is of a tool Chauffeur connected.
-        for rule in [create, "Bash(npm test:*)", "mcp__chauffeur-sentry__update"] {
-            let answer = ChatEvent::RequestResolved {
-                request_id: rule.into(),
-                outcome: "allowed".into(),
-                rules: Some(vec![rule.into()]),
-                run_command: None,
-                answers: None,
-            };
-            d.chats.on_event(&chat, answer);
+        let create = "connection:linear:create_issue";
+        // Of these, only the first is of a tool its session was given.
+        for rule in [create, "Bash(npm test:*)", "connection:sentry:update"] {
+            allow(&d, &chat, rule);
         }
         let (_, next) = started(&d, root, &workspace, AgentKind::Claude).await;
         assert_eq!(next, json!([create]));
         let (_, other) = started(&d, root, &workspace, AgentKind::Codex).await;
         assert_eq!(other, Value::Null, "another agent asks for itself");
+        d.chats.sidecar.shutdown().await;
+        d.shutdown.cancel();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_disconnected_tool_is_asked_again_once_it_is_back_in_the_chat_that_allowed_it_too() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let (d, workspace) = connected(root).await;
+        let (chat, _) = started(&d, root, &workspace, AgentKind::Claude).await;
+        let (npm, create) = ("Bash(npm test:*)", "connection:linear:create_issue");
+        allow(&d, &chat, npm);
+        allow(&d, &chat, create);
+        let resumed = again(&d, root, &chat, 2).await;
+        assert_eq!(resumed["always_allow"], json!([npm, create]));
 
         let linear = ConnectionParams {
             id: "linear".into(),
         };
-        let off = d
-            .connections
-            .handle(ClientCall::ConnectionsDisconnect(linear))
-            .await;
-        off.unwrap();
-        assert_eq!(
-            kept(&d.store, AgentKind::Claude, "linear").unwrap(),
-            Vec::<String>::new()
-        );
+        let off = ClientCall::ConnectionsDisconnect(linear);
+        d.connections.handle(off).await.unwrap();
+        sign_in(&d.paths);
+        d.connections.services[0].state.lock().unwrap().last_probe = None;
+        let back = again(&d, root, &chat, 3).await;
+        assert_eq!(back["connections"][0]["id"], "linear");
+        assert_eq!(back["always_allow"], json!([npm]));
+        d.chats.sidecar.shutdown().await;
+        d.shutdown.cancel();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_review_chat_given_more_work_still_only_reads() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let (d, workspace) = connected(root).await;
+        let (parent, _) = started(&d, root, &workspace, AgentKind::Claude).await;
+        let task = |chat: Option<&str>, review: bool| ToolDelegateParams {
+            chat_id: parent.clone(),
+            agent: None,
+            prompt: "Look at it".into(),
+            chat: chat.map(Into::into),
+            tool_use_id: None,
+            review: review.then_some(true),
+            tier: None,
+            model: None,
+            effort: None,
+        };
+        let reads_only = |start: &Value| start["connections"][0]["reads_only"] == true;
+        let review = d.chats.tool_delegate(task(None, true)).await.unwrap().chat;
+        assert!(reads_only(&starts(root, &review, 1).await[0]));
+        // Its session over since, and nothing said of a review this time.
+        d.chats.on_sidecar_exit();
+        d.chats
+            .tool_delegate(task(Some(&review), false))
+            .await
+            .unwrap();
+        assert!(reads_only(&starts(root, &review, 2).await[1]));
+        let other = d.chats.tool_delegate(task(None, false)).await.unwrap().chat;
+        assert!(!reads_only(&starts(root, &other, 1).await[0]));
         d.chats.sidecar.shutdown().await;
         d.shutdown.cancel();
     }

@@ -26,6 +26,16 @@ struct Fake {
     refused: AtomicBool,
     writes: AtomicUsize,
     revoked: AtomicBool,
+    /// How many calls it works on: one is over when it is answered, or when the caller hangs up.
+    working: AtomicUsize,
+}
+
+struct Working<'a>(&'a AtomicUsize);
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
 }
 
 fn pairs(query: &str) -> HashMap<String, String> {
@@ -99,7 +109,18 @@ async fn serve(
             )],
         )
             .into_response(),
-        "/mcp" => fake.mcp(method, headers, body),
+        "/mcp" => {
+            let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let wait = match request["params"]["name"].as_str() {
+                Some("silent") => Duration::from_secs(3600),
+                Some("slow") => Duration::from_secs(2),
+                _ => Duration::ZERO,
+            };
+            fake.working.fetch_add(1, SeqCst);
+            let _working = Working(&fake.working);
+            tokio::time::sleep(wait).await;
+            fake.mcp(method, headers, body)
+        }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -196,6 +217,10 @@ impl Fake {
             Some("ordered") => {
                 return ([("content-type", "application/json")], ORDERED).into_response();
             }
+            Some("mute") => {
+                let nothing = futures_util::stream::pending::<std::io::Result<Bytes>>();
+                return (sse, axum::body::Body::from_stream(nothing)).into_response();
+            }
             _ => {}
         }
         let result = match request["method"].as_str().unwrap() {
@@ -252,6 +277,10 @@ fn id() -> ConnectionParams {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::patient(PATIENCE).await
+    }
+
+    async fn patient(patience: Duration) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(&dir);
         std::fs::write(&paths.settings, "linear_enabled = false\n").unwrap();
@@ -277,7 +306,9 @@ impl Fixture {
                 .build()
                 .unwrap(),
         );
-        Arc::get_mut(&mut hub).unwrap().services = vec![Service::new((
+        let inner = Arc::get_mut(&mut hub).unwrap();
+        inner.patience = patience;
+        inner.services = vec![Service::new((
             "fake",
             "Fake",
             "Testing",
@@ -589,6 +620,8 @@ async fn no_preview_or_a_worker_means_no_catalogue_or_listener() {
         assert!(result.tools.is_empty());
         assert!(hub.open("chat", "work", false).await.unwrap().is_empty());
         assert!(hub.host.get().is_none());
+        hub.mark_review(&f.daemon.store, "chat").unwrap();
+        assert_eq!(f.daemon.store.kv_get(&review_key("chat")).unwrap(), None);
     }
 }
 
@@ -674,6 +707,113 @@ async fn a_locked_keyring_does_not_lose_the_rotated_token() {
         .unwrap()
         .unwrap();
     assert_eq!(serde_json::to_value(grant).unwrap()["refresh"], refresh(1));
+}
+
+/// Nothing can be read from the keyring nor written to it while this holds.
+struct Locked {
+    folder: std::path::PathBuf,
+    aside: std::path::PathBuf,
+}
+
+fn lock(f: &Fixture) -> Locked {
+    let folder = f.daemon.paths.home.join("secrets");
+    let aside = f.daemon.paths.home.join("aside");
+    std::fs::rename(&folder, &aside).unwrap();
+    std::fs::write(&folder, "locked").unwrap();
+    Locked { folder, aside }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.folder).unwrap();
+        std::fs::rename(&self.aside, &self.folder).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_tool_that_only_reads_comes_back_so_whatever_became_of_its_sign_in() {
+    let f = Fixture::new().await;
+    f.connect(ConnectionLevel::Read).await;
+    async fn known(hub: &Hub) -> (Status, ConnectionLevel) {
+        hub.restore().await.unwrap();
+        let tool = hub.tools().remove(0);
+        (tool.status, tool.level)
+    }
+    let locked = lock(&f);
+    let (off, read) = (Status::Off, ConnectionLevel::Read);
+    assert_eq!(known(&restart(&f)).await, (off, read));
+    drop(locked);
+
+    let c = f.session(false).await;
+    f.fake.refused.store(true, SeqCst);
+    f.rpc(&c, "ping", "", false).await;
+    let next = restart(&f);
+    assert_eq!(known(&next).await, (Status::Expired, read));
+    // Disconnected, it starts over.
+    let disconnect = ClientCall::ConnectionsDisconnect(id());
+    next.handle(disconnect).await.unwrap();
+    assert_eq!(known(&restart(&f)).await, (off, ConnectionLevel::Write));
+}
+
+#[tokio::test]
+async fn a_tool_is_connected_until_its_sign_in_is_erased() {
+    let (f, c) = Fixture::online().await;
+    f.rpc(&c, "ping", "", false).await;
+    let disconnect = || f.hub.handle(ClientCall::ConnectionsDisconnect(id()));
+    let locked = lock(&f);
+    let said = disconnect().await.unwrap_err().to_string();
+    assert!(
+        said.starts_with("Could not erase the connection."),
+        "{said}"
+    );
+    assert_eq!(f.hub.tools()[0].status, Status::On);
+    assert!(f.rpc(&c, "ping", "", false).await["result"].is_object());
+    drop(locked);
+    disconnect().await.unwrap();
+    assert_eq!(f.hub.tools()[0].status, Status::Off);
+    let next = restart(&f);
+    assert!(next.open("chat", "work", false).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_silent_service_holds_up_no_session_and_a_tool_works_until_it_is_done_or_the_agent_leaves()
+ {
+    let f = Fixture::patient(Duration::from_secs(1)).await;
+    f.connect(ConnectionLevel::Write).await;
+    let c = f.session(false).await;
+    f.rpc(&c, "ping", "", false).await;
+    let silent = [
+        ("initialize", "silent"),
+        ("notifications/initialized", "silent"),
+        ("tools/list", "silent"),
+        ("tools/list", "mute"),
+    ];
+    let silent = silent.map(|(method, name)| f.request(&c, method, name).send());
+    let slow = f.rpc(&c, "tools/call", "slow", false);
+    let both = futures_util::future::join(futures_util::future::join_all(silent), slow);
+    let (silent, slow) = tokio::time::timeout(Duration::from_secs(20), both)
+        .await
+        .unwrap();
+    for answer in silent {
+        assert_eq!(answer.unwrap().status(), StatusCode::BAD_GATEWAY);
+    }
+    assert!(slow["result"].is_object());
+
+    let working = async |count: usize| {
+        let reached = async {
+            while f.fake.working.load(SeqCst) != count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), reached)
+            .await
+            .unwrap();
+    };
+    working(0).await;
+    let call = tokio::spawn(f.request(&c, "tools/call", "silent").send());
+    working(1).await;
+    call.abort();
+    working(0).await;
 }
 
 const ORDERED: &str = r#"{"jsonrpc":"2.0", "id":1, "result":{"tools":[{"name":"page2","annotations":{"readOnlyHint":true},"inputSchema":{"properties":{"z":{},"a":{}}}},{"name":"edit"}]}}"#;

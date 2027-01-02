@@ -4,12 +4,14 @@ mod gateway;
 mod oauth;
 mod vault;
 
-use crate::{Daemon, Error, Result, paths::Paths, secrets::Secrets};
+pub(crate) use always::is_kept;
+
+use crate::{Daemon, Error, Result, paths::Paths, secrets::Secrets, store::Store};
 use chauffeur_protocol::{
     client::{ClientCall, ConnectionLevel, ConnectionLogin, ConnectionStatus as Status, Tool},
     events::RegistryEvent,
     model::AgentKind,
-    sidecar::SessionConnection,
+    sidecar::{SessionConnection, SessionStartParams},
 };
 use reqwest::Client;
 use std::{
@@ -35,9 +37,14 @@ const CATALOG: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
+/// How long a service may keep an agent waiting for anything but a tool's own work: one that took
+/// the connection and then says nothing would hold up the agent's whole session.
+const PATIENCE: Duration = Duration::from_secs(30);
+
 pub(crate) struct Hub {
     #[cfg(test)]
     renewals: std::sync::atomic::AtomicUsize,
+    patience: Duration,
     daemon: Weak<Daemon>,
     client: Client,
     services: Vec<Service>,
@@ -81,13 +88,14 @@ struct Session {
     grants: HashMap<String, Arc<gateway::Permission>>,
 }
 
-/// The name agents know a connected tool's server by.
-fn server(id: &str) -> String {
-    format!("chauffeur-{id}")
+fn unavailable(what: &str) -> Error {
+    Error::Unavailable(format!(
+        "Could not {what} the connection. Unlock your keyring and try again."
+    ))
 }
 
-fn unavailable() -> Error {
-    Error::Unavailable("Could not save the connection. Unlock your keyring and try again.".into())
+fn review_key(chat: &str) -> String {
+    format!("review-chat.{chat}")
 }
 
 impl Service {
@@ -116,6 +124,12 @@ impl Service {
 
     fn key(&self) -> String {
         format!("chauffeur.connection.{}", self.id)
+    }
+
+    /// Where SQLite keeps what agents may do with it, which outlives the sign-in: connected again,
+    /// a tool comes back as the user left it.
+    fn level_key(&self) -> String {
+        format!("{}.level", self.key())
     }
 
     fn tool(&self) -> Tool {
@@ -172,6 +186,7 @@ impl Hub {
         Arc::new(Self {
             #[cfg(test)]
             renewals: Default::default(),
+            patience: PATIENCE,
             daemon,
             client,
             services,
@@ -202,17 +217,21 @@ impl Hub {
                 }
                 state.last_probe.replace(Instant::now()).is_some()
             };
-            if let Some(d) = self.daemon.upgrade()
-                && d.store.kv_get(&service.key())?.is_some()
-            {
-                service.state.lock().unwrap().tool.status = Status::Expired;
-                continue;
+            if let Some(d) = self.daemon.upgrade() {
+                let level = d.store.kv_get(&service.level_key())?;
+                if let Some(level) = level.and_then(|level| serde_json::from_str(&level).ok()) {
+                    service.state.lock().unwrap().tool.level = level;
+                }
+                if d.store.kv_get(&service.key())?.is_some() {
+                    service.state.lock().unwrap().tool.status = Status::Expired;
+                    continue;
+                }
             }
             let key = service.key();
             let secrets = self.secrets.clone();
             let loaded = tokio::task::spawn_blocking(move || vault::load(&secrets, &key))
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(|_| unavailable("read"))?;
             match loaded {
                 Ok(Some(grant)) => {
                     let level = grant.level;
@@ -246,15 +265,21 @@ impl Hub {
     async fn save(&self, service: &Service, grant: Option<oauth::Grant>) -> Result<()> {
         let secrets = self.secrets.clone();
         let key = service.key();
+        let level = grant.as_ref().map(|grant| grant.level);
+        let what = if grant.is_some() { "save" } else { "erase" };
         tokio::task::spawn_blocking(move || match grant {
             Some(g) => vault::save(&secrets, &key, &g),
             None => vault::clear(&secrets, &key),
         })
         .await
-        .map_err(|_| unavailable())?
-        .map_err(|_| unavailable())?;
+        .map_err(|_| unavailable(what))?
+        .map_err(|_| unavailable(what))?;
         if let Some(d) = self.daemon.upgrade() {
-            d.store.kv_delete(&service.key())?
+            d.store.kv_delete(&service.key())?;
+            if let Some(level) = level {
+                let level = serde_json::to_string(&level).expect("a level serializes");
+                d.store.kv_set(&service.level_key(), &level)?;
+            }
         }
         Ok(())
     }
@@ -401,8 +426,10 @@ impl Hub {
     }
 
     async fn disconnect(&self, service: &Service) -> Result<()> {
-        self.withdraw(service);
         let mut credentials = service.credentials.lock().await;
+        // Erased first: said to be off and still in the keyring, it would be back at the next start.
+        self.save(service, None).await?;
+        self.forget(service)?;
         service.cancel();
         {
             let mut state = service.state.lock().unwrap();
@@ -418,8 +445,16 @@ impl Hub {
             let client = self.client.clone();
             tokio::spawn(async move { old.grant.revoke(&client).await });
         }
-        self.save(service, None).await?;
-        self.forget_always(&service.id)
+        Ok(())
+    }
+
+    /// What the user had decided of a tool they disconnect.
+    fn forget(&self, service: &Service) -> Result<()> {
+        if let Some(d) = self.daemon.upgrade() {
+            d.store.kv_delete(&service.level_key())?;
+            always::forget(&d.store, &service.id)?;
+        }
+        Ok(())
     }
 
     fn withdraw(&self, service: &Service) {
@@ -486,7 +521,35 @@ impl Hub {
         self.publish(false);
     }
 
-    pub async fn open(
+    /// A chat that reviews: nothing it is given ever writes, in any of its sessions.
+    pub fn mark_review(&self, store: &Store, chat: &str) -> Result<()> {
+        if self.services.is_empty() {
+            return Ok(());
+        }
+        store.kv_set(&review_key(chat), "yes")
+    }
+
+    /// Gives a session about to start the tools the user connected, with what they always allowed
+    /// of them. A local model gets none.
+    pub async fn give(
+        self: &Arc<Self>,
+        store: &Store,
+        workspace: &str,
+        params: &mut SessionStartParams,
+    ) -> Result<()> {
+        let local = params.model.as_deref().is_some_and(crate::ollama::is_local);
+        if self.services.is_empty() || local {
+            return Ok(());
+        }
+        let read_only = params.read_only
+            || params.design_dir.is_some()
+            || params.unattended.is_some()
+            || store.kv_get(&review_key(&params.chat_id))?.is_some();
+        params.connections = self.open(&params.chat_id, workspace, read_only).await?;
+        always::recall(store, params)
+    }
+
+    async fn open(
         self: &Arc<Self>,
         chat: &str,
         workspace: &str,
@@ -516,7 +579,7 @@ impl Hub {
             session.grants.insert(service.id.clone(), Arc::default());
             connections.push(SessionConnection {
                 id: service.id.clone(),
-                name: server(&service.id),
+                name: format!("chauffeur-{}", service.id),
                 url: format!("http://{host}/{}", service.id),
                 token: session.bearer.clone(),
                 replaces: vec![service.url.clone()],
@@ -525,12 +588,6 @@ impl Hub {
         }
         sessions.insert(chat.into(), session);
         Ok(connections)
-    }
-
-    pub fn restrict(&self, chat: &str) {
-        if let Some(session) = self.sessions.lock().unwrap().get_mut(chat) {
-            session.read_only = true;
-        }
     }
 
     pub fn close(&self, chat: &str) {

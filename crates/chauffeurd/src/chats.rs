@@ -713,7 +713,7 @@ impl ChatManager {
             &[WorkspaceState::Ready]
         };
         if parent.is_some_and(|p| p.review) {
-            d.store.kv_set(&format!("review-chat.{}", chat.id), "yes")?;
+            d.connections.mark_review(&d.store, &chat.id)?;
         }
         if !d.store.insert_chat_while(&chat, open)? {
             // Its creation failed since the workspace was read, and took it away; or its restore.
@@ -1630,18 +1630,7 @@ impl ChatManager {
         if let Some(message_id) = message_id {
             self.asked(chat, &message_id)?;
         }
-        if !params.model.as_deref().is_some_and(crate::ollama::is_local) {
-            let restricted = params.read_only
-                || params.design_dir.is_some()
-                || params.unattended.is_some()
-                || (chat.parent_chat.is_some()
-                    && d.store
-                        .kv_get(&format!("review-chat.{}", chat.id))?
-                        .is_some());
-            params.connections =
-                Box::pin(d.connections.open(&chat.id, &workspace.slug, restricted)).await?;
-            d.connections.recall(&d.store, &mut params)?;
-        }
+        Box::pin(d.connections.give(&d.store, &workspace.slug, &mut params)).await?;
         let started = self
             .sidecar
             .call(SidecarCall::SessionStart(Box::new(params)))
@@ -5398,12 +5387,6 @@ impl ChatManager {
                         "the delegated chat {id} is still working (the user may be talking with it): wait for it, or start another"
                     )));
                 }
-                if params.review == Some(true) {
-                    let d = self.d();
-                    d.store
-                        .kv_set(&format!("review-chat.{}", child.id), "yes")?;
-                    d.connections.restrict(&child.id);
-                }
                 self.delegate_waits.lock().unwrap().remove(&child.id);
                 self.send_task(&child.id, prompt).await?
             }
@@ -6823,7 +6806,8 @@ fn requests_since(store: &crate::store::Store, chat_id: &str, turn_end: i64) -> 
 }
 
 /// The rules the user allowed always in a chat, from its `request_resolved` events: a new agent
-/// session (an idle one closed, a restart) keeps not asking for them.
+/// session (an idle one closed, a restart) keeps not asking for them. Those of a connected tool are
+/// kept with its connection, until it is disconnected.
 fn always_allowed(store: &crate::store::Store, chat_id: &str) -> Vec<String> {
     let events = match store.last_events_of_type(chat_id, "request_resolved", 10_000) {
         Ok(events) => events,
@@ -6842,7 +6826,7 @@ fn always_allowed(store: &crate::store::Store, chat_id: &str) -> Vec<String> {
         } = envelope.event
         {
             for rule in found {
-                if !rules.contains(&rule) {
+                if !rules.contains(&rule) && !crate::connections::is_kept(&rule) {
                     rules.push(rule);
                 }
             }

@@ -132,13 +132,11 @@ async fn proxy(
         // A dropped request must not interrupt rotation before the new grant is saved.
         let owner = hub.clone();
         let key = id.clone();
-        let access = match tokio::spawn(async move { owner.access(owner.service(&key)?).await })
-            .await
-            .map_err(|_| UPSTREAM)?
-        {
-            Ok(value) => value,
-            Err(crate::Error::Unauthorized(_)) => return Ok(signed_out(service, request)),
-            Err(_) => return Err(UPSTREAM),
+        let signed = tokio::spawn(async move { owner.access(owner.service(&key)?).await });
+        let access = match tokio::time::timeout(hub.patience, signed).await {
+            Ok(Ok(Ok(value))) => value,
+            Ok(Ok(Err(crate::Error::Unauthorized(_)))) => return Ok(signed_out(service, request)),
+            _ => return Err(UPSTREAM),
         };
         let tool = service.active();
         if permit.cancel.is_cancelled() || tool.status != Status::On {
@@ -159,6 +157,11 @@ async fn proxy(
             .client
             .request(method.clone(), &service.url)
             .bearer_auth(&access);
+        // A tool works as long as it needs to, until the agent hangs up, and the stream the
+        // service speaks through has no end.
+        if method != Method::GET && request["method"] != "tools/call" {
+            upstream = upstream.timeout(hub.patience);
+        }
         for key in [
             "accept",
             "mcp-session-id",
@@ -267,13 +270,7 @@ async fn proxy(
         }
     }
     let body = if list {
-        let bytes = tokio::time::timeout(
-            Duration::from_secs(30),
-            tools(response, request, service, &permit, restricted),
-        )
-        .await
-        .map_err(|_| UPSTREAM)??;
-        Body::from(bytes)
+        Body::from(tools(response, request, service, &permit, restricted).await?)
     } else {
         let cancel = permit.cancel.clone();
         let chunks = stream::try_unfold((response, cancel), |(mut response, cancel)| async move {
