@@ -1640,6 +1640,7 @@ impl ChatManager {
                         .is_some());
             params.connections =
                 Box::pin(d.connections.open(&chat.id, &workspace.slug, restricted)).await?;
+            d.connections.recall(&d.store, &mut params)?;
         }
         let started = self
             .sidecar
@@ -2487,6 +2488,14 @@ impl ChatManager {
             ChatEvent::UserMessageDelivered { ref message_id }
             | ChatEvent::UserMessageWithdrawn { ref message_id } => {
                 self.settled(&chat.id, message_id)
+            }
+            ChatEvent::RequestResolved {
+                rules: Some(ref rules),
+                ..
+            } => {
+                if let Err(error) = d.connections.allow_always(&d.store, &chat, rules) {
+                    tracing::warn!(%error, chat = chat_id, "could not keep what is always allowed of a connected tool");
+                }
             }
             _ => {}
         }

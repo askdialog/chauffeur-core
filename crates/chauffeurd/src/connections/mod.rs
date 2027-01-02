@@ -1,4 +1,5 @@
 //! Connections belong to this daemon. Only a short-lived local bearer goes to the sidecar.
+mod always;
 mod gateway;
 mod oauth;
 mod vault;
@@ -78,6 +79,11 @@ struct Session {
     workspace: String,
     read_only: bool,
     grants: HashMap<String, Arc<gateway::Permission>>,
+}
+
+/// The name agents know a connected tool's server by.
+fn server(id: &str) -> String {
+    format!("chauffeur-{id}")
 }
 
 fn unavailable() -> Error {
@@ -412,7 +418,8 @@ impl Hub {
             let client = self.client.clone();
             tokio::spawn(async move { old.grant.revoke(&client).await });
         }
-        self.save(service, None).await
+        self.save(service, None).await?;
+        self.forget_always(&service.id)
     }
 
     fn withdraw(&self, service: &Service) {
@@ -509,10 +516,11 @@ impl Hub {
             session.grants.insert(service.id.clone(), Arc::default());
             connections.push(SessionConnection {
                 id: service.id.clone(),
-                name: format!("chauffeur-{}", service.id),
+                name: server(&service.id),
                 url: format!("http://{host}/{}", service.id),
                 token: session.bearer.clone(),
                 replaces: vec![service.url.clone()],
+                reads_only: read_only,
             });
         }
         sessions.insert(chat.into(), session);
