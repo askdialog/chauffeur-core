@@ -33,7 +33,7 @@ impl ChatManager {
     /// Whether the user took part in a delegated chat; one from before Chauffeur kept it is judged
     /// once, from its log: something was asked of them there, or a message is no task its parent
     /// gave it.
-    fn user_took_part(&self, chat: &ChatInfo) -> Result<bool> {
+    pub(super) fn user_took_part(&self, chat: &ChatInfo) -> Result<bool> {
         let d = self.d();
         if let Some(took_part) = d.store.delegated_chat(&chat.id)?.user_took_part {
             return Ok(took_part);

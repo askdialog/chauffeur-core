@@ -43,6 +43,7 @@ use crate::{Daemon, Error, Result, attachments, design};
 
 mod delegated;
 mod kept_questions;
+mod naming;
 mod undelivered;
 pub(crate) use delegated::AgentCall;
 use undelivered::{Delivery, Lost, Underway};
@@ -54,9 +55,6 @@ const TITLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 /// user, then every 10 (SPEC, "Disk").
 const RETITLE_FIRST: u32 = 3;
 const RETITLE_EVERY: u32 = 10;
-
-/// How much of a workspace's conversation names it again: a few thousand tokens, quick for Haiku.
-const RETITLE_BUDGET: usize = 24_000;
 
 /// How long a design brief may take to write (the sidecar gives up at 2 minutes).
 const BRIEF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(150);
@@ -5797,7 +5795,7 @@ impl ChatManager {
             let Ok(Some(workspace)) = d.store.find_workspace(&workspace_id) else {
                 return;
             };
-            let conversation = match d.chats.workspace_conversation(&workspace_id) {
+            let conversation = match d.chats.workspace_conversation(&workspace_id, None) {
                 Ok(conversation) if !conversation.trim().is_empty() => conversation,
                 Ok(_) => return,
                 Err(error) => {
@@ -5839,15 +5837,12 @@ impl ChatManager {
                 workspace.state.as_str()
             )));
         }
-        let conversation = match last_messages {
-            Some(0) => {
-                return Err(Error::BadRequest(
-                    "Choose at least one recent message".into(),
-                ));
-            }
-            Some(count) => self.recent_workspace_conversation(&workspace.id, count)?,
-            None => self.workspace_conversation(&workspace.id)?,
-        };
+        if last_messages == Some(0) {
+            return Err(Error::BadRequest(
+                "Choose at least one recent message".into(),
+            ));
+        }
+        let conversation = self.workspace_conversation(&workspace.id, last_messages)?;
         if conversation.trim().is_empty() {
             return Err(Error::BadRequest(format!(
                 "{} has no conversation to name yet: send a message first",
@@ -5874,66 +5869,6 @@ impl ChatManager {
             })??;
         let result: AgentTitleResult = serde_json::from_value(value)?;
         Ok(result.title.trim().to_string())
-    }
-
-    /// The last N nonempty developer/assistant messages, ordered across the workspace's chats.
-    fn recent_workspace_conversation(&self, workspace_id: &str, count: usize) -> Result<String> {
-        let d = self.d();
-        let mut messages = Vec::new();
-        for chat in d.store.chats_of(workspace_id)? {
-            for envelope in d.store.events_of_chat(&chat.id)? {
-                let Event::Chat { event, .. } = envelope.event else {
-                    continue;
-                };
-                let text = match event {
-                    ChatEvent::UserMessage { text, .. } if !text.trim().is_empty() => {
-                        format!("[Developer]\n{}", text.trim())
-                    }
-                    ChatEvent::AssistantText {
-                        text,
-                        parent_tool_use_id: None,
-                        ..
-                    } if !text.trim().is_empty() => format!("[Agent]\n{}", text.trim()),
-                    _ => continue,
-                };
-                messages.push((envelope.seq, text));
-            }
-        }
-        messages.sort_by_key(|(seq, _)| *seq);
-        let start = messages.len().saturating_sub(count);
-        let text = messages[start..]
-            .iter()
-            .map(|(_, text)| text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        // Bound the provider context, keeping the most recent text when messages are long.
-        let skip = text.chars().count().saturating_sub(RETITLE_BUDGET);
-        Ok(text.chars().skip(skip).collect())
-    }
-
-    /// The conversation of every chat of a workspace, oldest chat first, each fitted to its share
-    /// of the budget (its first message and its end).
-    fn workspace_conversation(&self, workspace_id: &str) -> Result<String> {
-        let d = self.d();
-        let chats = d.store.chats_of(workspace_id)?;
-        let budget = RETITLE_BUDGET / chats.len().max(1);
-        let mut parts = Vec::new();
-        for chat in chats {
-            let events: Vec<ChatEvent> = d
-                .store
-                .events_of_chat(&chat.id)?
-                .into_iter()
-                .filter_map(|envelope| match envelope.event {
-                    Event::Chat { event, .. } => Some(event),
-                    _ => None,
-                })
-                .collect();
-            let text = design::conversation_text(&events, budget);
-            if !text.trim().is_empty() {
-                parts.push(text);
-            }
-        }
-        Ok(parts.join("\n\n[Another chat of the workspace]\n\n"))
     }
 
     /// What `/` offers in a chat of `agent` in this workspace, as its sessions see it.

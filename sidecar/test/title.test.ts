@@ -78,6 +78,18 @@ describe("naming a workspace again from its conversation", () => {
     expect(unnamed).not.toContain("KEEP");
   });
 
+  test("names the recent work without renaming it for a detour", () => {
+    for (const current of [undefined, "Cart totals"]) {
+      const text = retitleRequest("Messages", current);
+      expect(text).toContain("Focus on the work in the latest messages");
+      expect(text).toContain("only shows where the work started");
+      expect(text).toContain("2 to 5 English words");
+    }
+    expect(retitleRequest("Messages", "Cart totals")).toContain(
+      "A brief detour or another step in the same work is a reason to reply KEEP",
+    );
+  });
+
   test("keeps the current title when the model answers KEEP", async () => {
     const { deps } = answering("KEEP");
     expect(await claudeRetitle(deps, { conversation: "[Developer]\nLe panier", current: "Fix empty cart" })).toBe(
