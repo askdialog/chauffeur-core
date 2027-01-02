@@ -80,7 +80,7 @@ import { FileIcon } from "./FileIcon";
 import { formatBytes } from "@/lib/images";
 import { RESULT_TYPE, type ResultCard } from "@/lib/resultCard";
 import { ResultCardView } from "../results/ResultCard";
-import { Markdown } from "../Markdown";
+import { Link, Markdown } from "../Markdown";
 import { CopyMessageButton } from "../CopyMessageButton";
 import { ContextMenu } from "../ContextMenu";
 import { saveFiles } from "../saveFiles";
@@ -1311,6 +1311,14 @@ function AskUserQuestionCall({ item }: { item: ToolItem }) {
   );
 }
 function Notice({ item }: { item: NoticeItem }) {
+  if (item.publication) {
+    const { tag, url, repo, numbers } = item.publication;
+    return (
+      <div className="selectable my-1 px-2.5 py-1.5 text-[12px] text-muted [&_a]:underline">
+        Release <Link href={url}>{tag}</Link> of {repo} is published, with {numbers.join(", ")}. Its deployment is under way.
+      </div>
+    );
+  }
   const usage = usageNotice(item.message);
   if (usage) return (
     <div

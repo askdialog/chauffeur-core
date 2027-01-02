@@ -453,6 +453,17 @@ pub struct ConflictingPr {
     pub base: String,
 }
 
+/// A publication seen while its deployment was still under way.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct PublishedRelease {
+    pub repo: String,
+    pub tag: String,
+    pub url: String,
+    pub published_at: String,
+    pub numbers: Vec<String>,
+}
+
 /// A release Chauffeur saw published, told to a chat as a message (`user_message`) once what it
 /// started had ended: it holds pull requests of the chat's workspace, or of a child of it.
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
@@ -770,6 +781,10 @@ pub enum ChatEvent {
     },
     /// Something the user should see that is not part of the conversation.
     Notice {
+        /// Older clients show the plain notice and ignore the link and delivery metadata.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        publication: Option<Box<PublishedRelease>>,
         level: NoticeLevel,
         message: String,
         /// A short label shown beside the message: the category of a call auto mode blocked

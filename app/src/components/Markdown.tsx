@@ -170,7 +170,7 @@ function InlineCode({ text, children }: { text: string; children: React.ReactNod
   );
 }
 
-function Link({ href, children }: { href: string | undefined; children: React.ReactNode }) {
+export function Link({ href, children }: { href: string | undefined; children: React.ReactNode }) {
   const linker = useFileLinker();
   const { onContextMenu, menu } = useFileMenu(linker);
   const local = href && !/^https?:\/\//.test(href) ? safeDecode(href) : null;

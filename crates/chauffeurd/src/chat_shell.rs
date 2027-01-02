@@ -139,11 +139,22 @@ impl Capped {
     }
 }
 
-/// What the agent reads before the user's message: the commands `events` holds (`shell_ended`,
-/// oldest first), each in a `<shell-command>` and its output in a `<shell-output>` naming how it
-/// ended; the message alone when there are none. One format for Claude and Codex, with the exit
-/// code that Claude Code's own `<bash-stdout>` blocks leave out.
+/// Publications go before the user's command blocks, so they cannot be mistaken for shell output.
+/// Each command and its output name the exit code that Claude Code's own bash blocks leave out.
 pub fn with_commands(events: &[ChatEvent], text: &str) -> String {
+    let mut context = String::new();
+    for event in events {
+        if let ChatEvent::Notice {
+            publication: Some(p),
+            ..
+        } = event
+        {
+            context.push_str(&format!(
+                "Chauffeur: Release {} of {} was published at {} with {}. Its deployment was under way then. Chauffeur will tell you when it ends.\n\n",
+                p.tag, p.repo, p.published_at, p.numbers.join(", ")
+            ));
+        }
+    }
     let blocks: Vec<String> = events
         .iter()
         .filter_map(|event| match event {
@@ -169,10 +180,10 @@ pub fn with_commands(events: &[ChatEvent], text: &str) -> String {
         })
         .collect();
     if blocks.is_empty() {
-        return text.to_string();
+        return context + text;
     }
     format!(
-        "The user ran these commands in the workspace folder since their last message, for you to \
+        "{context}The user ran these commands in the workspace folder since their last message, for you to \
 know their output (they are not a request in themselves):\n\n{}\n\n{text}",
         blocks.join("\n\n")
     )

@@ -1476,6 +1476,7 @@ pub fn trimmed(envelope: &EventEnvelope) -> Option<EventEnvelope> {
         | ChatEvent::PermissionModeEffective { .. }
         | ChatEvent::ShellStarted { .. }
         | ChatEvent::ShellEnded { .. }
+        | ChatEvent::Notice { publication: Some(_), .. }
         // What was answered to a question stays between the user and the agent.
         | ChatEvent::UserMessage {
             answers_to: Some(_),

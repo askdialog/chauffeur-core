@@ -10425,7 +10425,7 @@ async fn a_release_that_holds_merged_pull_requests_is_told_once_what_it_started_
     std::fs::write(bin.join("gh.py"), GH_RELEASES).unwrap();
     let mut vars: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     vars.insert("PATH".into(), format!("{}:{}", bin.display(), vars["PATH"]));
-    d.shell_env.set_vars(vars);
+    d.shell_env.set_vars(vars.clone());
     let github = std::cell::RefCell::new(
         json!({ "prs": {}, "releases": {}, "latest": null, "hidden": null, "unsaid": [], "silent": false }),
     );
@@ -10477,6 +10477,44 @@ async fn a_release_that_holds_merged_pull_requests_is_told_once_what_it_started_
         released.collect()
     };
     let times = || -> Vec<usize> { chats.iter().map(|chat| told(chat).len()).collect() };
+    let publications = || {
+        chats
+            .iter()
+            .map(|chat| {
+                d.store
+                    .events_of_type_after(chat, "notice", 0)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|e| {
+                        matches!(
+                            &e.event,
+                            Event::Chat {
+                                event: ChatEvent::Notice {
+                                    publication: Some(_),
+                                    ..
+                                },
+                                ..
+                            }
+                        )
+                    })
+                    .count()
+            })
+            .collect::<Vec<_>>()
+    };
+    let prompts = || {
+        std::fs::read_to_string(f.root.join("sidecar.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let call: Value = serde_json::from_str(line).ok()?;
+                let params = &call["params"];
+                params["text"]
+                    .as_str()
+                    .or(params["prompt"].as_str())
+                    .map(str::to_owned)
+            })
+            .collect::<Vec<_>>()
+    };
     let calls = || {
         let calls = std::fs::read_to_string(bin.join("calls")).unwrap_or_default();
         let _ = std::fs::remove_file(bin.join("calls"));
@@ -10512,8 +10550,52 @@ async fn a_release_that_holds_merged_pull_requests_is_told_once_what_it_started_
 
     // The next one holds both: its end is waited for, whatever GitHub leaves unsaid meanwhile, and
     // though a release of another branch becomes the latest.
-    released("1.1.0", &[7, 8], under_way);
+    released("1.1.0", &[7, 8], json!([]));
+    let just_now = chrono::Utc::now().to_rfc3339();
+    let mut releases = github.borrow()["releases"].clone();
+    releases["1.1.0"]["at"] = json!(just_now);
+    says("releases", releases.clone());
     assert!(look().await);
+    assert_eq!(publications(), [0, 0, 0], "no run has started yet");
+    releases["1.1.0"]["runs"] = under_way.clone();
+    says("releases", releases);
+    d.store.set_workspace_seen(&seven.id).unwrap();
+    let before = prompts();
+    let activity = || d.store.chat_last_event_at(&chats[0]).unwrap();
+    let last = activity();
+    assert!(look().await);
+    assert_eq!(publications(), [1, 1, 1]);
+    assert_eq!(activity(), last);
+    assert!(!d.store.find_workspace(&seven.id).unwrap().unwrap().unread());
+    let line = d
+        .store
+        .last_events_of_type(&chats[2], "notice", 1)
+        .unwrap()
+        .remove(0);
+    assert!(chauffeurd::workspace_share::trimmed(&line).is_none());
+    assert!(
+        matches!(line.event, Event::Chat { event: ChatEvent::Notice { message, publication: Some(p), .. }, .. }
+        if message == "Release 1.1.0 of repo-a is published, with #7, #8. Its deployment is under way."
+        && p.url == "https://github.com/acme/repo-a/releases/tag/1.1.0")
+    );
+    assert_eq!(prompts(), before, "publication never wakes the agent");
+    let restarted = Daemon::open(d.paths.clone()).unwrap();
+    restarted.shell_env.set_vars(vars);
+    assert!(released_prs::look(&restarted).await.unwrap());
+    assert_eq!(publications(), [1, 1, 1]);
+    drop(restarted);
+    d.chats.send(&chats[0], "any news?").await.unwrap();
+    let context = format!(
+        "Chauffeur: Release 1.1.0 of repo-a was published at {just_now} with #7. Its deployment was under way then. Chauffeur will tell you when it ends."
+    );
+    assert!(
+        prompts()
+            .last()
+            .unwrap()
+            .ends_with(&format!("{context}\n\nany news?"))
+    );
+    d.chats.send(&chats[0], "and now?").await.unwrap();
+    assert_eq!(prompts().last().unwrap(), "and now?");
     released("1.1.0", &[7, 8], json!(null));
     assert!(look().await, "what it started is not said");
     says("silent", json!(true));
@@ -10533,6 +10615,14 @@ async fn a_release_that_holds_merged_pull_requests_is_told_once_what_it_started_
     assert!(!look().await);
     assert!(!look().await);
     assert_eq!(times(), [1, 1, 1], "a failure is told once, and together");
+    assert_eq!(
+        prompts()
+            .iter()
+            .filter(|p| p.contains("Its deployment was under way then."))
+            .count(),
+        1,
+        "the end does not repeat the publication"
+    );
     let (text, release) = told(&chats[0]).remove(0);
     assert_eq!(release.outcome, ReleaseOutcome::Failed);
     assert!(text.contains("release 1.1.0 of repo-a"), "{text}");
@@ -10586,6 +10676,11 @@ async fn a_release_that_holds_merged_pull_requests_is_told_once_what_it_started_
     assert_eq!(times(), [3, 3, 3]);
     assert_eq!(told(&chats[2])[0].1.prs.len(), 2);
 
+    assert_eq!(
+        publications(),
+        [1, 1, 1],
+        "no line on a rerun or after completion"
+    );
     // The first child's agent publishes the next one: the others are told.
     merged().await;
     released("1.3.0", &[7, 8], ended("SUCCESS"));
@@ -10602,6 +10697,13 @@ async fn a_release_that_holds_merged_pull_requests_is_told_once_what_it_started_
             .append_event(&ts, Some(ws), Some(chat), false, &logged)
             .unwrap();
     }
+    released("1.3.0", &[7, 8], json!(null));
+    assert!(look().await);
+    assert_eq!(publications(), [1, 1, 1], "GitHub did not report any runs");
+    released("1.3.0", &[7, 8], under_way);
+    assert!(look().await);
+    assert_eq!(publications(), [1, 2, 2], "no line for the publisher");
+    released("1.3.0", &[7, 8], ended("SUCCESS"));
     assert!(!look().await);
     assert_eq!(times(), [3, 4, 4], "it published it");
 }

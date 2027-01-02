@@ -17,6 +17,7 @@ import type { ModelUnavailable } from "./ModelUnavailable";
 import type { NoticeLevel } from "./NoticeLevel";
 import type { PermissionMode } from "./PermissionMode";
 import type { PlanStep } from "./PlanStep";
+import type { PublishedRelease } from "./PublishedRelease";
 import type { Question } from "./Question";
 import type { QueuedMessage } from "./QueuedMessage";
 import type { ReleasedPrs } from "./ReleasedPrs";
@@ -191,7 +192,11 @@ waiting?: Array<string>,
  * The turn failed because its model can take no more work. Absent from every other
  * failure, a lost network included: no other model would answer either.
  */
-unavailable?: ModelUnavailable, } | { "type": "status_changed", status: ChatStatus, } | { "type": "notice", level: NoticeLevel, message: string, 
+unavailable?: ModelUnavailable, } | { "type": "status_changed", status: ChatStatus, } | { "type": "notice", 
+/**
+ * Older clients show the plain notice and ignore the link and delivery metadata.
+ */
+publication?: PublishedRelease, level: NoticeLevel, message: string, 
 /**
  * A short label shown beside the message: the category of a call auto mode blocked
  * (`Credential materialization`). Absent from most notices, and from older events.

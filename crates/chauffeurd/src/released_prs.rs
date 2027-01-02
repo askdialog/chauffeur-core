@@ -17,14 +17,16 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chauffeur_protocol::client::{Forge, PrInfo};
-use chauffeur_protocol::events::{MergedPr, ReleaseOutcome, ReleasedPrs};
+use chauffeur_protocol::events::{
+    ChatEvent, Event, MergedPr, NoticeLevel, PublishedRelease, ReleaseOutcome, ReleasedPrs,
+};
 use chauffeur_protocol::model::WorkspaceState;
 use chrono::{DateTime, TimeDelta, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::chats::Sender;
-use crate::merged_prs::{AT_ONCE, LONGEST, did, tell_chat, waits};
+use crate::merged_prs::{AT_ONCE, LONGEST, did, recipient, tell_chat, waits};
 use crate::prs::releases::{self, Asked, Release, Run, Said};
 use crate::store::WorkspaceRow;
 use crate::{Daemon, Result};
@@ -309,7 +311,22 @@ async fn take_in(
         };
         let recent = is_recent(read.published_at);
         let sure = !recent || !unsure.contains(&release);
-        let Some(outcome) = outcome(read, Utc::now()).filter(|_| sure) else {
+        let Some(outcome) = outcome(read, Utc::now()) else {
+            // During the startup grace period even an empty list has no outcome yet.
+            let running = read
+                .runs
+                .as_ref()
+                .is_some_and(|runs| runs.iter().any(|run| run.conclusion.is_none()));
+            if running
+                && !prs.iter().any(|(_, by)| by.failed)
+                && let Err(error) = note_publication(d, to, read, &prs)
+            {
+                tracing::warn!(%error, workspace = to.id, "could not record a release in progress");
+            }
+            goes_on |= recent;
+            continue;
+        };
+        if !sure {
             goes_on |= recent;
             continue;
         };
@@ -403,12 +420,64 @@ async fn tell(
         outcome,
         prs: merged.collect(),
     });
-    let published = |chat: &str| {
-        did(d, chat, "release", release.published_at, |_, input| {
-            publishes(release, input["command"].as_str()?)
-        })
+    tell_chat(d, to, &text, Sender::ReleasedPrs(notice), |chat| {
+        published_by(d, release, chat)
+    })
+    .await
+}
+
+fn published_by(d: &Daemon, release: &Release, chat: &str) -> Result<bool> {
+    did(d, chat, "release", release.published_at, |_, input| {
+        publishes(release, input["command"].as_str()?)
+    })
+}
+
+/// The log is also the receipt across restarts. Release checks run one at a time.
+fn note_publication(
+    d: &Daemon,
+    to: &WorkspaceRow,
+    release: &Release,
+    prs: &[(Followed, Holder)],
+) -> Result<()> {
+    let Some(chat) = recipient(d, to, |chat| published_by(d, release, chat))? else {
+        return Ok(());
     };
-    tell_chat(d, to, &text, Sender::ReleasedPrs(notice), published).await
+    let notices = d.store.events_of_type_after(&chat.id, "notice", 0)?;
+    if notices.iter().any(|e| {
+        matches!(&e.event, Event::Chat {
+        event: ChatEvent::Notice { publication: Some(p), .. }, ..
+    } if p.url == release.url)
+    }) {
+        return Ok(());
+    }
+    let publication = PublishedRelease {
+        repo: prs[0].0.repo.clone(),
+        tag: release.tag.clone(),
+        url: release.url.clone(),
+        published_at: release.published_at.to_rfc3339(),
+        numbers: prs
+            .iter()
+            .map(|(pr, _)| format!("#{}", pr.number))
+            .collect(),
+    };
+    let message = format!(
+        "Release {} of {} is published, with {}. Its deployment is under way.",
+        publication.tag,
+        publication.repo,
+        publication.numbers.join(", ")
+    );
+    d.events.chat(
+        &to.id,
+        &chat.id,
+        ChatEvent::Notice {
+            level: NoticeLevel::Info,
+            message,
+            publication: Some(Box::new(publication)),
+            badge: None,
+            remedy: None,
+        },
+    );
+    Ok(())
 }
 
 /// How long after its start a command may publish this release, none if it does not: by `gh`, or by

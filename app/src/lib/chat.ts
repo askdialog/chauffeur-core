@@ -18,6 +18,7 @@ import type {
   EventEnvelope,
   JsonValue,
   NoticeLevel,
+  PublishedRelease,
   Question,
   RequestAgent,
   RuleKeptIn,
@@ -151,7 +152,7 @@ export type SessionRequestItem = Base & {
 };
 /** `count` is how many identical notices in a row it stands for; absent for a single one.
  *  `remedy`: what the user can do about it, offered beside it (Codex to reinstall). */
-export type NoticeItem = Base & { kind: "notice"; level: NoticeLevel; message: string; badge?: string; count?: number; remedy?: TurnRemedy };
+export type NoticeItem = Base & { kind: "notice"; level: NoticeLevel; message: string; publication?: PublishedRelease; badge?: string; count?: number; remedy?: TurnRemedy };
 /** A command the user ran from the chat (`!`): running until its `shell_ended`. */
 export type ShellItem = Base & {
   kind: "shell";
@@ -836,7 +837,7 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
 
     case "notice": {
       const last = view.items.at(-1);
-      if (last?.kind === "notice" && last.level === event.level && last.message === event.message && last.badge === (event.badge || undefined) && last.remedy === (event.remedy || undefined)) {
+      if (!event.publication && last?.kind === "notice" && !last.publication && last.level === event.level && last.message === event.message && last.badge === (event.badge || undefined) && last.remedy === (event.remedy || undefined)) {
         return replace(view, view.items.length - 1, { ...last, count: (last.count ?? 1) + 1 });
       }
       return push(view, {
@@ -846,6 +847,7 @@ function apply(current: ChatView, event: ChatEvent, envelope: EventEnvelope): Ch
         depth: 0,
         level: event.level,
         message: event.message,
+        ...(event.publication ? { publication: event.publication } : {}),
         ...(event.badge ? { badge: event.badge } : {}),
         ...(event.remedy ? { remedy: event.remedy } : {}),
       });
