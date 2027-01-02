@@ -49,6 +49,7 @@ import { claudeDesignBrowser, claudeRepoTools } from "./repo-tools.ts";
 import { proposesRunCommands } from "../run-command-tool.ts";
 import { DESIGN_BROWSER } from "../design-browser.ts";
 import { claudePlaywright } from "../../browser/user-playwright.ts";
+import { claudeConnections, connectedTo } from "./connections.ts";
 import { PendingRequests } from "../pending.ts";
 import { AlwaysAllowed } from "./always.ts";
 import { claudeCanUseTool } from "./requests.ts";
@@ -283,7 +284,11 @@ export class ClaudeSession implements AgentSession {
       if (clones.length > 0) this.memories = await readCloneMemories(clones, { ...this.deps.baseEnv, ...this.params.env });
       // Stopped while the memory was read: no agent is started for a stopped session.
       if (this.state !== "starting") throw new RpcError(ErrorCode.UNAVAILABLE, "the session was stopped while starting");
+      const userConfig = { env: { ...this.deps.baseEnv, ...this.params.env }, cwd, directories: this.params.additional_directories };
+      const connections = claudeConnections(this.params, userConfig);
+      const connected = connections && connectedTo(this.params.connections ?? []);
       const options = buildClaudeOptions(this.params, {
+        connections,
         memories: this.memories,
         baseEnv: this.deps.baseEnv,
         executable: this.deps.resolveExecutable(),
@@ -294,7 +299,8 @@ export class ClaudeSession implements AgentSession {
           (toolUseId) => {
             for (const event of this.mapper.checkOver(toolUseId)) this.emit(event);
           },
-          new AlwaysAllowed(this.params.always_allow),
+          new AlwaysAllowed([...(this.params.always_allow ?? []), ...(connections?.always ?? [])]),
+          connected,
         ),
         hooks: buildHooks(
           this.host,
@@ -305,6 +311,7 @@ export class ClaudeSession implements AgentSession {
           this.params.unattended?.protected_branches,
           (toolName) => this.readOnlyMcpTool(toolName),
           this.params.automation,
+          connected,
         ),
         abortController: this.abortController,
         stderr: (data) => this.host.log.debug(`claude: ${data.trimEnd()}`),
@@ -319,9 +326,7 @@ export class ClaudeSession implements AgentSession {
               detach: (toolUseId) => this.turnCalls.detachSignal(toolUseId),
             }),
         designBrowser: design && this.host.browser ? claudeDesignBrowser(DESIGN_BROWSER, this.host.browser) : undefined,
-        userPlaywright: this.params.browser
-          ? claudePlaywright({ env: { ...this.deps.baseEnv, ...this.params.env }, cwd, directories: this.params.additional_directories })
-          : undefined,
+        userPlaywright: this.params.browser ? claudePlaywright(userConfig) : undefined,
       });
       options.spawnClaudeCodeProcess = this.process.spawn;
       this.agentEnv = options.env ?? {};
@@ -369,14 +374,18 @@ export class ClaudeSession implements AgentSession {
     };
   }
 
-  /** The session's MCP servers as Claude Code reports them (not the SDK's in-process ones). */
+  /**
+   * The session's MCP servers as Claude Code reports them: not the SDK's in-process ones, nor the
+   * tools Chauffeur connected, which are mended in its settings, never by a login of the agent's.
+   */
   private async readMcp(): Promise<McpServer[]> {
     const read = this.query?.mcpServerStatus;
     if (!this.query || typeof read !== "function") return [];
     const servers = await read.call(this.query);
     const check: McpEnvCheck = { env: this.agentEnv, declaration: (name, scope) => this.declaration(name, scope) };
+    const connected = connectedTo(this.params.connections ?? []);
     return servers
-      .filter((server) => server.source !== "sdk" && server.config?.type !== "sdk")
+      .filter((server) => server.source !== "sdk" && server.config?.type !== "sdk" && !connected(server))
       .map((server) => mcpServerOf(server, check));
   }
 

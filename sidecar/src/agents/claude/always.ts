@@ -64,6 +64,20 @@ export function alwaysAllow(toolName: string, input: Record<string, unknown>, su
 }
 
 /**
+ * The same on a tool Chauffeur connected. The daemon keeps the rule for each of Claude's chats, and
+ * forgets it once the tool is disconnected: Claude Code is given it for the session, rather than
+ * writing a name its terminal does not know to the workspace's settings, where it would outlive that.
+ */
+export function alwaysConnected(toolName: string): AlwaysAllow {
+  const rule = { toolName };
+  return {
+    rules: [rule],
+    updatedPermissions: [{ type: "addRules", rules: [rule], behavior: "allow", destination: "session" }],
+    offered: [{ ...toolRule(toolName), kept_in: "everywhere" }],
+  };
+}
+
+/**
  * A suggested rule as the chat keeps it. A prefix is kept as `git push:*`, which Claude Code now
  * writes `git push *`: that is one command's for the chat, whose own rule it was in older chats.
  */

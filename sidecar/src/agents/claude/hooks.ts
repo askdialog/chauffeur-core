@@ -22,6 +22,7 @@ import { unattendedRefusal, unattendedToolRefusal } from "../../guard/unattended
 import { errorMessage } from "../../log.ts";
 import type { AutomationGuard, SourceClone } from "../../protocol.ts";
 import type { SessionHost } from "../agent.ts";
+import type { Connected } from "./connections.ts";
 
 /** Seconds the CLI waits for the daemon to create or remove a worktree (fetch + setup can be slow). */
 export const WORKTREE_HOOK_TIMEOUT_S = 600;
@@ -53,6 +54,7 @@ export function buildHooks(
   unattended?: string[],
   readOnlyTool: ReadOnlyTool = async () => false,
   automation?: AutomationGuard,
+  connected?: Connected,
 ): Hooks {
   const worktreeCreate: HookCallback = async (input) => {
     if (input.hook_event_name !== "WorktreeCreate") return {};
@@ -88,6 +90,7 @@ export function buildHooks(
   // mode allows.
   if (unattended) preToolUse.push({ hooks: [guardUnattendedTools(readOnlyTool)] });
   if (automation) preToolUse.push({ hooks: [guardAutomationTools(automation, readOnlyTool)] });
+  if (connected) preToolUse.push({ matcher: "mcp__.*", hooks: [allowReads(connected)] });
   // Every tool, no matcher: the guards pick the file-writing ones (and Bash) by name themselves.
   // A confined session's guard says why the board is refused, rather than why its own folder
   // is the only one it writes.
@@ -177,6 +180,14 @@ export function guardUnattendedTools(readOnlyTool: ReadOnlyTool): HookCallback {
     if (unattendedToolRefusal(input.tool_name) === undefined) return {};
     const refusal = unattendedToolRefusal(input.tool_name, await readOnlyTool(input.tool_name));
     return refusal === undefined ? {} : denied(refusal);
+  };
+}
+
+/** PreToolUse on MCP tools: one of a connection that only lets this session read runs unasked, whatever the mode; what the user refuses is still refused. */
+export function allowReads(connected: Connected): HookCallback {
+  return async (input) => {
+    if (input.hook_event_name !== "PreToolUse" || !connected(input.mcp_server)?.reads_only) return {};
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } };
   };
 }
 

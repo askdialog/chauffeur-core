@@ -41,13 +41,15 @@ function safeUrl(value: string): boolean {
 /**
  * Puts an MCP confirmation to the user. One with nothing to fill in can be accepted always: the
  * chat keeps its server and message as a rule and accepts it itself when it comes again (see
- * always.ts); any other is answered each time.
+ * always.ts), and the daemon one of a tool Chauffeur connected (`everywhere`) for each of Codex's
+ * chats; any other is answered each time.
  */
 export async function askMcpElicitation(
   params: McpServerElicitationRequestParams,
   requests: PendingRequests,
   always: CodexAlwaysAllowed,
   track: (requestId: string | null) => void,
+  everywhere = false,
 ): Promise<McpServerElicitationRequestResponse> {
   // Codex optional fields become omitted fields in Chauffeur’s JSON wire type.
   const schema: JsonValue = params.mode === "url" ? null : JSON.parse(JSON.stringify(params.requestedSchema));
@@ -68,7 +70,7 @@ export async function askMcpElicitation(
       track(requestId);
       return {
         type: "mcp_elicitation", request_id: requestId, server_name: params.serverName, message: params.message, schema, url, error: unsupported,
-        ...(rules[0] ? { rule: rules[0] } : {}),
+        ...(rules[0] ? { rule: rules[0], ...(everywhere ? { kept_in: "everywhere" } : {}) } : {}),
       };
     }, {
       subject: { toolName: params.serverName, input: {}, rules },

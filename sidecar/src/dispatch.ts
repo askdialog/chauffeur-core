@@ -14,6 +14,7 @@ import {
   type PackageCryptParams,
   type RequestResponse,
   type RunCommandAnswer,
+  type SessionConnection,
   type SessionStartParams,
   type SidecarMethods,
   type SourceClone,
@@ -301,6 +302,8 @@ export function parseStartParams(params: unknown): SessionStartParams {
   if (local.length > 0) start.local_allow = local;
   const sources = sourceClones(p.source_clones);
   if (sources.length > 0) start.source_clones = sources;
+  const connections = sessionConnections(p.connections);
+  if (connections.length > 0) start.connections = connections;
   if (p.unattended !== undefined && p.unattended !== null) {
     start.unattended = { protected_branches: strings(object(p.unattended, "unattended").protected_branches, "unattended.protected_branches") };
   }
@@ -329,6 +332,20 @@ function sourceClones(value: unknown): SourceClone[] {
       ...(branch ? { branch } : {}),
       ...(defaultBranch ? { default_branch: defaultBranch } : {}),
     };
+  });
+}
+
+/** The tools connected once for every agent; an error names the field, never what it holds. */
+function sessionConnections(value: unknown): SessionConnection[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw invalid("connections must be an array");
+  return value.map((item) => {
+    const c = object(item, "connections[]");
+    const url = string(c, "url");
+    const replaces = strings(c.replaces, "connections[].replaces");
+    if (![url, ...replaces].every((address) => URL.canParse(address))) throw invalid("connections[].url and its replaces must be addresses");
+    const connection = { id: string(c, "id"), name: string(c, "name"), url, token: string(c, "token"), replaces };
+    return optionalBoolean(c, "reads_only") ? { ...connection, reads_only: true } : connection;
   });
 }
 

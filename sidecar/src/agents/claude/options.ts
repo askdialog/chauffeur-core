@@ -26,6 +26,8 @@ import { PROPOSE_CHANGE_TOOL, RECORD_ANSWER_TOOL } from "../propose-tool.ts";
 import { PROPOSE_RUN_COMMAND_TOOL } from "../run-command-tool.ts";
 import { SESSION_ENSURE_TOOL } from "../session-tool.ts";
 import { READ_BOARD_TOOL, UPDATE_BOARD_TOOL } from "../board-tools.ts";
+import type { ClaudeConnections } from "./connections.ts";
+import type { Decisions } from "../connections.ts";
 import { launchFileRules } from "../../guard/launch-files.ts";
 import { readOnlyAllowedDomains } from "../../guard/read-only-guard.ts";
 
@@ -133,7 +135,8 @@ export function notesReadRules(notesDir: string | undefined): { allow?: string[]
 }
 
 /** Adds `rules` to the session's own `kind` rules. */
-function addRules(settings: Settings, kind: "allow" | "deny", rules: string[]): void {
+function addRules(settings: Settings, kind: keyof Decisions, rules: string[]): void {
+  if (rules.length === 0) return;
   settings.permissions = { ...settings.permissions, [kind]: [...(settings.permissions?.[kind] ?? []), ...rules] };
 }
 
@@ -191,6 +194,8 @@ export interface OptionDeps {
   designBrowser?: McpSdkServerConfigWithInstance;
   /** The user's own Playwright MCP servers, left out of a session given Chauffeur's browser. */
   userPlaywright?: ClaudePlaywright;
+  /** The tools connected once for every agent, and what they take the place of. */
+  connections?: ClaudeConnections;
 }
 
 /**
@@ -316,6 +321,14 @@ export function buildClaudeOptions(params: SessionStartParams, deps: OptionDeps)
     if (playwright.plugins.length > 0) {
       settings.enabledPlugins = { ...settings.enabledPlugins, ...Object.fromEntries(playwright.plugins.map((id) => [id, false])) };
     }
+  }
+  if (deps.connections) {
+    const { servers, denied, rules } = deps.connections;
+    options.mcpServers = { ...options.mcpServers, ...servers };
+    // Their tokens go in over the input: any program of this machine reads a command line.
+    options.mcpServersDelivery = "initialize";
+    settings.deniedMcpServers = [...(settings.deniedMcpServers ?? []), ...denied];
+    for (const kind of ["allow", "ask", "deny"] as const) addRules(settings, kind, rules[kind]);
   }
   if (Object.keys(settings).length > 0) options.settings = settings;
   if (params.resume_session_id) options.resume = params.resume_session_id;

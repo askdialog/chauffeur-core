@@ -45,7 +45,8 @@ import { FAST_SERVICE_TIER, readCodexModels } from "./models.ts";
 import { CODEX_TOOLS, CodexEventMapper, shellScript } from "./events.ts";
 import type { HookSetup } from "./hook.ts";
 import { readSessionMeta } from "./history.ts";
-import { mergeRepoLayers, readRepoLayers, type RepoLayer, threadOverrides, withRepoLayers } from "./repo-config.ts";
+import { mergeRepoLayers, overlay, readRepoLayers, type RepoLayer, type Table, threadOverrides, withRepoLayers } from "./repo-config.ts";
+import { codexConnections, isConnection, pluginServers, turnedOff } from "./connections.ts";
 import { DELEGATE } from "../delegate-tool.ts";
 import { proposesRunCommands } from "../run-command-tool.ts";
 import { endLeaving, type TurnEnded } from "../turn-end.ts";
@@ -424,7 +425,10 @@ export class CodexSession implements AgentSession {
     this.state = "ended";
   }
 
-  /** The thread's MCP servers as Codex reports them. */
+  /**
+   * The thread's MCP servers as Codex reports them, but the tools Chauffeur connected: those are
+   * mended in its settings, never by a login of the agent's.
+   */
   private async readMcp(): Promise<McpServer[]> {
     const server = this.server;
     if (!server || !this.threadId) return [];
@@ -432,7 +436,7 @@ export class CodexSession implements AgentSession {
     let cursor: string | null = null;
     do {
       const page: { data: McpServerStatus[]; nextCursor: string | null } = await server.request("mcpServerStatus/list", { threadId: this.threadId, detail: "toolsAndAuthOnly", cursor });
-      statuses.push(...page.data);
+      statuses.push(...page.data.filter(({ name }) => !isConnection(this.params.connections ?? [], name)));
       cursor = page.nextCursor;
     } while (cursor);
     const unknown = statuses.filter((status) => !status.pluginId && isBrokenStatus(codexStatus(status)) && !this.declarations.has(status.name));
@@ -546,7 +550,10 @@ export class CodexSession implements AgentSession {
     const resumedTools = resumed ? await this.threadTools(server, resumed) : undefined;
     const browser = !!this.params.browser && !design;
     const browsing = browser && (!resumed || hasBrowserTools(resumedTools));
-    const playwrightOff = browsing ? await this.playwrightOff(server, repoConfig) : {};
+    const connections = this.params.connections ?? [];
+    const config = browsing || connections.length > 0 ? await this.config(server, repoConfig) : {};
+    const connected = codexConnections(this.params, config, connections.length > 0 ? pluginServers(this.agentEnv) : []);
+    this.always.add(connected.always);
     if (network || design) this.modeChanged = true;
     const common = {
       cwd: this.params.cwd,
@@ -557,7 +564,9 @@ export class CodexSession implements AgentSession {
         ...threadOverrides(repoConfig, {
           ...threadConfig(design ? [] : this.params.additional_directories, trust, exploration, socket, this.params.gitlab_host),
           ...(design ? designThreadConfig(design, !!this.params.browser) : {}),
-          ...playwrightOff,
+          // The user's own Playwright servers, in a thread given Chauffeur's browser (docs/adr/shared-browser-for-agents.md).
+          ...(browsing ? turnedOff(playwrightServers(config.mcp_servers)) : {}),
+          ...connected.config,
         }),
         project_doc_max_bytes: docMaxBytes,
         // Codex has no metadata for a local model: it would assume a hosted model's window.
@@ -602,21 +611,17 @@ export class CodexSession implements AgentSession {
     }
   }
 
-  /**
-   * The user's Playwright servers (their config's, a trusted project's, the repos'), turned off
-   * for this thread only: `mcp_servers.<name>.enabled = false` (docs/adr/shared-browser-for-agents.md).
-   */
-  private async playwrightOff(server: AppServer, repoConfig: Record<string, JsonValue>): Promise<Record<string, JsonValue>> {
-    const names = new Set(playwrightServers(repoConfig.mcp_servers));
+  /** Codex's config as this thread has it: the user's, a trusted project's, and the repos' layers over them. */
+  private async config(server: AppServer, repoConfig: Table): Promise<Table> {
+    const config: Table = {};
     try {
       const read = (await server.request("config/read", { includeLayers: false, cwd: this.params.cwd })) as CodexConfigRead;
-      const servers = read.config && typeof read.config === "object" ? (read.config as Record<string, unknown>).mcp_servers : undefined;
-      for (const name of playwrightServers(servers)) names.add(name);
+      overlay(config, (read.config ?? {}) as Table);
     } catch (error) {
       this.host.log.debug(`reading Codex's config: ${errorMessage(error)}`);
     }
-    // Codex splits an override's key on its dots: a server whose name has one is left as it is.
-    return Object.fromEntries([...names].filter((name) => !name.includes(".")).map((name) => [`mcp_servers.${name}.enabled`, false]));
+    overlay(config, repoConfig);
+    return config;
   }
 
   /**
@@ -1150,10 +1155,16 @@ export class CodexSession implements AgentSession {
         }
       }
       case "mcpServer/elicitation/request":
-        return askMcpElicitation(message.params, this.requests, this.always, (requestId) => {
-          if (requestId) this.serverRequests.set(message.id, requestId);
-          else this.serverRequests.delete(message.id);
-        });
+        return askMcpElicitation(
+          message.params,
+          this.requests,
+          this.always,
+          (requestId) => {
+            if (requestId) this.serverRequests.set(message.id, requestId);
+            else this.serverRequests.delete(message.id);
+          },
+          isConnection(this.params.connections ?? [], message.params.serverName),
+        );
       default:
         this.host.log.warn(`unhandled Codex request ${message.method}`);
         throw new RpcError(ErrorCode.METHOD_NOT_FOUND, `Chauffeur does not handle ${message.method}`);
