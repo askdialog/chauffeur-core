@@ -1,7 +1,7 @@
 # Add connectors from the composer
 
 - **Date:** 2026-11-19
-- **Status:** accepted
+- **Status:** superseded by [Connect a tool once for every agent](one-connection-per-tool.md)
 
 ## Context
 
