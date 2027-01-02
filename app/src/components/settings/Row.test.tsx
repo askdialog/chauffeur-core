@@ -139,3 +139,28 @@ domTest("the arrows keep the suggestion they reach in sight, the mouse moves not
   await press("ArrowDown");
   expect(seen).toEqual(["IBM Plex Mono", "Menlo"]);
 });
+
+domTest("a field shows the last text given while the daemon answers the others, and what is kept once one is refused", file, async (dom) => {
+  const daemon = await settingsWindow(dom, { link: "font-code" });
+  const field = () => document.querySelector<HTMLInputElement>('[data-testid="font-code"]')!;
+  const give = async (text: string) => {
+    await act(async () => field().focus());
+    await dom.fill('[data-testid="font-code"]', text);
+    await press("Enter");
+  };
+  const first = deferred<void>();
+  const second = deferred<void>();
+  daemon.slow = first.promise;
+  await give("Menlo");
+  await give("Fira Code");
+  daemon.slow = second.promise;
+  first.resolve();
+  await dom.until(() => daemon.changes.length === 2);
+  expect([daemon.settings.appearance.code_font, field().value]).toEqual(["Menlo", "Fira Code"]);
+  second.resolve();
+  await dom.until(() => daemon.settings.appearance.code_font === "Fira Code");
+  daemon.answers["settings.set"] = new Error("the disk is full");
+  await give("Courier");
+  await dom.until(() => field().value === "Fira Code");
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe("Could not change it: the disk is full");
+});

@@ -209,9 +209,10 @@ export function TextControl({ id, value, placeholder, suggestions = [], disabled
   const { busy } = useSettings();
   /** Typed since the daemon was last given the text: its answer leaves that alone. */
   const draft = useRef(false);
+  // What it kept shows once it has answered everything, also when it refused the text.
   useEffect(() => {
-    if (!draft.current) setText(value);
-  }, [value]);
+    if (!busy && !draft.current) setText(value);
+  }, [value, busy]);
   /** The arrows moved, not the mouse: under it, a row half hidden would scroll away. */
   const byKeys = useRef(false);
   useEffect(() => {
