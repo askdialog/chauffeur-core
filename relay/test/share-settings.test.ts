@@ -12,7 +12,7 @@ test("optional share settings reach the existing container and leave the relay's
     expect(startup.includes("instance/attributes/" + key)).toBe(true);
     expect(startup.includes("SHARE_" + setting + "=")).toBe(true);
   }
-  expect(startup).toMatch(/--name chauffeur-design-share .*--memory 384m --cpus 0\.5 /);
+  expect(startup).toMatch(/--name chauffeur-design-share .*--memory 768m --cpus 0\.5 /);
   expect(startup).toMatch(/--name chauffeur-relay .*--memory \$relay_memory --cpus \$relay_cpus /);
 });
 

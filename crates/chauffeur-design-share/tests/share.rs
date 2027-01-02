@@ -1705,11 +1705,12 @@ async fn sign_out_closes_an_open_document_and_a_service_without_a_contact_accept
 async fn json_requests_have_a_common_size_limit() {
     let s = server().await;
     let client = reqwest::Client::new();
-    for size in [128 * 1024, 128 * 1024 + 1] {
+    for (size,limit) in [(16384,16384),(16385,16384),(131072,131072),(131073,131072)] {
         let mut body = r#"{"id_token":"dev:reader@example.org"}"#.as_bytes().to_vec();
         body.resize(size, b' ');
-        let response = client
-            .post(format!("{}/v1/session", s.base))
+        let mut request=client.post(format!("{}/v1/session",s.base));
+        if limit>16384 { request=request.bearer_auth("dev:reader@example.org"); }
+        let response = request
             .header("content-type", "application/json")
             .body(body)
             .send()
@@ -1717,7 +1718,7 @@ async fn json_requests_have_a_common_size_limit() {
             .unwrap();
         assert_eq!(
             response.status(),
-            if size == 128 * 1024 { 200 } else { 413 }
+            if size == limit { 200 } else { 413 }
         );
     }
 }

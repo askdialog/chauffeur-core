@@ -376,7 +376,7 @@ Wants=network-online.target
 
 [Service]
 ExecStartPre=-/usr/bin/docker rm -f chauffeur-design-share
-ExecStart=/usr/bin/docker run --rm --name chauffeur-design-share --log-driver none --network host --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 384m --cpus 0.5 --env-file /etc/chauffeur-design-share.env --mount type=bind,source=/var/lib/chauffeur-design-share,target=/var/lib/chauffeur-design-share $share_local
+ExecStart=/usr/bin/docker run --rm --name chauffeur-design-share --log-driver none --network host --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 768m --cpus 0.5 --env-file /etc/chauffeur-design-share.env --mount type=bind,source=/var/lib/chauffeur-design-share,target=/var/lib/chauffeur-design-share $share_local
 ExecStop=/usr/bin/docker stop chauffeur-design-share
 Restart=always
 RestartSec=5

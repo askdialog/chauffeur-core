@@ -62,6 +62,7 @@ impl MeterHandle {
 
     pub(crate) fn free(&self) {
         self.0.load.protect(true);
+        self.0.chunks.store(true, Ordering::Relaxed);
         *self.0.ask.lock().unwrap() = None;
     }
 

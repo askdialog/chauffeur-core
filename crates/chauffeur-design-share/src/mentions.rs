@@ -650,7 +650,7 @@ pub async fn user_socket(
 
     if let Some(m) = meter {
         m.0.load
-            .protect(identity.hd.is_some() && identity.hd == service.config.member_domain);
+            .protect(crate::pressure::priority(&service, &identity));
     }
     drop(first);
     drop(room);

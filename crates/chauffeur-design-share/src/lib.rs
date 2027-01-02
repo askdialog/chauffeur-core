@@ -489,9 +489,6 @@ impl Service {
             .account(&identity.email)
             .map_err(|e| internal(e).1)?
             .0;
-        if identity.hd.is_some() && identity.hd == self.config.member_domain {
-            pressure::prioritize();
-        }
         Ok(identity)
     }
 
@@ -2372,8 +2369,13 @@ mod tests {
             .timeout(Duration::from_secs(2))
             .build()
             .unwrap();
-        let outside = format!("{url}/v1/config");
+        let outside = format!("{url}/v1/shares/ab/snapshot");
         s.pressure.sample(67, 100);
+        for path in ["/v1/config","/s/ab","/assets/test.js","/v1/me"]{
+            assert_ne!(http.get(format!("{url}{path}")).send().await.unwrap().status(),503);
+        }
+        assert_eq!(http.post(format!("{url}/v1/session")).json(&serde_json::json!({"id_token":"dev:member@example.com"})).send().await.unwrap().status(),200);
+        assert_eq!(http.get(&outside).bearer_auth("dev:guest@example.org").send().await.unwrap().status(),200);
         let response = http.get(&outside).send().await.unwrap();
         assert_eq!(response.status(), 503);
         assert_eq!(
@@ -2426,7 +2428,7 @@ mod tests {
             assert!(now.elapsed() < Duration::from_secs(2));
         }
         s.pressure.sample(64, 100);
-        assert_eq!(http.get(&outside).send().await.unwrap().status(), 200);
+        assert_eq!(http.get(&outside).send().await.unwrap().status(), 401);
         server.abort();
     }
 
