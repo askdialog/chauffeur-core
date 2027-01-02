@@ -16263,10 +16263,14 @@ async fn a_workspace_is_named_again_from_its_conversation_at_its_third_message_t
     assert_eq!(title().as_deref(), Some("Checkout session timeout"));
     let asked = retitles();
     assert_eq!(asked.len(), 1);
-    assert!(
-        asked[0].contains("[Developer]\\nMessage 1 about the cart"),
-        "{}",
-        asked[0]
+    let request: serde_json::Value = serde_json::from_str(&asked[0]).unwrap();
+    assert_eq!(
+        request["params"]["conversation"],
+        concat!(
+            "[Opening message]\n[Developer]\nMessage 1 about the cart\n\n",
+            "[Recent messages]\n[Developer]\nMessage 2 about the cart\n\n",
+            "[Developer]\nMessage 3 about the cart"
+        )
     );
     assert!(
         asked[0].contains(r#""current":"Fix empty cart""#),
@@ -16343,6 +16347,225 @@ async fn the_user_has_a_workspace_named_again_from_its_conversation_whoever_name
         "{}",
         asked[0]
     );
+}
+
+fn last_naming_conversation(log: &Path) -> String {
+    let calls = std::fs::read_to_string(log).unwrap();
+    let call = calls
+        .lines()
+        .rev()
+        .find(|line| line.contains(r#""method":"agent.retitle""#))
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_str(call).unwrap();
+    value["params"]["conversation"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_naming_follows_the_user_across_chats_even_with_many_delegations() {
+    use serde_json::json;
+    let f = fixture(49593);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats
+        .sidecar
+        .use_binary(naming_sidecar(&f.root, &log, "Initial", "Recent topic"));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams::default())
+        .await
+        .unwrap()
+        .workspace;
+    let main = new_chat(d, &ws.id).await;
+    // Write directly to exercise the subagent filter even though the bus drops that text.
+    let append = |chat: &str, event: serde_json::Value| {
+        let ts = "2026-01-01T00:00:00Z";
+        let payload = json!({"ts":ts,"event":{
+            "scope":"chat","workspace_id":ws.id,"chat_id":chat,"event":event
+        }});
+        d.store
+            .append_event(ts, Some(&ws.id), Some(chat), false, &payload.to_string())
+            .unwrap();
+    };
+    let say = |chat: &str, text: &str| {
+        append(
+            chat,
+            json!({"type":"user_message","queued":false,"text":text}),
+        );
+    };
+    let mut child = main.clone();
+    child.parent_chat = Some(main.id.clone());
+    for i in 0..100 {
+        child.id = format!("child-{i}");
+        assert!(d.store.insert_chat(&child).unwrap());
+        d.store.set_user_took_part(&child.id, false).unwrap();
+        say(&child.id, "Delegated task");
+    }
+    d.chats.regenerate_title(&ws.id, None).await.unwrap();
+    assert!(last_naming_conversation(&log).contains("Delegated task"));
+
+    say(&main.id, "First question");
+    append(
+        &main.id,
+        json!({"type":"assistant_text","message_id":"a","text":"First answer"}),
+    );
+    d.chats.regenerate_title(&ws.id, None).await.unwrap();
+    let short = last_naming_conversation(&log);
+    assert!(!short.contains("Delegated task"));
+    assert_eq!(
+        short,
+        "[Opening message]\n[Developer]\nFirst question\n\n[Recent messages]\n[Agent]\nFirst answer"
+    );
+
+    let joined = child.id.clone();
+    d.store.set_user_took_part(&joined, true).unwrap();
+    say(&joined, "New topic");
+    append(
+        &main.id,
+        json!({"type":"assistant_text","message_id":"b","text":"New answer"}),
+    );
+    say(&main.id, "Latest request");
+    append(
+        &main.id,
+        json!({"type":"user_message","queued":true,"message_id":"w","text":"Taken back"}),
+    );
+    append(
+        &main.id,
+        json!({"type":"user_message_withdrawn","message_id":"w"}),
+    );
+    append(
+        &main.id,
+        json!({"type":"user_message","queued":false,"text":"Automatic notice",
+        "delegated_answer":{"chat":"child-0","agent":"claude"}}),
+    );
+    append(
+        &main.id,
+        json!({"type":"assistant_text","message_id":"c","parent_tool_use_id":"tool","text":"Nested answer"}),
+    );
+    append(
+        &main.id,
+        json!({"type":"tool_call","tool_use_id":"tool","name":"Read","input":{"file_path":"tool-output"}}),
+    );
+    for count in [None, Some(3)] {
+        d.chats.regenerate_title(&ws.id, count).await.unwrap();
+        let text = last_naming_conversation(&log);
+        assert!(!text.contains("Taken back"));
+        assert!(!text.contains("Automatic notice"));
+        assert!(!text.contains("Nested answer"));
+        assert!(!text.contains("tool-output"));
+        assert!(text.ends_with(
+            "[Developer]\nNew topic\n\n[Agent]\nNew answer\n\n[Developer]\nLatest request"
+        ));
+        assert_eq!(text.contains("First question"), count.is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_naming_samples_requests_only_for_long_conversations() {
+    let f = fixture(49601);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats
+        .sidecar
+        .use_binary(naming_sidecar(&f.root, &log, "Initial", "Recent topic"));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams::default())
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_chat(d, &ws.id).await;
+    let request = |i: usize| {
+        d.events.publish(serde_json::from_value(serde_json::json!({
+            "scope":"chat", "workspace_id":ws.id, "chat_id":chat.id,
+            "event":{"type":"user_message","queued":false,"text":format!("Request  {i}\n\t{}", "界".repeat(3000))}
+        })).unwrap());
+    };
+    for i in 1..=51 {
+        request(i);
+    }
+    d.events.publish(
+        serde_json::from_value(serde_json::json!({
+            "scope":"chat", "workspace_id":ws.id, "chat_id":chat.id,
+            "event":{"type":"assistant_text","message_id":"answer","text":"é".repeat(500)}
+        }))
+        .unwrap(),
+    );
+    d.chats.regenerate_title(&ws.id, None).await.unwrap();
+    let short = last_naming_conversation(&log);
+    assert!(!short.contains("[Requests since"));
+    assert!(short.ends_with(&format!("[Agent]\n{}…", "é".repeat(250))));
+
+    request(52);
+    d.chats.regenerate_title(&ws.id, None).await.unwrap();
+    assert!(last_naming_conversation(&log).contains("[Requests since, one in 2, in order]"));
+
+    for i in 53..=200 {
+        request(i);
+    }
+    d.chats.regenerate_title(&ws.id, None).await.unwrap();
+    let text = last_naming_conversation(&log);
+    assert!(text.chars().count() <= 24_000);
+    let (_, sample) = text
+        .split_once("[Requests since, one in 5, in order]\n")
+        .unwrap();
+    let (sample, recent) = sample.split_once("\n\n").unwrap();
+    let lines: Vec<_> = sample.lines().collect();
+    assert_eq!(lines.len(), 40);
+    for (i, line) in lines.iter().enumerate() {
+        let number = 2 + (i as f64 * 198.0 / 39.0).round() as usize;
+        assert!(
+            line.starts_with(&format!("- Request {number} 界")),
+            "{line}"
+        );
+        assert_eq!(line.chars().count(), 162);
+    }
+    assert!(recent.contains("Request  200"));
+    assert!(text.chars().count() > 22_700);
+
+    d.chats.regenerate_title(&ws.id, Some(100)).await.unwrap();
+    let last = last_naming_conversation(&log);
+    assert!(!last.contains("[Requests since"));
+    assert!(!last.contains("[Opening message]"));
+    assert!(last.contains("Request  200"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_naming_bounds_even_a_huge_opening_and_keeps_the_latest_messages() {
+    let f = fixture(49596);
+    let d = &f.daemon;
+    let log = f.root.join("sidecar.log");
+    d.chats
+        .sidecar
+        .use_binary(naming_sidecar(&f.root, &log, "Initial", "Recent topic"));
+    let ws = d
+        .workspaces
+        .create(CreateWorkspaceParams::default())
+        .await
+        .unwrap()
+        .workspace;
+    let chat = new_chat(d, &ws.id).await;
+    let say = |text: &str| {
+        d.events.publish(
+            serde_json::from_value(serde_json::json!({
+                "scope": "chat", "workspace_id": ws.id, "chat_id": chat.id,
+                "event": {"type":"user_message","queued":false,"text":text}
+            }))
+            .unwrap(),
+        );
+    };
+    say(&format!("Opening {}", "界".repeat(30_000)));
+    for i in 0..40 {
+        say(&format!("Step {i} {}", "é".repeat(2_000)));
+    }
+    say("Latest request");
+    d.chats.regenerate_title(&ws.id, None).await.unwrap();
+    let text = last_naming_conversation(&log);
+    assert!(text.chars().count() <= 24_000);
+    assert!(text.starts_with("[Opening message]\n[Developer]\nOpening 界"));
+    assert!(text.contains("intervening messages omitted"));
+    assert!(!text.contains("Step 0 "));
+    assert!(text.contains("Step 39 "));
+    assert!(text.ends_with("Latest request"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -78,6 +78,20 @@ describe("naming a workspace again from its conversation", () => {
     expect(unnamed).not.toContain("KEEP");
   });
 
+  test("names the main work across requests even when the last step is setup", () => {
+    for (const current of [undefined, "Cart totals"]) {
+      const text = retitleRequest("Messages", current);
+      expect(text).toContain("the requests since show where it went");
+      expect(text).toContain("Name the work that most of the requests since are about, as it stands now");
+      expect(text).toContain("If no requests section is shown, use the messages provided");
+      expect(text).toContain("Testing, reviewing, releasing it or repairing the setup are steps of that work");
+      expect(text).toContain("2 to 5 English words");
+    }
+    expect(retitleRequest("Messages", "Cart totals")).toContain(
+      "A brief detour or another step in the same work is a reason to reply KEEP",
+    );
+  });
+
   test("keeps the current title when the model answers KEEP", async () => {
     const { deps } = answering("KEEP");
     expect(await claudeRetitle(deps, { conversation: "[Developer]\nLe panier", current: "Fix empty cart" })).toBe(
