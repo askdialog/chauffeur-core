@@ -13,6 +13,8 @@ On 2027-01-01 Justin chose one service, machine and address for both editions. T
 
 Idle desktop connections leave transfer capacity available to other users. The service streams files and chat history and budgets large transfers by account and across outside accounts. Hosted design manifests and discussions have size limits independent of the desktop. Existing discussions remain readable. Owners and guests see write refusals and can still reduce a discussion. Sign-in links and invitations have separate owner budgets and share the overall mail allowance.
 
+On 2027-01-02 we separated reads of member shares from the shared outside transfer budget. Uploads use temporary files. Bounded queues let a slow reader reconnect to the current copy. Under container memory pressure the service reserves new requests for members and their shares, then releases older outside connections if needed. These decisions keep the existing wire format. Workspace pages wait for the service to echo a contribution before clearing the draft.
+
 ## Consequences
 
 The service uses the same content counters as the existing account limit. Members keep the remaining space subject to the existing disk reserve and per-share limit. Both editions use the same service configuration format and share protocol. No host is built into Core. The container keeps its existing CPU and memory limits. Both groups share a disk, network and web server. Heavy use can delay team shares and phone traffic. Monitor their response times and available storage before raising the allowance.
