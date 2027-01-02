@@ -206,7 +206,21 @@ export function TextControl({ id, value, placeholder, suggestions = [], disabled
   const [active, setActive] = useState(-1);
   const field = useRef<HTMLInputElement>(null);
   const list = useId();
-  useEffect(() => setText(value), [value]);
+  const kept = useRef(value);
+  /** What the daemon was last given: the field that loses the keyboard meanwhile does not give it again. */
+  const given = useRef<string | null>(null);
+  useEffect(() => {
+    const before = kept.current;
+    kept.current = value;
+    // What was typed since stays.
+    setText((text) => (text === before || text.trim() === given.current ? value : text));
+  }, [value]);
+  /** The arrows moved, not the mouse: under it, a row half hidden would scroll away. */
+  const byKeys = useRef(false);
+  useEffect(() => {
+    if (byKeys.current) document.getElementById(`${list}-${active}`)?.scrollIntoView({ block: "nearest" });
+    byKeys.current = false;
+  }, [active, list]);
   // All of them until something else is typed: a name already saved would hide the others.
   const offered = text === value ? suggestions : suggestions.filter((name) => name.toLowerCase().includes(text.trim().toLowerCase()));
   const shown = open && offered.length > 0;
@@ -217,7 +231,9 @@ export function TextControl({ id, value, placeholder, suggestions = [], disabled
   const save = (next: string) => {
     show(false);
     setText(next);
-    if (next.trim() !== value) onSave(next.trim());
+    if (next.trim() === value) return;
+    given.current = next.trim();
+    onSave(next.trim());
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Enter") save((shown && offered[active]) || text);
@@ -225,6 +241,7 @@ export function TextControl({ id, value, placeholder, suggestions = [], disabled
     event.preventDefault();
     const step = event.key === "ArrowDown" ? 1 : -1;
     setOpen(true);
+    byKeys.current = true;
     setActive((at) => (at < 0 ? (step > 0 ? 0 : offered.length - 1) : (at + step + offered.length) % offered.length));
   };
   return (
@@ -239,7 +256,7 @@ export function TextControl({ id, value, placeholder, suggestions = [], disabled
             setText(event.target.value);
             show(true);
           }}
-          onClick={() => show(true)} onBlur={() => save(text)} onKeyDown={onKeyDown} className={cx(inputClass, suggestions.length > 0 && "!pr-6")} data-testid={id} />
+          onClick={() => show(true)} onBlur={() => (text.trim() === given.current ? show(false) : save(text))} onKeyDown={onKeyDown} className={cx(inputClass, suggestions.length > 0 && "!pr-6")} data-testid={id} />
         {suggestions.length > 0 && <ChevronDown size={12} className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-faint" />}
       </span>
       {shown && (

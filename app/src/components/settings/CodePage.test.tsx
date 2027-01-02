@@ -7,7 +7,7 @@ import { settingsWindow } from "@/test/settingsWindow";
 
 const { workspaces } = appSettings();
 
-domTest("the default repos are picked in the app's own picker, and two picked in a row are both kept", import.meta.path, async (dom) => {
+domTest("the default repos are picked in the app's own picker, and what follows at once starts from what shows", import.meta.path, async (dom) => {
   const { useApp } = await import("@/state/app");
   const repos = ["web", "api", "docs"].map((name) => repo(name));
   const daemon = await settingsWindow(dom, {
@@ -26,11 +26,24 @@ domTest("the default repos are picked in the app's own picker, and two picked in
   await pick("api");
   await pick("docs");
   resolve();
-  await dom.until(() => chips().length === 3);
+  expect(chips()).toEqual(["web", "api", "docs"]);
+  await dom.until(() => daemon.settings.workspaces.default_repos.length === 3);
   expect([chips(), daemon.settings.workspaces.default_repos]).toEqual([["web", "api", "docs"], ["web", "api", "docs"]]);
+  // ⌫ twice before the daemon answers takes the last two away, not one of them back.
+  const again = deferred<void>();
+  daemon.slow = again.promise;
+  document.querySelector<HTMLElement>('[data-testid="repo-filter"]')!.focus();
+  await press("Backspace");
+  await press("Backspace");
+  expect(chips()).toEqual(["web"]);
+  again.resolve();
+  await dom.until(() => daemon.settings.workspaces.default_repos.length === 1);
+  expect(chips()).toEqual(["web"]);
+  await pick("api");
+  await dom.until(() => daemon.settings.workspaces.default_repos.length === 2);
   // Escape is the picker's, not the window's.
   await press("Escape");
   expect(["repo-popover", "add-default-repo"].map((id) => !!document.querySelector(`[data-testid="${id}"]`))).toEqual([false, true]);
   await dom.click('[aria-label="Remove web"]');
-  expect(chips()).toEqual(["api", "docs"]);
+  expect(chips()).toEqual(["api"]);
 });

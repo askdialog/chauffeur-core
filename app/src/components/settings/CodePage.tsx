@@ -95,20 +95,26 @@ function DefaultRepos() {
 }
 
 function DefaultReposPanel() {
-  const { now, update } = useSettings();
+  const { now, update, busy } = useSettings();
   const [picking, setPicking] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const { default_repos } = now.settings.workspaces;
-  // From what the daemon holds then: of two repos picked in a row, the second one keeps the first.
-  const toggle = (repo: string) => void update(({ workspaces: { default_repos: repos } }) => ({
-    workspaces: { default_repos: repos.includes(repo) ? repos.filter((other) => other !== repo) : [...repos, repo] },
-  }));
+  const kept = now.settings.workspaces.default_repos;
+  // A pick shows at once: the next one starts from it, before the daemon has answered.
+  const [repos, setRepos] = useState(kept);
+  useEffect(() => {
+    if (!busy) setRepos(kept);
+  }, [kept, busy]);
+  const toggle = (repo: string) => {
+    const default_repos = repos.includes(repo) ? repos.filter((other) => other !== repo) : [...repos, repo];
+    setRepos(default_repos);
+    void update({ workspaces: { default_repos } });
+  };
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      {default_repos.map((repo) => <RepoChip key={repo} name={repo} onRemove={() => toggle(repo)} />)}
+      {repos.map((repo) => <RepoChip key={repo} name={repo} onRemove={() => toggle(repo)} />)}
       <AddButton ref={button} open={picking} onClick={() => setPicking(!picking)} testId="add-default-repo">Add repo</AddButton>
       {picking && (
-        <RepoPopover anchor={button} selection={default_repos} allowCreate={false} onToggle={toggle} onClose={() => {
+        <RepoPopover anchor={button} selection={repos} allowCreate={false} onToggle={toggle} onClose={() => {
           setPicking(false);
           button.current?.focus();
         }} />

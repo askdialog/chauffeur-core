@@ -147,6 +147,15 @@ domTest("a letter goes to the next choice that starts with it", import.meta.path
   expect([await on("p"), await on("P"), await on("p"), await on("r"), await on("z")]).toEqual(["Porto", "Prague", "Paris", "Rome", "Rome"]);
 });
 
+domTest("Tab closes an open menu and goes on from its button", import.meta.path, async ({ render, click, until }) => {
+  await render(<Select value="a" options={[{ value: "a", label: "A" }]} onChange={() => {}} testId="pick" />);
+  await click('[data-testid="pick"]');
+  await until(() => document.activeElement?.getAttribute("role") === "listbox");
+  const tab = new window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  await act(async () => void document.activeElement?.dispatchEvent(tab));
+  expect([tab.defaultPrevented, document.querySelector("[role=listbox]"), document.activeElement?.getAttribute("data-testid")]).toEqual([false, null, "pick"]);
+});
+
 test("the app opens its own menus, never the system's", async () => {
   const native: string[] = [];
   for await (const file of new Bun.Glob("**/*.tsx").scan(`${import.meta.dir}/..`)) {

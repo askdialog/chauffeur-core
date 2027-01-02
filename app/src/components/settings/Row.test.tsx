@@ -1,4 +1,4 @@
-import { expect } from "bun:test";
+import { expect, spyOn } from "bun:test";
 import { act } from "react";
 import { deferred, domTest, press } from "@/test/dom";
 import { appSettings } from "@/test/settings";
@@ -93,4 +93,37 @@ domTest("a suggestion clicked is saved once, the field keeping the keyboard", fi
   await act(async () => fira.click());
   await act(async () => field.blur());
   expect([daemon.changes, options()]).toEqual([[{ appearance: { code_font: "Fira Code" } }], []]);
+});
+
+domTest("what is typed while the daemon keeps a field stays, and the same text is not given twice", file, async (dom) => {
+  const daemon = await settingsWindow(dom, { link: "font-code" });
+  const font = '[data-testid="font-code"]';
+  const field = () => document.querySelector<HTMLInputElement>(font)!;
+  const slow = deferred<void>();
+  daemon.slow = slow.promise;
+  await act(async () => field().focus());
+  await dom.fill(font, "Menlo");
+  await press("Enter");
+  await act(async () => field().blur());
+  await act(async () => field().focus());
+  await dom.fill(font, "Menlo, Courier");
+  slow.resolve();
+  await dom.until(() => daemon.settings.appearance.code_font === "Menlo");
+  expect([daemon.changes.length, field().value]).toEqual([1, "Menlo, Courier"]);
+  await act(async () => field().blur());
+  await dom.until(() => daemon.settings.appearance.code_font === "Menlo, Courier");
+  // Changed elsewhere, here by the way back to the app's own: the field follows.
+  await dom.click('[data-testid="font-code-back"]');
+  await dom.until(() => field().value === "");
+});
+
+domTest("the arrows keep the suggestion they reach in sight, the mouse moves nothing", file, async (dom) => {
+  await settingsWindow(dom, { link: "font-code" });
+  await dom.click('[data-testid="font-code"]');
+  const seen: (string | null)[] = [];
+  spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) { seen.push(this.textContent); });
+  await press("ArrowUp");
+  await act(async () => void options()[2].dispatchEvent(new window.MouseEvent("mousemove", { bubbles: true })));
+  await press("ArrowDown");
+  expect(seen).toEqual(["IBM Plex Mono", "Menlo"]);
 });

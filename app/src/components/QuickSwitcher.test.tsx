@@ -155,6 +155,12 @@ domTest("a filter picked leaves the keyboard in the search, for its results", fi
   daemon.hits = [hit(1)];
   await fill("input", "latency");
   await until(() => document.querySelectorAll('[data-testid="search-hit"]').length === 1);
+  // From a filter to another: the first one's menu closes.
+  const other = document.querySelector('[data-testid="search-filters"] button:last-child')!;
+  await click('[data-testid="search-filters"] button:last-child');
+  expect(document.querySelectorAll("[role=listbox]")).toHaveLength(1);
+  await act(async () => void document.querySelector('[data-testid="search-filters"] button')!.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, cancelable: true })));
+  expect([document.querySelectorAll("[role=listbox]").length, other.getAttribute("aria-expanded")]).toEqual([0, "false"]);
   await click('[data-testid="search-filters"] button');
   await click('[role=option][data-value="archived"]');
   expect([document.querySelector('[data-testid="search-filters"] button')?.textContent, document.activeElement]).toEqual(["Archived", document.querySelector("input")]);

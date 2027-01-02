@@ -526,8 +526,9 @@ export function SelectMenu<T extends string>({
       if (panel.current?.contains(target) || anchor.current?.contains(target)) return;
       latestClose.current(false);
     };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
+    // Captured: a dialog that keeps its clicks to itself (⌘K) would leave the menu open.
+    document.addEventListener("mousedown", onDown, true);
+    return () => document.removeEventListener("mousedown", onDown, true);
   }, [anchor]);
 
   // Escape closes the menu wherever the focus is; a Modal around it, or a chat, does not take it.
@@ -556,7 +557,10 @@ export function SelectMenu<T extends string>({
       const option = options[highlight];
       if (option && !option.unavailable) onPick(option.value);
     } else if (event.key === "Tab") {
+      // Back to the button, from where the browser goes on to the next field.
       onClose();
+      event.stopPropagation();
+      return;
     } else if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
       // To the next one of that letter, as in the system's menus.
       const letter = event.key.toLowerCase();
